@@ -1,0 +1,4381 @@
+{
+ "components": {
+  "responses": {
+   "Error": {
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    },
+    "description": "error"
+   }
+  },
+  "schemas": {
+   "Envelope": {
+    "properties": {
+     "data": {},
+     "meta": {
+      "type": "object"
+     },
+     "page": {
+      "$ref": "#/components/schemas/Page"
+     }
+    },
+    "required": [
+     "data",
+     "meta"
+    ],
+    "type": "object"
+   },
+   "Error": {
+    "properties": {
+     "error": {
+      "properties": {
+       "code": {
+        "type": "string"
+       },
+       "detail": {
+        "type": "string"
+       },
+       "message_key": {
+        "type": "string"
+       },
+       "request_id": {
+        "type": "string"
+       },
+       "retryable": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "code",
+       "message_key",
+       "detail",
+       "request_id",
+       "retryable"
+      ],
+      "type": "object"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   },
+   "Page": {
+    "properties": {
+     "limit": {
+      "type": "integer"
+     },
+     "next_cursor": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "State": {
+    "properties": {
+     "freshness": {
+      "enum": [
+       "fresh",
+       "stale",
+       "unverified_24h",
+       "unknown"
+      ]
+     },
+     "measured_at": {
+      "format": "date-time",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "reason": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "value": {}
+    },
+    "required": [
+     "value",
+     "measured_at",
+     "source",
+     "freshness"
+    ],
+    "type": "object"
+   }
+  },
+  "securitySchemes": {
+   "bearer": {
+    "bearerFormat": "JWT",
+    "scheme": "bearer",
+    "type": "http"
+   }
+  }
+ },
+ "info": {
+  "description": "Read-only Core API of milestone M1. Every state value carries measured_at, source and freshness (fresh, stale, unverified_24h, unknown). Lists use keyset pagination with an opaque cursor.",
+  "title": "REDIMO Nexus Core API",
+  "version": "1.0.0-m1",
+  "x-nexus-modules": [
+   "obchod"
+  ]
+ },
+ "openapi": "3.1.0",
+ "paths": {
+  "/agents": {
+   "get": {
+    "operationId": "agents",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "model families",
+      "in": "query",
+      "name": "family",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:anthropic|openai|xai|mistral|moonshot|alibaba|meta|google|microsoft|deepseek|typesafe|other"
+      }
+     },
+     {
+      "description": "agent kinds",
+      "in": "query",
+      "name": "kind",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:deputy|lead|worker|reviewer|service"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "case-insensitive search in the name and the key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     },
+     {
+      "description": "status",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:active|paused|sleeping|retired|unverified"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Agents with seat and primary device."
+   }
+  },
+  "/agents/{id}": {
+   "get": {
+    "operationId": "agent",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One agent: seat and limits, subscription, sessions, identities (no secrets), projects, roles."
+   }
+  },
+  "/checklists/{key}/items": {
+   "get": {
+    "operationId": "checklist_items",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "key",
+      "required": true,
+      "schema": {
+       "pattern": "^[A-Za-z0-9._:\\-]{1,160}$",
+       "type": "string"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "work states",
+      "in": "query",
+      "name": "state",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:PLANNED|READY|IN_PROGRESS|BLOCKED|DONE|RETURNED|CANCELLED"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Items of a project checklist in their order."
+   }
+  },
+  "/conflicts": {
+   "get": {
+    "operationId": "conflicts",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "decisions",
+      "in": "query",
+      "name": "decision",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:open|auto_resolved|ceo_decided|deferred|not_imported"
+      }
+     },
+     {
+      "description": "entity types",
+      "in": "query",
+      "name": "entity",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "severity",
+      "in": "query",
+      "name": "severity",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:info|low|high|blocker"
+      }
+     },
+     {
+      "description": "conflict types",
+      "in": "query",
+      "name": "type",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Register conflicts found by the import, with decision and its approval reference."
+   }
+  },
+  "/devices": {
+   "get": {
+    "operationId": "devices",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "device classes",
+      "in": "query",
+      "name": "class",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:K1|K2|K3|K4|K5|K6|K7"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "id of the parent device (server of a guest)",
+      "in": "query",
+      "name": "parent",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:999999999999"
+      }
+     },
+     {
+      "description": "name, key, VMID, address or MAC",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     },
+     {
+      "description": "only devices waiting for classification",
+      "in": "query",
+      "name": "to_classify",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Devices with class K1-K7, role and last sighting."
+   }
+  },
+  "/devices/{id}": {
+   "get": {
+    "operationId": "device",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One device: interfaces, guests, sessions, agents, latest capacity, conflicts."
+   }
+  },
+  "/events": {
+   "get": {
+    "operationId": "events",
+    "parameters": [
+     {
+      "description": "last seen sequence number",
+      "in": "query",
+      "name": "after",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:0:999999999999"
+      }
+     },
+     {
+      "description": "seconds to wait, default 25",
+      "in": "query",
+      "name": "wait",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:0:25"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Changes after a sequence number (register snapshots); waits up to 25 s when there is none."
+   }
+  },
+  "/health": {
+   "get": {
+    "description": "Open without a token only on the loopback interface; elsewhere a valid token is required.",
+    "operationId": "health",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [],
+    "summary": "Status of the core and its database (no register data)."
+   }
+  },
+  "/history": {
+   "get": {
+    "operationId": "history",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "record type",
+      "in": "query",
+      "name": "entity",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:agent|app_client|bot|device|identity|org_unit|person|project|provider|role|seat|subscription"
+      }
+     },
+     {
+      "description": "record id",
+      "in": "query",
+      "name": "id",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:999999999999"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Recorded source versions of one register record (newest first)."
+   }
+  },
+  "/incidents": {
+   "get": {
+    "operationId": "incidents",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "areas",
+      "in": "query",
+      "name": "area",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "only not resolved",
+      "in": "query",
+      "name": "open",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Incidents; in M1 the quality matters, newest first."
+   }
+  },
+  "/obchod/accounting/bank-entries": {
+   "get": {
+    "operationId": "obchod.bank_entries",
+    "parameters": [
+     {
+      "description": "categories",
+      "in": "query",
+      "name": "category",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "credit or debit",
+      "in": "query",
+      "name": "direction",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:CRDT|DBIT"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "from",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "to",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Bank movements without counterparty names or texts (account shown by its last characters)."
+   }
+  },
+  "/obchod/accounting/bank-statements": {
+   "get": {
+    "operationId": "obchod.bank_statements",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Processed bank statements."
+   }
+  },
+  "/obchod/accounting/deadlines": {
+   "get": {
+    "operationId": "obchod.deadlines",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "deadline states",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:otvorena|splnena|zmeskana|netyka_sa|neoverena"
+      }
+     },
+     {
+      "description": "only deadlines due within this many days",
+      "in": "query",
+      "name": "within_days",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:366"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Legal deadlines (nearest first)."
+   }
+  },
+  "/obchod/accounting/matters": {
+   "get": {
+    "operationId": "obchod.matters",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "search in title and key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     },
+     {
+      "description": "matter states",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:nova|otvorena|caka_ceo|caka_danovy_poradca|caka_uctovnik|caka_advokat|caka_tretia_strana|v_rieseni|vyriesena|zrusena"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Economic and tax matters (highest number first)."
+   }
+  },
+  "/obchod/accounting/matters/{id}": {
+   "get": {
+    "operationId": "obchod.matter",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One matter with its latest events."
+   }
+  },
+  "/obchod/accounting/obligations": {
+   "get": {
+    "operationId": "obchod.obligations",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "obligation states",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:aktivna|podmienena|planovana|ukoncena"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Obligations the deadlines come from."
+   }
+  },
+  "/obchod/accounting/parameters": {
+   "get": {
+    "operationId": "obchod.parameters",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "search in title and key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     },
+     {
+      "description": "verification states",
+      "in": "query",
+      "name": "verify",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:overene|neoverene|na_prevereni|zastarane"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Tax and levy parameters with the state of their verification."
+   }
+  },
+  "/obchod/accounting/summary": {
+   "get": {
+    "operationId": "obchod.accounting_summary",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Economy at a glance: turnover against the limit, deadlines, open matters, unverified parameters, last check."
+   }
+  },
+  "/obchod/accounting/turnover": {
+   "get": {
+    "operationId": "obchod.turnover",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "calendar year",
+      "in": "query",
+      "name": "year",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:2020:2100"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Monthly turnover against the registration limit (latest run per month)."
+   }
+  },
+  "/obchod/client-projects": {
+   "get": {
+    "operationId": "obchod.client_projects",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Client projects with checklist, host and release summary."
+   }
+  },
+  "/obchod/client-projects/{key}": {
+   "get": {
+    "operationId": "obchod.client_project",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "key",
+      "required": true,
+      "schema": {
+       "pattern": "^[A-Za-z0-9._:\\-]{1,160}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One client project."
+   }
+  },
+  "/obchod/client-projects/{key}/releases": {
+   "get": {
+    "operationId": "obchod.client_project_releases",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "key",
+      "required": true,
+      "schema": {
+       "pattern": "^[A-Za-z0-9._:\\-]{1,160}$",
+       "type": "string"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Releases of one client project (newest first)."
+   }
+  },
+  "/obchod/invoices": {
+   "get": {
+    "operationId": "obchod.invoices",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "received or issued",
+      "in": "query",
+      "name": "direction",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:in|out"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "from",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "document source, default peppol",
+      "in": "query",
+      "name": "source",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:peppol|portal"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "to",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Invoices: e-invoices (Peppol) or documents of portals."
+   }
+  },
+  "/obchod/invoices/{key}": {
+   "get": {
+    "operationId": "obchod.invoice",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "key",
+      "required": true,
+      "schema": {
+       "pattern": "^[A-Za-z0-9._:\\-]{1,160}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One invoice (key = source:id)."
+   }
+  },
+  "/obchod/mail/approvals": {
+   "get": {
+    "operationId": "obchod.mail_approvals",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "channel of the approval",
+      "in": "query",
+      "name": "via",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:api|link|totp_page|series|system"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Approval decisions with the state of the psychological review."
+   }
+  },
+  "/obchod/mail/drafts/{id}": {
+   "get": {
+    "operationId": "obchod.mail_draft",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Metadata of one draft: never the body, never the recipient addresses."
+   }
+  },
+  "/obchod/mail/events": {
+   "get": {
+    "operationId": "obchod.mail_events",
+    "parameters": [
+     {
+      "description": "action names",
+      "in": "query",
+      "name": "action",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "one draft",
+      "in": "query",
+      "name": "draft",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:999999999999"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Audit trail of the outbox (actions and results, no content)."
+   }
+  },
+  "/obchod/mail/health": {
+   "get": {
+    "operationId": "obchod.mail_health",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "State of the mail outbox: service, database, queue counts."
+   }
+  },
+  "/obchod/mail/history": {
+   "get": {
+    "operationId": "obchod.mail_history",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "final states",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:sent|rejected|cancelled|expired|failed|send_outcome_unknown"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Finished drafts: sent, rejected, expired, failed (newest first)."
+   }
+  },
+  "/obchod/mail/policy": {
+   "get": {
+    "operationId": "obchod.mail_policy",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Who may send without the code of the owner, and under which limits."
+   }
+  },
+  "/obchod/mail/queue": {
+   "get": {
+    "operationId": "obchod.mail_queue",
+    "parameters": [
+     {
+      "description": "only client-facing or only internal",
+      "in": "query",
+      "name": "client_facing",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Drafts waiting for approval or being sent (highest number first). No bodies, no addresses."
+   }
+  },
+  "/obchod/mail/routes": {
+   "get": {
+    "operationId": "obchod.mail_routes",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Sending routes per mailbox: transport, permissions, aliases, pauses."
+   }
+  },
+  "/obchod/mail/senders": {
+   "get": {
+    "operationId": "obchod.mail_senders",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Who may create drafts, our own accounts, who may approve, system services."
+   }
+  },
+  "/obchod/paid-services": {
+   "get": {
+    "operationId": "obchod.paid_services",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "search in provider and plan",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     },
+     {
+      "description": "service states",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:active|payment_failed|overdue|paused|cancelled|not_renewing|unverified"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Paid services with the next expected payment."
+   }
+  },
+  "/obchod/service-payments": {
+   "get": {
+    "operationId": "obchod.payments",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "document classes",
+      "in": "query",
+      "name": "doc_class",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:money|alert|event"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "from",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "paying entity",
+      "in": "query",
+      "name": "payer",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:40"
+      }
+     },
+     {
+      "description": "provider name",
+      "in": "query",
+      "name": "provider",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:60"
+      }
+     },
+     {
+      "description": "review state",
+      "in": "query",
+      "name": "review",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:ok|needs_review|pending_scan"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "to",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Documents of paid services (receipts, invoices, alerts, events)."
+   }
+  },
+  "/obchod/service-payments/summary": {
+   "get": {
+    "operationId": "obchod.payments_summary",
+    "parameters": [
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "from",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     },
+     {
+      "description": "date, YYYY-MM-DD",
+      "in": "query",
+      "name": "to",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:10"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Totals per month and class."
+   }
+  },
+  "/obchod/service-payments/{id}": {
+   "get": {
+    "operationId": "obchod.payment",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One payment document."
+   }
+  },
+  "/payments": {
+   "get": {
+    "operationId": "payments",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "event kinds, comma separated",
+      "in": "query",
+      "name": "kind",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:charge|refund|failed|overdue|plan_change|cancel|expected"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "horizon for upcoming payments in days, default 30",
+      "in": "query",
+      "name": "within_days",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:366"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Upcoming payments, payment problems and payment events (newest first)."
+   }
+  },
+  "/persons": {
+   "get": {
+    "operationId": "persons",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "case-insensitive search in the name and the key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Persons of the register (no contact data)."
+   }
+  },
+  "/projects": {
+   "get": {
+    "operationId": "projects",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "case-insensitive search in the name and the key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Projects with counts of members, checklists and tasks."
+   }
+  },
+  "/projects/{id}": {
+   "get": {
+    "operationId": "project",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One project: members, unit, lead role, documents."
+   }
+  },
+  "/projects/{id}/checklists": {
+   "get": {
+    "operationId": "project_checklists",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Checklists of a project with item counts by state."
+   }
+  },
+  "/projects/{id}/limits": {
+   "get": {
+    "operationId": "project_limits",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Seats of the project members and their limit windows."
+   }
+  },
+  "/providers": {
+   "get": {
+    "operationId": "providers",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "case-insensitive search in the name and the key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Providers of AI and other services."
+   }
+  },
+  "/seats": {
+   "get": {
+    "operationId": "seats",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "provider keys, comma separated",
+      "in": "query",
+      "name": "provider",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Seats with the latest limit windows."
+   }
+  },
+  "/seats/{id}/limits": {
+   "get": {
+    "operationId": "seat_limits",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "window kinds, comma separated",
+      "in": "query",
+      "name": "kind",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:five_hour|weekly|monthly|daily|credits"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Limit windows of one seat: latest per kind and history (newest first)."
+   }
+  },
+  "/skills": {
+   "get": {
+    "operationId": "skills",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "case-insensitive search in the name and the key",
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:80"
+      }
+     },
+     {
+      "description": "status",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:ready|not_configured|macos_only|unknown"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Skill catalogue (from the legacy registry)."
+   }
+  },
+  "/skills/install-reports": {
+   "get": {
+    "operationId": "skill_reports",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Skill installation reports from devices (from M3; empty in M1)."
+   }
+  },
+  "/skills/{id}/versions": {
+   "get": {
+    "operationId": "skill_versions",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "pattern": "^[1-9][0-9]{0,17}$",
+       "type": "string"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Versions of a skill (tracked from M3; empty in M1)."
+   }
+  },
+  "/subscriptions": {
+   "get": {
+    "operationId": "subscriptions",
+    "parameters": [
+     {
+      "description": "1 = active records (default), 0 = retired, all = both",
+      "in": "query",
+      "name": "active",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "enum:1|0|all"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "provider keys, comma separated",
+      "in": "query",
+      "name": "provider",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "payment status, comma separated",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "list:paid|due|overdue|failed|cancelled|unknown"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Subscriptions with the expected next payment and its evidence level."
+   }
+  },
+  "/summary": {
+   "get": {
+    "operationId": "summary",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Counts for the console bar: limits, payments, incidents, approvals, devices to classify, conflicts."
+   }
+  },
+  "/tasks": {
+   "get": {
+    "operationId": "tasks",
+    "parameters": [
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     },
+     {
+      "description": "owner agent ids",
+      "in": "query",
+      "name": "owner",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "hub project ids",
+      "in": "query",
+      "name": "project",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     },
+     {
+      "description": "hub task states",
+      "in": "query",
+      "name": "status",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "keys"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Tasks of the old hub (source legacy_hub), newest first."
+   }
+  },
+  "/tasks/{task_id}": {
+   "get": {
+    "operationId": "task",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "task_id",
+      "required": true,
+      "schema": {
+       "pattern": "^[A-Za-z0-9._:\\-]{1,64}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "One task of the old hub."
+   }
+  },
+  "/tasks/{task_id}/events": {
+   "get": {
+    "operationId": "task_events",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "task_id",
+      "required": true,
+      "schema": {
+       "pattern": "^[A-Za-z0-9._:\\-]{1,64}$",
+       "type": "string"
+      }
+     },
+     {
+      "description": "opaque position returned as page.next_cursor",
+      "in": "query",
+      "name": "cursor",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "cursor"
+      }
+     },
+     {
+      "description": "page size, default from the configuration (50), at most 200",
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "int:1:MAX"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "History of one task of the old hub."
+   }
+  },
+  "/tree": {
+   "get": {
+    "operationId": "tree",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Company tree: units, roles, persons, agents, bots, projects, seats with limit summary, devices."
+   }
+  }
+ },
+ "servers": [
+  {
+   "url": "/api/v1"
+  }
+ ]
+}
