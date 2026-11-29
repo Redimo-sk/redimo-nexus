@@ -123,6 +123,6 @@ def start(app):
     """Hook of the module loader: runs once when the service has its database pool."""
     api = _STATE["api"]
     if not api.config:
-        api.core.log("warning", "obchod_not_configured", detail="module_config.obchod is empty; the routes answer 503")
-        return
+        # listed in "modules" but without a section: a configuration error, the service does not start (the OpenAPI text still works, it never starts the service)
+        raise ValueError("the module obchod is listed in modules but module_config.obchod is empty")
     app.obchod = Business(api.core, app, api.config)
