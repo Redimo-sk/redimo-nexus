@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
-# Module sales of the Core API against a throwaway MariaDB without network. Four instances of the core with the synthetic adapter (normal, one that
-# leaks on purpose, one with a tight request budget, one whose area orders waits for its source). Tokens come from a test key set made now; nothing
+# Module sales of the Core API against a throwaway MariaDB without network. Five instances of the core with the synthetic adapter (normal, one that
+# leaks on purpose, one with a tight request budget, one whose area orders waits for its source, one that pages by one record). Tokens come from a test key set made now; nothing
 # leaves this host. A private layer (folder core/private/sales, when it exists) is tested by its own runner in the private repository, which reuses
 # these checks (EXTRA_SQL, EXTRA_CONFIG, EXTRA_TEST). The container, the processes and the work folder are removed at the end.
 # Usage: run_sales_test.sh [image] [folder that contains pymysql/]
@@ -79,14 +79,14 @@ check "uid $U is nexus_core inside the container" "$(docker exec "$NAME" getent 
 
 # ---------- 2. test identity provider and configurations ----------
 python3 "$HERE/sales_tokens.py" "$WORK" > "$WORK/tokens.out" 2>&1; check "test keys and tokens made" "$?" "0"
-read -r SYNP LEAKP LIMP REALP JP WAITP < <(python3 -c "
+read -r SYNP LEAKP LIMP REALP JP WAITP PAGEP < <(python3 -c "
 import socket
-ss = [socket.socket() for _ in range(6)]
+ss = [socket.socket() for _ in range(7)]
 for s in ss: s.bind(('127.0.0.1', 0))
 print(' '.join(str(s.getsockname()[1]) for s in ss))")
 (cd "$WORK/jwks" && exec python3 -m http.server --bind 127.0.0.1 "$JP" >/dev/null 2>&1) & PIDS="$PIDS $!"
 wait_port "$JP"; check "test key set is served" "$?" "0"
-WORK="$WORK" SOCK="$SOCK" SYNP="$SYNP" LEAKP="$LEAKP" LIMP="$LIMP" REALP="$REALP" WAITP="$WAITP" JP="$JP" python3 - <<'EOF'
+WORK="$WORK" SOCK="$SOCK" SYNP="$SYNP" LEAKP="$LEAKP" LIMP="$LIMP" REALP="$REALP" WAITP="$WAITP" PAGEP="$PAGEP" JP="$JP" python3 - <<'EOF'
 import json, os
 e = os.environ
 w = e["WORK"]
@@ -110,14 +110,18 @@ cfg("synth.json", int(e["SYNP"]), sec())
 cfg("leak.json", int(e["LEAKP"]), sec(areas={m: {"adapter": "synthetic", "leak_test": True} for m in AREAS}))
 cfg("limit.json", int(e["LIMP"]), sec(requests_per_minute=5))
 cfg("wait.json", int(e["WAITP"]), sec(areas=dict(AREAS, orders={"adapter": "waiting"})))
-ports = {"synth": int(e["SYNP"]), "leak": int(e["LEAKP"]), "limit": int(e["LIMP"]), "wait": int(e["WAITP"]), "jwks": int(e["JP"])}
+cfg("page1.json", int(e["PAGEP"]), sec(page={"default": 1, "max": 100}))
+ports = {"synth": int(e["SYNP"]), "leak": int(e["LEAKP"]), "limit": int(e["LIMP"]), "wait": int(e["WAITP"]), "page1": int(e["PAGEP"]), "jwks": int(e["JP"])}
 bad = {"bad-area": {"branches": BR, "areas": {"nonsense": {"adapter": "synthetic"}}}, "bad-adapter": {"branches": BR, "areas": {"clients": {"adapter": "nonsense"}}},
        "bad-adapter-type": {"branches": BR, "areas": {"clients": {"adapter": ["synthetic"]}}}, "bad-empty": {"branches": BR, "areas": {}},
        "bad-page": {"branches": BR, "page": {"max": 5000}, "areas": AREAS}, "bad-page-null": {"branches": BR, "page": None, "areas": AREAS},
        "bad-rate": {"branches": BR, "requests_per_minute": 0, "areas": AREAS}, "bad-noareas": {"branches": BR, "requests_per_minute": 10},
        "bad-nobranches": {"areas": AREAS}, "bad-branch": {"branches": [{"key": "Bad Key"}], "areas": AREAS},
        "bad-branch-twice": {"branches": [{"key": "redimo"}, {"key": "redimo"}], "areas": AREAS}, "bad-unknown-key": {"branches": BR, "areas": AREAS, "page_size": 5},
-       "bad-leak-flag": {"branches": BR, "areas": {"clients": {"adapter": "synthetic", "leak_test": "yes"}}}}
+       "bad-leak-flag": {"branches": BR, "areas": {"clients": {"adapter": "synthetic", "leak_test": "yes"}}},
+       "bad-label-mail": {"branches": [{"key": "redimo", "label": "someone@example.org"}], "areas": AREAS},
+       "bad-label-url": {"branches": [{"key": "redimo", "label": "http://example.org"}], "areas": AREAS},
+       "bad-label-digits": {"branches": [{"key": "redimo", "label": "Branch 123456"}], "areas": AREAS}}
 if os.environ.get("EXTRA_CONFIG"):
     exec(open(os.environ["EXTRA_CONFIG"], encoding="utf-8").read())
 for n, b in bad.items():
@@ -130,8 +134,8 @@ python3 "$SRV" --config "$WORK/synth.json" --check > "$WORK/check.out" 2>&1; che
 for b in $(cat "$WORK/bad.list"); do python3 "$SRV" --config "$WORK/$b.json" --check > "$WORK/$b.out" 2>&1; check "configuration refused: $b" "$?" "2"; done
 if [ -f "$WORK/real.json" ]; then env -u NEXUS_SALES_TEST python3 "$SRV" --config "$WORK/real.json" --check > "$WORK/real-prod.out" 2>&1; check "a socket login of a private source is refused without the test variable" "$?|$(grep -c 'for the tests only' "$WORK/real-prod.out")" "2|1"; fi
 if [ -f "$WORK/prod-example.json" ]; then env -u NEXUS_SALES_TEST python3 "$SRV" --config "$WORK/prod-example.json" --check > "$WORK/prod-example.out" 2>&1; check "the production example configuration passes the check" "$?" "0"; fi
-for c in synth leak limit wait real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEASE="sales-test" python3 "$SRV" --config "$WORK/$c.json" > "$WORK/core-$c.log" 2>&1 & PIDS="$PIDS $!"; }; done
-st=0; for p in $SYNP $LEAKP $LIMP $WAITP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
+for c in synth leak limit wait page1 real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEASE="sales-test" python3 "$SRV" --config "$WORK/$c.json" > "$WORK/core-$c.log" 2>&1 & PIDS="$PIDS $!"; }; done
+st=0; for p in $SYNP $LEAKP $LIMP $WAITP $PAGEP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
 check "instances started" "$st" "0"
 
 # ---------- 3. unit tests, the API and the page script ----------

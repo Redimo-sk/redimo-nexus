@@ -10,7 +10,8 @@ a **cenníky so šablónami**. Každý záznam patrí do **vetvy** (portálu in�
 ## Zapnutie
 
 V `core.json`: `"modules": ["sales"]` a sekcia `"module_config": {"sales": {...}}` (príklad je v anglickom dokumente), v `console.json`:
-`"modules": ["sales"]`. **Vetvy sú číselník v konfigurácii (kľúč a názov): nová vetva je ďalší riadok v konfigurácii, kód sa nemení.** Prvá vetva
+`"modules": ["sales"]`. **Vetvy sú číselník v konfigurácii (kľúč a názov): nová vetva je ďalší riadok v konfigurácii, kód sa nemení.** Názov vetvy: písmená (aj s diakritikou), číslice, medzera a znaky `. , ( ) & / ' -`, najviac 60 znakov, bez dlhých čísel a adries; pri výstupe prejde aj
+maskami jadra. Prvá vetva
 je predvolená. Každá oblasť (`areas`) pomenúva **adaptér**. Repozitár dodáva `synthetic` (vymyslené údaje v skutočnom tvare všetkých trás) a
 `waiting` (oblasť, ktorej zdroj ešte nie je pripojený: prázdne zoznamy s udaným dôvodom, konzola ukáže „čaká na zdroj“). Inštalácia pridáva vlastné
 adaptéry v priečinku `core/private/sales/` (mimo tohto repozitára). Chybná sekcia zastaví štart a pomenuje problémy: neznáme kľúče, zlý typ,
@@ -36,7 +37,8 @@ zdvojený alebo chybný kľúč vetvy, neznáma oblasť či adaptér aj nastaven
 
 `live` (zdroj odpovedá), `waiting` (zdroj ešte nie je), `archive` (zdroj sa už nezbiera, ale čo zozbieral, sa číta), `unavailable`, `unsupported`,
 `unconfigured`. Adaptér ohlási stav vo `stats`: `{"state": "archive", "stopped_at": "RRRR-MM-DD", ...}`. Prehľad prevezme `stopped_at` len ak je to
-skutočný dátum v tomto tvare, inak `null`; poznámku konzoly skladá len z tohto poľa. Živá oblasť bez aktivity viac ako 30 dní sa v konzole označí
+skutočný dátum v tomto tvare, inak `null`; poznámku konzoly skladá len z tohto poľa. Adaptér môže pridať aj `"stop_reason"` z uzavretého zoznamu `base.STOP_REASONS` (`ceo_decision`, `source_stopped`); prehľad prenesie len hodnotu zo zoznamu
+(inak `null`) a len `ceo_decision` privedie poznámku k rozhodnutiu CEO. Živá oblasť bez aktivity viac ako 30 dní sa v konzole označí
 upozornením, archív nikdy.
 
 ## Adaptér
@@ -49,6 +51,6 @@ poradí, v akom filtruješ), `limit` uplatni sám, ohraničuj prácu jednej pož
 ## Trasy a skúšky
 
 Trasy sú pod `/api/v1/sales/` (zoznam je v anglickom dokumente), popis rozhrania vypíše `nexus_core.py --openapi --module sales`
-(`core/openapi-sales.json`). Skúšky: `core/tests/run_sales_test.sh [obraz] [priečinok s pymysql]` (zmluva trás, prístup, stránkovanie a kurzory,
+(`core/openapi-sales.json`). Stavy zmluvy: `draft`, `sent`, `signed`, `published` (zverejnené podmienky), `expired`, `terminated`, `unknown`. Skúšky: `core/tests/run_sales_test.sh [obraz] [priečinok s pymysql]` (zmluva trás, prístup, stránkovanie a kurzory,
 filtre, maskovanie, prehľad, rozpočet požiadaviek, odmietnuté konfigurácie, logy; jednotkové skúšky, statické kontroly konzoly a dymový test
 skriptu stránky `smoke_sales_view.mjs`).
