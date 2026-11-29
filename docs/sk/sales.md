@@ -29,7 +29,7 @@ zdvojený alebo chybný kľúč vetvy, neznáma oblasť či adaptér aj nastaven
 - **Zoznamy** majú kľúčové stránkovanie (štandardne 50, najviac 100 riadkov), `ETag` a vlastný rozpočet požiadaviek (429 s `Retry-After`). Kurzor je
   **viazaný na trasu, argument cesty a filtre**, pre ktoré vznikol; iný zoznam alebo iné filtre ho odmietnu (400). Hľadanie (`q`) sa odmietne, ak
   by text zmenili masky (adresa, tajomstvo).
-- **Prehľad** (`/sales/overview`) pýta oblasti postupne, oblasť, ktorá zlyhá, ostatné nezastaví; po 20 sekundách sa zvyšok ohlási ako nedostupný.
+- **Prehľad** (`/sales/overview`) pýta oblasti postupne, oblasť, ktorá zlyhá, ostatné nezastaví; po 20 sekundách sa zvyšok ohlási ako nedostupný. Každé volanie beží vo vlastnom daemon vlákne a naraz ich beží najviac 8; ďalšie sa nespustí a oblasť dostane dôvod `time_budget`.
   Počty podľa stavu a vetvy sú z uzavretých zoznamov (ostatné pod `other`).
 - **Audit:** čítanie detailu zapíše objekt a značku `sensitive`; hodnoty z odpovedí sa do auditu nikdy nezapisujú.
 
@@ -37,8 +37,8 @@ zdvojený alebo chybný kľúč vetvy, neznáma oblasť či adaptér aj nastaven
 
 `live` (zdroj odpovedá), `waiting` (zdroj ešte nie je), `archive` (zdroj sa už nezbiera, ale čo zozbieral, sa číta), `unavailable`, `unsupported`,
 `unconfigured`. Adaptér ohlási stav vo `stats`: `{"state": "archive", "stopped_at": "RRRR-MM-DD", ...}`. Prehľad prevezme `stopped_at` len ak je to
-skutočný dátum v tomto tvare, inak `null`; poznámku konzoly skladá len z tohto poľa. Adaptér môže pridať aj `"stop_reason"` z uzavretého zoznamu `base.STOP_REASONS` (`ceo_decision`, `source_stopped`); prehľad prenesie len hodnotu zo zoznamu
-(inak `null`) a len `ceo_decision` privedie poznámku k rozhodnutiu CEO. Živá oblasť bez aktivity viac ako 30 dní sa v konzole označí
+skutočný dátum v tomto tvare, inak `null`; dátum poznámky konzola berie len z tohto poľa. Adaptér môže pridať aj `"stop_reason"` z uzavretého zoznamu `base.STOP_REASONS` (`ceo_decision`, `source_stopped`); prehľad prenesie len hodnotu zo zoznamu
+(inak `null`) a `stop_reason` určuje, či poznámka spomenie rozhodnutie CEO: len `ceo_decision` ho spomenie, inak je to všeobecná poznámka s dátumom. Živá oblasť bez aktivity viac ako 30 dní sa v konzole označí
 upozornením, archív nikdy.
 
 ## Adaptér
