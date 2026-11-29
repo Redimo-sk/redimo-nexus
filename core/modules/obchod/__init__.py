@@ -12,7 +12,10 @@ import sys
 
 from . import base, masking, routes as _routes, shapes, synthetic  # noqa: F401
 
-sys.modules.setdefault("nexus_business", sys.modules[__name__])  # the private adapters import it under this short name
+# the private adapters import the package under a short name; the submodules must be the same objects (one class per exception and type)
+sys.modules.setdefault("nexus_business", sys.modules[__name__])
+for _n in ("base", "masking", "shapes", "synthetic"):
+    sys.modules.setdefault("nexus_business." + _n, sys.modules[__name__ + "." + _n])
 
 ADAPTERS = {"synthetic": synthetic.SyntheticProvider}
 _STATE = {}
