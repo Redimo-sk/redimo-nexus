@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+"""Generic provider interfaces of the module sales (the business agenda) of the Core API.
+
+An area (clients, opportunities, offers, orders, contracts, prices) is a set of read operations. An adapter implements them for one
+concrete source. The core knows only these interfaces: it never learns what stands behind them (database, file, remote
+service). Every operation returns a Result; nothing here can write.
+"""
+
+
+class Result:
+    """What an operation returns: the data, the position of the next page, and where and when it was read."""
+    __slots__ = ("data", "next_pos", "measured_at", "source", "reason")
+
+    def __init__(self, data, next_pos=None, measured_at=None, source=None, reason=None):
+        self.data, self.next_pos, self.measured_at, self.source, self.reason = data, next_pos, measured_at, source, reason
+
+
+class ProviderError(Exception):
+    """The source is not available (the core answers 503, retryable)."""
+
+
+class NotFound(Exception):
+    """No such record, or the caller must not see it (the core answers 404)."""
+
+
+class Unsupported(Exception):
+    """The adapter does not offer this operation (the core answers 404 not_found)."""
+
+
+class Keep(str):
+    """Kept so that adapters written against the earlier interface still import: the sales module masks a Keep like every other text
+    (it shows no address of ours), so marking a text gives it no exception."""
+    __slots__ = ()
+
+
+# area -> operations a provider may offer (the route table in routes.py calls exactly these). "stats" is the cheap summary the overview uses.
+MODULES = {
+    "clients": ("clients", "client", "stats"),
+    "opportunities": ("opportunities", "opportunity", "stats"),
+    "offers": ("offers", "offer", "offer_versions", "stats"),
+    "orders": ("orders", "order", "stats"),
+    "contracts": ("contracts", "contract", "stats"),
+    "prices": ("price_lists", "price_items", "templates", "stats"),
+}
+
+# states of an area as the overview reports them (archive: the source no longer collects, what it collected can still be read)
+AREA_STATES = ("live", "waiting", "archive", "unavailable", "unsupported")
+# the reasons an answer may give (a closed list: the core never passes on a free text of an adapter)
+REASONS = frozenset(("waiting_for_source", "source_unavailable", "adapter_error", "time_budget"))
+
+
+class Provider:
+    """Base of every adapter. Operations that an adapter does not define raise Unsupported."""
+    module = ""
+
+    def __init__(self, core, app, cfg):
+        self.core, self.app, self.cfg = core, app, cfg
+
+    def __getattr__(self, name):
+        if any(name in ops for ops in MODULES.values()):
+            def missing(*a, **k):
+                raise Unsupported(name)
+            return missing
+        raise AttributeError(name)
+
+
+def keyset_page(rows, limit, key):
+    """rows were fetched with LIMIT limit+1 ordered by `key` (descending); returns the page and the next position."""
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return rows, ([rows[-1][key]] if more and rows else None)
+
+
+def int_pos(pos):
+    """A cursor position that must be one integer (otherwise the cursor is refused as invalid)."""
+    if pos is None:
+        return None
+    if not (isinstance(pos, list) and len(pos) == 1 and isinstance(pos[0], int) and not isinstance(pos[0], bool) and 0 <= pos[0] < 10 ** 18):
+        raise ValueError("bad cursor")
+    return pos[0]
