@@ -694,6 +694,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if bad:
                 self.close_connection = True
                 return self.error_json(bad[0], bad[1], bad[2])
+            if self.body_length:  # only logout reads a body: a connection that carried one is never reused
+                self.close_connection = True
             if len(self.path) > 2048:
                 self.close_connection = True
                 return self.error_json(414, "invalid_request", "address too long")

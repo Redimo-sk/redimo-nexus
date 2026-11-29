@@ -354,6 +354,9 @@ class ConsoleTest(unittest.TestCase):
             (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: -1\r\n\r\n", b" 400 "),
             (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: 1e3\r\n\r\n", b" 400 "),
             (b"GET /nexus/healthz HTTP/1.1\r\n" + host + b"Content-Length: 4\r\n\r\nabcd", b" 413 "),
+            # refused before the body is read (cross-site logout, unknown path): the connection still ends after one answer
+            (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: 4\r\n\r\nabcd", b" 403 "),
+            (b"POST /elsewhere HTTP/1.1\r\n" + host + b"Content-Length: 4\r\n\r\nabcd", b" 404 "),
         ]
         for req, status in cases:
             out = self.raw(req)  # returns only when the server closes the connection
