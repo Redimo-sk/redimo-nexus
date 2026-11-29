@@ -24,7 +24,8 @@ PRE_CUT = MAX_TEXT * 10  # a longer text is first cut here (far beyond what is s
 KEY_RX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:\-]{0,%d}" % (MAX_KEY - 1))
 # A candidate for an IPv6 address: a run of hex digits, colons and dots that holds a colon and starts a word. Only what the standard library accepts as
 # an IPv6 address is masked: :: ::1 1:: fe80::1 2001:db8::7 ::ffff:192.0.2.1 and the full form. A time (12:30:00), a MAC address, a version or a
-# text with a double colon (std::string) is not.
+# text with a double colon (std::string) is not. A full stop after an address and the text after it (2001:db8::7.example, fe80::1.local) stay outside
+# the address: the longest start of the candidate that is an address is masked (an address is 45 characters at most, so the work is bounded).
 V6_CANDIDATE = re.compile(r"(?<![0-9A-Za-z_:.])[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*")
 IPV4 = re.compile(r"(?<![0-9.])(?:(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})(?![0-9])")
 
@@ -47,12 +48,18 @@ class Refused(Exception):
 
 def _v6(m):
     cand = m.group(0)
-    body = cand.rstrip(".")  # a full stop that ends a sentence is not a part of the address
-    try:
-        ipaddress.IPv6Address(body)
-    except ValueError:
-        return cand
-    return "[ip]" + cand[len(body):]
+    # the whole candidate first, then every start of it that ends before a full stop (the stop of a sentence, a domain after the address, a version)
+    ends = ([len(cand)] if len(cand) <= 45 else []) + [i for i in range(min(len(cand) - 1, 45), 0, -1) if cand[i] == "."]
+    for end in ends:
+        body = cand[:end]
+        if ":" not in body:
+            continue
+        try:
+            ipaddress.IPv6Address(body)
+        except ValueError:
+            continue
+        return "[ip]" + cand[end:]
+    return cand
 
 
 def mask_addresses(s):

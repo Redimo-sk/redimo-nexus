@@ -333,13 +333,17 @@ class Ipv6Test(unittest.TestCase):
     def test_every_form_of_an_address_is_masked(self):
         for text, want in (("::", "[ip]"), ("::1", "[ip]"), ("1::", "[ip]"), ("fe80::1", "[ip]"), ("2001:db8::7", "[ip]"), ("::ffff:192.0.2.1", "[ip]"),
                            ("2001:db8:0:0:0:0:0:7", "[ip]"), ("address 2001:db8::7.", "address [ip]."), ("from :: to ::1", "from [ip] to [ip]"), ("(::)", "([ip])"),
-                           ("192.0.2.77:8080", "[ip]:8080")):
+                           ("192.0.2.77:8080", "[ip]:8080"), ("2001:db8::7.example", "[ip].example"), ("fe80::1.local", "[ip].local"),
+                           ("::ffff:192.0.2.1.example", "[ip].example"), ("see 2001:db8::7.example.org now", "see [ip].example.org now"), ("2001:db8::7.5", "[ip].5")):
             self.assertEqual(self.masked(text), want, text)
 
     def test_times_versions_and_text_are_left_alone(self):
         for text in ("12:30:00", "18:00:00.000", "1.2.3", "v1.2.3-4", "aa:bb:cc:dd:ee:ff", "std::string", "Namespace::Name", "2026-11-29T18:00:00.000Z",
                      "pc1-99f8e798335ef548", "Example: web", "10:5", "a:b", "Ratio 3:2 of 4:1"):
             self.assertEqual(self.masked(text), text, text)
+
+    def test_a_long_run_is_left_alone(self):
+        self.assertNotIn("[ip]", self.masked("ab." * 700 + ":x"))
 
     def test_has_address(self):
         for yes in ("::", "192.0.2.77", "2001:db8::7", "x 1:: y"):
@@ -473,6 +477,59 @@ class SlowAdapterTest(unittest.TestCase):
         self.assertEqual(PKG.call_within(lambda: time.sleep(0.5), 0.05), ("late", None))
         self.assertEqual(PKG._STUCK["n"], 1)
         time.sleep(0.7)
+        self.assertEqual(PKG._STUCK["n"], 0)
+
+
+class ConcurrentCallsTest(unittest.TestCase):
+    def test_at_most_eight_calls_run_at_once_and_the_places_come_back(self):
+        import threading
+        import time
+        self.assertEqual(PKG._STUCK["n"], 0)
+        gate = threading.Event()
+        lock = threading.Lock()
+        seen = {"started": 0, "running": 0, "peak": 0}
+        results = []
+
+        def blocking():
+            with lock:
+                seen["started"] += 1
+                seen["running"] += 1
+                seen["peak"] = max(seen["peak"], seen["running"])
+            gate.wait(10)
+            with lock:
+                seen["running"] -= 1
+            return "done"
+
+        def caller():
+            r = PKG.call_within(blocking, 0.5)
+            with lock:
+                results.append(r[0])
+
+        callers = [threading.Thread(target=caller) for _ in range(20)]
+        for c in callers:
+            c.start()
+        for c in callers:
+            c.join(5)
+        try:
+            self.assertEqual(len(results), 20)
+            self.assertEqual((results.count("late"), results.count("busy")), (8, 12))
+            self.assertEqual(seen["started"], 8)
+            self.assertLessEqual(seen["peak"], 8)
+            self.assertEqual(PKG._STUCK["n"], 8)
+        finally:
+            gate.set()
+        for _ in range(100):
+            if PKG._STUCK["n"] == 0:
+                break
+            time.sleep(0.05)
+        self.assertEqual(PKG._STUCK["n"], 0)
+        self.assertEqual(PKG.call_within(lambda: 5, 1), ("ok", 5))
+
+    def test_a_thread_that_cannot_start_gives_its_place_back(self):
+        import threading
+        from unittest import mock
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
+            self.assertEqual(PKG.call_within(lambda: 1, 1), ("busy", None))
         self.assertEqual(PKG._STUCK["n"], 0)
 
 
