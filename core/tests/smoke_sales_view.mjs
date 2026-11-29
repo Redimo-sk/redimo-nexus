@@ -93,7 +93,8 @@ function makeCtx(inst, opts = {}) {
     const res = await fetch("http://127.0.0.1:" + PORTS[inst] + "/api/v1" + url, { headers: { Authorization: "Bearer " + TOKENS.ceo } });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body) throw Object.assign(new Error("http " + res.status), { status: res.status, url });
-    return { data: body.data, page: body.page, meta: body.meta };
+    const out = { data: body.data, page: body.page, meta: body.meta };
+    return opts.patch ? opts.patch(url, out) || out : out;
   };
   return { log, ctx: { api, t, has, fmt, h, ui, locale: () => "sk", announce() {} } };
 }
@@ -150,7 +151,7 @@ check("the overview has a row for each of the six areas", ["clients", "opportuni
 check("the overview has a column for each branch", ov.text.includes("Redimo") && ov.text.includes("Arealis"));
 const warn = ov.find((e) => e.tag === "ul" && e.attrs.role === "status").flatMap((u) => u.kids);
 check("the overview warns about a source quiet for more than 30 days (here the contracts only)", warn.length === 1 && warn[0].text.includes(cats("sales.area.contracts")), warn.map((w) => w.text));
-const archive = cats("sales.archive_note", { date: "2026-11-22" });
+const archive = cats("sales.archive_note_ceo", { date: "2026-11-22" });
 check("the overview shows the archive with the date taken from the answer", ov.text.includes(archive) && ov.text.includes(cats("sales.code.state.archive")), ov.text.slice(0, 300));
 const later = await render(loadModule("2027-06-01T12:00:00Z"), "overview", "synth");
 const laterWarn = later.box.find((e) => e.tag === "ul" && e.attrs.role === "status").flatMap((u) => u.kids);
@@ -262,6 +263,33 @@ for (const v of VIEWS) {
 {
   const { box } = await render(def, "orders", "wait");
   check("an area that waits for its source says so instead of failing", box.text.includes(cats("sales.waiting_source")) && alerts(box) === 0);
+}
+
+// ---- an archive whose adapter names no reason does not attribute the stop to the CEO
+{
+  const strip = (u, out) => { if (u === "/sales/overview") out.data.areas.forEach((a) => { if (a.area === "opportunities") a.stop_reason = null; }); };
+  const { box } = await render(def, "opportunities", "synth", { patch: strip });
+  check("an archive without a stated reason shows its date and does not name the CEO", box.text.includes(cats("sales.archive_note", { date: "2026-11-22" })) && !box.text.includes("CEO"), box.text.slice(0, 200));
+}
+
+// ---- the tables under a detail are paged too (an installation may page by one record)
+{
+  const { box } = await render(def, "offers", "page1");
+  await box.find((e) => e.tag === "button" && e.attrs.class === "nx-linkbtn")[0].on.click();
+  const detail = box.find((e) => e.attrs["aria-live"] === "polite")[0];
+  const moreBtn = () => detail.find((e) => e.tag === "button" && e.attrs.class === "sa-more");
+  const lines = () => detail.find((e) => e.attrs.class === "sa-sources")[0].kids.length;
+  check("the versions of an offer show one page and offer the next", moreBtn().length === 1 && lines() === 1, [moreBtn().length, lines()]);
+  await moreBtn()[0].on.click();
+  check("the next page of the versions is added with its own time and source", moreBtn().length === 0 && lines() === 2, [moreBtn().length, lines()]);
+}
+{
+  const { box } = await render(def, "prices", "page1");
+  await box.find((e) => e.tag === "button" && e.attrs.class === "nx-linkbtn")[0].on.click();
+  const detail = box.find((e) => e.attrs["aria-live"] === "polite")[0];
+  for (let i = 0; i < 2; i += 1) await detail.find((e) => e.tag === "button" && e.attrs.class === "sa-more")[0].on.click();
+  const lines = detail.find((e) => e.attrs.class === "sa-sources")[0].kids.length;
+  check("the items of a price list come page after page, a source line for each", detail.text.includes("project-package") && lines === 3, [lines, detail.text.slice(0, 200)]);
 }
 
 console.log("smoke checks of the page script: %d ok, %d failed", okN, badN);
