@@ -1,0 +1,556 @@
+{
+ "attribution": "REDIMO design manual – Ing. Mgr. Milan Pleško – REDIMO",
+ "files": [
+  {
+   "path": "assets/kurzor-sklo-akcia.svg",
+   "sha256": "3e7319b466d68e6aabb3df9932b89d34aa0ae106374115a0a5fde6b9ff393630",
+   "source": "/obraz/redimo-vyvoj/kurzor-sklo-akcia.svg",
+   "source_sha256": "3e7319b466d68e6aabb3df9932b89d34aa0ae106374115a0a5fde6b9ff393630",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/kurzor-sklo.svg",
+   "sha256": "330e9c6497a5691107a7204f296bb46a7c04cf0bf2c6ed65a2ad826e61f3a0e3",
+   "source": "/obraz/redimo-vyvoj/kurzor-sklo.svg",
+   "source_sha256": "330e9c6497a5691107a7204f296bb46a7c04cf0bf2c6ed65a2ad826e61f3a0e3",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/opticke-pasmo.svg",
+   "sha256": "4ebfb417cafcfd7528b9f9daf59d87199e6ffddb9f7cbd1267a4466b3cc5abc0",
+   "source": "/obraz/redimo-vyvoj/opticke-pasmo.svg",
+   "source_sha256": "4ebfb417cafcfd7528b9f9daf59d87199e6ffddb9f7cbd1267a4466b3cc5abc0",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/opticke-vlakna-svetle-v3.webp",
+   "sha256": "73181ae25350c3ab3a4ce179f64a34faf775ae8de0546433fab8d451f4b609e8",
+   "source": "/obraz/redimo-vyvoj/opticke-vlakna-svetle-v3.webp",
+   "source_sha256": "73181ae25350c3ab3a4ce179f64a34faf775ae8de0546433fab8d451f4b609e8",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/opticke-vlakna-v3.webp",
+   "sha256": "fac6b840aeed774d92f7945c76a6247f04ff79e9f2bd8fbf39a0dc7fac333944",
+   "source": "/obraz/redimo-vyvoj/opticke-vlakna-v3.webp",
+   "source_sha256": "fac6b840aeed774d92f7945c76a6247f04ff79e9f2bd8fbf39a0dc7fac333944",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/redimo-nazov-svetly.svg",
+   "sha256": "440cf97e7f6bfe4a60c39e613c715c71d19e970cce7bd246ea575955f2b2d9d9",
+   "source": "/obraz/redimo-vyvoj/redimo-nazov-svetly.svg",
+   "source_sha256": "440cf97e7f6bfe4a60c39e613c715c71d19e970cce7bd246ea575955f2b2d9d9",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/redimo-nazov-tmavy.svg",
+   "sha256": "1e0ed3edd0d177bb3f5a3a1a6098a784de6400c53d3e9caa6ed89b50058e780c",
+   "source": "/obraz/redimo-vyvoj/redimo-nazov-tmavy.svg",
+   "source_sha256": "1e0ed3edd0d177bb3f5a3a1a6098a784de6400c53d3e9caa6ed89b50058e780c",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/redimo-znak.webp",
+   "sha256": "61165e04ed783aa4168fbcadf64cfc0b25331b326221c03aefe32d98d0c9e26a",
+   "source": "/obraz/redimo-vyvoj/redimo-znak.webp",
+   "source_sha256": "61165e04ed783aa4168fbcadf64cfc0b25331b326221c03aefe32d98d0c9e26a",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-den-tien.webp",
+   "sha256": "ba136389b4ddf59a9068180ffedf7ead76498664b3f997b968c299755887e2db",
+   "source": "/obraz/redimo-vyvoj/sosovka-den-tien.webp",
+   "source_sha256": "ba136389b4ddf59a9068180ffedf7ead76498664b3f997b968c299755887e2db",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-den.webp",
+   "sha256": "5034f7e96a3bcfa2472af55d6d502084d29272a98aa8da0eb6ea33fa98fe20f1",
+   "source": "/obraz/redimo-vyvoj/sosovka-den.webp",
+   "source_sha256": "5034f7e96a3bcfa2472af55d6d502084d29272a98aa8da0eb6ea33fa98fe20f1",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-mala-den-tien.webp",
+   "sha256": "fae5242282ed536f4ca567b5e8689c6bc75faf90a8d6d00ed4e5181c098c839d",
+   "source": "/obraz/redimo-vyvoj/sosovka-mala-den-tien.webp",
+   "source_sha256": "fae5242282ed536f4ca567b5e8689c6bc75faf90a8d6d00ed4e5181c098c839d",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-mala-den.webp",
+   "sha256": "38ffa1406d0d94bf38092c392a101687cb9b8264672ab16d04eba87419942b9b",
+   "source": "/obraz/redimo-vyvoj/sosovka-mala-den.webp",
+   "source_sha256": "38ffa1406d0d94bf38092c392a101687cb9b8264672ab16d04eba87419942b9b",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-mala-noc-tien.webp",
+   "sha256": "938719ec529e2c1584dcdcc17f6767a4c246bd57d1705852c2f57c4eca0a96a6",
+   "source": "/obraz/redimo-vyvoj/sosovka-mala-noc-tien.webp",
+   "source_sha256": "938719ec529e2c1584dcdcc17f6767a4c246bd57d1705852c2f57c4eca0a96a6",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-mala-noc.webp",
+   "sha256": "1df0203233a64a22f3a5d81b7f906b99f9b9d94ac1eb3ca3ef3c286cc53f065f",
+   "source": "/obraz/redimo-vyvoj/sosovka-mala-noc.webp",
+   "source_sha256": "1df0203233a64a22f3a5d81b7f906b99f9b9d94ac1eb3ca3ef3c286cc53f065f",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-noc-tien.webp",
+   "sha256": "2ebccdd510cd487d798e650fec47dc925f5d0705d14684c256e65714f135bdca",
+   "source": "/obraz/redimo-vyvoj/sosovka-noc-tien.webp",
+   "source_sha256": "2ebccdd510cd487d798e650fec47dc925f5d0705d14684c256e65714f135bdca",
+   "transform": "copy"
+  },
+  {
+   "path": "assets/sosovka-noc.webp",
+   "sha256": "cb8acf41863ca2e6c823cec302e85bea46743819ce4808301ebd2b2f6a344b53",
+   "source": "/obraz/redimo-vyvoj/sosovka-noc.webp",
+   "source_sha256": "cb8acf41863ca2e6c823cec302e85bea46743819ce4808301ebd2b2f6a344b53",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/OFL-InstrumentSans.txt",
+   "sha256": "9e27a72ed30eb49a08678f6a5d6ed98ec7ba5368f541637ee0683ec9134ef966",
+   "source": "/obraz/redimo-vyvoj/pismo/OFL-InstrumentSans.txt",
+   "source_sha256": "9e27a72ed30eb49a08678f6a5d6ed98ec7ba5368f541637ee0683ec9134ef966",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/instrument-sans-latin-italic.woff2",
+   "sha256": "75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83",
+   "source": "/obraz/redimo-vyvoj/pismo/instrument-sans-latin-italic.woff2",
+   "source_sha256": "75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/instrument-sans-latin.woff2",
+   "sha256": "bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c",
+   "source": "/obraz/redimo-vyvoj/pismo/instrument-sans-latin.woff2",
+   "source_sha256": "bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-400-normal.obahsSVq.woff2",
+   "sha256": "f0bb586459ce8f09b238285040f17e3e9e9538b2c5a7aae0775194e33c36c3c3",
+   "source": "/_astro/inter-cyrillic-400-normal.obahsSVq.woff2",
+   "source_sha256": "f0bb586459ce8f09b238285040f17e3e9e9538b2c5a7aae0775194e33c36c3c3",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-500-normal.BasfLYem.woff2",
+   "sha256": "b77a86ec16aadc157f4a99e8898d71cd75ea264753d9bdf13f962f8c3988cbb0",
+   "source": "/_astro/inter-cyrillic-500-normal.BasfLYem.woff2",
+   "source_sha256": "b77a86ec16aadc157f4a99e8898d71cd75ea264753d9bdf13f962f8c3988cbb0",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-600-normal.CWCymEST.woff2",
+   "sha256": "6c2a37f82a676bcd441b735e4e2cda4edb8873a059ab9c362a84f0711f257041",
+   "source": "/_astro/inter-cyrillic-600-normal.CWCymEST.woff2",
+   "source_sha256": "6c2a37f82a676bcd441b735e4e2cda4edb8873a059ab9c362a84f0711f257041",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-700-normal.CjBOestx.woff2",
+   "sha256": "5917871d3cc970d8ce195101cbf65c1f68ec948022eb6070030342bb7edfb3bb",
+   "source": "/_astro/inter-cyrillic-700-normal.CjBOestx.woff2",
+   "source_sha256": "5917871d3cc970d8ce195101cbf65c1f68ec948022eb6070030342bb7edfb3bb",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-900-normal.CjyCg421.woff2",
+   "sha256": "b077cd77ee8e020e7abee610cdd384f31443257ebd921077646b1239421635ae",
+   "source": "/_astro/inter-cyrillic-900-normal.CjyCg421.woff2",
+   "source_sha256": "b077cd77ee8e020e7abee610cdd384f31443257ebd921077646b1239421635ae",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-ext-400-normal.BQZuk6qB.woff2",
+   "sha256": "ef572f9187a8be018d9d9c2c6b77c1f6cb2af4199f02fc16c292ea10ab25a2cc",
+   "source": "/_astro/inter-cyrillic-ext-400-normal.BQZuk6qB.woff2",
+   "source_sha256": "ef572f9187a8be018d9d9c2c6b77c1f6cb2af4199f02fc16c292ea10ab25a2cc",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-ext-500-normal.B0yAr1jD.woff2",
+   "sha256": "1c2db92d3cd9b237ca7c9c07af556d542f28ded1db54cd4382cf776501c5291f",
+   "source": "/_astro/inter-cyrillic-ext-500-normal.B0yAr1jD.woff2",
+   "source_sha256": "1c2db92d3cd9b237ca7c9c07af556d542f28ded1db54cd4382cf776501c5291f",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-ext-600-normal.Dfes3d0z.woff2",
+   "sha256": "509fca9c59564f9a846fa69bc647f9b050fc11abf1c9f6f3da71fb2d5ed425bd",
+   "source": "/_astro/inter-cyrillic-ext-600-normal.Dfes3d0z.woff2",
+   "source_sha256": "509fca9c59564f9a846fa69bc647f9b050fc11abf1c9f6f3da71fb2d5ed425bd",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-ext-700-normal.BjwYoWNd.woff2",
+   "sha256": "a46b99781170971e2c99a87ff7ee9f5cf90a9dfcd18175e1be6300201d030123",
+   "source": "/_astro/inter-cyrillic-ext-700-normal.BjwYoWNd.woff2",
+   "source_sha256": "a46b99781170971e2c99a87ff7ee9f5cf90a9dfcd18175e1be6300201d030123",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-cyrillic-ext-900-normal.buRuWz4h.woff2",
+   "sha256": "bab6fa98dec970eb67cd74cf7c9da3c18eb924eb381314544b5da2448b789e81",
+   "source": "/_astro/inter-cyrillic-ext-900-normal.buRuWz4h.woff2",
+   "source_sha256": "bab6fa98dec970eb67cd74cf7c9da3c18eb924eb381314544b5da2448b789e81",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-400-normal.B4URO6DV.woff2",
+   "sha256": "c15ddd00a9927b56f5c655a41f976f79bd848a20cce91fc14227751872a1cc27",
+   "source": "/_astro/inter-greek-400-normal.B4URO6DV.woff2",
+   "source_sha256": "c15ddd00a9927b56f5c655a41f976f79bd848a20cce91fc14227751872a1cc27",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-500-normal.BIZE56-Y.woff2",
+   "sha256": "cc197d79d33a3615a047baae85f4d1957f6f98b8898313658e160b1d519b1b6f",
+   "source": "/_astro/inter-greek-500-normal.BIZE56-Y.woff2",
+   "source_sha256": "cc197d79d33a3615a047baae85f4d1957f6f98b8898313658e160b1d519b1b6f",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-600-normal.plRanbMR.woff2",
+   "sha256": "9c5a897f9d9fcfe60d90631d766ae62b4bf1edd76633fa7a4b2f8c87e036789b",
+   "source": "/_astro/inter-greek-600-normal.plRanbMR.woff2",
+   "source_sha256": "9c5a897f9d9fcfe60d90631d766ae62b4bf1edd76633fa7a4b2f8c87e036789b",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-700-normal.C3JjAnD8.woff2",
+   "sha256": "737c6c91cd60372d30e6540096ada83c89c9b4613cd7472e3366bf2e07ad99f1",
+   "source": "/_astro/inter-greek-700-normal.C3JjAnD8.woff2",
+   "source_sha256": "737c6c91cd60372d30e6540096ada83c89c9b4613cd7472e3366bf2e07ad99f1",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-900-normal.Clii5heL.woff2",
+   "sha256": "b247a595e1774ac8274daad7061f6e2f4638a1f3ab73a89afcf4fef1a2e1a2e5",
+   "source": "/_astro/inter-greek-900-normal.Clii5heL.woff2",
+   "source_sha256": "b247a595e1774ac8274daad7061f6e2f4638a1f3ab73a89afcf4fef1a2e1a2e5",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-ext-400-normal.DGGRlc-M.woff2",
+   "sha256": "eadedd9e13c2582430a9fb1519eb86152fdabb483a6f66d90f8d8a52e977a1b7",
+   "source": "/_astro/inter-greek-ext-400-normal.DGGRlc-M.woff2",
+   "source_sha256": "eadedd9e13c2582430a9fb1519eb86152fdabb483a6f66d90f8d8a52e977a1b7",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-ext-500-normal.C4iEst2y.woff2",
+   "sha256": "75a9ec9383a3b7a7bf7cfb94f64edf38d9cfdc5f7ffa0cbed2733627a6e4426d",
+   "source": "/_astro/inter-greek-ext-500-normal.C4iEst2y.woff2",
+   "source_sha256": "75a9ec9383a3b7a7bf7cfb94f64edf38d9cfdc5f7ffa0cbed2733627a6e4426d",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-ext-600-normal.DRtmH8MT.woff2",
+   "sha256": "399f94d75aa73403e40e2353e8c0cc75c38f7362a6ca263b3b02d9723157ffe5",
+   "source": "/_astro/inter-greek-ext-600-normal.DRtmH8MT.woff2",
+   "source_sha256": "399f94d75aa73403e40e2353e8c0cc75c38f7362a6ca263b3b02d9723157ffe5",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-ext-700-normal.qfdV9bQt.woff2",
+   "sha256": "b7b2732ebc981b30a5463ffc850407649dba41e625aee124cc63293da4547629",
+   "source": "/_astro/inter-greek-ext-700-normal.qfdV9bQt.woff2",
+   "source_sha256": "b7b2732ebc981b30a5463ffc850407649dba41e625aee124cc63293da4547629",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-greek-ext-900-normal.voj7phVX.woff2",
+   "sha256": "0a5995a6b462e34fa2663f4d8dad1684d2b55eb28999b2bc85274cd055f498e5",
+   "source": "/_astro/inter-greek-ext-900-normal.voj7phVX.woff2",
+   "source_sha256": "0a5995a6b462e34fa2663f4d8dad1684d2b55eb28999b2bc85274cd055f498e5",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-400-normal.C38fXH4l.woff2",
+   "sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc",
+   "source": "/_astro/inter-latin-400-normal.C38fXH4l.woff2",
+   "source_sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-500-normal.Cerq10X2.woff2",
+   "sha256": "f3779f1efccc4bdcdf9c0a02ab95bf6bd092ed09c48c08cedc725889edd1d19f",
+   "source": "/_astro/inter-latin-500-normal.Cerq10X2.woff2",
+   "source_sha256": "f3779f1efccc4bdcdf9c0a02ab95bf6bd092ed09c48c08cedc725889edd1d19f",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-600-normal.LgqL8muc.woff2",
+   "sha256": "f9a06e79cd3a2a20951c0f0e28f66dd0e6d3fda73911d640a2125c8fcb78f21a",
+   "source": "/_astro/inter-latin-600-normal.LgqL8muc.woff2",
+   "source_sha256": "f9a06e79cd3a2a20951c0f0e28f66dd0e6d3fda73911d640a2125c8fcb78f21a",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-700-normal.Yt3aPRUw.woff2",
+   "sha256": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491",
+   "source": "/_astro/inter-latin-700-normal.Yt3aPRUw.woff2",
+   "source_sha256": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-900-normal.D4nM5aha.woff2",
+   "sha256": "d5c0ed7b8b5dde97d48b97947d740bbd8ad3ba9f2c5cc6b8280f16acba2d828e",
+   "source": "/_astro/inter-latin-900-normal.D4nM5aha.woff2",
+   "source_sha256": "d5c0ed7b8b5dde97d48b97947d740bbd8ad3ba9f2c5cc6b8280f16acba2d828e",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-ext-400-normal.C1nco2VV.woff2",
+   "sha256": "6744a7f509ebc6ab220a6cd4ea77e898adf014f03d88dcda5d45d8a9feefb4e9",
+   "source": "/_astro/inter-latin-ext-400-normal.C1nco2VV.woff2",
+   "source_sha256": "6744a7f509ebc6ab220a6cd4ea77e898adf014f03d88dcda5d45d8a9feefb4e9",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-ext-500-normal.CV4jyFjo.woff2",
+   "sha256": "2c6fbc42d315528beb06c1096df45487bf4186c4b78b8111d12c9c951f8acca2",
+   "source": "/_astro/inter-latin-ext-500-normal.CV4jyFjo.woff2",
+   "source_sha256": "2c6fbc42d315528beb06c1096df45487bf4186c4b78b8111d12c9c951f8acca2",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-ext-600-normal.D2bJ5OIk.woff2",
+   "sha256": "e4bdf67b0cd15ca9e184509275be95db942195d3cc2b17f6a0452f2adf75d0bf",
+   "source": "/_astro/inter-latin-ext-600-normal.D2bJ5OIk.woff2",
+   "source_sha256": "e4bdf67b0cd15ca9e184509275be95db942195d3cc2b17f6a0452f2adf75d0bf",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-ext-700-normal.Ca8adRJv.woff2",
+   "sha256": "143f9504f1377012aa3e39c90c4354ef429cb0494b9ac0e1437f1a81e5412236",
+   "source": "/_astro/inter-latin-ext-700-normal.Ca8adRJv.woff2",
+   "source_sha256": "143f9504f1377012aa3e39c90c4354ef429cb0494b9ac0e1437f1a81e5412236",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-latin-ext-900-normal.ty8Tfvw5.woff2",
+   "sha256": "de536299a1eeca46fe494787380486ec890627e0d50e1be18ef6001cbd1e5105",
+   "source": "/_astro/inter-latin-ext-900-normal.ty8Tfvw5.woff2",
+   "source_sha256": "de536299a1eeca46fe494787380486ec890627e0d50e1be18ef6001cbd1e5105",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-vietnamese-400-normal.DMkecbls.woff2",
+   "sha256": "547ad9fdaeb0ae43487f4b8a02e47c36553c0c0cb73c8aa98f93b7b615f6b55d",
+   "source": "/_astro/inter-vietnamese-400-normal.DMkecbls.woff2",
+   "source_sha256": "547ad9fdaeb0ae43487f4b8a02e47c36553c0c0cb73c8aa98f93b7b615f6b55d",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-vietnamese-500-normal.DOriooB6.woff2",
+   "sha256": "44e36aa5a8f12130029a29bb0e6695d0262b67446ce321e878b1fb56162b5de6",
+   "source": "/_astro/inter-vietnamese-500-normal.DOriooB6.woff2",
+   "source_sha256": "44e36aa5a8f12130029a29bb0e6695d0262b67446ce321e878b1fb56162b5de6",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-vietnamese-600-normal.Cc8MFFhd.woff2",
+   "sha256": "1aeb94ae9db052a4a2fe6f3046f928cff1fdbd7abdf870a9a01c13cae6faeba5",
+   "source": "/_astro/inter-vietnamese-600-normal.Cc8MFFhd.woff2",
+   "source_sha256": "1aeb94ae9db052a4a2fe6f3046f928cff1fdbd7abdf870a9a01c13cae6faeba5",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-vietnamese-700-normal.DlLaEgI2.woff2",
+   "sha256": "5fafa3829a16d9ea5ac3a67c51e54186353122790b604a3e361f96cab188da8b",
+   "source": "/_astro/inter-vietnamese-700-normal.DlLaEgI2.woff2",
+   "source_sha256": "5fafa3829a16d9ea5ac3a67c51e54186353122790b604a3e361f96cab188da8b",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/inter-vietnamese-900-normal.C4P836tE.woff2",
+   "sha256": "885b386e9391ec4856c6dc78fff64ecaae1b9995a4b766a6900d6fb3b0d6744d",
+   "source": "/_astro/inter-vietnamese-900-normal.C4P836tE.woff2",
+   "source_sha256": "885b386e9391ec4856c6dc78fff64ecaae1b9995a4b766a6900d6fb3b0d6744d",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-cyrillic-600-normal.DvRl3Mj-.woff2",
+   "sha256": "80b86efbef1c9fb66557cc4cc7b6db42db2fd631f1a9b8735f3bbefbb5128799",
+   "source": "/_astro/manrope-cyrillic-600-normal.DvRl3Mj-.woff2",
+   "source_sha256": "80b86efbef1c9fb66557cc4cc7b6db42db2fd631f1a9b8735f3bbefbb5128799",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-cyrillic-700-normal.Dw_fZAg2.woff2",
+   "sha256": "2ad647b9159d27d27f4999b30598f92e60449fb20d80803bc7b85afafbb446d5",
+   "source": "/_astro/manrope-cyrillic-700-normal.Dw_fZAg2.woff2",
+   "source_sha256": "2ad647b9159d27d27f4999b30598f92e60449fb20d80803bc7b85afafbb446d5",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-cyrillic-800-normal.AvdZ5mAV.woff2",
+   "sha256": "e76a69e66b624abdb84cdda1e96b04417afbfb1f3cb684488a867b29bcb3870c",
+   "source": "/_astro/manrope-cyrillic-800-normal.AvdZ5mAV.woff2",
+   "source_sha256": "e76a69e66b624abdb84cdda1e96b04417afbfb1f3cb684488a867b29bcb3870c",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-cyrillic-ext-600-normal.Dk-u7o-5.woff2",
+   "sha256": "a9d78164da8b9d756bc97d7c45ced1dcb10c4ff894a249d2a759406ec54c2532",
+   "source": "/_astro/manrope-cyrillic-ext-600-normal.Dk-u7o-5.woff2",
+   "source_sha256": "a9d78164da8b9d756bc97d7c45ced1dcb10c4ff894a249d2a759406ec54c2532",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-cyrillic-ext-700-normal.cq7F7ESW.woff2",
+   "sha256": "0dc9d9b75bffd07e25f727e8d67a39cc731e21c718b3b86267226bb4e2757813",
+   "source": "/_astro/manrope-cyrillic-ext-700-normal.cq7F7ESW.woff2",
+   "source_sha256": "0dc9d9b75bffd07e25f727e8d67a39cc731e21c718b3b86267226bb4e2757813",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-cyrillic-ext-800-normal.By7E3MqD.woff2",
+   "sha256": "e7e345acbc4e836a3e60f6300a630bfd54461713befbc10375f9ef4120e023cd",
+   "source": "/_astro/manrope-cyrillic-ext-800-normal.By7E3MqD.woff2",
+   "source_sha256": "e7e345acbc4e836a3e60f6300a630bfd54461713befbc10375f9ef4120e023cd",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-greek-600-normal.BoRV6lzK.woff2",
+   "sha256": "18d69aa241a76095c4c5f8c224abe6519ff60db3b4085e843d59fb4965a4eebd",
+   "source": "/_astro/manrope-greek-600-normal.BoRV6lzK.woff2",
+   "source_sha256": "18d69aa241a76095c4c5f8c224abe6519ff60db3b4085e843d59fb4965a4eebd",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-greek-700-normal.CHUG9PD8.woff2",
+   "sha256": "b37807fe106dc58c57642635ae7ea172abe65b380fea7b8894615a5883b26ec5",
+   "source": "/_astro/manrope-greek-700-normal.CHUG9PD8.woff2",
+   "source_sha256": "b37807fe106dc58c57642635ae7ea172abe65b380fea7b8894615a5883b26ec5",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-greek-800-normal.CDvU698_.woff2",
+   "sha256": "5db05b4f78d65931127f8a8d13cd1a6dfd69a17ec2122146cc324cb7fa3deadb",
+   "source": "/_astro/manrope-greek-800-normal.CDvU698_.woff2",
+   "source_sha256": "5db05b4f78d65931127f8a8d13cd1a6dfd69a17ec2122146cc324cb7fa3deadb",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-latin-600-normal.4f0koTD-.woff2",
+   "sha256": "f7ac6258da20ab7541939b59851155753d1d24f1b30cbcb949077a3faa3d1593",
+   "source": "/_astro/manrope-latin-600-normal.4f0koTD-.woff2",
+   "source_sha256": "f7ac6258da20ab7541939b59851155753d1d24f1b30cbcb949077a3faa3d1593",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-latin-700-normal.BZp_XxE4.woff2",
+   "sha256": "d2a12c85a831e4b5db341767d0347fa3d1361d22a1fcb3e361a16b6c90080f71",
+   "source": "/_astro/manrope-latin-700-normal.BZp_XxE4.woff2",
+   "source_sha256": "d2a12c85a831e4b5db341767d0347fa3d1361d22a1fcb3e361a16b6c90080f71",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-latin-800-normal.BfWYOv1c.woff2",
+   "sha256": "74c161dbcbce7c3590803cc72dc1f63313c360e13367aba5075a7b7b3818ea49",
+   "source": "/_astro/manrope-latin-800-normal.BfWYOv1c.woff2",
+   "source_sha256": "74c161dbcbce7c3590803cc72dc1f63313c360e13367aba5075a7b7b3818ea49",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-latin-ext-600-normal._gBojHdJ.woff2",
+   "sha256": "ff679412842fc3b5ce2dfad626db5261a4e663dcfd1bf1209bdfc61c2b2f37e6",
+   "source": "/_astro/manrope-latin-ext-600-normal._gBojHdJ.woff2",
+   "source_sha256": "ff679412842fc3b5ce2dfad626db5261a4e663dcfd1bf1209bdfc61c2b2f37e6",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-latin-ext-700-normal.DYOwVNan.woff2",
+   "sha256": "dc7c46d7eb269cc90650d7f70cf49aafa39a98444e6882cc84096acbc156bfcd",
+   "source": "/_astro/manrope-latin-ext-700-normal.DYOwVNan.woff2",
+   "source_sha256": "dc7c46d7eb269cc90650d7f70cf49aafa39a98444e6882cc84096acbc156bfcd",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-latin-ext-800-normal.DdFx7KEb.woff2",
+   "sha256": "262536c3018a0830a4d3d1b1a8096ac0d53dbd059f6271cca121272ba9d4f948",
+   "source": "/_astro/manrope-latin-ext-800-normal.DdFx7KEb.woff2",
+   "source_sha256": "262536c3018a0830a4d3d1b1a8096ac0d53dbd059f6271cca121272ba9d4f948",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-vietnamese-600-normal.C1J5PCl_.woff2",
+   "sha256": "bce46331a74572cd723ddb8200a11c00e71370fad490f045564989527469aa3d",
+   "source": "/_astro/manrope-vietnamese-600-normal.C1J5PCl_.woff2",
+   "source_sha256": "bce46331a74572cd723ddb8200a11c00e71370fad490f045564989527469aa3d",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-vietnamese-700-normal.CUqMx5-1.woff2",
+   "sha256": "36c3f8e0a1c59e1bc2fd2a9cabab5b478b488882beebb534e4bd1a8360bf845b",
+   "source": "/_astro/manrope-vietnamese-700-normal.CUqMx5-1.woff2",
+   "source_sha256": "36c3f8e0a1c59e1bc2fd2a9cabab5b478b488882beebb534e4bd1a8360bf845b",
+   "transform": "copy"
+  },
+  {
+   "path": "fonts/manrope-vietnamese-800-normal.ClPWri-A.woff2",
+   "sha256": "00842d448a57e2d1f513265e2b51248e4e91665b4d010a9c5ba9e72d45d1943f",
+   "source": "/_astro/manrope-vietnamese-800-normal.ClPWri-A.woff2",
+   "source_sha256": "00842d448a57e2d1f513265e2b51248e4e91665b4d010a9c5ba9e72d45d1943f",
+   "transform": "copy"
+  },
+  {
+   "path": "fragments/brand.html",
+   "sha256": "dd2536742e55a96e63265f9b4c22b717ceeed178317f5c58b02de56a8e955cd8",
+   "source": "pravne/reklamacny-poriadok/index.html",
+   "source_sha256": "e36a32097399648a3493fec82635f1d0ac5424b2c52038111bfdccf87acc9b03",
+   "transform": "fragment of the reference page header; image addresses -> {{THEME}}, home link -> {{BASE}}"
+  },
+  {
+   "path": "fragments/theme-toggle.html",
+   "sha256": "b3fd872ae1f87ef8c7e658d2de3fb38564511bb42d1c80b3f625b1577bece8bc",
+   "source": "pravne/reklamacny-poriadok/index.html",
+   "source_sha256": "e36a32097399648a3493fec82635f1d0ac5424b2c52038111bfdccf87acc9b03",
+   "transform": "fragment of the reference page header; image addresses -> {{THEME}}, home link -> {{BASE}}"
+  },
+  {
+   "path": "header.js",
+   "sha256": "57828bff1a8eb97fb71987ccb254a0f24923eba976e09c81e3e726943ef04db0",
+   "source": "/_astro/Header.astro_astro_type_script_index_0_lang.B-htOEI8.js",
+   "source_sha256": "57828bff1a8eb97fb71987ccb254a0f24923eba976e09c81e3e726943ef04db0",
+   "transform": "copy"
+  },
+  {
+   "path": "redimo-web.css",
+   "sha256": "3270fb70fd369673e9dd95e4dc3f3be2c8deff973c5e93798441778851890366",
+   "source": "/_astro/Footer.BmEUZw9q.css",
+   "source_sha256": "adad115955c30ae6d062c0c52d113084b36f1d56c1377f22a4b9f5cebe4d7287",
+   "transform": "addresses made relative (fonts/, assets/); woff sources dropped because every face has woff2"
+  },
+  {
+   "path": "theme-init.js",
+   "sha256": "2ce533415715d731fea4673a51e1e8aace8edc07e6dd1de37dd1883a9d0d8158",
+   "source": "/scripts/theme-init.js",
+   "source_sha256": "2ce533415715d731fea4673a51e1e8aace8edc07e6dd1de37dd1883a9d0d8158",
+   "transform": "copy"
+  },
+  {
+   "path": "theme-toggle.js",
+   "sha256": "e98753495ac17c9527c6981609424bb917bb0fc003a03c8d34083d5ce8debd58",
+   "source": "/_astro/ThemeToggle.astro_astro_type_script_index_0_lang.CpgoI0tA.js",
+   "source_sha256": "e98753495ac17c9527c6981609424bb917bb0fc003a03c8d34083d5ce8debd58",
+   "transform": "copy"
+  }
+ ],
+ "license": "CC BY 4.0 (design, style sheets, images); SIL OFL 1.1 (fonts); marks: TRADEMARKS.md",
+ "package": "REDIMO design manual (production)",
+ "reference_page": "pravne/reklamacny-poriadok/index.html",
+ "revision": "84ca1922518e62e1b3ac54697e8fbb0b1b9412bf",
+ "source_repository": "redimo-web"
+}

@@ -1,0 +1,8 @@
+{
+ "brand": {"name": "Nexus"},
+ "fragments": {"brand": "fragments/brand.html"},
+ "head_scripts": [],
+ "name": "neutral",
+ "scripts": [],
+ "styles": ["neutral.css"]
+}

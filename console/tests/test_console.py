@@ -1,0 +1,325 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+"""Unit tests of nexus-console without network access: a fake identity provider and a fake core run on the loopback
+interface. Only synthetic values (example.org, 127.0.0.1)."""
+import http.client
+import http.server
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+import nexus_console as nc  # noqa: E402
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+KID = "test-key-1"
+
+
+def free_server(handler):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class FakeIdp(http.server.BaseHTTPRequestHandler):
+    issuer = None
+    nonce = None
+    roles = ["nexus-ceo"]
+    aud = ["nexus-core"]
+    token_calls = []
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, obj, status=200):
+        b = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        p = urllib.parse.urlsplit(self.path).path
+        base = urllib.parse.urlsplit(self.issuer).path
+        if p == base + "/.well-known/openid-configuration":
+            root = self.issuer
+            return self.send({"issuer": root, "authorization_endpoint": root + "/auth", "token_endpoint": root + "/token",
+                              "jwks_uri": root + "/certs", "end_session_endpoint": root + "/logout"})
+        if p == base + "/certs":
+            jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
+            jwk.update(kid=KID, use="sig", alg="RS256")
+            return self.send({"keys": [jwk]})
+        self.send({}, 404)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        form = urllib.parse.parse_qs(self.rfile.read(n).decode())
+        FakeIdp.token_calls.append(form)
+        t = int(time.time())
+        common = {"iss": self.issuer, "sub": "00000000-0000-4000-8000-000000000001", "iat": t, "exp": t + 300}
+        idt = jwt.encode(dict(common, aud="nexus-console", nonce=FakeIdp.nonce, given_name="Test"), KEY, "RS256", headers={"kid": KID})
+        acc = jwt.encode(dict(common, aud=FakeIdp.aud, azp="nexus-console", typ="Bearer", realm_access={"roles": FakeIdp.roles}),
+                         KEY, "RS256", headers={"kid": KID})
+        self.send({"access_token": acc, "id_token": idt, "refresh_token": "r-synthetic", "token_type": "Bearer"})
+
+
+class FakeCore(http.server.BaseHTTPRequestHandler):
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        FakeCore.seen.append((self.command, self.path, self.headers.get("Authorization", "")))
+        b = json.dumps({"data": {"ok": True}, "meta": {}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("ETag", '"abc"')
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+
+class ConsoleTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.idp = free_server(FakeIdp)
+        FakeIdp.issuer = "http://127.0.0.1:%d/realms/test" % cls.idp.server_port
+        cls.core = free_server(FakeCore)
+        cls.port = cls._free_port()
+        cls.cfg_obj = {
+            "base_path": "/nexus/", "listen": [{"host": "127.0.0.1", "port": cls.port}],
+            "origins": ["http://127.0.0.1:%d" % cls.port], "allow_plain_http": True,
+            "oidc": {"issuer": FakeIdp.issuer, "client_id": "nexus-console", "required_role": "nexus-ceo", "allow_plain_http": True},
+            "core": {"base_url": "http://127.0.0.1:%d/api/v1" % cls.core.server_port}, "theme": "redimo",
+        }
+        cfg, problems = cls._load(cls.cfg_obj)
+        assert not problems, problems
+        cls.app = nc.App(cfg)
+        nc.TlsHandler.app = cls.app
+        cls.srv = nc.Server(("127.0.0.1", cls.port), nc.TlsHandler)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in (cls.srv, cls.idp, cls.core):
+            s.shutdown()
+            s.server_close()
+
+    @staticmethod
+    def _free_port():
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        return p
+
+    @staticmethod
+    def _load(obj):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(obj, f)
+        try:
+            return nc.load_config(f.name)
+        finally:
+            os.unlink(f.name)
+
+    def req(self, method, path, headers=None, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": "127.0.0.1:%d" % self.port}
+        h.update(headers or {})
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r, data
+
+    def login(self, roles=("nexus-ceo",)):
+        FakeIdp.roles = list(roles)
+        r, _ = self.req("GET", "/nexus/login?lang=en")
+        self.assertEqual(r.status, 302)
+        loc = urllib.parse.urlsplit(r.getheader("Location"))
+        q = urllib.parse.parse_qs(loc.query)
+        self.assertEqual(q["code_challenge_method"], ["S256"])
+        self.assertEqual(q["ui_locales"], ["en"])
+        self.assertTrue(r.getheader("Set-Cookie").startswith("nexus_session_login="))
+        self.assertIn("SameSite=Lax", r.getheader("Set-Cookie"))
+        FakeIdp.nonce = q["nonce"][0]
+        state = q["state"][0]
+        r, body = self.req("GET", "/nexus/callback?state=%s&code=c-synthetic" % state, {"Cookie": "nexus_session_login=" + state})
+        cookies = r.headers.get_all("Set-Cookie") or []
+        sid = None
+        for ck in cookies:
+            m = re.match(r"nexus_session=([^;]+);", ck)
+            if m and m.group(1):
+                sid = m.group(1)
+                self.assertIn("HttpOnly", ck)
+                self.assertIn("SameSite=Strict", ck)
+        return r, body, sid
+
+    # ---- configuration and assets
+
+    def test_config_rejects_secrets_and_plain_http(self):
+        bad = dict(self.cfg_obj, client_secret="x")
+        self.assertTrue(any("secret" in p for p in self._load(bad)[1]))
+        bad = dict(self.cfg_obj, origins=["http://nexus.example.org"], allow_plain_http=False)
+        self.assertTrue(any("not https" in p for p in self._load(bad)[1]))
+        bad = dict(self.cfg_obj, core={"base_url": "http://192.0.2.5:1/api/v1"})
+        self.assertTrue(any("loopback" in p for p in self._load(bad)[1]))
+        bad = dict(self.cfg_obj, listen=[{"host": "192.0.2.10", "port": 8443}])
+        self.assertTrue(any("needs tls" in p for p in self._load(bad)[1]))
+
+    def test_both_themes_build(self):
+        for theme in ("redimo", "neutral"):
+            cfg, problems = self._load(dict(self.cfg_obj, theme=theme))
+            self.assertEqual(problems, [])
+            a = nc.Assets(cfg)
+            html = a.index.decode()
+            self.assertIn(nc.ATTRIBUTION, html)
+            for marker in ("<!--THEME_", "<!--MODULE_", "<!--FRAGMENT:", "{{BASE}}", "{{THEME}}"):
+                self.assertNotIn(marker, html)
+            self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)[^>]*>", "no inline script")
+
+    def test_catalogues_match(self):
+        cats = {}
+        for loc in ("sk", "cs", "en"):
+            with open(os.path.join(ROOT, "i18n", loc + ".json"), encoding="utf-8") as f:
+                cats[loc] = json.load(f)
+        self.assertEqual(set(cats["sk"]), set(cats["cs"]))
+        self.assertEqual(set(cats["sk"]), set(cats["en"]))
+        for loc, c in cats.items():
+            for k, v in c.items():
+                ph = set(re.findall(r"\{(\w+)\}", cats["sk"][k]))
+                self.assertEqual(ph, set(re.findall(r"\{(\w+)\}", v)), "%s %s placeholders" % (loc, k))
+
+    def test_every_used_key_exists(self):
+        with open(os.path.join(ROOT, "static", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(ROOT, "i18n", "sk.json"), encoding="utf-8") as f:
+            cat = json.load(f)
+        used = set(re.findall(r"\bt\(\"([a-z0-9_.]+)\"", js)) | set(re.findall(r"\bempty\(\"([a-z0-9_.]+)\"", js))
+        used |= set(re.findall(r"key: \"([a-z0-9_.]+)\"", js))
+        used |= set(re.findall(r"data-i18n(?:-aria|-placeholder)?=\"([a-z0-9_.]+)\"", html))
+        used |= {"view." + v for v in ("tree", "devices", "projects", "skills")} | {"filter." + v for v in ("problems", "sleeping", "manual")}
+        used |= {"bar." + v for v in ("limits", "payments", "incidents", "approvals", "to_classify", "conflicts")}
+        used |= {"theme." + v for v in ("light", "dark", "hc", "system")} | {"lang." + v for v in ("sk", "cs", "en")}
+        used |= {"error.login_state", "error.login_refused", "error.login_failed", "error.no_access", "login.done", "login.back"}
+        used = {k for k in used if not k.endswith(".")}
+        self.assertEqual(sorted(used - set(cat)), [])
+
+    def test_page_script_is_read_only(self):
+        with open(os.path.join(ROOT, "static", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertNotIn("innerHTML", js)
+        self.assertNotIn("eval(", js)
+        self.assertNotIn("new Function", js)
+        self.assertNotRegex(js, r"method:\s*\"(POST|PUT|PATCH|DELETE)\"")
+
+    # ---- HTTP behaviour
+
+    def test_static_and_headers(self):
+        r, body = self.req("GET", "/nexus/")
+        self.assertEqual(r.status, 200)
+        csp = r.getheader("Content-Security-Policy")
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
+        self.assertIn(nc.ATTRIBUTION.encode(), body)
+        r, _ = self.req("GET", "/nexus/static/../nexus_console.py")
+        self.assertEqual(r.status, 404)
+        r, _ = self.req("GET", "/nexus/static/app.js")
+        self.assertEqual(r.status, 200)
+        etag = r.getheader("ETag")
+        r, _ = self.req("GET", "/nexus/static/app.js", {"If-None-Match": etag})
+        self.assertEqual(r.status, 304)
+        r, _ = self.req("GET", "/elsewhere")
+        self.assertEqual(r.status, 404)
+
+    def test_writes_are_refused(self):
+        for m in ("PUT", "PATCH", "DELETE", "OPTIONS"):
+            r, _ = self.req(m, "/nexus/api/v1/summary")
+            self.assertEqual(r.status, 405, m)
+        r, _ = self.req("POST", "/nexus/api/v1/summary", {"Content-Length": "0"})
+        self.assertEqual(r.status, 405)
+
+    def test_api_needs_session_and_console_header(self):
+        r, _ = self.req("GET", "/nexus/api/v1/summary", {"X-Nexus-Console": "1"})
+        self.assertEqual(r.status, 401)
+        r, _ = self.req("GET", "/nexus/api/v1/summary")
+        self.assertEqual(r.status, 403)
+        r, _ = self.req("GET", "/nexus/api/v1/summary", {"X-Nexus-Console": "1", "Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(r.status, 403)
+
+    def test_login_with_unknown_host_is_refused(self):
+        r, _ = self.req("GET", "/nexus/login", {"Host": "evil.example.org"})
+        self.assertEqual(r.status, 400)
+
+    def test_callback_without_state_cookie(self):
+        r, _ = self.req("GET", "/nexus/callback?state=x&code=y")
+        self.assertEqual(r.status, 400)
+
+    def test_login_without_role_is_refused(self):
+        r, body, sid = self.login(roles=["someone-else"])
+        self.assertEqual(r.status, 403)
+        self.assertIsNone(sid)
+        self.assertIn(nc.ATTRIBUTION.encode(), body)
+
+    def test_full_flow(self):
+        FakeIdp.token_calls.clear()
+        r, body, sid = self.login()
+        self.assertEqual(r.status, 200, body[:200])
+        self.assertTrue(sid)
+        self.assertIn(b'http-equiv="refresh"', body)
+        call = FakeIdp.token_calls[-1]
+        self.assertEqual(call["grant_type"], ["authorization_code"])
+        self.assertTrue(call["code_verifier"][0])
+        self.assertNotIn("client_secret", call)
+        cookie = {"Cookie": "nexus_session=" + sid}
+        r, body = self.req("GET", "/nexus/session", cookie)
+        info = json.loads(body)
+        self.assertTrue(info["authenticated"])
+        self.assertNotIn("access_token", json.dumps(info))
+        FakeCore.seen.clear()
+        r, body = self.req("GET", "/nexus/api/v1/summary?x=1", dict(cookie, **{"X-Nexus-Console": "1"}))
+        self.assertEqual(r.status, 200)
+        self.assertEqual(FakeCore.seen[-1][0], "GET")
+        self.assertEqual(FakeCore.seen[-1][1], "/api/v1/summary?x=1")
+        self.assertTrue(FakeCore.seen[-1][2].startswith("Bearer "))
+        self.assertEqual(r.getheader("ETag"), '"abc"')
+        # logout: a foreign origin is refused, the right origin with the CSRF token ends the session
+        r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="https://evil.example.org", **{"Content-Length": "0"}))
+        self.assertEqual(r.status, 403)
+        form = "csrf=" + urllib.parse.quote(info["csrf"])
+        r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="http://127.0.0.1:%d" % self.port,
+                                                      **{"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))}), form)
+        self.assertEqual(r.status, 302)
+        self.assertTrue(r.getheader("Location").startswith(FakeIdp.issuer + "/logout?"))
+        r, body = self.req("GET", "/nexus/session", cookie)
+        self.assertFalse(json.loads(body)["authenticated"])
+
+    def test_wrong_audience_is_refused(self):
+        FakeIdp.aud = ["something-else"]
+        try:
+            r, _, sid = self.login()
+            self.assertEqual(r.status, 502)
+            self.assertIsNone(sid)
+        finally:
+            FakeIdp.aud = ["nexus-core"]
+
+
+if __name__ == "__main__":
+    unittest.main()

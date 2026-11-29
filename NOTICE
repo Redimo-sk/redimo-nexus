@@ -1,0 +1,24 @@
+REDIMO Nexus
+Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+
+Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO
+
+This program is free software: you can redistribute it and/or modify it under the terms of
+the GNU Affero General Public License as published by the Free Software Foundation,
+version 3 only (AGPL-3.0-only), with the additional terms in ADDITIONAL-TERMS.md
+(section 7(b): visible attribution in the user interface, also for an online service;
+section 7(e): no trademark rights).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU Affero General Public License for more details.
+
+Parts under other licenses
+--------------------------
+- Design manual, graphics, colour tokens and style sheets of the REDIMO theme
+  (console/static/theme/redimo/, except fonts and marks): CC BY 4.0, LICENSES/CC-BY-4.0.txt.
+  Attribution: "REDIMO design manual – Ing. Mgr. Milan Pleško – REDIMO".
+- Fonts Inter, Manrope and Instrument Sans (console/static/theme/redimo/fonts/):
+  SIL Open Font License 1.1, LICENSES/OFL-1.1.txt and the font notices next to the files.
+- The names REDIMO and REDIMO Nexus and the REDIMO logos are marks, not covered by the
+  licenses above. See TRADEMARKS.md.

@@ -1,0 +1,124 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO -->
+<html lang="sk" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>REDIMO Nexus</title>
+<!--THEME_HEAD_SCRIPTS-->
+<!--THEME_STYLES-->
+<link rel="stylesheet" href="{{BASE}}static/console.css">
+<!--MODULE_STYLES-->
+</head>
+<body class="nx-page" data-nx-state="loading">
+<a class="nx-skip" href="#nx-main" data-i18n="a11y.skip">Preskočiť na obsah</a>
+
+<header role="banner" class="rd-header rd-optical-header nx-header" data-rd-studio-header>
+  <div class="rd-header__inner">
+    <!--FRAGMENT:brand-->
+    <span class="nx-product" data-i18n="app.product">Nexus</span>
+    <div class="rd-header__toolbar nx-toolbar">
+      <div class="rd-header__toolbar-item nx-lang" data-nx-lang>
+        <span id="nx-lang-label" class="nx-sr" data-i18n="lang.label">Jazyk</span>
+        <button type="button" class="nx-ctl nx-lang__trigger" aria-haspopup="listbox" aria-expanded="false"
+                aria-labelledby="nx-lang-label nx-lang-current" aria-controls="nx-lang-list" data-nx-lang-trigger>
+          <span id="nx-lang-current" class="nx-lang__code">SK</span>
+        </button>
+        <ul class="nx-lang__list" role="listbox" id="nx-lang-list" aria-labelledby="nx-lang-label" tabindex="-1" hidden data-nx-lang-list></ul>
+      </div>
+      <div class="rd-header__toolbar-item">
+        <!--FRAGMENT:theme_toggle-->
+      </div>
+      <div class="rd-header__toolbar-item nx-user" data-nx-user hidden>
+        <span class="nx-user__name" data-nx-user-name></span>
+        <form method="post" action="{{BASE}}logout" class="nx-user__logout" data-nx-logout>
+          <input type="hidden" name="csrf" value="">
+          <button type="submit" class="nx-ctl" data-i18n="auth.logout">Odhlásiť</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</header>
+
+<nav class="nx-bar" aria-label="Upozornenia" data-i18n-aria="bar.label" data-nx-bar hidden>
+  <ul class="nx-bar__list" role="list" data-nx-bar-list></ul>
+  <button type="button" class="nx-ctl nx-bar__search" data-nx-palette-open aria-keyshortcuts="Control+K /">
+    <span aria-hidden="true">⌕</span> <span data-i18n="palette.open">Hľadať</span> <kbd class="nx-kbd">Ctrl+K</kbd>
+  </button>
+</nav>
+
+<div class="nx-banner" role="status" aria-live="polite" data-nx-banner hidden></div>
+
+<div class="nx-work" data-nx-work hidden>
+  <section class="nx-col nx-col--tree" aria-labelledby="nx-tree-title" data-nx-pane="tree">
+    <h2 id="nx-tree-title" class="nx-sr" data-i18n="tree.title">Strom</h2>
+    <div class="nx-views" role="group" aria-label="Pohľady" data-i18n-aria="views.label" data-nx-views></div>
+    <label class="nx-search">
+      <span class="nx-sr" data-i18n="tree.search">Hľadať v strome</span>
+      <input type="search" autocomplete="off" spellcheck="false" data-nx-tree-search data-i18n-placeholder="tree.search">
+    </label>
+    <div class="nx-filters" role="group" aria-label="Filtre" data-i18n-aria="filters.label" data-nx-filters></div>
+    <div class="nx-tree" data-nx-tree></div>
+  </section>
+  <main id="nx-main" class="nx-col nx-col--detail" tabindex="-1" data-nx-pane="detail">
+    <div data-nx-detail></div>
+  </main>
+  <aside class="nx-col nx-col--chat" aria-labelledby="nx-chat-title" data-nx-pane="chat">
+    <h2 id="nx-chat-title" data-i18n="chat.title">Rozhovor</h2>
+    <p class="nx-muted" data-i18n="chat.from_m2">Rozhovor bude dostupný od M2.</p>
+  </aside>
+</div>
+
+<section class="nx-signin" data-nx-signin hidden aria-labelledby="nx-signin-title">
+  <h1 id="nx-signin-title" data-i18n="auth.title">REDIMO Nexus</h1>
+  <p data-i18n="auth.text">Na pokračovanie sa prihláste cez Redimo ID.</p>
+  <p><a class="nx-btn nx-btn--primary" href="{{BASE}}login" data-nx-login data-i18n="auth.login">Prihlásiť sa</a></p>
+</section>
+
+<nav class="nx-mobilenav" aria-label="Panely" data-i18n-aria="mobile.label" data-nx-mobilenav hidden>
+  <button type="button" class="nx-ctl" data-nx-show="tree" aria-pressed="true" data-i18n="mobile.tree">Strom</button>
+  <button type="button" class="nx-ctl" data-nx-show="detail" aria-pressed="false" data-i18n="mobile.detail">Detail</button>
+  <button type="button" class="nx-ctl" data-nx-show="chat" aria-pressed="false" data-i18n="mobile.chat">Rozhovor</button>
+</nav>
+
+<dialog class="nx-dialog" data-nx-palette aria-labelledby="nx-palette-title">
+  <h2 id="nx-palette-title" data-i18n="palette.title">Hľadať</h2>
+  <label class="nx-search">
+    <span class="nx-sr" data-i18n="palette.input">Meno uzla alebo úkonu</span>
+    <input type="search" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="nx-palette-results"
+           aria-autocomplete="list" data-nx-palette-input data-i18n-placeholder="palette.input">
+  </label>
+  <ul id="nx-palette-results" class="nx-palette__results" role="listbox" data-nx-palette-results></ul>
+  <p class="nx-muted" data-i18n="palette.hint">Enter vyberie, Esc zavrie.</p>
+</dialog>
+
+<dialog class="nx-dialog" data-nx-about aria-labelledby="nx-about-title">
+  <h2 id="nx-about-title" data-i18n="about.title">O aplikácii</h2>
+  <dl class="nx-facts" data-nx-about-facts></dl>
+  <p class="nx-attribution__text">Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO</p>
+  <p data-i18n="about.license">Licencia AGPL-3.0-only s dodatočnou podmienkou uvedenia autorov. Dizajnmanuál CC BY 4.0, písma SIL OFL 1.1.</p>
+  <p><a data-nx-source-link href="#" data-i18n="about.source">Zdrojový kód</a></p>
+  <form method="dialog"><button class="nx-btn" data-i18n="dialog.close">Zavrieť</button></form>
+</dialog>
+
+<footer class="rd-footer nx-attribution" data-astro-cid-35ed7um5>
+  <div class="rd-footer__inner" data-astro-cid-35ed7um5>
+    <p class="rd-footer__copy nx-attribution__text" data-astro-cid-35ed7um5>Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO</p>
+    <nav class="rd-footer__nav" aria-label="Doplňujúce odkazy" data-i18n-aria="footer.label" data-astro-cid-35ed7um5>
+      <ul class="rd-footer__nav-list" role="list" data-astro-cid-35ed7um5>
+        <li class="rd-footer__nav-item" data-astro-cid-35ed7um5><button type="button" class="nx-linkbtn rd-footer__nav-link" data-nx-about-open data-i18n="about.title" data-astro-cid-35ed7um5>O aplikácii</button></li>
+        <li class="rd-footer__nav-item" data-astro-cid-35ed7um5><a class="rd-footer__nav-link" data-nx-source-link href="#" data-i18n="about.source" data-astro-cid-35ed7um5>Zdrojový kód</a></li>
+      </ul>
+    </nav>
+  </div>
+</footer>
+
+<div class="nx-sr" aria-live="polite" data-nx-live></div>
+<script type="module" src="{{BASE}}static/app.js"></script>
+<!--THEME_SCRIPTS-->
+<!--MODULE_SCRIPTS-->
+</body>
+</html>

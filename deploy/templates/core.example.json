@@ -1,0 +1,31 @@
+{
+ "_comment": "Example configuration of nexus-core. No secret belongs here: the TLS key comes from the environment (key_env) and the database account authenticates over the local socket.",
+ "listen": [
+  {"host": "127.0.0.1", "port": 18810},
+  {"host": "192.0.2.10", "port": 18811, "tls": {"cert": "/etc/nexus/tls/nexus-core.crt", "key_env": "NEXUS_TLS_KEY"}}
+ ],
+ "db": {
+  "unix_socket": "/run/mysqld/mysqld.sock",
+  "user": "nexus_core",
+  "database": "nexus",
+  "legacy_database": "legacy",
+  "pool_size": 4,
+  "connect_timeout_s": 3,
+  "read_timeout_s": 15,
+  "statement_timeout_s": 10
+ },
+ "auth": {
+  "issuer": "https://id.example.org/realms/example",
+  "jwks_uri": "https://id.example.org/realms/example/protocol/openid-connect/certs",
+  "audience": "nexus-core",
+  "allowed_azp": ["nexus-console"],
+  "d1_role": "nexus-ceo",
+  "role_claims": ["realm_access.roles", "resource_access.nexus-core.roles"],
+  "algorithms": ["RS256"],
+  "leeway_s": 30
+ },
+ "health_open_on_loopback": true,
+ "audit": {"enabled": true, "reads": true},
+ "limits": {"requests_per_minute": 240, "failed_auth_per_10min": 30, "max_concurrent": 32, "max_long_polls": 8},
+ "modules": []
+}

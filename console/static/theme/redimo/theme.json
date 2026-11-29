@@ -1,0 +1,21 @@
+{
+ "brand": {
+  "mark": "assets/redimo-znak.webp",
+  "name": "REDIMO"
+ },
+ "fragments": {
+  "brand": "fragments/brand.html",
+  "theme_toggle": "fragments/theme-toggle.html"
+ },
+ "head_scripts": [
+  "theme-init.js"
+ ],
+ "name": "redimo",
+ "scripts": [
+  "theme-toggle.js",
+  "header.js"
+ ],
+ "styles": [
+  "redimo-web.css"
+ ]
+}

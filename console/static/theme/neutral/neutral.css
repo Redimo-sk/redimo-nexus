@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO */
+/* Neutral theme for deployments without the REDIMO marks (TRADEMARKS.md). System colours only, so light, dark and
+   forced-colours modes follow the operating system and contrast is the browser's own. */
+:root {
+  color-scheme: light dark;
+  --rd-background: Canvas; --rd-surface: Canvas; --rd-surface-muted: Canvas; --rd-surface-elevated: Canvas;
+  --rd-text: CanvasText; --rd-text-muted: CanvasText; --rd-border: CanvasText; --rd-border-subtle: GrayText;
+  --rd-accent: LinkText; --rd-accent-text: LinkText; --rd-accent-strong: LinkText; --rd-accent-light: transparent; --rd-on-accent: Canvas;
+  --rd-success: CanvasText; --rd-warning: CanvasText; --rd-danger: CanvasText; --rd-info: CanvasText;
+  --rd-font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.rd-header { border-bottom: 1px solid CanvasText; }
+.rd-header__inner, .rd-footer__inner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 16px; }
+.rd-footer { border-top: 1px solid CanvasText; }
+.rd-footer__nav-list { display: flex; flex-wrap: wrap; gap: 16px; list-style: none; margin: 0; padding: 0; }
+.nx-brand-neutral { font-weight: 700; font-size: 20px; color: CanvasText; text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }

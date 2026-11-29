@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Template of the nexus-console unit. Replace the @...@ placeholders when installing:
+#   @INSTALL_DIR@   folder with the current release (for example /opt/nexus/current)
+#   @CONFIG_DIR@    folder with the JSON configuration (for example /etc/nexus)
+#   @KEY_HELPER@    command that writes the TLS key into @KEY_ENV_FILE@ as NEXUS_CONSOLE_TLS_KEY=base64:<PEM>, or /bin/true
+#   @KEY_ENV_FILE@  file on a tmpfs, readable by the service manager only; it is removed right after the start
+# The key never lies on a disk: the process takes it out of its environment and hands it to OpenSSL in memory.
+[Unit]
+Description=REDIMO Nexus console (read-only)
+After=network-online.target nexus-core.service
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=nexus_console
+Group=nexus_console
+ExecStartPre=+@KEY_HELPER@
+EnvironmentFile=-@KEY_ENV_FILE@
+EnvironmentFile=-@CONFIG_DIR@/release.env
+ExecStart=/usr/bin/python3 -I -B -u @INSTALL_DIR@/console/nexus_console.py --config @CONFIG_DIR@/console.json
+ExecStartPost=+/bin/rm -f @KEY_ENV_FILE@
+ExecStopPost=+/bin/rm -f @KEY_ENV_FILE@
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+TimeoutStopSec=20
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# some systemd versions leave /run writable when ProtectKernelTunables/ProtectControlGroups/ProtectProc are set
+ReadOnlyPaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @swap @reboot @obsolete @debug @cpu-emulation
+SystemCallErrorNumber=EPERM
+RemoveIPC=yes
+UMask=0077
+MemoryMax=256M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target
