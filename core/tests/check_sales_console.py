@@ -33,7 +33,9 @@ check("no catalogue text is empty", all(v.strip() for l in cat.values() for v in
 ph = lambda s: sorted(re.findall(r"\{(\w+)\}", s))
 check("every text has the same placeholders in every language", all(ph(cat["sk"][k]) == ph(cat["cs"][k]) == ph(cat["en"][k]) for k in cat["sk"]),
       [k for k in cat["sk"] if not ph(cat["sk"][k]) == ph(cat["cs"][k]) == ph(cat["en"][k])])
-check("the archive note carries the date placeholder", all(ph(cat[l]["sales.archive_note"]) == ["date"] for l in cat))
+check("both archive notes carry the date placeholder", all(ph(cat[l][k]) == ["date"] for l in cat for k in ("sales.archive_note", "sales.archive_note_ceo")))
+check("only the notes of a decision of the CEO name the CEO", all("CEO" not in cat[l][k] for l in cat for k in ("sales.archive_note", "sales.archive_note_undated"))
+      and all("CEO" in cat[l][k] for l in cat for k in ("sales.archive_note_ceo", "sales.archive_note_ceo_undated")))
 src = read("console", "modules", "sales", "static", "sales.js")
 used = set(re.findall(r"""["'](sales\.[a-z0-9_.]+)["']""", src))
 used |= {"sales.col." + m for m in re.findall(r"""\["[a-z_0-9]+", "([a-z_0-9]+)", "[a-z$]{1,2}(?::[a-z]+)?"\]""", src)}
@@ -77,6 +79,8 @@ reasons = re.findall(r'"([a-z_]+)"', re.search(r"REASONS = frozenset\(\((.*?)\)\
 check("every reason has a text", all("sales.reason." + r in cat["sk"] for r in reasons), reasons)
 areas = re.findall(r'^    "([a-z]+)": \(', base_src, re.M)
 check("every area has a name", bool(areas) and all("sales.area." + a in cat["sk"] for a in areas), areas)
+stops = re.findall(r'"([a-z_]+)"', re.search(r"STOP_REASONS = frozenset\(\((.*?)\)\)", base_src, re.S).group(1))
+check("the page script names the reason of the stop that names the CEO, and the adapters may report it", "ceo_decision" in stops and 'stop_reason === "ceo_decision"' in src, stops)
 
 mj = json.load(open(os.path.join(MOD, "module.json"), encoding="utf-8"))
 check("module.json: id equals the folder, files exist", mj["id"] == "sales" and all(os.path.isfile(os.path.join(MOD, "static", f)) for f in mj["scripts"] + mj["styles"]))
@@ -84,7 +88,7 @@ check("module.json: view titles exist in the catalogue", all(v["title_key"] in c
 check("module.json: the API prefix is the module's", mj["api_prefixes"] == ["/api/v1/sales"])
 check("the page script has no innerHTML, eval or inline handler", not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|document\.write", src))
 check("the page script makes no request but through ctx.api", not re.search(r"\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket", src))
-check("the page script has no fixed date and names no source or decision", not re.search(r"\b20[0-9]{2}-[0-9]{2}-[0-9]{2}\b|[Ss]cout|decision", src))
+check("the page script has no fixed date and names no source or decision", not re.search(r"\b20[0-9]{2}-[0-9]{2}-[0-9]{2}\b|[Ss]cout|(?<!ceo_)decision", src))
 check("the opportunities show skills and never an agent, a summary or an external id", "skills" in src and not re.search(r"assigned_agent|summary|raw_payload|external_id", src))
 css = read("console", "modules", "sales", "static", "sales.css")
 check("the style sheet takes colours only from the theme tokens", not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(", css))

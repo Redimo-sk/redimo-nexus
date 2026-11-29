@@ -9,7 +9,7 @@ const P = "/sales";
 const STALE_DAYS = 30;
 const DAY_MS = 86400000;
 const LEVELS = {
-  ok: ["won", "accepted", "signed", "paid", "fulfilled", "active", "approved", "confirmed", "live"],
+  ok: ["won", "accepted", "signed", "paid", "fulfilled", "active", "approved", "confirmed", "published", "live"],
   warn: ["new", "stale", "in_review", "expired", "pending", "paused", "unverified", "unknown", "refunded", "withdrawn", "returned", "waiting"],
   crit: ["declined", "terminated", "cancelled", "unavailable"],
   sleep: ["lost", "ended", "superseded", "unsupported", "unconfigured", "archive"],
@@ -20,7 +20,7 @@ const STATUS = {
   opp: ["new", "qualified", "drafted", "pitched", "negotiation", "won", "lost", "stale"],
   offer: ["draft", "in_review", "approved", "sent", "viewed", "accepted", "declined", "expired", "withdrawn"],
   order: ["pending", "confirmed", "paid", "fulfilled", "refunded", "expired", "cancelled", "superseded"],
-  contract: ["draft", "sent", "signed", "expired", "terminated", "unknown"],
+  contract: ["draft", "sent", "signed", "published", "expired", "terminated", "unknown"],
 };
 const KINDS = {
   kind: ["company", "person", "project"],
@@ -136,7 +136,9 @@ function helpers(ctx) {
   // an archive: the source no longer collects; the date comes from the answer (stopped_at), never from this script
   const archiveText = (a) => {
     const d = a && a.stopped_at ? fmt.date(String(a.stopped_at).slice(0, 10)) : null;
-    return d ? t("sales.archive_note", { date: d }) : t("sales.archive_note_undated");
+    const ceo = !!a && a.stop_reason === "ceo_decision"; // only an adapter that says so lets the note name the CEO
+    if (d) return t(ceo ? "sales.archive_note_ceo" : "sales.archive_note", { date: d });
+    return t(ceo ? "sales.archive_note_ceo_undated" : "sales.archive_note_undated");
   };
   const archiveNote = (a) => (a && a.state === "archive" ? h("p", { class: "sa-note" }, ui.glyph("sleep", codeText("state", "archive")), " ", archiveText(a)) : null);
   const areaState = async (area) => {
@@ -155,12 +157,8 @@ function helpers(ctx) {
     const more = extra ? await extra(row) : [];
     return [ui.facts(facts.map((f) => ["sales.col." + f[1], cell(f[2], d[f[0]], d)])), ...more, source(r.meta)].filter(Boolean);
   };
-  const subTable = (sectionKey, cols, pathOf) => async (row) => {
-    const r = await ctx.api(P + pathOf(row));
-    const tb = makeTable(cols, null);
-    tb.add(Array.isArray(r.data) ? r.data : []);
-    return [sec(sectionKey), tb.node, source(r.meta)].filter(Boolean);
-  };
+  // a table below a detail (versions of an offer, items of a price list): paged like every list, every page with its own time and source
+  const subTable = (sectionKey, cols, pathOf) => async (row) => [sec(sectionKey), ...await listPane(pathOf(row), cols, {})];
 
   // a paged list with filters: the first page now, the next pages on request; every page has its own source line
   async function listPane(path, cols, opts = {}) {
@@ -240,7 +238,7 @@ function helpers(ctx) {
       if (mine === seq) draw(res, mine, first);
     }
     await load();
-    return [bar && bar.node, waiting, tbl, more, srcs, detail].filter(Boolean);
+    return [bar && bar.node, waiting, tbl, more, srcs, opts.open ? detail : null].filter(Boolean);
   }
 
   return { h, t, has, fmt, ui, cell, makeTable, listPane, tabbed, note, sec, oops, source, codeText, branchOptions, branchFilter, statusFilter, kindFilter, archiveNote, archiveText,
