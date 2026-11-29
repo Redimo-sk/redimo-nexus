@@ -100,7 +100,7 @@ class SyntheticProvider(Provider):
             rows = [r for r in rows if a["q"].lower() in (r["title"] + r["matter_key"]).lower()]
         page, nxt = _page(rows, a, limit, pos)
         if self.leak:
-            page = [dict(r, body_text="LEAK", note="pay to SK3112000000198742637541 from 192.0.2.77", **{"192.0.2.78": "key"}) for r in page]
+            page = [dict(r, body_text="LEAK", note="pay to SK3112000000198742637541 from 192.0.2.77 and 2001:db8::7", **{"192.0.2.78": "key"}) for r in page]
         return Result(page, nxt, self.core.utcnow(), "synthetic")
 
     def matter(self, i):
@@ -159,8 +159,8 @@ class SyntheticProvider(Provider):
         raise NotFound()
 
     def payment_summary(self, a):
-        return Result({"from": a.get("from"), "to": a.get("to"), "months": [{"month": "2026-11", "count": 12, "total_eur": "540.00", "by_class": {"money": "540.00"},
-                                                                          "by_payer": {"Example Business": "540.00"}}], "needs_review": 3}, None, self.core.utcnow(), "synthetic")
+        return Result({"from": a.get("from"), "to": a.get("to"), "months": [{"month": "2026-11", "count": 12, "total_eur": "540.00", "by_class": [{"class": "money", "count": 12}],
+                                                                          "by_payer": [{"payer": "Example Business", "total_eur": "540.00"}]}], "needs_review": 3}, None, self.core.utcnow(), "synthetic")
 
     def services(self, a, limit, pos):
         rows = [r for r in self.d_services if not a.get("status") or r["status"] in a["status"]]
@@ -183,7 +183,11 @@ class SyntheticProvider(Provider):
 
     # ---- projects
     def client_projects(self, a, limit, pos):
-        return Result(list(self.d_projects), None, self.core.utcnow(), "synthetic")
+        keys = sorted(p["key"] for p in self.d_projects)
+        after = pos[0] if isinstance(pos, list) and len(pos) == 1 and isinstance(pos[0], str) else None
+        keys = [k for k in keys if after is None or k > after]
+        page = keys[:limit]
+        return Result([p for p in self.d_projects if p["key"] in page], [page[-1]] if len(keys) > limit and page else None, self.core.utcnow(), "synthetic")
 
     def client_project(self, key):
         for r in self.d_projects:

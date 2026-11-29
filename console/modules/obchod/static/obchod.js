@@ -28,6 +28,7 @@ function helpers(ctx) {
     switch (k) {
       case "n": return fmt.num(v) ?? String(v);
       case "$": return fmt.money(v, (row && row.currency) || "EUR") ?? String(v);
+      case "e": return fmt.money(v, "EUR") ?? String(v);
       case "p": return fmt.pct(v) ?? String(v);
       case "d": return ui.timeEl(String(v).slice(0, 10), "date");
       case "dt": return ui.timeEl(v);
@@ -43,7 +44,7 @@ function helpers(ctx) {
       default: return String(v);
     }
   };
-  const numeric = (kind) => ["n", "$", "p"].includes(kind.split(":")[0]);
+  const numeric = (kind) => ["n", "$", "e", "p"].includes(kind.split(":")[0]);
   const table = (cols, rows, onOpen) => {
     const head = h("tr", {}, ...cols.map((c) => h("th", { scope: "col", class: numeric(c[2]) ? "ob-num" : "", text: t("obchod.col." + c[1]) })));
     const body = rows.map((r) => h("tr", {}, ...cols.map((c) => {
@@ -177,7 +178,7 @@ const views = {
     box.replaceChildren(x.note("obchod.readonly"));
     x.tabbed(box, [
       { key: "obchod.tab.documents", render: () => listPane("/service-payments", [["doc_date", "date", "d"], ["provider", "provider", "t"], ["plan", "plan", "t"], ["doc_class", "doc_class", "u:class"],
-        ["doc_number", "number", "t"], ["amount", "amount", "$"], ["amount_eur", "amount_eur", "$"], ["settlement", "settlement", "t"], ["pay_status", "status", "g:pay"], ["review_status", "review", "g:review"],
+        ["doc_number", "number", "t"], ["amount", "amount", "$"], ["amount_eur", "amount_eur", "e"], ["settlement", "settlement", "t"], ["pay_status", "status", "g:pay"], ["review_status", "review", "g:review"],
         ["payer_entity", "payer", "t"], ["source", "source", "t"]]) },
       { key: "obchod.tab.services", render: () => listPane("/paid-services", [["provider", "provider", "t"], ["plan", "plan", "t"], ["billing_type", "billing", "t"], ["status", "status", "g:svc"],
         ["last_paid_amount", "last_paid", "$"], ["last_paid_date", "date", "d"], ["next_expected", "next_expected", "d"], ["cadence", "cadence", "t"], ["evidence_level", "evidence", "t"], ["payer_entity", "payer", "t"]]) },
@@ -201,15 +202,15 @@ const views = {
 
   async projects(box, ctx) {
     const x = helpers(ctx);
-    box.replaceChildren(x.note("obchod.readonly"), await x.listPane("/client-projects", [["label", "label", "t"], ["key", "key", "t"], ["checklists", "checklists", "o"], ["items", "items", "o"], ["hosts", "hosts", "n"],
-      ["production_touching", "production", "b"], ["last_release", "last_release", "r"], ["linked", "linked", "b"]]));
+    box.replaceChildren(x.note("obchod.readonly"), await x.listPane("/client-projects", [["label", "label", "t:open"], ["key", "key", "t"], ["checklists", "checklists", "o"], ["items", "items", "o"], ["hosts", "hosts", "n"],
+      ["production_touching", "production", "b"], ["last_release", "last_release", "r"], ["linked", "linked", "b"]], { open: (r) => "/client-projects/" + encodeURIComponent(r.key) }));
   },
 
   async mail(box, ctx) {
     const x = helpers(ctx);
     const { listPane, docPane, h, ui, cell, facts, table, sec } = x;
     const draftCols = [["id", "id", "t:open"], ["status", "status", "g:mail"], ["mailbox", "mailbox", "t"], ["author_agent", "author", "t"], ["client_facing", "client_facing", "b"], ["recipient_count", "recipients", "n"],
-      ["external_recipient_count", "external", "n"], ["recipient_domains", "domains", "t"], ["subject", "subject", "t"], ["approval_class", "class", "u:aclass"], ["psych_review_status", "psych", "g:psych"],
+      ["external_recipient_count", "external", "n"], ["recipient_domains", "domains", "t"], ["approval_class", "class", "u:aclass"], ["psych_review_status", "psych", "g:psych"],
       ["created_at", "created", "dt"], ["expires_at", "expires", "dt"]];
     const openDraft = { open: (r) => "/mail/drafts/" + r.id };
     box.replaceChildren(x.note("obchod.readonly"), x.note("obchod.mail_approve"));

@@ -10,7 +10,7 @@ from . import base, masking
 DATE = ("text:10", "date, YYYY-MM-DD")
 DATE_PARAMS = frozenset(("from", "to"))
 DATE_RX = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-POS_TEXT = re.compile(r"^[0-9A-Za-z._:\-]{1,40}$")
+POS_TEXT = re.compile(r"^[0-9A-Za-z._:\-]{1,80}$")
 REASON = re.compile(r"^[A-Za-z0-9 _:.\-]{1,100}$")
 
 # (name, template, module, operation, kind, summary, params, sensitive, path argument)
@@ -49,8 +49,8 @@ SPEC = [
     ("obchod.client_projects", "/client-projects", "projects", "client_projects", "list", "Client projects with checklist, host and release summary.",
      {}, False, None),
     ("obchod.client_project", "/client-projects/{key}", "projects", "client_project", "one", "One client project.", {}, True, "key"),
-    ("obchod.client_project_releases", "/client-projects/{key}/releases", "projects", "releases", "list", "Releases of one client project (newest first).",
-     {}, False, "key"),
+    ("obchod.client_project_releases", "/client-projects/{key}/releases", "projects", "releases", "list", "Releases of one client project (highest number first).",
+     {}, True, "key"),
     ("obchod.mail_health", "/mail/health", "mail", "health", "doc", "State of the mail outbox: service, database, queue counts.", {}, False, None),
     ("obchod.mail_queue", "/mail/queue", "mail", "drafts", "list", "Drafts waiting for approval or being sent (highest number first). No bodies, no addresses.",
      {"client_facing": ("enum:1|0", "only client-facing or only internal")}, True, None),
@@ -74,7 +74,7 @@ def _check_dates(args, core):
     for k in DATE_PARAMS:
         if k in args:
             v = args[k]
-            if not DATE_RX.match(v):
+            if not DATE_RX.fullmatch(v):
                 raise core.ApiError(400, "invalid_request", "invalid value for %s" % k)
             try:
                 dt.date.fromisoformat(v)
@@ -84,12 +84,17 @@ def _check_dates(args, core):
         raise core.ApiError(400, "invalid_request", "from is after to")
 
 
+def _plain(x):
+    """A short plain text that carries no network address."""
+    return isinstance(x, str) and POS_TEXT.fullmatch(x) is not None and not masking.IPV4.search(x) and not masking.IPV6.search(x)
+
+
 def _clean_pos(pos):
     """A position the next cursor is made of: one or two integers or short plain texts, never anything else."""
     if pos is None:
         return None
     ok = isinstance(pos, list) and 1 <= len(pos) <= 2 and all(
-        (isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 10 ** 18) or (isinstance(x, str) and POS_TEXT.match(x)) for x in pos)
+        (isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 10 ** 18) or _plain(x) for x in pos)
     if not ok:
         raise RuntimeError("adapter returned a cursor position of a wrong shape")
     return pos
@@ -113,7 +118,7 @@ def make_handler(core, sp):
             args["group"] = "history"
         try:
             if kind == "list":
-                limit = min(limit or biz.page_default, biz.page_max)
+                limit = min(limit or biz.page_default, biz.page_max, getattr(prov, "page_caps", {}).get(op, biz.page_max))
                 if arg:
                     args[arg] = ctx.args[arg]
                 res = getattr(prov, op)(args, limit, pos)
@@ -135,11 +140,11 @@ def make_handler(core, sp):
         if (kind == "list") != isinstance(data, list):
             raise RuntimeError("adapter returned the wrong container for %s" % name)
         measured = res.measured_at or ctx.now
-        source = res.source if isinstance(res.source, str) and POS_TEXT.match(res.source) else "adapter"
+        source = res.source if _plain(res.source) else "adapter"
         ctx.meta_extra["business"] = {"module": module, "source": source, "measured_at": core.iso(measured),
                                       "freshness": core.freshness(measured, 300, ctx.now), "masking": stats}
         if res.reason:
-            ctx.meta_extra["business"]["reason"] = res.reason if isinstance(res.reason, str) and REASON.match(res.reason) else "unspecified"
+            ctx.meta_extra["business"]["reason"] = res.reason if isinstance(res.reason, str) and REASON.fullmatch(res.reason) and _plain(res.reason.replace(" ", "_")) else "unspecified"
         if kind == "list":
             return 200, data, {"limit": limit, "next_cursor": core.enc_cursor(name, _clean_pos(res.next_pos)) if res.next_pos else None}
         return 200, data, None

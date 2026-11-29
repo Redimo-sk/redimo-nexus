@@ -158,7 +158,7 @@ check("a counterparty is shortened in the list and whole in the detail", "Exampl
 for path in ("/accounting/matters", "/service-payments", "/mail/queue"):
     r = req("leak", path)
     check("leak %s: answered" % path, r.status == 200, r.text[:200])
-    forbidden = [k for k in ("body_text", "to_json", "SECRET BODY", "someone@example.org", "SK3112000000198742637541", '"account"', "192.0.2.77", "192.0.2.78") if k in r.text]
+    forbidden = [k for k in ("body_text", "to_json", "SECRET BODY", "someone@example.org", "SK3112000000198742637541", '"account"', "192.0.2.77", "192.0.2.78", "2001:db8::7") if k in r.text]
     check("leak %s: forbidden keys and unmasked values are gone" % path, not forbidden, forbidden)
     check("leak %s: the core reports what it dropped or masked" % path, r.meta()["masking"]["dropped_keys"] + r.meta()["masking"]["masked_values"] > 0, r.meta())
 

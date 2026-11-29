@@ -12,6 +12,7 @@ from .base import Keep
 
 MAX_TEXT = 400
 MAX_KEY = 80
+IPV6 = re.compile(r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?![0-9a-f:])|(?<![0-9a-f:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![0-9a-f:])")
 IPV4 = re.compile(r"(?<![0-9.])(?:(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})(?![0-9])")
 MAX_DEPTH = 8
 
@@ -43,7 +44,7 @@ def short_label(value, n=3):
 
 def _text(core, s, st):
     m = core.mask(s, MAX_TEXT)
-    m = IPV4.sub("[ip]", m)
+    m = IPV6.sub("[ip]", IPV4.sub("[ip]", m))
     if m != s:
         st["masked_values"] += 1
     return m
@@ -61,7 +62,12 @@ def scrub(core, obj, stats=None, depth=0):
                 st["dropped_keys"] += 1
                 continue
             # keys are data too (a map keyed by a value): they pass the same masks and are cut
-            key = _text(core, str(k)[:MAX_KEY], st) if isinstance(k, str) else k
+            key = _text(core, str(k), st)[:MAX_KEY] if isinstance(k, str) else k
+            if key in out:  # two keys that look alike after masking must not overwrite each other
+                n = 2
+                while "%s#%d" % (key[:MAX_KEY - 6], n) in out:
+                    n += 1
+                key = "%s#%d" % (key[:MAX_KEY - 6], n)
             out[key] = scrub(core, v, st, depth + 1)
         return out
     if isinstance(obj, (list, tuple)):
