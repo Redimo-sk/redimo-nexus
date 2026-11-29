@@ -11,6 +11,7 @@ from .base import NotFound, Provider, Result
 SRC = "synthetic"
 BRANCHES = ("redimo", "arealis")
 ARCHIVE_STOPPED = "2026-11-22"  # invented: the opportunities of the synthetic data are an archive (their source stopped collecting)
+ARCHIVE_REASON = "ceo_decision"  # invented as well
 
 
 def _d(day):
@@ -97,7 +98,7 @@ CONTRACTS = [
      "signed_at": _t("2026-10-14", 12), "valid_until": None, "source": SRC, "milestones": 0, "dpa": True},
     {"key": "ct-0002", "title": "Example: contract for work (dashboard)", "client_key": "cl-0002", "branch": "redimo", "kind": "contract", "status": "sent",
      "signed_at": None, "valid_until": None, "source": SRC, "milestones": 4, "dpa": False},
-    {"key": "ct-0001", "title": "Example: general terms", "client_key": None, "branch": "arealis", "kind": "terms", "status": "signed",
+    {"key": "ct-0001", "title": "Example: general terms", "client_key": None, "branch": "arealis", "kind": "terms", "status": "published",
      "signed_at": None, "valid_until": None, "source": SRC, "milestones": 0, "dpa": False},
 ]
 PRICE_LISTS = [
@@ -152,7 +153,7 @@ def _leaky(row):
     r.update(LEAK)
     for k in ("title", "name", "label"):
         if r.get(k):
-            r[k] = "%s, write to someone@example.org or call from 192.0.2.78 / 2001:db8::7" % r[k]
+            r[k] = "%s, write to someone@example.org or call from 192.0.2.78 / 2001:db8::7 / ::" % r[k]
     return r
 
 
@@ -250,5 +251,5 @@ class SyntheticProvider(Provider):
             by_branch[r["branch"]] = by_branch.get(r["branch"], 0) + 1
         acts = [r.get("last_activity_at") or r.get("updated_at") or r.get("sent_at") or r.get("ordered_at") or r.get("signed_at") for r in rows]
         acts = [a for a in acts if a]
-        state = {"state": "archive", "stopped_at": ARCHIVE_STOPPED} if area == "opportunities" else {"state": "live"}
+        state = {"state": "archive", "stopped_at": ARCHIVE_STOPPED, "stop_reason": ARCHIVE_REASON} if area == "opportunities" else {"state": "live"}
         return Result(dict(state, total=len(rows), by_status=by_status, by_branch=by_branch, activity_at=max(acts) if acts else None), None, self._now(), SRC)

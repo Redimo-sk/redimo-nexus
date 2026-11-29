@@ -322,5 +322,203 @@ class OpportunityContractTest(unittest.TestCase):
         self.assertNotIn("assigned_agent", PKG.shapes.SHAPES["sales.opportunities"] + PKG.shapes.SHAPES["sales.opportunity"])
 
 
+import contextlib
+import io
+
+
+class Ipv6Test(unittest.TestCase):
+    def masked(self, v):
+        return M.scrub(NC, {"a": v}, {"dropped_keys": 0, "masked_values": 0})["a"]
+
+    def test_every_form_of_an_address_is_masked(self):
+        for text, want in (("::", "[ip]"), ("::1", "[ip]"), ("1::", "[ip]"), ("fe80::1", "[ip]"), ("2001:db8::7", "[ip]"), ("::ffff:192.0.2.1", "[ip]"),
+                           ("2001:db8:0:0:0:0:0:7", "[ip]"), ("address 2001:db8::7.", "address [ip]."), ("from :: to ::1", "from [ip] to [ip]"), ("(::)", "([ip])"),
+                           ("192.0.2.77:8080", "[ip]:8080")):
+            self.assertEqual(self.masked(text), want, text)
+
+    def test_times_versions_and_text_are_left_alone(self):
+        for text in ("12:30:00", "18:00:00.000", "1.2.3", "v1.2.3-4", "aa:bb:cc:dd:ee:ff", "std::string", "Namespace::Name", "2026-11-29T18:00:00.000Z",
+                     "pc1-99f8e798335ef548", "Example: web", "10:5", "a:b", "Ratio 3:2 of 4:1"):
+            self.assertEqual(self.masked(text), text, text)
+
+    def test_has_address(self):
+        for yes in ("::", "192.0.2.77", "2001:db8::7", "x 1:: y"):
+            self.assertTrue(M.has_address(yes), yes)
+        for no in ("12:30:00", "std::string", "1.2.3", ""):
+            self.assertFalse(M.has_address(no), no)
+
+
+class BranchLabelTest(unittest.TestCase):
+    area = {"clients": {"adapter": "synthetic"}}
+
+    def test_labels_are_plain_names(self):
+        for good in ("Redimo", "Main portal", "Ľudové noviny (SK)", "Arealis / CS", "A&B s.r.o.", "O'Neil-1"):
+            self.assertEqual(PKG.validate_config({"branches": [{"key": "redimo", "label": good}], "areas": self.area}), [], good)
+        for bad in ("someone@example.org", "http://example.org", "Branch 123456", "192.0.2.77", "<b>x</b>", "x" * 61, "", "a\nb", "a_b", "a:b", "a+b", 5):
+            self.assertTrue(PKG.validate_config({"branches": [{"key": "redimo", "label": bad}], "areas": self.area}), repr(bad))
+
+    def test_a_label_that_the_masks_change_is_changed_and_counted_in_both_outputs(self):
+        s = PKG.Sales(NC, None, {"branches": [{"key": "redimo", "label": "Write to someone@example.org"}, {"key": "arealis"}], "areas": self.area})
+        c1, c2 = Ctx(), Ctx()
+        b1 = s.branches_doc(c1)["branches"]
+        b2 = s.overview(c2)["branches"]
+        for b, c in ((b1, c1), (b2, c2)):
+            self.assertNotIn("someone@example.org", str(b))
+            self.assertIn("[email]", b[0]["label"])
+            self.assertEqual(b[1]["label"], "arealis")
+            self.assertGreaterEqual(c.meta_extra["business"]["masking"]["masked_values"], 1)
+        self.assertEqual(b1, b2)
+
+
+class HandlerErrorTest(unittest.TestCase):
+    class HCtx:
+        def __init__(self, sales):
+            self.app = type("App", (), {"sales": sales})()
+            self.params, self.args = {}, {}
+            self.now = NC.utcnow()
+            self.meta_extra = {}
+
+    def run_clients(self, exc):
+        class Raiser(PKG.base.Provider):
+            def clients(self, args, limit, pos):
+                raise type(self).exc
+
+        Raiser.exc = exc
+        PKG.ADAPTERS["raiser_test"] = Raiser
+        try:
+            s = PKG.Sales(NC, None, {"branches": BRANCHES, "areas": {"clients": {"adapter": "raiser_test"}}})
+            spec = [sp for sp in R.SPEC if sp[0] == "sales.clients"][0]
+            return R.make_handler(NC, spec)(self.HCtx(s))
+        finally:
+            PKG.ADAPTERS.pop("raiser_test", None)
+
+    def test_only_the_mapped_errors_keep_their_meaning(self):
+        for exc, status in ((PKG.base.NotFound(), 404), (PKG.base.Unsupported("x"), 404), (ValueError("bad cursor"), 400)):
+            with self.assertRaises(NC.ApiError) as cm:
+                self.run_clients(exc)
+            self.assertEqual(cm.exception.status, status)
+
+    def test_every_other_error_is_one_fixed_answer(self):
+        for exc in (NC.ApiError(418, "teapot", "SECRET BODY"), NC.DependencyDown("SECRET BODY"), PKG.base.ProviderError("SECRET BODY"), RuntimeError("SECRET BODY"),
+                    KeyError("SECRET BODY"), PKG.masking.Refused("SECRET BODY")):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), self.assertRaises(NC.DependencyDown) as cm:
+                self.run_clients(exc)
+            self.assertNotIn("SECRET BODY", str(cm.exception), repr(exc))
+            self.assertNotIn("SECRET BODY", buf.getvalue(), repr(exc))
+            self.assertIn(type(exc).__name__, buf.getvalue())
+
+
+class InitFailureTest(unittest.TestCase):
+    def test_an_adapter_that_cannot_be_created_does_not_stop_the_others(self):
+        class Bad(PKG.base.Provider):
+            def __init__(self, core, app, cfg):
+                raise RuntimeError("SECRET BODY")
+
+        PKG.ADAPTERS["bad_init_test"] = Bad
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                s = PKG.Sales(NC, None, {"branches": BRANCHES, "areas": {"clients": {"adapter": "bad_init_test"}, "orders": {"adapter": "synthetic"}}})
+                by = {a["area"]: a for a in s.overview(Ctx())["areas"]}
+            self.assertEqual((by["clients"]["state"], by["clients"]["reason"]), ("unavailable", "adapter_error"))
+            self.assertEqual(by["orders"]["state"], "live")
+            with self.assertRaises(PKG.base.ProviderError):
+                s.provider("clients").clients({}, 10, None)
+            self.assertIn("RuntimeError", buf.getvalue())
+            self.assertNotIn("SECRET BODY", buf.getvalue())
+        finally:
+            PKG.ADAPTERS.pop("bad_init_test", None)
+
+
+class SlowAdapterTest(unittest.TestCase):
+    def test_a_slow_adapter_does_not_hold_the_overview(self):
+        import time
+
+        class Slow(PKG.base.Provider):
+            def stats(self, args):
+                time.sleep(1.5)
+                return PKG.base.Result({"state": "live", "total": 1}, None, NC.utcnow(), "x")
+
+        PKG.ADAPTERS["slow_test"] = Slow
+        old = PKG.OVERVIEW_BUDGET_S
+        PKG.OVERVIEW_BUDGET_S = 0.3
+        try:
+            s = PKG.Sales(NC, None, {"branches": BRANCHES, "areas": {"clients": {"adapter": "synthetic"}, "orders": {"adapter": "slow_test"}, "contracts": {"adapter": "synthetic"}}})
+            t0 = time.monotonic()
+            by = {a["area"]: a for a in s.overview(Ctx())["areas"]}
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertEqual(by["clients"]["state"], "live")
+            self.assertEqual((by["orders"]["state"], by["orders"]["reason"]), ("unavailable", "time_budget"))
+            self.assertEqual((by["contracts"]["state"], by["contracts"]["reason"]), ("unavailable", "time_budget"))
+            self.assertEqual(PKG._STUCK["n"], 1)
+            time.sleep(1.6)
+            self.assertEqual(PKG._STUCK["n"], 0)
+        finally:
+            PKG.OVERVIEW_BUDGET_S = old
+            PKG.ADAPTERS.pop("slow_test", None)
+
+    def test_call_within(self):
+        import time
+        self.assertEqual(PKG.call_within(lambda: 7, 1), ("ok", 7))
+        kind, exc = PKG.call_within(lambda: 1 / 0, 1)
+        self.assertEqual(kind, "err")
+        self.assertIsInstance(exc, ZeroDivisionError)
+        old = PKG.STUCK_MAX
+        PKG.STUCK_MAX = 0
+        try:
+            self.assertEqual(PKG.call_within(lambda: 7, 1), ("busy", None))
+        finally:
+            PKG.STUCK_MAX = old
+        self.assertEqual(PKG.call_within(lambda: time.sleep(0.5), 0.05), ("late", None))
+        self.assertEqual(PKG._STUCK["n"], 1)
+        time.sleep(0.7)
+        self.assertEqual(PKG._STUCK["n"], 0)
+
+
+class StopReasonTest(unittest.TestCase):
+    def test_the_reason_of_a_stop_is_one_of_the_closed_list(self):
+        class Stopped(PKG.base.Provider):
+            value = None
+
+            def stats(self, args):
+                return PKG.base.Result({"state": "archive", "stopped_at": "2026-11-22", "stop_reason": type(self).value, "total": 1}, None, NC.utcnow(), "x")
+
+        PKG.ADAPTERS["stopreason_test"] = Stopped
+        try:
+            s = PKG.Sales(NC, None, {"branches": BRANCHES, "areas": {"opportunities": {"adapter": "stopreason_test"}}})
+            for val, want in (("ceo_decision", "ceo_decision"), ("source_stopped", "source_stopped"), ("the CEO said so", None), ("", None), (["ceo_decision"], None), (5, None), (None, None)):
+                Stopped.value = val
+                e = {a["area"]: a for a in s.overview(Ctx())["areas"]}["opportunities"]
+                self.assertEqual((e["state"], e["stop_reason"]), ("archive", want), repr(val))
+        finally:
+            PKG.ADAPTERS.pop("stopreason_test", None)
+
+    def test_the_synthetic_archive_names_the_decision_of_the_ceo(self):
+        s = PKG.Sales(NC, None, {"branches": BRANCHES, "areas": {"opportunities": {"adapter": "synthetic"}}})
+        e = {a["area"]: a for a in s.overview(Ctx())["areas"]}["opportunities"]
+        self.assertEqual((e["stopped_at"], e["stop_reason"]), ("2026-11-22", "ceo_decision"))
+
+
+class ContractStateTest(unittest.TestCase):
+    def test_published_terms(self):
+        self.assertIn("published", R.STATUS_OF["contracts"])
+        rows = PKG.synthetic.SyntheticProvider(NC, None, {"area": "contracts"}).contracts({"status": ["published"]}, 50, None).data
+        self.assertEqual([(r["key"], r["kind"]) for r in rows], [("ct-0001", "terms")])
+
+
+class DocsTest(unittest.TestCase):
+    def test_the_sample_configuration_is_valid_and_uses_the_branches_of_the_synthetic_data(self):
+        import json
+        import re
+        with open(os.path.join(os.path.dirname(CORE), "docs", "sales.md"), encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r'```json\n("modules".*?)\n```', text, re.S)
+        self.assertTrue(m)
+        section = json.loads("{" + m.group(1) + "}")["module_config"]["sales"]
+        self.assertEqual(PKG.validate_config(section), [])
+        self.assertEqual({b["key"] for b in section["branches"]}, set(PKG.synthetic.BRANCHES))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
