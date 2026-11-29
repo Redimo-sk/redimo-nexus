@@ -322,6 +322,14 @@ class ConsoleTest(unittest.TestCase):
         self.assertIsNone(r.getheader("Set-Cookie"))
         r, body = self.req("GET", "/nexus/session", cookie)
         self.assertTrue(json.loads(body)["authenticated"])
+        # too many form fields: 400 before the token check, no cookie, the session stays
+        many = "&".join("f%d=1" % i for i in range(6)) + "&csrf=" + urllib.parse.quote(info["csrf"])
+        r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="http://127.0.0.1:%d" % self.port,
+                                                      **{"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(many))}), many)
+        self.assertEqual(r.status, 400)
+        self.assertIsNone(r.getheader("Set-Cookie"))
+        r, body = self.req("GET", "/nexus/session", cookie)
+        self.assertTrue(json.loads(body)["authenticated"])
         form = "csrf=" + urllib.parse.quote(info["csrf"])
         r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="http://127.0.0.1:%d" % self.port,
                                                       **{"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))}), form)
@@ -353,6 +361,8 @@ class ConsoleTest(unittest.TestCase):
             (b"GET /nexus/healthz HTTP/1.1\r\n" + host + b"Content-Length: 0\r\nContent-Length: 5\r\n\r\n", b" 400 "),
             (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: -1\r\n\r\n", b" 400 "),
             (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: 1e3\r\n\r\n", b" 400 "),
+            # a digit of another script (str.isdigit accepts it, int() would raise): 400, closed
+            (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: \xb2\r\n\r\n", b" 400 "),
             (b"GET /nexus/healthz HTTP/1.1\r\n" + host + b"Content-Length: 4\r\n\r\nabcd", b" 413 "),
             # refused before the body is read (cross-site logout, unknown path): the connection still ends after one answer
             (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: 4\r\n\r\nabcd", b" 403 "),

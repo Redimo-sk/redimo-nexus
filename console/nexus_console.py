@@ -40,6 +40,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+CONTENT_LENGTH = re.compile(r"[0-9]{1,9}")
+
 import jwt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -675,8 +677,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(lengths) > 1:
             return 400, "invalid_request", "more than one Content-Length"
         if lengths:
-            v = lengths[0].strip()
-            if not v.isdigit() or len(v) > 9:
+            v = lengths[0].strip(" 	")
+            if not CONTENT_LENGTH.fullmatch(v):  # ASCII digits only (str.isdigit also takes other scripts)
                 return 400, "invalid_request", "invalid Content-Length"
             self.body_length = int(v)
         return None
@@ -850,10 +852,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def logout(self):
         a = self.app
-        sid, s = self.session()
         origin = self.headers.get("Origin", "")
         if origin.rstrip("/") not in a.origins or self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
             return self.error_json(403, "csrf", "cross-site request")
+        sid, s = self.session()
         if s is None:  # nothing to end; the body is not read, so the connection is closed
             self.close_connection = True
             return self.redirect(a.bp, extra=[self.cookie_header(a.cookie, "", 0, "Strict")])
@@ -861,7 +863,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if length > 2048:
             self.close_connection = True
             return self.error_json(413, "payload_too_large")
-        form = urllib.parse.parse_qs(self.rfile.read(length).decode("ascii", "replace"), max_num_fields=5) if length else {}
+        try:
+            form = urllib.parse.parse_qs(self.rfile.read(length).decode("ascii", "replace"), max_num_fields=5) if length else {}
+        except ValueError:  # more fields than allowed: refused, session and cookie stay as they are
+            return self.error_json(400, "invalid_request", "the logout form is not valid")
         if not hmac.compare_digest(form.get("csrf", [""])[0].encode("utf-8", "replace"), s["csrf"].encode("ascii")):
             return self.error_json(403, "csrf", "the form token does not match")
         a.sessions.drop(sid)
