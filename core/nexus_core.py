@@ -248,7 +248,7 @@ def load_config(path):
         for m in mods:
             if not isinstance(m, str) or not MODULE_NAME.match(m):
                 problems.append("modules: %r is not a module name" % (m,))
-            elif not os.path.isfile(module_path(m)) or os.path.islink(module_path(m)):
+            elif not module_file_ok(module_path(m)):
                 problems.append("modules: %s has no file core/modules/%s.py" % (m, m))
     mc = c.get("module_config", {})
     if not isinstance(mc, dict) or any(k not in (mods if isinstance(mods, list) else []) for k in mc):
@@ -543,6 +543,8 @@ class Route:
         self.listing, self.auth, self.etag, self.audit = listing, auth, etag, audit
         self.obj_arg, self.sensitive = obj_arg, bool(sensitive)  # audit: which path parameter names the object; mark reads of sensitive data
         self.regex = re.compile("^" + re.sub(r"\{(\w+)\}", lambda m: "(?P<%s>%s)" % (m.group(1), PATH_PARAM[m.group(1)]), template) + "$")
+        if obj_arg is not None and obj_arg not in self.regex.groupindex:
+            raise ValueError("route %s: obj_arg %r is not a path parameter of %s" % (name, obj_arg, template))
 
 
 def parse_params(route, raw_qs, page_max):
@@ -1542,6 +1544,18 @@ def module_path(name):
     return package if not os.path.exists(single) and os.path.isfile(package) else single
 
 
+def module_file_ok(path):
+    """The module file and, for a package, its folder are plain entries inside MODULES_DIR: no symbolic link on the
+    way, and the resolved path stays inside the folder of modules (code from elsewhere is never executed)."""
+    root = os.path.realpath(MODULES_DIR)
+    if not os.path.isfile(path) or os.path.islink(path):
+        return False
+    if os.path.basename(path) == "__init__.py" and os.path.islink(os.path.dirname(path)):
+        return False
+    real = os.path.realpath(path)
+    return os.path.commonpath([root, real]) == root and real != root
+
+
 class ModuleApi:
     """What a core module may use. A module is core/modules/<name>.py with a function routes(api) that returns
     a list of api.Route objects. Every route name starts with "<name>.", every template with "/<name>/"
@@ -1579,8 +1593,8 @@ def load_modules(names, module_config=None):
         if not MODULE_NAME.match(name):
             raise ValueError("module name %r is invalid" % name)
         path = module_path(name)
-        if not os.path.isfile(path) or os.path.islink(path):
-            raise ValueError("module %s: core/modules/%s.py is missing or a link" % (name, name))
+        if not module_file_ok(path):
+            raise ValueError("module %s: core/modules/%s.py is missing, a link or outside the modules folder" % (name, name))
         is_pkg = os.path.basename(path) == "__init__.py"
         spec = importlib.util.spec_from_file_location("nexus_module_" + name, path,
                                                       submodule_search_locations=[os.path.dirname(path)] if is_pkg else None)

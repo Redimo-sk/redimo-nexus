@@ -5,6 +5,8 @@
 #   @CONFIG_DIR@    folder with the JSON configuration (for example /etc/nexus)
 #   @KEY_HELPER@    command that writes the TLS key into @KEY_ENV_FILE@ as NEXUS_CONSOLE_TLS_KEY=base64:<PEM>, or /bin/true
 #   @KEY_ENV_FILE@  file on a tmpfs, readable by the service manager only; it is removed right after the start
+#   @ALLOWED_IPS@   the only addresses the console may talk to, for example "localhost 192.0.2.0/24 203.0.113.7/32":
+#                   loopback (core and DNS stub), the network browsers or the TLS proxy come from, the identity provider
 # The key never lies on a disk: the process takes it out of its environment and hands it to OpenSSL in memory.
 [Unit]
 Description=REDIMO Nexus console (read-only)
@@ -45,6 +47,8 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=@ALLOWED_IPS@
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes

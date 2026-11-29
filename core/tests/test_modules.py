@@ -124,6 +124,24 @@ class ModuleLoaderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "label must be text"):
             core.load_modules(["demo_pkg"], {"demo_pkg": {"label": 5}})
 
+    def test_linked_package_folder_is_refused(self):
+        outside = tempfile.mkdtemp()
+        with open(os.path.join(outside, "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent(GOOD))
+        os.symlink(outside, os.path.join(self.dir, "demo_link"))
+        core = fresh_core(self.dir)
+        with self.assertRaisesRegex(ValueError, "link or outside"):
+            core.load_modules(["demo_link"])
+
+    def test_obj_arg_must_be_a_path_parameter(self):
+        self.write("demo_shop", '''
+            def routes(api):
+                return [api.Route("demo_shop.item", "/demo-shop/items/{id}", lambda ctx: {}, "x", obj_arg="idd")]
+        ''')
+        core = fresh_core(self.dir)
+        with self.assertRaisesRegex(ValueError, "obj_arg"):
+            core.load_modules(["demo_shop"])
+
     def test_module_config_only_for_listed_modules(self):
         core = fresh_core(self.dir)
         self.write("demo_shop", GOOD)

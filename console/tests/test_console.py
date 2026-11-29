@@ -83,6 +83,12 @@ class FakeCore(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         FakeCore.seen.append((self.command, self.path, self.headers.get("Authorization", "")))
+        if self.path.startswith("/api/v1/moved"):
+            self.send_response(302)
+            self.send_header("Location", "http://192.0.2.99/steal")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         b = json.dumps({"data": {"ok": True}, "meta": {}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -300,16 +306,77 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(FakeCore.seen[-1][1], "/api/v1/summary?x=1")
         self.assertTrue(FakeCore.seen[-1][2].startswith("Bearer "))
         self.assertEqual(r.getheader("ETag"), '"abc"')
+        # a redirect from the core is never followed (the bearer token must not travel on)
+        FakeCore.seen.clear()
+        r, _ = self.req("GET", "/nexus/api/v1/moved", dict(cookie, **{"X-Nexus-Console": "1"}))
+        self.assertEqual(r.status, 502)
+        self.assertEqual(len(FakeCore.seen), 1)
         # logout: a foreign origin is refused, the right origin with the CSRF token ends the session
         r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="https://evil.example.org", **{"Content-Length": "0"}))
         self.assertEqual(r.status, 403)
+        # a wrong form token changes nothing: 403, no cookie, the session stays
+        bad = "csrf=wrong"
+        r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="http://127.0.0.1:%d" % self.port,
+                                                      **{"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(bad))}), bad)
+        self.assertEqual(r.status, 403)
+        self.assertIsNone(r.getheader("Set-Cookie"))
+        r, body = self.req("GET", "/nexus/session", cookie)
+        self.assertTrue(json.loads(body)["authenticated"])
         form = "csrf=" + urllib.parse.quote(info["csrf"])
         r, _ = self.req("POST", "/nexus/logout", dict(cookie, Origin="http://127.0.0.1:%d" % self.port,
                                                       **{"Content-Type": "application/x-www-form-urlencoded", "Content-Length": str(len(form))}), form)
         self.assertEqual(r.status, 302)
-        self.assertTrue(r.getheader("Location").startswith(FakeIdp.issuer + "/logout?"))
+        loc = r.getheader("Location")
+        self.assertTrue(loc.startswith(FakeIdp.issuer + "/logout?"))
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(loc).query)
+        self.assertEqual(set(q), {"client_id", "post_logout_redirect_uri"}, "no ID token in the logout address")
         r, body = self.req("GET", "/nexus/session", cookie)
         self.assertFalse(json.loads(body)["authenticated"])
+
+    def raw(self, data):
+        import socket
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        s.sendall(data)
+        out = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            out += chunk
+        s.close()
+        return out
+
+    def test_ambiguous_framing_is_refused_and_closed(self):
+        host = ("Host: 127.0.0.1:%d\r\n" % self.port).encode()
+        cases = [
+            (b"GET /nexus/healthz HTTP/1.1\r\n" + host + b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", b" 501 "),
+            (b"GET /nexus/healthz HTTP/1.1\r\n" + host + b"Content-Length: 0\r\nContent-Length: 5\r\n\r\n", b" 400 "),
+            (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: -1\r\n\r\n", b" 400 "),
+            (b"POST /nexus/logout HTTP/1.1\r\n" + host + b"Content-Length: 1e3\r\n\r\n", b" 400 "),
+            (b"GET /nexus/healthz HTTP/1.1\r\n" + host + b"Content-Length: 4\r\n\r\nabcd", b" 413 "),
+        ]
+        for req, status in cases:
+            out = self.raw(req)  # returns only when the server closes the connection
+            self.assertIn(status, out.split(b"\r\n", 1)[0], req[:80])
+            self.assertEqual(out.count(b"HTTP/1.1 "), 1, "one answer, then the connection is closed")
+
+    def test_sign_in_states_are_not_pushed_out(self):
+        pending = self.app.sessions.pending
+        saved = dict(pending)
+        try:
+            for _ in range(nc.Sessions.MAX_PENDING_PER_CLIENT):
+                self.assertIsNotNone(self.app.sessions.new_login("http://o", "/nexus/", "192.0.2.7"))
+            self.assertIsNone(self.app.sessions.new_login("http://o", "/nexus/", "192.0.2.7"), "per-client limit")
+            first = set(pending)
+            while len(pending) < nc.Sessions.MAX_PENDING:
+                pending["filler-%d" % len(pending)] = {"at": time.time(), "client": "x%d" % len(pending)}
+            self.assertIsNone(self.app.sessions.new_login("http://o", "/nexus/", "192.0.2.8"), "full store refuses")
+            self.assertTrue(first <= set(pending), "running sign-ins stay")
+            r, _ = self.req("GET", "/nexus/login")
+            self.assertEqual(r.status, 429)
+        finally:
+            pending.clear()
+            pending.update(saved)
 
     def test_wrong_audience_is_refused(self):
         FakeIdp.aud = ["something-else"]

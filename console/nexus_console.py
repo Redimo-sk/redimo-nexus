@@ -82,6 +82,20 @@ def subject_ref(sub):
     return "sub:" + hashlib.sha256(str(sub).encode("utf-8")).hexdigest()[:12]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirects are never followed: a 3xx answer comes back as HTTPError, so headers never move to another target."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_url(req, timeout, context=None):
+    handlers = [_NoRedirect()]
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
+
+
 class ConfigError(Exception):
     pass
 
@@ -355,7 +369,7 @@ class Oidc:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=self.ctx if url.startswith("https") else None) as r:
+            with open_url(req, timeout, self.ctx if url.startswith("https") else None) as r:
                 raw = r.read(1000001)
                 status = r.status
         except urllib.error.HTTPError as e:
@@ -449,16 +463,20 @@ class Sessions:
     def _h(sid):
         return hashlib.sha256(sid.encode("ascii", "replace")).hexdigest()
 
-    def new_login(self, origin, back):
+    MAX_PENDING, MAX_PENDING_PER_CLIENT = 50, 5
+
+    def new_login(self, origin, back, client=""):
+        """A new sign-in state, or None when the store is full or this client already has too many running sign-ins.
+        Running sign-ins are never pushed out by new ones; states expire after 10 minutes."""
         state, nonce, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32), secrets.token_urlsafe(64)
         with self.lock:
             t = now()
             for k in [k for k, v in self.pending.items() if t - v["at"] > 600]:
                 del self.pending[k]
-            if len(self.pending) >= 50:
-                oldest = min(self.pending, key=lambda k: self.pending[k]["at"])
-                del self.pending[oldest]
-            self.pending[state] = {"nonce": nonce, "verifier": verifier, "origin": origin, "back": back, "at": t}
+            mine = sum(1 for v in self.pending.values() if v.get("client") == client)
+            if len(self.pending) >= self.MAX_PENDING or mine >= self.MAX_PENDING_PER_CLIENT:
+                return None
+            self.pending[state] = {"nonce": nonce, "verifier": verifier, "origin": origin, "back": back, "at": t, "client": client}
         challenge = b64url(hashlib.sha256(verifier.encode("ascii")).digest())
         return state, nonce, challenge
 
@@ -544,7 +562,7 @@ class App:
                 if self.cfg["oidc"]["required_role"] not in self.oidc.roles(claims):
                     return None
                 s.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", s["refresh_token"]),
-                         exp=float(claims["exp"]), id_token=tok.get("id_token", s.get("id_token")))
+                         exp=float(claims["exp"]))
                 return s["access_token"]
             except Exception as e:
                 log("warning", "refresh_failed", error=type(e).__name__)
@@ -649,6 +667,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_TRACE = do_CONNECT = refuse
 
+    def framing_problem(self):
+        """Ambiguous message framing is refused before any routing (request smuggling, unread bodies)."""
+        if self.headers.get_all("Transfer-Encoding"):
+            return 501, "invalid_request", "Transfer-Encoding is not supported"
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) > 1:
+            return 400, "invalid_request", "more than one Content-Length"
+        if lengths:
+            v = lengths[0].strip()
+            if not v.isdigit() or len(v) > 9:
+                return 400, "invalid_request", "invalid Content-Length"
+            self.body_length = int(v)
+        return None
+
     def dispatch(self, method):
         a = self.app
         rin = self.headers.get("X-Request-Id") or ""
@@ -657,11 +689,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         t0 = time.monotonic()
         path = "?"
         try:
+            self.body_length = 0
+            bad = self.framing_problem()
+            if bad:
+                self.close_connection = True
+                return self.error_json(bad[0], bad[1], bad[2])
             if len(self.path) > 2048:
+                self.close_connection = True
                 return self.error_json(414, "invalid_request", "address too long")
             parts = urllib.parse.urlsplit(self.path)
             path = parts.path
-            if method == "GET" and (self.headers.get("Content-Length") or "0") not in ("0", ""):
+            if method != "POST" and self.body_length:
                 self.close_connection = True
                 return self.error_json(413, "payload_too_large", "GET requests carry no body")
             if path == a.bp.rstrip("/"):
@@ -725,7 +763,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:
             log("warning", "discovery_failed", error=type(e).__name__)
             return self.error_json(503, "dependency_down", "identity provider unreachable")
-        state, nonce, challenge = a.sessions.new_login(origin, a.bp)
+        got = a.sessions.new_login(origin, a.bp, self.client_address[0] if self.client_address else "")
+        if got is None:
+            log("warning", "login_states_full")
+            return self.error_json(429, "rate_limited", "too many sign-ins in progress, try again in a few minutes")
+        state, nonce, challenge = got
         q = {"response_type": "code", "client_id": a.cfg["oidc"]["client_id"], "redirect_uri": origin + a.bp + "callback",
              "scope": a.cfg["oidc"].get("scope", "openid"), "state": state, "nonce": nonce,
              "code_challenge": challenge, "code_challenge_method": "S256"}
@@ -771,7 +813,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.page(403, "error.no_access", extra=[clear])
         name = str(idc.get("given_name") or idc.get("name") or idc.get("preferred_username") or "")[:60]
         sid, s = a.sessions.create({"access_token": tok["access_token"], "refresh_token": tok.get("refresh_token"),
-                                    "id_token": tok["id_token"], "exp": float(acc["exp"]), "name": name,
+                                    "exp": float(acc["exp"]), "name": name,
                                     "actor": subject_ref(acc.get("sub")), "acr": str(acc.get("acr", ""))[:8]})
         log("info", "login", actor=s["actor"])
         # a page that moves on by itself: the strict session cookie is then sent, because the next request starts here
@@ -810,12 +852,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if origin.rstrip("/") not in a.origins or self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
             return self.error_json(403, "csrf", "cross-site request")
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > 2048:
-            return self.error_json(413, "payload_too_large")
-        form = urllib.parse.parse_qs(self.rfile.read(length).decode("ascii", "replace")) if length else {}
-        if s is None or not hmac.compare_digest(form.get("csrf", [""])[0], s["csrf"]):
+        if s is None:  # nothing to end; the body is not read, so the connection is closed
+            self.close_connection = True
             return self.redirect(a.bp, extra=[self.cookie_header(a.cookie, "", 0, "Strict")])
+        length = self.body_length
+        if length > 2048:
+            self.close_connection = True
+            return self.error_json(413, "payload_too_large")
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode("ascii", "replace"), max_num_fields=5) if length else {}
+        if not hmac.compare_digest(form.get("csrf", [""])[0].encode("utf-8", "replace"), s["csrf"].encode("ascii")):
+            return self.error_json(403, "csrf", "the form token does not match")
         a.sessions.drop(sid)
         log("info", "logout", actor=s["actor"])
         try:
@@ -828,9 +874,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             end = None
         dest = a.bp
         if end:
+            # client_id and the registered return address only: the ID token never goes into a URL
             dest = end + ("&" if "?" in end else "?") + urllib.parse.urlencode({
-                "client_id": a.cfg["oidc"]["client_id"], "id_token_hint": s.get("id_token", ""),
-                "post_logout_redirect_uri": origin.rstrip("/") + a.bp})
+                "client_id": a.cfg["oidc"]["client_id"], "post_logout_redirect_uri": origin.rstrip("/") + a.bp})
         self.redirect(dest, extra=[self.cookie_header(a.cookie, "", 0, "Strict")])
 
     # ---- Core API proxy
@@ -856,10 +902,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers["If-None-Match"] = inm
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=float(a.cfg["core"].get("timeout_s", 30)),
-                                        context=a.core_ctx if url.startswith("https") else None) as r:
+            with open_url(req, float(a.cfg["core"].get("timeout_s", 30)), a.core_ctx if url.startswith("https") else None) as r:
                 status, body, rh = r.status, r.read(5000001), r.headers
         except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400 and e.code != 304:
+                log("warning", "core_redirect_refused", status=e.code, request_id=self.rid)
+                return self.error_json(502, "upstream_redirect", "the core answered with a redirect")
             status, body, rh = e.code, e.read(200001), e.headers
         except Exception as e:
             log("warning", "core_unreachable", error=type(e).__name__, request_id=self.rid)
