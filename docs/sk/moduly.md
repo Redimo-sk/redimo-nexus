@@ -17,6 +17,12 @@ s jasnou správou. Nič sa nenačíta len napoly.
 
 ## Modul jadra
 
+Modul jadra je jeden súbor `core/modules/<meno>.py` alebo balík `core/modules/<meno>/__init__.py`
+(relatívne importy v balíku fungujú). Jeho sekcia konfigurácie je `"module_config": {"<meno>": {...}}`
+v `core.json` a modul ju číta ako `api.config`. Voliteľné háčiky: `validate_config(sekcia)` vráti
+zoznam problémov (každý zastaví štart), `start(app)` sa spustí raz, keď má služba spojenia do
+databázy. `api.core` je samotné jadro pre moduly, ktorým nestačia uvedené pomôcky.
+
 Príklad kódu je v [../modules.md](../modules.md#core-module). Zavádzač (`load_modules`
 v `core/nexus_core.py`) overí:
 
@@ -26,7 +32,9 @@ v `core/nexus_core.py`) overí:
 - `auth` ostáva `"d1"`: každá trasa modulu potrebuje platný token s rolou D1;
 - meno ani šablóna, ktorá už existuje, neprejde;
 - parametre cesty sú len `{id}`, `{key}` a `{task_id}`, parametre dotazu sa deklarujú v `params`
-  rovnako ako v jadre.
+  rovnako ako v jadre;
+- `obj_arg="id"` určí parameter cesty, ktorý sa zapíše do auditu ako objekt, a `sensitive=True`
+  označí v audite čítanie citlivých údajov.
 
 `api` ponúka `Route`, `ApiError(status, code, detail)`, `state(value, measured_at, source,
 interval_s, now, reason=None)`, `freshness`, `iso`, `num`, `money`, `flag`, `mask`, `utcnow`,

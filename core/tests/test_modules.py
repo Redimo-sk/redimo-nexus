@@ -95,6 +95,46 @@ class ModuleLoaderTest(unittest.TestCase):
             else:
                 self.assertEqual(hits, [])
 
+    def test_package_module_with_config_and_start(self):
+        pkg = os.path.join(self.dir, "demo_pkg")
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, "helpers.py"), "w", encoding="utf-8") as f:
+            f.write("def label(cfg):\n    return cfg.get('label', 'none')\n")
+        with open(os.path.join(pkg, "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent('''
+                from . import helpers
+                STARTED = []
+                def validate_config(section):
+                    return [] if isinstance(section.get("label", ""), str) else ["label must be text"]
+                def start(app):
+                    STARTED.append(app)
+                def routes(api):
+                    lab = helpers.label(api.config)
+                    return [api.Route("demo_pkg.item", "/demo-pkg/items/{id}", lambda ctx: {"label": lab}, "Item",
+                                      obj_arg="id", sensitive=True)]
+            '''))
+        core = fresh_core(self.dir)
+        core.load_modules(["demo_pkg"], {"demo_pkg": {"label": "x"}})
+        r = [x for x in core.ROUTES if x.name == "demo_pkg.item"][0]
+        self.assertEqual((r.obj_arg, r.sensitive), ("id", True))
+        self.assertEqual(r.fn(None), {"label": "x"})
+        core.start_modules("APP")
+        self.assertEqual(core.MODULE_OBJECTS["demo_pkg"].STARTED, ["APP"])
+        core = fresh_core(self.dir)
+        with self.assertRaisesRegex(ValueError, "label must be text"):
+            core.load_modules(["demo_pkg"], {"demo_pkg": {"label": 5}})
+
+    def test_module_config_only_for_listed_modules(self):
+        core = fresh_core(self.dir)
+        self.write("demo_shop", GOOD)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"modules": ["demo_shop"], "module_config": {"other": {}}}, f)
+        try:
+            _, problems = core.load_config(f.name)
+        finally:
+            os.unlink(f.name)
+        self.assertTrue(any(p.startswith("module_config") for p in problems))
+
     def test_openapi_file_is_current(self):
         core = fresh_core(self.dir)
         with open(os.path.join(os.path.dirname(HERE), "openapi.json"), encoding="utf-8") as f:

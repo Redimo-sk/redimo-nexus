@@ -250,6 +250,9 @@ def load_config(path):
                 problems.append("modules: %r is not a module name" % (m,))
             elif not os.path.isfile(module_path(m)) or os.path.islink(module_path(m)):
                 problems.append("modules: %s has no file core/modules/%s.py" % (m, m))
+    mc = c.get("module_config", {})
+    if not isinstance(mc, dict) or any(k not in (mods if isinstance(mods, list) else []) for k in mc):
+        problems.append("module_config may only hold sections of the listed modules")
     for p in c.get("checklist_exclude_prefixes", ["mailbox"]):
         if not re.fullmatch(r"[A-Za-z0-9_\-]{1,40}", p):
             problems.append("checklist_exclude_prefixes: %r is invalid" % p)
@@ -532,12 +535,13 @@ QTEXT = ("text:80", "case-insensitive search in the name and the key")
 
 
 class Route:
-    def __init__(self, name, template, fn, summary, params=None, listing=False, auth="d1", etag=True, audit=True):
+    def __init__(self, name, template, fn, summary, params=None, listing=False, auth="d1", etag=True, audit=True, obj_arg=None, sensitive=False):
         self.name, self.template, self.fn, self.summary = name, template, fn, summary
         self.params = dict(params or {})
         if listing:
             self.params.update(COMMON_LIST)
         self.listing, self.auth, self.etag, self.audit = listing, auth, etag, audit
+        self.obj_arg, self.sensitive = obj_arg, bool(sensitive)  # audit: which path parameter names the object; mark reads of sensitive data
         self.regex = re.compile("^" + re.sub(r"\{(\w+)\}", lambda m: "(?P<%s>%s)" % (m.group(1), PATH_PARAM[m.group(1)]), template) + "$")
 
 
@@ -1532,7 +1536,10 @@ class App:
 # ------------------------------------------------------------------ modules
 
 def module_path(name):
-    return os.path.join(MODULES_DIR, name + ".py")
+    """core/modules/<name>.py, or core/modules/<name>/__init__.py for a module that is a package."""
+    single = os.path.join(MODULES_DIR, name + ".py")
+    package = os.path.join(MODULES_DIR, name, "__init__.py")
+    return package if not os.path.exists(single) and os.path.isfile(package) else single
 
 
 class ModuleApi:
@@ -1557,11 +1564,15 @@ class ModuleApi:
 
 
 LOADED_MODULES = []
+MODULE_OBJECTS = {}
 
 
-def load_modules(names):
-    """Load the listed modules once and append their routes to ROUTES. Raises ValueError on any rule break."""
+def load_modules(names, module_config=None):
+    """Load the listed modules once and append their routes to ROUTES. Raises ValueError on any rule break.
+    A module may define validate_config(section) -> list of problems and start(app), called once the App exists;
+    its configuration section is module_config[<name>] (default {}), given to it as api.config."""
     ModuleApi.ACTIVE, ModuleApi.QTEXT = ACTIVE, QTEXT
+    module_config = module_config or {}
     for name in names:
         if name in LOADED_MODULES:
             continue
@@ -1570,12 +1581,21 @@ def load_modules(names):
         path = module_path(name)
         if not os.path.isfile(path) or os.path.islink(path):
             raise ValueError("module %s: core/modules/%s.py is missing or a link" % (name, name))
-        spec = importlib.util.spec_from_file_location("nexus_module_" + name, path)
+        is_pkg = os.path.basename(path) == "__init__.py"
+        spec = importlib.util.spec_from_file_location("nexus_module_" + name, path,
+                                                      submodule_search_locations=[os.path.dirname(path)] if is_pkg else None)
         mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod  # relative imports inside a package module
         spec.loader.exec_module(mod)
         if not callable(getattr(mod, "routes", None)):
             raise ValueError("module %s has no routes(api) function" % name)
-        new = list(mod.routes(ModuleApi))
+        section = module_config.get(name, {})
+        api = type("ModuleApi_" + name, (ModuleApi,), {"name": name, "config": section, "core": sys.modules[__name__]})
+        if callable(getattr(mod, "validate_config", None)):
+            probs = list(mod.validate_config(section) or [])
+            if probs:
+                raise ValueError("module %s configuration: %s" % (name, "; ".join(str(x)[:200] for x in probs[:5])))
+        new = list(mod.routes(api))
         prefix = "/" + name.replace("_", "-")
         names_seen = {r.name for r in ROUTES}
         templates_seen = {r.template for r in ROUTES}
@@ -1592,7 +1612,15 @@ def load_modules(names):
             templates_seen.add(r.template)
         ROUTES.extend(new)
         LOADED_MODULES.append(name)
+        MODULE_OBJECTS[name] = mod
     return list(LOADED_MODULES)
+
+
+def start_modules(app):
+    for name in LOADED_MODULES:
+        fn = getattr(MODULE_OBJECTS[name], "start", None)
+        if callable(fn):
+            fn(app)
 
 
 def error_body(e, rid):
@@ -1761,9 +1789,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 obj_id = match.groupdict().get("task_id") if match else None
             elif route.name == "checklist_items":
                 obj_id = match.groupdict().get("key") if match else None
+            elif route.obj_arg:
+                obj_id = match.groupdict().get(route.obj_arg) if match else None
             app.audit.write(origin="core", actor_ref=("sub:" + sub_hash) if sub_hash else None, identity_id=None, action="GET " + route.template,
                             object_type=route.name, object_id=obj_id, request_id=rid, result="ok" if status == 200 else "denied",
-                            detail_json=dumps({"status": status, "code": code, "trust": (who or {}).get("trust"), "azp": (who or {}).get("azp"), "ms": ms}),
+                            detail_json=dumps(dict({"status": status, "code": code, "trust": (who or {}).get("trust"), "azp": (who or {}).get("azp"), "ms": ms},
+                                                   **({"sensitive": True} if route.sensitive else {}))),
                             client_ip=None)
 
 
@@ -1878,6 +1909,7 @@ def tls_contexts(cfg):
 
 def serve(cfg):
     app = App(cfg)
+    start_modules(app)
     Handler.app = app
     servers = []
     for l, ctx in zip(cfg["listen"], tls_contexts(cfg)):
@@ -1923,7 +1955,7 @@ def main(argv=None):
     cfg, problems = load_config(a.config)
     if not problems:
         try:
-            load_modules(cfg.get("modules", []))
+            load_modules(cfg.get("modules", []), cfg.get("module_config", {}))
         except Exception as e:  # a broken module must stop the start, never half-load
             problems.append("module: %s" % str(e)[:300])
     if problems:

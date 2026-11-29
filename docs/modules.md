@@ -17,6 +17,13 @@ stops the start of the service with a clear message; nothing is loaded halfway.
 
 ## Core module
 
+A core module is one file `core/modules/<name>.py` or a package `core/modules/<name>/__init__.py`
+(relative imports inside the package work). Its configuration section is
+`"module_config": {"<name>": {...}}` in `core.json`; the module reads it as `api.config`.
+Optional hooks: `validate_config(section)` returns a list of problems (any problem stops the
+start), `start(app)` runs once when the service has its database pool. `api.core` is the core
+module itself, for modules that need more than the listed helpers.
+
 ```python
 # core/modules/demo_shop.py
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -38,6 +45,8 @@ Rules checked by the loader (`load_modules` in `core/nexus_core.py`):
 - A name or template that already exists is refused.
 - Path parameters are only `{id}`, `{key}` and `{task_id}`; query parameters are declared in
   `params` the same way as the core does (see `ACTIVE` and `QTEXT` in `api`).
+- `obj_arg="id"` names the path parameter written to the audit record as the object;
+  `sensitive=True` marks reads of sensitive data in the audit record.
 
 What `api` offers: `Route`, `ApiError(status, code, detail)`, `state(value, measured_at, source,
 interval_s, now, reason=None)`, `freshness`, `iso`, `num`, `money`, `flag`, `mask`, `utcnow`,
