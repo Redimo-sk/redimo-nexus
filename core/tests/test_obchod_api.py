@@ -20,7 +20,7 @@ API = "/api/v1"
 count = {"ok": 0, "fail": 0}
 ALL = []
 
-spec = importlib.util.spec_from_file_location("shapes", os.path.join(CORE, "obchod", "shapes.py"))
+spec = importlib.util.spec_from_file_location("shapes", os.path.join(CORE, "modules", "obchod", "shapes.py"))
 shapes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shapes)
 

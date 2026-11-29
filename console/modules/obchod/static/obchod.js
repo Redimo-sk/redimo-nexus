@@ -19,7 +19,7 @@ function helpers(ctx) {
   const { h, t, has, fmt, ui } = ctx;
   const unknown = () => h("span", { class: "nx-muted", text: t("value.unknown") });
   const codeText = (group, v) => {
-    const k = "obchod.code." + group + "." + String(v).replace("/", "");
+    const k = "obchod.code." + group + "." + String(v).replace("/", "").replace("internal", "inside");
     return has(k) ? t(k) : String(v);
   };
   const cell = (kind, v, row) => {

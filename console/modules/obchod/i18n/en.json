@@ -1,6 +1,6 @@
 {
  "obchod.code.aclass.external": "external",
- "obchod.code.aclass.internal": "internal",
+ "obchod.code.aclass.inside": "internal",
  "obchod.code.class.alert": "alert",
  "obchod.code.class.event": "event",
  "obchod.code.class.money": "payment",
