@@ -273,5 +273,6 @@
  "obchod.view.mail": "E-maily",
  "obchod.view.payments": "Platby služieb",
  "obchod.view.projects": "Projekty klientov",
+ "obchod.waiting_source": "Čaká na zdroj: údaje prídu z centrálneho modulu financií, ktorý ešte nie je nasadený.",
  "obchod.yes": "áno"
 }

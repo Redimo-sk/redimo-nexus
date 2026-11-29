@@ -273,5 +273,6 @@
  "obchod.view.mail": "Mail",
  "obchod.view.payments": "Service payments",
  "obchod.view.projects": "Client projects",
+ "obchod.waiting_source": "Waiting for the source: the data will come from the central finance module, which is not deployed yet.",
  "obchod.yes": "yes"
 }

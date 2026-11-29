@@ -96,7 +96,8 @@ function helpers(ctx) {
       }
     };
     draw(first, false);
-    out.append(...[tbl, more, source(first.meta), detail].filter(Boolean));
+    const waiting = first.meta && first.meta.business && first.meta.business.reason === "waiting_for_source" ? note("obchod.waiting_source") : null;
+    out.append(...[waiting, tbl, more, source(first.meta), detail].filter(Boolean));
     return out;
   }
 

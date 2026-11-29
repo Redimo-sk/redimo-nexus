@@ -162,6 +162,12 @@ for path in ("/accounting/matters", "/service-payments", "/mail/queue"):
     check("leak %s: forbidden keys and unmasked values are gone" % path, not forbidden, forbidden)
     check("leak %s: the core reports what it dropped or masked" % path, r.meta()["masking"]["dropped_keys"] + r.meta()["masking"]["masked_values"] > 0, r.meta())
 
+# ---------------------------------------------------------------- an area that waits for its source
+r = req("wait", "/invoices")
+check("waiting area: an empty list that says why", r.status == 200 and r.data() == [] and r.meta().get("reason") == "waiting_for_source" and r.json["page"]["next_cursor"] is None, r.text[:300])
+check("waiting area: no single record", req("wait", "/invoices/peppol:1").status == 404)
+check("waiting area: the other areas still answer", req("wait", "/accounting/summary").status == 200 and req("wait", "/mail/queue").status == 200)
+
 # ---------------------------------------------------------------- rate limit of the business modules
 codes = [req("limit", "/accounting/summary").status for _ in range(7)]
 check("business requests are limited (5 a minute): 429 after the budget", codes[:5] == [200] * 5 and 429 in codes[5:], codes)

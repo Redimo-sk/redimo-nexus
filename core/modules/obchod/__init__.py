@@ -10,14 +10,14 @@ import importlib.util
 import os
 import sys
 
-from . import base, masking, routes as _routes, shapes, synthetic  # noqa: F401
+from . import base, masking, routes as _routes, shapes, synthetic, waiting  # noqa: F401
 
 # the private adapters import the package under a short name; the submodules must be the same objects (one class per exception and type)
 sys.modules.setdefault("nexus_business", sys.modules[__name__])
-for _n in ("base", "masking", "shapes", "synthetic"):
+for _n in ("base", "masking", "shapes", "synthetic", "waiting"):
     sys.modules.setdefault("nexus_business." + _n, sys.modules[__name__ + "." + _n])
 
-ADAPTERS = {"synthetic": synthetic.SyntheticProvider}
+ADAPTERS = {"synthetic": synthetic.SyntheticProvider, "waiting": waiting.WaitingProvider}
 _STATE = {}
 _PRIVATE_LOADED = []
 

@@ -77,14 +77,14 @@ check "uid $U is nexus_core inside the container" "$(docker exec "$NAME" getent 
 
 # ---------- 2. test identity provider and configurations ----------
 python3 "$HERE/tokens.py" "$WORK" > "$WORK/tokens.out" 2>&1; check "test keys and tokens made" "$?" "0"
-read -r SYNP LEAKP LIMP REALP JP < <(python3 -c "
+read -r SYNP LEAKP LIMP REALP JP WAITP < <(python3 -c "
 import socket
-ss = [socket.socket() for _ in range(5)]
+ss = [socket.socket() for _ in range(6)]
 for s in ss: s.bind(('127.0.0.1', 0))
 print(' '.join(str(s.getsockname()[1]) for s in ss))")
 (cd "$WORK/jwks" && exec python3 -m http.server --bind 127.0.0.1 "$JP" >/dev/null 2>&1) & PIDS="$PIDS $!"
 wait_port "$JP"; check "test key set is served" "$?" "0"
-WORK="$WORK" SOCK="$SOCK" SYNP="$SYNP" LEAKP="$LEAKP" LIMP="$LIMP" REALP="$REALP" JP="$JP" python3 - <<'EOF'
+WORK="$WORK" SOCK="$SOCK" SYNP="$SYNP" LEAKP="$LEAKP" LIMP="$LIMP" REALP="$REALP" WAITP="$WAITP" JP="$JP" python3 - <<'EOF'
 import json, os
 e = os.environ
 w = e["WORK"]
@@ -104,7 +104,8 @@ def cfg(name, port, section, audit=False, modules=None):
 cfg("synth.json", int(e["SYNP"]), {"requests_per_minute": 600, "areas": AREAS})
 cfg("leak.json", int(e["LEAKP"]), {"requests_per_minute": 600, "areas": {m: {"adapter": "synthetic", "leak_test": True} for m in AREAS}})
 cfg("limit.json", int(e["LIMP"]), {"requests_per_minute": 5, "areas": AREAS})
-ports = {"synth": int(e["SYNP"]), "leak": int(e["LEAKP"]), "limit": int(e["LIMP"]), "jwks": int(e["JP"])}
+cfg("wait.json", int(e["WAITP"]), {"requests_per_minute": 600, "areas": dict(AREAS, invoices={"adapter": "waiting"})})
+ports = {"synth": int(e["SYNP"]), "leak": int(e["LEAKP"]), "limit": int(e["LIMP"]), "wait": int(e["WAITP"]), "jwks": int(e["JP"])}
 bad = {"bad-area": {"areas": {"nonsense": {"adapter": "synthetic"}}}, "bad-adapter": {"areas": {"accounting": {"adapter": "nonsense"}}}, "bad-empty": {"areas": {}},
        "bad-page": {"page": {"max": 5000}, "areas": AREAS}, "bad-rate": {"requests_per_minute": 0, "areas": AREAS}, "bad-noareas": {"requests_per_minute": 10}}
 if os.environ.get("EXTRA_CONFIG"):
@@ -117,8 +118,8 @@ open(os.path.join(w, "bad.list"), "w").write(" ".join(list(bad) + ["bad-unlisted
 EOF
 python3 "$SRV" --config "$WORK/synth.json" --check > "$WORK/check.out" 2>&1; check "configuration with the module accepted" "$?" "0"
 for b in $(cat "$WORK/bad.list"); do python3 "$SRV" --config "$WORK/$b.json" --check > "$WORK/$b.out" 2>&1; check "configuration refused: $b" "$?" "2"; done
-for c in synth leak limit real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEASE="obchod-test" python3 "$SRV" --config "$WORK/$c.json" > "$WORK/core-$c.log" 2>&1 & PIDS="$PIDS $!"; }; done
-st=0; for p in $SYNP $LEAKP $LIMP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
+for c in synth leak limit wait real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEASE="obchod-test" python3 "$SRV" --config "$WORK/$c.json" > "$WORK/core-$c.log" 2>&1 & PIDS="$PIDS $!"; }; done
+st=0; for p in $SYNP $LEAKP $LIMP $WAITP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
 check "instances started" "$st" "0"
 
 # ---------- 3. the API ----------
