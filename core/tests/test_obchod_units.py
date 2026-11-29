@@ -25,7 +25,7 @@ def load():
 
 NC, PKG = load()
 M = PKG.masking
-R = PKG.routes
+R = sys.modules[PKG.__name__ + ".routes"]  # the package function routes() hides the submodule attribute
 
 
 class MaskingTest(unittest.TestCase):
