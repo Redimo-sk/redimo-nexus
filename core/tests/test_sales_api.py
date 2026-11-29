@@ -199,7 +199,7 @@ check("the branches answer reports what it masked (nothing here)", req("synth", 
 
 # ---------------------------------------------------------------- the leaking adapter: the core removes it
 FORBID = ["SECRET BODY", "someone@example.org", "owner@example.org", "SK3112000000198742637541", "SECRET-TOKEN-VALUE", "192.0.2.77", "192.0.2.78", "2001:db8::7",
-          "Example street 1", "+421 900 123 456", "::"]
+          "Example street 1", "+421 900 123 456", "::", "db8::7.example", "fe80::1.local"]
 KEYS = ['"email"', '"contact_email"', '"phone"', '"address"', '"raw_payload"', '"iban"', '"client_ip"', '"token"', '"company_id"']
 for name in sorted(shapes.SHAPES):
     if name in ("sales.overview", "sales.branches"):

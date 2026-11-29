@@ -48,8 +48,8 @@ an unknown area or adapter, and the settings an adapter refuses (`validate(cfg)`
   **bound to the route, the path argument and the filters** it was made for; another list or other filters refuse it (400).
 - **Search** (`q`) is refused (400) when the masks would change the search text (an address, a secret): the answer would hide the match, the set of
   records would still give it away. An adapter must search in the same projection it publishes.
-- **Overview.** `GET /sales/overview` asks the areas one after another (an area that fails does not stop the others; after 20 seconds the rest is
-  reported as unavailable with the reason `time_budget`). It reports per area the state, the number of records, the counts by state and by branch
+- **Overview.** `GET /sales/overview` asks the areas one after another (an area that fails does not stop the others; each call runs in a daemon thread and waits for what is left of 20 seconds, at most 8 calls run at once, a call that
+  would be the ninth is not started, and the area is reported as unavailable with the reason `time_budget`). It reports per area the state, the number of records, the counts by state and by branch
   (closed lists: the states of the area, the branches of the configuration, the rest under `other`), the last activity, the adapter, `stopped_at` and `stop_reason`.
 - **Audit:** detail reads name the object and carry the `sensitive` mark in the audit log; no value from an answer is ever written there.
 
@@ -58,8 +58,8 @@ an unknown area or adapter, and the settings an adapter refuses (`validate(cfg)`
 `live` (the source answers), `waiting` (no source yet), `archive` (the source no longer collects, what it collected can still be read),
 `unavailable`, `unsupported`, and `unconfigured` (the area has no adapter). An adapter reports its state in `stats`:
 `{"state": "archive", "stopped_at": "YYYY-MM-DD", "total": 12, "by_status": {...}, "by_branch": {...}, "activity_at": <datetime>}`. The overview takes
-`stopped_at` only when it is a real date in this form, otherwise `null`; the console builds its note from that field and from nothing else. An adapter may add `"stop_reason"`, one of the closed list `base.STOP_REASONS` (`ceo_decision`,
-`source_stopped`); the overview passes on nothing else (`null`), and only `ceo_decision` lets the note name the decision of the CEO. An
+`stopped_at` only when it is a real date in this form, otherwise `null`; the console takes the date of its note from that field and from nothing else. An adapter may add `"stop_reason"`, one of the closed list `base.STOP_REASONS` (`ceo_decision`,
+`source_stopped`); the overview passes on nothing else (`null`), and `stop_reason` decides whether the note names the decision of the CEO: only `ceo_decision` does, anything else gives the general note with the date. An
 unknown state makes the area `unavailable`. A live area without activity for more than 30 days is flagged in the console; an archive never is.
 
 ## Writing an adapter
