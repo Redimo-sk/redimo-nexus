@@ -90,7 +90,7 @@ import json, os
 e = os.environ
 w = e["WORK"]
 base = {"db": {"unix_socket": e["SOCK"], "user": "nexus_core", "database": "nexus", "legacy_database": "openclaw_voice", "pool_size": 4, "connect_timeout_s": 2, "read_timeout_s": 5, "statement_timeout_s": 10},
-        "auth": {"issuer": "https://id.example.test/realms/example", "jwks_uri": "http://127.0.0.1:%s/certs" % e["JP"], "allow_plain_http_jwks": True, "audience": "nexus-core",
+        "auth": {"issuer": "https://id.example.test/realms/redimo", "jwks_uri": "http://127.0.0.1:%s/certs" % e["JP"], "allow_plain_http_jwks": True, "audience": "nexus-core",
                  "allowed_azp": ["nexus-console"], "d1_role": "nexus-ceo", "role_claims": ["realm_access.roles", "resource_access.nexus-core.roles"], "algorithms": ["RS256", "ES256"], "leeway_s": 30},
         "health_open_on_loopback": True, "limits": {"requests_per_minute": 100000, "failed_auth_per_10min": 1000}, "audit": {"enabled": False, "reads": True},
         "modules": ["obchod"]}
