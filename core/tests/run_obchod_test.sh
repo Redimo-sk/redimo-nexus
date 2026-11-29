@@ -125,7 +125,8 @@ for c in synth leak limit wait real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEAS
 st=0; for p in $SYNP $LEAKP $LIMP $WAITP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
 check "instances started" "$st" "0"
 
-# ---------- 3. the API ----------
+# ---------- 3. unit tests and the API ----------
+python3 -B "$HERE/test_obchod_units.py" > "$WORK/units.txt" 2>&1; rc=$?; tail -4 "$WORK/units.txt"; check "unit tests of the module (masking, positions, configuration)" "$rc" "0"
 python3 "$HERE/test_obchod_api.py" "$WORK" "$NAME" "$CORE" > "$WORK/api.txt" 2>&1; rc=$?
 cat "$WORK/api.txt"
 n_ok=$(grep -c '^OK ' "$WORK/api.txt"); n_bad=$(grep -c '^FAIL ' "$WORK/api.txt")
