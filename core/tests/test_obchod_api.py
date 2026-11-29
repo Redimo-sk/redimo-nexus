@@ -52,7 +52,7 @@ class R:
         return (self.json or {}).get("data")
 
     def meta(self):
-        return ((self.json or {}).get("meta") or {}).get("obchod") or {}
+        return ((self.json or {}).get("meta") or {}).get("business") or {}
 
     def code(self):
         return ((self.json or {}).get("error") or {}).get("code")

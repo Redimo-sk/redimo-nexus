@@ -119,8 +119,8 @@ EOF
 python3 "$SRV" --config "$WORK/synth.json" --check > "$WORK/check.out" 2>&1; check "configuration with the module accepted" "$?" "0"
 for b in $(cat "$WORK/bad.list"); do python3 "$SRV" --config "$WORK/$b.json" --check > "$WORK/$b.out" 2>&1; check "configuration refused: $b" "$?" "2"; done
 for c in synth leak limit real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEASE="obchod-test" python3 "$SRV" --config "$WORK/$c.json" > "$WORK/core-$c.log" 2>&1 & PIDS="$PIDS $!"; }; done
-for p in $SYNP $LEAKP $LIMP; do wait_port "$p"; done; [ -f "$WORK/real.json" ] && wait_port "$REALP"
-check "instances started" "$?" "0"
+st=0; for p in $SYNP $LEAKP $LIMP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
+check "instances started" "$st" "0"
 
 # ---------- 3. the API ----------
 python3 "$HERE/test_obchod_api.py" "$WORK" "$NAME" "$CORE" > "$WORK/api.txt" 2>&1; rc=$?
