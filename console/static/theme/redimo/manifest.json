@@ -548,7 +548,7 @@
    "transform": "copy"
   }
  ],
- "license": "CC BY 4.0 (design, style sheets, images); SIL OFL 1.1 (fonts); marks: TRADEMARKS.md",
+ "license": "AGPL-3.0-only (style sheets, scripts, theme files); CC BY 4.0 (graphics in assets/, design manual); SIL OFL 1.1 (fonts); marks: TRADEMARKS.md; see REUSE.toml",
  "package": "REDIMO design manual (production)",
  "reference_page": "pravne/reklamacny-poriadok/index.html",
  "revision": "84ca1922518e62e1b3ac54697e8fbb0b1b9412bf",

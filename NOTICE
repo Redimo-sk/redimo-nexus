@@ -15,10 +15,15 @@ See the GNU Affero General Public License for more details.
 
 Parts under other licenses
 --------------------------
-- Design manual, graphics, colour tokens and style sheets of the REDIMO theme
-  (console/static/theme/redimo/, except fonts and marks): CC BY 4.0, LICENSES/CC-BY-4.0.txt.
+- Style sheets, colour tokens, scripts and theme files of the REDIMO theme
+  (console/static/theme/redimo/ except assets/ and fonts/) are code: AGPL-3.0-only with the
+  additional terms, like the rest of the program.
+- Graphics of the REDIMO theme (console/static/theme/redimo/assets/) and the REDIMO design
+  manual: CC BY 4.0, LICENSES/CC-BY-4.0.txt.
   Attribution: "REDIMO design manual – Ing. Mgr. Milan Pleško – REDIMO".
 - Fonts Inter, Manrope and Instrument Sans (console/static/theme/redimo/fonts/):
-  SIL Open Font License 1.1, LICENSES/OFL-1.1.txt and the font notices next to the files.
+  SIL Open Font License 1.1, LICENSES/OFL-1.1.txt; copyright lines of the font authors in
+  REUSE.toml and next to the files.
+- The licence of every file is stated in its SPDX header or in REUSE.toml (REUSE 3.3).
 - The names REDIMO and REDIMO Nexus and the REDIMO logos are marks, not covered by the
   licenses above. See TRADEMARKS.md.

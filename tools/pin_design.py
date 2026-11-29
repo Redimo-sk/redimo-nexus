@@ -143,7 +143,7 @@ def pin(a):
         json.dump(theme, f, ensure_ascii=False, indent=1, sort_keys=True)
         f.write("\n")
     manifest = {"package": "REDIMO design manual (production)", "source_repository": "redimo-web", "revision": a.revision,
-                "reference_page": a.page, "license": "CC BY 4.0 (design, style sheets, images); SIL OFL 1.1 (fonts); marks: TRADEMARKS.md",
+                "reference_page": a.page, "license": "AGPL-3.0-only (style sheets, scripts, theme files); CC BY 4.0 (graphics in assets/, design manual); SIL OFL 1.1 (fonts); marks: TRADEMARKS.md; see REUSE.toml",
                 "attribution": "REDIMO design manual – Ing. Mgr. Milan Pleško – REDIMO",
                 "files": sorted(sources, key=lambda s: s["path"])}
     with open(os.path.join(a.out, "manifest.json"), "w", encoding="utf-8") as f:

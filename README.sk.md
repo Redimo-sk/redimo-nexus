@@ -41,7 +41,8 @@ prepísať) a spustí služby. Nič súkromné sa sem nikdy nedostane.
 - Kód: GNU AGPL v3 len vo verzii 3 (`LICENSE`) s dodatočnými podmienkami v
   `ADDITIONAL-TERMS.md`: rozhranie musí ukazovať „Powered by REDIMO Nexus – Ing. Mgr. Milan
   Pleško – REDIMO“, aj keď ho prevádzkujete ako online službu.
-- Dizajnmanuál a grafika témy REDIMO: CC BY 4.0. Písma: SIL OFL 1.1.
+- Štýly a skripty témy REDIMO sú kód (AGPL-3.0-only). Grafika a dizajnmanuál: CC BY 4.0.
+  Písma: SIL OFL 1.1. Licencia každého súboru: hlavička SPDX alebo `REUSE.toml`.
 - Mená a logá: pozri `TRADEMARKS.md`.
 
 Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO. Hlásenie bezpečnostných chýb:
