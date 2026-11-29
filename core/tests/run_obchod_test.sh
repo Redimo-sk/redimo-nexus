@@ -34,6 +34,7 @@ loadsql() { out=$(docker exec -i "$NAME" mariadb --show-warnings < "$1" 2>&1); r
 echo "image=$IMAGE utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) core_sha256=$(sha256sum "$SRV" | cut -c1-16) obchod_sha256=$(cat "$PKG"/*.py | sha256sum | cut -c1-16)"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "FAIL image not present locally: $IMAGE"; exit 2; }
 export PYTHONPATH="$PYM"
+export NEXUS_OBCHOD_TEST=1  # lets the private mail adapter use a socket login in the tests; a production check has no such variable
 python3 -c "import pymysql, jwt, cryptography" || { echo "FAIL pymysql, PyJWT or cryptography not importable"; exit 2; }
 
 # ---------- 0. the code itself ----------
@@ -118,6 +119,8 @@ open(os.path.join(w, "bad.list"), "w").write(" ".join(list(bad) + ["bad-unlisted
 EOF
 python3 "$SRV" --config "$WORK/synth.json" --check > "$WORK/check.out" 2>&1; check "configuration with the module accepted" "$?" "0"
 for b in $(cat "$WORK/bad.list"); do python3 "$SRV" --config "$WORK/$b.json" --check > "$WORK/$b.out" 2>&1; check "configuration refused: $b" "$?" "2"; done
+if [ -f "$WORK/real.json" ]; then env -u NEXUS_OBCHOD_TEST python3 "$SRV" --config "$WORK/real.json" --check > "$WORK/real-prod.out" 2>&1; check "a socket login of the mail database is refused without the test variable" "$?|$(grep -c 'for the tests only' "$WORK/real-prod.out")" "2|1"; fi
+if [ -f "$WORK/prod-example.json" ]; then env -u NEXUS_OBCHOD_TEST python3 "$SRV" --config "$WORK/prod-example.json" --check > "$WORK/prod-example.out" 2>&1; check "the production example configuration passes the check" "$?" "0"; fi
 for c in synth leak limit wait real; do [ -f "$WORK/$c.json" ] && { NEXUS_RELEASE="obchod-test" python3 "$SRV" --config "$WORK/$c.json" > "$WORK/core-$c.log" 2>&1 & PIDS="$PIDS $!"; }; done
 st=0; for p in $SYNP $LEAKP $LIMP $WAITP; do wait_port "$p" || st=1; done; if [ -f "$WORK/real.json" ]; then wait_port "$REALP" || st=1; fi
 check "instances started" "$st" "0"
