@@ -1793,7 +1793,7 @@
       "required": false,
       "schema": {
        "type": "string",
-       "x-nexus-kind": "list:draft|sent|signed|expired|terminated|unknown"
+       "x-nexus-kind": "list:draft|sent|signed|published|expired|terminated|unknown"
       }
      }
     ],

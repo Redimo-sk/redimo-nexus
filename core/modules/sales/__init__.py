@@ -13,6 +13,7 @@ import importlib.util
 import os
 import re
 import sys
+import threading
 import time
 
 from . import base, masking, routes as _routes, shapes, synthetic, waiting  # noqa: F401
@@ -36,12 +37,17 @@ BUILTIN = dict(ADAPTERS)
 _STATE = {}
 _PRIVATE_LOADED = []
 BRANCH_KEY = re.compile(r"[a-z][a-z0-9_-]{1,31}")
-LABEL = re.compile(r"[^\x00-\x1f<>]{1,60}")
+# the name of a branch: letters (with diacritics), digits, spaces and . , ( ) & / ' - ; no @, no ://, no long numbers (checked apart), at most 60 characters
+LABEL = re.compile(r"(?:[^\W_]|[ .,()&/'\-]){1,60}")
+LONG_DIGITS = re.compile(r"[0-9]{6,}")
 ADAPTER_NAME = re.compile(r"[a-z][a-z0-9_]{1,39}")
 STOPPED_RX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 TOP_KEYS = ("page", "requests_per_minute", "branches", "areas")
 MAX_BRANCHES = 20
-OVERVIEW_BUDGET_S = 20.0  # the areas are asked one after another; after this many seconds the rest is reported as unavailable
+OVERVIEW_BUDGET_S = 20.0  # the whole overview: the areas are asked one after another, what is left of this time is what the next call may take
+STUCK_MAX = 8             # calls of adapters that are still running after their time was up; above it no new call is started
+_STUCK = {"n": 0}
+_STUCK_LOCK = threading.Lock()
 
 
 def _int(v, lo, hi):
@@ -60,6 +66,39 @@ def _date_text(v):
         except ValueError:
             return None
     return None
+
+
+def call_within(fn, seconds):
+    """Runs fn() in a daemon thread (it never keeps the process from ending) and waits at most `seconds` for it. Returns ("ok", value), ("err",
+    exception), ("late", None) when the time was up (the call is left running and counted as stuck until it ends) or ("busy", None) when
+    STUCK_MAX calls are stuck already (nothing is started)."""
+    with _STUCK_LOCK:
+        if _STUCK["n"] >= STUCK_MAX:
+            return "busy", None
+    box = {}
+    done = threading.Event()
+
+    def run():
+        try:
+            box["v"] = fn()
+        except Exception as e:  # handed over to the caller
+            box["e"] = e
+        with _STUCK_LOCK:
+            box["fin"] = True
+            if box.get("late"):
+                _STUCK["n"] -= 1
+        done.set()
+
+    threading.Thread(target=run, daemon=True, name="sales-area").start()
+    if not done.wait(max(seconds, 0.0)):
+        with _STUCK_LOCK:
+            if not box.get("fin"):
+                box["late"] = True
+                _STUCK["n"] += 1
+                return "late", None
+    if "e" in box:
+        return "err", box["e"]
+    return "ok", box.get("v")
 
 
 def load_private():
@@ -134,8 +173,12 @@ def validate_config(cfg):
             if b["key"] in seen:
                 out.append("branches[%d].key %s is listed twice" % (i, b["key"]))
             seen.add(b["key"])
-            if "label" in b and not (isinstance(b["label"], str) and LABEL.fullmatch(b["label"])):
-                out.append("branches[%d].label must be a plain text of 1..60 characters" % i)
+            if "label" in b:
+                lab = b["label"]
+                if not (isinstance(lab, str) and LABEL.fullmatch(lab)):
+                    out.append("branches[%d].label must be a plain name of 1..60 characters: letters, digits, spaces and . , ( ) & / ' -" % i)
+                elif LONG_DIGITS.search(lab) or masking.has_address(lab):
+                    out.append("branches[%d].label must not hold a long number or a network address" % i)
     areas = cfg.get("areas")
     if not isinstance(areas, dict) or not areas:
         out.append("areas must name at least one area")
@@ -167,8 +210,12 @@ class Sales:
         self.providers = {}
         self.adapter_names = {}
         for area, mc in cfg["areas"].items():
-            self.providers[area] = ADAPTERS[mc["adapter"]](core, app, dict(mc, area=area))
             self.adapter_names[area] = mc["adapter"]
+            try:
+                self.providers[area] = ADAPTERS[mc["adapter"]](core, app, dict(mc, area=area))
+            except Exception as e:  # one adapter that cannot be created does not stop the module: its area is unavailable, the log names the class only
+                core.log("warning", "sales_adapter_init_failed", area=area, kind=type(e).__name__)
+                self.providers[area] = base.FailedProvider(core, app, {"area": area})
 
     def provider(self, area):
         p = self.providers.get(area)
@@ -181,10 +228,15 @@ class Sales:
         if wait:
             raise self.core.ApiError(429, "rate_limited", "sales: request rate exceeded", retryable=True, headers={"Retry-After": str(wait)})
 
+    def _branches_out(self, stats):
+        """The branches as they leave the module (the list route and the overview): the names go through the masks of the core, every change is counted in stats."""
+        return [{"key": b["key"], "label": masking.text(self.core, b["label"], stats)} for b in self.branches]
+
     def branches_doc(self, ctx):
-        ctx.meta_extra["business"] = {"module": "sales", "source": "configuration", "measured_at": self.core.iso(ctx.now), "freshness": "fresh",
-                                      "masking": {"dropped_keys": 0, "masked_values": 0}}
-        return {"branches": [dict(b) for b in self.branches], "default": self.branches[0]["key"]}
+        stats = {"dropped_keys": 0, "masked_values": 0}
+        doc = {"branches": self._branches_out(stats), "default": self.branches[0]["key"]}
+        ctx.meta_extra["business"] = {"module": "sales", "source": "configuration", "measured_at": self.core.iso(ctx.now), "freshness": "fresh", "masking": stats}
+        return doc
 
     @staticmethod
     def _count_map(v, allowed):
@@ -198,47 +250,65 @@ class Sales:
                     out[key] = out.get(key, 0) + n
         return out
 
+    def _read_stats(self, e, area, res, stats):
+        """What an adapter reported about its area, checked and cleaned into the entry e of the overview (anything wrong is an exception: adapter_error)."""
+        core = self.core
+        d = masking.scrub(core, res.data, stats) if isinstance(res.data, dict) else {}
+        state = d.get("state", "live")
+        if state not in base.AREA_STATES:
+            raise masking.Refused("unknown state")
+        e["state"] = "waiting" if res.reason == "waiting_for_source" else state
+        total = d.get("total")
+        e["total"] = total if _int(total, 0, 10 ** 12 - 1) else None
+        e["by_status"] = self._count_map(d.get("by_status"), _routes.STATUS_OF.get(area, ()))
+        e["by_branch"] = self._count_map(d.get("by_branch"), self.branch_keys)
+        act = d.get("activity_at")
+        e["activity_at"] = core.iso(act) if isinstance(act, (dt.datetime, dt.date)) else None
+        e["measured_at"] = core.iso(_routes._when(res.measured_at))
+        e["stopped_at"] = _date_text(d.get("stopped_at"))
+        sr = d.get("stop_reason")
+        e["stop_reason"] = sr if isinstance(sr, str) and sr in base.STOP_REASONS else None
+        e["source"] = self.adapter_names.get(area)
+        e["reason"] = _routes._reason(res)
+
+    def _area_failed(self, e, area, exc):
+        if isinstance(exc, base.Unsupported):
+            e["state"] = "unsupported"
+        elif isinstance(exc, base.InitFailed):
+            e["state"], e["reason"] = "unavailable", "adapter_error"
+        elif isinstance(exc, base.ProviderError):
+            e["state"], e["reason"] = "unavailable", "source_unavailable"
+        else:  # an adapter that breaks must not take the overview down; the log names the class only
+            self.core.log("warning", "sales_overview_area_failed", area=area, kind=type(exc).__name__)
+            e["state"], e["reason"] = "unavailable", "adapter_error"
+
     def overview(self, ctx):
-        """One entry per area, in the fixed order: state, number of records, last activity, source. The areas are asked one after another; an
-        area that fails does not stop the others, and after OVERVIEW_BUDGET_S seconds the rest is reported without asking."""
+        """One entry per area, in the fixed order: state, number of records, last activity, source. The areas are asked one after another, each call
+        in its own daemon thread and no longer than what is left of OVERVIEW_BUDGET_S; an area that fails or is late does not stop the others."""
         core = self.core
         stats = {"dropped_keys": 0, "masked_values": 0}
         t0 = time.monotonic()
         areas = []
         for area in _routes.ORDER:
             e = {"area": area, "adapter": self.adapter_names.get(area), "state": "unconfigured", "total": None, "by_status": {}, "by_branch": {},
-                 "activity_at": None, "measured_at": None, "stopped_at": None, "source": None, "reason": None}
+                 "activity_at": None, "measured_at": None, "stopped_at": None, "stop_reason": None, "source": None, "reason": None}
             prov = self.providers.get(area)
-            if prov is not None and time.monotonic() - t0 > OVERVIEW_BUDGET_S:
-                e["state"], e["reason"] = "unavailable", "time_budget"
-            elif prov is not None:
-                try:
-                    res = prov.stats({})
-                    d = masking.scrub(core, res.data, stats) if isinstance(res.data, dict) else {}
-                    state = d.get("state", "live")
-                    if state not in base.AREA_STATES:
-                        raise masking.Refused("unknown state")
-                    e["state"] = "waiting" if res.reason == "waiting_for_source" else state
-                    total = d.get("total")
-                    e["total"] = total if _int(total, 0, 10 ** 12 - 1) else None
-                    e["by_status"] = self._count_map(d.get("by_status"), _routes.STATUS_OF.get(area, ()))
-                    e["by_branch"] = self._count_map(d.get("by_branch"), self.branch_keys)
-                    act = d.get("activity_at")
-                    e["activity_at"] = core.iso(act) if isinstance(act, (dt.datetime, dt.date)) else None
-                    e["measured_at"] = core.iso(_routes._when(res.measured_at))
-                    e["stopped_at"] = _date_text(d.get("stopped_at"))
-                    e["source"] = self.adapter_names.get(area)
-                    e["reason"] = _routes._reason(res)
-                except base.Unsupported:
-                    e["state"] = "unsupported"
-                except base.ProviderError:
-                    e["state"], e["reason"] = "unavailable", "source_unavailable"
-                except Exception:  # an adapter that breaks must not take the overview down
-                    core.log("warning", "sales_overview_area_failed", area=area)
-                    e["state"], e["reason"] = "unavailable", "adapter_error"
+            if prov is not None:
+                remaining = OVERVIEW_BUDGET_S - (time.monotonic() - t0)
+                kind, val = ("late", None) if remaining <= 0 else call_within(lambda p=prov: p.stats({}), remaining)
+                if kind in ("late", "busy"):
+                    e["state"], e["reason"] = "unavailable", "time_budget"
+                elif kind == "err":
+                    self._area_failed(e, area, val)
+                else:
+                    try:
+                        self._read_stats(e, area, val, stats)
+                    except Exception as exc:
+                        self._area_failed(e, area, exc)
             areas.append(e)
+        out = {"areas": areas, "branches": self._branches_out(stats)}
         ctx.meta_extra["business"] = {"module": "sales", "source": "overview", "measured_at": core.iso(ctx.now), "freshness": "fresh", "masking": stats}
-        return {"areas": areas, "branches": [dict(b) for b in self.branches]}
+        return out
 
 
 def get_sales(core, ctx):

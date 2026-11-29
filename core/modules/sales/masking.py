@@ -9,6 +9,7 @@ its contract (shapes.py) with scalar values. The core stores none of this data.
 """
 import datetime as dt
 import decimal
+import ipaddress
 import math
 import re
 
@@ -21,12 +22,10 @@ MAX_ITEMS = 250      # elements of one list, keys of one object
 MAX_NODES = 50000    # values of one answer in all
 PRE_CUT = MAX_TEXT * 10  # a longer text is first cut here (far beyond what is shown), then masked, and only then cut to MAX_TEXT
 KEY_RX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:\-]{0,%d}" % (MAX_KEY - 1))
-IPV6 = re.compile(
-    r"(?i)(?<![0-9a-f:])(?:"
-    r"(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}"                                    # all eight groups
-    r"|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?"   # compressed after at least one group
-    r"|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}"                               # compressed from the start
-    r")(?![0-9a-f:])")
+# A candidate for an IPv6 address: a run of hex digits, colons and dots that holds a colon and starts a word. Only what the standard library accepts as
+# an IPv6 address is masked: :: ::1 1:: fe80::1 2001:db8::7 ::ffff:192.0.2.1 and the full form. A time (12:30:00), a MAC address, a version or a
+# text with a double colon (std::string) is not.
+V6_CANDIDATE = re.compile(r"(?<![0-9A-Za-z_:.])[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*")
 IPV4 = re.compile(r"(?<![0-9.])(?:(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})(?![0-9])")
 
 # keys that must never appear in an answer, whatever an adapter returns
@@ -46,9 +45,24 @@ class Refused(Exception):
     """The answer of an adapter has a shape the module does not pass on (too deep, too large, a row that is not an object, a value of a wrong type)."""
 
 
+def _v6(m):
+    cand = m.group(0)
+    body = cand.rstrip(".")  # a full stop that ends a sentence is not a part of the address
+    try:
+        ipaddress.IPv6Address(body)
+    except ValueError:
+        return cand
+    return "[ip]" + cand[len(body):]
+
+
+def mask_addresses(s):
+    """Network addresses of a text replaced by [ip]: IPv6 first (so that a form with an IPv4 tail goes whole), then IPv4."""
+    return IPV4.sub("[ip]", V6_CANDIDATE.sub(_v6, s))
+
+
 def has_address(s):
     """True when a text carries an IPv4 or IPv6 address."""
-    return IPV4.search(s) is not None or IPV6.search(s) is not None
+    return IPV4.search(s) is not None or V6_CANDIDATE.sub(_v6, s) != s
 
 
 def tail(value, n=4):
@@ -70,7 +84,7 @@ def short_label(value, n=3):
 def text(core, s, st=None):
     """A text for the answer: network addresses and the masks of the core first, the cut afterwards (a value that crosses the cut is gone, never a fragment)."""
     s = str(s)[:PRE_CUT]
-    m = core.mask(IPV6.sub("[ip]", IPV4.sub("[ip]", s)), MAX_TEXT)
+    m = core.mask(mask_addresses(s), MAX_TEXT)
     if st is not None and m != s:
         st["masked_values"] += 1
     return m
@@ -130,4 +144,4 @@ def conform(row, allowed, st):
     return out
 
 
-__all__ = ["Keep", "Refused", "scrub", "conform", "text", "key_ok", "has_address", "tail", "short_label"]
+__all__ = ["Keep", "Refused", "scrub", "conform", "text", "key_ok", "has_address", "mask_addresses", "tail", "short_label"]

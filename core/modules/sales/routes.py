@@ -38,7 +38,7 @@ SPEC = [
      {"branch": BRANCH, "status": ("list:pending|confirmed|paid|fulfilled|refunded|expired|cancelled|superseded", "order states"), "source": ("keys", "sources")}, False, None),
     ("sales.order", "/orders/{key}", "orders", "order", "one", "One order.", {}, True, "key"),
     ("sales.contracts", "/contracts", "contracts", "contracts", "list", "Contracts, data processing agreements and terms (newest first).",
-     {"branch": BRANCH, "kind": ("list:contract|dpa|terms|other", "kind of document"), "status": ("list:draft|sent|signed|expired|terminated|unknown", "contract states")}, False, None),
+     {"branch": BRANCH, "kind": ("list:contract|dpa|terms|other", "kind of document"), "status": ("list:draft|sent|signed|published|expired|terminated|unknown", "contract states")}, False, None),
     ("sales.contract", "/contracts/{key}", "contracts", "contract", "one", "One contract with its milestones.", {}, True, "key"),
     ("sales.price_lists", "/price-lists", "prices", "price_lists", "list", "Price lists of the branches.", {"branch": BRANCH}, False, None),
     ("sales.price_items", "/price-lists/{key}/items", "prices", "price_items", "list", "Items of one price list.", {}, False, "key"),
@@ -162,9 +162,7 @@ def make_handler(core, sp):
             raise core.ApiError(404, "not_found", "this source does not offer it")
         except ValueError:
             raise core.ApiError(400, "invalid_request", "cursor is not valid for this list")
-        except core.ApiError:
-            raise
-        except Exception as e:  # ProviderError, Refused and whatever else an adapter breaks with: a fixed answer, only the class goes to the log
+        except Exception as e:  # only the three above keep their meaning; whatever else an adapter raises (a core.ApiError with a text of its own too) is one fixed answer, only the class goes to the log
             core.log("warning", "sales_source_error", route=name, kind=type(e).__name__)
             raise core.DependencyDown("the source of this area is not available")
         _meta(ctx, core, area, res, stats, biz.adapter_names.get(area))
