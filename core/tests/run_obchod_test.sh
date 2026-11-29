@@ -65,7 +65,6 @@ for i in $(seq 1 40); do docker exec "$NAME" mariadb-admin ping --silent >/dev/n
 echo "server=$(sql 'SELECT VERSION()')"
 for f in "$DB/migrations/0001_m1_register.sql" "$DB/reference/0001_trust_level.sql" "$DB/migrations/0003_audit_log.sql"; do loadsql "$f"; done
 cat > "$WORK/account.sql" <<'EOF'
-CREATE DATABASE IF NOT EXISTS openclaw_voice;
 CREATE USER 'nexus_core'@'localhost' IDENTIFIED VIA unix_socket;
 GRANT SELECT ON nexus.* TO 'nexus_core'@'localhost';
 GRANT INSERT ON nexus.audit_log TO 'nexus_core'@'localhost';
@@ -108,13 +107,13 @@ cfg("limit.json", int(e["LIMP"]), {"requests_per_minute": 5, "areas": AREAS})
 ports = {"synth": int(e["SYNP"]), "leak": int(e["LEAKP"]), "limit": int(e["LIMP"]), "jwks": int(e["JP"])}
 bad = {"bad-area": {"areas": {"nonsense": {"adapter": "synthetic"}}}, "bad-adapter": {"areas": {"accounting": {"adapter": "nonsense"}}}, "bad-empty": {"areas": {}},
        "bad-page": {"page": {"max": 5000}, "areas": AREAS}, "bad-rate": {"requests_per_minute": 0, "areas": AREAS}, "bad-noareas": {"requests_per_minute": 10}}
+if os.environ.get("EXTRA_CONFIG"):
+    exec(open(os.environ["EXTRA_CONFIG"], encoding="utf-8").read())
 for n, b in bad.items():
     cfg(n + ".json", 1, b)
 cfg("bad-unlisted.json", 1, {"areas": AREAS}, modules=[])
 json.dump(ports, open(os.path.join(w, "ports.json"), "w"))
 open(os.path.join(w, "bad.list"), "w").write(" ".join(list(bad) + ["bad-unlisted"]))
-if os.environ.get("EXTRA_CONFIG"):
-    exec(open(os.environ["EXTRA_CONFIG"], encoding="utf-8").read())
 EOF
 python3 "$SRV" --config "$WORK/synth.json" --check > "$WORK/check.out" 2>&1; check "configuration with the module accepted" "$?" "0"
 for b in $(cat "$WORK/bad.list"); do python3 "$SRV" --config "$WORK/$b.json" --check > "$WORK/$b.out" 2>&1; check "configuration refused: $b" "$?" "2"; done
