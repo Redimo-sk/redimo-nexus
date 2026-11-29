@@ -15,7 +15,7 @@ orders and contracts, prices and templates); see [modules.md](modules.md).
   "sales": {
     "page": {"default": 50, "max": 100},
     "requests_per_minute": 120,
-    "branches": [{"key": "main", "label": "Main portal"}, {"key": "second", "label": "Second portal"}],
+    "branches": [{"key": "redimo", "label": "Redimo"}, {"key": "arealis", "label": "Arealis"}],
     "areas": {
       "clients": {"adapter": "synthetic"}, "opportunities": {"adapter": "synthetic"}, "offers": {"adapter": "synthetic"},
       "orders": {"adapter": "synthetic"}, "contracts": {"adapter": "synthetic"}, "prices": {"adapter": "synthetic"}
@@ -24,7 +24,8 @@ orders and contracts, prices and templates); see [modules.md](modules.md).
 }
 ```
 
-and `"modules": ["sales"]` in `console.json`. The key `label` of a branch is the name the console shows. **The branches are a table of the
+and `"modules": ["sales"]` in `console.json`. The `label` of a branch is the name the console shows: letters (with diacritics), digits, spaces and the signs `. , ( ) & / ' -`, 1..60 characters, no long numbers and no
+addresses; it passes the masks of the core on its way out like any other text. **The branches are a table of the
 configuration (key and name): a new branch is one more line there, no change of code.** The first branch is the default. Every area names an
 **adapter**. This repository ships two: `synthetic` (invented data in the real shape of every route, so the console can be built and tested without
 a source) and `waiting` (an area whose source is not connected yet: empty lists that say why, the console shows "waiting for the source"). An
@@ -49,7 +50,7 @@ an unknown area or adapter, and the settings an adapter refuses (`validate(cfg)`
   records would still give it away. An adapter must search in the same projection it publishes.
 - **Overview.** `GET /sales/overview` asks the areas one after another (an area that fails does not stop the others; after 20 seconds the rest is
   reported as unavailable with the reason `time_budget`). It reports per area the state, the number of records, the counts by state and by branch
-  (closed lists: the states of the area, the branches of the configuration, the rest under `other`), the last activity, the adapter, and `stopped_at`.
+  (closed lists: the states of the area, the branches of the configuration, the rest under `other`), the last activity, the adapter, `stopped_at` and `stop_reason`.
 - **Audit:** detail reads name the object and carry the `sensitive` mark in the audit log; no value from an answer is ever written there.
 
 ## States of an area
@@ -57,7 +58,8 @@ an unknown area or adapter, and the settings an adapter refuses (`validate(cfg)`
 `live` (the source answers), `waiting` (no source yet), `archive` (the source no longer collects, what it collected can still be read),
 `unavailable`, `unsupported`, and `unconfigured` (the area has no adapter). An adapter reports its state in `stats`:
 `{"state": "archive", "stopped_at": "YYYY-MM-DD", "total": 12, "by_status": {...}, "by_branch": {...}, "activity_at": <datetime>}`. The overview takes
-`stopped_at` only when it is a real date in this form, otherwise `null`; the console builds its note from that field and from nothing else. An
+`stopped_at` only when it is a real date in this form, otherwise `null`; the console builds its note from that field and from nothing else. An adapter may add `"stop_reason"`, one of the closed list `base.STOP_REASONS` (`ceo_decision`,
+`source_stopped`); the overview passes on nothing else (`null`), and only `ceo_decision` lets the note name the decision of the CEO. An
 unknown state makes the area `unavailable`. A live area without activity for more than 30 days is flagged in the console; an archive never is.
 
 ## Writing an adapter
@@ -83,7 +85,7 @@ call it.
 | prices | `price-lists`, `price-lists/{key}/items`, `templates` |
 
 Lists take `branch` (keys, comma separated), `status` (states, comma separated) and where the route says so `kind`, `source`, `client`, `q`.
-`nexus_core.py --openapi --module sales` prints the description (`core/openapi-sales.json` is the committed copy).
+`nexus_core.py --openapi --module sales` prints the description (`core/openapi-sales.json` is the committed copy). States of a contract: `draft`, `sent`, `signed`, `published` (published terms), `expired`, `terminated`, `unknown`.
 
 ## Console
 
@@ -96,8 +98,8 @@ overwrites a newer one.
 
 ## Tests
 
-`core/tests/run_sales_test.sh [image] [folder with pymysql]` starts a throwaway MariaDB without network and four instances of the core (normal, one
-that leaks forbidden keys and values on purpose, one with a tight request budget, one whose orders wait for the source). It checks the contract of every
+`core/tests/run_sales_test.sh [image] [folder with pymysql]` starts a throwaway MariaDB without network and five instances of the core (normal, one
+that leaks forbidden keys and values on purpose, one with a tight request budget, one whose orders wait for the source, one that pages by one record). It checks the contract of every
 route, access (401, 403, 405), paging and cursors, filters, masking, the overview, the request budget, the refused configurations (exit code 2) and
 the logs, then runs the unit tests (`test_sales_units.py`), the static checks of the console module (`check_sales_console.py`) and a smoke test of the
 page script with a fake DOM against the running instances (`smoke_sales_view.mjs`, needs node). `tools/run_tests.sh` stays green; the console module

@@ -179,10 +179,27 @@ check("the counts by branch add up to the number of records", all(sum(a["by_bran
 check("the counts by state add up to the number of records", all(sum(by[a]["by_status"].values()) == by[a]["total"] for a in AREAS if a != "prices"))
 check("the overview names the adapter and the time of every area", all(a["source"] == "synthetic" and a["measured_at"] for a in ov["areas"]))
 check("the overview carries the branches", [b["key"] for b in ov["branches"]] == ["redimo", "arealis"])
+check("the archive names the reason of its stop, no other area does", by["opportunities"]["stop_reason"] == "ceo_decision" and all(by[a]["stop_reason"] is None for a in AREAS if a != "opportunities"))
+check("published terms are a state of a contract", keys("synth", "/contracts?status=published") == ["ct-0001"] and by["contracts"]["by_status"].get("published") == 1, by["contracts"]["by_status"])
+for b in br["branches"]:
+    for lp in ("/clients", "/opportunities", "/offers", "/orders", "/contracts", "/price-lists", "/templates"):
+        rows = req("synth", "%s?branch=%s" % (lp, b["key"])).data()
+        check("branch %s has records in %s, and only its own" % (b["key"], lp), bool(rows) and all(x["branch"] == b["key"] for x in rows), rows)
+r = req("page1", "/offers/of-0004/versions")
+check("page.default = 1: one version and a cursor for the other", len(r.data()) == 1 and r.json["page"]["limit"] == 1 and bool(r.json["page"]["next_cursor"]), r.text[:200])
+got, cur = [], None
+for _ in range(10):
+    r = req("page1", "/price-lists/pl-redimo/items" + (("?cursor=" + cur) if cur else ""))
+    got += [x["product_key"] for x in r.data()]
+    cur = r.json["page"]["next_cursor"]
+    if not cur:
+        break
+check("page.default = 1: the items of a price list come page after page, each once", got == ["hour", "maintenance", "project-package"], got)
+check("the branches answer reports what it masked (nothing here)", req("synth", "/branches").meta()["masking"] == {"dropped_keys": 0, "masked_values": 0})
 
 # ---------------------------------------------------------------- the leaking adapter: the core removes it
 FORBID = ["SECRET BODY", "someone@example.org", "owner@example.org", "SK3112000000198742637541", "SECRET-TOKEN-VALUE", "192.0.2.77", "192.0.2.78", "2001:db8::7",
-          "Example street 1", "+421 900 123 456"]
+          "Example street 1", "+421 900 123 456", "::"]
 KEYS = ['"email"', '"contact_email"', '"phone"', '"address"', '"raw_payload"', '"iban"', '"client_ip"', '"token"', '"company_id"']
 for name in sorted(shapes.SHAPES):
     if name in ("sales.overview", "sales.branches"):
