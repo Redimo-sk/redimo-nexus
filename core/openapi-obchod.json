@@ -1888,7 +1888,7 @@
       "bearer": []
      }
     ],
-    "summary": "Releases of one client project (newest first)."
+    "summary": "Releases of one client project (highest number first)."
    }
   },
   "/obchod/invoices": {

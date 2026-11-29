@@ -13,14 +13,18 @@ import sys
 from . import base, masking, routes as _routes, shapes, synthetic, waiting  # noqa: F401
 
 # the private adapters import the package under a short name; the submodules must be the same objects (one class per exception and type)
-def _alias(name, module):
-    if sys.modules.setdefault(name, module) is not module:
-        raise ImportError("the module name %s is already taken by another module" % name)
+def _aliases():
+    """The short names the private adapters import. All of them are checked first, then written: no half state."""
+    want = {"nexus_business": sys.modules[__name__]}
+    for n in ("base", "masking", "shapes", "synthetic", "waiting"):
+        want["nexus_business." + n] = sys.modules[__name__ + "." + n]
+    for name, module in want.items():
+        if sys.modules.get(name, module) is not module:
+            raise ImportError("the module name %s is already taken by another module" % name)
+    sys.modules.update(want)
 
 
-_alias("nexus_business", sys.modules[__name__])
-for _n in ("base", "masking", "shapes", "synthetic", "waiting"):
-    _alias("nexus_business." + _n, sys.modules[__name__ + "." + _n])
+_aliases()
 
 ADAPTERS = {"synthetic": synthetic.SyntheticProvider, "waiting": waiting.WaitingProvider}
 _STATE = {}
@@ -43,7 +47,8 @@ def load_private():
         spec.loader.exec_module(mod)
         mod.register(ADAPTERS)
     except Exception:
-        sys.modules.pop("nexus_private", None)
+        for name in [n for n in sys.modules if n == "nexus_private" or n.startswith("nexus_private.")]:
+            sys.modules.pop(name, None)
         raise
     _PRIVATE_LOADED.append(True)
 
@@ -57,6 +62,8 @@ def validate_config(cfg):
     if not cfg:
         return []  # not configured: the module loads (for the OpenAPI text) and every route answers 503 until a section is given
     page = cfg.get("page", {})
+    if not isinstance(page, dict):
+        return ["page must be an object"]
     for k in ("default", "max"):
         if k in page and (not isinstance(page[k], int) or not 1 <= page[k] <= 200):
             out.append("page.%s must be an integer 1..200" % k)
