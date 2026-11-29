@@ -45,7 +45,7 @@ STOPPED_RX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 TOP_KEYS = ("page", "requests_per_minute", "branches", "areas")
 MAX_BRANCHES = 20
 OVERVIEW_BUDGET_S = 20.0  # the whole overview: the areas are asked one after another, what is left of this time is what the next call may take
-STUCK_MAX = 8             # calls of adapters that are still running after their time was up; above it no new call is started
+STUCK_MAX = 8             # calls of adapters that may run at once (a late call keeps its place until it ends); above it no new call is started
 _STUCK = {"n": 0}
 _STUCK_LOCK = threading.Lock()
 
@@ -70,11 +70,13 @@ def _date_text(v):
 
 def call_within(fn, seconds):
     """Runs fn() in a daemon thread (it never keeps the process from ending) and waits at most `seconds` for it. Returns ("ok", value), ("err",
-    exception), ("late", None) when the time was up (the call is left running and counted as stuck until it ends) or ("busy", None) when
-    STUCK_MAX calls are stuck already (nothing is started)."""
+    exception), ("late", None) when the time was up (the call is left running, and keeps its place until it ends) or ("busy", None) when STUCK_MAX
+    calls run already or the thread cannot be started (nothing is left running). The place is taken under the lock before the thread starts and
+    given back, in the thread, when the call ends."""
     with _STUCK_LOCK:
         if _STUCK["n"] >= STUCK_MAX:
             return "busy", None
+        _STUCK["n"] += 1
     box = {}
     done = threading.Event()
 
@@ -83,19 +85,19 @@ def call_within(fn, seconds):
             box["v"] = fn()
         except Exception as e:  # handed over to the caller
             box["e"] = e
-        with _STUCK_LOCK:
-            box["fin"] = True
-            if box.get("late"):
+        finally:
+            with _STUCK_LOCK:
                 _STUCK["n"] -= 1
-        done.set()
+            done.set()
 
-    threading.Thread(target=run, daemon=True, name="sales-area").start()
-    if not done.wait(max(seconds, 0.0)):
+    try:
+        threading.Thread(target=run, daemon=True, name="sales-area").start()
+    except Exception:  # the thread did not start: the place goes back at once
         with _STUCK_LOCK:
-            if not box.get("fin"):
-                box["late"] = True
-                _STUCK["n"] += 1
-                return "late", None
+            _STUCK["n"] -= 1
+        return "busy", None
+    if not done.wait(max(seconds, 0.0)):
+        return "late", None
     if "e" in box:
         return "err", box["e"]
     return "ok", box.get("v")

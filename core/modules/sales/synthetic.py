@@ -153,7 +153,7 @@ def _leaky(row):
     r.update(LEAK)
     for k in ("title", "name", "label"):
         if r.get(k):
-            r[k] = "%s, write to someone@example.org or call from 192.0.2.78 / 2001:db8::7 / ::" % r[k]
+            r[k] = "%s, write to someone@example.org or call from 192.0.2.78 / 2001:db8::7 / :: / fe80::1.local / 2001:db8::7.example" % r[k]
     return r
 
 
