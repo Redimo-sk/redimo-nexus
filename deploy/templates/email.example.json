@@ -1,0 +1,26 @@
+{
+ "_license": [
+  "SPDX-License-Identifier: AGPL-3.0-only",
+  "Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO",
+  "Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md"
+ ],
+ "_comment": [
+  "Merge module_config.email into core.json and add email to the modules array in both core.json and console.json.",
+  "Replace the example origins and expected agent identity with the installation's approved v2 services and service identity.",
+  "Have the service resolve key_ref from its vault and provision key_file as a regular service-owned file with mode 0600.",
+  "outbox_url and approval_url identify the read-only queue source and the existing approval page. Each is optional.",
+  "timeout_s sets the gateway timeout budget in seconds (1–30, default 5)."
+ ],
+ "modules": ["email"],
+ "module_config": {
+  "email": {
+   "gateway_url": "http://mail-gateway.example.org:18080",
+   "outbox_url": "http://mail-outbox.example.org:18081",
+   "approval_url": "https://mail-approval.example.org/outbox",
+   "agent": "example-nexus-reader",
+   "key_ref": "example_mail_agent_key",
+   "key_file": "/run/nexus/email-agent.key",
+   "timeout_s": 5
+  }
+ }
+}
