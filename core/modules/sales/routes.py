@@ -3,8 +3,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Route table of the module sales (the business agenda: clients, opportunities, offers, orders, contracts, price lists; all GET, role D1, addresses
 under /sales). Handlers are generic: they call the operation of the adapter that the configuration names for the area, scrub the answer
-(masking.scrub), keep only the keys of the contract (masking.conform) and wrap it like every other route. Two routes are the module's own: the
-overview (what every area reports about itself) and the list of branches (portals).
+(masking.scrub), keep only the keys of the contract (masking.conform) and wrap it like every other route. The module also provides the
+overview (what every area reports about itself), the dashboard aggregate and the list of branches (portals).
 
 What the handlers never pass on from an adapter: free text in the metadata (the source is the name of the adapter in the configuration, the reason
 comes from a closed list), error messages (a fixed text, the class of the error goes to the log), a cursor position of another shape than one or
@@ -20,26 +20,33 @@ POS_TEXT = re.compile(r"[0-9A-Za-z._:\-]{1,80}")
 BRANCH = ("keys", "branch keys, comma separated (the portal the record belongs to)")
 Q = ("text:80", "search in the title and the key")
 
+
+def _status_filter(states, description):
+    return "list:" + "|".join(states), description
+
+
 # (name, template, area, operation, kind, summary, params, sensitive, path argument)
 # kind: list = keyset page, one = one record by the path argument, own = the module's own handler
 SPEC = [
     ("sales.overview", "/overview", None, None, "own", "What every area reports about itself: state, number of records, last activity, source.", {}, False, None),
+    ("sales.dashboard", "/dashboard", None, None, "own", "Dashboard counts and alerts for the configured branches.",
+     {"branch": ("text:32", "one configured branch key; omit for all configured branches")}, False, None),
     ("sales.branches", "/branches", None, None, "own", "Branches (portals) the agenda is divided into.", {}, False, None),
     ("sales.clients", "/clients", "clients", "clients", "list", "Clients (name of the client or of the client project, never contact data).",
-     {"branch": BRANCH, "kind": ("list:company|person|project", "kind of client"), "status": ("list:active|paused|ended|unverified", "client states"), "q": Q}, False, None),
+     {"branch": BRANCH, "kind": ("list:company|person|project", "kind of client"), "status": _status_filter(base.CLIENT_STATES, "client states"), "q": Q}, False, None),
     ("sales.client", "/clients/{key}", "clients", "client", "one", "One client: legal basis, retention, contract state.", {}, True, "key"),
     ("sales.opportunities", "/opportunities", "opportunities", "opportunities", "list", "Enquiries and opportunities from every source (newest first).",
-     {"branch": BRANCH, "status": ("list:new|qualified|drafted|pitched|negotiation|won|lost|stale", "opportunity states"), "source": ("keys", "sources"), "q": Q}, False, None),
+     {"branch": BRANCH, "status": _status_filter(base.OPPORTUNITY_STATES, "opportunity states"), "source": ("keys", "sources"), "q": Q}, False, None),
     ("sales.opportunity", "/opportunities/{key}", "opportunities", "opportunity", "one", "One opportunity.", {}, True, "key"),
     ("sales.offers", "/offers", "offers", "offers", "list", "Offers sent to clients or prepared for them (newest first).",
-     {"branch": BRANCH, "status": ("list:draft|in_review|approved|sent|viewed|accepted|declined|expired|withdrawn", "offer states"), "client": ("keys", "client keys"), "q": Q}, False, None),
+     {"branch": BRANCH, "status": _status_filter(base.OFFER_STATES, "offer states"), "client": ("keys", "client keys"), "q": Q}, False, None),
     ("sales.offer", "/offers/{key}", "offers", "offer", "one", "One offer with the state of its review and approval.", {}, True, "key"),
     ("sales.offer_versions", "/offers/{key}/versions", "offers", "offer_versions", "list", "Versions of one offer (highest first); the client gets only a version that passed the review.", {}, True, "key"),
     ("sales.orders", "/orders", "orders", "orders", "list", "Orders received from every portal (newest first). No names, no addresses.",
-     {"branch": BRANCH, "status": ("list:pending|confirmed|paid|fulfilled|refunded|expired|cancelled|superseded", "order states"), "source": ("keys", "sources")}, False, None),
+     {"branch": BRANCH, "status": _status_filter(base.ORDER_STATES, "order states"), "source": ("keys", "sources")}, False, None),
     ("sales.order", "/orders/{key}", "orders", "order", "one", "One order.", {}, True, "key"),
     ("sales.contracts", "/contracts", "contracts", "contracts", "list", "Contracts, data processing agreements and terms (newest first).",
-     {"branch": BRANCH, "kind": ("list:contract|dpa|terms|other", "kind of document"), "status": ("list:draft|sent|signed|published|expired|terminated|unknown", "contract states")}, False, None),
+     {"branch": BRANCH, "kind": ("list:contract|dpa|terms|other", "kind of document"), "status": _status_filter(base.CONTRACT_STATES, "contract states")}, False, None),
     ("sales.contract", "/contracts/{key}", "contracts", "contract", "one", "One contract with its milestones.", {}, True, "key"),
     ("sales.price_lists", "/price-lists", "prices", "price_lists", "list", "Price lists of the branches.", {"branch": BRANCH}, False, None),
     ("sales.price_items", "/price-lists/{key}/items", "prices", "price_items", "list", "Items of one price list.", {}, False, "key"),
@@ -134,6 +141,12 @@ def make_handler(core, sp):
         biz = get_sales(core, ctx)
         biz.throttle()
         if kind == "own":
+            if name == "sales.dashboard":
+                from . import dashboard
+                branch = ctx.params.get("branch")
+                if branch is not None and branch not in biz.branch_keys:
+                    raise core.ApiError(400, "invalid_request", "unknown branch")
+                return 200, dashboard.document(biz, ctx, branch), None
             return 200, (biz.overview(ctx) if name == "sales.overview" else biz.branches_doc(ctx)), None
         prov = biz.provider(area)
         args = dict(ctx.params)

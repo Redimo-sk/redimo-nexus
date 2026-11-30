@@ -13,6 +13,9 @@ import sys
 
 ROOT = sys.argv[1]
 MOD = os.path.join(ROOT, "console", "modules", "sales")
+sys.path.insert(0, os.path.join(ROOT, "core"))
+from modules.sales import _routes, base
+
 bad = 0
 
 
@@ -43,17 +46,12 @@ used |= {"sales.col." + m for m in re.findall(r"""\["[a-z_0-9]+", "([a-z_0-9]+)"
 missing = sorted(k for k in used if not k.endswith(".") and k not in cat["sk"])
 check("every catalogue key the script names exists", not missing, missing)
 
-routes_src = read("core", "modules", "sales", "routes.py")
-
-
-def route_text(name):
-    m = re.search(r'\("%s",(.*?)(?=\n    \("sales\.|\n\]\n)' % re.escape(name), routes_src, re.S)
-    return m.group(1) if m else ""
+route_params = {spec[0]: spec[6] for spec in _routes.SPEC}
 
 
 def route_list(name, param):
-    m = re.search(r'"%s": \("list:([a-z_|]+)"' % param, route_text(name))
-    return m.group(1).split("|") if m else None
+    kind = route_params.get(name, {}).get(param, ("", ""))[0]
+    return kind[len("list:"):].split("|") if kind.startswith("list:") else None
 
 
 # the groups of codes shown through codeText(group, value) and the filters the page script offers
@@ -76,6 +74,8 @@ states = re.search(r"AREA_STATES = \(([^)]*)\)", base_src)
 states = re.findall(r'"([a-z_]+)"', states.group(1)) + ["unconfigured"] if states else []
 check("archive is a state of an area", "archive" in states, states)
 check("every state of an area has a text", all("sales.code.state." + s in cat["sk"] for s in states), states)
+check("every dashboard status has a text", all("sales.code.state." + s in cat["sk"] for s in base.DASHBOARD_STATES))
+check("every dashboard alert has a text", all("sales.alert." + code in cat["sk"] for code in base.DASHBOARD_ALERTS))
 reasons = re.findall(r'"([a-z_]+)"', re.search(r"REASONS = frozenset\(\((.*?)\)\)", base_src, re.S).group(1)) + ["unspecified"]
 check("every reason has a text", all("sales.reason." + r in cat["sk"] for r in reasons), reasons)
 areas = re.findall(r'^    "([a-z]+)": \(', base_src, re.M)

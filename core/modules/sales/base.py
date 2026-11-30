@@ -51,6 +51,17 @@ MODULES = {
 
 # states of an area as the overview reports them (archive: the source no longer collects, what it collected can still be read)
 AREA_STATES = ("live", "waiting", "archive", "unavailable", "unsupported")
+CLIENT_STATES = ("active", "paused", "ended", "unverified")
+OPPORTUNITY_STATES = ("new", "qualified", "drafted", "pitched", "negotiation", "won", "lost", "stale")
+OFFER_STATES = ("draft", "in_review", "approved", "sent", "viewed", "accepted", "declined", "expired", "withdrawn")
+ORDER_STATES = ("pending", "confirmed", "paid", "fulfilled", "refunded", "expired", "cancelled", "superseded")
+CONTRACT_STATES = ("draft", "sent", "signed", "published", "expired", "terminated", "unknown")
+
+# Best to worst. Each alert code occurs at most once in the dashboard.
+DASHBOARD_STATES = ("ok", "partial", "waiting")
+DASHBOARD_SEVERITIES = ("info", "warning", "critical")
+DASHBOARD_ALERTS = ("opportunities_stale", "offers_expiring_soon", "offers_sent_unseen", "orders_stalled",
+                    "contracts_expiring", "source_waiting", "source_partial")
 # the reasons an answer may give (a closed list: the core never passes on a free text of an adapter); partial_result: a statistic that looked at the newest
 # records only because the source is bigger than the cap of the adapter (the count is a lower bound, not the total)
 REASONS = frozenset(("waiting_for_source", "source_unavailable", "adapter_error", "time_budget", "partial_result"))

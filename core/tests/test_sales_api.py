@@ -9,7 +9,6 @@ Instances: synth (synthetic adapter), leak (synthetic adapter that returns forbi
 wait (the area orders waits for its source)."""
 import base64
 import http.client
-import importlib.util
 import json
 import os
 import sys
@@ -21,9 +20,8 @@ API = "/api/v1"
 count = {"ok": 0, "fail": 0}
 ALL = []
 
-spec = importlib.util.spec_from_file_location("shapes", os.path.join(CORE, "modules", "sales", "shapes.py"))
-shapes = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(shapes)
+sys.path.insert(0, CORE)
+from modules.sales import shapes
 
 
 def check(name, cond, detail=""):
@@ -115,13 +113,37 @@ for name in sorted(shapes.SHAPES):
         b = r.meta()
         check("synth %s carries business meta (module, source, measured_at, freshness, masking)" % name,
               {"module", "source", "measured_at", "freshness", "masking"} <= set(b) and b["freshness"] == "fresh", b)
-        if name not in ("sales.overview", "sales.branches"):
+        if name == "sales.dashboard":
+            check("synth dashboard: metadata use the aggregate's source timestamp",
+                  b.get("source") == "dashboard" and b.get("measured_at") == r.data()["as_of"], b)
+        elif name not in ("sales.overview", "sales.branches"):
             check("synth %s: the source is the adapter of the configuration and no reason is given" % name, b.get("source") == "synthetic" and "reason" not in b, b)
             rows = r.data() if listing else [r.data()]
             extra = [set(x) - set(shapes.SHAPES[name]) for x in rows if set(x) - set(shapes.SHAPES[name])]
             check("synth %s: a row carries the keys of the contract and no other" % name, not extra, extra[:1])
     check("synth %s: no token = 401, no role = 403, POST = 405" % name,
           (req("synth", p, token=None).status, req("synth", p, token="norole").status, req("synth", p, method="POST").status) == (401, 403, 405))
+
+r = req("synth", "/dashboard")
+check("dashboard: all configured branches with complete synthetic data",
+      r.status == 200 and r.data()["branch"] == "all" and r.data()["status"] == "ok"
+      and r.data()["blocks"]["pipeline"]["total"] == 8, r.text[:200])
+r = req("synth", "/dashboard?branch=arealis")
+totals = (("pipeline", "total"), ("offers", "total"), ("orders", "total"), ("contracts", "active"), ("price_lists", "count"))
+check("dashboard: one branch filters every counted area", r.status == 200 and r.data()["branch"] == "arealis"
+      and [r.data()["blocks"][block][field] for block, field in totals] == [1, 1, 4, 1, 1], r.text[:200])
+for query in ("branch=unknown", "branch=redimo,arealis", "branch=redimo&branch=arealis", "limit=1", "cursor=bad"):
+    r = req("synth", "/dashboard?" + query)
+    check("dashboard: rejects " + query, r.status == 400 and r.code() == "invalid_request", r.text[:200])
+r = req("page1", "/dashboard")
+check("dashboard: the page cap yields a partial aggregate",
+      r.status == 200 and r.data()["status"] == "partial" and r.data()["blocks"]["pipeline"]["total"] == 5
+      and {"code": "source_partial", "severity": "warning", "count": 2} in r.data()["alerts"], r.text[:200])
+r = req("wait", "/dashboard")
+check("dashboard: one waiting area leaves the others available",
+      r.status == 200 and r.data()["status"] == "waiting" and r.data()["blocks"]["orders"]["as_of"] is None
+      and r.data()["blocks"]["offers"]["status"] == "ok"
+      and {"code": "source_waiting", "severity": "info", "count": 1} in r.data()["alerts"], r.text[:200])
 
 opps = req("synth", "/opportunities").data()
 check("opportunities carry skills and never an agent, a summary, an external id or a raw payload",
@@ -210,7 +232,10 @@ for name in sorted(shapes.SHAPES):
     found = [k for k in FORBID + KEYS if k in r.text]
     check("leak %s: forbidden keys and unmasked values are gone" % name, not found, found)
     m = r.meta().get("masking", {})
-    check("leak %s: the core reports what it dropped or masked" % name, m.get("dropped_keys", 0) + m.get("masked_values", 0) > 0, r.meta())
+    if name == "sales.dashboard":
+        check("leak dashboard: only the aggregate contract is emitted", not shapes.problems(name, r.data()) and "Example" not in r.text)
+    else:
+        check("leak %s: the core reports what it dropped or masked" % name, m.get("dropped_keys", 0) + m.get("masked_values", 0) > 0, r.meta())
     check("leak %s: the rows are still there" % name, bool(r.data()))
 check("leak: the words of a masked text stay", "Example" in req("leak", "/clients").text)
 check("leak: the overview answers", req("leak", "/overview").status == 200)

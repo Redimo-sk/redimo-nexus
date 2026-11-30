@@ -1899,6 +1899,65 @@
     "summary": "One contract with its milestones."
    }
   },
+  "/sales/dashboard": {
+   "get": {
+    "operationId": "sales.dashboard",
+    "parameters": [
+     {
+      "description": "one configured branch key; omit for all configured branches",
+      "in": "query",
+      "name": "branch",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "x-nexus-kind": "text:32"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Envelope"
+        }
+       }
+      },
+      "description": "data, optional page and meta"
+     },
+     "304": {
+      "description": "not modified (If-None-Match matched the ETag)"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
+      "$ref": "#/components/responses/Error"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "summary": "Dashboard counts and alerts for the configured branches."
+   }
+  },
   "/sales/offers": {
    "get": {
     "operationId": "sales.offers",

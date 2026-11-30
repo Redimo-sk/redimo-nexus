@@ -36,10 +36,10 @@ an unknown area or adapter, and the settings an adapter refuses (`validate(cfg)`
 ## Rules the module keeps
 
 - **GET only, role D1.** Nothing is written, sent or approved here.
-- **Nothing is stored.** Every request reads from the source and the answer is masked on the way out (`masking.py`): forbidden keys (contact data,
+- **Nothing is stored.** Every request reads from the source. Record answers are masked on the way out (`masking.py`): forbidden keys (contact data,
   account numbers, network addresses, message bodies, raw payloads, secrets) are dropped; a key that is not a plain identifier is dropped, never
   masked and kept; every text is masked first and cut afterwards (IPv4, IPv6, the masks of the core); the size of an answer is bounded; a row keeps
-  only the keys of its contract (`shapes.py`) with scalar values.
+  only the keys of its contract (`shapes.py`) with scalar values. The dashboard projects counts, dates and codes into a fixed aggregate.
 - **Metadata come from closed lists.** The source shown is the name of the adapter in the configuration, the reason is one of `base.REASONS`
   (anything else is reported as `unspecified`), times are checked as times. An error of an adapter is answered with a fixed text (503
   `dependency_down`); only the class of the error goes to the log. An adapter whose statistic looked at the newest records only (the source is bigger than its
@@ -78,7 +78,7 @@ call it.
 
 | Area | Routes |
 |---|---|
-| module | `overview`, `branches` |
+| module | `overview`, `dashboard`, `branches` |
 | clients | `clients`, `clients/{key}` |
 | opportunities | `opportunities`, `opportunities/{key}` (a row carries `skills`, the detail the host of the source; never a summary or a raw payload) |
 | offers | `offers`, `offers/{key}`, `offers/{key}/versions` |
@@ -88,6 +88,68 @@ call it.
 
 Lists take `branch` (keys, comma separated), `status` (states, comma separated) and where the route says so `kind`, `source`, `client`, `q`.
 `nexus_core.py --openapi --module sales` prints the description (`core/openapi-sales.json` is the committed copy). States of a contract: `draft`, `sent`, `signed`, `published` (published terms), `expired`, `terminated`, `unknown`.
+
+## Dashboard
+
+`GET /api/v1/sales/dashboard` requires the D1 role. The sole optional query parameter is `branch`, a single configured branch key.
+Omit it to include all configured branches. An unknown key, an empty value, a comma-separated list or a duplicate parameter returns
+400 `invalid_request`. The response contains aggregate counts and dates.
+
+| Key in `data` | Value |
+|---|---|
+| `status` | Worst block status in the order `waiting` > `partial` > `ok`. |
+| `as_of` | Oldest non-null block `as_of` in UTC, or `null`. |
+| `branch` | Selected branch key, or `all` when the parameter is omitted. |
+| `blocks` | Exactly the five blocks below. Each carries its own `status` and `as_of`. |
+| `alerts` | Array of objects with `code`, `severity` and positive integer `count`. Each code occurs at most once. |
+
+| Block | Keys besides `status` and `as_of` |
+|---|---|
+| `pipeline` | `total`, `by_state` (new, qualified, drafted, pitched, negotiation, won, lost, stale), `stale_30d`. |
+| `offers` | `total`, `by_state` (draft, in_review, approved, sent, viewed, accepted, declined, expired, withdrawn), `expiring_7d`, `sent_unseen_5d`. |
+| `orders` | `total`, `by_state` (pending, confirmed, paid, fulfilled, refunded, expired, cancelled, superseded), `stalled_14d`. |
+| `contracts` | `active`, `expiring_30d`, `expiring_60d`, `expiring_90d`. |
+| `price_lists` | `count`, `last_change` (`YYYY-MM-DD` or `null`). |
+
+The dashboard uses each provider's `stats` for availability and reads up to five list pages per block, using the configured default page
+size and respecting the provider's page limit. The selected branches are passed to the provider and checked on each row. `by_state`
+includes zeroes for all known states. A row with an unknown state contributes only to `total` in a block with `by_state`.
+Calls use the module's shared 20-second request budget for aggregate reads and its eight concurrent call slots.
+
+- `ok` means a live or archived source answered and the list was read to completion.
+- `partial` means the counts cover only the rows read. It applies when a next page remains at the cap, a page is oversized, a cursor
+  repeats, or the source reports `partial_result`.
+- `waiting` covers a missing, waiting or unavailable source and a call that cannot finish within the budget. Its counts are zero
+  and its dates are `null`. Offers and orders use this state in installations without those sources.
+
+Each available block's `as_of` is the oldest non-null `Result.measured_at` from its statistics and the pages it read. The time is
+`null` when the provider supplies no such timestamp.
+
+| Alert code | Severity and count |
+|---|---|
+| `opportunities_stale` | `info`, number of stale opportunities. |
+| `offers_expiring_soon` | `warning`, number of offers expiring within 7 days. |
+| `offers_sent_unseen` | `warning`, number of unseen offers sent at least 5 days ago. |
+| `orders_stalled` | `warning`, number of orders stalled for at least 14 days. |
+| `contracts_expiring` | `warning` with the 30-day count when positive, otherwise `info` with the 90-day count. |
+| `source_waiting` | `info`, number of blocks in `waiting`. |
+| `source_partial` | `warning`, number of blocks in `partial`. |
+
+Only positive counts produce alerts. The severity vocabulary is `info`, `warning`, `critical`. No rule emits `critical` at present.
+
+### Open questions (Otvorené otázky)
+
+The list contracts leave the following metric definitions open. The dashboard uses the available fields as follows.
+
+- `stale_30d` counts opportunities in `new`, `qualified`, `drafted`, `pitched`, `negotiation` or `stale` at least 30 days
+  from `updated_at`, falling back to `discovered_at` when absent. Archived records follow the same rule.
+- `expiring_7d` counts `sent` and `viewed` offers. The `sent` state serves as the unseen indicator for `sent_unseen_5d`,
+  whose age comes from `sent_at`.
+- `stalled_14d` counts `pending`, `confirmed` and `paid` orders by age since `ordered_at`.
+- `active` includes `signed` and `published` records with no expiry or a date of today or later. Expiry windows are cumulative
+  and include today and their end date, for offers and contracts alike. Age thresholds use elapsed time in UTC.
+- `last_change` uses the latest available `valid_from` from the price list rows. A modification timestamp is currently absent
+  from the list contract.
 
 ## Console
 
@@ -102,7 +164,7 @@ overwrites a newer one.
 
 `core/tests/run_sales_test.sh [image] [folder with pymysql]` starts a throwaway MariaDB without network and five instances of the core (normal, one
 that leaks forbidden keys and values on purpose, one with a tight request budget, one whose orders wait for the source, one that pages by one record). It checks the contract of every
-route, access (401, 403, 405), paging and cursors, filters, masking, the overview, the request budget, the refused configurations (exit code 2) and
+route, access (401, 403, 405), paging and cursors, filters, masking, the overview, the dashboard, the request budget, the refused configurations (exit code 2) and
 the logs, then runs the unit tests (`test_sales_units.py`), the static checks of the console module (`check_sales_console.py`) and a smoke test of the
 page script with a fake DOM against the running instances (`smoke_sales_view.mjs`, needs node). `tools/run_tests.sh` stays green; the console module
 is checked by `nexus_console.py --check` with the module enabled.

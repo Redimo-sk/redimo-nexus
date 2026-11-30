@@ -48,6 +48,7 @@ if [ -f "$CORE/openapi-sales.json" ]; then cmp -s "$WORK/openapi-sales.json" "$C
 check "OpenAPI with the module: the core routes plus the module routes" "$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['paths']))" "$WORK/openapi-sales.json")" "$(python3 "$SRV" --openapi | python3 -c "import json,sys; print(len(json.load(sys.stdin)['paths']))" | python3 -c "import re,sys; n=int(sys.stdin.read()); print(n + len(re.findall(r'^    \(\"sales\.', open(sys.argv[1]).read(), re.M)))" "$PKG/routes.py")"
 check "the module is listed in the description" "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['info']['x-nexus-modules'])" "$WORK/openapi-sales.json")" "['sales']"
 check "every module route is a GET" "$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(sum(1 for p,i in d['paths'].items() for m in i if m!='get'))" "$WORK/openapi-sales.json")" "0"
+check "dashboard advertises only one optional query parameter, branch" "$(python3 -c "import json,sys; op=json.load(open(sys.argv[1]))['paths']['/sales/dashboard']['get']; print([(p['name'], p['in'], p['required']) for p in op['parameters']])" "$WORK/openapi-sales.json")" "[('branch', 'query', False)]"
 python3 -I -B "$ROOT/tools/check_public.py" --root "$ROOT" > "$WORK/public.out" 2>&1; check "public tree check (check_public.py)" "$?" "0"
 python3 - "$ROOT" "$WORK" <<'EOF2'
 import json, os, sys
@@ -140,7 +141,7 @@ st=0; for p in $SYNP $LEAKP $LIMP $WAITP $PAGEP; do wait_port "$p" || st=1; done
 check "instances started" "$st" "0"
 
 # ---------- 3. unit tests, the API and the page script ----------
-python3 -B "$HERE/test_sales_units.py" > "$WORK/units.txt" 2>&1; rc=$?; tail -4 "$WORK/units.txt"; check "unit tests of the module (masking, positions, configuration, overview)" "$rc" "0"
+python3 -B "$HERE/test_sales_units.py" > "$WORK/units.txt" 2>&1; rc=$?; tail -4 "$WORK/units.txt"; check "unit tests of the module (masking, positions, configuration, overview, dashboard)" "$rc" "0"
 python3 "$HERE/test_sales_api.py" "$WORK" "$NAME" "$CORE" > "$WORK/api.txt" 2>&1; rc=$?; cat "$WORK/api.txt"; count_lines "$WORK/api.txt" "$rc"
 if command -v node >/dev/null 2>&1; then node "$HERE/smoke_sales_view.mjs" "$WORK" "$ROOT" > "$WORK/smoke.txt" 2>&1; rc=$?; cat "$WORK/smoke.txt"; count_lines "$WORK/smoke.txt" "$rc"; else echo "SKIP smoke test of the page script: node is not installed"; fi
 if [ -n "${EXTRA_TEST:-}" ]; then python3 "$EXTRA_TEST" "$WORK" "$NAME" "$CORE" > "$WORK/api2.txt" 2>&1; rc=$?; cat "$WORK/api2.txt"; count_lines "$WORK/api2.txt" "$rc"; fi

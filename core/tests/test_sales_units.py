@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Unit tests of the module sales without a database: masking of keys and values, positions, configuration rules, the overview of the areas."""
+"""Unit tests of the module sales without a database."""
+import datetime as dt
 import importlib.util
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
@@ -582,6 +584,125 @@ class ContractStateTest(unittest.TestCase):
         self.assertIn("published", R.STATUS_OF["contracts"])
         rows = PKG.synthetic.SyntheticProvider(NC, None, {"area": "contracts"}).contracts({"status": ["published"]}, 50, None).data
         self.assertEqual([(r["key"], r["kind"]) for r in rows], [("ct-0001", "terms")])
+
+
+class DashboardTest(unittest.TestCase):
+    now = dt.datetime(2026, 11, 30, 12)
+    route = next(route for route in NC.ROUTES if route.name == "sales.dashboard")
+
+    def build(self, adapter="synthetic", **config):
+        areas = {area: {"adapter": adapter} for area in AREAS}
+        return PKG.Sales(NC, None, dict({"branches": BRANCHES, "areas": areas}, **config))
+
+    def request(self, sales, query=""):
+        ctx = Ctx()
+        ctx.now = self.now
+        ctx.app = SimpleNamespace(sales=sales)
+        ctx.params = NC.parse_params(self.route, query, 200)
+        status, data, page = self.route.fn(ctx)
+        self.assertEqual((status, page), (200, None))
+        self.assertEqual(PKG.shapes.problems(self.route.name, data), [])
+        self.assertEqual(ctx.meta_extra["business"]["measured_at"], data["as_of"])
+        return data
+
+    def test_synthetic_shape_closed_lists_and_metrics(self):
+        self.assertEqual(self.route.auth, "d1")
+        self.assertEqual(set(self.route.params), {"branch"})
+        doc = self.request(self.build())
+        self.assertEqual((doc["status"], doc["branch"]), ("ok", "all"))
+        self.assertIsNotNone(doc["as_of"])
+        blocks = doc["blocks"]
+        for name, states in (
+            ("pipeline", "new qualified drafted pitched negotiation won lost stale"),
+            ("offers", "draft in_review approved sent viewed accepted declined expired withdrawn"),
+            ("orders", "pending confirmed paid fulfilled refunded expired cancelled superseded"),
+        ):
+            self.assertEqual(set(blocks[name]["by_state"]), set(states.split()))
+            self.assertEqual(blocks[name]["total"], sum(blocks[name]["by_state"].values()))
+        self.assertEqual([blocks[k]["total"] for k in ("pipeline", "offers", "orders")], [8, 4, 6])
+        self.assertEqual(blocks["pipeline"]["stale_30d"], 2)
+        self.assertEqual(blocks["offers"]["expiring_7d"], 1)
+        self.assertEqual(blocks["offers"]["sent_unseen_5d"], 1)
+        self.assertEqual(blocks["orders"]["stalled_14d"], 3)
+        self.assertEqual(blocks["price_lists"]["last_change"], "2026-11-15")
+        self.assertEqual(doc["alerts"], [
+            {"code": "opportunities_stale", "severity": "info", "count": 2},
+            {"code": "offers_expiring_soon", "severity": "warning", "count": 1},
+            {"code": "offers_sent_unseen", "severity": "warning", "count": 1},
+            {"code": "orders_stalled", "severity": "warning", "count": 3},
+        ])
+
+    def test_branch_and_invalid_parameters(self):
+        sales = self.build()
+        doc = self.request(sales, "branch=arealis")
+        self.assertEqual(doc["branch"], "arealis")
+        self.assertEqual([doc["blocks"][k]["total"] for k in ("pipeline", "offers", "orders")], [1, 1, 4])
+        self.assertEqual(doc["blocks"]["price_lists"]["count"], 1)
+        for query in ("branch=unknown", "branch=", "branch=redimo,arealis", "branch=redimo,",
+                      "branch=redimo&branch=arealis", "limit=1", "cursor=x"):
+            with self.subTest(query=query), self.assertRaises(NC.ApiError) as caught:
+                self.request(sales, query)
+            self.assertEqual(caught.exception.status, 400)
+
+    def test_all_sources_wait(self):
+        doc = self.request(self.build("waiting"))
+        self.assertEqual((doc["status"], doc["as_of"]), ("waiting", None))
+        for block in doc["blocks"].values():
+            self.assertEqual((block["status"], block["as_of"]), ("waiting", None))
+        self.assertEqual(doc["blocks"]["offers"]["total"], 0)
+        self.assertEqual(doc["blocks"]["orders"]["total"], 0)
+        self.assertEqual(doc["alerts"], [{"code": "source_waiting", "severity": "info", "count": 5}])
+
+    def test_page_cap_and_status_precedence(self):
+        sales = self.build(page={"default": 1})
+        sales.providers["orders"] = PKG.waiting.WaitingProvider(NC, None, {})
+        doc = self.request(sales)
+        self.assertEqual(doc["status"], "waiting")
+        self.assertEqual((doc["blocks"]["pipeline"]["status"], doc["blocks"]["pipeline"]["total"]), ("partial", 5))
+        self.assertEqual((doc["blocks"]["offers"]["status"], doc["blocks"]["offers"]["total"]), ("ok", 4))
+        self.assertIn({"code": "source_partial", "severity": "warning", "count": 1}, doc["alerts"])
+        self.assertIn({"code": "source_waiting", "severity": "info", "count": 1}, doc["alerts"])
+
+    def test_source_times_and_local_scope(self):
+        class Records(PKG.base.Provider):
+            def stats(self, args):
+                return PKG.base.Result({"state": "archive", "total": 100}, measured_at=dt.datetime(2026, 11, 27), reason="partial_result")
+
+            def opportunities(self, args, limit, pos):
+                row = {"branch": "redimo", "status": "unknown_state"}
+                if pos is None:
+                    return PKG.base.Result([row, dict(row, branch="outside")], next_pos=[1], measured_at=dt.datetime(2026, 11, 29))
+                return PKG.base.Result([], measured_at=dt.datetime(2026, 11, 23, 1, tzinfo=dt.timezone(dt.timedelta(hours=1))))
+
+        sales = self.build("waiting")
+        sales.providers["opportunities"] = Records(NC, None, {})
+        doc = self.request(sales)
+        pipeline = doc["blocks"]["pipeline"]
+        self.assertEqual((pipeline["status"], pipeline["total"], sum(pipeline["by_state"].values())), ("partial", 1, 0))
+        self.assertEqual(pipeline["as_of"], "2026-11-23T00:00:00.000Z")
+        self.assertEqual(doc["as_of"], pipeline["as_of"])
+
+    def test_contract_expiry_windows_and_alert(self):
+        class Contracts(PKG.base.Provider):
+            expires_in = (0, 30, 60, 90, 91, -1)
+
+            def stats(self, args):
+                return PKG.base.Result({"state": "live"})
+
+            def contracts(self, args, limit, pos):
+                return PKG.base.Result([{"branch": "redimo", "status": "signed", "valid_until": DashboardTest.now.date() + dt.timedelta(days=days)}
+                                        for days in self.expires_in])
+
+        sales = self.build("waiting")
+        contracts = Contracts(NC, None, {})
+        sales.providers["contracts"] = contracts
+        fields = ("active", "expiring_30d", "expiring_60d", "expiring_90d")
+        doc = self.request(sales)
+        self.assertEqual([doc["blocks"]["contracts"][k] for k in fields], [5, 2, 3, 4])
+        self.assertIn({"code": "contracts_expiring", "severity": "warning", "count": 2}, doc["alerts"])
+        contracts.expires_in = (31, 60, 90, 91)
+        doc = self.request(sales)
+        self.assertIn({"code": "contracts_expiring", "severity": "info", "count": 3}, doc["alerts"])
 
 
 class DocsTest(unittest.TestCase):
