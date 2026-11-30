@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """The attribution of ADDITIONAL-TERMS.md (section 7(b)) is written the same everywhere: in the licence texts, in the
 console footer and on every page the console serves. No style sheet of the console, a theme or a module hides the
 footer, and the console refuses a page template whose footer lost the attribution or hides it."""
