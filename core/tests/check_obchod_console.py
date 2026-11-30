@@ -25,6 +25,25 @@ cat = {l: json.load(open(os.path.join(MOD, "i18n", l + ".json"), encoding="utf-8
 check("the three catalogues have the same keys", set(cat["sk"]) == set(cat["cs"]) == set(cat["en"]), set(cat["sk"]) ^ set(cat["en"]))
 check("every key starts with the module name", all(k.startswith("obchod.") for k in cat["sk"]))
 check("no catalogue text is empty", all(v.strip() for l in cat.values() for v in l.values()))
+alert_codes = (
+    "invoices_overdue",
+    "turnover_near_limit",
+    "turnover_over_limit",
+    "deadline_overdue",
+    "deadline_soon",
+    "parameter_unverified",
+    "bank_statement_stale",
+    "source_waiting",
+)
+dashboard_keys = [f"obchod.dashboard.alert.{code}" for code in alert_codes]
+dashboard_keys += [f"obchod.dashboard.severity.{severity}" for severity in ("info", "warning", "critical")]
+missing_dashboard_texts = [
+    f"{language}: {key}"
+    for language, catalogue in cat.items()
+    for key in dashboard_keys
+    if not catalogue.get(key, "").strip()
+]
+check("dashboard alert codes and severities have text in all three catalogues", not missing_dashboard_texts, missing_dashboard_texts)
 src = open(os.path.join(MOD, "static", "obchod.js"), encoding="utf-8").read()
 used = set(re.findall(r"""["'](obchod\.[a-z0-9_.]+)["']""", src))
 used |= {"obchod.col." + m for m in re.findall(r"""\["[a-z_0-9]+", "([a-z_0-9]+)", "[a-z$]{1,2}(?::[a-z]+)?"\]""", src)}
