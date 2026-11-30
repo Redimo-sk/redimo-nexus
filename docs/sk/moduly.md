@@ -64,9 +64,21 @@ a s vlastnými riadkami skúšky schémy. Účet jadra na ne potrebuje len `SELE
 Pri štarte sa overí (`Assets._load_module` v `console/nexus_console.py`):
 
 - `id` sa rovná menu priečinka, skripty a štýly sú v `static/`;
+- voliteľné pole `section` zaradí pohľady pod Prehľad (`prehlad`), Nexus (`nexus`),
+  Obchod (`obchod`) alebo E-maily (`email`). Predvolená časť je Nexus. Kvôli
+  kompatibilite konzola zaradí moduly `prehlad` a `email` bez tohto poľa pod Prehľad
+  a E-maily a moduly `obchod` a `sales` pod Obchod.
+  Časť je v hlavičke, ak ju poskytuje zapnutý modul. Nexus je dostupný vždy a ľavý
+  stĺpec zobrazuje pohľady zvolenej časti;
 - každý kľúč katalógu začína `<meno>.`, žiadny kľúč nekoliduje s konzolou ani iným modulom
   a tri katalógy majú rovnaké kľúče (inak konzola nenaštartuje);
 - `api_prefixes` sú pod `/api/v1/<meno-s-pomlckami>`.
+
+Voliteľné kľúče `links.home_url`, `links.account_url` a `links.admin_url` v `console.json`
+odkazujú na zónu, účet a správu v Redimo ID. Každá adresa je HTTPS URL bez prihlasovacích
+údajov a má najviac 300 znakov. Ak adresa chýba, jej odkaz sa nezobrazí.
+Ak overený profil Redimo ID poskytne podporovanú hodnotu `locale` z OpenID Connect,
+konzola ju použije ako jazyk prihláseného používateľa.
 
 Skript sa po načítaní zaregistruje cez `window.NexusConsole.register({id, views: {<pohľad>: {render(box, ctx)}}})`.
 `ctx` dáva:

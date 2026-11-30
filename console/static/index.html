@@ -22,32 +22,33 @@
     <!--FRAGMENT:brand-->
     <span class="nx-product" data-i18n="app.product">Nexus</span>
     <div class="rd-header__toolbar nx-toolbar">
-      <div class="rd-header__toolbar-item nx-lang" data-nx-lang>
-        <span id="nx-lang-label" class="nx-sr" data-i18n="lang.label">Jazyk</span>
-        <button type="button" class="nx-ctl nx-lang__trigger" aria-haspopup="listbox" aria-expanded="false"
-                aria-labelledby="nx-lang-label nx-lang-current" aria-controls="nx-lang-list" data-nx-lang-trigger>
-          <span id="nx-lang-current" class="nx-lang__code">SK</span>
-        </button>
-        <ul class="nx-lang__list" role="listbox" id="nx-lang-list" aria-labelledby="nx-lang-label" tabindex="-1" hidden data-nx-lang-list></ul>
-      </div>
-      <div class="rd-header__toolbar-item">
-        <!--FRAGMENT:theme_toggle-->
-      </div>
+      <a class="nx-ctl" data-nx-id-link data-i18n="header.redimo_id" hidden>Redimo ID</a>
       <div class="rd-header__toolbar-item nx-user" data-nx-user hidden>
-        <span class="nx-user__name" data-nx-user-name></span>
-        <form method="post" action="{{BASE}}logout" class="nx-user__logout" data-nx-logout>
-          <input type="hidden" name="csrf" value="">
-          <button type="submit" class="nx-ctl" data-i18n="auth.logout">Odhlásiť</button>
-        </form>
+        <button type="button" class="nx-ctl" aria-expanded="false" aria-controls="nx-account-panel" data-nx-account-trigger>
+          <span class="nx-sr" data-i18n="header.account_menu">Ponuka účtu</span>
+          <span class="nx-user__name" data-nx-user-name></span>
+        </button>
+        <div id="nx-account-panel" class="nx-disclosure nx-account-panel" data-nx-account-panel hidden>
+          <a class="nx-ctl" data-nx-my-account data-i18n="header.my_account" hidden>Môj účet</a>
+          <form method="post" action="{{BASE}}logout" class="nx-user__logout" data-nx-logout>
+            <input type="hidden" name="csrf" value="">
+            <button type="submit" class="nx-ctl" data-i18n="auth.logout">Odhlásiť</button>
+          </form>
+        </div>
       </div>
     </div>
   </div>
+  <nav class="nx-sections" aria-label="Časti konzoly" data-i18n-aria="header.sections" data-nx-sections hidden>
+    <button type="button" class="nx-ctl nx-sections__trigger" aria-expanded="false" aria-controls="nx-section-links"
+            data-nx-sections-trigger data-i18n="header.menu">Ponuka</button>
+    <ul id="nx-section-links" class="nx-sections__list" role="list" data-nx-section-links></ul>
+  </nav>
 </header>
 
 <nav class="nx-bar" aria-label="Upozornenia" data-i18n-aria="bar.label" data-nx-bar hidden>
   <ul class="nx-bar__list" role="list" data-nx-bar-list></ul>
-  <button type="button" class="nx-ctl nx-bar__search" data-nx-palette-open aria-keyshortcuts="Control+K /">
-    <span aria-hidden="true">⌕</span> <span data-i18n="palette.open">Hľadať</span> <kbd class="nx-kbd">Ctrl+K</kbd>
+  <button type="button" class="nx-ctl nx-bar__search" data-nx-palette-open aria-keyshortcuts="Control+K /" aria-haspopup="dialog" aria-controls="nx-palette">
+    <span aria-hidden="true">⌕</span> <span data-i18n="palette.open">Hľadať</span> <kbd class="nx-kbd" aria-hidden="true">Ctrl+K</kbd>
   </button>
 </nav>
 
@@ -55,7 +56,7 @@
 
 <div class="nx-work" data-nx-work hidden>
   <section class="nx-col nx-col--tree" aria-labelledby="nx-tree-title" data-nx-pane="tree">
-    <h2 id="nx-tree-title" class="nx-sr" data-i18n="tree.title">Strom</h2>
+    <h2 id="nx-tree-title" class="nx-sr" data-i18n="views.label">Pohľady</h2>
     <div class="nx-views" role="group" aria-label="Pohľady" data-i18n-aria="views.label" data-nx-views></div>
     <label class="nx-search">
       <span class="nx-sr" data-i18n="tree.search">Hľadať v strome</span>
@@ -80,13 +81,16 @@
 </section>
 
 <nav class="nx-mobilenav" aria-label="Panely" data-i18n-aria="mobile.label" data-nx-mobilenav hidden>
-  <button type="button" class="nx-ctl" data-nx-show="tree" aria-pressed="true" data-i18n="mobile.tree">Strom</button>
+  <button type="button" class="nx-ctl" data-nx-show="tree" aria-pressed="true" data-i18n="mobile.tree">Pohľady</button>
   <button type="button" class="nx-ctl" data-nx-show="detail" aria-pressed="false" data-i18n="mobile.detail">Detail</button>
   <button type="button" class="nx-ctl" data-nx-show="chat" aria-pressed="false" data-i18n="mobile.chat">Rozhovor</button>
 </nav>
 
-<dialog class="nx-dialog" data-nx-palette aria-labelledby="nx-palette-title">
-  <h2 id="nx-palette-title" data-i18n="palette.title">Hľadať</h2>
+<dialog id="nx-palette" class="nx-dialog" data-nx-palette aria-labelledby="nx-palette-title">
+  <div class="nx-palette__head">
+    <h2 id="nx-palette-title" data-i18n="palette.title">Hľadať</h2>
+    <button type="button" class="nx-ctl nx-palette__close" aria-label="Zavrieť hľadanie" data-i18n-aria="palette.close" data-nx-palette-close>×</button>
+  </div>
   <label class="nx-search">
     <span class="nx-sr" data-i18n="palette.input">Meno uzla alebo úkonu</span>
     <input type="search" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="nx-palette-results"

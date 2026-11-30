@@ -3,6 +3,11 @@
  "behind_tls_proxy": false,
  "core": {"base_url": "http://127.0.0.1:18810/api/v1", "timeout_s": 10},
  "default_locale": "sk",
+ "links": {
+  "home_url": "https://id.example.org/zona/",
+  "account_url": "https://id.example.org/ucet/",
+  "admin_url": "https://id.example.org/sprava/"
+ },
  "listen": [{"host": "192.0.2.10", "port": 18812, "tls": {"cert": "/etc/nexus/tls/console.crt", "key_env": "NEXUS_CONSOLE_TLS_KEY"}}],
  "locales": ["sk", "cs", "en"],
  "modules": [],

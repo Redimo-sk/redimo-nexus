@@ -86,6 +86,7 @@ console/modules/demo_shop/
 {
  "id": "demo_shop",
  "version": "1.0.0",
+ "section": "obchod",
  "title_key": "demo_shop.title",
  "scripts": ["demo_shop.js"],
  "styles": ["demo_shop.css"],
@@ -97,9 +98,21 @@ console/modules/demo_shop/
 Rules checked at start (`Assets._load_module` in `console/nexus_console.py`):
 
 - `id` equals the folder name; scripts and styles exist in `static/`.
+- The optional `section` places the views under Overview (`prehlad`), Nexus (`nexus`),
+  Business (`obchod`), or Email (`email`). The default is Nexus. For compatibility
+  with manifests without this field, the console groups the named `prehlad`, `obchod`,
+  `sales`, and `email` modules under Overview, Business, Business, and Email respectively.
+  Sections appear in the header when an enabled module provides them. Nexus is always
+  available, and the left column shows the views of the selected section.
 - Every catalogue key starts with `<name>.`, no key collides with the console or another module,
   and the three catalogues have the same keys (the console refuses to start otherwise).
 - `api_prefixes` lie under `/api/v1/<name-with-hyphens>`.
+
+Optional `links.home_url`, `links.account_url`, and `links.admin_url` in `console.json`
+link to the Redimo ID zone, account, and administration, respectively. Each is an HTTPS
+URL with no credentials and at most 300 characters. An omitted URL hides its link.
+When the verified Redimo ID profile provides a supported OpenID Connect `locale` claim,
+the console uses it for the session language.
 
 The script registers the module once it is loaded:
 

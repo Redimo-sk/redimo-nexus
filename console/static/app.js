@@ -10,17 +10,23 @@ const LS_LOCALE = "nexus-locale";
 const LS_FILTERS = "nexus-filters";
 const LS_OPEN = "nexus-open";
 const TZ = "Europe/Bratislava";
-const CORE_VIEWS = ["tree", "devices", "projects", "skills"];
+const CORE_VIEWS = ["dashboard", "conversations", "payments", "limits", "tree", "devices", "projects", "skills"];
+const TREE_VIEWS = ["tree", "devices", "projects", "skills"];
+const SECTIONS = ["prehlad", "nexus", "obchod", "email"];
+const LEGACY_SECTIONS = new Map([["prehlad", "prehlad"], ["obchod", "obchod"], ["sales", "obchod"], ["email", "email"]]);
+const NEXUS_MODULES = ["kvalita", "prevadzka", "znalosti"];
+const DETAIL_VIEWS = new Map([["node", "tree"], ["agent", "tree"], ["seat", "limits"], ["device", "devices"],
+  ["project", "projects"], ["skill", "skills"], ["subscription", "payments"]]);
 const BAR = [
   { id: "limits", from: "M1" }, { id: "payments", from: "M1" }, { id: "incidents", from: "M3" },
   { id: "approvals", from: "M2" }, { id: "to_classify", from: "M1" }, { id: "conflicts", from: "M1" },
 ];
 
 const S = {
-  config: null, session: null, locale: "sk", cat: {}, view: "tree", tree: null, treeIndex: new Map(),
-  devices: null, projects: null, skills: null, selected: null, summaryEtag: null, summary: null,
+  config: null, session: null, locale: "sk", cat: {}, view: "dashboard", tree: null, treeIndex: new Map(),
+  devices: null, projects: null, skills: null, seats: null, selected: null, summaryEtag: null, summary: null,
   coreDownSince: null, lastOk: null, timer: null, backoff: 0, filters: new Set(), open: new Set(), modules: new Map(),
-  paletteItems: [], detailToken: 0,
+  detailToken: 0, routeToken: 0, refreshingSummary: false,
 };
 
 // ------------------------------------------------------------------ small helpers
@@ -48,7 +54,7 @@ function t(key, vars) {
   let s = S.cat[key];
   if (typeof s !== "string") {
     console.warn("missing catalogue key", key);
-    s = key;
+    s = S.cat["value.other"] || "";
   }
   if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] === undefined || vars[k] === null ? m : String(vars[k])));
   return s;
@@ -81,10 +87,12 @@ const fmt = {
   money(amount, currency) {
     if (amount === null || amount === undefined) return null;
     try {
-      return new Intl.NumberFormat(S.locale, { style: "currency", currency: currency || "EUR" }).format(Number(amount));
+      const name = currency && new Intl.DisplayNames(S.locale, { type: "currency", fallback: "none" }).of(currency);
+      if (name) return new Intl.NumberFormat(S.locale, { style: "currency", currency, currencyDisplay: "name" }).format(Number(amount));
     } catch {
-      return amount + " " + (currency || "");
+      // Some imported records have no recognized currency.
     }
+    return t("value.amount_without_currency", { amount: fmt.num(Number(amount)) });
   },
   num(v) {
     return v === null || v === undefined ? null : new Intl.NumberFormat(S.locale).format(v);
@@ -104,52 +112,60 @@ function glyph(level, label) {
   const lv = LEVEL_WORD[level] ? level : "unknown";
   return h("span", { class: "nx-st nx-st--" + lv },
     h("span", { class: "nx-st__shape", "aria-hidden": "true" }),
-    h("span", { class: label ? "nx-st__word" : "nx-sr", text: label || t(LEVEL_WORD[lv]) }));
+    h("span", { class: label ? "nx-st__word" : "nx-sr" }, label || t(LEVEL_WORD[lv])));
 }
 
-function freshLevel(f) {
-  return f === "fresh" ? "ok" : f === "stale" || f === "unverified_24h" ? "warn" : "unknown";
+function stateFreshness(state) {
+  if (Date.now() - Date.parse(state?.measured_at) > 86400000) return "unverified_24h";
+  return state?.freshness || "unknown";
 }
 
-// one measured value: value, time, source; unverified_24h gets the label of rule 73
+// Each measured value carries a human-readable source and time.
 function measured(stateObj, render) {
   if (!stateObj) return h("span", { class: "nx-muted", text: t("value.unknown") });
-  const wrap = h("span", { class: "nx-measured" + (stateObj.freshness === "unverified_24h" ? " nx-old" : "") });
-  if (stateObj.value === null || stateObj.value === undefined) {
-    wrap.append(h("span", { class: "nx-muted", text: t("value.not_found", { reason: reasonText(stateObj.reason) }) }));
-  } else {
-    wrap.append(render ? render(stateObj.value) : String(stateObj.value));
+  const freshness = stateFreshness(stateObj);
+  const wrap = h("span", { class: "nx-measured" });
+  if (stateObj.value == null || freshness === "unknown") {
+    wrap.append(codeEl("reason", stateObj.reason || "not_measured", { class: "nx-muted" }));
+  } else if (freshness !== "unverified_24h") {
+    wrap.append(render ? render(stateObj.value) : codeEl("status", stateObj.value));
   }
-  wrap.append(" ", sourceLine(stateObj.measured_at, stateObj.source, stateObj.freshness));
+  wrap.append(" ", sourceLine(stateObj.measured_at, stateObj.source, freshness));
   return wrap;
 }
 
 function sourceLine(at, source, freshness) {
   const el = h("small", { class: "nx-source" });
-  if (freshness === "unverified_24h" && at) {
-    el.append(glyph("warn", t("fresh.unverified", { when: fmt.time(at) })));
-  } else if (at) {
-    el.append(t("value.measured_at"), " ", timeEl(at));
-  } else {
-    el.append(t("value.never_measured"));
-  }
-  if (source) el.append(" · ", t("value.source"), " ", h("code", { text: source }));
+  const when = fmt.time(at);
+  const key = freshness || (when ? "fresh" : "unknown");
+  el.append(codeEl("freshness", when || !has("value.freshness." + key) ? key : "unknown", {}, { when }));
+  el.append(" · ", t("value.source"), " ", sourceEl(source));
   return el;
 }
 
-function reasonText(r) {
-  if (!r) return t("reason.none");
-  return has("reason." + r) ? t("reason." + r) : r;
+function sourceEl(source) {
+  const group = typeof source === "string" ? source.split(":", 1)[0] : "";
+  if (has("value.source." + source) || !has("value.source." + group)) return codeEl("source", source);
+  return codeEl("source", group);
 }
 
-function codeText(group, code) {
-  if (code === null || code === undefined || code === "") return t("value.unknown");
-  const k = group + "." + code;
-  return has(k) ? t(k) : String(code);
+function reasonNote(key, reason) {
+  const code = reason || "none";
+  return h("p", { class: "nx-empty", title: unknownCodeTitle("reason", code), text: t(key, { reason: codeText("reason", code) }) });
 }
 
-function codeEl(group, code) {
-  return h("span", { title: code === null || code === undefined ? null : String(code), text: codeText(group, code) });
+function codeText(field, code, vars) {
+  if (code == null || code === "") return t("value.unknown");
+  const key = "value." + field + "." + code;
+  return t(has(key) ? key : "value.other", vars);
+}
+
+function unknownCodeTitle(field, code) {
+  return code == null || code === "" || has("value." + field + "." + code) ? null : String(code);
+}
+
+function codeEl(field, code, attrs, vars) {
+  return h("span", { ...attrs, title: unknownCodeTitle(field, code), text: codeText(field, code, vars) });
 }
 
 function facts(rows) {
@@ -277,31 +293,14 @@ function applyStaticTexts() {
   for (const el of $$("[data-i18n-aria]")) el.setAttribute("aria-label", t(el.dataset.i18nAria));
   for (const el of $$("[data-i18n-placeholder]")) el.setAttribute("placeholder", t(el.dataset.i18nPlaceholder));
   document.title = t("app.title");
-  // the pinned theme switch and brand come from the web in Slovak: their texts follow the catalogue
   const logo = $(".rd-header__logo");
   if (logo) logo.setAttribute("aria-label", t("header.home"));
-  for (const el of $$("[data-rd-studio-theme]")) {
-    const lab = $(".rd-theme-toggle__sr-only", el);
-    if (lab) lab.textContent = t("theme.label");
-    const tip = $(".rd-tooltip", el);
-    if (tip) tip.textContent = t("theme.label");
-    for (const opt of $$("[data-rd-theme-value]", el)) {
-      const v = opt.dataset.rdThemeValue;
-      opt.dataset.rdThemeLabel = t("theme." + v);
-      const l = $(".rd-theme-toggle__option-label", opt);
-      if (l) l.textContent = t("theme." + v);
-      if (opt.getAttribute("aria-selected") === "true") {
-        const cur = $("[data-rd-theme-trigger-label]", el);
-        if (cur) cur.textContent = t("theme." + v).toLocaleLowerCase(S.locale);
-      }
-    }
-  }
-  $("[data-nx-lang] .nx-lang__code").textContent = S.locale.toUpperCase();
   for (const a of $$("[data-nx-login]")) a.href = BASE + "login?lang=" + S.locale;
 }
 
 function pickLocale() {
   const avail = S.config.locales;
+  if (avail.includes(S.session?.locale)) return S.session.locale;
   let stored = null;
   try { stored = localStorage.getItem(LS_LOCALE); } catch { stored = null; }
   if (stored && avail.includes(stored)) return stored;
@@ -312,41 +311,58 @@ function pickLocale() {
   return S.config.default_locale;
 }
 
-function setupLanguage() {
-  const root = $("[data-nx-lang]");
-  const trig = $("[data-nx-lang-trigger]", root);
-  const list = $("[data-nx-lang-list]", root);
-  const close = (focus) => { list.hidden = true; trig.setAttribute("aria-expanded", "false"); if (focus) trig.focus(); };
-  const choose = async (loc) => {
-    try { localStorage.setItem(LS_LOCALE, loc); } catch { /* private mode */ }
-    await loadCatalogue(loc);
-    applyStaticTexts();
-    renderLangList();
-    close(true);
-    renderAll();
+// The section disclosure is always expanded on a wide screen.
+function setupDisclosure(root, trigger, panel, mobile) {
+  const canClose = () => !mobile || mobile.matches;
+  const setOpen = (open) => {
+    panel.hidden = !open;
+    trigger.setAttribute("aria-expanded", String(open));
   };
-  const renderLangList = () => {
-    list.replaceChildren(...S.config.locales.map((loc) => h("li", {
-      role: "option", tabindex: "-1", "data-value": loc, "aria-selected": String(loc === S.locale), class: "nx-lang__opt",
-      lang: loc, onclick: () => choose(loc),
-      onkeydown: (e) => {
-        const opts = $$("[role=option]", list);
-        const i = opts.indexOf(e.currentTarget);
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(loc); }
-        else if (e.key === "ArrowDown") { e.preventDefault(); opts[Math.min(opts.length - 1, i + 1)].focus(); }
-        else if (e.key === "ArrowUp") { e.preventDefault(); opts[Math.max(0, i - 1)].focus(); }
-        else if (e.key === "Escape") { e.preventDefault(); close(true); }
-      },
-    }, h("span", { class: "nx-lang__code", text: loc.toUpperCase() }), " ", t("lang." + loc))));
+  const close = (restoreFocus) => {
+    if (!canClose() || panel.hidden) return;
+    setOpen(false);
+    if (restoreFocus) trigger.focus();
   };
-  renderLangList();
-  trig.addEventListener("click", () => {
-    const open = list.hidden;
-    list.hidden = !open;
-    trig.setAttribute("aria-expanded", String(open));
-    if (open) ($("[aria-selected=true]", list) || $("[role=option]", list))?.focus();
+  const reset = () => {
+    const hadFocus = panel.contains(document.activeElement);
+    setOpen(!canClose());
+    if (hadFocus && canClose()) trigger.focus();
+  };
+  reset();
+  mobile?.addEventListener("change", reset);
+  trigger.addEventListener("click", () => {
+    if (panel.hidden) setOpen(true);
+    else close(true);
   });
-  document.addEventListener("click", (e) => { if (!root.contains(e.target)) close(false); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented && !panel.hidden && canClose() && !$("dialog[open]")) {
+      event.preventDefault();
+      close(true);
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!root.contains(event.target)) close(true);
+  });
+  return close;
+}
+
+function setupHeader() {
+  for (const [selector, key] of [["[data-nx-id-link]", "home_url"], ["[data-nx-my-account]", "account_url"]]) {
+    const link = $(selector);
+    const url = S.config.links?.[key];
+    if (url) {
+      link.href = url;
+      link.hidden = false;
+    }
+  }
+  const account = $("[data-nx-user]");
+  setupDisclosure(account, $("[data-nx-account-trigger]", account), $("[data-nx-account-panel]", account));
+  const sections = $("[data-nx-sections]");
+  const links = $("[data-nx-section-links]", sections);
+  const close = setupDisclosure(sections, $("[data-nx-sections-trigger]", sections), links, window.matchMedia("(max-width: 839px)"));
+  links.addEventListener("click", (event) => {
+    if (event.target.closest("a")) close(true);
+  });
 }
 
 // ------------------------------------------------------------------ module registry (docs/modules.md)
@@ -354,13 +370,14 @@ function setupLanguage() {
 window.NexusConsole = Object.freeze({
   version: "1",
   register(def) {
-    if (!def || typeof def.id !== "string" || !S.config?.modules.some((m) => m.id === def.id)) {
+    if (!def || typeof def.id !== "string" || (S.config && !S.config.modules.some((m) => m.id === def.id))) {
       console.warn("module not enabled in the configuration", def && def.id);
       return false;
     }
     if (S.modules.has(def.id)) return false;
     S.modules.set(def.id, def);
-    if (S.session?.authenticated) renderViews();
+    const active = S.config && moduleViews().find((v) => v.id === S.view);
+    if (S.session?.authenticated && active?.module === def.id) renderModuleView(active);
     return true;
   },
   context() {
@@ -371,14 +388,22 @@ window.NexusConsole = Object.freeze({
 function moduleContext() {
   return Object.freeze({
     api: (path) => api(path), apiAll, t, has, fmt, h, ui: { glyph, measured, sourceLine, facts, bar, empty, timeEl, codeEl, tabs },
-    openNode: (id) => selectNode(id), locale: () => S.locale, announce,
+    openNode: (id) => navigateDetail("node", id), locale: () => S.locale, announce,
   });
+}
+
+function moduleSection(m) {
+  return m.section ?? LEGACY_SECTIONS.get(m.id) ?? "nexus";
 }
 
 function moduleViews() {
   const out = [];
   for (const m of S.config.modules) {
-    for (const v of m.views) out.push({ id: m.id + ":" + v.id, module: m.id, view: v.id, title_key: v.title_key, milestone: v.milestone });
+    for (const v of m.views) {
+      const view = { id: m.id + ":" + v.id, module: m.id, view: v.id, title_key: v.title_key, section: moduleSection(m) };
+      out.push(view);
+      if (view.id === "obchod:projects" && view.section === "obchod") out.push({ ...view, id: "client-projects", section: "nexus" });
+    }
   }
   return out;
 }
@@ -387,49 +412,64 @@ function moduleViews() {
 
 function renderBar(summary) {
   const list = $("[data-nx-bar-list]");
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.nxBarBtn : null;
   list.replaceChildren();
   for (const b of BAR) {
     const s = summary?.[b.id];
     let count = null;
     let level = "unknown";
-    let when = null;
-    if (b.id === "limits" && s) { count = s.attention; level = s.by_level?.crit ? "crit" : s.attention ? "warn" : "ok"; when = s.measured_at; }
-    if (b.id === "payments" && s) { count = s.attention; level = s.failed || s.overdue ? "crit" : s.attention ? "warn" : "ok"; when = s.measured_at; }
+    let provenance = null;
+    if (b.id === "limits" && s) {
+      count = s.attention;
+      level = s.level;
+    }
+    if (b.id === "payments" && s) { count = s.attention; level = s.level; }
     if (b.id === "incidents" && s) { count = s.open; level = "unknown"; }
-    if (b.id === "to_classify" && s) { count = s.count; level = s.count ? "warn" : "ok"; when = s.measured_at; }
-    if (b.id === "conflicts" && s) { count = s.open; level = s.open ? "warn" : "ok"; when = s.measured_at; }
+    if (b.id === "to_classify" && s) { count = s.count; level = s.count ? "warn" : "ok"; provenance = s; }
+    if (b.id === "conflicts" && s) { count = s.open; level = s.open ? "warn" : "ok"; provenance = s; }
     const disabled = b.from !== "M1";
     const btn = h("button", {
       type: "button", class: "nx-barbtn" + (disabled ? " nx-barbtn--off" : ""), "data-nx-bar-btn": b.id,
-      "aria-disabled": disabled ? "true" : null, "aria-pressed": S.view === "bar:" + b.id ? "true" : "false",
-      onclick: () => (disabled ? announce(t("bar.from", { m: b.from })) : openBarList(b.id)),
+      "aria-disabled": disabled ? "true" : null, "aria-pressed": [b.id, "bar:" + b.id].includes(S.view) ? "true" : "false",
+      onclick: () => (disabled ? announce(t("bar.from", { m: codeText("milestone", b.from) })) : navigateView(["limits", "payments"].includes(b.id) ? b.id : "bar:" + b.id)),
     }, disabled ? glyph("sleep") : glyph(level), h("span", { class: "nx-barbtn__label", text: t("bar." + b.id) }),
-    h("span", { class: "nx-barbtn__count", text: disabled ? t("bar.from", { m: b.from }) : count === null ? "–" : fmt.num(count) }));
-    if (when) btn.title = t("value.measured_at") + " " + fmt.time(when);
+    h("span", { class: "nx-barbtn__count", text: disabled ? t("bar.from", { m: codeText("milestone", b.from) }) : count === null ? "–" :
+      b.id === "limits" ? t("limit.attention_count", { n: fmt.num(count) }) : fmt.num(count) }),
+    ["limits", "payments"].includes(b.id) && s ? h("small", { class: "nx-muted", text: t("limit.unverified_count", { n: fmt.num(s.unverified) }) }) : null);
+    if (provenance?.measured_at) btn.title = codeText("freshness", stateFreshness(provenance), { when: fmt.time(provenance.measured_at) });
     list.append(h("li", {}, btn));
   }
+  if (focused) $$("[data-nx-bar-btn]", list).find((btn) => btn.dataset.nxBarBtn === focused)?.focus({ preventScroll: true });
 }
 
 async function refreshSummary() {
   window.clearTimeout(S.timer);
   if (document.hidden || !S.session?.authenticated) return;
-  try {
-    const r = await api("/summary", { etag: S.summaryEtag });
-    if (!r.notModified) {
-      S.summary = r.data;
-      S.summaryEtag = r.etag;
-      renderBar(S.summary);
-    }
-    S.backoff = 0;
-  } catch {
-    S.backoff = Math.min(600, Math.max(60, S.backoff * 2 || 60));
+  if (S.refreshingSummary) return;
+  S.refreshingSummary = true;
+  const [summary, seats, subscriptions] = await Promise.allSettled([
+    api("/summary", { etag: S.summaryEtag }), loadSeats(), apiAll("/subscriptions", Infinity),
+  ]);
+  if (summary.status === "fulfilled" && !summary.value.notModified) {
+    S.summary = summary.value.data;
+    S.summaryEtag = summary.value.etag;
   }
+  const dueWithin = S.summary?.payments?.due_within_days ?? 7;
+  S.summary = {
+    ...S.summary,
+    limits: seats.status === "fulfilled" ? summarizeLimits(seats.value.filter((s) => s.is_active)) : null,
+    payments: subscriptions.status === "fulfilled" ? summarizePayments(subscriptions.value, dueWithin) : null,
+  };
+  S.backoff = [summary, seats, subscriptions].some((r) => r.status === "rejected") ?
+    Math.min(600, Math.max(60, S.backoff * 2)) : 0;
+  S.refreshingSummary = false;
+  renderBar(S.summary);
+  renderDashboardSummary();
   const every = (S.backoff || S.config.refresh_s || 60) * 1000;
   S.timer = window.setTimeout(refreshSummary, every);
 }
 
 async function openBarList(id) {
-  setView("bar:" + id, false);
   const det = detailStart(t("bar." + id));
   try {
     if (id === "limits") await listLimits(det);
@@ -439,22 +479,66 @@ async function openBarList(id) {
   } catch (e) {
     detailError(det, e);
   }
-  $$("[data-nx-bar-btn]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.nxBarBtn === id)));
 }
 
 const LEVEL_ORDER = { crit: 0, warn: 1, unknown: 2, ok: 3 };
+let pendingSeats;
+
+function loadSeats() {
+  if (!pendingSeats) {
+    pendingSeats = apiAll("/seats?active=all", Infinity)
+      .then((seats) => { S.seats = seats; return seats; })
+      .catch((error) => { S.seats = null; throw error; })
+      .finally(() => { pendingSeats = null; });
+  }
+  return pendingSeats;
+}
+
+function seatName(seat) {
+  return seat.product + (seat.plan_label ? " · " + seat.plan_label : "");
+}
+
+function limitLevel(limit, windows = []) {
+  const freshness = stateFreshness(limit);
+  return freshness === "fresh" && limit.max_used_pct != null &&
+    !windows.some((w) => stateFreshness(w.used_pct) !== "fresh") && Object.hasOwn(LEVEL_ORDER, limit.level) ? limit.level : "unknown";
+}
+
+function summarizeLimits(seats) {
+  let attention = 0;
+  let unverified = 0;
+  let critical = false;
+  for (const seat of seats) {
+    const level = limitLevel(seat.limit, seat.windows);
+    if (level === "unknown") unverified += 1;
+    if (level === "warn" || level === "crit") attention += 1;
+    if (level === "crit") critical = true;
+  }
+  const level = critical ? "crit" : attention ? "warn" : unverified || !seats.length ? "unknown" : "ok";
+  const observation = latestObservation(seats.flatMap((s) => (s.windows || []).map((w) => w.used_pct)));
+  return { attention, unverified, level, observation };
+}
+
+function latestObservation(states) {
+  let latest = null;
+  for (const state of states) {
+    if (state?.value == null || state.value === "unknown" || !fmt.time(state.measured_at)) continue;
+    if (!latest || Date.parse(state.measured_at) > Date.parse(latest.measured_at)) latest = state;
+  }
+  return latest;
+}
 
 async function listLimits(det) {
-  const seats = await apiAll("/seats");
+  const seats = (await loadSeats()).filter((s) => s.is_active);
   if (!det.alive()) return;
-  seats.sort((a, b) => (LEVEL_ORDER[a.limit?.level] ?? 2) - (LEVEL_ORDER[b.limit?.level] ?? 2) || (b.limit?.max_used_pct ?? -1) - (a.limit?.max_used_pct ?? -1));
+  seats.sort((a, b) => LEVEL_ORDER[limitLevel(a.limit, a.windows)] - LEVEL_ORDER[limitLevel(b.limit, b.windows)]);
   if (!seats.length) return det.body.append(empty("empty.seats"));
   const ul = h("ul", { class: "nx-rows", role: "list" });
   for (const s of seats) {
-    const lv = s.status?.value === "exhausted" || s.status?.value === "blocked" ? "crit" : s.limit?.level || "unknown";
+    const lv = limitLevel(s.limit, s.windows);
     const row = h("li", { class: "nx-row" },
-      h("div", { class: "nx-row__head" }, glyph(lv), h("button", { type: "button", class: "nx-linkbtn", text: s.product + (s.plan_label ? " · " + s.plan_label : ""), onclick: () => selectSeat(s.id) }),
-        h("span", { class: "nx-muted", text: s.seat_key })),
+      h("div", { class: "nx-row__head" }, glyph(lv), detailLink("seat", s.id, seatName(s))),
+      facts([["field.status", measured(s.status, (v) => codeEl("seat_status", v))]]),
       windowsTable(s.windows || []));
     ul.append(row);
   }
@@ -468,12 +552,14 @@ function windowsTable(windows) {
   const body = h("tbody");
   for (const w of windows) {
     const u = w.used_pct || {};
-    const lv = u.value === null || u.value === undefined ? "unknown" : u.value >= 100 ? "crit" : u.value >= 80 ? "warn" : "ok";
+    const freshness = stateFreshness(u);
+    const show = freshness === "fresh" && u.value != null;
     body.append(h("tr", {},
-      h("th", { scope: "row", text: codeText("window", w.window_kind) }),
-      h("td", { "data-value": u.value ?? "" }, bar(u.value, lv), " ", u.value === null || u.value === undefined ? h("span", { class: "nx-muted", text: reasonText(u.reason) }) : fmt.pct(u.value)),
-      h("td", {}, w.resets_at ? timeEl(w.resets_at) : h("span", { class: "nx-muted", text: t("value.unknown") })),
-      h("td", {}, sourceLine(u.measured_at, u.source, u.freshness))));
+      h("th", { scope: "row" }, codeEl("window_kind", w.window_kind)),
+      h("td", {}, show ? h("span", {}, bar(u.value), " ", fmt.pct(u.value)) : glyph("unknown"), " ",
+        u.value == null ? codeEl("reason", u.reason || "not_measured", { class: "nx-muted" }) : null),
+      h("td", {}, show && w.resets_at ? timeEl(w.resets_at) : h("span", { class: "nx-muted", text: t("value.unknown") })),
+      h("td", {}, sourceLine(u.measured_at, u.source || "limit_register", freshness))));
   }
   tb.append(body);
   return tb;
@@ -500,16 +586,48 @@ async function listPayments(det) {
     cal.append(ol);
   }
   const prob = h("section", { class: "nx-section", "aria-labelledby": "nx-pay-prob" }, h("h3", { id: "nx-pay-prob", text: t("payments.problems") }));
-  if (!(d.problems || []).length) prob.append(empty("empty.payment_problems"));
-  else prob.append(h("ul", { role: "list", class: "nx-rows" }, ...d.problems.map(paymentRow)));
+  const problems = (d.problems || []).filter((s) => paymentLevel(s) === "crit");
+  const unverified = (d.problems || []).filter((s) => paymentLevel(s) === "unknown" || s.payment?.evidence_level === "unverified");
+  if (!problems.length) prob.append(empty("empty.payment_problems"));
+  else prob.append(h("ul", { role: "list", class: "nx-rows" }, ...problems.map(paymentRow)));
+  if (unverified.length) {
+    prob.append(h("h3", { text: t("payments.unverified") }),
+      h("ul", { role: "list", class: "nx-rows" }, ...unverified.map(paymentRow)));
+  }
   det.body.append(cal, prob);
 }
 
 function paymentLevel(s) {
-  const st = s.payment?.status?.value;
+  const status = s.payment?.status;
+  if (["unknown", "unverified_24h"].includes(stateFreshness(status)) || status?.value == null || status.value === "unknown") return "unknown";
+  const st = status.value;
   if (st === "failed" || st === "overdue") return "crit";
-  if (s.payment?.evidence_level === "unverified" || (s.payment?.days_until !== null && s.payment?.days_until <= 7)) return "warn";
+  if (s.payment?.evidence_level === "unverified") return "warn";
   return st === "paid" ? "ok" : "unknown";
+}
+
+function summarizePayments(subscriptions, dueWithin) {
+  let attention = 0;
+  let unverified = 0;
+  let critical = false;
+  for (const { payment } of subscriptions) {
+    const status = payment?.status;
+    const checked = !["unknown", "unverified_24h"].includes(stateFreshness(status)) && status?.value && status.value !== "unknown";
+    const problem = checked && ["failed", "overdue"].includes(status.value);
+    const days = payment?.days_until;
+    const scheduled = payment?.basis === "renews_at" && Number.isInteger(days) && days >= 0 && days <= dueWithin;
+    if (!checked || payment.evidence_level === "unverified") unverified += 1;
+    if (scheduled || problem) attention += 1;
+    if (problem) critical = true;
+  }
+  const level = critical ? "crit" : attention ? "warn" : unverified || !subscriptions.length ? "unknown" : "ok";
+  const observation = latestObservation(subscriptions.map((s) => s.payment?.status));
+  return { attention, unverified, level, due_within_days: dueWithin, observation };
+}
+
+function paymentDate(payment) {
+  const label = payment?.basis === "period_end" ? "payment.period_end" : "payment.expected";
+  return [label, payment?.next_expected ? timeEl(payment.next_expected, "date") : null];
 }
 
 function paymentRow(s) {
@@ -517,32 +635,61 @@ function paymentRow(s) {
   const price = p.price || {};
   return h("li", { class: "nx-row" },
     h("div", { class: "nx-row__head" }, glyph(paymentLevel(s)),
-      h("button", { type: "button", class: "nx-linkbtn", text: (s.provider?.name || s.provider?.key || "") + " · " + s.plan_name, onclick: () => showSubscription(s) })),
+      detailLink("subscription", s.id, subscriptionName(s))),
     facts([
-      ["payment.expected", p.next_expected ? timeEl(p.next_expected, "date") : null],
+      paymentDate(p),
       ["payment.amount", price.amount === null || price.amount === undefined ? null : fmt.money(price.amount, price.currency)],
-      ["payment.status", measured(p.status, (v) => codeText("pay", v))],
-      ["payment.evidence", codeEl("evidence", p.evidence_level)],
+      ["payment.status", paymentStatus(p.status)],
+      ["payment.evidence", codeEl("evidence_level", p.evidence_level)],
     ]));
 }
 
-function showSubscription(s) {
-  const det = detailStart((s.provider?.name || "") + " · " + s.plan_name, "subscription");
+function subscriptionName(subscription) {
+  return [subscription.provider?.name, subscription.plan_name].filter(Boolean).join(" · ") || t("type.subscription");
+}
+
+function paymentStatus(status) {
+  return measured(status && { ...status, reason: status.reason || "status_not_checked" }, (v) => codeEl("payment_status", v));
+}
+
+async function selectSubscription(id) {
+  const det = detailStart(t("type.subscription"), "subscription");
+  try {
+    const [payments, seats] = await Promise.all([api("/payments?within_days=30"), loadSeats()]);
+    if (!det.alive()) return;
+    const result = payments.data || {};
+    let subscription = [...(result.upcoming || []), ...(result.problems || [])].find((s) => String(s.id) === String(id));
+    if (!subscription) {
+      const subscriptions = await apiAll("/subscriptions?active=all", Infinity);
+      subscription = subscriptions.find((s) => String(s.id) === String(id));
+    }
+    if (!det.alive()) return;
+    if (!subscription) throw new ApiError(404, "not_found", "");
+    showSubscription(det, subscription, seats.filter((s) => s.subscription_id === subscription.id));
+  } catch (e) {
+    detailError(det, e);
+  }
+}
+
+function showSubscription(det, s, seats) {
+  det.head.querySelector(".nx-detail__title").textContent = subscriptionName(s);
   const p = s.payment || {};
   const price = p.price || {};
   det.body.append(facts([
-    ["sub.provider", s.provider?.name || s.provider?.key || null],
+    ["sub.provider", s.provider?.name || null],
     ["sub.plan", s.plan_name],
     ["sub.account", s.account_label],
-    ["sub.billing", codeEl("billing", s.billing_kind)],
+    ["sub.billing", codeEl("billing_kind", s.billing_kind)],
     ["payment.amount", price.amount === null || price.amount === undefined ? null : fmt.money(price.amount, price.currency)],
     ["sub.cadence", codeEl("cadence", price.cadence)],
-    ["payment.expected", p.next_expected ? h("span", {}, timeEl(p.next_expected, "date"), " ", h("small", { class: "nx-muted", text: t("payment.expected_note") })) : null],
-    ["payment.status", measured(p.status, (v) => codeText("pay", v))],
-    ["payment.evidence", codeEl("evidence", p.evidence_level)],
+    paymentDate(p),
+    ["payment.status", paymentStatus(p.status)],
+    ["payment.evidence", codeEl("evidence_level", p.evidence_level)],
     ["sub.last_charge", s.last_charge ? h("span", {}, timeEl(s.last_charge.occurred_at, "date"), " · ", fmt.money(s.last_charge.amount, s.last_charge.currency) || "",
       " · ", t(s.last_charge.confirmed ? "payment.confirmed" : "payment.not_confirmed")) : null],
     ["sub.payer", s.payer_label],
+    ["sub.seats", seats.length ? h("ul", { class: "nx-plain", role: "list" }, ...seats.map((seat) =>
+      h("li", {}, detailLink("seat", seat.id, seatName(seat))))) : undefined],
   ]));
 }
 
@@ -552,8 +699,8 @@ async function listToClassify(det) {
   if (!devs.length) return det.body.append(empty("empty.to_classify"));
   det.body.append(h("p", { class: "nx-muted", text: t("classify.from_m2") }),
     h("ul", { role: "list", class: "nx-rows" }, ...devs.map((d) => h("li", { class: "nx-row" },
-      h("div", { class: "nx-row__head" }, glyph("warn"), h("button", { type: "button", class: "nx-linkbtn", text: d.display_name, onclick: () => selectDevice(d.id) })),
-      facts([["device.kind", d.device_kind], ["device.seen", measured(d.status, (v) => codeText("dstatus", v))]])))));
+      h("div", { class: "nx-row__head" }, glyph("warn"), detailLink("device", d.id, d.display_name)),
+      facts([["device.kind", codeEl("device_kind", d.device_kind)], ["device.seen", measured(d.status, (v) => codeEl("device_status", v))]])))));
 }
 
 async function listConflicts(det) {
@@ -562,14 +709,21 @@ async function listConflicts(det) {
   if (!rows.length) return det.body.append(empty("empty.conflicts"));
   det.body.append(h("p", { class: "nx-muted", text: t("conflict.from_m2") }),
     h("ul", { role: "list", class: "nx-rows" }, ...rows.map((c) => h("li", { class: "nx-row" },
-      h("div", { class: "nx-row__head" }, glyph(c.severity === "high" ? "crit" : "warn"), h("strong", { text: codeText("conflict", c.conflict_type) }),
-        h("span", { class: "nx-muted", text: (c.entity?.type || "") + " " + (c.entity?.key || "") + (c.field_name ? " · " + c.field_name : "") })),
+      h("div", { class: "nx-row__head" }, glyph(["high", "blocker"].includes(c.severity) ? "crit" : "warn"),
+        h("strong", {}, codeEl("conflict_type", c.conflict_type)),
+        h("span", { class: "nx-muted" }, codeEl("type", c.entity?.type), c.field_name ? h("span", {}, " · ", codeEl("field_name", c.field_name)) : null)),
       facts([
-        ["conflict.a", c.a ? h("span", {}, h("code", { text: c.a.source }), " ", c.value_hidden ? t("conflict.hidden") : (c.a.value ?? "")) : null],
-        ["conflict.b", c.b ? h("span", {}, h("code", { text: c.b.source }), " ", c.value_hidden ? t("conflict.hidden") : (c.b.value ?? "")) : undefined],
+        ["conflict.a", c.a ? h("span", {}, sourceEl(c.a.source), " ", conflictValue(c, c.a.value)) : null],
+        ["conflict.b", c.b ? h("span", {}, sourceEl(c.b.source), " ", conflictValue(c, c.b.value)) : undefined],
         ["conflict.proposal", c.proposed_resolution],
         ["conflict.found", timeEl(c.created_at)],
       ])))));
+}
+
+function conflictValue(conflict, value) {
+  if (conflict.value_hidden) return t("conflict.hidden");
+  if (["display_name", "description"].includes(conflict.field_name)) return value;
+  return codeEl(conflict.field_name || "conflict_value", value);
 }
 
 // ------------------------------------------------------------------ detail pane
@@ -581,7 +735,7 @@ function detailStart(title, kind) {
   const body = h("div", { class: "nx-detail__body" });
   const head = h("header", { class: "nx-detail__head" },
     h("button", { type: "button", class: "nx-ctl nx-back", "data-nx-show": "tree", onclick: () => showPane("tree"), text: t("mobile.back") }),
-    h("h1", { class: "nx-detail__title", tabindex: "-1", text: title }), kind ? h("span", { class: "nx-chip", text: t("type." + kind) }) : null);
+    h("h1", { class: "nx-detail__title", tabindex: "-1", text: title }), kind ? codeEl("type", kind, { class: "nx-chip" }) : null);
   root.replaceChildren(head, body);
   showPane("detail");
   $(".nx-detail__title", root).focus({ preventScroll: true });
@@ -591,50 +745,57 @@ function detailStart(title, kind) {
 function detailError(det, e) {
   if (!det.alive()) return;
   const code = e instanceof ApiError ? e.code : "internal_error";
-  det.body.append(h("p", { class: "nx-error", role: "alert" }, glyph("crit"), " ", t(has("error." + code) ? "error." + code : "error.generic")));
+  det.body.append(h("p", { class: "nx-error", role: "alert" }, glyph("crit"), " ", codeEl("error_code", code)));
 }
 
 function tabs(det, defs, initial) {
   const list = h("div", { class: "nx-tabs", role: "tablist", "aria-label": t("tabs.label") });
   const panel = h("div", { class: "nx-tabpanel", role: "tabpanel", tabindex: "0" });
   const btns = [];
+  let active = -1;
   const select = async (i, focus) => {
+    active = i;
     btns.forEach((b, j) => { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
     panel.setAttribute("aria-labelledby", btns[i].id);
     panel.replaceChildren(h("p", { class: "nx-muted", text: t("value.loading") }));
     if (focus) btns[i].focus();
     const d = defs[i];
     if (d.from && d.from !== "M1") {
-      panel.replaceChildren(h("p", { class: "nx-muted" }, glyph("sleep"), " ", t("tab.from", { m: d.from })));
+      panel.replaceChildren(h("p", { class: "nx-muted" }, glyph("sleep"), " ", t("tab.from", { m: codeText("milestone", d.from) })));
       return;
     }
     try {
       const out = await d.render();
-      if (!det.alive()) return;
+      if (!det.alive() || active !== i) return;
       panel.replaceChildren(...(Array.isArray(out) ? out : [out]));
     } catch (e) {
+      if (!det.alive() || active !== i) return;
       panel.replaceChildren();
       detailError({ body: panel, alive: det.alive }, e);
     }
+  };
+  const choose = (i, focus) => {
+    rememberDetailTab(i);
+    select(i, focus);
   };
   defs.forEach((d, i) => {
     const id = "nx-tab-" + S.detailToken + "-" + i;
     const b = h("button", {
       type: "button", role: "tab", id, class: "nx-tab", "aria-controls": "nx-tabpanel-" + S.detailToken,
-      onclick: () => select(i, false),
+      onclick: () => choose(i, false),
       onkeydown: (e) => {
-        if (e.key === "ArrowRight") { e.preventDefault(); select((i + 1) % defs.length, true); }
-        else if (e.key === "ArrowLeft") { e.preventDefault(); select((i - 1 + defs.length) % defs.length, true); }
-        else if (e.key === "Home") { e.preventDefault(); select(0, true); }
-        else if (e.key === "End") { e.preventDefault(); select(defs.length - 1, true); }
+        if (e.key === "ArrowRight") { e.preventDefault(); choose((i + 1) % defs.length, true); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); choose((i - 1 + defs.length) % defs.length, true); }
+        else if (e.key === "Home") { e.preventDefault(); choose(0, true); }
+        else if (e.key === "End") { e.preventDefault(); choose(defs.length - 1, true); }
       },
-    }, t(d.key), d.from && d.from !== "M1" ? h("small", { class: "nx-muted", text: " " + t("bar.from", { m: d.from }) }) : null);
+    }, t(d.key), d.from && d.from !== "M1" ? h("small", { class: "nx-muted", text: " " + t("bar.from", { m: codeText("milestone", d.from) }) }) : null);
     btns.push(b);
     list.append(b);
   });
   panel.id = "nx-tabpanel-" + S.detailToken;
   det.body.append(list, panel);
-  select(Math.max(0, initial || 0), false);
+  select(Math.min(defs.length - 1, Math.max(0, initial || 0)), false);
   return { select };
 }
 
@@ -644,15 +805,15 @@ function nodeOf(id) {
   return S.treeIndex.get(id);
 }
 
-async function selectNode(id) {
+async function selectNode(id, tabIndex) {
   const n = nodeOf(id);
   S.selected = id;
   markSelected(id);
   if (!n) return;
   if (n.type === "seat") return selectSeat(n.ref, n);
-  if (n.type === "agent") return selectAgent(n.ref);
-  if (n.type === "device") return selectDevice(n.ref);
-  if (n.type === "project") return selectProject(n.ref);
+  if (n.type === "agent") return selectAgent(n.ref, tabIndex);
+  if (n.type === "device") return selectDevice(n.ref, tabIndex);
+  if (n.type === "project") return selectProject(n.ref, tabIndex);
   if (n.type === "bot") return showPlain(n);
   return showPlain(n);
 }
@@ -666,9 +827,9 @@ function historyTab(entity, ref) {
     key: "tab.history", render: async () => {
       const r = await api("/history?entity=" + entity + "&id=" + ref);
       const v = r.data?.versions || [];
-      if (!v.length) return empty("empty.history", { reason: reasonText(r.meta?.reason) });
+      if (!v.length) return reasonNote("empty.history", r.meta?.reason);
       return h("ol", { class: "nx-rows", role: "list" }, ...v.map((x) => h("li", { class: "nx-row" },
-        h("div", { class: "nx-row__head" }, timeEl(x.recorded_at), h("code", { class: "nx-muted", text: (r.data.source?.table || "") + " · " + String(x.row_hash).slice(0, 12) })))));
+        h("div", { class: "nx-row__head" }, timeEl(x.recorded_at), sourceEl(r.data.source?.table)))));
     },
   };
 }
@@ -676,42 +837,66 @@ function historyTab(entity, ref) {
 function showPlain(n) {
   const det = detailStart(n.label, n.type);
   const a = n.attrs || {};
-  const rows = [["field.key", h("code", { text: n.key })]];
-  if (a.kind) rows.push(["field.kind", codeEl("pkind", a.kind)]);
-  if (a.unit_kind) rows.push(["field.kind", codeEl("ukind", a.unit_kind)]);
-  if (a.role_kind) rows.push(["field.kind", codeEl("rkind", a.role_kind)]);
-  if (a.bot_kind) rows.push(["field.kind", codeEl("bkind", a.bot_kind)], ["bot.controlled_by", a.controlled_by]);
-  if (a.status) rows.push(["field.status", measured(a.status, (v) => codeText("astatus", v))]);
+  const rows = [];
+  if (a.kind) rows.push(["field.kind", codeEl("kind", a.kind)]);
+  if (a.unit_kind) rows.push(["field.kind", codeEl("unit_kind", a.unit_kind)]);
+  if (a.role_kind) rows.push(["field.kind", codeEl("role_kind", a.role_kind)]);
+  if (a.bot_kind) rows.push(["field.kind", codeEl("bot_kind", a.bot_kind)], ["bot.controlled_by", codeEl("controlled_by", a.controlled_by)]);
+  if (a.status) rows.push(["field.status", measured(a.status, (v) => codeEl("agent_status", v))]);
   const kids = (S.tree?.children.get(n.id) || []).map(nodeOf).filter(Boolean);
   tabs(det, [
-    { key: "tab.overview", render: () => [facts(rows), kids.length ? h("ul", { class: "nx-rows", role: "list" }, ...kids.map((k) => h("li", { class: "nx-row" },
-      h("button", { type: "button", class: "nx-linkbtn", text: k.label, onclick: () => selectNode(k.id) }), " ", h("span", { class: "nx-chip", text: t("type." + k.type) })))) : null] },
+    { key: "tab.overview", render: () => [rows.length ? facts(rows) : null, kids.length ? h("ul", { class: "nx-rows", role: "list" }, ...kids.map((k) => h("li", { class: "nx-row" },
+      detailLink("node", k.id, k.label), " ", codeEl("type", k.type, { class: "nx-chip" })))) : null] },
     historyTab(n.type === "org_unit" ? "org_unit" : n.type, n.ref),
   ]);
 }
 
-async function selectSeat(seatId, node) {
-  // a seat in the tree hangs under its agent: the agent detail shows seat, limits and payment in one place (E.10 #2)
-  const agentNode = node ? parentsOf(node.id).find((p) => p.type === "agent") : null;
-  if (agentNode) return selectAgent(agentNode.ref, 0);
+async function selectSeat(seatId) {
   const det = detailStart(t("type.seat"), "seat");
   try {
-    const r = await api("/seats/" + seatId + "/limits");
+    const [r, seats] = await Promise.all([
+      api("/seats/" + seatId + "/limits"), loadSeats(), loadTree().catch(() => null),
+    ]);
     if (!det.alive()) return;
     const d = r.data;
-    det.head.querySelector(".nx-detail__title").textContent = d.seat.product + (d.seat.plan_label ? " · " + d.seat.plan_label : "");
-    det.body.append(limitSummary(d.limit), windowsTable(d.latest || []));
+    const seat = seats.find((s) => String(s.id) === String(seatId));
+    const agents = parentsOf("seat:" + seatId).filter((n) => n.type === "agent");
+    const device = relatedNode("device", seat?.primary_device_id) || (seat?.primary_device_id ?
+      detailLink("device", seat.primary_device_id, t("type.device")) : null);
+    det.head.querySelector(".nx-detail__title").textContent = seatName(d.seat);
+    det.body.append(facts([
+      ["field.status", seat ? measured(seat.status, (v) => codeEl("seat_status", v)) : undefined],
+      ["type.agent", agents.length ? h("ul", { class: "nx-plain", role: "list" }, ...agents.map((n) =>
+        h("li", {}, detailLink("agent", n.ref, n.label)))) : undefined],
+      ["agent.device", device || undefined],
+      ["agent.plan", seat?.subscription_id ? detailLink("subscription", seat.subscription_id, t("type.subscription")) : undefined],
+    ]), limitSummary(d.limit, d.latest), windowsTable(d.latest || []));
   } catch (e) {
     detailError(det, e);
   }
 }
 
-function limitSummary(l) {
+function limitSummary(l, windows = [], compact = false) {
   if (!l) return empty("empty.no_limit_measurement");
-  return h("div", { class: "nx-limitsum" }, glyph(l.level),
-    h("strong", { text: l.max_used_pct === null || l.max_used_pct === undefined ? t("limit.not_measured") : fmt.pct(l.max_used_pct) }),
-    l.window_kind ? h("span", { class: "nx-muted", text: " " + codeText("window", l.window_kind) }) : null, " ",
-    sourceLine(l.measured_at, l.source, l.freshness));
+  const level = limitLevel(l, windows);
+  const evidence = level === "unknown" ? windows.map((w) => w.used_pct).filter(Boolean)
+    .sort((a, b) => (Date.parse(a.measured_at) || Infinity) - (Date.parse(b.measured_at) || Infinity))
+    .find((u) => stateFreshness(u) !== "fresh") :
+    windows.find((w) => w.window_kind === l.window_kind)?.used_pct;
+  const state = evidence || l;
+  return h(compact ? "span" : "div", { class: compact ? "nx-ti__pct" : "nx-limitsum" }, glyph(level), " ",
+    level !== "unknown" ? h("strong", { text: fmt.pct(l.max_used_pct) }) : null,
+    level !== "unknown" && l.window_kind ? h("span", {}, " ", codeEl("window_kind", l.window_kind, { class: "nx-muted" })) : null,
+    l.max_used_pct == null || evidence?.reason ? h("span", {}, codeEl("reason", evidence?.reason || l.reason || "not_measured"), " ") : null, " ",
+    sourceLine(state.measured_at, state.source || "limit_register", stateFreshness(state)));
+}
+
+function relatedNode(kind, id, name) {
+  const node = nodeOf(kind + ":" + id);
+  if (["agent", "seat", "device", "project", "skill"].includes(kind) && id && (name || node)) {
+    return detailLink(kind, id, name || node.label);
+  }
+  return node ? detailLink("node", node.id, name || node.label) : name || null;
 }
 
 async function selectAgent(id, tabIndex) {
@@ -719,7 +904,8 @@ async function selectAgent(id, tabIndex) {
   const det = detailStart(n ? n.label : t("type.agent"), "agent");
   let a;
   try {
-    a = (await api("/agents/" + id)).data;
+    const [response] = await Promise.all([api("/agents/" + id), loadTree().catch(() => null)]);
+    a = response.data;
   } catch (e) {
     return detailError(det, e);
   }
@@ -728,36 +914,37 @@ async function selectAgent(id, tabIndex) {
   const seat = a.seat || {};
   const sub = a.subscription;
   const manual = a.autonomy_level === 3;
-  const statusLv = manual ? "manual" : ["sleeping", "paused", "suspended"].includes(a.status?.value) ? "sleep" : seat.limit?.level || "unknown";
-  det.head.append(glyph(statusLv, codeText("astatus", a.status?.value)));
+  const freshness = stateFreshness(a.status);
+  const statusLv = manual ? "manual" : freshness === "fresh" && ["sleeping", "paused"].includes(a.status?.value) ? "sleep" : limitLevel(seat.limit, seat.windows);
+  det.head.append(glyph(statusLv, measured(a.status, (v) => codeEl("agent_status", v))));
   tabs(det, [
     { key: "tab.overview", render: () => [
-      limitSummary(seat.limit),
+      limitSummary(seat.limit, seat.windows),
       facts([
-        ["agent.provider", seat.provider?.key || null],
-        ["agent.plan", seat.product ? seat.product + (seat.plan_label ? " · " + seat.plan_label : "") : null],
-        ["agent.family", a.model_family],
-        ["agent.device", a.device ? h("button", { type: "button", class: "nx-linkbtn nx-devlink", onclick: () => selectDevice(a.device.id) },
-          a.device.display_name + " · " + (a.device.device_class || "")) : null],
-        ["agent.autonomy", a.autonomy_level ? t("autonomy." + a.autonomy_level) : null],
-        ["agent.trust", a.trust_level],
-        ["agent.status", measured(a.status, (v) => codeText("astatus", v))],
-        ["payment.expected", sub?.payment?.next_expected ? h("span", {}, timeEl(sub.payment.next_expected, "date"), " · ", codeEl("evidence", sub.payment.evidence_level)) : null],
-        ["payment.status", sub ? measured(sub.payment?.status, (v) => codeText("pay", v)) : null],
+        ["agent.provider", sub?.provider?.name || (seat.provider ? codeEl("provider", seat.provider.key) : null)],
+        ["agent.seat", seat.id ? detailLink("seat", seat.id, seatName(seat)) : null],
+        ["agent.plan", sub ? detailLink("subscription", sub.id, subscriptionName(sub)) : null],
+        ["agent.family", codeEl("model_family", a.model_family)],
+        ["agent.device", a.device ? h("span", {}, detailLink("device", a.device.id, a.device.display_name), " · ", codeEl("device_class", a.device.device_class)) : null],
+        ["agent.autonomy", codeEl("autonomy_level", a.autonomy_level)],
+        ["agent.trust", codeEl("trust_level", a.trust_level)],
+        ["agent.status", measured(a.status, (v) => codeEl("agent_status", v))],
+        paymentDate(sub?.payment),
+        ["payment.status", sub ? paymentStatus(sub.payment?.status) : null],
       ]),
       manual ? h("p", { class: "nx-note" }, glyph("manual"), " ", t("agent.manual_only")) : null,
       h("p", { class: "nx-muted" }, glyph("sleep"), " ", t("agent.actions_from_m2")),
     ] },
-    { key: "tab.limits", render: () => [limitSummary(seat.limit), windowsTable(seat.windows || [])] },
+    { key: "tab.limits", render: () => [seat.id ? detailLink("seat", seat.id, seatName(seat)) : null, limitSummary(seat.limit, seat.windows), windowsTable(seat.windows || [])] },
     { key: "tab.payment", render: () => (sub ? paymentRowDetail(sub) : empty("empty.no_subscription")) },
     { key: "tab.sessions", render: () => (a.sessions?.length ? h("ul", { class: "nx-rows", role: "list" }, ...a.sessions.map((s) => h("li", { class: "nx-row" },
       h("div", { class: "nx-row__head" }, h("strong", { text: s.product + (s.version ? " " + s.version : "") }),
-        h("button", { type: "button", class: "nx-linkbtn", text: s.device_key, onclick: () => selectDevice(s.device_id) })),
-      facts([["session.auth", measured(s.auth_state, (v) => codeText("auth", v))]])))) : empty("empty.sessions")) },
-    { key: "tab.skills", render: () => empty("empty.skills_from_m3") },
+        relatedNode("device", s.device_id) || (s.device_id ? detailLink("device", s.device_id, t("type.device")) : null)),
+      facts([["session.auth", measured(s.auth_state, (v) => codeEl("auth_state", v))]])))) : empty("empty.sessions")) },
+    { key: "tab.skills", render: () => reasonNote("empty.skills_for_agent", a.skills?.reason) },
     { key: "tab.projects", render: () => (a.projects?.length ? h("ul", { class: "nx-rows", role: "list" }, ...a.projects.map((p) => h("li", { class: "nx-row" },
-      h("button", { type: "button", class: "nx-linkbtn", text: p.display_name, onclick: () => selectProject(p.project_id) }), " ",
-      h("span", { class: "nx-chip", text: codeText("mrole", p.member_role) })))) : empty("empty.projects")) },
+      detailLink("project", p.project_id, p.display_name), " ",
+      codeEl("member_role", p.member_role, { class: "nx-chip" })))) : empty("empty.projects")) },
     historyTab("agent", id),
     { key: "tab.actions", from: "M2", render: () => null },
   ], tabIndex || 0);
@@ -768,74 +955,88 @@ function paymentRowDetail(s) {
   const p = s.payment || {};
   const price = p.price || {};
   wrap.append(facts([
-    ["sub.plan", s.plan_name], ["sub.account", s.account_label],
+    ["sub.plan", detailLink("subscription", s.id, subscriptionName(s))], ["sub.account", s.account_label],
     ["payment.amount", price.amount === null || price.amount === undefined ? null : fmt.money(price.amount, price.currency)],
     ["sub.cadence", codeEl("cadence", price.cadence)],
-    ["payment.expected", p.next_expected ? timeEl(p.next_expected, "date") : null],
-    ["payment.status", measured(p.status, (v) => codeText("pay", v))],
-    ["payment.evidence", codeEl("evidence", p.evidence_level)],
+    paymentDate(p),
+    ["payment.status", paymentStatus(p.status)],
+    ["payment.evidence", codeEl("evidence_level", p.evidence_level)],
   ]));
   return wrap;
 }
 
-async function selectDevice(id) {
+function deviceStatus(status) {
+  return measured(status && { ...status, reason: status.reason || "never_seen" }, (v) => codeEl("device_status", v));
+}
+
+function deviceLevel(status) {
+  if (["unknown", "unverified_24h"].includes(stateFreshness(status))) return "unknown";
+  if (status?.value === "active") return stateFreshness(status) === "fresh" ? "ok" : "warn";
+  if (status?.value === "sleeping") return "sleep";
+  return status?.value === "offline" ? "crit" : "unknown";
+}
+
+async function selectDevice(id, tabIndex) {
   const det = detailStart(t("type.device"), "device");
   let d;
   try {
-    d = (await api("/devices/" + id)).data;
+    const [response] = await Promise.all([api("/devices/" + id), loadTree().catch(() => null)]);
+    d = response.data;
   } catch (e) {
     return detailError(det, e);
   }
   if (!det.alive()) return;
   det.head.querySelector(".nx-detail__title").textContent = d.display_name;
-  const st = d.status?.value;
-  det.head.append(glyph(st === "active" ? freshLevel(d.status.freshness) : st === "sleeping" ? "sleep" : st === "offline" ? "crit" : "unknown", codeText("dstatus", st)));
+  det.head.append(glyph(deviceLevel(d.status), deviceStatus(d.status)));
   const c = d.capacity || {};
   tabs(det, [
     { key: "tab.overview", render: () => [facts([
-      ["device.class", d.device_class ? h("span", { class: "nx-chip", text: d.device_class + " · " + codeText("dclass", d.device_class) }) : null],
-      ["device.kind", d.device_kind],
+      ["device.class", d.device_class ? codeEl("device_class", d.device_class, { class: "nx-chip" }) : null],
+      ["device.kind", codeEl("device_kind", d.device_kind)],
       ["device.os", d.os?.name ? d.os.name + (d.os.version ? " " + d.os.version : "") : null],
-      ["device.use", codeEl("use", d.agent_use)],
-      ["device.consent", codeEl("consent", d.user_consent?.value)],
-      ["device.parent", d.parent ? h("button", { type: "button", class: "nx-linkbtn", text: d.parent.display_name, onclick: () => selectDevice(d.parent.id) }) : undefined],
+      ["device.use", codeEl("agent_use", d.agent_use)],
+      ["device.consent", codeEl("user_consent", d.user_consent?.value)],
+      ["device.parent", d.parent ? detailLink("device", d.parent.id, d.parent.display_name) : undefined],
       ["device.vmid", d.pve_vmid ?? undefined],
-      ["device.seen", measured(d.status, (v) => codeText("dstatus", v))],
+      ["device.seen", deviceStatus(d.status)],
       ["device.addresses", d.interfaces?.length ? h("ul", { class: "nx-plain", role: "list" }, ...d.interfaces.map((i) => h("li", {},
-        h("code", { text: i.mac }), " ", i.last_ip?.value ? h("code", { text: i.last_ip.value }) : null, " ", sourceLine(i.last_ip?.measured_at, null, i.last_ip?.freshness)))) : null],
+        h("code", { text: i.mac }), " ", measured(i.last_ip, (address) => h("code", { text: address }))))) : null],
     ]), d.conflicts?.length ? h("section", { class: "nx-section" }, h("h3", { text: t("device.conflicts") }),
-      h("ul", { class: "nx-rows", role: "list" }, ...d.conflicts.map((x) => h("li", { class: "nx-row" }, glyph("warn"), " ", codeText("conflict", x.conflict_type), " · ",
-        x.field_name || "", " · ", x.proposed_resolution || "")))) : null] },
-    { key: "tab.capacity", render: () => (c.measured_at ? [facts([
+      h("ul", { class: "nx-rows", role: "list" }, ...d.conflicts.map((x) => h("li", { class: "nx-row" }, glyph("warn"), " ", codeEl("conflict_type", x.conflict_type), " · ",
+        codeEl("field_name", x.field_name), " · ", x.proposed_resolution || "")))) : null] },
+    { key: "tab.capacity", render: () => [c.measured_at && stateFreshness(c) !== "unverified_24h" ? facts([
       ["cap.cpu", [c.cpu?.model, c.cpu?.cores ? t("cap.cores", { n: c.cpu.cores }) : null, c.cpu?.threads ? t("cap.threads", { n: c.cpu.threads }) : null].filter(Boolean).join(" · ") || null],
       ["cap.ram", c.ram_mb?.total ? t("cap.ram_value", { total: fmt.num(Math.round(c.ram_mb.total / 1024)), free: c.ram_mb.free === null || c.ram_mb.free === undefined ? "?" : fmt.num(Math.round(c.ram_mb.free / 1024)) }) : null],
       ["cap.disk", c.disk?.used_pct === null || c.disk?.used_pct === undefined ? null : h("span", {}, bar(c.disk.used_pct, c.disk.used_pct >= 90 ? "crit" : c.disk.used_pct >= 80 ? "warn" : "ok"), " ", fmt.pct(c.disk.used_pct))],
       ["cap.battery", c.battery?.pct === null || c.battery?.pct === undefined ? null : h("span", {}, glyph(c.battery.pct <= 10 ? "crit" : c.battery.pct <= 30 ? "warn" : "ok"), " ", fmt.pct(c.battery.pct), c.battery.on_battery ? " · " + t("cap.on_battery") : "")],
       ["cap.sessions", c.sessions?.allowed_max ? t("cap.sessions_value", { allowed: c.sessions.allowed_max, measured: c.sessions.measured_max ?? "?" }) : null],
-      ["cap.backup", c.backup?.state ? h("span", {}, codeText("backup", c.backup.state), " ", c.backup.verified_at ? timeEl(c.backup.verified_at) : "") : null],
-    ]), sourceLine(c.measured_at, c.source, c.freshness)] : [empty("empty.capacity", { reason: reasonText(c.reason) })]) },
+      ["cap.backup", c.backup?.state ? h("span", {}, codeEl("backup_state", c.backup.state), " ", c.backup.verified_at ? timeEl(c.backup.verified_at) : "") : null],
+    ]) : !c.measured_at ? reasonNote("empty.capacity", c.reason) : glyph("unknown"), sourceLine(c.measured_at, c.source, stateFreshness(c))] },
     { key: "tab.sessions", render: () => {
       const out = [];
       if (d.agents?.length) out.push(h("h3", { text: t("device.agents") }), h("ul", { class: "nx-rows", role: "list" }, ...d.agents.map((a) => h("li", { class: "nx-row" },
-        h("button", { type: "button", class: "nx-linkbtn", text: a.display_name, onclick: () => selectAgent(a.id) }), " ", h("span", { class: "nx-chip", text: codeText("astatus", a.status) })))));
+        detailLink("agent", a.id, a.display_name), " ",
+        nodeOf("agent:" + a.id)?.attrs?.status ? measured(nodeOf("agent:" + a.id).attrs.status, (v) => codeEl("agent_status", v)) : null))));
       if (d.sessions?.length) out.push(h("h3", { text: t("device.sessions") }), h("ul", { class: "nx-rows", role: "list" }, ...d.sessions.map((s) => h("li", { class: "nx-row" },
-        h("strong", { text: s.product + (s.version ? " " + s.version : "") }), " ", measured(s.auth_state, (v) => codeText("auth", v))))));
+        h("strong", { text: s.product + (s.version ? " " + s.version : "") }), " ", measured(s.auth_state, (v) => codeEl("auth_state", v)), " ",
+        s.agent_id ? relatedNode("agent", s.agent_id) || detailLink("agent", s.agent_id, t("type.agent")) : null))));
       return out.length ? out : empty("empty.sessions");
     } },
     { key: "tab.guests", render: () => (d.children?.length ? h("ul", { class: "nx-rows", role: "list" }, ...d.children.map((g) => h("li", { class: "nx-row" },
-      h("div", { class: "nx-row__head" }, glyph(g.status?.value === "active" ? freshLevel(g.status.freshness) : "unknown"),
-        h("button", { type: "button", class: "nx-linkbtn", text: (g.pve_vmid ? g.pve_vmid + " · " : "") + g.display_name, onclick: () => selectDevice(g.id) }),
-        h("span", { class: "nx-chip", text: g.device_class }))))) : empty("empty.guests")) },
+      h("div", { class: "nx-row__head" }, glyph(deviceLevel(g.status), deviceStatus(g.status)),
+        detailLink("device", g.id, (g.pve_vmid ? g.pve_vmid + " · " : "") + g.display_name),
+        codeEl("device_class", g.device_class, { class: "nx-chip" }))))) : empty("empty.guests")) },
     historyTab("device", id),
     { key: "tab.actions", from: "M2", render: () => null },
-  ]);
+  ], tabIndex);
 }
 
 async function selectProject(id, tabIndex) {
   const det = detailStart(t("type.project"), "project");
   let p;
   try {
-    p = (await api("/projects/" + id)).data;
+    const [response] = await Promise.all([api("/projects/" + id), loadTree().catch(() => null)]);
+    p = response.data;
   } catch (e) {
     return detailError(det, e);
   }
@@ -843,26 +1044,24 @@ async function selectProject(id, tabIndex) {
   det.head.querySelector(".nx-detail__title").textContent = p.display_name;
   tabs(det, [
     { key: "tab.overview", render: () => facts([
-      ["field.key", h("code", { text: p.project_key })],
-      ["project.unit", p.org_unit?.display_name || null],
-      ["project.lead", p.lead_role?.display_name || null],
+      ["project.unit", relatedNode("org_unit", p.org_unit?.id, p.org_unit?.display_name)],
+      ["project.lead", relatedNode("role", p.lead_role?.id, p.lead_role?.display_name)],
       ["project.production", t(p.production_touching ? "value.yes" : "value.no")],
-      ["project.repo", p.repo_ref ? h("code", { text: p.repo_ref }) : null],
       ["project.counts", t("project.counts_value", { m: p.counts?.members ?? 0, c: p.counts?.checklists ?? 0, t: p.counts?.tasks ?? 0 })],
     ]) },
     { key: "tab.checklist", render: () => projectChecklists(p) },
     { key: "tab.tasks", render: () => projectTasks(p) },
     { key: "tab.members", render: () => (p.members?.length ? h("ul", { class: "nx-rows", role: "list" }, ...p.members.map((m) => h("li", { class: "nx-row" },
-      m.member.type === "agent" ? h("button", { type: "button", class: "nx-linkbtn", text: m.member.display_name, onclick: () => selectAgent(m.member.id) }) : h("span", { text: m.member.display_name }),
-      " ", h("span", { class: "nx-chip", text: codeText("mrole", m.member_role) })))) : empty("empty.members")) },
-    { key: "tab.documents", render: () => [p.documents?.repo_ref ? facts([["project.repo", h("code", { text: p.documents.repo_ref })]]) : null,
-      empty("empty.documents", { reason: reasonText(p.documents?.reason) })] },
+      relatedNode(m.member.type, m.member.id, m.member.display_name),
+      " ", codeEl("member_role", m.member_role, { class: "nx-chip" })))) : empty("empty.members")) },
+    { key: "tab.documents", render: () => reasonNote("empty.documents", p.documents?.reason) },
     { key: "tab.limits", render: async () => {
       const r = (await api("/projects/" + id + "/limits")).data;
       if (!r.members?.length) return empty("empty.members");
       return h("ul", { class: "nx-rows", role: "list" }, ...r.members.map((m) => h("li", { class: "nx-row" },
-        h("div", { class: "nx-row__head" }, h("button", { type: "button", class: "nx-linkbtn", text: m.agent.display_name, onclick: () => selectAgent(m.agent.id) })),
-        limitSummary(m.limit))));
+        h("div", { class: "nx-row__head" }, detailLink("agent", m.agent.id, m.agent.display_name),
+          m.seat_id ? detailLink("seat", m.seat_id, t("type.seat")) : null),
+        limitSummary(m.limit, m.windows))));
     } },
     { key: "tab.chat", from: "M2", render: () => null },
   ], tabIndex || 0);
@@ -874,18 +1073,18 @@ async function projectChecklists(p) {
   if (!lists.length) return empty("empty.checklists");
   const out = h("div");
   for (const c of lists) {
-    const counts = Object.entries(c.items_by_state || {}).map(([k, v]) => codeText("work", k) + " " + v).join(" · ");
+    const counts = Object.entries(c.items_by_state || {}).map(([state, count]) =>
+      h("span", {}, " · ", codeEl("work_state", state), " ", fmt.num(count)));
     const sec = h("details", { class: "nx-checklist" },
-      h("summary", {}, h("strong", { text: c.name }), " ", h("span", { class: "nx-muted", text: counts }), c.due_at ? h("span", {}, " · ", t("check.due"), " ", timeEl(c.due_at)) : null));
+      h("summary", {}, h("strong", { text: c.name }), h("span", { class: "nx-muted" }, counts), c.due_at ? h("span", {}, " · ", t("check.due"), " ", timeEl(c.due_at)) : null));
     sec.addEventListener("toggle", async () => {
       if (!sec.open || sec.dataset.loaded) return;
       sec.dataset.loaded = "1";
       try {
         const items = (await api("/checklists/" + encodeURIComponent(c.checklist_key) + "/items?limit=200")).data?.items || [];
-        sec.append(items.length ? h("ol", { class: "nx-items", role: "list" }, ...items.map((it) => h("li", { class: "nx-item", style: null, "data-depth": String(Math.min(6, it.depth || 0)) },
-          glyph(workLevel(it.work_state?.value), codeText("work", it.work_state?.value)), " ", h("span", { text: it.title }),
-          it.due_at ? h("small", { class: "nx-muted" }, " · ", t("check.due"), " ", timeEl(it.due_at)) : null,
-          it.updated_by_agent ? h("small", { class: "nx-muted", text: " · " + it.updated_by_agent }) : null))) : empty("empty.items"));
+        sec.append(items.length ? h("ol", { class: "nx-items", role: "list" }, ...items.map((it) => h("li", { class: "nx-item", "data-depth": String(Math.min(6, it.depth || 0)) },
+          glyph(workLevel(it.work_state?.value), codeEl("work_state", it.work_state?.value)), " ", h("span", { text: it.title }),
+          it.due_at ? h("small", { class: "nx-muted" }, " · ", t("check.due"), " ", timeEl(it.due_at)) : null))) : empty("empty.items"));
       } catch (e) {
         detailError({ body: sec, alive: () => true }, e);
       }
@@ -910,46 +1109,216 @@ async function projectTasks(p) {
   if (!rows.length) return empty("empty.tasks");
   return [h("p", { class: "nx-muted", text: t("tasks.legacy_source") }),
     h("ul", { class: "nx-rows", role: "list" }, ...rows.map((x) => h("li", { class: "nx-row" },
-      h("div", { class: "nx-row__head" }, glyph(workLevel(x.status?.value)), h("span", { text: x.title })),
-      facts([["field.status", measured(x.status, (v) => codeText("task", v))], ["task.owner", x.owner_agent_id], ["task.updated", timeEl(x.updated_at)]])))),
+      h("div", { class: "nx-row__head" }, glyph(stateFreshness(x.status) === "unverified_24h" ? "unknown" : workLevel(x.status?.value)), h("span", { text: x.title })),
+      facts([["field.status", measured(x.status, (v) => codeEl("task_status", v))], ["task.updated", timeEl(x.updated_at)]])))),
     h("p", { class: "nx-muted" }, glyph("sleep"), " ", t("tasks.new_from_m3"))];
 }
 
-function selectSkill(s) {
+function selectSkill(s, tabIndex) {
   const det = detailStart(s.name, "skill");
   tabs(det, [
     { key: "tab.overview", render: () => facts([
-      ["skill.description", s.description], ["skill.category", s.category], ["field.status", measured(s.status, (v) => codeText("skillst", v))],
-      ["skill.command", s.command ? h("code", { text: s.command }) : null], ["value.source", h("code", { text: s.source })],
+      ["skill.description", s.description], ["skill.category", codeEl("category", s.category)],
+      ["field.status", measured(s.status, (v) => codeEl("skill_status", v))], ["value.source", sourceEl(s.source)],
     ]) },
     { key: "tab.versions", render: async () => {
       const r = await api("/skills/" + s.id + "/versions");
-      return (r.data || []).length ? null : empty("empty.history", { reason: reasonText(r.meta?.reason) });
+      return (r.data || []).length ? null : reasonNote("empty.history", r.meta?.reason);
     } },
     { key: "tab.assignments", from: "M3", render: () => null },
     { key: "tab.installs", from: "M3", render: () => null },
-  ]);
+  ], tabIndex);
 }
 
-// ------------------------------------------------------------------ views: tree, devices, projects, skills
+// ------------------------------------------------------------------ sections and navigation
 
-function renderViews() {
+function viewDefinitions() {
+  const views = CORE_VIEWS.map((id) => ({ id, title_key: "view." + id, section: "nexus" }));
+  const modules = moduleViews();
+  const clients = modules.find((v) => v.id === "client-projects");
+  if (clients) views.splice(CORE_VIEWS.indexOf("skills"), 0, clients);
+  const ordered = NEXUS_MODULES.flatMap((id) => modules.filter((v) => v.module === id));
+  return views.concat(ordered, modules.filter((v) => v !== clients && !NEXUS_MODULES.includes(v.module)));
+}
+
+function renderSections(views, activeSection) {
+  const box = $("[data-nx-section-links]");
+  const links = [];
+  for (const section of SECTIONS) {
+    const first = views.find((v) => v.section === section);
+    if (!first) continue;
+    links.push(h("li", {}, h("a", {
+      class: "nx-ctl", href: routeHash(first.id), "aria-current": section === activeSection ? "page" : null,
+    }, t("section." + section))));
+  }
+  for (const [key, label] of [["account_url", "section.account"], ["admin_url", "section.admin"]]) {
+    const href = S.config.links?.[key];
+    if (href) links.push(h("li", {}, h("a", { class: "nx-ctl", href }, t(label))));
+  }
+  box.replaceChildren(...links);
+}
+
+function renderViews(views, section) {
   const box = $("[data-nx-views]");
-  const views = CORE_VIEWS.map((v) => ({ id: v, title_key: "view." + v })).concat(moduleViews());
-  box.replaceChildren(...views.map((v) => h("button", {
-    type: "button", class: "nx-viewbtn", "aria-pressed": String(S.view === v.id), "data-view": v.id,
-    onclick: () => setView(v.id, true),
-  }, t(v.title_key))));
+  if (box.dataset.section !== section) {
+    box.dataset.section = section;
+    box.replaceChildren(...views.filter((v) => v.section === section).map((v) => h("button", {
+      type: "button", class: "nx-viewbtn", "data-view": v.id, onclick: () => navigateView(v.id),
+    }, t(v.title_key))));
+  }
+  $$("[data-view]", box).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === S.view)));
 }
 
-function setView(v, render) {
-  S.view = v;
-  $$("[data-nx-views] [data-view]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
-  $$("[data-nx-bar-btn]").forEach((b) => b.setAttribute("aria-pressed", String("bar:" + b.dataset.nxBarBtn === v)));
-  if (render) renderLeft();
+function routeHash(view, kind, id, tabIndex) {
+  const parts = kind ? [view, kind, id] : [view];
+  if (kind && Number.isInteger(tabIndex)) parts.push(tabIndex);
+  return "#nx/" + parts.map(encodeURIComponent).join("/");
 }
 
-async function loadTree() {
+function currentRoute() {
+  if (!window.location.hash.startsWith("#nx/")) return { view: "dashboard" };
+  try {
+    const parts = window.location.hash.slice(4).split("/").map(decodeURIComponent);
+    const [view, kind, id, tab] = parts;
+    if (parts.length === 1 && view) return { view };
+    const validId = kind === "node" ? /^[a-z_]+:[1-9][0-9]*$/.test(id) : /^[1-9][0-9]*$/.test(id);
+    if (parts.length >= 3 && parts.length <= 4 && DETAIL_VIEWS.get(kind) === view && validId) {
+      return { view, kind, id, tabIndex: tab && /^[0-9]+$/.test(tab) ? Number(tab) : undefined };
+    }
+  } catch { /* an invalid hash opens the dashboard */ }
+  return { view: "dashboard" };
+}
+
+function navigate(hash) {
+  if (window.location.hash === hash) applyRoute();
+  else window.location.hash = hash;
+}
+
+function navigateView(view) {
+  navigate(routeHash(view));
+}
+
+function navigateDetail(kind, id) {
+  navigate(routeHash(DETAIL_VIEWS.get(kind), kind, id));
+}
+
+function detailLink(kind, id, label, tabIndex) {
+  const href = routeHash(DETAIL_VIEWS.get(kind), kind, id, tabIndex);
+  return h("a", { class: "nx-linkbtn", href }, label);
+}
+
+function rememberDetailTab(tabIndex) {
+  const { view, kind, id } = currentRoute();
+  if (kind && view === S.view) window.history.replaceState(null, "", routeHash(view, kind, id, tabIndex));
+}
+
+async function renderRoutedDetail(route, routeToken) {
+  const { kind, id, tabIndex } = route;
+  if (kind === "agent") return selectAgent(id, tabIndex);
+  if (kind === "seat") return selectSeat(id);
+  if (kind === "device") return selectDevice(id, tabIndex);
+  if (kind === "project") return selectProject(id, tabIndex);
+  if (kind === "subscription") return selectSubscription(id);
+  if (kind === "node") {
+    if (!S.tree) await loadTree();
+    if (routeToken !== S.routeToken) return;
+    if (nodeOf(id)) return selectNode(id, tabIndex);
+  } else if (kind === "skill") {
+    if (!S.skills) S.skills = await apiAll("/skills");
+    if (routeToken !== S.routeToken) return;
+    const skill = S.skills.find((s) => String(s.id) === id);
+    if (skill) return selectSkill(skill, tabIndex);
+  }
+  const det = detailStart(t("error.not_found"));
+  detailError(det, new ApiError(404, "not_found", ""));
+}
+
+function alertView(id) {
+  return id === "limits" || id === "payments" ? id : "bar:" + id;
+}
+
+async function applyRoute() {
+  if (!S.session?.authenticated) return;
+  const token = ++S.routeToken;
+  const route = currentRoute();
+  const views = viewDefinitions();
+  const definition = views.find((v) => v.id === route.view);
+  const isAlert = BAR.some((b) => b.from === "M1" && alertView(b.id) === route.view);
+  S.view = definition || isAlert ? route.view : "dashboard";
+  S.selected = route.kind === "node" ? route.id : route.kind ? route.kind + ":" + route.id : null;
+  const section = definition?.section || "nexus";
+  renderSections(views, section);
+  renderViews(views, section);
+  $$("[data-nx-bar-btn]").forEach((b) => b.setAttribute("aria-pressed", String(alertView(b.dataset.nxBarBtn) === S.view)));
+  const leftReady = renderLeft();
+  S.detailToken += 1;
+  $("[data-nx-detail]").replaceChildren();
+  try {
+    if (route.kind) {
+      if (route.kind === "node" || route.kind === "skill") await leftReady;
+      if (token === S.routeToken) await renderRoutedDetail(route, token);
+    }
+    else if (isAlert) await openBarList(S.view.replace(/^bar:/, ""));
+    else if (definition?.module) await renderModuleView(definition);
+    else if (S.view === "conversations") await renderConversations();
+    else if (S.view === "dashboard") {
+      const det = detailStart(t("view.dashboard"));
+      det.body.append(h("section", { "data-nx-dashboard-summary": "" }));
+      renderDashboardSummary();
+    }
+    else showPane("tree");
+  } catch (e) {
+    if (token === S.routeToken) detailError(detailStart(t("error.generic")), e);
+  }
+}
+
+function renderDashboardSummary() {
+  const target = $("[data-nx-dashboard-summary]");
+  if (!target) return;
+  const rows = [["limits", "limit_register"], ["payments", "nexus.subscription"]];
+  target.replaceChildren(h("h2", {}, t("dashboard.latest_observations")), facts(rows.map(([view, source]) => {
+    const state = S.summary?.[view]?.observation;
+    return ["view." + view, sourceLine(state?.measured_at, state?.source || source, stateFreshness(state))];
+  })));
+}
+
+async function renderModuleView(view) {
+  const det = detailStart(t(view.title_key));
+  const render = S.modules.get(view.module)?.views?.[view.view]?.render;
+  if (!render) {
+    const module = S.config.modules.find((m) => m.id === view.module);
+    det.body.append(empty("empty.module", { m: t(module.title_key) }));
+    return;
+  }
+  try {
+    await render(det.body, moduleContext());
+  } catch (e) {
+    detailError(det, e);
+  }
+}
+
+async function renderConversations() {
+  const det = detailStart(t("view.conversations"));
+  det.body.append(empty("chat.from_m2"), h("h2", {}, t("tab.tasks")), empty("tasks.legacy_source"));
+  try {
+    const tasks = (await api("/tasks?limit=30")).data || [];
+    if (!det.alive()) return;
+    det.body.append(tasks.length ? h("ul", { class: "nx-rows", role: "list" }, ...tasks.map((task) => h("li", { class: "nx-row" },
+      h("strong", {}, task.title || t("value.unknown")), " ", measured(task.status, (v) => codeEl("task_status", v)), " ", timeEl(task.created_at)))) : empty("empty.tasks"));
+  } catch (e) {
+    detailError(det, e);
+  }
+}
+
+let pendingTree;
+
+function loadTree() {
+  if (S.tree) return Promise.resolve();
+  if (!pendingTree) pendingTree = fetchTree().finally(() => { pendingTree = null; });
+  return pendingTree;
+}
+
+async function fetchTree() {
   const r = await api("/tree");
   const d = r.data || { nodes: [], edges: [], roots: [] };
   const children = new Map();
@@ -961,34 +1330,24 @@ async function loadTree() {
     if (!parents.has(e.child)) parents.set(e.child, []);
     parents.get(e.child).push(e.parent);
   }
-  S.tree = { roots: d.roots, children, parents, measuredAt: r.meta?.register?.measured_at };
+  S.tree = { roots: d.roots, children, parents, register: r.meta?.register };
 }
 
 function nodeLevel(n) {
   const a = n.attrs || {};
+  if (n.type === "seat") return limitLevel(a.limit);
   if (a.autonomy_level === 3) return "manual";
-  if (n.type === "seat") return a.limit?.level || "unknown";
+  if (a.status && typeof a.status === "object" && ["unknown", "unverified_24h"].includes(stateFreshness(a.status))) return "unknown";
   const st = a.status?.value ?? a.status;
   if (["sleeping", "paused", "suspended"].includes(st)) return "sleep";
-  if (a.status && typeof a.status === "object" && a.status.freshness === "unverified_24h") return "warn";
   if (st === "offline" || st === "blocked") return "crit";
-  return null;
-}
-
-function nodeAlert(n) {
-  const a = n.attrs || {};
-  if (n.type === "seat" && a.limit) {
-    if (a.limit.freshness === "unverified_24h" && a.limit.measured_at) return t("fresh.unverified", { when: fmt.time(a.limit.measured_at) });
-    if (a.limit.reason === "not_measured") return t("limit.not_measured");
-  }
-  if (a.status && typeof a.status === "object" && a.status.freshness === "unverified_24h") return t("fresh.unverified_short");
   return null;
 }
 
 function passesFilters(n) {
   if (!S.filters.size) return true;
   const lv = nodeLevel(n);
-  if (S.filters.has("problems") && !(lv === "warn" || lv === "crit" || (n.type === "seat" && (n.attrs?.limit?.level === "unknown")))) return false;
+  if (S.filters.has("problems") && lv !== "warn" && lv !== "crit") return false;
   if (S.filters.has("sleeping") && lv !== "sleep") return false;
   if (S.filters.has("manual") && lv !== "manual") return false;
   return true;
@@ -1094,7 +1453,7 @@ function monogram(type) {
   return h("span", { class: "nx-mono nx-mono--" + type, "aria-hidden": "true", text: t("mono." + type) });
 }
 
-function renderOrgTree(box) {
+function renderOrgTree(box, seats) {
   const tr = S.tree;
   const q = fold($("[data-nx-tree-search]").value);
   const matches = (n) => !q || fold(n.label).includes(q) || fold(n.key).includes(q);
@@ -1117,16 +1476,18 @@ function renderOrgTree(box) {
     const out = [monogram(n.type), h("span", { class: "nx-ti__label", text: n.label })];
     const lv = nodeLevel(n);
     if (n.type === "seat") {
-      const l = n.attrs.limit || {};
-      out.push(glyph(lv || "unknown"), h("span", { class: "nx-ti__pct", text: l.max_used_pct === null || l.max_used_pct === undefined ? t("limit.not_measured") : fmt.pct(l.max_used_pct) }));
-    } else if (lv) out.push(glyph(lv));
-    if (n.type === "device") out.push(h("span", { class: "nx-chip", text: n.attrs.device_class }));
-    const al = nodeAlert(n);
-    if (al) out.push(h("span", { class: "nx-badge", text: al }));
+      const seat = seats.get(String(n.ref));
+      out.push(seat ? limitSummary(seat.limit, seat.windows, true) : glyph("unknown"));
+    }
+    else if (lv && n.type !== "device") out.push(glyph(lv));
+    if (n.type === "device") {
+      out.push(codeEl("device_class", n.attrs.device_class, { class: "nx-chip" }),
+        glyph(deviceLevel(n.attrs.status), deviceStatus(n.attrs.status)));
+    }
     return out;
   }, (it, level) => (q ? true : level <= 4));
-  w.addEventListener("nx-select", (e) => selectNode(e.detail));
-  box.replaceChildren(w, S.tree.measuredAt ? sourceLine(S.tree.measuredAt, "nexus (register)", null) : null);
+  w.addEventListener("nx-select", (e) => navigateDetail("node", e.detail));
+  box.replaceChildren(w, S.tree.register ? sourceLine(S.tree.register.measured_at, S.tree.register.source, stateFreshness(S.tree.register)) : null);
   if (q) $$("[role=treeitem]", w).forEach((li) => { const n = nodeOf(li.dataset.key); if (n && matches(n)) li.classList.add("nx-hit"); });
 }
 
@@ -1154,13 +1515,12 @@ async function renderDevices(box) {
     if (it.cls) return it.items.map(devItem);
     return (kidsOf.get(it.dev.id) || []).filter((d) => !q || match(d) || match(it.dev)).map(devItem);
   }, (it) => {
-    if (it.cls) return [h("span", { class: "nx-chip", text: it.cls }), h("span", { class: "nx-ti__label", text: codeText("dclass", it.cls) }), h("span", { class: "nx-muted", text: String(it.items.length) })];
+    if (it.cls) return [codeEl("device_class", it.cls, { class: "nx-ti__label" }), h("span", { class: "nx-muted", text: fmt.num(it.items.length) })];
     const d = it.dev;
-    const st = d.status?.value;
     return [monogram("device"), h("span", { class: "nx-ti__label", text: (d.pve_vmid ? d.pve_vmid + " · " : "") + d.display_name }),
-      glyph(st === "active" ? freshLevel(d.status.freshness) : st === "sleeping" ? "sleep" : st === "offline" ? "crit" : "unknown", codeText("dstatus", st))];
+      glyph(deviceLevel(d.status), deviceStatus(d.status))];
   }, (it) => (q ? true : it.cls ? !["K6", "K7"].includes(it.cls) : false));
-  w.addEventListener("nx-select", (e) => { if (e.detail.startsWith("device:")) selectDevice(Number(e.detail.slice(7))); });
+  w.addEventListener("nx-select", (e) => { if (e.detail.startsWith("device:")) navigateDetail("device", e.detail.slice(7)); });
   box.replaceChildren(w);
 }
 
@@ -1172,7 +1532,7 @@ async function renderProjects(box) {
   const w = treeWidget(t("view.projects"), list.map((p) => ({ key: "project:" + p.id, p })), () => [], (it) => [
     monogram("project"), h("span", { class: "nx-ti__label", text: it.p.display_name }),
     h("span", { class: "nx-muted", text: t("project.counts_short", { c: it.p.counts?.checklists ?? 0, t: it.p.counts?.tasks ?? 0 }) })], () => false);
-  w.addEventListener("nx-select", (e) => selectProject(Number(e.detail.slice(8))));
+  w.addEventListener("nx-select", (e) => navigateDetail("project", e.detail.slice(8)));
   box.replaceChildren(w);
 }
 
@@ -1182,29 +1542,27 @@ async function renderSkills(box) {
   const list = S.skills.filter((s) => !q || fold(s.name).includes(q) || fold(s.description).includes(q));
   if (!list.length) return box.replaceChildren(empty(q ? "empty.search" : "empty.skills"));
   const w = treeWidget(t("view.skills"), list.map((s) => ({ key: "skill:" + s.id, s })), () => [], (it) => [
-    monogram("skill"), h("span", { class: "nx-ti__label", text: it.s.name }), h("span", { class: "nx-muted", text: it.s.category || "" })], () => false);
-  w.addEventListener("nx-select", (e) => { const s = S.skills.find((x) => "skill:" + x.id === e.detail); if (s) selectSkill(s); });
+    monogram("skill"), h("span", { class: "nx-ti__label", text: it.s.name }), it.s.category ? codeEl("category", it.s.category, { class: "nx-muted" }) : null], () => false);
+  w.addEventListener("nx-select", (e) => navigateDetail("skill", e.detail.slice(6)));
   box.replaceChildren(w, h("p", { class: "nx-muted", text: t("skills.count", { n: S.skills.length }) }));
 }
 
 async function renderLeft() {
-  const box = $("[data-nx-tree]");
+  const host = $("[data-nx-tree]");
+  const box = h("div");
   renderFilters();
-  const v = S.view.startsWith("bar:") ? "tree" : S.view;
+  const v = S.view;
+  $("[data-nx-tree-search]").closest("label").hidden = !TREE_VIEWS.includes(v);
+  host.replaceChildren();
+  if (!TREE_VIEWS.includes(v)) return;
+  host.append(box);
   try {
     if (v === "tree") {
-      if (!S.tree) await loadTree();
-      renderOrgTree(box);
+      const [, seats] = await Promise.all([loadTree(), S.seats || loadSeats().catch(() => [])]);
+      renderOrgTree(box, new Map(seats.map((s) => [String(s.id), s])));
     } else if (v === "devices") await renderDevices(box);
     else if (v === "projects") await renderProjects(box);
     else if (v === "skills") await renderSkills(box);
-    else if (v.includes(":")) {
-      const [mid, vid] = v.split(":");
-      const m = S.modules.get(mid);
-      box.replaceChildren();
-      if (m?.views?.[vid]?.render) await m.views[vid].render(box, moduleContext());
-      else box.append(empty("empty.module", { m: mid }));
-    }
   } catch (e) {
     box.replaceChildren();
     detailError({ body: box, alive: () => true }, e);
@@ -1215,13 +1573,15 @@ async function renderLeft() {
 
 function paletteIndex() {
   const items = [];
-  for (const v of CORE_VIEWS) items.push({ label: t("view." + v), kind: t("palette.view"), run: () => { setView(v, true); showPane("tree"); } });
-  for (const b of BAR.filter((x) => x.from === "M1")) items.push({ label: t("bar." + b.id), kind: t("palette.list"), run: () => openBarList(b.id) });
-  for (const n of S.treeIndex.values()) items.push({ label: n.label, kind: t("type." + n.type), extra: n.key, run: () => selectNode(n.id) });
-  for (const d of S.devices || []) items.push({ label: d.display_name, kind: t("type.device"), extra: d.device_key + " " + (d.pve_vmid || ""), run: () => selectDevice(d.id) });
-  for (const p of S.projects || []) items.push({ label: p.display_name, kind: t("type.project"), extra: p.project_key, run: () => selectProject(p.id) });
-  for (const s of S.skills || []) items.push({ label: s.name, kind: t("type.skill"), run: () => selectSkill(s) });
-  items.push({ label: t("about.title"), kind: t("palette.action"), run: () => $("[data-nx-about]").showModal() });
+  for (const v of viewDefinitions()) items.push({ label: t(v.title_key), typeLabel: t("palette.view"), run: () => navigateView(v.id) });
+  for (const b of BAR.filter((x) => x.from === "M1" && alertView(x.id).startsWith("bar:"))) {
+    items.push({ label: t("bar." + b.id), typeLabel: t("palette.list"), run: () => navigateView(alertView(b.id)) });
+  }
+  for (const n of S.treeIndex.values()) items.push({ label: n.label, typeCode: n.type, extra: n.key, run: () => navigateDetail("node", n.id) });
+  for (const d of S.devices || []) items.push({ label: d.display_name, typeLabel: t("type.device"), extra: d.device_key + " " + (d.pve_vmid || ""), run: () => navigateDetail("device", d.id) });
+  for (const p of S.projects || []) items.push({ label: p.display_name, typeLabel: t("type.project"), extra: p.project_key, run: () => navigateDetail("project", p.id) });
+  for (const s of S.skills || []) items.push({ label: s.name, typeLabel: t("type.skill"), run: () => navigateDetail("skill", s.id) });
+  items.push({ label: t("about.title"), typeLabel: t("palette.action"), run: () => $("[data-nx-about]").showModal() });
   return items;
 }
 
@@ -1229,42 +1589,75 @@ function setupPalette() {
   const dlg = $("[data-nx-palette]");
   const input = $("[data-nx-palette-input]");
   const res = $("[data-nx-palette-results]");
+  const trigger = $("[data-nx-palette-open]");
+  const closeButton = $("[data-nx-palette-close]");
   let hits = [];
   let cur = 0;
+  let backdropPressed = false;
+  const close = () => {
+    dlg.close();
+    trigger.focus();
+  };
+  const choose = (item) => {
+    close();
+    item.run();
+  };
+  const backdrop = (event) => {
+    const rect = dlg.getBoundingClientRect();
+    return event.target === dlg && (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom);
+  };
   const draw = () => {
-    res.replaceChildren(...hits.slice(0, 30).map((it, i) => h("li", {
+    res.replaceChildren(...hits.map((it, i) => h("li", {
       role: "option", id: "nx-pal-" + i, "aria-selected": String(i === cur), class: "nx-palette__item",
-      onclick: () => { dlg.close(); it.run(); },
-    }, h("span", { text: it.label }), " ", h("small", { class: "nx-muted", text: it.kind }))));
-    input.setAttribute("aria-activedescendant", hits.length ? "nx-pal-" + cur : "");
+      onclick: () => choose(it),
+    }, h("span", { text: it.label }), " ", h("small", { class: "nx-muted" }, it.typeCode ? codeEl("type", it.typeCode) : it.typeLabel))));
+    if (hits.length) input.setAttribute("aria-activedescendant", "nx-pal-" + cur);
+    else input.removeAttribute("aria-activedescendant");
   };
   const search = () => {
     const q = fold(input.value);
     const all = paletteIndex();
-    hits = q ? all.filter((it) => fold(it.label + " " + (it.extra || "")).includes(q)) : all.slice(0, 12);
+    hits = q ? all.filter((it) => fold(it.label + " " + (it.extra || "")).includes(q)).slice(0, 30) : all.slice(0, 12);
     cur = 0;
     draw();
   };
   const open = async () => {
-    if (!S.session?.authenticated) return;
+    if (!S.session?.authenticated || $("dialog[open]")) return;
     input.value = "";
     dlg.showModal();
+    input.focus();
     search();
-    // devices, projects and skills are loaded once so that search finds them too (E.3, E.10 #19)
-    try {
-      if (!S.devices) S.devices = await apiAll("/devices");
-      if (!S.projects) S.projects = await apiAll("/projects");
-      if (!S.skills) S.skills = await apiAll("/skills");
-      if (dlg.open) search();
-    } catch { /* the tree part still works */ }
+    await Promise.allSettled([
+      S.tree || loadTree(),
+      S.devices || apiAll("/devices").then((items) => { S.devices = items; }),
+      S.projects || apiAll("/projects").then((items) => { S.projects = items; }),
+      S.skills || apiAll("/skills").then((items) => { S.skills = items; }),
+    ]);
+    if (dlg.open) search();
   };
   input.addEventListener("input", search);
   input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); cur = Math.min(hits.length - 1, cur + 1); draw(); }
+    if (e.key === "ArrowDown" && hits.length) { e.preventDefault(); cur = Math.min(hits.length - 1, cur + 1); draw(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); cur = Math.max(0, cur - 1); draw(); }
-    else if (e.key === "Enter" && hits[cur]) { e.preventDefault(); dlg.close(); hits[cur].run(); }
+    else if (e.key === "Enter" && hits[cur]) { e.preventDefault(); choose(hits[cur]); }
   });
-  $("[data-nx-palette-open]").addEventListener("click", open);
+  trigger.addEventListener("click", open);
+  closeButton.addEventListener("click", close);
+  dlg.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+  dlg.addEventListener("pointerdown", (event) => { backdropPressed = backdrop(event); });
+  dlg.addEventListener("click", (event) => {
+    if (backdropPressed && backdrop(event)) close();
+    backdropPressed = false;
+  });
+  dlg.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      (document.activeElement === input ? closeButton : input).focus();
+    }
+  });
   document.addEventListener("keydown", (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "");
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); open(); }
@@ -1281,20 +1674,13 @@ function showPane(p) {
 
 // ------------------------------------------------------------------ start
 
-function renderAll() {
-  if (!S.session?.authenticated) return;
-  renderViews();
-  renderBar(S.summary);
-  renderLeft();
-  aboutFacts();
-}
-
 function aboutFacts() {
   const c = S.config;
   $("[data-nx-about-facts]").replaceChildren(...[
-    ["about.version", c.version], ["about.release", c.release], ["about.milestone", c.milestone], ["about.theme", c.theme],
-    ["about.modules", c.modules.length ? c.modules.map((m) => m.id + " " + m.version).join(", ") : t("value.none")],
-  ].map(([k, v]) => h("div", { class: "nx-fact" }, h("dt", { text: t(k) }), h("dd", { text: v }))));
+    ["about.version", c.version], ["about.release", c.release], ["about.milestone", codeEl("milestone", c.milestone)],
+    ["about.theme", codeEl("theme", c.theme)],
+    ["about.modules", c.modules.length ? c.modules.map((m) => t(m.title_key) + " " + m.version).join(", ") : t("value.none")],
+  ].map(([k, v]) => h("div", { class: "nx-fact" }, h("dt", { text: t(k) }), h("dd", {}, v))));
   for (const a of $$("[data-nx-source-link]")) {
     if (c.source_url) a.href = c.source_url;
     else a.removeAttribute("href");
@@ -1303,29 +1689,36 @@ function aboutFacts() {
 
 async function boot() {
   try {
-    S.config = await (await fetch(BASE + "config.json", { credentials: "same-origin" })).json();
+    [S.config, S.session] = await Promise.all([
+      fetch(BASE + "config.json", { credentials: "same-origin" }).then((r) => r.json()),
+      fetch(BASE + "session", { credentials: "same-origin", cache: "no-store" }).then((r) => r.json())
+        .catch(() => ({ authenticated: false })),
+    ]);
+    for (const id of S.modules.keys()) {
+      if (!S.config.modules.some((m) => m.id === id)) S.modules.delete(id);
+    }
     await loadCatalogue(pickLocale());
   } catch {
     document.body.dataset.nxState = "error";
     return;
   }
   applyStaticTexts();
-  setupLanguage();
+  setupHeader();
   setupPalette();
   S.filters = loadSet(LS_FILTERS);
   S.open = loadSet(LS_OPEN);
   $("[data-nx-tree-search]").addEventListener("input", () => renderLeft());
   $$("[data-nx-mobilenav] [data-nx-show]").forEach((b) => b.addEventListener("click", () => showPane(b.dataset.nxShow)));
   $$("[data-nx-about-open]").forEach((b) => b.addEventListener("click", () => $("[data-nx-about]").showModal()));
+  $(".nx-skip").addEventListener("click", (event) => {
+    if (!S.session?.authenticated) return;
+    event.preventDefault();
+    showPane("detail");
+    $("#nx-main").focus();
+  });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshSummary(); });
   aboutFacts();
-  let sess;
-  try {
-    sess = await (await fetch(BASE + "session", { credentials: "same-origin", cache: "no-store" })).json();
-  } catch {
-    sess = { authenticated: false };
-  }
-  S.session = sess;
+  const sess = S.session;
   if (!sess.authenticated) {
     document.body.dataset.nxState = "signedout";
     $("[data-nx-signin]").hidden = false;
@@ -1333,14 +1726,15 @@ async function boot() {
   }
   document.body.dataset.nxState = "ready";
   $("[data-nx-user]").hidden = false;
-  $("[data-nx-user-name]").textContent = sess.name || "";
+  $("[data-nx-user-name]").textContent = sess.name || t("section.account");
   $("[data-nx-logout] input[name=csrf]").value = sess.csrf;
+  $("[data-nx-sections]").hidden = false;
   $("[data-nx-bar]").hidden = false;
   $("[data-nx-work]").hidden = false;
   $("[data-nx-mobilenav]").hidden = false;
-  showPane("tree");
   renderBar(null);
-  renderAll();
+  window.addEventListener("hashchange", applyRoute);
+  applyRoute();
   refreshSummary();
 }
 

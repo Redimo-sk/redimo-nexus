@@ -116,6 +116,8 @@ class TlsSetupError(Exception):
 # ------------------------------------------------------------------ configuration
 
 CLIENT_HEADER = "X-Nexus-Client"
+IDENTITY_LINKS = ("home_url", "account_url", "admin_url")
+MODULE_SECTIONS = ("prehlad", "nexus", "obchod", "email")
 
 
 def norm_ip(value):
@@ -131,6 +133,23 @@ def norm_ip(value):
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return str(ip)
+
+
+def valid_identity_link(value):
+    if not isinstance(value, str) or len(value) > 300 or re.search(r"[\s\x00-\x1f\x7f\\\ud800-\udfff]", value):
+        return False
+    try:
+        url = urllib.parse.urlsplit(value)
+        _ = url.port  # invalid port syntax or range raises ValueError
+        host = urllib.parse.unquote(url.hostname or "", errors="strict")
+    except ValueError:
+        return False
+    if url.scheme != "https" or not host or url.username is not None or url.password is not None:
+        return False
+    if url.netloc.startswith("["):
+        # urlsplit validates the enclosed address, but may ignore junk after the bracket.
+        return re.fullmatch(r"\[[0-9a-fA-F:.]+\](?::[0-9]*)?", url.netloc) is not None
+    return re.search(r"[\s\x00-\x1f\x7f#%/:<>?@\[\]\\^|]", host) is None
 
 
 def load_config(path):
@@ -220,6 +239,13 @@ def load_config(path):
     mods = c.setdefault("modules", [])
     if not isinstance(mods, list) or len(set(map(str, mods))) != len(mods):
         problems.append("modules must be a list of distinct names")
+    links = c.setdefault("links", {})
+    if not isinstance(links, dict):
+        problems.append("links must be an object")
+    else:
+        for k in IDENTITY_LINKS:
+            if k in links and not valid_identity_link(links[k]):
+                problems.append("links.%s must be an HTTPS URL without credentials, at most 300 characters" % k)
     s = c.setdefault("session", {})
     for k, lo, hi, d in (("idle_s", 60, 86400, 1800), ("max_s", 300, 86400, 43200), ("max_sessions", 1, 200, 20)):
         v = s.setdefault(k, d)
@@ -258,10 +284,12 @@ class Assets:
         self.index = self._render_index()
         self._put("", self.index, ".html")
         self._put("index.html", self.index, ".html")
+        links = cfg.get("links", {})
         self.public_config = {
             "version": CONSOLE_VERSION, "release": os.environ.get("NEXUS_RELEASE", "dev")[:40],
             "base_path": cfg["base_path"], "locales": cfg["locales"], "default_locale": cfg["default_locale"],
             "theme": self.theme["name"], "modules": self.modules, "attribution": ATTRIBUTION,
+            "links": {k: links[k] for k in IDENTITY_LINKS if k in links},
             "source_url": cfg.get("source_url", ""), "license": "AGPL-3.0-only",
             "refresh_s": int(cfg.get("refresh_s", 60)), "milestone": "M1"}
         self._put("config.json", json.dumps(self.public_config, ensure_ascii=False, sort_keys=True).encode("utf-8"), ".json")
@@ -301,6 +329,8 @@ class Assets:
         m = self._read_json(os.path.join(root, "module.json"))
         if m.get("id") != name:
             raise ConfigError("module %s: module.json id must be %s" % (name, name))
+        if "section" in m and m["section"] not in MODULE_SECTIONS:
+            raise ConfigError("module %s: section must be one of %s" % (name, ", ".join(MODULE_SECTIONS)))
         self._load_dir(os.path.join(root, "static"), "modules/%s/" % name)
         scripts = ["modules/%s/%s" % (name, x) for x in m.get("scripts", [])]
         styles = ["modules/%s/%s" % (name, x) for x in m.get("styles", [])]
@@ -326,8 +356,11 @@ class Assets:
                 if k in self.catalog[loc]:
                     raise ConfigError("module %s: catalogue key %s collides" % (name, k))
                 self.catalog[loc][k] = v
-        self.modules.append({"id": name, "version": str(m.get("version", "0"))[:20], "title_key": m.get("title_key", name + ".title"),
-                             "scripts": scripts, "styles": styles, "views": views, "api_prefixes": api})
+        manifest = {"id": name, "version": str(m.get("version", "0"))[:20], "title_key": m.get("title_key", name + ".title"),
+                    "scripts": scripts, "styles": styles, "views": views, "api_prefixes": api}
+        if "section" in m:
+            manifest["section"] = m["section"]
+        self.modules.append(manifest)
 
     def _check_catalogues(self):
         keys = {loc: set(c) for loc, c in self.catalog.items()}
@@ -866,8 +899,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log("info", "login_denied", actor=subject_ref(acc.get("sub")), reason="role_missing")
             return self.page(403, "error.no_access", extra=[clear])
         name = str(idc.get("given_name") or idc.get("name") or idc.get("preferred_username") or "")[:60]
+        claim = idc.get("locale")
+        locale = claim.partition("-")[0].lower() if isinstance(claim, str) else None
         sid, s = a.sessions.create({"access_token": tok["access_token"], "refresh_token": tok.get("refresh_token"),
                                     "exp": float(acc["exp"]), "name": name,
+                                    "locale": locale if locale in a.cfg["locales"] else None,
                                     "actor": subject_ref(acc.get("sub")), "acr": str(acc.get("acr", ""))[:8]})
         log("info", "login", actor=s["actor"])
         # a page that moves on by itself: the strict session cookie is then sent, because the next request starts here
@@ -897,8 +933,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.app.access_token(s) is None:
             self.app.sessions.drop(sid)
             return self.send_json(200, {"authenticated": False, "login_url": self.app.bp + "login", "reason": "expired"})
-        self.send_json(200, {"authenticated": True, "name": s["name"], "csrf": s["csrf"], "acr": s["acr"],
-                             "expires_in": int(max(0, self.app.cfg["session"]["max_s"] - (now() - s["created"])))})
+        info = {"authenticated": True, "name": s["name"], "csrf": s["csrf"], "acr": s["acr"],
+                "expires_in": int(max(0, self.app.cfg["session"]["max_s"] - (now() - s["created"])))}
+        if s.get("locale"):
+            info["locale"] = s["locale"]
+        self.send_json(200, info)
 
     def logout(self):
         a = self.app

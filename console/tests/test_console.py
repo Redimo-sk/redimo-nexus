@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -22,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 import nexus_console as nc  # noqa: E402
+from test_localization import LocalizationTests  # noqa: E402
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 KID = "test-key-1"
@@ -36,6 +38,7 @@ def free_server(handler):
 class FakeIdp(http.server.BaseHTTPRequestHandler):
     issuer = None
     nonce = None
+    locale = None
     roles = ["nexus-ceo"]
     aud = ["nexus-core"]
     token_calls = []
@@ -70,7 +73,10 @@ class FakeIdp(http.server.BaseHTTPRequestHandler):
         FakeIdp.token_calls.append(form)
         t = int(time.time())
         common = {"iss": self.issuer, "sub": "00000000-0000-4000-8000-000000000001", "iat": t, "exp": t + 300}
-        idt = jwt.encode(dict(common, aud="nexus-console", nonce=FakeIdp.nonce, given_name="Test"), KEY, "RS256", headers={"kid": KID})
+        profile = dict(common, aud="nexus-console", nonce=FakeIdp.nonce, given_name="Test")
+        if FakeIdp.locale is not None:
+            profile["locale"] = FakeIdp.locale
+        idt = jwt.encode(profile, KEY, "RS256", headers={"kid": KID})
         acc = jwt.encode(dict(common, aud=FakeIdp.aud, azp="nexus-console", typ="Bearer", realm_access={"roles": FakeIdp.roles}),
                          KEY, "RS256", headers={"kid": KID})
         self.send({"access_token": acc, "id_token": idt, "refresh_token": "r-synthetic", "token_type": "Bearer"})
@@ -188,6 +194,72 @@ class ConsoleTest(unittest.TestCase):
         bad = dict(self.cfg_obj, listen=[{"host": "192.0.2.10", "port": 8443}])
         self.assertTrue(any("needs tls" in p for p in self._load(bad)[1]))
 
+    def test_identity_links_are_optional_and_public(self):
+        r, body = self.req("GET", "/nexus/config.json")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.loads(body)["links"], {})
+
+        prefix = "https://id.example.org/zona/"
+        links = {
+            "home_url": prefix.ljust(300, "a"),
+            "account_url": "https://id.example.org/ucet/?lang=sk#profil",
+            "admin_url": "https://id.example.org:8443/sprava/",
+        }
+        for expected in (links, {"home_url": links["home_url"]}):
+            with self.subTest(keys=tuple(expected)):
+                cfg, problems = self._load(dict(self.cfg_obj, links=expected))
+                self.assertEqual(problems, [])
+                assets = nc.Assets(cfg)
+                self.assertEqual(json.loads(assets.files["config.json"][0])["links"], expected)
+
+    def test_config_rejects_invalid_identity_links(self):
+        for container in ([], None, "https://id.example.org/"):
+            with self.subTest(container=container):
+                _, problems = self._load(dict(self.cfg_obj, links=container))
+                self.assertIn("links must be an object", problems)
+        invalid = (
+            None, False, 1, "", "/zona/", "//id.example.org/zona/",
+            "http://id.example.org/zona/", "https:///zona/",
+            "https://example.org:invalid/", "https://[example.org/",
+            "https://[2001:db8::1]extra/", "https://id%2fexample.org/", "https://id|example.org/",
+            "https://user@example.org/", "https://user:sample@example.org/",
+            "https://@example.org/", "https://id.example.org/".ljust(301, "a"),
+            "https://id.example.org/zona/\n", "https://id.example.org\\zona/",
+        )
+        for key in ("home_url", "account_url", "admin_url"):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    _, problems = self._load(dict(self.cfg_obj, links={key: value}))
+                    self.assertEqual(len(problems), 1)
+                    self.assertTrue(problems[0].startswith("links.%s must be an HTTPS URL" % key))
+
+    def test_module_section_is_optional_validated_and_public(self):
+        name = "test_navigation"
+        cfg, problems = self._load(dict(self.cfg_obj, modules=[name]))
+        self.assertEqual(problems, [])
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(nc, "MODULES", root):
+            locale_dir = os.path.join(root, name, "i18n")
+            os.makedirs(locale_dir)
+            for loc in cfg["locales"]:
+                with open(os.path.join(locale_dir, loc + ".json"), "w", encoding="utf-8") as f:
+                    json.dump({name + ".title": "Example"}, f)
+            path = os.path.join(root, name, "module.json")
+            manifests = [{}] + [{"section": section} for section in ("prehlad", "nexus", "obchod", "email")]
+            for meta in manifests:
+                with self.subTest(meta=meta):
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(dict(meta, id=name), f)
+                    public = nc.Assets(cfg).public_config["modules"][0]
+                    self.assertEqual(public["id"], name)
+                    self.assertEqual("section" in public, "section" in meta)
+                    self.assertEqual(public.get("section", "nexus"), meta.get("section", "nexus"))
+            for invalid in ("account", "Nexus", "", None, [], {}):
+                with self.subTest(invalid=invalid):
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({"id": name, "section": invalid}, f)
+                    with self.assertRaisesRegex(nc.ConfigError, "section must be one of"):
+                        nc.Assets(cfg)
+
     def test_both_themes_build(self):
         for theme in ("redimo", "neutral"):
             cfg, problems = self._load(dict(self.cfg_obj, theme=theme))
@@ -284,6 +356,21 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(r.status, 403)
         self.assertIsNone(sid)
         self.assertIn(nc.ATTRIBUTION.encode(), body)
+
+    def test_session_locale_uses_supported_identity_profile_locale(self):
+        self.addCleanup(setattr, FakeIdp, "locale", FakeIdp.locale)
+        for claim, expected in (("cs-CZ", "cs"), ("sk", "sk"), ("de-DE", None), (None, None)):
+            with self.subTest(claim=claim):
+                FakeIdp.locale = claim
+                response, _, sid = self.login()
+                self.assertEqual(response.status, 200)
+                self.assertTrue(sid)
+                response, body = self.req("GET", "/nexus/session", {"Cookie": "nexus_session=" + sid})
+                self.assertEqual(response.status, 200)
+                session = json.loads(body)
+                self.assertTrue(session["authenticated"])
+                self.assertEqual(session.get("locale"), expected)
+                self.assertEqual("locale" in session, expected is not None)
 
     def test_full_flow(self):
         FakeIdp.token_calls.clear()
