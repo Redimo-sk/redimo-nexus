@@ -5,8 +5,14 @@
  "scripts": ["obchod.js"],
  "styles": ["obchod.css"],
  "views": [
-  {"id": "overview", "title_key": "obchod.title", "milestone": "M1"},
-  {"id": "mail", "title_key": "obchod.view.mail", "milestone": "M1"}
+  {"id": "overview", "title_key": "obchod.view.overview", "milestone": "M1", "nav": "obchod/prehlad"},
+  {"id": "offers", "title_key": "obchod.view.offers", "milestone": "M1", "nav": "obchod/ponuky"},
+  {"id": "orders", "title_key": "obchod.view.orders", "milestone": "M1", "nav": "obchod/objednavky-a-zmluvy"},
+  {"id": "invoices", "title_key": "obchod.view.invoices", "milestone": "M1", "nav": "obchod/faktury"},
+  {"id": "accounting", "title_key": "obchod.view.economy", "milestone": "M1", "nav": "obchod/ekonomika-a-dane"},
+  {"id": "payments", "title_key": "obchod.view.payments", "milestone": "M1", "nav": "nexus/limity-a-platby"},
+  {"id": "projects", "title_key": "obchod.view.projects", "milestone": "M1", "nav": "nexus/projekty"},
+  {"id": "mail", "title_key": "obchod.view.mail", "milestone": "M1", "nav": "e-maily/prehlad"}
  ],
  "api_prefixes": ["/api/v1/obchod"]
 }

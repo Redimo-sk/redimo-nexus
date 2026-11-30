@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 //
-// Console module obchod (read only): business agenda and a separate mail view. Rules of the console modules:
+// Console module obchod (read only). Rules of the console modules:
 // no HTML strings (DOM nodes only), every text from the catalogue, every value with its time and source, state never by colour alone, GET only.
 
 const P = "/obchod";
-const CRIT = new Set(["zmeskana", "failed", "payment_failed", "overdue", "prekrocene", "prekrocene_okamzite", "invalid", "rejected", "returned", "vysoke", "zastarane", "send_outcome_unknown", "chyba"]);
+const CRIT = new Set(["zmeskana", "failed", "payment_failed", "overdue", "prekrocene", "prekrocene_okamzite", "invalid", "rejected", "returned", "vysoke", "high", "zastarane", "send_outcome_unknown", "chyba"]);
 const WARN = new Set(["nova", "otvorena", "caka_ceo", "caka_danovy_poradca", "caka_uctovnik", "caka_advokat", "caka_tretia_strana", "v_rieseni", "neoverena", "neoverene", "na_prevereni",
-  "upozornenie", "neuplne", "needs_review", "pending_scan", "pending_approval", "approved", "sending", "missing", "pending_verification", "stredne", "unverified", "paused", "expired", "not_renewing"]);
-const OK = new Set(["splnena", "vyriesena", "aktivna", "overene", "ok", "paid", "sent", "active", "verified", "approved_final", "nizke"]);
+  "upozornenie", "neuplne", "needs_review", "pending_scan", "pending_approval", "approved", "sending", "missing", "pending_verification", "stredne", "medium", "unverified", "paused", "expired", "not_renewing"]);
+const OK = new Set(["splnena", "vyriesena", "aktivna", "overene", "ok", "paid", "sent", "active", "verified", "approved_final", "nizke", "low"]);
 
 function level(v) {
   const s = String(v);
@@ -20,18 +20,21 @@ const INVOICE_SOURCES = ["peppol", "portal"];
 const INVOICE_COLS = [["issue_date", "date", "d"], ["number", "number", "t:open"], ["direction", "direction", "u:dir"],
   ["kind", "kind", "u:invoice_kind"], ["counterparty", "counterparty", "t"], ["gross", "gross", "$"], ["due_date", "due", "d"],
   ["status", "status", "g:invoice_status"]];
+const MATTER_COLS = [["title", "title", "t:open"], ["matter_key", "key", "t"], ["status", "status", "g:status"],
+  ["priority", "priority", "n"], ["risk_level", "risk", "g:risk"], ["due_date", "due", "d"], ["owner", "owner", "t"],
+  ["areas", "areas", "l"], ["project", "project", "t"], ["amount_eur", "amount_eur", "e"],
+  ["needs_tax_advisor", "advisor", "b"], ["needs_accountant", "accountant", "b"], ["updated_at", "updated", "dt"]];
 const PROJECT_COLS = [["label", "label", "t:open"], ["checklists", "checklists", "o"], ["items", "items", "o"], ["hosts", "hosts", "n"],
   ["production_touching", "production", "b"], ["last_release", "last_release", "r"], ["linked", "linked", "b"]];
-const MONTH_COLS = [["month", "month", "month"], ["count", "count", "n"], ["total_eur", "total_eur", "e"]];
+const MONTH_COLS = [["month", "month", "month"], ["count", "count", "n"], ["total_eur", "total_eur", "e"], ["refunds_eur", "refunds_eur", "e"]];
 const RELATIONS = { offer: ["order"], order: ["offer", "invoice"], invoice: ["order"] };
-const BUSINESS_VIEWS = ["overview", "offers", "orders", "invoices", "payments", "projects"];
-const PREPARING = ["clients", "opportunities", "prices", "economy", "marketing", "law"];
 const UNAVAILABLE = new Set(["waiting_for_source", "source_unavailable", "adapter_error", "time_budget", "unconfigured", "unsupported"]);
 
 const isState = (value) => value && typeof value === "object" && Object.hasOwn(value, "value");
 const field = (value) => isState(value) ? value.value : value;
 // The console proxy permits colons in invoice keys and rejects percent-encoded path characters.
 const recordKey = (value) => typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,160}$/.test(value) && !value.includes("..") && value !== ".";
+const matterId = (value) => (typeof value === "string" || Number.isSafeInteger(value)) && /^[1-9][0-9]{0,17}$/.test(value);
 
 function helpers(ctx) {
   const { h, t, has, fmt, ui } = ctx;
@@ -46,7 +49,7 @@ function helpers(ctx) {
   };
   const reason = (v) => label(["obchod.reason." + v, "reason." + v], v);
   const source = (meta) => {
-    const at = UNAVAILABLE.has(meta?.reason) ? null : meta?.measured_at;
+    const at = meta?.measured_at;
     const when = at && fmt.time(at);
     const date = at && fmt.date(at);
     const src = meta?.source;
@@ -58,7 +61,10 @@ function helpers(ctx) {
     } else {
       result.append(t("value.never_measured"));
     }
-    if (src) result.append(" · ", t("value.source"), " ", codeText("source", src));
+    if (src) {
+      const key = "obchod.code.source." + src;
+      result.append(" · ", t("value.source"), " ", has(key) ? t(key) : h("span", { title: src, text: src }));
+    }
     return result;
   };
   const measured = (value, meta, render = String, missingReason) => {
@@ -84,7 +90,7 @@ function helpers(ctx) {
       case "n": return fmt.num(v) ?? String(v);
       case "$": return /^[A-Z]{3}$/.test(field(row?.currency)) ? fmt.money(v, field(row.currency)) : reason("currency_missing");
       case "e": return fmt.money(v, "EUR");
-      case "p": return fmt.pct(v) ?? String(v);
+      case "p": return fmt.num(v) + " %";
       case "d": return ui.timeEl(String(v).slice(0, 10), "date");
       case "dt": return ui.timeEl(v);
       case "month": {
@@ -108,6 +114,7 @@ function helpers(ctx) {
   const numeric = (kind) => ["n", "$", "e", "p"].includes(kind.split(":")[0]);
   const table = (cols, rows, opts = {}) => {
     const heading = opts.caption || "obchod.title";
+    const canOpen = opts.canOpen || ((row) => recordKey(field(row.key)));
     const head = h("tr", {}, ...cols.map((c) => h("th", { scope: "col", class: numeric(c[2]) ? "ob-num" : "", text: t("obchod.col." + c[1]) })),
       opts.related ? h("th", { scope: "col", text: t("obchod.col.related") }) : null);
     const body = rows.map((r) => h("tr", {}, ...cols.map((c) => {
@@ -115,7 +122,7 @@ function helpers(ctx) {
       const v = field(r[c[0]]);
       const inner = opts.business ? measured(r[c[0]], opts.meta, render) : render(v);
       const td = h("td", { class: numeric(c[2]) ? "ob-num" : "" });
-      if (c[2].endsWith(":open") && opts.open && v !== null && v !== undefined && (!opts.business || recordKey(field(r.key)))) {
+      if (c[2].endsWith(":open") && opts.open && v !== null && v !== undefined && (!opts.business || canOpen(r))) {
         td.append(h("button", { type: "button", class: opts.business ? "nx-btn" : "nx-linkbtn", onclick: (e) => opts.open(r, e.currentTarget) }, inner));
       } else td.append(inner);
       return td;
@@ -155,7 +162,9 @@ function helpers(ctx) {
       const meta = res.meta?.business;
       if (!rows.length && !append) {
         tbl.append(meta?.reason ? h("p", { class: "nx-muted" }, reason(meta.reason)) : ui.empty("obchod.empty"));
-      } else if (rows.length) tbl.append(table(cols, rows, { ...opts, open: opts.business ? opts.open : open, meta }));
+      } else if (rows.length) {
+        tbl.append(table(cols, opts.mapRow ? rows.map(opts.mapRow) : rows, { ...opts, open: opts.business ? opts.open : open, meta }));
+      }
       src.append(source(meta));
       more.replaceChildren();
       const cur = res.page?.next_cursor;
@@ -230,7 +239,7 @@ function recordView(box, ctx, x) {
     "obchod.col." + label, measured(row[key], meta, (v) => x.cell(kind.replace(/:open$/, ""), v, row)),
   ]));
   async function openRecord(type, key, button) {
-    if (!recordKey(key)) return;
+    if (!(type === "matter" ? matterId(key) : recordKey(key))) return;
     const mine = ++request;
     if (button && !detail.contains(button)) opener = button;
     const head = h("h3", { tabindex: "-1", text: t("obchod.detail." + type) });
@@ -248,6 +257,17 @@ function recordView(box, ctx, x) {
       if (type === "offer" || type === "order") {
         const sales = await import("../sales/sales.js");
         nodes = await sales.salesRecord(type, key, ctx);
+      } else if (type === "matter") {
+        const r = await ctx.api(P + "/accounting/matters/" + key);
+        const data = r.data || {};
+        const meta = r.meta?.business;
+        nodes = [factRows(data, [...MATTER_COLS, ["summary", "summary", "t"],
+          ["legal_basis", "legal_basis", "t"], ["due_basis", "due_basis", "t"]], meta)];
+        const events = field(data.events);
+        if (Array.isArray(events) && events.length) {
+          nodes.push(x.table([["event_at", "at", "dt"], ["event_type", "action", "t"],
+            ["actor", "actor", "t"], ["content", "note", "t"]], events, { business: true, caption: "obchod.fact.related", meta }));
+        }
       } else {
         const path = type === "invoice" ? "/invoices/" : "/client-projects/";
         const r = await ctx.api(P + path + key);
@@ -266,7 +286,7 @@ function recordView(box, ctx, x) {
   return { detail, clear, openRecord, related };
 }
 
-function navigation(box, x, label, views, beforeSelect, extra = []) {
+function navigation(box, x, label, views, beforeSelect) {
   const { h, t, reason } = x;
   const buttons = [];
   const panel = h("div", {});
@@ -282,7 +302,7 @@ function navigation(box, x, label, views, beforeSelect, extra = []) {
     beforeSelect?.();
     buttons.forEach((button, n) => button.setAttribute("aria-pressed", String(n === i)));
     // Replace the previous panel before issuing a request so late results stay in their own panel.
-    const page = h("section", {}, h(label === "obchod.title" ? "h3" : "h4", { class: "ob-sec", text: t(views[i].key) }));
+    const page = h("section", {}, h("h3", { class: "ob-sec", text: t(views[i].key) }));
     const content = h("div", {}, h("p", { class: "nx-muted", role: "status", text: t("value.loading") }));
     page.append(content);
     panel.replaceChildren(page);
@@ -294,19 +314,46 @@ function navigation(box, x, label, views, beforeSelect, extra = []) {
     }
   }
   views.forEach(({ key }, i) => add(key, () => select(i)));
-  nav.append(...extra);
-  box.append(nav, panel);
+  box.replaceChildren(nav, panel);
   return select(0);
 }
 
-function paymentSummary(x, response, includeRefunds = false) {
+function accountingSummary(x, response, compact = false) {
+  const { turnover, deadlines, matters, parameters, last_check, bank } = response?.data || {};
+  const meta = response?.meta?.business;
+  const read = (value, kind) => x.measured(value, meta, (v) => x.cell(kind, v),
+    response ? undefined : "source_unavailable");
+  const rows = [
+    ["obchod.col.ytd_upper", read(turnover?.ytd_upper, "e")],
+    ["obchod.col.limit", read(turnover?.limit_year, "e")],
+    ["obchod.col.pct", read(turnover?.pct_upper, "p")],
+    ["obchod.fact.deadlines_14", read(deadlines?.due_14d, "n")],
+    ["obchod.fact.deadlines_overdue", read(deadlines?.overdue, "n")],
+    ["obchod.fact.matters_open", read(matters?.open, "n")],
+  ];
+  if (!compact) rows.push(
+    ["obchod.col.year", read(turnover?.year, "t")],
+    ["obchod.col.status", read(turnover?.state, "g:tstate")],
+    ["obchod.col.complete", read(turnover?.complete, "b")],
+    ["obchod.col.data_to", read(turnover?.data_to, "d")],
+    ["obchod.fact.deadlines_open", read(deadlines?.open, "n")],
+    ["obchod.fact.deadlines_unverified", read(deadlines?.unverified, "n")],
+    ["obchod.fact.matters_ceo", read(matters?.waiting_ceo, "n")],
+    ["obchod.fact.matters_advisor", read(matters?.waiting_advisor, "n")],
+    ["obchod.fact.params_unverified", read(parameters?.unverified, "n")],
+    ["obchod.fact.last_check", read(last_check, "dt")],
+    ["obchod.fact.last_bank", read(bank, "d")],
+  );
+  return [x.facts(rows)];
+}
+
+function paymentSummary(x, response) {
   const data = response?.data;
   const meta = response?.meta?.business;
-  const cols = includeRefunds ? [...MONTH_COLS, ["refunds_eur", "refunds_eur", "e"]] : MONTH_COLS;
   return [
     x.facts([["obchod.col.needs_review", x.measured(data?.needs_review, meta, x.fmt.num, response ? undefined : "source_unavailable")]]),
     Array.isArray(data?.months) && data.months.length
-      ? x.table(cols, data.months, { business: true, meta, caption: "obchod.tab.summary" })
+      ? x.table(MONTH_COLS, data.months, { business: true, meta, caption: "obchod.tab.summary" })
       : null,
   ].filter(Boolean);
 }
@@ -325,10 +372,10 @@ function salesAreaMeta(area, response) {
 }
 
 async function dashboard(ctx, x) {
-  const [sales, ...results] = await Promise.all([
+  const [sales, accounting, ...invoicePages] = await Promise.all([
     tryRead(ctx, "/sales/overview"),
+    tryRead(ctx, P + "/accounting/summary"),
     ...INVOICE_SOURCES.map((source) => tryRead(ctx, P + "/invoices?source=" + source + "&limit=1")),
-    tryRead(ctx, P + "/service-payments/summary"),
   ]);
   const { h, t, fmt, measured, facts } = x;
   const rows = ["offers", "orders"].map((name) => {
@@ -338,7 +385,7 @@ async function dashboard(ctx, x) {
     return ["obchod.view." + name, measured(area?.total, meta, fmt.num)];
   });
   const invoices = INVOICE_SOURCES.map((name, i) => {
-    const r = results[i];
+    const r = invoicePages[i];
     const meta = r?.meta?.business;
     const complete = r?.page?.next_cursor === null && Array.isArray(r?.data) && !meta?.reason;
     const why = r ? meta?.reason || "invoice_total_missing" : "source_unavailable";
@@ -352,50 +399,44 @@ async function dashboard(ctx, x) {
   });
   return [
     facts(rows),
-    h("h4", { class: "ob-sec", text: t("obchod.view.invoices") }), h("ul", { class: "ob-list" }, ...invoices),
-    h("h4", { class: "ob-sec", text: t("obchod.view.payments") }), ...paymentSummary(x, results[2]),
+    h("h3", { class: "ob-sec", text: t("obchod.view.invoices") }), h("ul", { class: "ob-list" }, ...invoices),
+    h("h3", { class: "ob-sec", text: t("obchod.view.economy") }), ...accountingSummary(x, accounting, true),
   ];
 }
 
-const views = {
-  async overview(box, ctx) {
+function pageView(title, render, subtitle) {
+  return { async render(box, ctx) {
     const x = helpers(ctx);
-    const { h, t, reason } = x;
+    const { h, t, reason, note } = x;
+    const page = h("section", {}, h("h2", { class: "ob-sec", text: t(title) }), subtitle ? note(subtitle) : null);
+    const body = h("div", {}, h("p", { class: "nx-muted", role: "status", text: t("value.loading") }));
     const scoped = { ...ctx };
-    const record = recordView(box, scoped, x);
+    const record = recordView(page, scoped, x);
     scoped.business = { measured: x.measured, source: x.source, reason, field, recordKey, related: record.related,
       openRecord: record.openRecord, clearRecord: record.clear };
-    const salesView = async (view, body) => {
-      if (!ctx.has("sales.title")) return h("p", { class: "nx-muted" }, reason("sales_view_unconfigured"));
-      let sales;
-      try {
-        sales = await import("../sales/sales.js");
-      } catch {
-        return h("p", { class: "nx-muted" }, reason("source_unavailable"));
-      }
-      body.replaceChildren();
-      await sales.salesViews[view](body, scoped);
-    };
-    const routes = {
-      overview: () => dashboard(scoped, x),
-      offers: (body) => salesView("offers", body),
-      orders: (body) => salesView("orders", body),
-      invoices: (body) => views.invoices(body, scoped),
-      payments: (body) => views.payments(body, scoped),
-      projects: () => views.projects(scoped),
-    };
-    const placeholders = PREPARING.map((key) => h("button", { type: "button", class: "nx-viewbtn", disabled: true },
-      t("obchod.nav." + key), " · ", h("small", { class: "nx-muted", text: t("obchod.preparing") })));
-    const heading = h("h2", { class: "ob-sec", text: t("obchod.title") });
-    box.replaceChildren(heading, record.detail);
-    return navigation(box, x, "obchod.title",
-      BUSINESS_VIEWS.map((v) => ({ key: "obchod.view." + v, render: routes[v] })), record.clear, placeholders);
-  },
+    page.append(record.detail, body);
+    box.replaceChildren(page);
+    try {
+      const out = await render(body, scoped, x);
+      if (out) body.replaceChildren(...[].concat(out));
+    } catch {
+      body.replaceChildren(h("p", { class: "nx-error", role: "alert" }, reason("source_unavailable")));
+    }
+  } };
+}
 
-  async payments(box, ctx) {
-    const x = helpers(ctx);
-    const { listPane } = x;
+function salesView(view) {
+  return async (box, ctx, x) => {
+    if (!ctx.has("sales.title")) return x.h("p", { class: "nx-muted" }, x.reason("sales_view_unconfigured"));
+    const sales = await import("../sales/sales.js");
     box.replaceChildren();
+    await sales.salesViews[view](box, ctx);
+  };
+}
+
+const views = {
+  async payments(box, ctx, x) {
+    const { listPane } = x;
     return navigation(box, x, "obchod.view.payments", [
       { key: "obchod.tab.documents", render: () => listPane("/service-payments", [["doc_date", "date", "d"], ["provider", "provider", "t"], ["plan", "plan", "t"], ["doc_class", "doc_class", "u:class"],
         ["doc_number", "number", "t"], ["amount", "amount", "$"], ["amount_eur", "amount_eur", "e"], ["settlement", "settlement", "u:settlement"], ["pay_status", "status", "g:pay"],
@@ -403,13 +444,11 @@ const views = {
       { key: "obchod.tab.services", render: () => listPane("/paid-services", [["provider", "provider", "t"], ["plan", "plan", "t"], ["billing_type", "billing", "u:billing"], ["status", "status", "g:svc"],
         ["last_paid_amount", "last_paid", "$"], ["last_paid_date", "date", "d"], ["next_expected", "next_expected", "d"], ["cadence", "cadence", "u:cadence"],
         ["evidence_level", "evidence", "u:evidence"], ["payer_entity", "payer", "t"]], { business: true, caption: "obchod.tab.services" }) },
-      { key: "obchod.tab.summary", render: async () => paymentSummary(x, await ctx.api(P + "/service-payments/summary"), true) },
+      { key: "obchod.tab.summary", render: async () => paymentSummary(x, await ctx.api(P + "/service-payments/summary")) },
     ]);
   },
 
-  async invoices(box, ctx) {
-    const x = helpers(ctx);
-    box.replaceChildren();
+  async invoices(box, ctx, x) {
     return navigation(box, x, "obchod.view.invoices", INVOICE_SOURCES.map((name) => ({
       key: "obchod.tab." + name,
       render: () => x.listPane("/invoices?source=" + name, INVOICE_COLS, { business: true, caption: "obchod.tab." + name,
@@ -418,14 +457,45 @@ const views = {
     })), ctx.business.clearRecord);
   },
 
-  async projects(ctx) {
-    const x = helpers(ctx);
+  async accounting(box, ctx, x) {
+    const list = (tab, path, cols, opts = {}) => {
+      const key = "obchod.tab." + tab;
+      return { key, render: () => x.listPane("/accounting/" + path, cols, { business: true, caption: key, ...opts }) };
+    };
+    return navigation(box, x, "obchod.view.economy", [
+      { key: "obchod.tab.summary", render: async () => accountingSummary(x, await ctx.api(P + "/accounting/summary")) },
+      list("matters", "matters", MATTER_COLS, {
+        canOpen: (row) => matterId(field(row.id)),
+        open: (row, button) => ctx.business.openRecord("matter", field(row.id), button),
+      }),
+      list("deadlines", "deadlines", [["title", "title", "t"], ["obligation_key", "obligation", "t"],
+        ["entity", "entity", "t"], ["period_label", "period", "t"], ["due_date", "due", "d"], ["days_left", "days_left", "n"],
+        ["status", "status", "g:status"], ["owner", "owner", "t"], ["verify_status", "verify", "g:verify"]]),
+      list("obligations", "obligations", [["title", "title", "t"], ["obligation_key", "key", "t"], ["entity", "entity", "t"],
+        ["areas", "areas", "l"], ["provision", "provision", "t"], ["frequency", "frequency", "t"], ["due_rule", "rule", "t"],
+        ["status", "status", "g:status"], ["owner", "owner", "t"], ["verify_status", "verify", "g:verify"]]),
+      list("turnover", "turnover", [["period", "period", "month"], ["month_upper", "month_upper", "e"],
+        ["ytd_certain", "ytd_certain", "e"], ["ytd_upper", "ytd_upper", "e"], ["limit_year", "limit", "e"],
+        ["limit_immediate", "limit_immediate", "e"], ["pct_upper", "pct", "p"], ["data_to", "data_to", "d"],
+        ["complete", "complete", "b"], ["state", "status", "g:tstate"]]),
+      list("parameters", "parameters", [["title", "title", "t"], ["param_key", "key", "t"], ["value", "value", "t"],
+        ["unit", "unit", "t"], ["valid_from", "valid_from", "d"], ["valid_to", "valid_to", "d"],
+        ["scope", "scope", "t"], ["provision", "provision", "t"], ["verify_status", "verify", "g:verify"]], {
+        mapRow: (row) => ({ ...row, value: field(row.value_num) == null ? row.value_text : row.value_num }),
+      }),
+      list("bank", "bank-entries", [["account_tail", "account", "t"], ["date", "date", "d"], ["amount", "amount", "$"],
+        ["direction", "direction", "u:dir"], ["kind", "kind", "t"], ["category", "category", "t"], ["statement_id", "statement", "n"]]),
+      list("statements", "bank-statements", [["id", "statement", "n"], ["account_tail", "account", "t"], ["from", "from", "d"],
+        ["to", "to", "d"], ["processed_at", "processed", "dt"], ["entries", "entries", "n"]]),
+    ], ctx.business.clearRecord);
+  },
+
+  async projects(_box, ctx, x) {
     return x.listPane("/client-projects", PROJECT_COLS, { business: true, caption: "obchod.view.projects",
       open: (row, button) => ctx.business.openRecord("project", field(row.key), button) });
   },
 
-  async mail(box, ctx) {
-    const x = helpers(ctx);
+  async mail(box, ctx, x) {
     const { listPane, docPane, h, ui, cell, facts, table, sec } = x;
     const draftCols = [["id", "id", "t:open"], ["status", "status", "g:mail"], ["mailbox", "mailbox", "t"], ["author_agent", "author", "t"], ["client_facing", "client_facing", "b"], ["recipient_count", "recipients", "n"],
       ["external_recipient_count", "external", "n"], ["recipient_domains", "domains", "t"], ["approval_class", "class", "u:aclass"], ["psych_review_status", "psych", "g:psych"],
@@ -465,4 +535,13 @@ const views = {
   },
 };
 
-window.NexusConsole.register({ id: "obchod", views: { overview: { render: views.overview }, mail: { render: views.mail } } });
+window.NexusConsole.register({ id: "obchod", views: {
+  overview: pageView("obchod.view.overview", (_box, ctx, x) => dashboard(ctx, x)),
+  offers: pageView("obchod.view.offers", salesView("offers")),
+  orders: pageView("obchod.view.orders", salesView("orders")),
+  invoices: pageView("obchod.view.invoices", views.invoices, "obchod.subtitle.invoices"),
+  accounting: pageView("obchod.view.economy", views.accounting, "obchod.subtitle.economy"),
+  payments: pageView("obchod.view.payments", views.payments),
+  projects: pageView("obchod.view.projects", views.projects),
+  mail: pageView("obchod.view.mail", views.mail),
+} });

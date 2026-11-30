@@ -12,11 +12,10 @@ const root = new URL("../../../../", import.meta.url);
 const read = (path) => readFile(new URL(path, root), "utf8");
 const json = async (path) => JSON.parse(await read(path));
 const locales = ["sk", "cs", "en"];
-const views = ["overview", "offers", "orders", "invoices", "payments", "projects"];
-const planned = ["clients", "opportunities", "prices", "economy", "marketing", "law"];
 const checkedAt = "2026-11-30T12:00:00Z";
 const olderAt = "2026-11-28T12:00:00Z";
 const staleAt = "2026-11-30T08:00:00Z";
+const waitingAt = "2026-11-30T12:01:00Z";
 const unknownSource = "unmapped-fixture-source";
 const unknownReason = "unmapped_fixture_reason";
 
@@ -82,7 +81,7 @@ function response(data, source, measuredAt, freshness, reason) {
 function fixture() {
   const peppol = response([{ number: "Synthetic invoice" }], "synthetic", staleAt, "stale");
   peppol.page = { next_cursor: "opaque-fixture-cursor" };
-  const portal = response([], "waiting", null, "unknown", "waiting_for_source");
+  const portal = response([], "waiting", waitingAt, "fresh", "waiting_for_source");
   portal.page = { next_cursor: null };
   return new Map([
     ["/sales/overview", response({ areas: [
@@ -91,7 +90,11 @@ function fixture() {
     ] }, "overview", checkedAt, "fresh")],
     ["/obchod/invoices?source=peppol&limit=1", peppol],
     ["/obchod/invoices?source=portal&limit=1", portal],
-    ["/obchod/service-payments/summary", response({ months: [{ month: "2026-11", count: 12, total_eur: "540.25" }], needs_review: 3 }, "synthetic", checkedAt, "fresh")],
+    ["/obchod/accounting/summary", response({
+      turnover: { year: 2026, ytd_upper: "6600.00", limit_year: "49790.00", pct_upper: 13.3 },
+      deadlines: { open: 3, due_14d: 2, overdue: 0 },
+      matters: { open: 8 },
+    }, "synthetic", checkedAt, "fresh")],
   ]);
 }
 
@@ -127,7 +130,7 @@ async function mockConsole(locale, replies) {
   return { ctx, calls };
 }
 
-async function loadOverview(ctx) {
+async function loadConsole(ctx) {
   const registered = new Map();
   class FixedDate extends Date {
     constructor(...args) { super(...(args.length ? args : [checkedAt])); }
@@ -154,8 +157,13 @@ async function loadOverview(ctx) {
   }
   const module = await load(new URL("https://example.org/nexus/modules/obchod/obchod.js"));
   await module.evaluate();
+  return registered;
+}
+
+async function renderView(ctx, id) {
+  const registered = await loadConsole(ctx);
   const box = h("div", {});
-  await registered.get("obchod").views.overview.render(box, ctx);
+  await registered.get("obchod").views[id].render(box, ctx);
   return box;
 }
 
@@ -180,59 +188,84 @@ test("SK/CS/EN match in both sales catalogues, including translatable variables"
   }
 });
 
-test("one sales entry advertises the overview, with mail separate", async () => {
+test("the manifest and registered views expose five ordered Obchod destinations and three reassigned destinations", async () => {
   const [obchod, sales] = await Promise.all([json("console/modules/obchod/module.json"), json("console/modules/sales/module.json")]);
-  assert.deepEqual(obchod.views.map(({ id }) => id), ["overview", "mail"]);
+  assert.deepEqual(obchod.views.map(({ id, nav }) => [id, nav]), [
+    ["overview", "obchod/prehlad"],
+    ["offers", "obchod/ponuky"],
+    ["orders", "obchod/objednavky-a-zmluvy"],
+    ["invoices", "obchod/faktury"],
+    ["accounting", "obchod/ekonomika-a-dane"],
+    ["payments", "nexus/limity-a-platby"],
+    ["projects", "nexus/projekty"],
+    ["mail", "e-maily/prehlad"],
+  ]);
+  const registered = await loadConsole({});
+  assert.deepEqual(Object.keys(registered.get("obchod").views), obchod.views.map(({ id }) => id));
   assert.deepEqual(sales.views, []);
 });
 
 for (const locale of locales) {
-  test(`${locale}: the dashboard reads existing sources and exposes six active and six planned views`, async () => {
+  test(`${locale}: the dashboard shows the four areas with their source measurements`, async () => {
     const replies = fixture();
     const { ctx, calls } = await mockConsole(locale, replies);
-    const box = await loadOverview(ctx);
+    const box = await renderView(ctx, "overview");
 
-    const navigation = box.find((node) => node.tag === "nav");
-    assert.ok(navigation.length);
-    assert.ok(navigation.every((node) => node.attributes["aria-label"] || node.attributes["aria-labelledby"]));
-    const navButtons = navigation.flatMap((node) => node.find((child) => child.tag === "button"));
-    const isDisabled = (node) => node.disabled || node.attributes["aria-disabled"] === "true";
-    assert.deepEqual(navButtons.filter((node) => !isDisabled(node)).map((node) => node.text), views.map((id) => ctx.t(`obchod.view.${id}`)));
-    const disabled = navButtons.filter(isDisabled);
-    assert.equal(disabled.length, planned.length);
-    planned.forEach((id, index) => {
-      assert.ok(disabled[index].text.includes(ctx.t(`obchod.nav.${id}`)));
-      assert.ok(disabled[index].text.includes(ctx.t("obchod.preparing")));
-    });
+    assert.equal(box.find((node) => node.tag === "nav").length, 0);
     assert.deepEqual(calls.sort(), [...replies.keys()].sort());
-    assert.ok(box.text.includes(ctx.fmt.num(7)), box.text);
-    assert.ok(box.text.includes(ctx.fmt.money("540.25", "EUR")), box.text);
+    const offers = box.find((node) => node.tag === "div" && node.children[0]?.tag === "dt" && node.children[0].text === ctx.t("obchod.view.offers"))[0];
+    assert.ok(offers.children[1].text.startsWith(ctx.fmt.num(7)), offers.text);
+    assert.ok(box.text.includes(ctx.fmt.money("6600.00", "EUR")), box.text);
+    for (const key of ["offers", "orders", "invoices", "economy"]) {
+      assert.ok(box.text.includes(ctx.t(`obchod.view.${key}`)), box.text);
+    }
     for (const at of [olderAt, staleAt]) {
       const when = `${ctx.fmt.date(at)} · ${ctx.fmt.time(at)}`;
       assert.ok(box.text.includes(ctx.t("fresh.unverified", { when })), box.text);
     }
     assert.ok(box.find((node) => node.tag === "time" && node.attributes.datetime === checkedAt).length, box.text);
+    assert.ok(box.find((node) => node.tag === "time" && node.attributes.datetime === waitingAt).length, box.text);
     assert.ok(box.text.includes(ctx.t("obchod.code.source.synthetic")), box.text);
     assert.ok(box.text.includes(ctx.t("obchod.other")), box.text);
     assert.ok(box.text.includes(ctx.t("obchod.reason.invoice_total_missing")), box.text);
-    assert.ok(!box.find((node) => node.text === ctx.fmt.num(0)).length, box.text);
-    assert.ok(!box.text.includes(unknownSource) && !box.text.includes(unknownReason), box.text);
-    for (const code of [unknownSource, unknownReason]) {
-      assert.ok(box.find((node) => node.attributes.title?.includes(code)).length, `no diagnostic title for ${code}`);
-    }
+    const portal = box.find((node) => node.tag === "li" && node.text.includes(ctx.t("obchod.tab.portal")))[0];
+    assert.ok(portal.text.includes(ctx.t("obchod.reason.waiting_for_source")), portal.text);
+    assert.ok(!portal.find((node) => node.children.includes(ctx.fmt.num(0))).length, portal.text);
+    assert.ok(box.text.includes(unknownSource) && !box.text.includes(unknownReason), box.text);
+    assert.ok(box.find((node) => node.attributes.title?.includes(unknownReason)).length, unknownReason);
     assert.ok(!box.text.includes("opaque-fixture-cursor"), box.text);
   });
 }
 
-test("a failed sales source leaves invoice and payment data visible", async () => {
+test("a failed sales source leaves invoice and accounting data visible", async () => {
   const replies = fixture();
   replies.set("/sales/overview", new Error("unavailable fixture"));
   const { ctx, calls } = await mockConsole("en", replies);
-  const box = await loadOverview(ctx);
+  const box = await renderView(ctx, "overview");
   assert.deepEqual(calls.sort(), [...replies.keys()].sort());
   assert.ok(box.text.includes(ctx.t("obchod.reason.source_unavailable")), box.text);
   assert.ok(box.text.includes(ctx.t("obchod.reason.invoice_total_missing")), box.text);
-  assert.ok(box.text.includes(ctx.fmt.money("540.25", "EUR")), box.text);
+  assert.ok(box.text.includes(ctx.fmt.money("6600.00", "EUR")), box.text);
+});
+
+test("a late dashboard response stays out of a newly selected view", async () => {
+  const replies = fixture();
+  let finishSales;
+  const sales = replies.get("/sales/overview");
+  replies.set("/sales/overview", new Promise((resolve) => { finishSales = () => resolve(sales); }));
+  replies.set("/obchod/invoices?source=peppol", replies.get("/obchod/invoices?source=peppol&limit=1"));
+  const { ctx } = await mockConsole("en", replies);
+  const registered = await loadConsole(ctx);
+  const { overview, invoices } = registered.get("obchod").views;
+  const box = h("div", {});
+
+  const pending = overview.render(box, ctx);
+  await invoices.render(box, ctx);
+  finishSales();
+  await pending;
+
+  assert.ok(box.text.includes(ctx.t("obchod.subtitle.invoices")), box.text);
+  assert.ok(!box.text.includes(ctx.t("obchod.view.economy")), box.text);
 });
 
 test("related record actions follow explicit keys and explain missing relationships", async () => {
@@ -250,9 +283,8 @@ test("related record actions follow explicit keys and explain missing relationsh
   replies.set(`/sales/orders/${orderKey}`, fresh({ key: orderKey, invoice_key: invoiceKey, status: "confirmed" }));
   replies.set(`/obchod/invoices/${invoiceKey}`, fresh({ key: invoiceKey, number: "Synthetic invoice 42", order_key: orderKey }));
   const { ctx, calls } = await mockConsole("en", replies);
-  const box = await loadOverview(ctx);
+  const box = await renderView(ctx, "offers");
 
-  await click(box, ctx, "obchod.view.offers");
   assert.ok(box.text.includes(ctx.t("obchod.reason.missing_order")), box.text);
   assert.ok(!calls.some((path) => path.startsWith("/sales/orders")), calls);
   await click(box, ctx, "obchod.detail.open.order");
@@ -278,13 +310,61 @@ test("orders, invoices, payments and projects keep their existing list reads", a
   replies.set("/sales/branches", fresh({ branches: [] }));
   for (const [, path, row] of cases) replies.set(path, fresh([row]));
   const { ctx, calls } = await mockConsole("en", replies);
-  const box = await loadOverview(ctx);
-
   for (const [view, path, , value, caption] of cases) {
-    await click(box, ctx, `obchod.view.${view}`);
+    const box = await renderView(ctx, view);
     assert.ok(calls.includes(path), calls);
     assert.ok(box.text.includes(ctx.has(value) ? ctx.t(value) : value), box.text);
     assert.ok(box.find((node) => node.tag === "caption" && node.text === ctx.t(caption)).length, box.text);
     assert.ok(!box.text.includes("opaque-product") && !box.text.includes("fixture-project"), box.text);
+  }
+});
+
+test("invoices explain a pending connection with the returned measurement time", async () => {
+  const replies = fixture();
+  replies.set("/obchod/invoices?source=peppol", replies.get("/obchod/invoices?source=peppol&limit=1"));
+  replies.set("/obchod/invoices?source=portal", replies.get("/obchod/invoices?source=portal&limit=1"));
+  const { ctx, calls } = await mockConsole("en", replies);
+  const box = await renderView(ctx, "invoices");
+
+  assert.ok(box.text.includes(ctx.t("obchod.subtitle.invoices")), box.text);
+  await click(box, ctx, "obchod.tab.portal");
+  assert.deepEqual(calls, ["/obchod/invoices?source=peppol", "/obchod/invoices?source=portal"]);
+  assert.ok(box.text.includes(ctx.t("obchod.reason.waiting_for_source")), box.text);
+  assert.ok(box.text.includes(ctx.t("obchod.code.source.waiting")), box.text);
+  assert.ok(box.find((node) => node.tag === "time" && node.attributes.datetime === waitingAt).length, box.text);
+});
+
+test("accounting exposes all its sections, matter detail and bank fields without counterparties", async () => {
+  const replies = fixture();
+  const fresh = (data) => ({ ...response(data, "synthetic", checkedAt, "fresh"), page: { next_cursor: null } });
+  const sections = [
+    ["matters", "matters", { id: 42, title: "Synthetic matter", status: "otvorena" }, "Synthetic matter"],
+    ["deadlines", "deadlines", { title: "Synthetic deadline" }, "Synthetic deadline"],
+    ["obligations", "obligations", { title: "Synthetic obligation" }, "Synthetic obligation"],
+    ["turnover", "turnover", { ytd_upper: "6500.00" }, "6500.00"],
+    ["parameters", "parameters", { title: "Synthetic parameter" }, "Synthetic parameter"],
+    ["bank", "bank-entries", { account_tail: "7890", amount: "120.50", currency: "EUR", counterparty: "Hidden counterparty" }, "7890"],
+    ["statements", "bank-statements", { account_tail: "5678", entries: 3, counterparty: "Hidden counterparty" }, "5678"],
+  ];
+  for (const [, path, data] of sections) replies.set(`/obchod/accounting/${path}`, fresh([data]));
+  replies.set("/obchod/accounting/matters/42", fresh({ id: 42, title: "Synthetic matter", summary: "Synthetic matter detail",
+    events: [{ event_at: checkedAt, event_type: "poznamka", content: "Synthetic matter event" }] }));
+  const { ctx, calls } = await mockConsole("en", replies);
+  const box = await renderView(ctx, "accounting");
+  assert.ok(box.text.includes(ctx.t("obchod.subtitle.economy")), box.text);
+  assert.ok(box.text.includes(ctx.fmt.money("6600.00", "EUR")), box.text);
+  assert.deepEqual(calls, ["/obchod/accounting/summary"]);
+
+  for (const [tab, path, , value] of sections) {
+    await click(box, ctx, `obchod.tab.${tab}`);
+    assert.equal(calls.at(-1), `/obchod/accounting/${path}`);
+    assert.ok(box.text.includes(tab === "turnover" ? ctx.fmt.money(value, "EUR") : value), box.text);
+    assert.ok(!box.text.includes("Hidden counterparty"), box.text);
+    if (tab === "matters") {
+      const [matter] = box.find((node) => node.tag === "button" && node.text.startsWith(value));
+      await matter.attributes.onclick({ currentTarget: matter });
+      assert.equal(calls.at(-1), "/obchod/accounting/matters/42");
+      assert.ok(box.text.includes("Synthetic matter detail") && box.text.includes("Synthetic matter event"), box.text);
+    }
   }
 });
