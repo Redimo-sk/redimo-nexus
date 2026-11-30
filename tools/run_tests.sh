@@ -30,6 +30,10 @@ step "attribution (ADDITIONAL-TERMS.md)"
 run python3 -B console/tests/test_attribution.py
 step "core module loader"
 run python3 -B core/tests/test_modules.py
+step "prevadzka core module"
+run python3 -B core/tests/test_prevadzka.py
+step "prevadzka console and catalogues"
+run python3 -B core/tests/check_prevadzka_console.py
 step "page script syntax"
 if command -v node >/dev/null 2>&1; then
   tmp="$(mktemp -d)"; cp console/static/app.js "$tmp/app.mjs"

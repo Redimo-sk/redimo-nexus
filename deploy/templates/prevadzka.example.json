@@ -1,0 +1,70 @@
+{
+ "_spdx": "SPDX-License-Identifier: AGPL-3.0-only",
+ "_copyright": "Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO",
+ "_terms": "Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md",
+ "_comment": [
+  "Add prevadzka to modules in both core.json and console.json. Merge the module_config section below into core.json; the names are illustrative.",
+  "Use read-only source relations with UTC observation timestamps. Backups return one row per device, including devices without a recorded success. Each row describes the latest successful backup, its target verification, and the last restore test for the device.",
+  "Monitoring sources return the latest reading per probe or service. The maintenance relation reports the current or latest relevant window and its observed result. Use display labels free of personal and sensitive details.",
+  "The vault relation must be a dedicated metadata view with SELECT on that view alone, without any credential value or credential payload in the view or its projection. Supply a role (ops, security, support) as owner where available.",
+  "The gateway relation returns the last block per kind, with kind and time only. The privacy relation returns source totals per kind and the counted period; use zero only if the source measured zero events.",
+  "Omit unavailable source mappings. For local demonstrations set mode to synthetic and omit sources."
+ ],
+ "modules": ["prevadzka"],
+ "module_config": {
+  "prevadzka": {
+   "mode": "live",
+   "sources": {
+    "backups": {
+     "relation": "example_source.backup_summary",
+     "interval_s": 3600,
+     "columns": {
+      "device": "display_label",
+      "last_success_at": "completed_at",
+      "target_verified_at": "destination_checked_at",
+      "target_status": "destination_result",
+      "restore_test_at": "exercise_at",
+      "restore_status": "exercise_result",
+      "measured_at": "observed_at"
+     }
+    },
+    "probes": {
+     "relation": "example_source.probe_summary",
+     "interval_s": 300,
+     "columns": {"name": "display_label", "status": "observed_state", "measured_at": "observed_at"}
+    },
+    "services": {
+     "relation": "example_source.service_summary",
+     "interval_s": 300,
+     "columns": {"name": "display_label", "status": "observed_state", "measured_at": "observed_at"}
+    },
+    "maintenance": {
+     "relation": "example_source.maintenance_summary",
+     "interval_s": 3600,
+     "columns": {
+      "name": "display_label", "starts_at": "window_start", "ends_at": "window_end",
+      "result": "window_result", "measured_at": "observed_at"
+     }
+    },
+    "vault": {
+     "relation": "example_source.entry_metadata",
+     "interval_s": 3600,
+     "columns": {"name": "entry_name", "status": "entry_state", "owner": "role_name", "rotated_at": "changed_at", "measured_at": "observed_at"}
+    },
+    "gates": {
+     "relation": "example_source.block_summary",
+     "interval_s": 300,
+     "columns": {"kind": "event_kind", "blocked_at": "last_event_at", "measured_at": "observed_at"}
+    },
+    "privacy": {
+     "relation": "example_source.intervention_summary",
+     "interval_s": 3600,
+     "columns": {
+      "kind": "event_kind", "count": "event_count", "period_start": "window_start",
+      "period_end": "window_end", "measured_at": "observed_at"
+     }
+    }
+   }
+  }
+ }
+}
