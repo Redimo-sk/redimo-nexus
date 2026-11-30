@@ -677,7 +677,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(lengths) > 1:
             return 400, "invalid_request", "more than one Content-Length"
         if lengths:
-            v = lengths[0].strip(" 	")
+            v = lengths[0].strip(" \t")
             if not CONTENT_LENGTH.fullmatch(v):  # ASCII digits only (str.isdigit also takes other scripts)
                 return 400, "invalid_request", "invalid Content-Length"
             self.body_length = int(v)
