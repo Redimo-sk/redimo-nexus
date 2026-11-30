@@ -419,9 +419,11 @@ class ConsoleTest(unittest.TestCase):
             self.assertEqual(self._login_client({"X-Nexus-Client": "::ffff:192.0.2.9"}), (302, "192.0.2.9"))
             self.assertEqual(self._login_client({"X-Nexus-Client": "2001:DB8::1"}), (302, "2001:db8::1"))
             pending.clear()
-            for _ in range(nc.Sessions.MAX_PENDING_PER_CLIENT):
-                self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.60"})[0], 302)
-            self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.60"})[0], 429, "the limit counts per client")
+            forms = ("192.0.2.60", "::ffff:192.0.2.60")  # one client, two spellings: both count against one limit
+            for i in range(nc.Sessions.MAX_PENDING_PER_CLIENT):
+                self.assertEqual(self._login_client({"X-Nexus-Client": forms[i % 2]}), (302, "192.0.2.60"))
+            for f in forms:
+                self.assertEqual(self._login_client({"X-Nexus-Client": f})[0], 429, "the limit counts per client: " + f)
             self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.61"}), (302, "192.0.2.61"),
                              "another client behind the same proxy can still sign in")
             pending.clear()
@@ -433,12 +435,21 @@ class ConsoleTest(unittest.TestCase):
             c.putrequest("GET", "/nexus/login", skip_host=True)
             c.putheader("Host", "127.0.0.1:%d" % self.port)
             c.putheader("X-Nexus-Client", "192.0.2.5")
-            c.putheader("X-Nexus-Client", "192.0.2.6")
+            c.putheader("x-nexus-client", "192.0.2.6")  # header names are case-insensitive: still two headers
             c.endheaders()
             r = c.getresponse()
             r.read()
             c.close()
             self.assertEqual(r.status, 400, "two client headers are refused")
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.putrequest("GET", "/nexus/login", skip_host=True)
+            c.putheader("Host", "127.0.0.1:%d" % self.port)
+            c.putheader("X-Nexus-Client", "192.0.2.5 ")  # trailing space is kept by the parser and refused
+            c.endheaders()
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.status, 400, "an address with a trailing space is refused")
             self.assertEqual(len(pending), 0)
         finally:
             self.app.trusted_proxies = saved_tp
