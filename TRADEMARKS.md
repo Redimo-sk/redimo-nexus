@@ -28,6 +28,6 @@ The console supports more themes (`console/static/theme/<name>/`). A theme with 
 name, colours and logo keeps all functions. The `neutral` theme in this repository has no
 REDIMO marks and is a starting point.
 
-Contact for permissions: see `SECURITY.md` for how to reach the maintainers.
+Contact for permissions: the contact form at https://redimo.sk.
 
 Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
