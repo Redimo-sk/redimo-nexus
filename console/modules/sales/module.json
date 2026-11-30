@@ -2,45 +2,8 @@
  "id": "sales",
  "version": "1.0.0",
  "title_key": "sales.title",
- "scripts": [
-  "sales.js"
- ],
- "styles": [
-  "sales.css"
- ],
- "views": [
-  {
-   "id": "overview",
-   "title_key": "sales.view.overview",
-   "milestone": "M1"
-  },
-  {
-   "id": "clients",
-   "title_key": "sales.view.clients",
-   "milestone": "M1"
-  },
-  {
-   "id": "opportunities",
-   "title_key": "sales.view.opportunities",
-   "milestone": "M1"
-  },
-  {
-   "id": "offers",
-   "title_key": "sales.view.offers",
-   "milestone": "M1"
-  },
-  {
-   "id": "orders",
-   "title_key": "sales.view.orders",
-   "milestone": "M1"
-  },
-  {
-   "id": "prices",
-   "title_key": "sales.view.prices",
-   "milestone": "M1"
-  }
- ],
- "api_prefixes": [
-  "/api/v1/sales"
- ]
+ "scripts": [],
+ "styles": ["sales.css"],
+ "views": [],
+ "api_prefixes": ["/api/v1/sales"]
 }

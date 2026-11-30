@@ -5,10 +5,7 @@
  "scripts": ["obchod.js"],
  "styles": ["obchod.css"],
  "views": [
-  {"id": "economy", "title_key": "obchod.view.economy", "milestone": "M1"},
-  {"id": "payments", "title_key": "obchod.view.payments", "milestone": "M1"},
-  {"id": "invoices", "title_key": "obchod.view.invoices", "milestone": "M1"},
-  {"id": "projects", "title_key": "obchod.view.projects", "milestone": "M1"},
+  {"id": "overview", "title_key": "obchod.title", "milestone": "M1"},
   {"id": "mail", "title_key": "obchod.view.mail", "milestone": "M1"}
  ],
  "api_prefixes": ["/api/v1/obchod"]
