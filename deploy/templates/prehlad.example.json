@@ -1,0 +1,39 @@
+{
+ "_license": {
+  "spdx": "SPDX-License-Identifier: AGPL-3.0-only",
+  "copyright": "Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO",
+  "additional_terms": "Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md"
+ },
+ "modules": ["prehlad"],
+ "module_config": {
+  "prehlad": {
+   "deadlines": {
+    "adapter": "sql",
+    "table": "example_deadline_view",
+    "columns": {
+     "kind": "category_code",
+     "status": "state_code",
+     "target": "console_path",
+     "due_at": "deadline_at",
+     "measured_at": "verified_at"
+    },
+    "open_statuses": ["open"],
+    "route_prefixes": ["#/example/deadlines"],
+    "verification": {"table": "example_deadline_verification", "measured_at": "completed_at"}
+   },
+   "incidents": {
+    "adapter": "sql",
+    "table": "example_incident_view",
+    "columns": {
+     "kind": "category_code",
+     "status": "state_code",
+     "target": "console_path",
+     "measured_at": "verified_at"
+    },
+    "open_statuses": ["open", "investigating"],
+    "route_prefixes": ["#/example/incidents"],
+    "verification": {"table": "example_incident_verification", "measured_at": "completed_at"}
+   }
+  }
+ }
+}

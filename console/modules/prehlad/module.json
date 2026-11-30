@@ -1,0 +1,18 @@
+{
+ "_license": {
+  "spdx": "SPDX-License-Identifier: AGPL-3.0-only",
+  "copyright": "Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO",
+  "additional_terms": "Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md"
+ },
+ "id": "prehlad",
+ "version": "1.0.0",
+ "title_key": "prehlad.title",
+ "scripts": ["prehlad.js"],
+ "views": [
+  {"id": "dashboard", "title_key": "prehlad.view.dashboard", "milestone": "M1"},
+  {"id": "waiting", "title_key": "prehlad.view.waiting", "milestone": "M1"},
+  {"id": "deadlines", "title_key": "prehlad.view.deadlines", "milestone": "M1"},
+  {"id": "incidents", "title_key": "prehlad.view.incidents", "milestone": "M1"}
+ ],
+ "api_prefixes": ["/api/v1/prehlad"]
+}
