@@ -29,6 +29,10 @@ const PROJECT_COLS = [["label", "label", "t:open"], ["checklists", "checklists",
 const MONTH_COLS = [["month", "month", "month"], ["count", "count", "n"], ["total_eur", "total_eur", "e"], ["refunds_eur", "refunds_eur", "e"]];
 const RELATIONS = { offer: ["order"], order: ["offer", "invoice"], invoice: ["order"] };
 const UNAVAILABLE = new Set(["waiting_for_source", "source_unavailable", "adapter_error", "time_budget", "unconfigured", "unsupported"]);
+const DASHBOARD_SEVERITY = new Map([
+  ["info", "info"], ["low", "info"], ["warning", "warning"], ["warn", "warning"], ["medium", "warning"],
+  ["critical", "critical"], ["crit", "critical"], ["high", "critical"], ["error", "critical"],
+]);
 
 const isState = (value) => value && typeof value === "object" && Object.hasOwn(value, "value");
 const field = (value) => isState(value) ? value.value : value;
@@ -371,10 +375,77 @@ function salesAreaMeta(area, response) {
   };
 }
 
+async function readDashboard(ctx) {
+  try {
+    return await ctx.api(P + "/dashboard");
+  } catch (error) {
+    return { data: { status: [404, 501].includes(error?.status) ? "waiting" : "unavailable" } };
+  }
+}
+
+function dashboardSummary(ctx, x, response) {
+  const { h, t, fmt, ui, facts, measured, reason } = x;
+  const section = h("section", { "aria-label": t("obchod.dashboard.title") }, x.sec("obchod.dashboard.title"));
+  const { status, as_of, blocks, alerts } = response?.data || {};
+  if (status === "waiting") {
+    section.append(x.note("obchod.dashboard.status.waiting"));
+    return section;
+  }
+  if (status !== "ok" && status !== "partial") {
+    section.append(h("p", { class: "nx-muted" }, reason("source_unavailable")));
+    return section;
+  }
+
+  const asOf = typeof as_of === "string" && fmt.time(as_of) ? as_of : null;
+  const business = response.meta?.business;
+  const meta = { ...business, measured_at: business?.measured_at ?? asOf };
+  const read = (value, kind, proof = meta) => {
+    const raw = field(value);
+    const n = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
+    const valid = kind === "n" ? Number.isSafeInteger(n) && n >= 0 : Number.isFinite(n);
+    return measured(raw == null || valid ? value : null, proof, (v) => x.cell(kind, v));
+  };
+  const renderBlock = (key, value, kind, columns) => {
+    const data = field(value);
+    const fields = columns.filter(([name]) => data && Object.hasOwn(data, name));
+    const proof = isState(value) ? { ...meta, ...value } : meta;
+    return h("section", {}, h("h4", { class: "ob-sec", text: t(key) }), fields.length
+      ? facts(fields.map(([name, label, format]) => [label, read(data[name], format || kind, proof)]))
+      : h("p", {}, read(value, kind)));
+  };
+  section.append(
+    h("p", {}, status === "ok" ? ui.glyph("ok", t("obchod.dashboard.status.ok")) : ui.glyph("warn", t("obchod.dashboard.status.partial")),
+      asOf ? h("span", {}, " · ", t("obchod.dashboard.as_of"), " ", ui.timeEl(asOf, asOf.length === 10 ? "date" : "time")) : null),
+    renderBlock("obchod.dashboard.turnover", blocks?.turnover, "e", [
+      ["ytd_certain", "obchod.col.ytd_certain"], ["ytd_upper", "obchod.col.ytd_upper"], ["limit_year", "obchod.col.limit"],
+      ["pct_upper", "obchod.col.pct", "p"],
+    ]),
+    renderBlock("obchod.dashboard.deadlines", blocks?.deadlines, "n", [
+      ["open", "obchod.fact.deadlines_open"], ["due_14d", "obchod.fact.deadlines_14"],
+      ["overdue", "obchod.fact.deadlines_overdue"], ["unverified", "obchod.fact.deadlines_unverified"],
+    ]),
+    renderBlock("obchod.dashboard.invoices_overdue", blocks?.invoices_overdue, "n", [["count", "obchod.col.count"]]),
+  );
+
+  const items = Array.isArray(alerts) ? alerts.filter((alert) => typeof alert?.code === "string") : [];
+  if (items.length) {
+    section.append(h("h4", { class: "ob-sec", text: t("obchod.dashboard.alerts") }),
+      h("ul", { class: "ob-list" }, ...items.map(({ code, severity, count }) => {
+        const key = "obchod.dashboard.alert." + code;
+        const severityKey = DASHBOARD_SEVERITY.get(severity) || "unknown";
+        const glyph = { critical: "crit", warning: "warn" }[severityKey] || "unknown";
+        return h("li", {}, ui.glyph(glyph, t("obchod.dashboard.severity." + severityKey)), " ",
+          t(ctx.has(key) ? key : "obchod.dashboard.alert.unknown"), " · ", read(count, "n"));
+      })));
+  }
+  return section;
+}
+
 async function dashboard(ctx, x) {
-  const [sales, accounting, ...invoicePages] = await Promise.all([
+  const [sales, accounting, summary, ...invoicePages] = await Promise.all([
     tryRead(ctx, "/sales/overview"),
     tryRead(ctx, P + "/accounting/summary"),
+    readDashboard(ctx),
     ...INVOICE_SOURCES.map((source) => tryRead(ctx, P + "/invoices?source=" + source + "&limit=1")),
   ]);
   const { h, t, fmt, measured, facts } = x;
@@ -387,20 +458,21 @@ async function dashboard(ctx, x) {
   const invoices = INVOICE_SOURCES.map((name, i) => {
     const r = invoicePages[i];
     const meta = r?.meta?.business;
-    const complete = r?.page?.next_cursor === null && Array.isArray(r?.data) && !meta?.reason;
-    const why = r ? meta?.reason || "invoice_total_missing" : "source_unavailable";
     const invoice = Array.isArray(r?.data) ? r.data[0] : null;
-    return h("li", {}, h("strong", { text: t("obchod.tab." + name) }), " ",
-      measured(complete ? r.data.length : null, meta, fmt.num, complete ? undefined : why),
-      invoice ? facts([
+    return h("li", {}, h("strong", { text: t("obchod.tab." + name) }), invoice ? [
+      h("p", { class: "ob-note", text: t("obchod.invoice.latest") }), facts([
         ["obchod.col.number", measured(invoice.number, meta)],
         ["obchod.col.date", measured(invoice.issue_date, meta, (value) => x.cell("d", value, invoice))],
-      ]) : null);
+      ]),
+    ] : h("span", {}, " ", measured(null, meta, undefined, r ? undefined : "source_unavailable")));
   });
+  const archiveNotes = ctx.has("sales.title") && sales?.data?.areas
+    ? (await import("../sales/sales.js")).salesArchiveNotes(ctx, sales.data.areas) : [];
   return [
-    facts(rows),
-    h("h3", { class: "ob-sec", text: t("obchod.view.invoices") }), h("ul", { class: "ob-list" }, ...invoices),
+    facts(rows), ...archiveNotes,
+    x.sec("obchod.view.invoices"), h("ul", { class: "ob-list" }, ...invoices),
     h("h3", { class: "ob-sec", text: t("obchod.view.economy") }), ...accountingSummary(x, accounting, true),
+    dashboardSummary(ctx, x, summary),
   ];
 }
 

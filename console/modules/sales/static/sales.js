@@ -52,6 +52,22 @@ function code(ctx, group, value) {
   return Object.hasOwn(LEVEL, value) ? ctx.ui.glyph(LEVEL[value], label) : label;
 }
 
+export function salesArchiveNotes({ fmt, h, has, t }, areas) {
+  if (!Array.isArray(areas)) return [];
+  return areas.flatMap((area) => {
+    if (area?.state !== "archive") return [];
+    const key = "sales.area." + area.area;
+    if (!has(key)) return [];
+    const date = typeof area.stopped_at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(area.stopped_at)
+      ? fmt.date(area.stopped_at) : null;
+    const ceo = area.stop_reason === "ceo_decision";
+    const note = date
+      ? t(ceo ? "sales.archive_note_ceo" : "sales.archive_note", { date })
+      : t(ceo ? "sales.archive_note_ceo_undated" : "sales.archive_note_undated");
+    return [h("p", { class: "sa-note" }, h("strong", { text: t(key) }), " · ", note)];
+  });
+}
+
 async function branches(ctx) {
   try {
     const res = await ctx.api("/sales/branches");

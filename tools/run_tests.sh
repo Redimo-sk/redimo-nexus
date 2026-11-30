@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-# Tests that need no database: public tree check, design package, console, core module loader, page script syntax.
+# Tests that need no database: public tree check, design package, console, and core module loader.
 # The schema test (db/tests/run_schema_test.sh) and the PKI test need MariaDB or openssl and run separately.
-# Usage: tools/run_tests.sh [--deny-file FILE]     (exit 0 = all green)
+# Usage with Node.js 22: tools/run_tests.sh [--deny-file FILE]     (exit 0 = all green)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -30,13 +30,20 @@ step "attribution (ADDITIONAL-TERMS.md)"
 run python3 -B console/tests/test_attribution.py
 step "core module loader"
 run python3 -B core/tests/test_modules.py
-step "page script syntax"
-if command -v node >/dev/null 2>&1; then
-  tmp="$(mktemp -d)"; cp console/static/app.js "$tmp/app.mjs"
-  run node --check "$tmp/app.mjs"
-  rm -f "$tmp/app.mjs"; rmdir "$tmp"
+step "Obchod console checks"
+run python3 -B core/tests/check_obchod_console.py "$ROOT"
+step "Sales console checks"
+run python3 -B core/tests/check_sales_console.py "$ROOT"
+step "Node.js 22 runtime"
+if node_version="$(node --version 2>/dev/null)" && [[ "$node_version" == v22.* ]]; then
+  echo "   $node_version"
+  step "page script syntax"
+  run node --input-type=module --check < console/static/app.js
+  step "console module tests"
+  run node --experimental-vm-modules --test console/modules/*/tests/*.test.mjs
 else
-  echo "   skipped: node is not installed"
+  echo "   FAILED: Node.js 22 is required (found ${node_version:-no node executable})"
+  fail=1
 fi
 [ "$fail" -eq 0 ] && echo "ALL GREEN" || echo "SOME TESTS FAILED"
 exit "$fail"

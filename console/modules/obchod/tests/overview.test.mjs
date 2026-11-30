@@ -18,6 +18,16 @@ const staleAt = "2026-11-30T08:00:00Z";
 const waitingAt = "2026-11-30T12:01:00Z";
 const unknownSource = "unmapped-fixture-source";
 const unknownReason = "unmapped_fixture_reason";
+const invoiceDate = "2026-11-27";
+const dashboardPath = "/obchod/dashboard";
+const dashboardAsOf = "2026-11-29T12:00:00Z";
+const dashboardMeasuredAt = "2026-11-30T12:02:00Z";
+const dashboardBlocks = {
+  turnover: { ytd_upper: "7314.28", limit_year: "49790.00", pct_upper: 14.7 },
+  deadlines: { due_14d: 17, overdue: 3 },
+  invoices_overdue: { count: 2413 },
+};
+const dashboardAlert = { code: "invoices_overdue", severity: "warning", count: 3761 };
 
 class Element {
   constructor(tag, attributes = {}) {
@@ -78,8 +88,12 @@ function response(data, source, measuredAt, freshness, reason) {
   return { data, meta: { business: business(source, measuredAt, freshness, reason) } };
 }
 
+function dashboardResponse(status, blocks = dashboardBlocks, alerts = [dashboardAlert]) {
+  return response({ status, as_of: dashboardAsOf, blocks, alerts }, "synthetic", dashboardMeasuredAt, "fresh");
+}
+
 function fixture() {
-  const peppol = response([{ number: "Synthetic invoice" }], "synthetic", staleAt, "stale");
+  const peppol = response([{ number: "Synthetic invoice", issue_date: invoiceDate }], "synthetic", staleAt, "stale");
   peppol.page = { next_cursor: "opaque-fixture-cursor" };
   const portal = response([], "waiting", waitingAt, "fresh", "waiting_for_source");
   portal.page = { next_cursor: null };
@@ -88,6 +102,7 @@ function fixture() {
       { area: "offers", total: 7, state: "live", ...business("synthetic", olderAt, "unverified_24h") },
       { area: "orders", total: null, state: "unavailable", ...business(unknownSource, null, "unknown", unknownReason) },
     ] }, "overview", checkedAt, "fresh")],
+    [dashboardPath, dashboardResponse("ok")],
     ["/obchod/invoices?source=peppol&limit=1", peppol],
     ["/obchod/invoices?source=portal&limit=1", portal],
     ["/obchod/accounting/summary", response({
@@ -202,11 +217,12 @@ test("the manifest and registered views expose five ordered Obchod destinations 
   ]);
   const registered = await loadConsole({});
   assert.deepEqual(Object.keys(registered.get("obchod").views), obchod.views.map(({ id }) => id));
+  assert.deepEqual(obchod.api_prefixes, ["/api/v1/obchod", "/api/v1/sales"]);
   assert.deepEqual(sales.views, []);
 });
 
 for (const locale of locales) {
-  test(`${locale}: the dashboard shows the four areas with their source measurements`, async () => {
+  test(`${locale}: the dashboard shows the four areas and the new summary with source measurements`, async () => {
     const replies = fixture();
     const { ctx, calls } = await mockConsole(locale, replies);
     const box = await renderView(ctx, "overview");
@@ -214,6 +230,7 @@ for (const locale of locales) {
     assert.equal(box.find((node) => node.tag === "nav").length, 0);
     assert.deepEqual(calls.sort(), [...replies.keys()].sort());
     const offers = box.find((node) => node.tag === "div" && node.children[0]?.tag === "dt" && node.children[0].text === ctx.t("obchod.view.offers"))[0];
+    assert.ok(offers, box.text);
     assert.ok(offers.children[1].text.startsWith(ctx.fmt.num(7)), offers.text);
     assert.ok(box.text.includes(ctx.fmt.money("6600.00", "EUR")), box.text);
     for (const key of ["offers", "orders", "invoices", "economy"]) {
@@ -227,13 +244,26 @@ for (const locale of locales) {
     assert.ok(box.find((node) => node.tag === "time" && node.attributes.datetime === waitingAt).length, box.text);
     assert.ok(box.text.includes(ctx.t("obchod.code.source.synthetic")), box.text);
     assert.ok(box.text.includes(ctx.t("obchod.other")), box.text);
-    assert.ok(box.text.includes(ctx.t("obchod.reason.invoice_total_missing")), box.text);
+    const peppol = box.find((node) => node.tag === "li" && node.text.includes(ctx.t("obchod.tab.peppol")))[0];
+    assert.ok(peppol, box.text);
+    assert.ok(peppol.text.includes(ctx.t("obchod.invoice.latest")), peppol.text);
+    assert.ok(peppol.text.includes("Synthetic invoice"), peppol.text);
+    assert.ok(peppol.find((node) => node.tag === "time" && node.attributes.datetime === invoiceDate).length, peppol.text);
     const portal = box.find((node) => node.tag === "li" && node.text.includes(ctx.t("obchod.tab.portal")))[0];
     assert.ok(portal.text.includes(ctx.t("obchod.reason.waiting_for_source")), portal.text);
     assert.ok(!portal.find((node) => node.children.includes(ctx.fmt.num(0))).length, portal.text);
     assert.ok(box.text.includes(unknownSource) && !box.text.includes(unknownReason), box.text);
     assert.ok(box.find((node) => node.attributes.title?.includes(unknownReason)).length, unknownReason);
     assert.ok(!box.text.includes("opaque-fixture-cursor"), box.text);
+    for (const key of ["title", "status.ok", "turnover", "deadlines", "invoices_overdue", "alerts", "alert.invoices_overdue", "severity.warning"]) {
+      assert.ok(box.text.includes(ctx.t(`obchod.dashboard.${key}`)), box.text);
+    }
+    assert.ok(box.find((node) => node.tag === "time" && node.attributes.datetime === dashboardAsOf).length, box.text);
+    assert.ok(box.find((node) => node.tag === "time" && node.attributes.datetime === dashboardMeasuredAt).length, box.text);
+    assert.ok(box.text.includes(ctx.fmt.money(dashboardBlocks.turnover.ytd_upper, "EUR")), box.text);
+    assert.ok(box.text.includes(ctx.fmt.num(dashboardBlocks.deadlines.due_14d)), box.text);
+    assert.ok(box.text.includes(ctx.fmt.num(dashboardBlocks.invoices_overdue.count)), box.text);
+    assert.ok(box.text.includes(ctx.fmt.num(dashboardAlert.count)), box.text);
   });
 }
 
@@ -244,28 +274,98 @@ test("a failed sales source leaves invoice and accounting data visible", async (
   const box = await renderView(ctx, "overview");
   assert.deepEqual(calls.sort(), [...replies.keys()].sort());
   assert.ok(box.text.includes(ctx.t("obchod.reason.source_unavailable")), box.text);
-  assert.ok(box.text.includes(ctx.t("obchod.reason.invoice_total_missing")), box.text);
+  assert.ok(box.text.includes("Synthetic invoice"), box.text);
   assert.ok(box.text.includes(ctx.fmt.money("6600.00", "EUR")), box.text);
+});
+
+test("the last invoice remains visible without a count when the one-row page has no next cursor", async () => {
+  const replies = fixture();
+  replies.get("/obchod/invoices?source=peppol&limit=1").page.next_cursor = null;
+  const { ctx } = await mockConsole("en", replies);
+  const box = await renderView(ctx, "overview");
+  const peppol = box.find((node) => node.tag === "li" && node.text.includes(ctx.t("obchod.tab.peppol")))[0];
+
+  assert.ok(peppol, box.text);
+  assert.ok(peppol.text.includes("Synthetic invoice"), peppol.text);
+  assert.ok(!peppol.find((node) => node.children.includes(ctx.fmt.num(1))).length, peppol.text);
+});
+
+test("a missing or waiting dashboard source shows the translated waiting state without figures", async () => {
+  const missing = (status) => Object.assign(new Error("dashboard fixture"), { status });
+  for (const reply of [missing(404), missing(501), dashboardResponse("waiting")]) {
+    const replies = fixture();
+    replies.set(dashboardPath, reply);
+    const { ctx, calls } = await mockConsole("sk", replies);
+    const box = await renderView(ctx, "overview");
+
+    assert.ok(calls.includes(dashboardPath), calls);
+    const [summary] = box.find((node) => node.tag === "section" &&
+      node.children.some((child) => child instanceof Element && child.textContent === ctx.t("obchod.dashboard.title")));
+    assert.ok(summary, box.text);
+    assert.ok(summary.text.includes(ctx.t("obchod.dashboard.status.waiting")), summary.text);
+    assert.ok(box.text.includes("Synthetic invoice"), box.text);
+    assert.ok(box.text.includes(ctx.fmt.money("6600.00", "EUR")), box.text);
+    assert.equal(summary.find((node) => node.tag === "time").length, 0);
+    assert.doesNotMatch(summary.text, /\d/u);
+  }
+});
+
+test("a partial dashboard displays available data and a translated fallback for an unfamiliar alert", async () => {
+  const replies = fixture();
+  const alert = { code: "new_fixture_alert", severity: "info", count: 0 };
+  replies.set(dashboardPath, dashboardResponse("partial", { invoices_overdue: dashboardBlocks.invoices_overdue }, [alert]));
+  const { ctx } = await mockConsole("en", replies);
+  const box = await renderView(ctx, "overview");
+
+  assert.ok(box.text.includes(ctx.t("obchod.dashboard.status.partial")), box.text);
+  assert.ok(box.text.includes(ctx.fmt.num(dashboardBlocks.invoices_overdue.count)), box.text);
+  assert.ok(!box.text.includes(ctx.fmt.money(dashboardBlocks.turnover.ytd_upper, "EUR")), box.text);
+  assert.ok(box.text.includes(ctx.t("obchod.dashboard.alert.unknown")), box.text);
+  assert.ok(!box.text.includes(alert.code), box.text);
+});
+
+test("the sales overview preserves archive dates and decision-specific notes", async () => {
+  const replies = fixture();
+  const dated = "2026-11-22";
+  const ignored = "2026-11-23";
+  replies.get("/sales/overview").data.areas = [
+    { area: "opportunities", state: "archive", stopped_at: dated, stop_reason: "ceo_decision" },
+    { area: "clients", state: "archive", stopped_at: dated, stop_reason: "source_stopped" },
+    { area: "contracts", state: "archive", stop_reason: "ceo_decision" },
+    { area: "prices", state: "archive", stop_reason: "source_stopped" },
+    { area: "offers", state: "live", stopped_at: ignored, stop_reason: "ceo_decision" },
+    { area: "orders", state: "waiting", stopped_at: ignored, stop_reason: "source_stopped" },
+  ];
+  const { ctx, calls } = await mockConsole("en", replies);
+  const box = await renderView(ctx, "overview");
+
+  for (const suffix of ["", "_ceo", "_undated", "_ceo_undated"]) {
+    const expected = ctx.t(`sales.archive_note${suffix}`, { date: ctx.fmt.date(dated) });
+    assert.equal(box.find((node) => node.tag === "p" && node.text.endsWith(expected)).length, 1, expected);
+  }
+  assert.ok(!box.text.includes(ctx.fmt.date(ignored)), box.text);
+  assert.equal(calls.filter((path) => path === "/sales/overview").length, 1);
 });
 
 test("a late dashboard response stays out of a newly selected view", async () => {
   const replies = fixture();
-  let finishSales;
-  const sales = replies.get("/sales/overview");
-  replies.set("/sales/overview", new Promise((resolve) => { finishSales = () => resolve(sales); }));
+  let finishDashboard;
+  const dashboard = replies.get(dashboardPath);
+  replies.set(dashboardPath, new Promise((resolve) => { finishDashboard = () => resolve(dashboard); }));
   replies.set("/obchod/invoices?source=peppol", replies.get("/obchod/invoices?source=peppol&limit=1"));
-  const { ctx } = await mockConsole("en", replies);
+  const { ctx, calls } = await mockConsole("en", replies);
   const registered = await loadConsole(ctx);
   const { overview, invoices } = registered.get("obchod").views;
   const box = h("div", {});
 
   const pending = overview.render(box, ctx);
   await invoices.render(box, ctx);
-  finishSales();
+  assert.ok(calls.includes(dashboardPath), calls);
+  finishDashboard();
   await pending;
 
   assert.ok(box.text.includes(ctx.t("obchod.subtitle.invoices")), box.text);
-  assert.ok(!box.text.includes(ctx.t("obchod.view.economy")), box.text);
+  assert.ok(!box.text.includes(ctx.t("obchod.dashboard.title")), box.text);
 });
 
 test("related record actions follow explicit keys and explain missing relationships", async () => {

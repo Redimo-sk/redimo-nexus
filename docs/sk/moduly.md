@@ -66,7 +66,7 @@ Pri štarte sa overí (`Assets._load_module` v `console/nexus_console.py`):
 - `id` sa rovná menu priečinka, skripty a štýly sú v `static/`;
 - každý kľúč katalógu začína `<meno>.`, žiadny kľúč nekoliduje s konzolou ani iným modulom
   a tri katalógy majú rovnaké kľúče (inak konzola nenaštartuje);
-- `api_prefixes` sú pod `/api/v1/<meno-s-pomlckami>`.
+- `api_prefixes` sú pod `/api/v1/<meno-s-pomlckami>`. Obchod uvádza aj `/api/v1/sales` pre zdieľané pohľady modulu Sales.
 
 Skript sa po načítaní zaregistruje cez `window.NexusConsole.register({id, views: {<pohľad>: {render(box, ctx)}}})`.
 `ctx` dáva:

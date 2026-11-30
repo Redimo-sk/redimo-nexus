@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Static checks of the console module sales: the three catalogues carry the same keys and the same placeholders, every key starts with the module
-name, every catalogue key the page script names exists, the filters of the page script equal the filters of the routes, every state, kind, reason
-and area state has a text in every language, and the files of module.json exist. Prints one line per check; exit code 1 on any failure.
+"""Static checks of the Sales library used by Obchod: catalogues and archive notes, table labels, filters against the API,
+module assets and safe DOM/API usage. Prints one line per check; exit code 1 on any failure.
 Usage: check_sales_console.py <repository root>"""
 import json
 import os
@@ -13,6 +12,10 @@ import sys
 
 ROOT = sys.argv[1]
 MOD = os.path.join(ROOT, "console", "modules", "sales")
+sys.path.insert(0, os.path.join(ROOT, "core"))
+from modules.sales import base
+from modules.sales.routes import STATUS_OF
+
 bad = 0
 
 
@@ -28,69 +31,66 @@ def read(*p):
 
 
 cat = {l: json.load(open(os.path.join(MOD, "i18n", l + ".json"), encoding="utf-8")) for l in ("sk", "cs", "en")}
-check("the three catalogues have the same keys", set(cat["sk"]) == set(cat["cs"]) == set(cat["en"]), set(cat["sk"]) ^ set(cat["en"]))
-check("every key starts with the module name", all(k.startswith("sales.") for k in cat["sk"]))
+keys = set.intersection(*(set(messages) for messages in cat.values()))
+check("the three catalogues have the same keys", all(set(messages) == keys for messages in cat.values()),
+      {lang: sorted(set(messages) - keys) for lang, messages in cat.items()})
+check("every key starts with the module name", all(k.startswith("sales.") for messages in cat.values() for k in messages))
 check("no catalogue text is empty", all(v.strip() for l in cat.values() for v in l.values()))
-ph = lambda s: sorted(re.findall(r"\{(\w+)\}", s))
-check("every text has the same placeholders in every language", all(ph(cat["sk"][k]) == ph(cat["cs"][k]) == ph(cat["en"][k]) for k in cat["sk"]),
-      [k for k in cat["sk"] if not ph(cat["sk"][k]) == ph(cat["cs"][k]) == ph(cat["en"][k])])
-check("both archive notes carry the date placeholder", all(ph(cat[l][k]) == ["date"] for l in cat for k in ("sales.archive_note", "sales.archive_note_ceo")))
-check("only the notes of a decision of the CEO name the CEO", all("CEO" not in cat[l][k] for l in cat for k in ("sales.archive_note", "sales.archive_note_undated"))
-      and all("CEO" in cat[l][k] for l in cat for k in ("sales.archive_note_ceo", "sales.archive_note_ceo_undated")))
+
+
+def placeholders(text):
+    return sorted(re.findall(r"\{(\w+)\}", text))
+
+
+different = sorted(k for k in keys if not placeholders(cat["sk"][k]) == placeholders(cat["cs"][k]) == placeholders(cat["en"][k]))
+check("every text has the same placeholders in every language", not different, different)
+archive_keys = {"sales.archive_note", "sales.archive_note_ceo", "sales.archive_note_undated", "sales.archive_note_ceo_undated"}
+check("all four archive notes exist in every catalogue", archive_keys <= keys, sorted(archive_keys - keys))
+check("the archive notes with a date require exactly that placeholder",
+      all(placeholders(messages.get(k, "")) == ([] if k.endswith("_undated") else ["date"])
+          for messages in cat.values() for k in archive_keys))
+check("only the notes of a decision of the CEO name the CEO",
+      all(("CEO" in messages.get(k, "")) == ("_ceo" in k) for messages in cat.values() for k in archive_keys))
+
 src = read("console", "modules", "sales", "static", "sales.js")
-used = set(re.findall(r"""["'](sales\.[a-z0-9_.]+)["']""", src))
-used |= {"sales.col." + m for m in re.findall(r"""\["[a-z_0-9]+", "([a-z_0-9]+)", "[a-z$]{1,2}(?::[a-z]+)?"\]""", src)}
-missing = sorted(k for k in used if not k.endswith(".") and k not in cat["sk"])
+used = set(re.findall(r"""["'](sales\.[a-z0-9_.-]+)["']""", src))
+columns = re.findall(r'\[(?:"[a-z0-9_]+"|null), "([a-z0-9_]+)"(?:, "(?:[a-z]+|code:[a-z]+)")?\]', src)
+check("record table columns are found", bool(columns))
+used |= {"sales.col." + name for name in columns}
+used |= {"sales.filter." + name for name in re.findall(r'\bselect\("([a-z_]+)"', src)}
+missing = sorted(k for k in used if not k.endswith(".") and k not in keys)
 check("every catalogue key the script names exists", not missing, missing)
 
-routes_src = read("core", "modules", "sales", "routes.py")
+status_block = re.search(r"const STATUS = \{(.*?)\n\};", src, re.S)
+filters = {k: tuple(re.findall(r'"([a-z_]+)"', v)) for k, v in re.findall(r"(\w+): \[([^\]]*)\]", status_block.group(1))} if status_block else {}
+check("the page script declares filters for offers and orders", set(filters) == {"offer", "order"}, sorted(filters))
+for group, area in (("offer", "offers"), ("order", "orders")):
+    vals = STATUS_OF.get(area, ())
+    check("route filter found for %s" % group, bool(vals), area)
+    check("the %s filter of the page script equals the filter of the route" % group, filters.get(group) == vals, (filters.get(group), vals))
+    required = {"sales.action." + group} | {"sales.code.%s.%s" % (group, value) for value in vals}
+    check("every %s status and its detail action have a text" % group, required <= keys, sorted(required - keys))
 
-
-def route_text(name):
-    m = re.search(r'\("%s",(.*?)(?=\n    \("sales\.|\n\]\n)' % re.escape(name), routes_src, re.S)
-    return m.group(1) if m else ""
-
-
-def route_list(name, param):
-    m = re.search(r'"%s": \("list:([a-z_|]+)"' % param, route_text(name))
-    return m.group(1).split("|") if m else None
-
-
-# the groups of codes shown through codeText(group, value) and the filters the page script offers
-GROUPS = {"client": ("sales.clients", "status"), "opp": ("sales.opportunities", "status"), "offer": ("sales.offers", "status"), "order": ("sales.orders", "status"),
-          "contract": ("sales.contracts", "status"), "kind": ("sales.clients", "kind"), "ckind": ("sales.contracts", "kind"), "tkind": ("sales.templates", "kind")}
-for group, (route, param) in GROUPS.items():
-    vals = route_list(route, param)
-    check("route filter found for %s" % group, bool(vals), route)
-    if not vals:
-        continue
-    absent = [c for c in vals if "sales.code.%s.%s" % (group, c) not in cat["sk"]]
-    check("every %s code of the routes has a text" % group, not absent, absent)
-    block = {"status": "STATUS", "kind": "KINDS"}[param]
-    m = re.search(r"const %s = \{(.*?)\n\};" % block, src, re.S)
-    js = {k: re.findall(r'"([a-z_]+)"', v) for k, v in re.findall(r"(\w+): \[([^\]]*)\]", m.group(1))} if m else {}
-    check("the %s filter of the page script equals the filter of the route" % group, js.get(group) == vals, (js.get(group), vals))
-
-base_src = read("core", "modules", "sales", "base.py")
-states = re.search(r"AREA_STATES = \(([^)]*)\)", base_src)
-states = re.findall(r'"([a-z_]+)"', states.group(1)) + ["unconfigured"] if states else []
-check("archive is a state of an area", "archive" in states, states)
-check("every state of an area has a text", all("sales.code.state." + s in cat["sk"] for s in states), states)
-reasons = re.findall(r'"([a-z_]+)"', re.search(r"REASONS = frozenset\(\((.*?)\)\)", base_src, re.S).group(1)) + ["unspecified"]
-check("every reason has a text", all("sales.reason." + r in cat["sk"] for r in reasons), reasons)
-areas = re.findall(r'^    "([a-z]+)": \(', base_src, re.M)
-check("every area has a name", bool(areas) and all("sales.area." + a in cat["sk"] for a in areas), areas)
-stops = re.findall(r'"([a-z_]+)"', re.search(r"STOP_REASONS = frozenset\(\((.*?)\)\)", base_src, re.S).group(1))
-check("the page script names the reason of the stop that names the CEO, and the adapters may report it", "ceo_decision" in stops and 'stop_reason === "ceo_decision"' in src, stops)
+check("archive is a state of an area", "archive" in base.AREA_STATES, base.AREA_STATES)
+reasons = {"sales.reason." + reason for reason in base.REASONS | {"unspecified"}}
+check("every reason has a text", reasons <= keys, sorted(reasons - keys))
+areas = {"sales.area." + area for area in base.MODULES}
+check("every area has a name", bool(areas) and areas <= keys, sorted(areas - keys))
+check("the archive helper uses the stop reason the adapters may report",
+      "ceo_decision" in base.STOP_REASONS and 'stop_reason === "ceo_decision"' in src, base.STOP_REASONS)
+obchod = read("console", "modules", "obchod", "static", "obchod.js")
+check("the Obchod overview calls the Sales archive helper",
+      "export function salesArchiveNotes(" in src and bool(re.search(r"\bsalesArchiveNotes\(", obchod)))
 
 mj = json.load(open(os.path.join(MOD, "module.json"), encoding="utf-8"))
 check("module.json: id equals the folder, files exist", mj["id"] == "sales" and all(os.path.isfile(os.path.join(MOD, "static", f)) for f in mj["scripts"] + mj["styles"]))
-check("module.json: view titles exist in the catalogue", all(v["title_key"] in cat["sk"] for v in mj["views"]) and mj["title_key"] in cat["sk"])
+check("module.json: Sales is a library with a translated title and without standalone views or scripts",
+      mj["title_key"] in keys and mj["views"] == [] and mj["scripts"] == [])
 check("module.json: the API prefix is the module's", mj["api_prefixes"] == ["/api/v1/sales"])
-check("the page script has no innerHTML, eval or inline handler", not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|document\.write", src))
+check("the page script has no HTML parsing or code evaluation", not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|eval\(|new Function|document\.write", src))
 check("the page script makes no request but through ctx.api", not re.search(r"\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket", src))
 check("the page script has no fixed date and names no source or decision", not re.search(r"\b20[0-9]{2}-[0-9]{2}-[0-9]{2}\b|[Ss]cout|(?<!ceo_)decision", src))
-check("the opportunities show skills and never an agent, a summary or an external id", "skills" in src and not re.search(r"assigned_agent|summary|raw_payload|external_id", src))
+check("the page script mentions no agent, summary, raw payload or external id", not re.search(r"assigned_agent|summary|raw_payload|external_id", src))
 css = read("console", "modules", "sales", "static", "sales.css")
 check("the style sheet takes colours only from the theme tokens", not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(", css))
 print("console module checks failed: %d" % bad)

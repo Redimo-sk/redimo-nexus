@@ -199,6 +199,14 @@ class ConsoleTest(unittest.TestCase):
                 self.assertNotIn(marker, html)
             self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)[^>]*>", "no inline script")
 
+    def test_obchod_declares_its_shared_sales_api(self):
+        cfg, problems = self._load(dict(self.cfg_obj, modules=["obchod", "sales"]))
+        self.assertEqual(problems, [])
+        assets = nc.Assets(cfg)
+        obchod = next(module for module in assets.modules if module["id"] == "obchod")
+        self.assertEqual(obchod["api_prefixes"], ["/api/v1/obchod", "/api/v1/sales"])
+        self.assertIn("modules/sales/sales.js", assets.files)
+
     def test_catalogues_match(self):
         cats = {}
         for loc in ("sk", "cs", "en"):

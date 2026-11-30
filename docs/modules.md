@@ -99,7 +99,7 @@ Rules checked at start (`Assets._load_module` in `console/nexus_console.py`):
 - `id` equals the folder name; scripts and styles exist in `static/`.
 - Every catalogue key starts with `<name>.`, no key collides with the console or another module,
   and the three catalogues have the same keys (the console refuses to start otherwise).
-- `api_prefixes` lie under `/api/v1/<name-with-hyphens>`.
+- `api_prefixes` lie under `/api/v1/<name-with-hyphens>`. Obchod also declares `/api/v1/sales` for its shared Sales views.
 
 The script registers the module once it is loaded:
 

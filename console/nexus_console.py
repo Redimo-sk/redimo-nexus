@@ -315,6 +315,9 @@ class Assets:
                           "milestone": str(v.get("milestone", "M1"))[:4]})
         api = [p for p in m.get("api_prefixes", [])]
         for p in api:
+            # Obchod renders offers and orders using the shared Sales module.
+            if name == "obchod" and p == "/api/v1/sales":
+                continue
             if not re.fullmatch(r"/api/v1/%s(/.*)?" % re.escape(name.replace("_", "-")), str(p)):
                 raise ConfigError("module %s: api prefix %s is outside /api/v1/%s/" % (name, p, name.replace("_", "-")))
         for loc in self.cfg["locales"]:

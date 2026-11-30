@@ -14,5 +14,5 @@
   {"id": "projects", "title_key": "obchod.view.projects", "milestone": "M1", "nav": "nexus/projekty"},
   {"id": "mail", "title_key": "obchod.view.mail", "milestone": "M1", "nav": "e-maily/prehlad"}
  ],
- "api_prefixes": ["/api/v1/obchod"]
+ "api_prefixes": ["/api/v1/obchod", "/api/v1/sales"]
 }
