@@ -21,28 +21,33 @@
   <div class="rd-header__inner">
     <!--FRAGMENT:brand-->
     <nav class="nx-sections nx-primary" data-i18n-aria="nav.primary" data-nx-primary hidden>
-      <button type="button" class="nx-ctl nx-sections__trigger" aria-expanded="false" aria-controls="nx-primary-links"
-              data-nx-primary-trigger data-i18n="header.menu"></button>
+      <button type="button" class="nx-ctl nx-icon-control nx-sections__trigger" aria-expanded="false" aria-controls="nx-primary-links"
+              data-nx-primary-trigger data-nx-icon="nav.menu" data-i18n-aria="nav.menu"></button>
+      <div class="nx-primary__current" data-nx-primary-current hidden></div>
       <ul id="nx-primary-links" class="nx-sections__list" role="list" data-nx-primary-links></ul>
     </nav>
     <div class="rd-header__toolbar nx-toolbar">
-      <button type="button" class="nx-ctl nx-toolbar__search" data-nx-palette-open aria-keyshortcuts="Control+K /"
-              aria-haspopup="dialog" aria-controls="nx-palette" hidden>
-        <span aria-hidden="true">⌕</span> <span data-i18n="palette.open"></span> <kbd class="nx-kbd" aria-hidden="true">Ctrl+K</kbd>
-      </button>
-      <span class="nx-toolbar__status" data-nx-waiting aria-live="polite" hidden>
-        <span data-i18n="header.waiting"></span><span class="nx-toolbar__count" data-nx-waiting-count hidden></span>
-      </span>
-      <span class="nx-toolbar__status" data-nx-branch hidden>
-        <span class="nx-sr" data-i18n="header.branch"></span> <bdi data-nx-branch-name></bdi>
-      </span>
-      <select class="nx-ctl" data-nx-locale data-i18n-aria="header.language" hidden></select>
-      <select class="nx-ctl" data-nx-theme data-i18n-aria="theme.label" hidden></select>
+      <button type="button" class="nx-ctl nx-icon-control" data-nx-palette-open aria-keyshortcuts="Control+K /"
+              aria-haspopup="dialog" aria-controls="nx-palette" data-nx-icon="nav.search" data-i18n-aria="nav.search" hidden></button>
+      <div class="nx-icon-control nx-toolbar__status" role="group" tabindex="0" data-nx-waiting data-nx-icon="nav.waiting"
+           data-i18n-aria="nav.waiting" aria-describedby="nx-waiting-count" data-nx-nav-count="waiting" hidden>
+        <span class="nx-nav-badge" aria-hidden="true" hidden></span>
+        <span class="nx-sr" id="nx-waiting-count" aria-live="polite" data-nx-count-text></span>
+      </div>
+      <div class="nx-icon-control nx-toolbar__status" role="group" tabindex="0" data-nx-branch data-nx-icon="nav.branch"
+           data-i18n-aria="nav.branch" aria-describedby="nx-branch-full" hidden>
+        <bdi class="nx-nav-code" data-nx-branch-name aria-hidden="true"></bdi>
+        <bdi class="nx-sr" id="nx-branch-full" data-nx-branch-full></bdi>
+      </div>
+      <div class="nx-ctl nx-icon-control nx-nav-select" data-nx-locale-control data-nx-icon="nav.language" hidden>
+        <select class="nx-ctl nx-nav-native-select" data-nx-locale data-i18n-aria="nav.language"></select>
+      </div>
+      <div class="nx-ctl nx-icon-control nx-nav-select" data-nx-theme-control data-nx-icon="nav.theme" hidden>
+        <select class="nx-ctl nx-nav-native-select" data-nx-theme data-i18n-aria="nav.theme"></select>
+      </div>
       <div class="rd-header__toolbar-item nx-user" data-nx-user hidden>
-        <button type="button" class="nx-ctl nx-user__trigger" aria-expanded="false" aria-controls="nx-account-panel"
-                data-nx-account-trigger data-i18n="header.account">
-          Účet
-        </button>
+        <button type="button" class="nx-ctl nx-icon-control nx-user__trigger" aria-expanded="false" aria-controls="nx-account-panel"
+                data-nx-account-trigger data-nx-icon="nav.account" data-i18n-aria="nav.account"></button>
         <div id="nx-account-panel" class="nx-disclosure nx-account-panel" data-nx-account-panel hidden>
           <a class="nx-ctl" data-nx-my-account data-i18n="header.my_account" hidden>Môj účet</a>
           <form method="post" action="{{BASE}}logout" class="nx-user__logout" data-nx-logout>

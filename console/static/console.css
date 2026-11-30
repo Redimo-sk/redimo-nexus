@@ -85,9 +85,6 @@ body.nx-page {
 
 .nx-header .rd-header__inner { flex-wrap: wrap; gap: var(--nx-gap); }
 .rd-header__toolbar.nx-toolbar { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
-.nx-toolbar .nx-ctl { padding-inline: .6rem; }
-.nx-toolbar__status { padding-inline: .35rem; }
-.nx-toolbar__count { margin-inline-start: .35em; font-weight: 600; font-variant-numeric: tabular-nums; }
 [data-nx-branch-name] { display: inline-block; max-inline-size: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .nx-user { position: relative; }
 .nx-user[hidden], .nx-toolbar [hidden], .nx-sections[hidden], .nx-sections [hidden] { display: none; }
@@ -96,14 +93,14 @@ body.nx-page {
 .nx-account-panel .nx-ctl { display: flex; width: 100%; box-sizing: border-box; white-space: nowrap; }
 .nx-account-panel .nx-ctl[hidden] { display: none; }
 
-.nx-primary { position: relative; }
+.nx-primary { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.nx-primary__current { display: none; }
 .nx-secondary {
   box-sizing: border-box;
   max-width: 101rem;
   margin-inline: auto;
   padding: 4px clamp(1rem, 4.2vw, 4.65rem) 8px;
 }
-.nx-home-icon { font-size: 1.45em; line-height: 1; }
 .nx-sections__list {
   display: flex;
   flex-wrap: wrap;
@@ -139,12 +136,10 @@ body.nx-page {
     border-radius: var(--rd-radius-sm, 8px);
     box-shadow: var(--rd-elevation-md, none);
   }
-  .nx-primary .nx-sections__list .nx-ctl { display: flex; }
+  .nx-primary .nx-sections__list .nx-icon-control { display: flex; }
 }
 @media (max-width: 839px) {
-  .nx-secondary { padding-inline: clamp(.5rem, 3vw, 1rem); overflow-x: auto; }
-  .nx-secondary .nx-sections__list { width: max-content; flex-wrap: nowrap; padding: 4px; }
-  .nx-toolbar__search .nx-kbd { display: none; }
+  .nx-secondary { padding-inline: clamp(.5rem, 3vw, 1rem); }
 }
 
 .nx-ctl, .nx-btn {
@@ -165,6 +160,100 @@ body.nx-page {
 }
 .nx-btn--primary { background: var(--rd-accent, LinkText); color: var(--rd-on-accent, Canvas); border-color: transparent; }
 .nx-ctl[aria-pressed="true"], .nx-ctl[aria-current="page"] { background: var(--rd-accent-light, Highlight); border-color: var(--nx-accent); font-weight: 600; }
+
+.nx-icon-control {
+  position: relative;
+  box-sizing: border-box;
+  min-height: var(--nx-target);
+  min-width: var(--nx-target);
+  padding-inline: 8px;
+  color: var(--nx-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.nx-icon-control[hidden] { display: none; }
+.nx-icon-control[aria-current="page"] {
+  border-block-end-width: 3px;
+  padding-block-start: 2px;
+}
+.nx-icon-control:focus-visible,
+.nx-nav-select:focus-within {
+  z-index: 1;
+  outline: var(--rd-focus-ring-width, 3px) solid var(--nx-focus);
+  outline-offset: var(--rd-focus-ring-offset, 2px);
+}
+.nx-nav-icon { flex: none; width: 20px; height: 20px; color: inherit; }
+.nx-nav-current-label { display: none; }
+.nx-nav-code, .nx-nav-badge { font-weight: 600; font-variant-numeric: tabular-nums; }
+.nx-nav-badge {
+  min-inline-size: 1.5em;
+  padding-inline: .25em;
+  border-radius: var(--rd-radius-pill, 999px);
+  background: var(--nx-text);
+  color: var(--nx-surface);
+  font-size: .75rem;
+  line-height: 1.5;
+  text-align: center;
+}
+.nx-nav-select > .nx-nav-native-select {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  opacity: 0;
+}
+.nx-nav-tooltip {
+  display: none;
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  z-index: 51;
+  box-sizing: border-box;
+  inline-size: max-content;
+  max-inline-size: min(17rem, calc(50vw - 1rem));
+  padding: .25em .6em;
+  border: 1px solid var(--nx-line-strong);
+  border-radius: var(--rd-radius-sm, 8px);
+  background: var(--rd-surface-elevated, var(--nx-surface));
+  color: var(--nx-text);
+  font-size: .875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.nx-toolbar .nx-nav-tooltip { inset-inline: auto 0; }
+.nx-sections__trigger > .nx-nav-tooltip {
+  inset-block-start: 0;
+  inset-inline: 100% auto;
+}
+.nx-user__trigger > .nx-nav-tooltip {
+  inset-block-start: 0;
+  inset-inline: auto 100%;
+}
+[data-nx-tooltip-align] > .nx-nav-tooltip { inset-block-start: 100%; }
+[data-nx-tooltip-align="start"] > .nx-nav-tooltip { inset-inline: 0 auto; }
+[data-nx-tooltip-align="end"] > .nx-nav-tooltip { inset-inline: auto 0; }
+.nx-icon-control:not([data-nx-tooltip-dismissed]):focus-visible > .nx-nav-tooltip,
+.nx-nav-select:not([data-nx-tooltip-dismissed]):focus-within > .nx-nav-tooltip { display: block; }
+
+@media (any-hover: hover) {
+  .nx-icon-control:hover { z-index: 2; }
+  .nx-icon-control:not([data-nx-tooltip-dismissed]):hover > .nx-nav-tooltip { display: block; }
+}
+
+@media (pointer: coarse) {
+  .nx-icon-control[aria-current="page"] > .nx-nav-current-label {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (pointer: coarse) and (max-width: 1100px) {
+  .nx-primary:has(> .nx-sections__list[hidden]) > .nx-primary__current:not([hidden]) { display: block; }
+}
 
 .nx-linkbtn {
   background: none;

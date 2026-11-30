@@ -21,6 +21,8 @@ Parts under other licenses
 - Graphics of the REDIMO theme (console/static/theme/redimo/assets/) and the REDIMO design
   manual: CC BY 4.0, LICENSES/CC-BY-4.0.txt.
   Attribution: "REDIMO design manual – Ing. Mgr. Milan Pleško – REDIMO".
+- The console navigation sprite includes Lucide sun and Feather-derived moon and monitor
+  artwork from the pinned theme. The sprite carries the ISC and MIT copyright notices.
 - Fonts Inter, Manrope and Instrument Sans (console/static/theme/redimo/fonts/):
   SIL Open Font License 1.1, LICENSES/OFL-1.1.txt; copyright lines of the font authors in
   REUSE.toml and next to the files.

@@ -126,6 +126,42 @@ NAVIGATION = {
 }
 NAV_ITEMS = frozenset(f"{agenda}/{slug}" for agenda, items in NAVIGATION.items() for slug in items)
 NAV_ROUTES = frozenset(f"{item}/" for item in (*NAVIGATION, *NAV_ITEMS))
+NAV_SPRITE = "static/theme/redimo/navigation.svg"  # Shared outlines for both theme packages.
+NAV_ICONS = {
+    "nav.home": "home", "nexus": "nexus", "obchod": "bag", "e-maily": "mail",
+    "nav.client_zone": "users", "nav.admin": "settings",
+    "nexus/prehlad": "home",
+    "nexus/rozhovory-a-ulohy": "chat-check",
+    "nexus/organizacia": "tree",
+    "nexus/zariadenia": "monitor",
+    "nexus/projekty": "folder",
+    "nexus/schopnosti": "puzzle",
+    "nexus/limity-a-platby": "gauge",
+    "nexus/pamat-a-znalosti": "book",
+    "nexus/zasady-a-pravidla": "scales",
+    "nexus/kvalita-a-sulad": "badge-check",
+    "nexus/bezpecnost": "shield",
+    "nexus/prevadzka": "wrench",
+    "obchod/prehlad": "home",
+    "obchod/klienti": "users",
+    "obchod/prilezitosti": "target",
+    "obchod/ponuky": "file-star",
+    "obchod/objednavky-a-zmluvy": "file-signature",
+    "obchod/faktury": "receipt",
+    "obchod/cenniky-a-sablony": "tag",
+    "obchod/ekonomika-a-dane": "chart",
+    "obchod/marketing": "megaphone",
+    "obchod/pravo": "paragraph",
+    "e-maily/prehlad": "home",
+    "e-maily/dorucene": "inbox",
+    "e-maily/na-schvalenie": "circle-check",
+    "e-maily/odoslane": "send",
+    "e-maily/koncepty": "pencil",
+    "e-maily/ucty-a-odosielatelia": "mail-user",
+    "e-maily/pravidla": "list-filter",
+    "nav.search": "search", "nav.waiting": "bell", "nav.branch": "branch", "nav.language": "language",
+    "nav.theme": "theme", "nav.account": "user", "nav.menu": "menu",
+}
 
 
 def norm_ip(value):
@@ -307,7 +343,7 @@ class Assets:
             "version": CONSOLE_VERSION, "release": os.environ.get("NEXUS_RELEASE", "dev")[:40],
             "base_path": cfg["base_path"], "locales": cfg["locales"], "default_locale": cfg["default_locale"],
             "theme": self.theme["name"], "modules": self.modules, "attribution": ATTRIBUTION,
-            "navigation": NAVIGATION,
+            "navigation": NAVIGATION, "nav_icons": NAV_ICONS, "nav_sprite": NAV_SPRITE,
             "links": {k: links[k] for k in IDENTITY_LINKS if k in links},
             "source_url": cfg.get("source_url", ""), "license": "AGPL-3.0-only",
             "refresh_s": int(cfg.get("refresh_s", 60)), "milestone": "M1"}
@@ -973,20 +1009,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         css = "".join('<link rel="stylesheet" href="%s%s">' % (a.bp, u) for u in a.assets.theme["styles"])
         meta = '<meta http-equiv="refresh" content="0;url=%s">' % esc(refresh) if refresh else ""
         links = '<p><a class="nx-btn" href="%s">%s</a></p>' % (esc(refresh or a.bp), esc(back))
+        script = ""
         if navigation:
             items = []
             for item in navigation:
                 key = item["key"]
                 label = esc(cat.get(key, key))
-                content = '<span aria-hidden="true">⌂</span>' if key == "nav.home" else label
-                items.append('<li><a href="%s" data-i18n="%s" aria-label="%s">%s</a></li>' %
-                             (esc(item["href"]), esc(key), label, content))
-            links = '<nav aria-label="%s"><ul>%s</ul></nav>' % (esc(cat.get("nav.primary", "")), "".join(items))
-        html = ('<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                icon = a.bp + NAV_SPRITE + "#" + NAV_ICONS[item.get("agenda", key)]
+                items.append('<li><a class="nx-ctl nx-icon-control" href="%s" data-i18n-aria="%s" aria-label="%s">'
+                             '<svg class="nx-nav-icon" aria-hidden="true" focusable="false"><use href="%s"></use></svg>'
+                             '<span class="nx-nav-tooltip" role="tooltip">%s</span></a></li>' %
+                             (esc(item["href"]), esc(key), label, esc(icon), label))
+            links = '<nav class="nx-sections nx-message-nav" aria-label="%s"><ul class="nx-sections__list" role="list">%s</ul></nav>' % (
+                esc(cat.get("nav.primary", "")), "".join(items))
+            script = '<script type="module" src="%sstatic/app.js"></script>' % a.bp
+        html = ('<!doctype html><html lang="%s" data-nx-theme-package="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                 '%s<title>REDIMO Nexus</title>%s<link rel="stylesheet" href="%sstatic/console.css"></head>'
                 '<body class="nx-page"><main class="nx-message"><h1>REDIMO Nexus</h1><p>%s</p>%s</main>'
-                '<footer class="nx-attribution"><p class="nx-attribution__text">%s</p></footer></body></html>') % (
-                    esc(a.cfg["default_locale"]), meta, css, a.bp, esc(text), links, esc(ATTRIBUTION))
+                '<footer class="nx-attribution"><p class="nx-attribution__text">%s</p></footer>%s</body></html>') % (
+                    esc(a.cfg["default_locale"]), esc(a.assets.theme["name"]), meta, css, a.bp, esc(text), links, esc(ATTRIBUTION), script)
         self.send_body(status, html.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
 
     def session_info(self):

@@ -9,7 +9,10 @@ import http.client
 import http.server
 import json
 import os
+from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,6 +20,7 @@ import time
 import unittest
 import urllib.parse
 from unittest import mock
+from xml.etree import ElementTree
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -44,6 +48,7 @@ AGENDA_ITEMS = {
     ),
 }
 NAV_KEYS = ("nav.home", "nav.nexus", "nav.sales", "nav.mail", "nav.client_zone", "nav.admin")
+NAV_TOOLBAR_KEYS = tuple("nav." + item for item in ("search", "waiting", "branch", "language", "theme", "account", "menu"))
 PORTAL_LINKS = {
     "home_url": "https://id.example.org/zona/",
     "account_url": "https://id.example.org/ucet/",
@@ -131,11 +136,32 @@ class NavigationLinks(HTMLParser):
     def __init__(self):
         super().__init__()
         self.links = []
+        self.details = []
+        self.link = None
+        self.in_tooltip = False
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "a" and attrs.get("data-i18n", "").startswith("nav."):
-            self.links.append((attrs["data-i18n"], attrs["href"]))
+        if tag == "a" and attrs.get("data-i18n-aria", "").startswith("nav."):
+            self.links.append((attrs["data-i18n-aria"], attrs["href"]))
+            self.link = {"attrs": attrs}
+            self.details.append(self.link)
+        elif self.link is not None:
+            if tag in ("svg", "use"):
+                self.link[tag] = attrs
+            if attrs.get("role") == "tooltip":
+                self.link["tooltip"] = ""
+                self.in_tooltip = True
+
+    def handle_data(self, data):
+        if self.in_tooltip:
+            self.link["tooltip"] += data
+
+    def handle_endtag(self, tag):
+        if tag == "span" and self.in_tooltip:
+            self.in_tooltip = False
+        if tag == "a":
+            self.link = None
 
 
 class ConsoleTest(unittest.TestCase):
@@ -345,6 +371,274 @@ class ConsoleTest(unittest.TestCase):
             for marker in ("<!--THEME_", "<!--MODULE_", "<!--FRAGMENT:", "{{BASE}}", "{{THEME}}"):
                 self.assertNotIn(marker, html)
             self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)[^>]*>", "no inline script")
+            self.assertNotRegex(html, r"<style[\s>]|<[^>]+\s(?:style|on[a-z]+)\s*=", "no inline styles or handlers")
+
+    def test_navigation_icons_cover_public_routes_and_use_same_origin_sprite(self):
+        agendas = dict(zip(AGENDA_ITEMS, ("nexus", "bag", "mail")))
+        expected = {"nav.home": "home", "nav.client_zone": "users", "nav.admin": "settings", **agendas}
+        for agenda, icons in {
+            "nexus": ("home", "chat-check", "tree", "monitor", "folder", "puzzle", "gauge",
+                      "book", "scales", "badge-check", "shield", "wrench"),
+            "obchod": ("home", "users", "target", "file-star", "file-signature", "receipt",
+                       "tag", "chart", "megaphone", "paragraph"),
+            "e-maily": ("home", "inbox", "circle-check", "send", "pencil", "mail-user", "list-filter"),
+        }.items():
+            expected.update({f"{agenda}/{item}": icon for item, icon in zip(AGENDA_ITEMS[agenda], icons, strict=True)})
+        expected.update(dict(zip(NAV_TOOLBAR_KEYS, ("search", "bell", "branch", "language", "theme", "user", "menu"),
+                                 strict=True)))
+        sprite_path = "static/theme/redimo/navigation.svg"
+        ns = "{http://www.w3.org/2000/svg}"
+        for theme in ("redimo", "neutral"):
+            with self.subTest(theme=theme), self.with_config(theme=theme):
+                response, data = self.req("GET", "/nexus/config.json")
+                self.assertEqual(response.status, 200)
+                public_config = json.loads(data)
+                self.assertEqual(public_config["nav_icons"], expected)
+                self.assertEqual(public_config["nav_sprite"], sprite_path)
+                response, data = self.req("GET", "/nexus/" + sprite_path)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Type"), "image/svg+xml")
+                sprite = ElementTree.fromstring(data)
+                symbols = [node.attrib["id"] for node in sprite.findall(ns + "symbol")]
+                self.assertEqual(len(symbols), len(set(symbols)))
+                self.assertLessEqual(set(expected.values()) | {"language-sk", "language-cs", "language-en"}, set(symbols))
+                self.assertIn(b'currentColor', data)
+                for node in sprite.iter():
+                    self.assertNotIn(node.tag, {ns + "style", ns + "script", ns + "image", ns + "foreignObject"})
+                    for attr, value in node.attrib.items():
+                        self.assertNotEqual(attr, "style")
+                        if attr in ("fill", "stroke"):
+                            self.assertIn(value, ("none", "currentColor"))
+                        if attr.endswith("href"):
+                            self.assertTrue(value.startswith("#"), value)
+
+    def test_navigation_icon_css_supports_hover_focus_and_current_touch_label(self):
+        css = (Path(ROOT) / "static" / "console.css").read_text(encoding="utf-8")
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        rules = re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+        declarations = dict((selector.strip(), body) for selector, body in rules)
+        target = re.search(r"--nx-target:\s*(\d+)px", css)
+        self.assertIsNotNone(target)
+        self.assertGreaterEqual(int(target[1]), 24)
+        icon_controls = declarations[".nx-icon-control"]
+        for axis in ("width", "height"):
+            self.assertRegex(icon_controls, rf"min-{axis}:\s*var\(--nx-target\)")
+        self.assertTrue(any(":focus-visible" in selector and re.search(r"\boutline:\s*.*var\(", body)
+                            for selector, body in rules))
+        tooltip_rules = [(selector, body) for selector, body in rules if ".nx-nav-tooltip" in selector]
+        self.assertRegex(declarations[".nx-nav-tooltip"], r"display:\s*none")
+        for trigger in (":hover", ":focus-visible"):
+            self.assertTrue(any(trigger in selector and ":not([data-nx-tooltip-dismissed])" in selector
+                                and re.search(r"display:\s*block", body) for selector, body in tooltip_rules), trigger)
+        coarse = re.search(r"@media\s*\(pointer:\s*coarse\)\s*\{(.*?)\n\}", css, flags=re.S)
+        self.assertIsNotNone(coarse)
+        self.assertRegex(coarse[1], r'\[aria-current="page"\]\s*>\s*\.nx-nav-current-label\s*\{\s*display:\s*block')
+        self.assertRegex(declarations[".nx-nav-current-label"], r"display:\s*none")
+        for selector in (".nx-icon-control", ".nx-nav-tooltip", ".nx-nav-badge"):
+            colors = re.findall(r"(?:^|[;\n])\s*(?:background(?:-color)?|color|border-color)\s*:\s*([^;]+)",
+                                declarations[selector])
+            self.assertTrue(colors, selector)
+            for color in colors:
+                self.assertRegex(color, r"^var\(--(?:rd|nx)-", selector)
+
+    def test_toolbar_icon_controls_use_catalogue_labels_and_support_native_selects(self):
+        labelled = {}
+        icons = set()
+
+        class ToolbarControls(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if attrs.get("data-nx-icon", "").startswith("nav."):
+                    icons.add(attrs["data-nx-icon"])
+                key = attrs.get("data-i18n-aria")
+                if key in NAV_TOOLBAR_KEYS:
+                    labelled[key] = (tag, attrs)
+
+        ToolbarControls().feed(self.app.assets.index.decode())
+        self.assertEqual(icons, set(NAV_TOOLBAR_KEYS))
+        self.assertEqual(set(labelled), icons)
+        for key in ("nav.language", "nav.theme"):
+            tag, attrs = labelled[key]
+            self.assertEqual(tag, "select")
+            self.assertIn("nx-nav-native-select", attrs["class"].split())
+        for key in ("nav.waiting", "nav.branch"):
+            _tag, attrs = labelled[key]
+            self.assertEqual(attrs["tabindex"], "0")
+            self.assertIn(f'id="{attrs["aria-describedby"]}"', self.app.assets.index.decode())
+        for key in ("nav.search", "nav.account", "nav.menu"):
+            tag, attrs = labelled[key]
+            self.assertEqual(tag, "button")
+            self.assertEqual(attrs["type"], "button")
+        for key in icons:
+            for cat in self.app.assets.catalog.values():
+                self.assertTrue(cat[key].strip(), key)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required to exercise the browser-free DOM fixture")
+    def test_rendered_navigation_links_in_all_locales(self):
+        # Use the shipped renderer with a small in-memory DOM. Browser layout is checked separately by CSS assertions.
+        source = (Path(ROOT) / "static" / "app.js").read_text(encoding="utf-8")
+        index_selectors = ("primary", "primary-links", "primary-current", "secondary", "secondary-links")
+        cfg, problems = self._load(dict(self.cfg_obj, links=PORTAL_LINKS))
+        self.assertEqual(problems, [])
+        app = nc.App(cfg)
+        config = app.assets.public_config
+        catalogues = app.assets.catalog
+        session = {
+            "authenticated": True,
+            "navigation": app.navigation(ceo=True, admin=True),
+        }
+        fixture = r"""
+class FixtureElement {
+  constructor(tag) {
+    this.tag = tag;
+    this.tagName = tag.toUpperCase();
+    this.attrs = {};
+    this.dataset = {};
+    this.children = [];
+    Object.defineProperty(this, "parentNode", { value: null, writable: true });
+  }
+  append(...children) {
+    for (const child of children) if (child instanceof FixtureElement) child.parentNode = this;
+    this.children.push(...children);
+  }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  setAttribute(key, value) {
+    this.attrs[key] = String(value);
+    if (key.startsWith("data-")) {
+      const property = key.slice(5).replace(/-([a-z])/g, (_, char) => char.toUpperCase());
+      this.dataset[property] = String(value);
+    }
+  }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
+  removeAttribute(key) { delete this.attrs[key]; }
+  addEventListener() {}
+  matches(selector) {
+    if (selector.startsWith(".")) {
+      return (this.className ?? this.attrs.class ?? "").split(" ").includes(selector.slice(1));
+    }
+    if (selector.startsWith("[")) return this.hasAttribute(selector.slice(1, -1));
+    return this.tag === selector;
+  }
+  closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector); }
+  contains(element) { return this === element || (element?.parentNode ? this.contains(element.parentNode) : false); }
+  querySelectorAll(selector) {
+    const elements = this.children.filter((child) => child instanceof FixtureElement);
+    return elements.flatMap((child) =>
+      [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  getClientRects() { return this.fixtureVisible ? [{}] : []; }
+  getBoundingClientRect() { return this.fixtureRect ?? { width: 0 }; }
+}
+globalThis.Node = FixtureElement;
+globalThis.window = { matchMedia: () => ({ matches: false }) };
+const elements = Object.fromEntries(fixtureInput.selectors.map((selector) => {
+  const el = new FixtureElement("ul");
+  el.setAttribute("data-nx-" + selector, "");
+  return ["[data-nx-" + selector + "]", el];
+}));
+const listeners = {};
+globalThis.document = {
+  body: new FixtureElement("body"),
+  documentElement: { clientWidth: 320 },
+  addEventListener: (type, listener) => { listeners[type] = listener; },
+  querySelectorAll: (selector) => Object.values(elements).flatMap(
+    (element) => [...(element.matches(selector) ? [element] : []), ...element.querySelectorAll(selector)]),
+  querySelector: (selector) => elements[selector] ?? null,
+  createElement: (tag) => new FixtureElement(tag),
+  createElementNS: (_namespace, tag) => new FixtureElement(tag),
+  createTextNode: (text) => ({ textContent: text }),
+};
+"""
+        check = r"""
+S.config = fixtureInput.config;
+S.session = fixtureInput.session;
+const rendered = [];
+const waitingCounts = {};
+const waitingBadge = h("span", { class: "nx-nav-badge", "aria-hidden": "true", hidden: true });
+const waitingText = h("span", { "data-nx-count-text": true });
+elements.waiting = h("div", { "data-nx-nav-count": "waiting" }, waitingBadge, waitingText);
+S.waitingCount = 3;
+S.mailCount = 3;
+for (const [locale, catalogue] of Object.entries(fixtureInput.catalogues)) {
+  S.cat = catalogue;
+  S.locale = locale;
+  const pages = ["", ...Object.entries(S.config.navigation).flatMap(
+    ([agenda, items]) => items.map((slug) => agenda + "/" + slug))];
+  for (const page of pages) {
+    renderNavigation(page);
+    rendered.push([locale, page, elements["[data-nx-primary-links]"].children,
+      elements["[data-nx-secondary-links]"].children]);
+  }
+  waitingCounts[locale] = [waitingBadge.textContent, waitingBadge.hidden, waitingText.textContent];
+}
+const control = elements["[data-nx-primary-links]"].querySelector("a");
+const tooltip = control.querySelector(".nx-nav-tooltip");
+tooltip.fixtureVisible = true;
+const event = { key: "Escape", target: control, preventDefault() { this.defaultPrevented = true; } };
+listeners.keydown(event);
+const dismissed = control.hasAttribute("data-nx-tooltip-dismissed");
+tooltip.fixtureRect = { left: -20, right: 80, width: 100 };
+listeners.focusin({ target: control });
+const reset = !control.hasAttribute("data-nx-tooltip-dismissed");
+const leftEdge = control.getAttribute("data-nx-tooltip-align");
+tooltip.fixtureRect = { left: 280, right: 380, width: 100 };
+listeners.pointerover({ target: control });
+const rightEdge = control.getAttribute("data-nx-tooltip-align");
+console.log(JSON.stringify({ rendered, waitingCounts, dismissed, reset, leftEdge, rightEdge,
+  prevented: event.defaultPrevented }));
+"""
+        inputs = {"selectors": index_selectors, "config": config, "catalogues": catalogues, "session": session}
+        script = "const fixtureInput = " + json.dumps(inputs) + ";\n" + fixture
+        script += source.replace("import.meta.url", '"https://console.example.org/nexus/static/app.js"') + check
+        proc = subprocess.run(["node", "--input-type=module"], input=script, text=True, capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        results = json.loads(proc.stdout)
+        self.assertTrue(results["dismissed"])
+        self.assertTrue(results["reset"])
+        self.assertTrue(results["prevented"])
+        self.assertEqual((results["leftEdge"], results["rightEdge"]), ("start", "end"))
+        count_text = {locale: cat["nav.count." + ("other" if locale == "en" else "few")].replace("{n}", "3")
+                      for locale, cat in catalogues.items()}
+        self.assertEqual(results["waitingCounts"], {loc: ["3", False, label] for loc, label in count_text.items()})
+        for locale, page, primary, secondary in results["rendered"]:
+            agenda = page.partition("/")[0]
+            primary_expectations = [(row["key"], row.get("agenda", row["key"]), row["href"],
+                                     not row["external"] and (row["key"] == "nav.home" if not agenda else row.get("agenda") == agenda))
+                                    for row in session["navigation"]]
+            secondary_expectations = [(f"nav.{agenda}.{slug}", f"{agenda}/{slug}", f"/nexus/{agenda}/{slug}/",
+                                       page == f"{agenda}/{slug}") for slug in AGENDA_ITEMS.get(agenda, ())]
+            for items, expected in ((primary, primary_expectations), (secondary, secondary_expectations)):
+                self.assertEqual(len(items), len(expected), (locale, page))
+                for entry, (key, route, href, current) in zip(items, expected, strict=True):
+                    with self.subTest(locale=locale, page=page, key=key):
+                        link, = entry["children"]
+                        self.assertEqual(link["tag"], "a")
+                        label = catalogues[locale][key]
+                        self.assertEqual(link["attrs"]["aria-label"], label)
+                        self.assertEqual(link["attrs"]["href"], href)
+                        self.assertEqual(link["attrs"].get("aria-current"), "page" if current else None)
+                        self.assertNotIn("title", link["attrs"])
+                        self.assertNotIn("textContent", link)
+                        icon = next(child for child in link["children"] if child["tag"] == "svg")
+                        self.assertEqual(icon["attrs"]["aria-hidden"], "true")
+                        self.assertEqual(icon["children"][0]["attrs"]["href"],
+                                         f"/nexus/{config['nav_sprite']}#{config['nav_icons'][route]}")
+                        tooltip = next(child for child in link["children"] if child.get("attrs", {}).get("role") == "tooltip")
+                        self.assertEqual(tooltip["textContent"], label)
+                        if current:
+                            touch = next(child for child in link["children"] if child.get("className") == "nx-nav-current-label")
+                            self.assertEqual(touch["textContent"], label)
+                            self.assertEqual(touch["attrs"]["aria-hidden"], "true")
+                        if key in ("nav.mail", "nav.e-maily.na-schvalenie"):
+                            badge = next(child for child in link["children"] if child.get("className") == "nx-nav-badge")
+                            count = next(child for child in link["children"] if "data-nx-count-text" in child.get("attrs", {}))
+                            self.assertEqual(badge["textContent"], "3")
+                            self.assertFalse(badge["hidden"])
+                            self.assertEqual(badge["attrs"]["aria-hidden"], "true")
+                            self.assertEqual(count["textContent"], count_text[locale])
+                            self.assertEqual(link["attrs"]["aria-describedby"], count["attrs"]["id"])
 
     def test_catalogues_match(self):
         cats = {}
@@ -353,7 +647,7 @@ class ConsoleTest(unittest.TestCase):
                 cats[loc] = json.load(f)
         self.assertEqual(set(cats["sk"]), set(cats["cs"]))
         self.assertEqual(set(cats["sk"]), set(cats["en"]))
-        nav_keys = set(NAV_KEYS) | {f"nav.{agenda}.{item}" for agenda, items in AGENDA_ITEMS.items() for item in items}
+        nav_keys = set(NAV_KEYS + NAV_TOOLBAR_KEYS) | {f"nav.{agenda}.{item}" for agenda, items in AGENDA_ITEMS.items() for item in items}
         for loc, c in cats.items():
             self.assertEqual(sorted(key for key in nav_keys if not c.get(key, "").strip()), [], loc)
             for k, v in c.items():
@@ -505,6 +799,14 @@ class ConsoleTest(unittest.TestCase):
                             parser = NavigationLinks()
                             parser.feed(body.decode())
                             self.assertEqual(parser.links, portal + (expected[-1:] if admin else []))
+                            catalogue = nc.TlsHandler.app.assets.catalog[self.cfg_obj.get("default_locale", "sk")]
+                            for key, link in zip((key for key, _href in parser.links), parser.details, strict=True):
+                                self.assertEqual(link["attrs"]["aria-label"], catalogue[key])
+                                self.assertEqual(link["tooltip"], catalogue[key])
+                                self.assertEqual(link["svg"]["aria-hidden"], "true")
+                                sprite = "/nexus/static/theme/redimo/navigation.svg"
+                                symbol = {"nav.home": "home", "nav.client_zone": "users", "nav.admin": "settings"}[key]
+                                self.assertEqual(link["use"]["href"], f"{sprite}#{symbol}")
                             response, _ = self.req("GET", "/nexus/api/v1/summary", {"X-Nexus-Console": "1"})
                             self.assertEqual(response.status, 401)
 

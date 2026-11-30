@@ -72,6 +72,8 @@ Manifest pri štarte overuje `Assets._load_module` v `console/nexus_console.py`.
 - `api_prefixes` sú pod `/api/v1/<meno-s-pomlckami>`.
 
 Názvy položiek navigácie poskytuje konzola pod kľúčmi `nav.<agenda>.<slug>` v SK, CS a EN.
+Ikonu každej adresy `<agenda>/<slug>` priraďuje konzola v tabuľke `NAV_ICONS` v súbore
+`console/nexus_console.py`. Modul v poli `nav` určuje adresu stránky.
 Každá agenda sa otvorí na stránke `prehlad`. Každá stránka má vlastnú adresu, napríklad
 `/nexus/obchod/objednavky-a-zmluvy/` pri `base_path` nastavenom na `/nexus/`. Stránka bez pohľadu
 zobrazí oznam „Pripravuje sa“.

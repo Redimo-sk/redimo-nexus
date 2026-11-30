@@ -105,6 +105,8 @@ Example `module.json` for the Orders and contracts page
 - `api_prefixes` lie under `/api/v1/<name-with-hyphens>`.
 
 The console provides the navigation labels through `nav.<agenda>.<slug>` in SK, CS and EN.
+It assigns the navigation icon for each `<agenda>/<slug>` in `NAV_ICONS` in
+`console/nexus_console.py`. Modules only provide the page address in `nav`.
 Each agenda opens with its `prehlad` page. Each page has a URL such as
 `/nexus/obchod/objednavky-a-zmluvy/` when `base_path` is `/nexus/`. A page without a view
 displays an under-construction message.

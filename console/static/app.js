@@ -38,7 +38,7 @@ const S = {
   devices: null, projects: null, skills: null, seats: null, selected: null, summaryEtag: null, summary: null,
   coreDownSince: null, lastOk: null, timer: null, backoff: 0, filters: new Set(), open: new Set(), modules: new Map(),
   detailToken: 0, routeToken: 0, refreshingSummary: false, showSummary: false, activeModule: null,
-  waitingCount: null, waitingRequest: null, sessionRequest: null,
+  waitingCount: null, waitingRequest: null, mailCount: null, mailRequest: null, sessionRequest: null,
 };
 
 // ------------------------------------------------------------------ small helpers
@@ -292,6 +292,7 @@ async function signedOut(session) {
   S.routeToken += 1;
   S.detailToken += 1;
   S.showSummary = false;
+  S.waitingCount = S.mailCount = null;
   window.clearTimeout(S.timer);
   $("[data-nx-palette][open]")?.close();
   showSignedOut();
@@ -333,6 +334,50 @@ function pickLocale() {
   return S.config.default_locale;
 }
 
+function navIcon(id) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "nx-nav-icon");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", BASE + S.config.nav_sprite + "#" + id);
+  svg.append(use);
+  return svg;
+}
+
+function navTooltip(key) {
+  return h("span", { class: "nx-nav-tooltip", role: "tooltip", "data-i18n": key, text: t(key) });
+}
+
+function setupNavTooltips() {
+  const selector = ".nx-icon-control";
+  const reset = (event) => {
+    const control = event.target.closest(selector);
+    if (!control || control.contains(event.relatedTarget)) return;
+    control.removeAttribute("data-nx-tooltip-dismissed");
+    control.removeAttribute("data-nx-tooltip-align");
+    const rect = $(".nx-nav-tooltip", control)?.getBoundingClientRect();
+    if (!rect?.width) return;
+    if (rect.left < 0) control.setAttribute("data-nx-tooltip-align", "start");
+    else if (rect.right > document.documentElement.clientWidth) control.setAttribute("data-nx-tooltip-align", "end");
+  };
+  document.addEventListener("pointerover", reset);
+  document.addEventListener("focusin", reset);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || $("dialog[open]")) return;
+    let dismissed = false;
+    for (const control of $$(selector)) {
+      const tooltip = $(".nx-nav-tooltip", control);
+      if (tooltip?.getClientRects().length) {
+        control.setAttribute("data-nx-tooltip-dismissed", "");
+        dismissed = true;
+      }
+    }
+    if (dismissed && event.target.tagName !== "SELECT") event.preventDefault();
+  });
+}
+
 // The primary navigation is always expanded on a wide screen.
 function setupDisclosure(root, trigger, panel, mobile) {
   const canClose = () => !mobile || mobile.matches;
@@ -369,6 +414,11 @@ function setupDisclosure(root, trigger, panel, mobile) {
 }
 
 function setupHeader() {
+  for (const control of $$("[data-nx-icon]")) {
+    const key = control.dataset.nxIcon;
+    control.prepend(navIcon(S.config.nav_icons[key]));
+    control.append(navTooltip(key));
+  }
   const accountLink = $("[data-nx-my-account]");
   if (S.config.links.account_url) {
     accountLink.href = S.config.links.account_url;
@@ -385,6 +435,11 @@ function setupHeader() {
   });
 
   const locale = $("[data-nx-locale]");
+  const localeControl = $("[data-nx-locale-control]");
+  const languageIcon = () => {
+    const id = S.config.nav_icons["nav.language"];
+    $(".nx-nav-icon", localeControl).replaceWith(navIcon(["sk", "cs", "en"].includes(S.locale) ? id + "-" + S.locale : id));
+  };
   const theme = $("[data-nx-theme]");
   const themes = ["system", "light", "dark", "hc"];
   const system = window.matchMedia("(prefers-color-scheme: dark)");
@@ -400,6 +455,7 @@ function setupHeader() {
   };
   locale.replaceChildren(...S.config.locales.map((loc) => h("option", { value: loc, lang: loc, text: t("language." + loc) })));
   locale.value = S.locale;
+  languageIcon();
   locale.addEventListener("change", async () => {
     locale.disabled = true;
     try {
@@ -407,8 +463,9 @@ function setupHeader() {
       try { localStorage.setItem(LS_LOCALE, S.locale); } catch { /* storage unavailable */ }
       applyStaticTexts();
       setBrandLink();
+      languageIcon();
       themeOptions();
-      renderWaitingCount();
+      renderNavigationCounts();
       renderBar(S.summary);
       aboutFacts();
       applyRoute();
@@ -480,10 +537,18 @@ function moduleViews() {
   }));
 }
 
-function renderWaitingCount() {
-  const count = $("[data-nx-waiting-count]");
-  count.hidden = S.waitingCount == null;
-  count.textContent = fmt.num(S.waitingCount);
+function renderNavigationCounts() {
+  const plural = new Intl.PluralRules(S.locale);
+  for (const control of $$("[data-nx-nav-count]")) {
+    const value = control.dataset.nxNavCount === "waiting" ? S.waitingCount : S.mailCount;
+    const badge = $(".nx-nav-badge", control);
+    const formatted = fmt.num(value);
+    badge.hidden = value == null;
+    badge.textContent = formatted ?? "";
+    const description = $("[data-nx-count-text]", control);
+    const text = value == null ? "" : t("nav.count." + plural.select(value), { n: formatted });
+    if (description.textContent !== text) description.textContent = text;
+  }
 }
 
 function refreshWaitingCount() {
@@ -492,7 +557,18 @@ function refreshWaitingCount() {
   S.waitingRequest = Promise.resolve().then(() => overview.waitingCount(moduleContext()))
     .then((count) => { S.waitingCount = S.session?.authenticated && Number.isSafeInteger(count) && count >= 0 ? count : null; })
     .catch(() => { S.waitingCount = null; })
-    .finally(() => { S.waitingRequest = null; renderWaitingCount(); });
+    .finally(() => { S.waitingRequest = null; renderNavigationCounts(); });
+}
+
+function refreshMailCount() {
+  if (!S.config.modules.some(({ id }) => id === "obchod") || S.mailRequest) return;
+  S.mailRequest = api("/obchod/mail/health")
+    .then(({ data }) => {
+      const count = data?.queue?.pending_approval;
+      S.mailCount = S.session?.authenticated && Number.isSafeInteger(count) && count >= 0 ? count : null;
+    })
+    .catch(() => { S.mailCount = null; })
+    .finally(() => { S.mailRequest = null; renderNavigationCounts(); });
 }
 
 // ------------------------------------------------------------------ bar
@@ -533,6 +609,7 @@ async function refreshSummary() {
   window.clearTimeout(S.timer);
   if (document.hidden || !S.session?.authenticated) return;
   refreshWaitingCount();
+  refreshMailCount();
   refreshNavigationSession();
   const schedule = () => {
     S.timer = window.setTimeout(refreshSummary, (S.backoff || S.config.refresh_s || 60) * 1000);
@@ -1254,35 +1331,41 @@ function defaultView(page, views) {
   return views.find((v) => v.nav === page) ?? views.find((v) => v.page === page);
 }
 
+function navigationLink({ key, href, external, address = key }, current, suffix = "") {
+  const count = address === "e-maily" ? "mail" : address === "e-maily/na-schvalenie" ? "approval" : null;
+  const description = count ? "nx-nav-count-" + count + suffix : null;
+  return h("a", {
+    class: "nx-ctl nx-icon-control", href, "data-nx-route": !external,
+    "aria-current": current ? "page" : null, "aria-label": t(key),
+    "data-nx-nav-count": count, "aria-describedby": description,
+  }, navIcon(S.config.nav_icons[address]),
+  count && h("span", { class: "nx-nav-badge", "aria-hidden": "true", hidden: true }),
+  count && h("span", { class: "nx-sr", id: description, "data-nx-count-text": true }),
+  current && h("span", { class: "nx-nav-current-label", "aria-hidden": "true", text: t(key) }), navTooltip(key));
+}
+
 function renderNavigation(page = null) {
   const agenda = page?.split("/")[0];
   const primary = $("[data-nx-primary-links]");
   const secondary = $("[data-nx-secondary-links]");
+  const preview = $("[data-nx-primary-current]");
   const active = document.activeElement;
-  const focusedList = active?.matches("a") && [primary, secondary].find((list) => list.contains(active));
+  const focusedList = active?.matches("a") && [primary, secondary, preview].find((list) => list.contains(active));
   const entries = S.session?.navigation || [];
-  primary.replaceChildren(...entries.map(({ key, href, external, agenda: entryAgenda }) => {
-    const current = !external && (key === "nav.home" ? page === "" : agenda === entryAgenda);
-    const icon = key === "nav.home";
-    return h("li", {}, h("a", {
-      class: "nx-ctl", href, "data-nx-route": !external, "aria-current": current ? "page" : null,
-      "aria-label": icon ? t(key) : null, title: icon ? t(key) : null,
-    }, icon ? h("span", { class: "nx-home-icon", "aria-hidden": "true", text: "⌂" }) : t(key)));
-  }));
+  const current = entries.find((entry) => !entry.external && (entry.key === "nav.home" ? page === "" : agenda === entry.agenda));
+  const primaryLink = (entry, suffix) => navigationLink({ ...entry, address: entry.agenda ?? entry.key }, entry === current, suffix);
+  primary.replaceChildren(...entries.map((entry) => h("li", {}, primaryLink(entry))));
+  preview.replaceChildren(...(current ? [primaryLink(current, "-preview")] : []));
+  preview.hidden = !current;
   $("[data-nx-primary]").hidden = !entries.length;
   const slugs = S.config.navigation[agenda] || [];
   secondary.replaceChildren(...slugs.map((slug) => {
     const target = agenda + "/" + slug;
-    return h("li", {}, h("a", {
-      class: "nx-ctl", href: pageHref(target), "data-nx-route": true, "aria-current": target === page ? "page" : null,
-      text: t("nav." + agenda + "." + slug),
-    }));
+    return h("li", {}, navigationLink({ key: "nav." + agenda + "." + slug, href: pageHref(target), address: target }, target === page));
   }));
   $("[data-nx-secondary]").hidden = !slugs.length;
+  renderNavigationCounts();
   if (focusedList) $$("a", focusedList).find((link) => link.href === active.href)?.focus({ preventScroll: true });
-  if (window.matchMedia("(max-width: 839px)").matches) {
-    $("[aria-current='page']", secondary)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
 }
 
 function pageHref(page, params) {
@@ -1899,7 +1982,7 @@ function refreshNavigationSession() {
 function showSignedOut() {
   document.body.dataset.nxState = "signedout";
   $("[data-nx-signin]").hidden = false;
-  for (const selector of ["bar", "work", "mobilenav", "palette-open", "waiting", "branch", "locale", "theme", "user"]) {
+  for (const selector of ["bar", "work", "mobilenav", "palette-open", "waiting", "branch", "locale-control", "theme-control", "user"]) {
     $("[data-nx-" + selector + "]").hidden = true;
   }
   renderNavigation();
@@ -1944,12 +2027,14 @@ async function boot() {
     return;
   }
   document.body.dataset.nxState = "ready";
-  for (const selector of ["work", "palette-open", "waiting", "locale", "theme", "user"]) {
+  for (const selector of ["work", "palette-open", "waiting", "locale-control", "theme-control", "user"]) {
     $("[data-nx-" + selector + "]").hidden = false;
   }
   const { branch } = S.config;
   if (branch) {
-    $("[data-nx-branch-name]").textContent = branch;
+    const characters = Array.from(branch);
+    $("[data-nx-branch-name]").textContent = characters.length > 8 ? characters.slice(0, 8).join("") + "…" : branch;
+    $("[data-nx-branch-full]").textContent = branch;
     $("[data-nx-branch]").hidden = false;
   }
   $("[data-nx-logout] input[name=csrf]").value = sess.csrf;
@@ -1969,4 +2054,5 @@ async function boot() {
   if (!S.showSummary) refreshSummary();
 }
 
-boot();
+setupNavTooltips();
+if (document.body.hasAttribute("data-nx-state")) boot();

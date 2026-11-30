@@ -13,7 +13,8 @@ The tool takes, without redrawing anything:
 - two fragments of the reference page's header: the brand link and the theme switch.
 It writes manifest.json with the revision, the source path and sha256 of every source file, the sha256 of every
 written file and the transformation applied. Running it again on the same input gives the same output, so a test
-can prove that the package equals production.
+can prove that the package equals production. Console-specific extensions live beside the package and are listed
+separately from the production manifest.
 
 Usage: pin_design.py --site DIR --revision SHA40 [--page pravne/reklamacny-poriadok/index.html] --out console/static/theme/redimo
        pin_design.py --verify --out console/static/theme/redimo     (hashes of the written files against the manifest)
@@ -33,6 +34,7 @@ WANTED_SCRIPTS = (("theme-init.js", re.compile(r"^/scripts/theme-init\.js$"), "h
                   ("theme-toggle.js", re.compile(r"^/_astro/ThemeToggle\.astro_astro_type_script_index_0_lang\.[A-Za-z0-9_\-]+\.js$"), "body"),
                   ("header.js", re.compile(r"^/_astro/Header\.astro_astro_type_script_index_0_lang\.[A-Za-z0-9_\-]+\.js$"), "body"))
 FONT_LICENSES = (("OFL-InstrumentSans.txt", "obraz/redimo-vyvoj/pismo/OFL-InstrumentSans.txt"),)
+CONSOLE_EXTENSIONS = {"navigation.svg"}
 
 
 def sha(data):
@@ -169,7 +171,7 @@ def verify(a):
         if got != e["sha256"]:
             bad += 1
             print("MISMATCH %s" % e["path"])
-    listed = {e["path"] for e in m["files"]} | {"manifest.json", "theme.json"}
+    listed = {e["path"] for e in m["files"]} | {"manifest.json", "theme.json"} | CONSOLE_EXTENSIONS
     for d, _, names in os.walk(a.out):
         for n in names:
             rel = os.path.relpath(os.path.join(d, n), a.out).replace(os.sep, "/")
