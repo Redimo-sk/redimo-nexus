@@ -108,6 +108,24 @@ class TlsSetupError(Exception):
 
 # ------------------------------------------------------------------ configuration
 
+CLIENT_HEADER = "X-Nexus-Client"
+
+
+def norm_ip(value):
+    """One IP address in a single canonical form (an IPv4-mapped IPv6 address as IPv4), or None.
+    No zone index, no network, no surrounding text."""
+    v = str(value)
+    if "%" in v or "/" in v:
+        return None
+    try:
+        ip = ipaddress.ip_address(v)
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
 def load_config(path):
     with open(path, encoding="utf-8") as f:
         c = json.load(f)
@@ -136,6 +154,13 @@ def load_config(path):
                 problems.append("origins: %s is not https" % o)
             if u.path not in ("", "/") or u.query or u.fragment or not u.hostname:
                 problems.append("origins: %s must be scheme://host[:port] only" % o)
+    tp = c.setdefault("trusted_proxies", [])
+    if not isinstance(tp, list):
+        problems.append("trusted_proxies must be a list of single IP addresses")
+    else:
+        for p in tp:
+            if norm_ip(p) is None:
+                problems.append("trusted_proxies: %s is not a single IP address" % p)
     o = c.get("oidc", {})
     for k in ("issuer", "client_id", "required_role"):
         if not o.get(k):
@@ -530,6 +555,8 @@ class App:
         self.oidc = Oidc(cfg["oidc"])
         self.sessions = Sessions(cfg["session"])
         self.origins = [o.rstrip("/") for o in cfg["origins"]]
+        # reverse proxies whose X-Nexus-Client header names the browser's address (exact addresses only)
+        self.trusted_proxies = frozenset(norm_ip(p) for p in cfg.get("trusted_proxies", []))
         self.core = cfg["core"]["base_url"].rstrip("/")
         self.core_ctx = ssl.create_default_context(cafile=cfg["core"].get("ca_file") or None)
         self.cookie = cfg.get("cookie_name", "nexus_session")
@@ -595,6 +622,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         if self.is_tls() or a.cfg.get("behind_tls_proxy"):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
+
+    def client_ip(self):
+        """The address the sign-in limit counts. It is the connection's peer, unless the peer is one of the configured
+        trusted proxies: then it is the single address that proxy put in X-Nexus-Client. From any other peer the
+        header is ignored. None when a trusted proxy sent no valid address, which means the proxy is misconfigured."""
+        peer = norm_ip(self.client_address[0]) if self.client_address else None
+        if peer is None or peer not in self.app.trusted_proxies:
+            return peer or ""
+        vals = self.headers.get_all(CLIENT_HEADER) or []
+        if len(vals) != 1:
+            return None
+        return norm_ip(vals[0])
 
     def is_tls(self):
         return isinstance(self.connection, ssl.SSLSocket)
@@ -762,12 +801,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         origin = a.origin_of(self.headers, self.is_tls())
         if origin is None:
             return self.error_json(400, "invalid_request", "unknown origin")
+        client = self.client_ip()
+        if client is None:
+            log("warning", "proxy_client_missing")
+            return self.error_json(400, "invalid_request", "the proxy did not name the client")
         try:
             meta = a.oidc.metadata()
         except Exception as e:
             log("warning", "discovery_failed", error=type(e).__name__)
             return self.error_json(503, "dependency_down", "identity provider unreachable")
-        got = a.sessions.new_login(origin, a.bp, self.client_address[0] if self.client_address else "")
+        got = a.sessions.new_login(origin, a.bp, client)
         if got is None:
             log("warning", "login_states_full")
             return self.error_json(429, "rate_limited", "too many sign-ins in progress, try again in a few minutes")

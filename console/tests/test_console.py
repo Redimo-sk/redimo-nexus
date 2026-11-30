@@ -391,6 +391,70 @@ class ConsoleTest(unittest.TestCase):
             pending.clear()
             pending.update(saved)
 
+    def _login_client(self, headers=None):
+        """One sign-in start; returns the status and the client the new sign-in state was counted for."""
+        before = set(self.app.sessions.pending)
+        r, _ = self.req("GET", "/nexus/login", headers)
+        new = [v for k, v in self.app.sessions.pending.items() if k not in before]
+        return r.status, (new[0]["client"] if new else None)
+
+    def test_client_header_is_ignored_without_a_trusted_proxy(self):
+        pending = self.app.sessions.pending
+        saved = dict(pending)
+        try:
+            pending.clear()
+            st, client = self._login_client({"X-Nexus-Client": "192.0.2.50"})
+            self.assertEqual((st, client), (302, "127.0.0.1"), "an untrusted peer cannot choose its address")
+        finally:
+            pending.clear()
+            pending.update(saved)
+
+    def test_trusted_proxy_names_the_client(self):
+        pending = self.app.sessions.pending
+        saved, saved_tp = dict(pending), self.app.trusted_proxies
+        self.app.trusted_proxies = frozenset({"127.0.0.1"})
+        try:
+            pending.clear()
+            self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.50"}), (302, "192.0.2.50"))
+            self.assertEqual(self._login_client({"X-Nexus-Client": "::ffff:192.0.2.9"}), (302, "192.0.2.9"))
+            self.assertEqual(self._login_client({"X-Nexus-Client": "2001:DB8::1"}), (302, "2001:db8::1"))
+            pending.clear()
+            for _ in range(nc.Sessions.MAX_PENDING_PER_CLIENT):
+                self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.60"})[0], 302)
+            self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.60"})[0], 429, "the limit counts per client")
+            self.assertEqual(self._login_client({"X-Nexus-Client": "192.0.2.61"}), (302, "192.0.2.61"),
+                             "another client behind the same proxy can still sign in")
+            pending.clear()
+            for bad in ({}, {"X-Nexus-Client": "999.1.1.1"}, {"X-Nexus-Client": "192.0.2.0/24"},
+                        {"X-Nexus-Client": "fe80::1%lo"}, {"X-Nexus-Client": "192.0.2.5, 192.0.2.6"},
+                        {"X-Nexus-Client": ""}):
+                self.assertEqual(self._login_client(bad), (400, None), bad)
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.putrequest("GET", "/nexus/login", skip_host=True)
+            c.putheader("Host", "127.0.0.1:%d" % self.port)
+            c.putheader("X-Nexus-Client", "192.0.2.5")
+            c.putheader("X-Nexus-Client", "192.0.2.6")
+            c.endheaders()
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.status, 400, "two client headers are refused")
+            self.assertEqual(len(pending), 0)
+        finally:
+            self.app.trusted_proxies = saved_tp
+            pending.clear()
+            pending.update(saved)
+
+    def test_trusted_proxies_are_single_addresses(self):
+        for bad in (["192.0.2.0/24"], ["proxy.example.org"], ["fe80::1%eth0"], "192.0.2.1", [""]):
+            _, problems = self._load(dict(self.cfg_obj, trusted_proxies=bad))
+            self.assertTrue(any("trusted_proxies" in p for p in problems), bad)
+        cfg, problems = self._load(dict(self.cfg_obj, trusted_proxies=["192.0.2.1", "2001:db8::2"]))
+        self.assertEqual(problems, [])
+        self.assertEqual(nc.App(cfg).trusted_proxies, frozenset({"192.0.2.1", "2001:db8::2"}))
+        cfg, problems = self._load(self.cfg_obj)
+        self.assertEqual((problems, cfg["trusted_proxies"]), ([], []), "default: no proxy is trusted")
+
     def test_wrong_audience_is_refused(self):
         FakeIdp.aud = ["something-else"]
         try:
