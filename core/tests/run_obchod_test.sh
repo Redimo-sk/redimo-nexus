@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Module obchod of the Core API against a throwaway MariaDB without network. Three instances of the core with the synthetic adapter (normal,
 # one that leaks on purpose, one with a tight request budget). Tokens come from a test key set made now; nothing leaves this host.
 # A private layer (folder core/private, when it exists) is tested by its own runner in the private repository, which reuses these checks.

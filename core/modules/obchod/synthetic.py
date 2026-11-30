@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Adapter with invented data (example.org, 192.0.2.0/24, invented names). It is the reference of the interface: the console
 can be built against it, and the tests of every real adapter compare their answers with its shape. With the option
 "leak_test" it deliberately returns forbidden keys and unmasked values so the tests can prove the core removes them."""

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Unit tests of the core module loader (docs/modules.md). No database: only route registration and the OpenAPI text."""
 import importlib
 import json

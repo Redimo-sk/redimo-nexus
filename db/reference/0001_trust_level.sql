@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Nexus reference data 0001: trust levels D0-D4. Safe to run repeatedly.
 USE nexus;
 INSERT INTO trust_level (code, name, memory_write, may_create_tasks, production_tools, description) VALUES

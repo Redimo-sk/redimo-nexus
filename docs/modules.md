@@ -27,6 +27,7 @@ module itself, for modules that need more than the listed helpers.
 ```python
 # core/modules/demo_shop.py
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 
 def routes(api):
     def summary(ctx):

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Contract of the answers: the keys every row (or document) of a route must carry. Used by the tests of every adapter,
 so a new adapter cannot drift from the interface. A row carries exactly these keys: the route drops every other key (masking.conform), so the interface grows only by a key added here."""
 

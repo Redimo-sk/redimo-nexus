@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Route table of the module obchod (business read areas; all GET, role D1, addresses under /obchod). Handlers are generic: they call the operation of the
 adapter that the configuration names for the module, scrub the answer (masking.scrub) and wrap it like every other route."""
 import datetime as dt

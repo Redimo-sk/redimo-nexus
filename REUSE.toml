@@ -1,5 +1,6 @@
 # Licence of every file that cannot carry its own SPDX header (REUSE specification 3.3).
 # Files with an SPDX header state their licence there; LICENSE and LICENSES/ hold the licence texts.
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md (applies to every file below licensed AGPL-3.0-only).
 version = 1
 
 [[annotations]]

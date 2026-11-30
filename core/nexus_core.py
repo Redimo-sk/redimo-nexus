@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """nexus-core, milestone M1: the read-only Core API /api/v1/ of REDIMO Nexus.
 
 Serves the register in the MariaDB schema `nexus` and a few legacy tables (project checklists, tasks of the old hub,

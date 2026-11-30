@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 //
 // Console module obchod (read only): economy, service payments, invoices, client projects, mail. Rules of the console modules:
 // no HTML strings (DOM nodes only), every text from the catalogue, every value with its time and source, state never by colour alone, GET only.

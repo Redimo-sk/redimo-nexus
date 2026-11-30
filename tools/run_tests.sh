@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Tests that need no database: public tree check, design package, console, core module loader, page script syntax.
 # The schema test (db/tests/run_schema_test.sh) and the PKI test need MariaDB or openssl and run separately.
 # Usage: tools/run_tests.sh [--deny-file FILE]     (exit 0 = all green)

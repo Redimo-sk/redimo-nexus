@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """nexus-console, milestone M1: the web console of REDIMO Nexus.
 
 One page (annex E) served under a base path (default /nexus/). The browser never sees a token: the console signs the

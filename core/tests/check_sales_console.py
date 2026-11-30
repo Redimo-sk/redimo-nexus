@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Static checks of the console module sales: the three catalogues carry the same keys and the same placeholders, every key starts with the module
 name, every catalogue key the page script names exists, the filters of the page script equal the filters of the routes, every state, kind, reason
 and area state has a text in every language, and the files of module.json exist. Prints one line per check; exit code 1 on any failure.

@@ -95,5 +95,34 @@ class Attribution(unittest.TestCase):
                     self.fail("%s: %s { %s }" % (path, selectors.strip(), body.strip()))
 
 
+class TermsNotice(unittest.TestCase):
+    """Section 7: every source file under the additional terms points to them (ADDITIONAL-TERMS.md)."""
+    NOTE = "Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md"
+
+    def test_every_agpl_header_points_to_the_terms(self):
+        checked = 0
+        for path in tracked_files():
+            try:
+                head = read(path).split("\n")[:8]
+            except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+                continue
+            if any("SPDX-License-Identifier: AGPL-3.0-only" in l for l in head) and path != "CONTRIBUTING.md":
+                checked += 1
+                self.assertTrue(any(self.NOTE in l for l in head), path)
+        self.assertGreater(checked, 40)
+
+    def test_licence_text_is_the_official_one(self):
+        import hashlib
+        with open(os.path.join(ROOT, "LICENSE"), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        # https://www.gnu.org/licenses/agpl-3.0.txt, compared byte by byte on 2026-11-30
+        self.assertEqual(digest, "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0")
+
+    def test_files_without_a_header_are_covered(self):
+        self.assertIn("# " + self.NOTE, read("REUSE.toml"))
+        self.assertIn(self.NOTE, read("CONTRIBUTING.md"), "the header contributors copy")
+        self.assertIn("ADDITIONAL-TERMS.md", read("NOTICE"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

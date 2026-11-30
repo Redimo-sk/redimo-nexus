@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Synthetic adapter of the module sales: invented data in the real shape of every route, so the console and the tests work without any real source.
 Names are examples (example.org, "Example ..."); nothing here describes a real client, order or price. The adapter is deterministic: the same call
 always gives the same rows."""

@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Test key set for the nexus-core test: a throwaway identity provider on the loopback interface.
 
 Writes into the given folder: jwks/certs (public keys as served by Keycloak at .../protocol/openid-connect/certs),

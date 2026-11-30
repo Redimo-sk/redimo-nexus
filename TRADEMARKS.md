@@ -11,6 +11,8 @@ Status: draft, to be reviewed by legal counsel before the repository becomes pub
 
 - Keep the attribution "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk" that the
   license requires (see `ADDITIONAL-TERMS.md`).
+- Show "Redimo.sk" as part of that attribution, also as a link to https://redimo.sk, and add
+  "modified by <your name>" to a modified version (see `ADDITIONAL-TERMS.md`).
 - Say truthfully that your work is based on REDIMO Nexus.
 - Run unmodified copies with the REDIMO theme for your own internal use.
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 //
 // Console module sales (read only): the business agenda (clients, opportunities, offers, orders, contracts, price lists).
 // Rules of the console modules: DOM nodes only (no HTML strings), every text from the catalogue, every page of a list with its own time and

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 //
 // Smoke test of the page script of the console module sales, called by run_sales_test.sh. A small fake DOM and a fake console context (the real
 // catalogue of the module, strict: a missing key throws) run every view against the answers of the running test instances of the core

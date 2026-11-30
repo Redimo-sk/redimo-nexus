@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """HTTP checks of the module sales, called by run_sales_test.sh. One line per check (OK/FAIL).
 Usage: test_sales_api.py <work folder> <container name> <core folder>
 Instances: synth (synthetic adapter), leak (synthetic adapter that returns forbidden keys and values on purpose), limit (5 requests a minute),

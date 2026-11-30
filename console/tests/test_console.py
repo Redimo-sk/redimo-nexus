@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Unit tests of nexus-console without network access: a fake identity provider and a fake core run on the loopback
 interface. Only synthetic values (example.org, 127.0.0.1)."""
 import http.client

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Nexus migration 0001: M1 register schema (23 tables, 2 views). No data, no secrets.
 -- Target: MariaDB 10.11 or newer. Tested on MariaDB 10.11.14 with STRICT_TRANS_TABLES, innodb_strict_mode=1, utf8mb4.
 -- Run once on an instance where database `nexus` does not exist yet. Reference rows: db/reference/0001_trust_level.sql.

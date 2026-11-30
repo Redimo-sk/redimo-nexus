@@ -24,6 +24,7 @@ Thank you for helping. A few rules keep the project safe to publish and easy to 
 
        SPDX-License-Identifier: AGPL-3.0-only
        Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+       Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 
    (or your own copyright line next to it for substantial new work).
 

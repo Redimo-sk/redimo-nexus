@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """REDIMO Nexus internal PKI: one CA for the TLS listeners of the Nexus services (annex B.1: every hop is HTTPS).
 
 Private keys are made in memory, go straight into the vault through the vault's own writer and are never printed

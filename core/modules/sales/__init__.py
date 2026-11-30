@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Module `sales` of the Core API: the business agenda (clients, opportunities, offers, orders, contracts, price lists). Read only, role D1.
 
 Switch on with "modules": ["sales"] and a section "module_config": {"sales": {...}} in core.json (docs/sales.md). The module never stores what it

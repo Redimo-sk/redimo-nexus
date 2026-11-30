@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Nexus schema test: runs the migration, the reference data, the valid rows and the rows that must be rejected
 # in a throwaway MariaDB container without network. Data lives in memory only and the container is removed at the end.
 # Usage: run_schema_test.sh [image]     (default image: mariadb:10.11.14; the image must already be present locally)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Route table of the module sales (the business agenda: clients, opportunities, offers, orders, contracts, price lists; all GET, role D1, addresses
 under /sales). Handlers are generic: they call the operation of the adapter that the configuration names for the area, scrub the answer
 (masking.scrub), keep only the keys of the contract (masking.conform) and wrap it like every other route. Two routes are the module's own: the

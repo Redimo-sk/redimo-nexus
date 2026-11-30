@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Generic provider interfaces of the module sales (the business agenda) of the Core API.
 
 An area (clients, opportunities, offers, orders, contracts, prices) is a set of read operations. An adapter implements them for one

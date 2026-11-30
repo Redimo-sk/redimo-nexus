@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Nexus migration 0003: append-only audit log (annex A.4.1). No data, no secrets.
 -- Target: MariaDB 10.11 or newer. Run as the database administrator after 0001 and 0002. Safe to run again.
 -- Not written to the binary log: schema nexus is not replicated (in the reference installation the replica copies only the legacy schema), and DDL on the master

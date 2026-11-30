@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Static checks of the console module obchod: the three catalogues carry the same keys, every key starts with the module name, every
 catalogue key the page script names exists, and the files of module.json exist. Prints one line per check; exit code 1 on any failure.
 Usage: check_obchod_console.py <repository root>"""

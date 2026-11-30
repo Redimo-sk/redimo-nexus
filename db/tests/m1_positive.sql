@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Nexus schema test: valid rows (made-up sample data only). Run after the migration and the reference data.
 USE nexus;
 INSERT INTO person (person_key,display_name,kind,source,created_by) VALUES ('owner','Owner','owner','test','test');

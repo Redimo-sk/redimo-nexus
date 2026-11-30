@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Module `obchod` of the Core API: accounting, payments, invoices, client projects, mail. Read only, role D1.
 
 Switch on with "modules": ["obchod"] and a section "module_config": {"obchod": {...}} in core.json (docs/obchod.md). The module never

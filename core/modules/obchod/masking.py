@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Masking of business data before it leaves the core.
 
 Two lines of defence. Adapters choose the columns they read (nothing outside an allow list is selected), and the core scrubs
