@@ -42,7 +42,9 @@ an unknown area or adapter, and the settings an adapter refuses (`validate(cfg)`
   only the keys of its contract (`shapes.py`) with scalar values.
 - **Metadata come from closed lists.** The source shown is the name of the adapter in the configuration, the reason is one of `base.REASONS`
   (anything else is reported as `unspecified`), times are checked as times. An error of an adapter is answered with a fixed text (503
-  `dependency_down`); only the class of the error goes to the log.
+  `dependency_down`); only the class of the error goes to the log. An adapter whose statistic looked at the newest records only (the source is bigger than its
+  cap) gives the reason `partial_result`: the overview passes it on (the count is then a lower bound) and the console shows it next to the count of a live area;
+  an archive area keeps its archive note in the console, the overview still carries the reason.
 - **Lists** use keyset paging with an opaque cursor (default 50, at most 100 rows), `ETag`, and the module has its own request budget
   (`requests_per_minute`, answered with 429 and `Retry-After`). A position in a cursor is one or two integers or short plain texts. A cursor is
   **bound to the route, the path argument and the filters** it was made for; another list or other filters refuse it (400).

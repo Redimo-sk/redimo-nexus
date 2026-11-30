@@ -53,6 +53,7 @@
  "sales.reason.source_unavailable": "Zdroj je nedostupný",
  "sales.reason.adapter_error": "Chyba adaptéru",
  "sales.reason.time_budget": "Překročen časový rozpočet",
+ "sales.reason.partial_result": "Údaj je částečný: počet vychází jen z nejnovějších záznamů",
  "sales.reason.unspecified": "Důvod není uveden",
  "sales.col.key": "Klíč",
  "sales.col.title": "Název",

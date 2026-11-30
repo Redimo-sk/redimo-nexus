@@ -50,8 +50,9 @@ MODULES = {
 
 # states of an area as the overview reports them (archive: the source no longer collects, what it collected can still be read)
 AREA_STATES = ("live", "waiting", "archive", "unavailable", "unsupported")
-# the reasons an answer may give (a closed list: the core never passes on a free text of an adapter)
-REASONS = frozenset(("waiting_for_source", "source_unavailable", "adapter_error", "time_budget"))
+# the reasons an answer may give (a closed list: the core never passes on a free text of an adapter); partial_result: a statistic that looked at the newest
+# records only because the source is bigger than the cap of the adapter (the count is a lower bound, not the total)
+REASONS = frozenset(("waiting_for_source", "source_unavailable", "adapter_error", "time_budget", "partial_result"))
 # why an archive no longer collects (a closed list: the overview passes on nothing else; ceo_decision lets the console name the decision of the CEO)
 STOP_REASONS = frozenset(("ceo_decision", "source_stopped"))
 

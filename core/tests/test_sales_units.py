@@ -309,6 +309,25 @@ class ArchiveTest(unittest.TestCase):
         finally:
             PKG.ADAPTERS.pop("weird_test", None)
 
+    def test_a_partial_statistic_names_its_reason(self):
+        class Partial(PKG.base.Provider):
+            reason = "partial_result"
+
+            def stats(self, args):
+                return PKG.base.Result({"state": "live", "total": 5001, "partial": True}, None, NC.utcnow(), "x", reason=self.reason)
+
+        PKG.ADAPTERS["partial_test"] = Partial
+        try:
+            s = PKG.Sales(NC, None, {"branches": BRANCHES, "areas": {"clients": {"adapter": "partial_test"}}})
+            e = {a["area"]: a for a in s.overview(Ctx())["areas"]}["clients"]
+            self.assertEqual((e["state"], e["reason"], e["total"]), ("live", "partial_result", 5001))
+            self.assertIn("partial_result", PKG.base.REASONS)
+            Partial.reason = "a_free_text_of_an_adapter"  # a reason outside the closed list is never passed on
+            e = {a["area"]: a for a in s.overview(Ctx())["areas"]}["clients"]
+            self.assertEqual((e["state"], e["reason"], e["total"]), ("live", "unspecified", 5001))
+        finally:
+            PKG.ADAPTERS.pop("partial_test", None)
+
 
 class OpportunityContractTest(unittest.TestCase):
     def test_opportunities_carry_skills_and_no_agent(self):

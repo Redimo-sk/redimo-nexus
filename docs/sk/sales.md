@@ -25,7 +25,9 @@ zdvojený alebo chybný kľúč vetvy, neznáma oblasť či adaptér aj nastaven
   najprv zamaskuje (IPv4, IPv6, masky jadra) a až potom skráti, veľkosť odpovede je ohraničená a riadok si ponechá len kľúče svojej zmluvy
   (`shapes.py`) so skalárnymi hodnotami.
 - **Metadáta len z uzavretých zoznamov:** zdroj je názov adaptéra z konfigurácie, dôvod je jeden z `base.REASONS`, chyba adaptéra sa odpovie pevným
-  textom (503), do logu ide len trieda chyby.
+  textom (503), do logu ide len trieda chyby. Adaptér, ktorého štatistika prezrela len najnovšie záznamy (zdroj je väčší než jeho strop), dá dôvod
+  `partial_result`: prehľad ho prenesie (počet je potom dolná hranica) a konzola ho ukáže pri počte živej oblasti; archívna oblasť si v konzole nechá
+  poznámku archívu, dôvod ostáva v prehľade.
 - **Zoznamy** majú kľúčové stránkovanie (štandardne 50, najviac 100 riadkov), `ETag` a vlastný rozpočet požiadaviek (429 s `Retry-After`). Kurzor je
   **viazaný na trasu, argument cesty a filtre**, pre ktoré vznikol; iný zoznam alebo iné filtre ho odmietnu (400). Hľadanie (`q`) sa odmietne, ak
   by text zmenili masky (adresa, tajomstvo).

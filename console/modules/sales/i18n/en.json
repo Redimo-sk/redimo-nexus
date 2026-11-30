@@ -53,6 +53,7 @@
  "sales.reason.source_unavailable": "The source is unavailable",
  "sales.reason.adapter_error": "Adapter error",
  "sales.reason.time_budget": "Time budget exceeded",
+ "sales.reason.partial_result": "The figure is partial: the count covers the newest records only",
  "sales.reason.unspecified": "No reason given",
  "sales.col.key": "Key",
  "sales.col.title": "Title",
