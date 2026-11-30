@@ -117,7 +117,15 @@ class TlsSetupError(Exception):
 
 CLIENT_HEADER = "X-Nexus-Client"
 IDENTITY_LINKS = ("home_url", "account_url", "admin_url")
-MODULE_SECTIONS = ("prehlad", "nexus", "obchod", "email")
+NAVIGATION = {
+    "nexus": ("prehlad", "rozhovory-a-ulohy", "organizacia", "zariadenia", "projekty", "schopnosti",
+              "limity-a-platby", "pamat-a-znalosti", "zasady-a-pravidla", "kvalita-a-sulad", "bezpecnost", "prevadzka"),
+    "obchod": ("prehlad", "klienti", "prilezitosti", "ponuky", "objednavky-a-zmluvy", "faktury", "cenniky-a-sablony",
+               "ekonomika-a-dane", "marketing", "pravo"),
+    "e-maily": ("prehlad", "dorucene", "na-schvalenie", "odoslane", "koncepty", "ucty-a-odosielatelia", "pravidla"),
+}
+NAV_ITEMS = frozenset(f"{agenda}/{slug}" for agenda, items in NAVIGATION.items() for slug in items)
+NAV_ROUTES = frozenset(f"{item}/" for item in (*NAVIGATION, *NAV_ITEMS))
 
 
 def norm_ip(value):
@@ -188,7 +196,7 @@ def load_config(path):
             if norm_ip(p) is None:
                 problems.append("trusted_proxies: %s is not a single IP address" % p)
     o = c.get("oidc", {})
-    for k in ("issuer", "client_id", "required_role"):
+    for k in ("issuer", "client_id"):
         if not o.get(k):
             problems.append("oidc.%s is required" % k)
     if o.get("issuer") and not str(o["issuer"]).startswith(("https://", "http://")):
@@ -198,6 +206,16 @@ def load_config(path):
     for alg in o.get("algorithms", ["RS256"]):
         if alg not in ALLOWED_ALGS:
             problems.append("oidc.algorithms: %s is not allowed" % alg)
+    roles = c.setdefault("roles", {})
+    if not isinstance(roles, dict):
+        problems.append("roles must be an object")
+    else:
+        ceo = roles.setdefault("ceo", "nexus-ceo")
+        if not isinstance(ceo, str) or not ceo.strip():
+            problems.append("roles.ceo must be a non-empty role name")
+        admin = roles.get("admin", [])
+        if not isinstance(admin, list) or not all(isinstance(role, str) and role.strip() for role in admin):
+            problems.append("roles.admin must be a list of non-empty role names")
     core = c.get("core", {})
     if not str(core.get("base_url", "")).rstrip("/").endswith("/api/v1"):
         problems.append("core.base_url must end with /api/v1")
@@ -289,9 +307,13 @@ class Assets:
             "version": CONSOLE_VERSION, "release": os.environ.get("NEXUS_RELEASE", "dev")[:40],
             "base_path": cfg["base_path"], "locales": cfg["locales"], "default_locale": cfg["default_locale"],
             "theme": self.theme["name"], "modules": self.modules, "attribution": ATTRIBUTION,
+            "navigation": NAVIGATION,
             "links": {k: links[k] for k in IDENTITY_LINKS if k in links},
             "source_url": cfg.get("source_url", ""), "license": "AGPL-3.0-only",
             "refresh_s": int(cfg.get("refresh_s", 60)), "milestone": "M1"}
+        branch = os.environ.get("NEXUS_BRANCH", "").strip()
+        if branch:
+            self.public_config["branch"] = branch[:60]
         self._put("config.json", json.dumps(self.public_config, ensure_ascii=False, sort_keys=True).encode("utf-8"), ".json")
 
     @staticmethod
@@ -329,8 +351,6 @@ class Assets:
         m = self._read_json(os.path.join(root, "module.json"))
         if m.get("id") != name:
             raise ConfigError("module %s: module.json id must be %s" % (name, name))
-        if "section" in m and m["section"] not in MODULE_SECTIONS:
-            raise ConfigError("module %s: section must be one of %s" % (name, ", ".join(MODULE_SECTIONS)))
         self._load_dir(os.path.join(root, "static"), "modules/%s/" % name)
         scripts = ["modules/%s/%s" % (name, x) for x in m.get("scripts", [])]
         styles = ["modules/%s/%s" % (name, x) for x in m.get("styles", [])]
@@ -341,8 +361,15 @@ class Assets:
         for v in m.get("views", []):
             if not isinstance(v, dict) or not NAME.match(str(v.get("id", ""))) or not str(v.get("title_key", "")).startswith(name + "."):
                 raise ConfigError("module %s: every view needs an id and a title_key starting with %s." % (name, name))
-            views.append({"id": v["id"], "title_key": v["title_key"], "icon": str(v.get("icon", ""))[:40],
-                          "milestone": str(v.get("milestone", "M1"))[:4]})
+            view = {"id": v["id"], "title_key": v["title_key"], "icon": str(v.get("icon", ""))[:40],
+                    "milestone": str(v.get("milestone", "M1"))[:4]}
+            if "nav" in v:
+                nav = v["nav"]
+                if not isinstance(nav, str) or nav not in NAV_ITEMS:
+                    raise ConfigError("module %s: view %s has unknown nav %r; expected a known agenda/slug" %
+                                      (name, v["id"], nav))
+                view["nav"] = nav
+            views.append(view)
         api = [p for p in m.get("api_prefixes", [])]
         for p in api:
             if not re.fullmatch(r"/api/v1/%s(/.*)?" % re.escape(name.replace("_", "-")), str(p)):
@@ -358,8 +385,6 @@ class Assets:
                 self.catalog[loc][k] = v
         manifest = {"id": name, "version": str(m.get("version", "0"))[:20], "title_key": m.get("title_key", name + ".title"),
                     "scripts": scripts, "styles": styles, "views": views, "api_prefixes": api}
-        if "section" in m:
-            manifest["section"] = m["section"]
         self.modules.append(manifest)
 
     def _check_catalogues(self):
@@ -593,6 +618,8 @@ class App:
         self.bp = cfg["base_path"]
         self.assets = Assets(cfg)
         self.oidc = Oidc(cfg["oidc"])
+        self.ceo_role = cfg["roles"]["ceo"]
+        self.admin_roles = frozenset(cfg["roles"].get("admin", []))
         self.sessions = Sessions(cfg["session"])
         self.origins = [o.rstrip("/") for o in cfg["origins"]]
         # reverse proxies whose X-Nexus-Client header names the browser's address (exact addresses only)
@@ -606,6 +633,21 @@ class App:
         self.csp = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
                     "connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                     "form-action 'self' %s://%s" % (issuer.scheme, issuer.netloc))
+
+    def navigation(self, ceo=False, admin=False):
+        links = self.cfg["links"]
+        nav = []
+        if ceo:
+            nav.append({"key": "nav.home", "href": self.bp, "external": False})
+            for key, agenda in (("nav.nexus", "nexus"), ("nav.sales", "obchod"), ("nav.mail", "e-maily")):
+                nav.append({"key": key, "href": self.bp + agenda + "/", "external": False, "agenda": agenda})
+        elif "home_url" in links:
+            nav.append({"key": "nav.home", "href": links["home_url"], "external": True})
+        if "home_url" in links:
+            nav.append({"key": "nav.client_zone", "href": links["home_url"], "external": True})
+        if admin and "admin_url" in links:
+            nav.append({"key": "nav.admin", "href": links["admin_url"], "external": True})
+        return nav
 
     def origin_of(self, headers, tls):
         """The origin the browser used, only if it is one of the configured origins (no host header injection)."""
@@ -628,10 +670,11 @@ class App:
                 if st != 200 or not tok.get("access_token"):
                     return None
                 claims = self.oidc.verify(tok["access_token"], self.cfg["oidc"].get("access_audience", "nexus-core"), typ="bearer")
-                if self.cfg["oidc"]["required_role"] not in self.oidc.roles(claims):
+                roles = self.oidc.roles(claims)
+                if self.ceo_role not in roles:
                     return None
                 s.update(access_token=tok["access_token"], refresh_token=tok.get("refresh_token", s["refresh_token"]),
-                         exp=float(claims["exp"]))
+                         exp=float(claims["exp"]), admin=not self.admin_roles.isdisjoint(roles))
                 return s["access_token"]
             except Exception as e:
                 log("warning", "refresh_failed", error=type(e).__name__)
@@ -820,6 +863,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         a = self.app
         if sub and not STATIC_PATH.match(sub) or ".." in sub:
             return self.error_json(404, "not_found")
+        if sub in NAV_ROUTES or sub == "static/index.html":
+            sub = ""
         f = a.assets.files.get(sub)
         if f is None:
             return self.error_json(404, "not_found")
@@ -850,7 +895,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:
             log("warning", "discovery_failed", error=type(e).__name__)
             return self.error_json(503, "dependency_down", "identity provider unreachable")
-        got = a.sessions.new_login(origin, a.bp, client)
+        params = urllib.parse.parse_qs(query)
+        back = params.get("return_to", [a.bp])[0]
+        path = back.partition("?")[0]
+        if (not path.startswith(a.bp) or (path != a.bp and path[len(a.bp):] not in NAV_ROUTES)
+                or re.search(r"[\x00-\x20\x7f#\\]", back)):
+            back = a.bp
+        got = a.sessions.new_login(origin, back, client)
         if got is None:
             log("warning", "login_states_full")
             return self.error_json(429, "rate_limited", "too many sign-ins in progress, try again in a few minutes")
@@ -858,7 +909,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = {"response_type": "code", "client_id": a.cfg["oidc"]["client_id"], "redirect_uri": origin + a.bp + "callback",
              "scope": a.cfg["oidc"].get("scope", "openid"), "state": state, "nonce": nonce,
              "code_challenge": challenge, "code_challenge_method": "S256"}
-        loc = urllib.parse.parse_qs(query).get("lang", [""])[0]
+        loc = params.get("lang", [""])[0]
         if loc in a.cfg["locales"]:
             q["ui_locales"] = loc
         sep = "&" if "?" in meta["authorization_endpoint"] else "?"
@@ -895,22 +946,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.page(502, "error.login_failed", extra=[clear])
         if acc.get("sub") != idc.get("sub") or acc.get("azp") not in (None, oc["client_id"]):
             return self.page(403, "error.login_failed", extra=[clear])
-        if oc["required_role"] not in a.oidc.roles(acc):
+        roles = a.oidc.roles(acc)
+        admin = not a.admin_roles.isdisjoint(roles)
+        if a.ceo_role not in roles:
             log("info", "login_denied", actor=subject_ref(acc.get("sub")), reason="role_missing")
-            return self.page(403, "error.no_access", extra=[clear])
+            return self.page(403, "error.no_access", extra=[clear], navigation=a.navigation(admin=admin))
         name = str(idc.get("given_name") or idc.get("name") or idc.get("preferred_username") or "")[:60]
         claim = idc.get("locale")
         locale = claim.partition("-")[0].lower() if isinstance(claim, str) else None
         sid, s = a.sessions.create({"access_token": tok["access_token"], "refresh_token": tok.get("refresh_token"),
-                                    "exp": float(acc["exp"]), "name": name,
+                                    "exp": float(acc["exp"]), "name": name, "admin": admin,
                                     "locale": locale if locale in a.cfg["locales"] else None,
                                     "actor": subject_ref(acc.get("sub")), "acr": str(acc.get("acr", ""))[:8]})
         log("info", "login", actor=s["actor"])
         # a page that moves on by itself: the strict session cookie is then sent, because the next request starts here
         self.page(200, "login.done", extra=[clear, self.cookie_header(a.cookie, sid, a.cfg["session"]["max_s"], "Strict")],
-                  refresh=a.bp)
+                  refresh=pend["back"])
 
-    def page(self, status, key, extra=None, refresh=None):
+    def page(self, status, key, extra=None, refresh=None, navigation=None):
         """A tiny page for sign-in results, in the default language; the text comes from the catalogue."""
         a = self.app
         cat = a.assets.catalog[a.cfg["default_locale"]]
@@ -919,22 +972,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
         esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
         css = "".join('<link rel="stylesheet" href="%s%s">' % (a.bp, u) for u in a.assets.theme["styles"])
         meta = '<meta http-equiv="refresh" content="0;url=%s">' % esc(refresh) if refresh else ""
+        links = '<p><a class="nx-btn" href="%s">%s</a></p>' % (esc(refresh or a.bp), esc(back))
+        if navigation:
+            items = []
+            for item in navigation:
+                key = item["key"]
+                label = esc(cat.get(key, key))
+                content = '<span aria-hidden="true">⌂</span>' if key == "nav.home" else label
+                items.append('<li><a href="%s" data-i18n="%s" aria-label="%s">%s</a></li>' %
+                             (esc(item["href"]), esc(key), label, content))
+            links = '<nav aria-label="%s"><ul>%s</ul></nav>' % (esc(cat.get("nav.primary", "")), "".join(items))
         html = ('<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                 '%s<title>REDIMO Nexus</title>%s<link rel="stylesheet" href="%sstatic/console.css"></head>'
-                '<body class="nx-page"><main class="nx-message"><h1>REDIMO Nexus</h1><p>%s</p><p><a class="nx-btn" href="%s">%s</a></p></main>'
+                '<body class="nx-page"><main class="nx-message"><h1>REDIMO Nexus</h1><p>%s</p>%s</main>'
                 '<footer class="nx-attribution"><p class="nx-attribution__text">%s</p></footer></body></html>') % (
-                    esc(a.cfg["default_locale"]), meta, css, a.bp, esc(text), esc(refresh or a.bp), esc(back), esc(ATTRIBUTION))
+                    esc(a.cfg["default_locale"]), meta, css, a.bp, esc(text), links, esc(ATTRIBUTION))
         self.send_body(status, html.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
 
     def session_info(self):
+        a = self.app
         sid, s = self.session()
+        anonymous = {"authenticated": False, "login_url": a.bp + "login", "navigation": a.navigation()}
         if s is None:
-            return self.send_json(200, {"authenticated": False, "login_url": self.app.bp + "login"})
-        if self.app.access_token(s) is None:
-            self.app.sessions.drop(sid)
-            return self.send_json(200, {"authenticated": False, "login_url": self.app.bp + "login", "reason": "expired"})
+            return self.send_json(200, anonymous)
+        if a.access_token(s) is None:
+            a.sessions.drop(sid)
+            return self.send_json(200, {**anonymous, "reason": "expired"})
         info = {"authenticated": True, "name": s["name"], "csrf": s["csrf"], "acr": s["acr"],
-                "expires_in": int(max(0, self.app.cfg["session"]["max_s"] - (now() - s["created"])))}
+                "navigation": a.navigation(ceo=True, admin=s.get("admin", False)),
+                "expires_in": int(max(0, a.cfg["session"]["max_s"] - (now() - s["created"])))}
         if s.get("locale"):
             info["locale"] = s["locale"]
         self.send_json(200, info)

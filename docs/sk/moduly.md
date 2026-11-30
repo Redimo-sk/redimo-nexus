@@ -8,7 +8,7 @@ polovice. Obe sú voliteľné a v M1 obe len na čítanie:
 | Polovica | Kde je | Čo pridáva |
 |---|---|---|
 | modul jadra | `core/modules/<meno>.py` | trasy GET pod `/api/v1/<meno-s-pomlckami>/` |
-| modul konzoly | `console/modules/<meno>/` | pohľady v ľavom stĺpci, texty SK/CS/EN, vlastný skript a štýl |
+| modul konzoly | `console/modules/<meno>/` | pohľady pre navigáciu konzoly, texty SK/CS/EN, vlastný skript a štýl |
 
 Modul sa zapne menom v konfigurácii: `"modules": ["<meno>"]` v `core.json` aj v `console.json`.
 Meno spĺňa `^[a-z][a-z0-9_]{1,31}$`. V adresách sa podčiarkovníky menia na pomlčky
@@ -61,26 +61,40 @@ a s vlastnými riadkami skúšky schémy. Účet jadra na ne potrebuje len `SELE
 ## Modul konzoly
 
 Štruktúra priečinka, `module.json` a príklad skriptu sú v [../modules.md](../modules.md#console-module).
-Pri štarte sa overí (`Assets._load_module` v `console/nexus_console.py`):
+Manifest pri štarte overuje `Assets._load_module` v `console/nexus_console.py`.
 
 - `id` sa rovná menu priečinka, skripty a štýly sú v `static/`;
-- voliteľné pole `section` zaradí pohľady pod Prehľad (`prehlad`), Nexus (`nexus`),
-  Obchod (`obchod`) alebo E-maily (`email`). Predvolená časť je Nexus. Kvôli
-  kompatibilite konzola zaradí moduly `prehlad` a `email` bez tohto poľa pod Prehľad
-  a E-maily a moduly `obchod` a `sales` pod Obchod.
-  Časť je v hlavičke, ak ju poskytuje zapnutý modul. Nexus je dostupný vždy a ľavý
-  stĺpec zobrazuje pohľady zvolenej časti;
+- voliteľné pole `nav` pri pohľade ho priradí k pevnej stránke konzoly. Používa tvar
+  `<agenda>/<slug>`, kde agenda je `nexus`, `obchod` alebo `e-maily`. Konzola overí celú
+  hodnotu podľa tabuľky navigácie a pri neznámej hodnote zastaví štart s chybou;
 - každý kľúč katalógu začína `<meno>.`, žiadny kľúč nekoliduje s konzolou ani iným modulom
   a tri katalógy majú rovnaké kľúče (inak konzola nenaštartuje);
 - `api_prefixes` sú pod `/api/v1/<meno-s-pomlckami>`.
 
+Názvy položiek navigácie poskytuje konzola pod kľúčmi `nav.<agenda>.<slug>` v SK, CS a EN.
+Každá agenda sa otvorí na stránke `prehlad`. Každá stránka má vlastnú adresu, napríklad
+`/nexus/obchod/objednavky-a-zmluvy/` pri `base_path` nastavenom na `/nexus/`. Stránka bez pohľadu
+zobrazí oznam „Pripravuje sa“.
+Pri prechode konzola doplní priradenia pre pohľady v existujúcich manifestoch `sales` a `obchod`.
+Výslovne uvedené `nav` má prednosť.
+
 Voliteľné kľúče `links.home_url`, `links.account_url` a `links.admin_url` v `console.json`
 odkazujú na zónu, účet a správu v Redimo ID. Každá adresa je HTTPS URL bez prihlasovacích
 údajov a má najviac 300 znakov. Ak adresa chýba, jej odkaz sa nezobrazí.
-Ak overený profil Redimo ID poskytne podporovanú hodnotu `locale` z OpenID Connect,
-konzola ju použije ako jazyk prihláseného používateľa.
+Konzola vyžaduje rolu realmu `roles.ceo` (predvolene `nexus-ceo`). Na zobrazenie odkazu Správa
+je potrebná rola uvedená v zozname `roles.admin`.
+Pri migrácii inštalácie s vlastnou hodnotou `oidc.required_role` nastavte túto rolu v `roles.ceo`.
+Výber jazyka sa uloží v prehliadači. Ak výber chýba, konzola použije podporovanú hodnotu
+`locale` z overeného profilu OpenID Connect, keď je dostupná. Vetva sa v hlavičke zobrazí,
+keď nasadenie poskytne `NEXUS_BRANCH`.
 
 Skript sa po načítaní zaregistruje cez `window.NexusConsole.register({id, views: {<pohľad>: {render(box, ctx)}}})`.
+
+Ak je modul `prehlad` zapnutý, domovská stránka konzoly použije jeho pohľad `dashboard` alebo
+prvý pohľad z manifestu. Modul môže popri `views` registrovať aj `waitingCount(ctx)`. Pre počet
+v položke „Čaká na teba“ vracia nezáporné celé číslo alebo prísľub takej hodnoty. Údaje môže
+načítať cez `ctx.api`.
+
 `ctx` dáva:
 
 | Člen | Na čo |

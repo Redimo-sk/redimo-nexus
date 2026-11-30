@@ -20,13 +20,28 @@
 <header role="banner" class="rd-header rd-optical-header nx-header" data-rd-studio-header>
   <div class="rd-header__inner">
     <!--FRAGMENT:brand-->
-    <span class="nx-product" data-i18n="app.product">Nexus</span>
+    <nav class="nx-sections nx-primary" data-i18n-aria="nav.primary" data-nx-primary hidden>
+      <button type="button" class="nx-ctl nx-sections__trigger" aria-expanded="false" aria-controls="nx-primary-links"
+              data-nx-primary-trigger data-i18n="header.menu"></button>
+      <ul id="nx-primary-links" class="nx-sections__list" role="list" data-nx-primary-links></ul>
+    </nav>
     <div class="rd-header__toolbar nx-toolbar">
-      <a class="nx-ctl" data-nx-id-link data-i18n="header.redimo_id" hidden>Redimo ID</a>
+      <button type="button" class="nx-ctl nx-toolbar__search" data-nx-palette-open aria-keyshortcuts="Control+K /"
+              aria-haspopup="dialog" aria-controls="nx-palette" hidden>
+        <span aria-hidden="true">⌕</span> <span data-i18n="palette.open"></span> <kbd class="nx-kbd" aria-hidden="true">Ctrl+K</kbd>
+      </button>
+      <span class="nx-toolbar__status" data-nx-waiting aria-live="polite" hidden>
+        <span data-i18n="header.waiting"></span><span class="nx-toolbar__count" data-nx-waiting-count hidden></span>
+      </span>
+      <span class="nx-toolbar__status" data-nx-branch hidden>
+        <span class="nx-sr" data-i18n="header.branch"></span> <bdi data-nx-branch-name></bdi>
+      </span>
+      <select class="nx-ctl" data-nx-locale data-i18n-aria="header.language" hidden></select>
+      <select class="nx-ctl" data-nx-theme data-i18n-aria="theme.label" hidden></select>
       <div class="rd-header__toolbar-item nx-user" data-nx-user hidden>
-        <button type="button" class="nx-ctl" aria-expanded="false" aria-controls="nx-account-panel" data-nx-account-trigger>
-          <span class="nx-sr" data-i18n="header.account_menu">Ponuka účtu</span>
-          <span class="nx-user__name" data-nx-user-name></span>
+        <button type="button" class="nx-ctl nx-user__trigger" aria-expanded="false" aria-controls="nx-account-panel"
+                data-nx-account-trigger data-i18n="header.account">
+          Účet
         </button>
         <div id="nx-account-panel" class="nx-disclosure nx-account-panel" data-nx-account-panel hidden>
           <a class="nx-ctl" data-nx-my-account data-i18n="header.my_account" hidden>Môj účet</a>
@@ -38,26 +53,20 @@
       </div>
     </div>
   </div>
-  <nav class="nx-sections" aria-label="Časti konzoly" data-i18n-aria="header.sections" data-nx-sections hidden>
-    <button type="button" class="nx-ctl nx-sections__trigger" aria-expanded="false" aria-controls="nx-section-links"
-            data-nx-sections-trigger data-i18n="header.menu">Ponuka</button>
-    <ul id="nx-section-links" class="nx-sections__list" role="list" data-nx-section-links></ul>
+  <nav class="nx-sections nx-secondary" data-i18n-aria="nav.secondary" data-nx-secondary hidden>
+    <ul class="nx-sections__list" role="list" data-nx-secondary-links></ul>
   </nav>
 </header>
 
 <nav class="nx-bar" aria-label="Upozornenia" data-i18n-aria="bar.label" data-nx-bar hidden>
   <ul class="nx-bar__list" role="list" data-nx-bar-list></ul>
-  <button type="button" class="nx-ctl nx-bar__search" data-nx-palette-open aria-keyshortcuts="Control+K /" aria-haspopup="dialog" aria-controls="nx-palette">
-    <span aria-hidden="true">⌕</span> <span data-i18n="palette.open">Hľadať</span> <kbd class="nx-kbd" aria-hidden="true">Ctrl+K</kbd>
-  </button>
 </nav>
 
 <div class="nx-banner" role="status" aria-live="polite" data-nx-banner hidden></div>
 
 <div class="nx-work" data-nx-work hidden>
   <section class="nx-col nx-col--tree" aria-labelledby="nx-tree-title" data-nx-pane="tree">
-    <h2 id="nx-tree-title" class="nx-sr" data-i18n="views.label">Pohľady</h2>
-    <div class="nx-views" role="group" aria-label="Pohľady" data-i18n-aria="views.label" data-nx-views></div>
+    <h2 id="nx-tree-title" class="nx-sr" tabindex="-1" data-i18n="views.label">Pohľady</h2>
     <label class="nx-search">
       <span class="nx-sr" data-i18n="tree.search">Hľadať v strome</span>
       <input type="search" autocomplete="off" spellcheck="false" data-nx-tree-search data-i18n-placeholder="tree.search">

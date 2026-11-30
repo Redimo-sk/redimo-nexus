@@ -3,6 +3,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Unit tests of nexus-console without network access: a fake identity provider and a fake core run on the loopback
 interface. Only synthetic values (example.org, 127.0.0.1)."""
+from contextlib import contextmanager
+from html.parser import HTMLParser
 import http.client
 import http.server
 import json
@@ -27,6 +29,26 @@ from test_localization import LocalizationTests  # noqa: E402
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 KID = "test-key-1"
+
+AGENDA_ITEMS = {
+    "nexus": (
+        "prehlad", "rozhovory-a-ulohy", "organizacia", "zariadenia", "projekty", "schopnosti", "limity-a-platby",
+        "pamat-a-znalosti", "zasady-a-pravidla", "kvalita-a-sulad", "bezpecnost", "prevadzka",
+    ),
+    "obchod": (
+        "prehlad", "klienti", "prilezitosti", "ponuky", "objednavky-a-zmluvy", "faktury", "cenniky-a-sablony",
+        "ekonomika-a-dane", "marketing", "pravo",
+    ),
+    "e-maily": (
+        "prehlad", "dorucene", "na-schvalenie", "odoslane", "koncepty", "ucty-a-odosielatelia", "pravidla",
+    ),
+}
+NAV_KEYS = ("nav.home", "nav.nexus", "nav.sales", "nav.mail", "nav.client_zone", "nav.admin")
+PORTAL_LINKS = {
+    "home_url": "https://id.example.org/zona/",
+    "account_url": "https://id.example.org/ucet/",
+    "admin_url": "https://id.example.org/sprava/",
+}
 
 
 def free_server(handler):
@@ -105,6 +127,17 @@ class FakeCore(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b)
 
 
+class NavigationLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a" and attrs.get("data-i18n", "").startswith("nav."):
+            self.links.append((attrs["data-i18n"], attrs["href"]))
+
+
 class ConsoleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -115,7 +148,7 @@ class ConsoleTest(unittest.TestCase):
         cls.cfg_obj = {
             "base_path": "/nexus/", "listen": [{"host": "127.0.0.1", "port": cls.port}],
             "origins": ["http://127.0.0.1:%d" % cls.port], "allow_plain_http": True,
-            "oidc": {"issuer": FakeIdp.issuer, "client_id": "nexus-console", "required_role": "nexus-ceo", "allow_plain_http": True},
+            "oidc": {"issuer": FakeIdp.issuer, "client_id": "nexus-console", "allow_plain_http": True},
             "core": {"base_url": "http://127.0.0.1:%d/api/v1" % cls.core.server_port}, "theme": "redimo",
         }
         cfg, problems = cls._load(cls.cfg_obj)
@@ -149,6 +182,13 @@ class ConsoleTest(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
+    @contextmanager
+    def with_config(self, **overrides):
+        cfg, problems = self._load(dict(self.cfg_obj, **overrides))
+        self.assertEqual(problems, [])
+        with mock.patch.object(nc.TlsHandler, "app", nc.App(cfg)):
+            yield
+
     def req(self, method, path, headers=None, body=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         h = {"Host": "127.0.0.1:%d" % self.port}
@@ -159,9 +199,12 @@ class ConsoleTest(unittest.TestCase):
         c.close()
         return r, data
 
-    def login(self, roles=("nexus-ceo",)):
+    def login(self, roles=("nexus-ceo",), return_to=None):
         FakeIdp.roles = list(roles)
-        r, _ = self.req("GET", "/nexus/login?lang=en")
+        args = {"lang": "en"}
+        if return_to is not None:
+            args["return_to"] = return_to
+        r, _ = self.req("GET", "/nexus/login?" + urllib.parse.urlencode(args))
         self.assertEqual(r.status, 302)
         loc = urllib.parse.urlsplit(r.getheader("Location"))
         q = urllib.parse.parse_qs(loc.query)
@@ -233,7 +276,24 @@ class ConsoleTest(unittest.TestCase):
                     self.assertEqual(len(problems), 1)
                     self.assertTrue(problems[0].startswith("links.%s must be an HTTPS URL" % key))
 
-    def test_module_section_is_optional_validated_and_public(self):
+    def test_ordered_agendas_are_public(self):
+        response, body = self.req("GET", "/nexus/config.json")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body)["navigation"], {agenda: list(items) for agenda, items in AGENDA_ITEMS.items()})
+
+    def test_roles_config_is_optional_and_validated(self):
+        cfg, problems = self._load(self.cfg_obj)
+        self.assertEqual(problems, [])
+        self.assertEqual(cfg["roles"]["ceo"], "nexus-ceo")
+        for invalid in (
+            [], None, {"ceo": None}, {"ceo": ""}, {"ceo": ["nexus-ceo"]},
+            {"admin": None}, {"admin": "portal-admin"}, {"admin": [""]}, {"admin": [4]},
+        ):
+            with self.subTest(invalid=invalid):
+                _, problems = self._load(dict(self.cfg_obj, roles=invalid))
+                self.assertTrue(any("roles" in problem for problem in problems))
+
+    def test_view_nav_is_optional_validated_and_public(self):
         name = "test_navigation"
         cfg, problems = self._load(dict(self.cfg_obj, modules=[name]))
         self.assertEqual(problems, [])
@@ -243,22 +303,37 @@ class ConsoleTest(unittest.TestCase):
             for loc in cfg["locales"]:
                 with open(os.path.join(locale_dir, loc + ".json"), "w", encoding="utf-8") as f:
                     json.dump({name + ".title": "Example"}, f)
+            root_view = {"id": "root", "title_key": name + ".title"}
+            views = [root_view]
+            for agenda, items in AGENDA_ITEMS.items():
+                for item in items:
+                    views.append({"id": item.replace("-", "_") + "_" + agenda.replace("-", "_"),
+                                  "title_key": name + ".title", "nav": f"{agenda}/{item}"})
             path = os.path.join(root, name, "module.json")
-            manifests = [{}] + [{"section": section} for section in ("prehlad", "nexus", "obchod", "email")]
-            for meta in manifests:
-                with self.subTest(meta=meta):
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump(dict(meta, id=name), f)
-                    public = nc.Assets(cfg).public_config["modules"][0]
-                    self.assertEqual(public["id"], name)
-                    self.assertEqual("section" in public, "section" in meta)
-                    self.assertEqual(public.get("section", "nexus"), meta.get("section", "nexus"))
-            for invalid in ("account", "Nexus", "", None, [], {}):
+
+            def manifest(views):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"id": name, "views": views}, f)
+
+            manifest(views)
+            public = nc.Assets(cfg).public_config["modules"][0]
+            self.assertEqual(public["id"], name)
+            self.assertNotIn("nav", public["views"][0])
+            self.assertEqual([view["nav"] for view in public["views"][1:]], [view["nav"] for view in views[1:]])
+            for invalid in ("nexus/neznama", "email/prehlad", "nexus/prehlad/", "", None, [], {}):
                 with self.subTest(invalid=invalid):
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump({"id": name, "section": invalid}, f)
-                    with self.assertRaisesRegex(nc.ConfigError, "section must be one of"):
+                    manifest([dict(root_view, nav=invalid)])
+                    with self.assertRaisesRegex(nc.ConfigError, rf"module {name}.*\bnav\b"):
                         nc.Assets(cfg)
+
+            manifest([dict(root_view, nav="nexus/neznama")])
+            with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+                json.dump(cfg, f)
+                f.flush()
+                with mock.patch.object(nc, "serve") as serve, mock.patch.object(nc, "log") as log:
+                    self.assertEqual(nc.main(["--config", f.name]), 2)
+                    serve.assert_not_called()
+                    self.assertIn("nexus/neznama", log.call_args.kwargs["problem"])
 
     def test_both_themes_build(self):
         for theme in ("redimo", "neutral"):
@@ -278,7 +353,9 @@ class ConsoleTest(unittest.TestCase):
                 cats[loc] = json.load(f)
         self.assertEqual(set(cats["sk"]), set(cats["cs"]))
         self.assertEqual(set(cats["sk"]), set(cats["en"]))
+        nav_keys = set(NAV_KEYS) | {f"nav.{agenda}.{item}" for agenda, items in AGENDA_ITEMS.items() for item in items}
         for loc, c in cats.items():
+            self.assertEqual(sorted(key for key in nav_keys if not c.get(key, "").strip()), [], loc)
             for k, v in c.items():
                 ph = set(re.findall(r"\{(\w+)\}", cats["sk"][k]))
                 self.assertEqual(ph, set(re.findall(r"\{(\w+)\}", v)), "%s %s placeholders" % (loc, k))
@@ -328,6 +405,35 @@ class ConsoleTest(unittest.TestCase):
         r, _ = self.req("GET", "/elsewhere")
         self.assertEqual(r.status, 404)
 
+    def test_navigation_paths_serve_app_and_keep_headers(self):
+        root, index = self.req("GET", "/nexus/")
+        self.assertEqual(root.status, 200)
+        headers = (
+            "Content-Type", "Cache-Control", "Content-Security-Policy", "X-Content-Type-Options",
+            "Referrer-Policy", "X-Frame-Options", "Cross-Origin-Opener-Policy", "ETag",
+        )
+        routes = [f"/nexus/{agenda}/" for agenda in AGENDA_ITEMS]
+        routes += [f"/nexus/{agenda}/{item}/" for agenda, items in AGENDA_ITEMS.items() for item in items]
+        for path in routes:
+            with self.subTest(path=path):
+                response, body = self.req("GET", path)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(body, index)
+                self.assertEqual([response.getheader(key) for key in headers], [root.getheader(key) for key in headers])
+        for path in ("/nexus/nexus/neznama/", "/nexus/obchod/dorucene/", "/nexus/e-maily/dorucene/dalsie/", "/nexus/neznama/"):
+            with self.subTest(path=path):
+                response, _ = self.req("GET", path)
+                self.assertEqual(response.status, 404)
+
+    def test_agenda_route_at_root_base_path(self):
+        with self.with_config(base_path="/"):
+            root, index = self.req("GET", "/")
+            response, body = self.req("GET", "/obchod/objednavky-a-zmluvy/")
+            self.assertEqual((root.status, response.status), (200, 200))
+            self.assertEqual(body, index)
+            response, _ = self.req("GET", "/nexus/obchod/objednavky-a-zmluvy/")
+            self.assertEqual(response.status, 404)
+
     def test_writes_are_refused(self):
         for m in ("PUT", "PATCH", "DELETE", "OPTIONS"):
             r, _ = self.req(m, "/nexus/api/v1/summary")
@@ -356,6 +462,90 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(r.status, 403)
         self.assertIsNone(sid)
         self.assertIn(nc.ATTRIBUTION.encode(), body)
+
+    def test_first_level_navigation_order_roles_and_addresses(self):
+        expected = list(zip(NAV_KEYS, (
+            "/nexus/", "/nexus/nexus/", "/nexus/obchod/", "/nexus/e-maily/", PORTAL_LINKS["home_url"], PORTAL_LINKS["admin_url"],
+        )))
+        portal = [(NAV_KEYS[i], PORTAL_LINKS["home_url"]) for i in (0, 4)]
+        for admin_configured in (False, True):
+            config_roles = {"ceo": "console-manager"}
+            if admin_configured:
+                config_roles["admin"] = ["portal-admin", "portal-owner"]
+            with self.with_config(roles=config_roles, links=PORTAL_LINKS):
+                response, body = self.req("GET", "/nexus/session")
+                self.assertEqual(response.status, 200)
+                anonymous = json.loads(body)
+                self.assertFalse(anonymous["authenticated"])
+                self.assertEqual([(item["key"], item["href"]) for item in anonymous["navigation"]], portal)
+                self.assertTrue(all(item["external"] for item in anonymous["navigation"]))
+                for roles, console, admin in (
+                    (["console-manager", "portal-owner"], True, admin_configured),
+                    (["console-manager"], True, False),
+                    (["portal-admin"], False, admin_configured),
+                    (["nexus-ceo"], False, False),
+                ):
+                    with self.subTest(roles=roles, admin_configured=admin_configured):
+                        response, body, sid = self.login(roles=roles)
+                        if console:
+                            self.assertEqual(response.status, 200)
+                            self.assertTrue(sid)
+                            response, body = self.req("GET", "/nexus/session", {"Cookie": "nexus_session=" + sid})
+                            self.assertEqual(response.status, 200)
+                            session = json.loads(body)
+                            self.assertTrue(session["authenticated"])
+                            self.assertEqual([(item["key"], item["href"]) for item in session["navigation"]],
+                                             expected if admin else expected[:-1])
+                            self.assertEqual([item["external"] for item in session["navigation"]],
+                                             [False] * 4 + [True] * (1 + admin))
+                            self.assertEqual([item["agenda"] for item in session["navigation"][1:4]], list(AGENDA_ITEMS))
+                        else:
+                            self.assertEqual(response.status, 403)
+                            self.assertIsNone(sid)
+                            parser = NavigationLinks()
+                            parser.feed(body.decode())
+                            self.assertEqual(parser.links, portal + (expected[-1:] if admin else []))
+                            response, _ = self.req("GET", "/nexus/api/v1/summary", {"X-Nexus-Console": "1"})
+                            self.assertEqual(response.status, 401)
+
+    def test_login_restores_only_valid_deep_links(self):
+        for return_to, expected in (
+            ("/nexus/nexus/limity-a-platby/", "/nexus/nexus/limity-a-platby/"),
+            ("/nexus/e-maily/odoslane/", "/nexus/e-maily/odoslane/"),
+            ("https://outside.example.org/nexus/nexus/prehlad/", "/nexus/"),
+            ("/nexus/nexus/neznama/", "/nexus/"),
+        ):
+            with self.subTest(return_to=return_to):
+                response, body, sid = self.login(return_to=return_to)
+                self.assertEqual(response.status, 200)
+                self.assertTrue(sid)
+                self.assertIn(f'http-equiv="refresh" content="0;url={expected}"'.encode(), body)
+
+    def test_navigation_roles_follow_access_token_refresh(self):
+        with self.with_config(roles={"ceo": "console-manager", "admin": ["portal-admin"]}, links=PORTAL_LINKS):
+            response, _, sid = self.login(roles=["console-manager", "portal-admin"])
+            self.assertEqual(response.status, 200)
+            self.assertTrue(sid)
+            cookie = {"Cookie": "nexus_session=" + sid}
+            response, body = self.req("GET", "/nexus/session", cookie)
+            self.assertEqual(response.status, 200)
+            self.assertIn("nav.admin", [item["key"] for item in json.loads(body)["navigation"]])
+
+            session = nc.TlsHandler.app.sessions.get(sid)
+            session["exp"] = 0
+            FakeIdp.roles = ["console-manager"]
+            response, body = self.req("GET", "/nexus/session", cookie)
+            self.assertEqual(response.status, 200)
+            self.assertTrue(json.loads(body)["authenticated"])
+            self.assertNotIn("nav.admin", [item["key"] for item in json.loads(body)["navigation"]])
+
+            session["exp"] = 0
+            FakeIdp.roles = ["portal-admin"]
+            response, body = self.req("GET", "/nexus/session", cookie)
+            self.assertEqual(response.status, 200)
+            self.assertFalse(json.loads(body)["authenticated"])
+            response, _ = self.req("GET", "/nexus/api/v1/summary", dict(cookie, **{"X-Nexus-Console": "1"}))
+            self.assertEqual(response.status, 401)
 
     def test_session_locale_uses_supported_identity_profile_locale(self):
         self.addCleanup(setattr, FakeIdp, "locale", FakeIdp.locale)

@@ -8,7 +8,7 @@ or the console. It has two halves, both optional and both read-only in M1:
 | Half | Lives in | Adds |
 |---|---|---|
 | core module | `core/modules/<name>.py` | GET routes under `/api/v1/<name-with-hyphens>/` |
-| console module | `console/modules/<name>/` | views in the left column, texts in SK/CS/EN, its own script and style |
+| console module | `console/modules/<name>/` | views for the console navigation, texts in SK/CS/EN, its own script and style |
 
 A module is switched on by listing its name in the configuration: `"modules": ["<name>"]` in
 `core.json` and in `console.json`. A name is `^[a-z][a-z0-9_]{1,31}$`; in addresses the
@@ -80,39 +80,46 @@ console/modules/demo_shop/
   i18n/sk.json  i18n/cs.json  i18n/en.json
 ```
 
-`module.json`:
+Example `module.json` for the Orders and contracts page
 
 ```json
 {
  "id": "demo_shop",
  "version": "1.0.0",
- "section": "obchod",
  "title_key": "demo_shop.title",
  "scripts": ["demo_shop.js"],
  "styles": ["demo_shop.css"],
- "views": [{"id": "orders", "title_key": "demo_shop.view.orders", "milestone": "M1"}],
+ "views": [{"id": "orders", "title_key": "demo_shop.view.orders", "milestone": "M1", "nav": "obchod/objednavky-a-zmluvy"}],
  "api_prefixes": ["/api/v1/demo-shop"]
 }
 ```
 
-Rules checked at start (`Assets._load_module` in `console/nexus_console.py`):
+`Assets._load_module` in `console/nexus_console.py` checks the manifest at startup.
 
 - `id` equals the folder name; scripts and styles exist in `static/`.
-- The optional `section` places the views under Overview (`prehlad`), Nexus (`nexus`),
-  Business (`obchod`), or Email (`email`). The default is Nexus. For compatibility
-  with manifests without this field, the console groups the named `prehlad`, `obchod`,
-  `sales`, and `email` modules under Overview, Business, Business, and Email respectively.
-  Sections appear in the header when an enabled module provides them. Nexus is always
-  available, and the left column shows the views of the selected section.
+- The optional `nav` on each view assigns it to a fixed console page. Use `<agenda>/<slug>`,
+  where the agenda is `nexus`, `obchod`, or `e-maily`. The console validates the full value
+  against its navigation table and stops startup with an error for an unknown value.
 - Every catalogue key starts with `<name>.`, no key collides with the console or another module,
   and the three catalogues have the same keys (the console refuses to start otherwise).
 - `api_prefixes` lie under `/api/v1/<name-with-hyphens>`.
 
+The console provides the navigation labels through `nav.<agenda>.<slug>` in SK, CS and EN.
+Each agenda opens with its `prehlad` page. Each page has a URL such as
+`/nexus/obchod/objednavky-a-zmluvy/` when `base_path` is `/nexus/`. A page without a view
+displays an under-construction message.
+The console supplies navigation assignments for views in the existing `sales` and `obchod`
+manifests during migration. An explicit `nav` takes precedence.
+
 Optional `links.home_url`, `links.account_url`, and `links.admin_url` in `console.json`
 link to the Redimo ID zone, account, and administration, respectively. Each is an HTTPS
 URL with no credentials and at most 300 characters. An omitted URL hides its link.
-When the verified Redimo ID profile provides a supported OpenID Connect `locale` claim,
-the console uses it for the session language.
+The console requires the realm role `roles.ceo` (default `nexus-ceo`). The administration
+link requires a role listed in `roles.admin`.
+When migrating a deployment with a custom `oidc.required_role`, set that role in `roles.ceo`.
+The language selector saves the chosen language in the browser. Without a stored choice,
+the console uses the supported OpenID Connect `locale` claim from the verified profile
+when available. The header displays a branch only when the deployment provides `NEXUS_BRANCH`.
 
 The script registers the module once it is loaded:
 
@@ -132,6 +139,11 @@ window.NexusConsole.register({
   },
 });
 ```
+
+When the `prehlad` module is enabled, the console home page uses its `dashboard` view
+or the first view in its manifest. The module can also register `waitingCount(ctx)` next to
+`views`. It returns a non-negative integer, or a promise for one, for the header’s
+“Waiting for you” count. The hook can read data with `ctx.api`.
 
 `ctx` gives:
 

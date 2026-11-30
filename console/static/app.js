@@ -7,14 +7,25 @@
 
 const BASE = new URL("../", import.meta.url).pathname;
 const LS_LOCALE = "nexus-locale";
+const LS_THEME = "redimo-theme";
 const LS_FILTERS = "nexus-filters";
 const LS_OPEN = "nexus-open";
 const TZ = "Europe/Bratislava";
-const CORE_VIEWS = ["dashboard", "conversations", "payments", "limits", "tree", "devices", "projects", "skills"];
+const NEXUS_OVERVIEW = "nexus/prehlad";
+const CORE_VIEWS = {
+  dashboard: NEXUS_OVERVIEW, conversations: "nexus/rozhovory-a-ulohy", tree: "nexus/organizacia",
+  devices: "nexus/zariadenia", projects: "nexus/projekty", skills: "nexus/schopnosti",
+  limits: "nexus/limity-a-platby", payments: "nexus/limity-a-platby",
+};
 const TREE_VIEWS = ["tree", "devices", "projects", "skills"];
-const SECTIONS = ["prehlad", "nexus", "obchod", "email"];
-const LEGACY_SECTIONS = new Map([["prehlad", "prehlad"], ["obchod", "obchod"], ["sales", "obchod"], ["email", "email"]]);
-const NEXUS_MODULES = ["kvalita", "prevadzka", "znalosti"];
+// Compatibility for the bundled views whose manifests predate the nav field.
+const LEGACY_MODULE_VIEWS = new Map([
+  ["sales:overview", "obchod/prehlad"], ["sales:clients", "obchod/klienti"],
+  ["sales:opportunities", "obchod/prilezitosti"], ["sales:offers", "obchod/ponuky"],
+  ["sales:orders", "obchod/objednavky-a-zmluvy"], ["sales:prices", "obchod/cenniky-a-sablony"],
+  ["obchod:economy", "obchod/ekonomika-a-dane"], ["obchod:invoices", "obchod/faktury"],
+  ["obchod:payments", "nexus/limity-a-platby"], ["obchod:projects", "nexus/projekty"], ["obchod:mail", "e-maily/dorucene"],
+]);
 const DETAIL_VIEWS = new Map([["node", "tree"], ["agent", "tree"], ["seat", "limits"], ["device", "devices"],
   ["project", "projects"], ["skill", "skills"], ["subscription", "payments"]]);
 const BAR = [
@@ -26,7 +37,8 @@ const S = {
   config: null, session: null, locale: "sk", cat: {}, view: "dashboard", tree: null, treeIndex: new Map(),
   devices: null, projects: null, skills: null, seats: null, selected: null, summaryEtag: null, summary: null,
   coreDownSince: null, lastOk: null, timer: null, backoff: 0, filters: new Set(), open: new Set(), modules: new Map(),
-  detailToken: 0, routeToken: 0, refreshingSummary: false,
+  detailToken: 0, routeToken: 0, refreshingSummary: false, showSummary: false, activeModule: null,
+  waitingCount: null, waitingRequest: null, sessionRequest: null,
 };
 
 // ------------------------------------------------------------------ small helpers
@@ -274,8 +286,20 @@ function coreUp() {
   }
 }
 
-function signedOut() {
-  banner("auth", t("error.signed_out"), h("a", { class: "nx-btn", href: BASE + "login?lang=" + S.locale, text: t("auth.login_again") }));
+async function signedOut(session) {
+  if (!S.session?.authenticated) return;
+  S.session = { authenticated: false };
+  S.routeToken += 1;
+  S.detailToken += 1;
+  S.showSummary = false;
+  window.clearTimeout(S.timer);
+  $("[data-nx-palette][open]")?.close();
+  showSignedOut();
+  banner("auth", t("error.signed_out"), h("a", { class: "nx-btn", href: loginHref(), text: t("auth.login_again") }));
+  const verified = session || await loadSession();
+  S.session.navigation = verified?.navigation?.filter(({ key, external }) => external && key !== "nav.admin");
+  renderNavigation();
+  setBrandLink();
 }
 
 // ------------------------------------------------------------------ catalogue and language
@@ -293,17 +317,15 @@ function applyStaticTexts() {
   for (const el of $$("[data-i18n-aria]")) el.setAttribute("aria-label", t(el.dataset.i18nAria));
   for (const el of $$("[data-i18n-placeholder]")) el.setAttribute("placeholder", t(el.dataset.i18nPlaceholder));
   document.title = t("app.title");
-  const logo = $(".rd-header__logo");
-  if (logo) logo.setAttribute("aria-label", t("header.home"));
-  for (const a of $$("[data-nx-login]")) a.href = BASE + "login?lang=" + S.locale;
+  for (const a of $$("[data-nx-login]")) a.href = loginHref();
 }
 
 function pickLocale() {
   const avail = S.config.locales;
-  if (avail.includes(S.session?.locale)) return S.session.locale;
   let stored = null;
   try { stored = localStorage.getItem(LS_LOCALE); } catch { stored = null; }
   if (stored && avail.includes(stored)) return stored;
+  if (avail.includes(S.session?.locale)) return S.session.locale;
   for (const l of navigator.languages || []) {
     const c = String(l).slice(0, 2).toLowerCase();
     if (avail.includes(c)) return c;
@@ -311,7 +333,7 @@ function pickLocale() {
   return S.config.default_locale;
 }
 
-// The section disclosure is always expanded on a wide screen.
+// The primary navigation is always expanded on a wide screen.
 function setupDisclosure(root, trigger, panel, mobile) {
   const canClose = () => !mobile || mobile.matches;
   const setOpen = (open) => {
@@ -341,28 +363,85 @@ function setupDisclosure(root, trigger, panel, mobile) {
     }
   });
   document.addEventListener("click", (event) => {
-    if (!root.contains(event.target)) close(true);
+    if (!root.contains(event.target)) close(false);
   });
   return close;
 }
 
 function setupHeader() {
-  for (const [selector, key] of [["[data-nx-id-link]", "home_url"], ["[data-nx-my-account]", "account_url"]]) {
-    const link = $(selector);
-    const url = S.config.links?.[key];
-    if (url) {
-      link.href = url;
-      link.hidden = false;
-    }
+  const accountLink = $("[data-nx-my-account]");
+  if (S.config.links.account_url) {
+    accountLink.href = S.config.links.account_url;
+    accountLink.hidden = false;
   }
+  setBrandLink();
   const account = $("[data-nx-user]");
   setupDisclosure(account, $("[data-nx-account-trigger]", account), $("[data-nx-account-panel]", account));
-  const sections = $("[data-nx-sections]");
-  const links = $("[data-nx-section-links]", sections);
-  const close = setupDisclosure(sections, $("[data-nx-sections-trigger]", sections), links, window.matchMedia("(max-width: 839px)"));
+  const primary = $("[data-nx-primary]");
+  const links = $("[data-nx-primary-links]", primary);
+  const close = setupDisclosure(primary, $("[data-nx-primary-trigger]", primary), links, window.matchMedia("(max-width: 1100px)"));
   links.addEventListener("click", (event) => {
     if (event.target.closest("a")) close(true);
   });
+
+  const locale = $("[data-nx-locale]");
+  const theme = $("[data-nx-theme]");
+  const themes = ["system", "light", "dark", "hc"];
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  let selectedTheme;
+  try { selectedTheme = localStorage.getItem(LS_THEME); } catch { /* storage unavailable */ }
+  if (!themes.includes(selectedTheme)) selectedTheme = "system";
+  const themeOptions = () => {
+    theme.replaceChildren(...themes.map((name) => h("option", { value: name, text: t("theme." + name) })));
+    theme.value = selectedTheme;
+  };
+  const applyTheme = () => {
+    document.documentElement.dataset.theme = selectedTheme === "system" ? (system.matches ? "dark" : "light") : selectedTheme;
+  };
+  locale.replaceChildren(...S.config.locales.map((loc) => h("option", { value: loc, lang: loc, text: t("language." + loc) })));
+  locale.value = S.locale;
+  locale.addEventListener("change", async () => {
+    locale.disabled = true;
+    try {
+      await loadCatalogue(locale.value);
+      try { localStorage.setItem(LS_LOCALE, S.locale); } catch { /* storage unavailable */ }
+      applyStaticTexts();
+      setBrandLink();
+      themeOptions();
+      renderWaitingCount();
+      renderBar(S.summary);
+      aboutFacts();
+      applyRoute();
+    } catch {
+      locale.value = S.locale;
+    } finally {
+      locale.disabled = false;
+      locale.focus({ preventScroll: true });
+    }
+  });
+  theme.addEventListener("change", () => {
+    selectedTheme = theme.value;
+    try { localStorage.setItem(LS_THEME, selectedTheme); } catch { /* storage unavailable */ }
+    applyTheme();
+  });
+  system.addEventListener("change", applyTheme);
+  themeOptions();
+  applyTheme();
+}
+
+function setBrandLink() {
+  const logo = $(".rd-header__logo");
+  if (!logo) return;
+  const home = S.session?.navigation?.find(({ key }) => key === "nav.home");
+  if (home) logo.href = home.href;
+  else logo.removeAttribute("href");
+  logo.toggleAttribute("data-nx-route", !!home && !home.external);
+  logo.setAttribute("aria-label", t("header.home"));
+}
+
+function loginHref() {
+  const returnTo = window.location.pathname + window.location.search;
+  return BASE + "login?" + new URLSearchParams({ lang: S.locale, return_to: returnTo });
 }
 
 // ------------------------------------------------------------------ module registry (docs/modules.md)
@@ -376,8 +455,10 @@ window.NexusConsole = Object.freeze({
     }
     if (S.modules.has(def.id)) return false;
     S.modules.set(def.id, def);
-    const active = S.config && moduleViews().find((v) => v.id === S.view);
-    if (S.session?.authenticated && active?.module === def.id) renderModuleView(active);
+    if (S.session?.authenticated) {
+      if (S.activeModule?.module === def.id) renderModuleView(S.activeModule);
+      if (def.id === "prehlad") refreshWaitingCount();
+    }
     return true;
   },
   context() {
@@ -392,20 +473,26 @@ function moduleContext() {
   });
 }
 
-function moduleSection(m) {
-  return m.section ?? LEGACY_SECTIONS.get(m.id) ?? "nexus";
+function moduleViews() {
+  return S.config.modules.flatMap((m) => m.views.map((v) => {
+    const id = m.id + ":" + v.id;
+    return { id, module: m.id, view: v.id, title_key: v.title_key, nav: v.nav, page: v.nav ?? LEGACY_MODULE_VIEWS.get(id) };
+  }));
 }
 
-function moduleViews() {
-  const out = [];
-  for (const m of S.config.modules) {
-    for (const v of m.views) {
-      const view = { id: m.id + ":" + v.id, module: m.id, view: v.id, title_key: v.title_key, section: moduleSection(m) };
-      out.push(view);
-      if (view.id === "obchod:projects" && view.section === "obchod") out.push({ ...view, id: "client-projects", section: "nexus" });
-    }
-  }
-  return out;
+function renderWaitingCount() {
+  const count = $("[data-nx-waiting-count]");
+  count.hidden = S.waitingCount == null;
+  count.textContent = fmt.num(S.waitingCount);
+}
+
+function refreshWaitingCount() {
+  const overview = S.modules.get("prehlad");
+  if (!S.config.modules.some(({ id }) => id === "prehlad") || typeof overview?.waitingCount !== "function" || S.waitingRequest) return;
+  S.waitingRequest = Promise.resolve().then(() => overview.waitingCount(moduleContext()))
+    .then((count) => { S.waitingCount = S.session?.authenticated && Number.isSafeInteger(count) && count >= 0 ? count : null; })
+    .catch(() => { S.waitingCount = null; })
+    .finally(() => { S.waitingRequest = null; renderWaitingCount(); });
 }
 
 // ------------------------------------------------------------------ bar
@@ -445,6 +532,15 @@ function renderBar(summary) {
 async function refreshSummary() {
   window.clearTimeout(S.timer);
   if (document.hidden || !S.session?.authenticated) return;
+  refreshWaitingCount();
+  refreshNavigationSession();
+  const schedule = () => {
+    S.timer = window.setTimeout(refreshSummary, (S.backoff || S.config.refresh_s || 60) * 1000);
+  };
+  if (!S.showSummary) {
+    schedule();
+    return;
+  }
   if (S.refreshingSummary) return;
   S.refreshingSummary = true;
   const [summary, seats, subscriptions] = await Promise.allSettled([
@@ -463,18 +559,32 @@ async function refreshSummary() {
   S.backoff = [summary, seats, subscriptions].some((r) => r.status === "rejected") ?
     Math.min(600, Math.max(60, S.backoff * 2)) : 0;
   S.refreshingSummary = false;
-  renderBar(S.summary);
-  renderDashboardSummary();
-  const every = (S.backoff || S.config.refresh_s || 60) * 1000;
-  S.timer = window.setTimeout(refreshSummary, every);
+  if (S.session?.authenticated) {
+    renderBar(S.summary);
+    renderDashboardSummary();
+    window.clearTimeout(S.timer);
+    schedule();
+  }
 }
 
 async function openBarList(id) {
+  if (id === "limits" || id === "payments") {
+    const det = detailStart(t("nav.nexus.limity-a-platby"));
+    det.body.append(h("nav", { class: "nx-subviews", "aria-label": t("nav.nexus.limity-a-platby") },
+      ...["limits", "payments"].map((view) => h("a", {
+        class: "nx-ctl", href: viewHref(view), "data-nx-route": true, "aria-current": view === id ? "page" : null,
+        text: t("view." + view),
+      }))));
+    try {
+      await (id === "limits" ? listLimits(det) : listPayments(det));
+    } catch (e) {
+      detailError(det, e);
+    }
+    return;
+  }
   const det = detailStart(t("bar." + id));
   try {
-    if (id === "limits") await listLimits(det);
-    else if (id === "payments") await listPayments(det);
-    else if (id === "to_classify") await listToClassify(det);
+    if (id === "to_classify") await listToClassify(det);
     else if (id === "conflicts") await listConflicts(det);
   } catch (e) {
     detailError(det, e);
@@ -1130,86 +1240,141 @@ function selectSkill(s, tabIndex) {
   ], tabIndex);
 }
 
-// ------------------------------------------------------------------ sections and navigation
+// ------------------------------------------------------------------ navigation
 
 function viewDefinitions() {
-  const views = CORE_VIEWS.map((id) => ({ id, title_key: "view." + id, section: "nexus" }));
-  const modules = moduleViews();
-  const clients = modules.find((v) => v.id === "client-projects");
-  if (clients) views.splice(CORE_VIEWS.indexOf("skills"), 0, clients);
-  const ordered = NEXUS_MODULES.flatMap((id) => modules.filter((v) => v.module === id));
-  return views.concat(ordered, modules.filter((v) => v !== clients && !NEXUS_MODULES.includes(v.module)));
+  const core = Object.entries(CORE_VIEWS).map(([id, page]) => ({ id, page, title_key: "view." + id }));
+  const alerts = BAR.filter((b) => b.from === "M1" && alertView(b.id).startsWith("bar:"))
+    .map(({ id }) => ({ id: alertView(id), page: NEXUS_OVERVIEW, title_key: "bar." + id }));
+  return [...core, ...moduleViews(), ...alerts];
 }
 
-function renderSections(views, activeSection) {
-  const box = $("[data-nx-section-links]");
-  const links = [];
-  for (const section of SECTIONS) {
-    const first = views.find((v) => v.section === section);
-    if (!first) continue;
-    links.push(h("li", {}, h("a", {
-      class: "nx-ctl", href: routeHash(first.id), "aria-current": section === activeSection ? "page" : null,
-    }, t("section." + section))));
-  }
-  for (const [key, label] of [["account_url", "section.account"], ["admin_url", "section.admin"]]) {
-    const href = S.config.links?.[key];
-    if (href) links.push(h("li", {}, h("a", { class: "nx-ctl", href }, t(label))));
-  }
-  box.replaceChildren(...links);
+function defaultView(page, views) {
+  if (page === NEXUS_OVERVIEW) return views.find((v) => v.id === "dashboard");
+  return views.find((v) => v.nav === page) ?? views.find((v) => v.page === page);
 }
 
-function renderViews(views, section) {
-  const box = $("[data-nx-views]");
-  if (box.dataset.section !== section) {
-    box.dataset.section = section;
-    box.replaceChildren(...views.filter((v) => v.section === section).map((v) => h("button", {
-      type: "button", class: "nx-viewbtn", "data-view": v.id, onclick: () => navigateView(v.id),
-    }, t(v.title_key))));
+function renderNavigation(page = null) {
+  const agenda = page?.split("/")[0];
+  const primary = $("[data-nx-primary-links]");
+  const secondary = $("[data-nx-secondary-links]");
+  const active = document.activeElement;
+  const focusedList = active?.matches("a") && [primary, secondary].find((list) => list.contains(active));
+  const entries = S.session?.navigation || [];
+  primary.replaceChildren(...entries.map(({ key, href, external, agenda: entryAgenda }) => {
+    const current = !external && (key === "nav.home" ? page === "" : agenda === entryAgenda);
+    const icon = key === "nav.home";
+    return h("li", {}, h("a", {
+      class: "nx-ctl", href, "data-nx-route": !external, "aria-current": current ? "page" : null,
+      "aria-label": icon ? t(key) : null, title: icon ? t(key) : null,
+    }, icon ? h("span", { class: "nx-home-icon", "aria-hidden": "true", text: "⌂" }) : t(key)));
+  }));
+  $("[data-nx-primary]").hidden = !entries.length;
+  const slugs = S.config.navigation[agenda] || [];
+  secondary.replaceChildren(...slugs.map((slug) => {
+    const target = agenda + "/" + slug;
+    return h("li", {}, h("a", {
+      class: "nx-ctl", href: pageHref(target), "data-nx-route": true, "aria-current": target === page ? "page" : null,
+      text: t("nav." + agenda + "." + slug),
+    }));
+  }));
+  $("[data-nx-secondary]").hidden = !slugs.length;
+  if (focusedList) $$("a", focusedList).find((link) => link.href === active.href)?.focus({ preventScroll: true });
+  if (window.matchMedia("(max-width: 839px)").matches) {
+    $("[aria-current='page']", secondary)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-  $$("[data-view]", box).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === S.view)));
 }
 
-function routeHash(view, kind, id, tabIndex) {
-  const parts = kind ? [view, kind, id] : [view];
-  if (kind && Number.isInteger(tabIndex)) parts.push(tabIndex);
-  return "#nx/" + parts.map(encodeURIComponent).join("/");
+function pageHref(page, params) {
+  const query = new URLSearchParams(params).toString();
+  return BASE + (page ? page + "/" : "") + (query ? "?" + query : "");
+}
+
+function viewHref(view, detail = {}) {
+  const views = viewDefinitions();
+  const definition = views.find((v) => v.id === view);
+  if (!definition?.page) return pageHref(NEXUS_OVERVIEW);
+  const { page } = definition;
+  const params = {};
+  if (defaultView(page, views)?.id !== view) params.view = view;
+  if (detail.kind) {
+    params.kind = detail.kind;
+    params.id = detail.id;
+    if (Number.isInteger(detail.tabIndex)) params.tab = detail.tabIndex;
+  }
+  return pageHref(page, params);
+}
+
+function validDetail(kind, id) {
+  return DETAIL_VIEWS.has(kind) && (kind === "node" ? /^[a-z_]+:[1-9][0-9]*$/.test(id) : /^[1-9][0-9]*$/.test(id));
+}
+
+function tabIndex(tab) {
+  return /^[0-9]+$/.test(tab) && Number.isSafeInteger(Number(tab)) ? Number(tab) : undefined;
+}
+
+function migrateLegacyRoute() {
+  const { hash, pathname, search } = window.location;
+  if (hash.startsWith("#nx/")) {
+    let href = pageHref(NEXUS_OVERVIEW);
+    try {
+      const parts = hash.slice(4).split("/").map(decodeURIComponent);
+      const [oldView, kind, id, tab] = parts;
+      const view = oldView === "client-projects" ? "obchod:projects" : oldView;
+      if (parts.length === 1) href = viewHref(view);
+      else if (parts.length <= 4 && DETAIL_VIEWS.get(kind) === view && validDetail(kind, id)) {
+        href = viewHref(view, { kind, id, tabIndex: tabIndex(tab) });
+      }
+    } catch { /* malformed legacy address */ }
+    window.history.replaceState(null, "", href);
+  } else if ([BASE + "index.html", BASE + "static/index.html"].includes(pathname)) {
+    window.history.replaceState(null, "", BASE + search + hash);
+  }
 }
 
 function currentRoute() {
-  if (!window.location.hash.startsWith("#nx/")) return { view: "dashboard" };
-  try {
-    const parts = window.location.hash.slice(4).split("/").map(decodeURIComponent);
-    const [view, kind, id, tab] = parts;
-    if (parts.length === 1 && view) return { view };
-    const validId = kind === "node" ? /^[a-z_]+:[1-9][0-9]*$/.test(id) : /^[1-9][0-9]*$/.test(id);
-    if (parts.length >= 3 && parts.length <= 4 && DETAIL_VIEWS.get(kind) === view && validId) {
-      return { view, kind, id, tabIndex: tab && /^[0-9]+$/.test(tab) ? Number(tab) : undefined };
-    }
-  } catch { /* an invalid hash opens the dashboard */ }
-  return { view: "dashboard" };
+  const path = window.location.pathname.slice(BASE.length).replace(/\/$/, "");
+  const page = Object.hasOwn(S.config.navigation, path) ? path + "/prehlad" : path;
+  const views = viewDefinitions();
+  if (!page) {
+    const home = views.filter((v) => v.module === "prehlad");
+    return { page, definition: home.find((v) => v.view === "dashboard") ?? home[0] ?? defaultView(NEXUS_OVERVIEW, views) };
+  }
+  const query = new URLSearchParams(window.location.search);
+  const kind = query.get("kind");
+  const id = query.get("id");
+  const detailView = DETAIL_VIEWS.get(kind);
+  const valid = validDetail(kind, id) && CORE_VIEWS[detailView] === page;
+  const definition = (valid && views.find((v) => v.id === detailView)) ||
+    views.find((v) => v.page === page && v.id === query.get("view")) || defaultView(page, views);
+  return { page, definition, kind: valid ? kind : null, id, tabIndex: tabIndex(query.get("tab")) };
 }
 
-function navigate(hash) {
-  if (window.location.hash === hash) applyRoute();
-  else window.location.hash = hash;
+function navigate(href) {
+  if (window.location.pathname + window.location.search + window.location.hash !== href) {
+    window.history.pushState(null, "", href);
+  }
+  applyRoute();
 }
 
 function navigateView(view) {
-  navigate(routeHash(view));
+  navigate(viewHref(view));
 }
 
 function navigateDetail(kind, id) {
-  navigate(routeHash(DETAIL_VIEWS.get(kind), kind, id));
+  navigate(viewHref(DETAIL_VIEWS.get(kind), { kind, id }));
 }
 
-function detailLink(kind, id, label, tabIndex) {
-  const href = routeHash(DETAIL_VIEWS.get(kind), kind, id, tabIndex);
-  return h("a", { class: "nx-linkbtn", href }, label);
+function detailLink(kind, id, label, tab) {
+  const href = viewHref(DETAIL_VIEWS.get(kind), { kind, id, tabIndex: tab });
+  return h("a", { class: "nx-linkbtn", href, "data-nx-route": true }, label);
 }
 
-function rememberDetailTab(tabIndex) {
-  const { view, kind, id } = currentRoute();
-  if (kind && view === S.view) window.history.replaceState(null, "", routeHash(view, kind, id, tabIndex));
+function rememberDetailTab(tab) {
+  const { definition, kind, id } = currentRoute();
+  if (kind && definition.id === S.view) {
+    window.history.replaceState(null, "", viewHref(S.view, { kind, id, tabIndex: tab }));
+  }
 }
 
 async function renderRoutedDetail(route, routeToken) {
@@ -1241,14 +1406,21 @@ async function applyRoute() {
   if (!S.session?.authenticated) return;
   const token = ++S.routeToken;
   const route = currentRoute();
-  const views = viewDefinitions();
-  const definition = views.find((v) => v.id === route.view);
-  const isAlert = BAR.some((b) => b.from === "M1" && alertView(b.id) === route.view);
-  S.view = definition || isAlert ? route.view : "dashboard";
+  const { page, definition } = route;
+  S.view = definition?.id;
+  S.activeModule = definition?.module ? definition : null;
   S.selected = route.kind === "node" ? route.id : route.kind ? route.kind + ":" + route.id : null;
-  const section = definition?.section || "nexus";
-  renderSections(views, section);
-  renderViews(views, section);
+  renderNavigation(page);
+  const tree = TREE_VIEWS.includes(S.view);
+  $("[data-nx-work]").dataset.nxLayout = tree ? "tree" : "detail";
+  $("[data-nx-mobilenav]").hidden = !tree;
+  const showSummary = !!definition && !definition.module;
+  $("[data-nx-bar]").hidden = !showSummary;
+  if (showSummary && !S.showSummary) {
+    S.showSummary = true;
+    refreshSummary();
+  }
+  S.showSummary = showSummary;
   $$("[data-nx-bar-btn]").forEach((b) => b.setAttribute("aria-pressed", String(alertView(b.dataset.nxBarBtn) === S.view)));
   const leftReady = renderLeft();
   S.detailToken += 1;
@@ -1257,16 +1429,23 @@ async function applyRoute() {
     if (route.kind) {
       if (route.kind === "node" || route.kind === "skill") await leftReady;
       if (token === S.routeToken) await renderRoutedDetail(route, token);
-    }
-    else if (isAlert) await openBarList(S.view.replace(/^bar:/, ""));
-    else if (definition?.module) await renderModuleView(definition);
+    } else if (!definition) {
+      const det = detailStart(t("nav." + page.replace("/", ".")));
+      det.body.append(empty("nav.preparing"));
+    } else if (definition.module) await renderModuleView(definition);
+    else if (BAR.some((b) => b.from === "M1" && alertView(b.id) === S.view)) await openBarList(S.view.replace(/^bar:/, ""));
     else if (S.view === "conversations") await renderConversations();
     else if (S.view === "dashboard") {
       const det = detailStart(t("view.dashboard"));
       det.body.append(h("section", { "data-nx-dashboard-summary": "" }));
       renderDashboardSummary();
+    } else {
+      detailStart(t(definition.title_key));
+      if (tree && window.matchMedia("(max-width: 839px)").matches) {
+        showPane("tree");
+        $("#nx-tree-title").focus({ preventScroll: true });
+      }
     }
-    else showPane("tree");
   } catch (e) {
     if (token === S.routeToken) detailError(detailStart(t("error.generic")), e);
   }
@@ -1572,10 +1751,20 @@ async function renderLeft() {
 // ------------------------------------------------------------------ palette (Ctrl+K, /)
 
 function paletteIndex() {
-  const items = [];
-  for (const v of viewDefinitions()) items.push({ label: t(v.title_key), typeLabel: t("palette.view"), run: () => navigateView(v.id) });
-  for (const b of BAR.filter((x) => x.from === "M1" && alertView(x.id).startsWith("bar:"))) {
-    items.push({ label: t("bar." + b.id), typeLabel: t("palette.list"), run: () => navigateView(alertView(b.id)) });
+  const items = [{ label: t("nav.home"), typeLabel: t("palette.view"), run: () => navigate(BASE) }];
+  for (const [agenda, slugs] of Object.entries(S.config.navigation)) {
+    const title = S.session.navigation.find((link) => link.agenda === agenda)?.key;
+    for (const slug of slugs) {
+      items.push({ label: t("nav." + agenda + "." + slug), extra: title ? t(title) : "", typeLabel: t("palette.view"),
+        run: () => navigate(pageHref(agenda + "/" + slug)) });
+    }
+  }
+  const views = viewDefinitions();
+  for (const v of views) {
+    if (v.page && defaultView(v.page, views) !== v) {
+      items.push({ label: t(v.title_key), typeLabel: t(v.id.startsWith("bar:") ? "palette.list" : "palette.view"),
+        run: () => navigateView(v.id) });
+    }
   }
   for (const n of S.treeIndex.values()) items.push({ label: n.label, typeCode: n.type, extra: n.key, run: () => navigateDetail("node", n.id) });
   for (const d of S.devices || []) items.push({ label: d.display_name, typeLabel: t("type.device"), extra: d.device_key + " " + (d.pve_vmid || ""), run: () => navigateDetail("device", d.id) });
@@ -1687,12 +1876,41 @@ function aboutFacts() {
   }
 }
 
+async function loadSession() {
+  try {
+    const response = await fetch(BASE + "session", { credentials: "same-origin", cache: "no-store" });
+    if (response.ok) return await response.json();
+  } catch { /* the console remains signed out if the session cannot be verified */ }
+  return null;
+}
+
+function refreshNavigationSession() {
+  if (S.sessionRequest) return;
+  S.sessionRequest = loadSession().then((session) => {
+    if (!session || !S.session?.authenticated) return;
+    if (!session.authenticated) return signedOut(session);
+    if (JSON.stringify(session.navigation) !== JSON.stringify(S.session.navigation)) {
+      S.session = session;
+      renderNavigation(currentRoute().page);
+    }
+  }).finally(() => { S.sessionRequest = null; });
+}
+
+function showSignedOut() {
+  document.body.dataset.nxState = "signedout";
+  $("[data-nx-signin]").hidden = false;
+  for (const selector of ["bar", "work", "mobilenav", "palette-open", "waiting", "branch", "locale", "theme", "user"]) {
+    $("[data-nx-" + selector + "]").hidden = true;
+  }
+  renderNavigation();
+  setBrandLink();
+}
+
 async function boot() {
   try {
     [S.config, S.session] = await Promise.all([
       fetch(BASE + "config.json", { credentials: "same-origin" }).then((r) => r.json()),
-      fetch(BASE + "session", { credentials: "same-origin", cache: "no-store" }).then((r) => r.json())
-        .catch(() => ({ authenticated: false })),
+      loadSession().then((session) => session || { authenticated: false }),
     ]);
     for (const id of S.modules.keys()) {
       if (!S.config.modules.some((m) => m.id === id)) S.modules.delete(id);
@@ -1702,6 +1920,8 @@ async function boot() {
     document.body.dataset.nxState = "error";
     return;
   }
+  migrateLegacyRoute();
+  document.documentElement.dataset.nxThemePackage = S.config.theme;
   applyStaticTexts();
   setupHeader();
   setupPalette();
@@ -1720,22 +1940,33 @@ async function boot() {
   aboutFacts();
   const sess = S.session;
   if (!sess.authenticated) {
-    document.body.dataset.nxState = "signedout";
-    $("[data-nx-signin]").hidden = false;
+    showSignedOut();
     return;
   }
   document.body.dataset.nxState = "ready";
-  $("[data-nx-user]").hidden = false;
-  $("[data-nx-user-name]").textContent = sess.name || t("section.account");
+  for (const selector of ["work", "palette-open", "waiting", "locale", "theme", "user"]) {
+    $("[data-nx-" + selector + "]").hidden = false;
+  }
+  const { branch } = S.config;
+  if (branch) {
+    $("[data-nx-branch-name]").textContent = branch;
+    $("[data-nx-branch]").hidden = false;
+  }
   $("[data-nx-logout] input[name=csrf]").value = sess.csrf;
-  $("[data-nx-sections]").hidden = false;
-  $("[data-nx-bar]").hidden = false;
-  $("[data-nx-work]").hidden = false;
-  $("[data-nx-mobilenav]").hidden = false;
   renderBar(null);
-  window.addEventListener("hashchange", applyRoute);
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest("a[data-nx-route]");
+    if (!link) return;
+    event.preventDefault();
+    navigate(link.pathname + link.search);
+  });
+  window.addEventListener("popstate", () => {
+    migrateLegacyRoute();
+    applyRoute();
+  });
   applyRoute();
-  refreshSummary();
+  if (!S.showSummary) refreshSummary();
 }
 
 boot();
