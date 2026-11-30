@@ -1,0 +1,46 @@
+{
+ "_comment": [
+  "SPDX-License-Identifier: AGPL-3.0-only",
+  "Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO",
+  "Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md",
+  "Core configuration fragment. Add kvalita to modules in core.json and console.json. Merge module_config.kvalita into core.json and replace the example mappings with existing read-only source views.",
+  "The module uses cryptography 37 or newer for encrypted pagination cursors. Cursor validity and masked owner filters are scoped to the running core process.",
+  "Each source needs unique stable non-sensitive keys, UTC verification times, status and unit codes, and curated titles and rule text free of personal data and secrets. Map open and active to the source's authoritative 1/0 flags. Owner is used for masked display and exact filtering.",
+  "KPI measurements use the catalog key, with a unique measurement id as the tie-breaker. Nonconformity risk and rule keys refer to the mapped risk and rule keys. The risk and rule links and rule content are optional. An unmapped dataset waits for its source."
+ ],
+ "module_config": {
+  "kvalita": {
+   "adapter": "sql",
+   "sources": {
+    "kpis": {
+     "table": "example_quality.metric_catalog",
+     "columns": {"key": "metric_key", "title": "display_title", "target": "target_value", "unit": "unit_code", "measured_at": "verified_at"}
+    },
+    "measurements": {
+     "table": "example_quality.metric_readings",
+     "columns": {"id": "reading_id", "kpi_key": "metric_key", "value": "observed_value", "measured_at": "observed_at"}
+    },
+    "nonconformities": {
+     "table": "example_quality.findings",
+     "columns": {"key": "finding_key", "title": "display_title", "status": "status_code", "owner": "owner_ref", "due_date": "due_on", "measured_at": "verified_at", "open": "is_open", "risk_key": "linked_risk", "rule_key": "linked_rule"}
+    },
+    "risks": {
+     "table": "example_quality.risks",
+     "columns": {"key": "risk_key", "title": "display_title", "level": "level_code", "owner": "owner_ref", "status": "status_code", "measured_at": "verified_at"}
+    },
+    "audits": {
+     "table": "example_quality.audit_register",
+     "columns": {"key": "audit_key", "title": "display_title", "status": "status_code", "owner": "owner_ref", "date": "event_on", "measured_at": "verified_at"}
+    },
+    "reviews": {
+     "table": "example_quality.review_register",
+     "columns": {"key": "review_key", "title": "display_title", "status": "status_code", "owner": "owner_ref", "date": "event_on", "measured_at": "verified_at"}
+    },
+    "rules": {
+     "table": "example_quality.rule_register",
+     "columns": {"key": "rule_key", "title": "display_title", "status": "status_code", "effective_date": "effective_on", "measured_at": "verified_at", "active": "is_active", "content": "display_body"}
+    }
+   }
+  }
+ }
+}

@@ -30,6 +30,9 @@ step "attribution (ADDITIONAL-TERMS.md)"
 run python3 -B console/tests/test_attribution.py
 step "core module loader"
 run python3 -B core/tests/test_modules.py
+step "quality and compliance module"
+run python3 -B core/tests/test_kvalita.py
+run python3 -B core/tests/check_kvalita_console.py
 step "page script syntax"
 if command -v node >/dev/null 2>&1; then
   tmp="$(mktemp -d)"; cp console/static/app.js "$tmp/app.mjs"
