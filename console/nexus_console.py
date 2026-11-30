@@ -732,11 +732,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def dispatch(self, method):
         a = self.app
         rin = self.headers.get("X-Request-Id") or ""
-        self.rid = rin if REQUEST_ID.match(rin) else secrets.token_hex(8)
+        self.rid = secrets.token_hex(8)
         self.status_sent = 500
         t0 = time.monotonic()
-        path = "?"
+        log_path = "?"
         try:
+            parts = urllib.parse.urlsplit(self.path)
+            path = parts.path
+            prefix = a.bp + "api/v1/email"
+            decoded_path = urllib.parse.unquote(path)
+            email_request = decoded_path == prefix or decoded_path.startswith(prefix + "/")
+            if not email_request and REQUEST_ID.match(rin):
+                self.rid = rin
             self.body_length = 0
             bad = self.framing_problem()
             if bad:
@@ -747,8 +754,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(self.path) > 2048:
                 self.close_connection = True
                 return self.error_json(414, "invalid_request", "address too long")
-            parts = urllib.parse.urlsplit(self.path)
-            path = parts.path
+            log_path = prefix if email_request else path
             if method != "POST" and self.body_length:
                 self.close_connection = True
                 return self.error_json(413, "payload_too_large", "GET requests carry no body")
@@ -779,7 +785,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
-            log("info", "request", method=method, path=path[:120], status=self.status_sent, request_id=self.rid,
+            log("info", "request", method=method, path=log_path[:120], status=self.status_sent, request_id=self.rid,
                 ms=int((time.monotonic() - t0) * 1000))
 
     # ---- static files

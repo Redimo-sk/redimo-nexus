@@ -7,12 +7,14 @@ import http.client
 import http.server
 import json
 import os
+from queue import SimpleQueue
 import re
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.parse
 
 import jwt
@@ -90,10 +92,16 @@ class FakeCore(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        b = json.dumps({"data": {"ok": True}, "meta": {}}).encode()
-        self.send_response(200)
+        email_routes = getattr(self.server, "email_routes", {})
+        path = urllib.parse.urlsplit(self.path).path
+        email = path.startswith("/api/v1/email/")
+        data = email_routes.get(path) if email else {"ok": True}
+        status = 200 if data is not None else 404
+        b = json.dumps({"data": data, "meta": {}}).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("ETag", '"abc"')
+        if not email:
+            self.send_header("ETag", '"abc"')
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
@@ -270,6 +278,60 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(r.status, 403)
         r, _ = self.req("GET", "/nexus/api/v1/summary", {"X-Nexus-Console": "1", "Sec-Fetch-Site": "cross-site"})
         self.assertEqual(r.status, 403)
+
+    def test_email_proxy_access_log_excludes_content_from_all_routes(self):
+        r, _, sid = self.login()
+        self.assertEqual(r.status, 200)
+        self.assertTrue(sid)
+        self.addCleanup(self.app.sessions.drop, sid)
+        subject = "Fixture console subject"
+        text = "Fixture console body"
+        sender = "fixture-sender@example.org"
+        recipient = "fixture-recipient@example.org"
+        filename = "fixture-console-attachment.txt"
+        headers = {"Cookie": "nexus_session=" + sid, "X-Nexus-Console": "1", "X-Request-Id": filename}
+        key = "a" * 64
+        prefix = "/api/v1/email/"
+        paths = {
+            "mailboxes": ({}, {"mailboxes": [key]}),
+            "messages": ({"mailbox": key, "limit": 2}, {"subject": subject, "sender": sender, "recipient": recipient}),
+            "messages/41": ({"mailbox": key}, {"body": text}),
+            "messages/41/attachments": ({"mailbox": key}, {"name": filename}),
+            "drafts": ({"limit": 3}, {"status": "pending_approval"}),
+        }
+        completed_logs = SimpleQueue()
+
+        def capture(_level, event, **entry):
+            if event == "request":
+                completed_logs.put(entry)
+
+        email_routes = {prefix + path: data for path, (_, data) in paths.items()}
+        with (patch.object(self.core, "email_routes", email_routes, create=True),
+              patch.object(nc, "log", side_effect=capture) as log):
+            for path, (params, data) in paths.items():
+                with self.subTest(path=path):
+                    upstream = prefix + path + ("?" + urllib.parse.urlencode(params) if params else "")
+                    r, body = self.req("GET", "/nexus" + upstream, headers)
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(json.loads(body)["data"], data)
+                    self.assertEqual(FakeCore.seen[-1][1], upstream)
+                    self.assertEqual(r.getheader("Cache-Control"), "no-store")
+                    self.assertIsNone(r.getheader("ETag"))
+                    self.assertEqual(completed_logs.get(timeout=5)["status"], r.status)
+
+            values = {"subject": subject, "body": text, "sender": sender, "recipient": recipient, "filename": filename}
+            query = urllib.parse.urlencode(values)
+            for value in values.values():
+                path = "/nexus" + prefix + "messages/" + urllib.parse.quote(value, safe="") + "?" + query
+                for method, status in (("GET", 404), ("POST", 405)):
+                    r, _ = self.req(method, path, headers)
+                    self.assertEqual(r.status, status)
+                    self.assertEqual(completed_logs.get(timeout=5)["status"], r.status)
+
+            captured = repr(log.call_args_list)
+            for value in values.values():
+                for form in {value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}:
+                    self.assertNotIn(form, captured)
 
     def test_login_with_unknown_host_is_refused(self):
         r, _ = self.req("GET", "/nexus/login", {"Host": "evil.example.org"})

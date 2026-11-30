@@ -6,11 +6,11 @@ import os
 import re
 from urllib.parse import urlsplit
 
-from .routes import make_routes
+from .routes import MAILBOX_KEY, make_routes
 
 
 REQUIRED = {"gateway_url", "agent", "key_ref", "key_file"}
-OPTIONAL = {"outbox_url", "approval_url", "timeout_s"}
+OPTIONAL = {"outbox_url", "approval_url", "timeout_s", "consent_required", "mailbox_settings"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 HOST = re.compile(r"[A-Za-z0-9.:-]+")
 
@@ -32,6 +32,10 @@ def valid_url(value, approval=False):
         and (port is None or 1 <= port <= 65535)
         and (approval or parts.path in ("", "/"))
     )
+
+
+def valid_mailbox_key(value):
+    return isinstance(value, str) and MAILBOX_KEY.fullmatch(value) is not None
 
 
 def validate_config(cfg):
@@ -56,6 +60,16 @@ def validate_config(cfg):
     timeout = cfg.get("timeout_s", 5)
     if type(timeout) is not int or not 1 <= timeout <= 30:
         problems.append("timeout_s must be an integer from 1 to 30")
+    required = cfg.get("consent_required", [])
+    if not isinstance(required, list) or not all(valid_mailbox_key(key) for key in required):
+        problems.append("consent_required must be a list of opaque mailbox keys")
+    settings = cfg.get("mailbox_settings", {})
+    if not isinstance(settings, dict) or any(
+        not valid_mailbox_key(key) or not isinstance(entry, dict) or entry.keys() - {"consent"}
+        or type(entry.get("consent", False)) is not bool
+        for key, entry in settings.items()
+    ):
+        problems.append("mailbox_settings must map opaque mailbox keys to objects with optional boolean consent")
     return problems
 
 

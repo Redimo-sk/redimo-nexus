@@ -2700,11 +2700,11 @@
   ],
   "operations": {
    "email.mailboxes": {
-    "mailboxes": "State with an array of granted mailboxes. Each row contains an opaque key plus State values for label, last_success_at, consecutive_failures and last_skipped_count."
+    "mailboxes": "State with an array of mailboxes granted by the gateway and permitted by the installation's owner consent settings. Each row contains an opaque key plus State values for label, last_success_at, consecutive_failures and last_skipped_count."
    },
    "email.messages": {
-    "mailbox": "Required opaque key from email.mailboxes.",
-    "messages": "State with an array of messages, sorted by ascending archive ID. A row contains the ID as a decimal string and State values for subject and received_at.",
+    "mailbox": "Required opaque key from email.mailboxes. The gateway grant and owner consent settings are checked again for every archive request.",
+    "messages": "State with an array of messages, sorted by ascending archive ID. A row contains the opaque archive ID as a decimal string and State values for subject and received_at.",
     "next_after_id": "State with the decimal string to use as after_id on the next page, or a null value when pagination ends or the source is unavailable. Read the reason to distinguish the cases."
    },
    "email.message": {

@@ -52,6 +52,7 @@ import pymysql
 import pymysql.cursors
 
 API = "/api/v1"
+EMAIL_API_PATH = API + "/email"
 API_VERSION = "1.0.0-m1"
 UTC = dt.timezone.utc
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -553,16 +554,19 @@ def parse_params(route, raw_qs, page_max):
         pairs = urllib.parse.parse_qsl(raw_qs, keep_blank_values=True, max_num_fields=30)
     except ValueError:
         raise ApiError(400, "invalid_request", "query string is not readable")
+    email_route = route.name.startswith("email.")
     seen = {}
     for k, v in pairs:
         if k in seen:
-            raise ApiError(400, "invalid_request", "duplicate parameter: %s" % k[:40])
+            detail = "duplicate parameter" if email_route else "duplicate parameter: %s" % k[:40]
+            raise ApiError(400, "invalid_request", detail)
         seen[k] = v
     out = {}
     for k, v in seen.items():
         spec = route.params.get(k)
         if spec is None:
-            raise ApiError(400, "invalid_request", "unknown parameter: %s" % k[:40])
+            detail = "unknown parameter" if email_route else "unknown parameter: %s" % k[:40]
+            raise ApiError(400, "invalid_request", detail)
         kind = spec[0].replace("MAX", str(page_max))
         out[k] = convert(kind, v, k, route.name)
     return out
@@ -1652,6 +1656,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def is_email_request(self):
+        # Apply email logging restrictions before route matching, including rejected targets.
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlsplit(getattr(self, "path", "")).path)
+        except ValueError:
+            return False
+        return path == EMAIL_API_PATH or path.startswith(EMAIL_API_PATH + "/")
+
     def send_json(self, status, body, rid, extra=None, etag=None):
         raw = dumps(body).encode("utf-8") if body is not None else b""
         enc = None
@@ -1686,26 +1698,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         e = ApiError(405, "method_not_allowed", "only GET is accepted")
         self.close_connection = True
         self.send_json(405, None if self.command == "HEAD" else error_body(e, rid), rid, {"Allow": "GET"})
-        log("info", "request", request_id=rid, method=str(self.command)[:10], path=self.path[:200], status=405)
+        path = EMAIL_API_PATH if self.is_email_request() else self.path[:200]
+        log("info", "request", request_id=rid, method=str(self.command)[:10], path=path, status=405)
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = do_TRACE = do_CONNECT = refuse_method
 
     def send_error(self, code, message=None, explain=None):
         """Malformed requests (request line, headers, unknown methods) get the same JSON error body as every other error."""
         rid = uuid.uuid4().hex
-        e = ApiError(code, "method_not_allowed" if code == 501 else "invalid_request", str(message or "")[:200])
+        email_request = self.is_email_request()
+        detail = "" if email_request else str(message or "")[:200]
+        e = ApiError(code, "method_not_allowed" if code == 501 else "invalid_request", detail)
         self.close_connection = True
         try:
             self.send_json(code, error_body(e, rid), rid)
         except Exception:
             pass
-        log("info", "request", request_id=rid, method=str(getattr(self, "command", ""))[:10], status=code, code=e.code)
+        method = None if email_request else str(getattr(self, "command", ""))[:10]
+        log("info", "request", request_id=rid, method=method, status=code, code=e.code)
 
     def do_GET(self):
         app = self.app
         t0 = time.monotonic()
+        email_request = self.is_email_request()
         rin = self.headers.get("X-Request-Id") or ""
-        rid = rin if REQUEST_ID.match(rin) else uuid.uuid4().hex
+        rid = rin if not email_request and REQUEST_ID.match(rin) else uuid.uuid4().hex
         ip = self.client_address[0]
         status, who, route, nbytes, code = 500, None, None, 0, None
         got = app.busy.acquire(blocking=False)
@@ -1776,14 +1793,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             nbytes = self.send_json(e.status, body, rid, e.headers)
         except DependencyDown as e:
             status, code = 503, "dependency_down"
-            log("error", "dependency_down", request_id=rid, detail=str(e)[:200])
+            detail = {} if email_request else {"detail": str(e)[:200]}
+            log("error", "dependency_down", request_id=rid, **detail)
             err = ApiError(503, "dependency_down", "a dependency of the core is not available", retryable=True)
             nbytes = self.send_json(503, error_body(err, rid), rid, {"Retry-After": "10"})
         except (BrokenPipeError, ConnectionResetError):
             status, code = 499, "client_closed"
         except Exception as e:
             status, code = 500, "internal_error"
-            log("error", "unhandled", request_id=rid, error=type(e).__name__, trace=traceback.format_exc(limit=6)[-1500:])
+            detail = {} if email_request else {"trace": traceback.format_exc(limit=6)[-1500:]}
+            log("error", "unhandled", request_id=rid, error=type(e).__name__, **detail)
             err = ApiError(500, "internal_error", "unexpected error, see request_id in the log", retryable=True)
             try:
                 nbytes = self.send_json(500, error_body(err, rid), rid)
@@ -1794,8 +1813,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 app.busy.release()
         ms = int((time.monotonic() - t0) * 1000)
         sub_hash = hashlib.sha256(who["sub"].encode("utf-8")).hexdigest()[:12] if who and who.get("sub") else None
+        trust = None if email_request else (who or {}).get("trust")
         log("info", "request", request_id=rid, method="GET", route=route.name if route else None, status=status, code=code, ms=ms, bytes=nbytes,
-            client=ip, sub=sub_hash, trust=(who or {}).get("trust"))
+            client=ip, sub=sub_hash, trust=trust)
         if route is not None and (status in (401, 403) and self.headers.get("Authorization") or (route.audit and app.audit_reads and status == 200)):
             obj_id = None
             if route.name in ("agent", "device", "project", "project_checklists", "project_limits", "seat_limits", "skill_versions"):
@@ -1806,9 +1826,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 obj_id = match.groupdict().get("key") if match else None
             elif route.obj_arg:
                 obj_id = match.groupdict().get(route.obj_arg) if match else None
+            azp = None if email_request else (who or {}).get("azp")
             app.audit.write(origin="core", actor_ref=("sub:" + sub_hash) if sub_hash else None, identity_id=None, action="GET " + route.template,
                             object_type=route.name, object_id=obj_id, request_id=rid, result="ok" if status == 200 else "denied",
-                            detail_json=dumps(dict({"status": status, "code": code, "trust": (who or {}).get("trust"), "azp": (who or {}).get("azp"), "ms": ms},
+                            detail_json=dumps(dict({"status": status, "code": code, "trust": trust, "azp": azp, "ms": ms},
                                                    **({"sensitive": True} if route.sensitive else {}))),
                             client_ip=None)
 
@@ -1819,8 +1840,9 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 64
 
     def handle_error(self, request, client_address):
+        # The transport has no matched route with which to assess exception text.
         e = sys.exc_info()[1]
-        log("warning", "connection_error", client=client_address[0] if client_address else None, error=type(e).__name__, detail=str(e)[:200])
+        log("warning", "connection_error", client=client_address[0] if client_address else None, error=type(e).__name__)
 
 
 def openapi():

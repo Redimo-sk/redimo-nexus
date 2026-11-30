@@ -22,16 +22,18 @@ MAILBOX_KEY = re.compile(r"[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{16}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 STATUS = re.compile(r"[A-Za-z0-9_-]{1,64}")
-SOURCE_TIME = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)?")
 MAILBOX = {"mailbox": ("text:64", "opaque mailbox key from the authorized mailbox list")}
 LIMIT = {"limit": ("int:1:100", "maximum number of items per request")}
 
 
 def source_time(value):
-    if not isinstance(value, str) or not SOURCE_TIME.fullmatch(value):
+    if (not isinstance(value, str) or len(value) < 19 or value[10] not in "T "
+            or value[4] != "-" or value[7] != "-" or value[13] != ":" or value[16] != ":"):
         return None
     try:
-        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if value.endswith("Z"):
+            value = value[:-1] + "+00:00"
+        stamp = dt.datetime.fromisoformat(value)
         # The archive and outbox publish UTC, including their timestamps without an explicit offset.
         return stamp.astimezone(dt.timezone.utc).replace(tzinfo=None) if stamp.tzinfo else stamp
     except (ValueError, OverflowError):
@@ -112,8 +114,9 @@ def body_text(gateway, mailbox, message_id):
 
 
 class View:
-    def __init__(self, api, ctx, gateway, source):
+    def __init__(self, api, ctx, gateway, source, pending_consent):
         self.api, self.ctx, self.gateway, self.source = api, ctx, gateway, source
+        self.pending_consent = pending_consent
         self.now, self.interval = ctx.now, ctx.interval("live")
 
     def state(self, value, at, reason="email_value_missing"):
@@ -124,15 +127,20 @@ class View:
             return self.state(None, at, "email_masking_required")
         return self.state(masking.text(self.api, value, self.gateway.credential, limit), at)
 
-    def mailboxes(self):
+    def granted_mailboxes(self):
         granted = mailbox_ids(self.gateway.get("mailboxes"))
-        result = []
         # Sorted server-side for consistent labels even if the gateway changes row order.
-        for index, mailbox in enumerate(sorted(granted), 1):
-            row = granted[mailbox]
+        for mailbox in sorted(granted):
+            key = self.gateway.mailbox_key(mailbox)
+            if key not in self.pending_consent:
+                yield mailbox, key, granted[mailbox]
+
+    def mailboxes(self):
+        result = []
+        for index, (_, key, row) in enumerate(self.granted_mailboxes(), 1):
             last_success = source_time(row.get("last_success_at"))
             result.append({
-                "key": self.gateway.mailbox_key(mailbox),
+                "key": key,
                 "label": self.state(index, self.now),
                 "last_success_at": self.state(self.api.iso(last_success), last_success),
                 "consecutive_failures": self.state(count(row.get("consecutive_failures")), self.now),
@@ -144,9 +152,8 @@ class View:
         key = self.ctx.params.get("mailbox")
         if not key or not MAILBOX_KEY.fullmatch(key):
             raise self.api.ApiError(400, "invalid_request", "an authorized mailbox key is required")
-        discovery = mailbox_ids(self.gateway.get("mailboxes"))
-        for mailbox, record in discovery.items():
-            if hmac.compare_digest(self.gateway.mailbox_key(mailbox), key):
+        for mailbox, granted_key, record in self.granted_mailboxes():
+            if hmac.compare_digest(granted_key, key):
                 return mailbox, source_time(record.get("last_success_at"))
         raise Unavailable("email_mailbox_not_granted")
 
@@ -219,6 +226,9 @@ class View:
 
 def make_routes(api):
     config = dict(api.config)
+    mailbox_settings = config.get("mailbox_settings", {})
+    pending_consent = {key for key in config.get("consent_required", [])
+                       if mailbox_settings.get(key, {}).get("consent") is not True}
 
     def handler(operation):
         outbox = operation == "drafts"
@@ -226,7 +236,7 @@ def make_routes(api):
         def read(ctx):
             try:
                 gateway = Gateway(config, outbox)
-                view = View(api, ctx, gateway, OUTBOX if outbox else GATEWAY)
+                view = View(api, ctx, gateway, OUTBOX if outbox else GATEWAY, pending_consent)
                 result = getattr(view, operation)()
             except Unavailable as fault:
                 result = unavailable(api, ctx, operation, str(fault))

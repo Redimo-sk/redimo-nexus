@@ -9,6 +9,7 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import secrets
 import sys
 import tempfile
@@ -16,7 +17,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit
 
 CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE))
@@ -84,7 +85,7 @@ class EmailTest(unittest.TestCase):
         for server in (cls.gateway, cls.outbox):
             server.key = cls.key
             server.seen = []
-        config = {
+        cls.config = {
             "gateway_url": f"http://{LOOPBACK}:{cls.gateway.server_port}",
             "outbox_url": f"http://{LOOPBACK}:{cls.outbox.server_port}",
             "approval_url": APPROVAL_URL,
@@ -92,8 +93,9 @@ class EmailTest(unittest.TestCase):
             "key_ref": "fixture-reader-reference",
             "key_file": str(cls.key_path),
         }
-        core.load_modules(["email"], {"email": config})
+        core.load_modules(["email"], {"email": cls.config})
         cls.module = core.MODULE_OBJECTS["email"]
+        cls.routes = import_module(cls.module.__name__ + ".routes")
         cls.synthetic = import_module(cls.module.__name__ + ".synthetic")
 
         cls.audit = Mock()
@@ -103,8 +105,17 @@ class EmailTest(unittest.TestCase):
             busy=threading.BoundedSemaphore(4), bucket=core.Bucket(10000), failed=core.FailedAuth(20), page_max=100,
         )
         core.start_modules(app)
-        handler = type("EmailCoreHandler", (core.Handler,), {"app": app})
-        cls.nexus = cls.server(handler)
+        cls.completed = SimpleQueue()
+
+        class EmailCoreHandler(core.Handler):
+            def handle(self):
+                try:
+                    super().handle()
+                finally:
+                    cls.completed.put(None)
+
+        EmailCoreHandler.app = app
+        cls.nexus = cls.server(EmailCoreHandler)
 
     def setUp(self):
         logs = patch.object(core, "log")
@@ -122,19 +133,26 @@ class EmailTest(unittest.TestCase):
     def fixture(self, endpoint, params):
         return 200, self.synthetic.payload(endpoint, params), {}
 
-    def request(self, endpoint, query=None, *, bearer="test-d1", method="GET"):
+    def request(self, endpoint, query=None, *, bearer="test-d1", method="GET", request_id=None):
         path = CORE_PREFIX + endpoint
         if query:
             path += "?" + urlencode(query)
         conn = http.client.HTTPConnection(LOOPBACK, self.nexus.server_port, timeout=5)
         try:
-            headers = {"Authorization": "Bearer " + bearer} if bearer else {}
+            headers = {"Connection": "close"}
+            if bearer:
+                headers["Authorization"] = "Bearer " + bearer
+            if request_id:
+                headers["X-Request-Id"] = request_id
             conn.request(method, path, headers=headers)
             resp = conn.getresponse()
             payload = resp.read().decode("utf-8")
+            self.completed.get(timeout=5)  # The handler writes access logs and audit records after the response.
             self.assertFalse(self.key in payload, "prepared key appeared in the API response")
             self.assertEqual(resp.getheader("Cache-Control"), "no-store")
             self.assertIsNone(resp.getheader("ETag"))
+            if request_id:
+                self.assertNotEqual(resp.getheader("X-Request-Id"), request_id)
             return resp.status, json.loads(payload)
         finally:
             conn.close()
@@ -168,6 +186,10 @@ class EmailTest(unittest.TestCase):
         self.assertTrue(mailboxes)
         return mailboxes[0]["key"]
 
+    def archived_routes(self):
+        detail = f"messages/{self.synthetic.MESSAGE_ID}"
+        return {"messages": "messages", detail: "body", detail + "/attachments": "attachments"}
+
     def test_mailbox_uses_source_timestamp_and_distinguishes_missing_from_zero(self):
         mailboxes = self.value(self.data("mailboxes")["mailboxes"])
         mailbox = mailboxes[0]
@@ -178,6 +200,17 @@ class EmailTest(unittest.TestCase):
         self.assertEqual(last_success["freshness"], "unverified_24h")
         self.assertEqual(self.value(mailbox["consecutive_failures"]), 0)
         self.reason(mailbox["last_skipped_count"], "email_value_missing")
+
+    def test_source_timestamp_requires_a_date_and_time_and_normalizes_offsets(self):
+        utc = dt.datetime(2025, 1, 2, 3, 4, 5)
+        offset = dt.timezone(dt.timedelta(hours=2, minutes=30))
+        for source in (self.synthetic.STAMP, utc.isoformat(sep=" "),
+                       utc.replace(tzinfo=dt.timezone.utc).astimezone(offset).isoformat()):
+            with self.subTest(source=source):
+                self.assertEqual(self.routes.source_time(source), utc)
+        for source in (None, utc.date().isoformat(), utc.isoformat() + "Zjunk", utc.isoformat() + "Z+00:00"):
+            with self.subTest(source=source):
+                self.assertIsNone(self.routes.source_time(source))
 
     def test_routes_are_get_only_with_d1_and_no_database_audit(self):
         routes = {route.name: route for route in core.ROUTES if route.name.startswith("email.")}
@@ -199,6 +232,62 @@ class EmailTest(unittest.TestCase):
         self.mailbox_key()
         self.audit.write.assert_not_called()
 
+    def test_message_content_is_absent_from_requests_logs_and_audit(self):
+        subject = "Fixture confidential subject"
+        text = "Fixture confidential body"
+        sender = "fixture-sender@example.org"
+        recipient = "fixture-recipient@example.org"
+        filename = "fixture-confidential-attachment.txt"
+
+        def with_content(endpoint, params):
+            status, payload, headers = self.fixture(endpoint, params)
+            if endpoint in {"list", "drafts"}:
+                for item in payload["items"]:
+                    item.update(subject=subject, sender=sender, recipients=[recipient], body_text=text)
+            elif endpoint == "attachments":
+                payload["attachments"][0]["filename"] = filename
+            elif endpoint == "body":
+                payload.update(body_text=text, total_characters=len(text), next_offset=None, complete=True)
+            return status, payload, headers
+
+        self.gateway.respond = self.outbox.respond = with_content
+        key = self.mailbox_key()
+        routes = {
+            "mailboxes": {},
+            **{route: {"mailbox": key} for route in self.archived_routes()},
+            "drafts": {"limit": 3},
+        }
+        responses = {route: self.data(route, params) for route, params in routes.items()}
+        detail = f"messages/{self.synthetic.MESSAGE_ID}"
+        self.assertEqual(self.value(responses["messages"]["messages"])[0]["subject"]["value"], subject)
+        self.assertEqual(self.value(responses[detail]["body"]), text)
+        self.assertEqual(self.value(responses[detail + "/attachments"]["attachments"])[0]["name"]["value"], filename)
+        self.assertEqual(self.request("mailboxes", request_id=filename)[0], 200)
+        self.audit.write.assert_not_called()
+
+        rejected = {subject: sender, "recipient": recipient, "body": text, "filename": filename}
+        for route, params in routes.items():
+            with self.subTest(route=route):
+                query = params | rejected
+                status, error = self.request(route, query)
+                self.assertEqual(status, 400)
+                self.assertNotIn(subject, json.dumps(error))
+                self.assertEqual(self.request(route, query, method="POST")[0], 405)
+                self.assertEqual(self.request(route, query, bearer="test-no-role")[0], 403)
+        self.assertEqual(self.request("messages/" + quote(subject, safe=""), rejected)[0], 404)
+        self.assertEqual(self.request("messages/" + filename, rejected, method="POST")[0], 405)
+
+        with patch.object(self.routes.View, "message", side_effect=RuntimeError(text)):
+            self.assertEqual(self.request(detail, {"mailbox": key})[0], 500)
+
+        logged_routes = {call.kwargs.get("route") for call in self.log.call_args_list if call.args[1] == "request"}
+        self.assertTrue({"email.mailboxes", "email.messages", "email.message", "email.attachments", "email.drafts"} <= logged_routes)
+        captured = repr((self.log.call_args_list, self.audit.mock_calls, self.gateway.seen, self.outbox.seen))
+        for value in (subject, text, sender, recipient, filename):
+            for form in {value, quote(value, safe=""), quote_plus(value)}:
+                self.assertNotIn(form, captured)
+        self.assertNotIn(self.synthetic.MAILBOX, repr((self.log.call_args_list, self.audit.mock_calls)))
+
     def test_saved_openapi_keeps_route_definitions(self):
         spec = json.loads((CORE / "openapi-email.json").read_text(encoding="utf-8"))
         spec.pop("x-license")
@@ -217,6 +306,9 @@ class EmailTest(unittest.TestCase):
             {"approval_url": "http://approval.example.org/outbox"},
             {"key_file": "relative"},
             {"timeout_s": True},
+            {"consent_required": "fixture"},
+            {"consent_required": ["fixture@example.org"]},
+            {"mailbox_settings": {"a" * 64: {"consent": 1}}},
             {"unknown": "fixture"},
         ):
             with self.subTest(cfg=cfg):
@@ -253,6 +345,47 @@ class EmailTest(unittest.TestCase):
         result = self.data("messages", {"mailbox": key})
         self.reason(result["messages"], "email_mailbox_not_granted")
         self.assertEqual(self.gateway.seen, [("mailboxes", {}, True)])
+
+    def test_owner_consent_filters_discovered_mailboxes_and_archive_reads(self):
+        restricted_key = self.mailbox_key()
+        unrestricted = "fixture-unrestricted"
+        gateway = self.routes.Gateway(self.config)
+        unrestricted_key = gateway.mailbox_key(unrestricted)
+        ungranted_key = gateway.mailbox_key("fixture-ungranted")
+
+        def discovered(endpoint, params):
+            status, payload, headers = self.fixture(endpoint, params)
+            if endpoint == "mailboxes":
+                payload["mailboxes"].append(dict(payload["mailboxes"][0], mailbox=unrestricted))
+            return status, payload, headers
+
+        self.gateway.respond = discovered
+        config = self.config | {"consent_required": [restricted_key, ungranted_key]}
+        other_routes = [route for route in core.ROUTES if not route.name.startswith("email.")]
+        for consent in (None, False, True):
+            with self.subTest(consent=consent):
+                settings = {ungranted_key: {"consent": True}}
+                if consent is not None:
+                    settings[restricted_key] = {"consent": consent}
+                section = config | {"mailbox_settings": settings}
+                self.assertEqual(self.module.validate_config(section), [])
+                api = type("EmailApi", (core.ModuleApi,), {"config": section})
+                with patch.object(core, "ROUTES", other_routes + self.module.routes(api)):
+                    visible = {item["key"] for item in self.value(self.data("mailboxes")["mailboxes"])}
+                    self.assertEqual(visible, {unrestricted_key, restricted_key} if consent else {unrestricted_key})
+                    for route, field in self.archived_routes().items():
+                        self.gateway.seen.clear()
+                        result = self.data(route, {"mailbox": restricted_key})
+                        if consent:
+                            self.assertIsNotNone(self.value(result[field]))
+                            self.assertGreater(len(self.gateway.seen), 1)
+                        else:
+                            self.reason(result[field], "email_mailbox_not_granted")
+                            self.assertEqual(self.gateway.seen, [("mailboxes", {}, True)])
+                        self.gateway.seen.clear()
+                        result = self.data(route, {"mailbox": ungranted_key})
+                        self.reason(result[field], "email_mailbox_not_granted")
+                        self.assertEqual(self.gateway.seen, [("mailboxes", {}, True)])
 
     def test_gateway_access_and_integrity_statuses_are_not_retried(self):
         for status in (401, 403, 409, 410, 421, 423):
