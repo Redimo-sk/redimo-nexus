@@ -12,7 +12,7 @@ Every version of this program, modified or not, that has an interactive user int
 including one that users reach remotely over a computer network, must display in its
 Appropriate Legal Notices the attribution
 
-> Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO
+> Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk
 
 together with a link to the Corresponding Source of the version that is running.
 
@@ -22,8 +22,8 @@ The attribution must be visible without special effort:
 - on the "About" screen (or its equivalent),
 
 in a size and contrast at least comparable to the surrounding text, as the original program
-shows it. It may be translated, but the names "REDIMO Nexus", "Ing. Mgr. Milan Pleško" and
-"REDIMO" must stay unchanged. You may add your own attribution next to it.
+shows it. It may be translated, but the names "REDIMO Nexus", "Ing. Mgr. Milan Pleško",
+"REDIMO" and "Redimo.sk" must stay unchanged. You may add your own attribution next to it.
 
 ## 2. No trademark rights (section 7(e))
 

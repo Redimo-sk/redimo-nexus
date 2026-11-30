@@ -13,7 +13,8 @@ Rules kept here (annex E.13, C.4.1):
 - only users with the configured role get a session; everyone else sees "no access";
 - strict Content-Security-Policy (script-src 'self'), no inline script, pages are built with textContent;
 - no database, no export, no vault access; the only secret is the optional TLS key, taken from the environment;
-- the attribution "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO" is part of every page (ADDITIONAL-TERMS.md).
+- the attribution "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk" is part of every page, in a footer that no setting
+  hides (ADDITIONAL-TERMS.md).
 
 Dependencies: Python 3.12 standard library, PyJWT with cryptography.
 Usage: nexus_console.py --config console.json            run the service
@@ -48,7 +49,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 I18N = os.path.join(HERE, "i18n")
 MODULES = os.path.join(HERE, "modules")
-ATTRIBUTION = "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO"
+ATTRIBUTION = "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk"
+# The footer that carries the attribution: a <footer> and its text paragraph, neither hidden nor styled inline. Theme
+# style sheets are checked by the tests; no setting removes or replaces the footer.
+_OPEN = r'(?:(?!hidden|style=)[^>])*>'
+ATTRIBUTION_FOOTER = re.compile(r'<footer class="[^"]*\bnx-attribution\b[^"]*"' + _OPEN + r'\s*(?:<div' + _OPEN + r'\s*)?'
+                                r'<p class="[^"]*\bnx-attribution__text\b[^"]*"' + _OPEN + re.escape(ATTRIBUTION) + '</p>')
 CONSOLE_VERSION = "1.0.0-m1"
 ALLOWED_ALGS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384")
 FORBIDDEN_CONFIG_WORDS = re.compile(r"(?i)(password|passwd|secret|token|private|apikey|api_key)")
@@ -371,8 +377,8 @@ class Assets:
             if marker != "{{BASE}}" and html.count(marker) != 1:
                 raise ConfigError("static/index.html must contain %s exactly once" % marker)
             html = html.replace(marker, value)
-        if ATTRIBUTION not in html:
-            raise ConfigError("static/index.html must show the attribution (ADDITIONAL-TERMS.md)")
+        if not ATTRIBUTION_FOOTER.search(html):
+            raise ConfigError("static/index.html must show the attribution in its footer (ADDITIONAL-TERMS.md)")
         return html.encode("utf-8")
 
 
@@ -879,7 +885,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         html = ('<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                 '%s<title>REDIMO Nexus</title>%s<link rel="stylesheet" href="%sstatic/console.css"></head>'
                 '<body class="nx-page"><main class="nx-message"><h1>REDIMO Nexus</h1><p>%s</p><p><a class="nx-btn" href="%s">%s</a></p></main>'
-                '<footer class="nx-attribution"><p>%s</p></footer></body></html>') % (
+                '<footer class="nx-attribution"><p class="nx-attribution__text">%s</p></footer></body></html>') % (
                     esc(a.cfg["default_locale"]), meta, css, a.bp, esc(text), esc(refresh or a.bp), esc(back), esc(ATTRIBUTION))
         self.send_body(status, html.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
 

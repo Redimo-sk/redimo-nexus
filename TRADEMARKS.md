@@ -9,7 +9,7 @@ Status: draft, to be reviewed by legal counsel before the repository becomes pub
 
 ## What you may do without asking
 
-- Keep the attribution "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO" that the
+- Keep the attribution "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk" that the
   license requires (see `ADDITIONAL-TERMS.md`).
 - Say truthfully that your work is based on REDIMO Nexus.
 - Run unmodified copies with the REDIMO theme for your own internal use.

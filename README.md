@@ -39,7 +39,7 @@ and starts the services. Nothing private is ever committed here.
 ## Licence
 
 - Code: GNU AGPL v3 only (`LICENSE`) with the additional terms in `ADDITIONAL-TERMS.md`:
-  the user interface must show "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO",
+  the user interface must show "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk",
   also when you run it as an online service.
 - Style sheets and scripts of the REDIMO theme are code (AGPL-3.0-only). Graphics and the
   design manual: CC BY 4.0. Fonts: SIL OFL 1.1. Every file's licence: SPDX header or `REUSE.toml`.

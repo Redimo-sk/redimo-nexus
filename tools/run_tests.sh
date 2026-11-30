@@ -25,6 +25,8 @@ step "console configuration example"
 run python3 -I -B console/nexus_console.py --config deploy/templates/console.example.json --check
 step "console unit tests"
 run python3 -B console/tests/test_console.py
+step "attribution (ADDITIONAL-TERMS.md)"
+run python3 -B console/tests/test_attribution.py
 step "core module loader"
 run python3 -B core/tests/test_modules.py
 step "page script syntax"
