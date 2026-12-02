@@ -82,6 +82,8 @@ Na čistej podporovanej inštalácii tento posledný príkaz zabezpečuje potreb
 
 **Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Otvorí sa predvolený prehliadač. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Opakované otvorenie tej istej adresy využije existujúce spojenie. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
 
+Ak chceš na tomto počítači vždy otvárať Nexus v Google Chrome, v PowerShelli raz spusti `[Environment]::SetEnvironmentVariable("REDIMO_NEXUS_BROWSER","chrome","User")`. Táto voľba platí iba pre spúšťač Nexusu. Na obnovenie predvoleného prehliadača Windows použi rovnaký príkaz s hodnotou `$null` namiesto `"chrome"`.
+
 Nový spúšťač žiada ďalšie otvorenie konzoly cez pôvodné overené SSH spojenie. Po bežnom reštarte služby obnov otvorenú kartu. Pokiaľ jej platí pôvodná osemhodinová relácia a pôvodné SSH spojenie stále beží, môžeš pokračovať. Po výpadku siete spúšťač obnovuje tunel na rovnakom lokálnom porte. Ak potrebuje nový podpis, odomkni schválený kľúč vo svojom správcovi a klikni na **Skúsiť znova**. Pri explicitnom odpojení zanikne prístup kariet patriacich k tomuto spojeniu. Pri zastavení služby alebo vypnutí servera sa odstráni aj súkromná dočasná evidencia relácií.
 
 Ak Windows Script Host alebo firemná politika spustenie obmedzuje, použi schválený spôsob spúšťania alebo Python variant. Diagnostický režim spustíš v PowerShelli príkazom `.\Open-Nexus.ps1 jana@nexus`. V tomto režime Enter ukončí spojenie.

@@ -8,7 +8,20 @@ function Open-OwnerBrowser([string]$Ticket,[int]$TunnelPort) {
     $landing.Start()
     try {
         $landingPort = $landing.LocalEndpoint.Port
-        Start-Process "http://127.0.0.1:$landingPort/open"
+        $url = "http://127.0.0.1:$landingPort/open"
+        if ([Environment]::GetEnvironmentVariable('REDIMO_NEXUS_BROWSER','User') -eq 'chrome') {
+            $chrome = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) |
+                Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Google/Chrome/Application/chrome.exe' } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (!$chrome) { throw 'Google Chrome sa nenasiel. Nainstaluj ho alebo zmen prehliadac pre Nexus.' }
+            $signature = Get-AuthenticodeSignature -LiteralPath $chrome
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?Google LLC"?(,|$)') {
+                throw 'Podpis Google Chrome sa nepodarilo overit.'
+            }
+            Start-Process -FilePath $chrome -ArgumentList $url
+        } else {
+            Start-Process $url
+        }
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while ($clock.Elapsed.TotalSeconds -lt 35) {
             if (!$landing.Pending()) { Start-Sleep -Milliseconds 40; continue }

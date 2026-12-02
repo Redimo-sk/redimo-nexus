@@ -24,6 +24,7 @@ with_kimi=0
 with_deepseek=0
 with_cerebras=0
 with_groq=0
+with_chat=()
 for option in "$@"; do
     case "$option" in
         --with-dictation) dictation=1 ;;
@@ -36,7 +37,15 @@ for option in "$@"; do
         --with-deepseek) with_deepseek=1 ;;
         --with-cerebras) with_cerebras=1 ;;
         --with-groq) with_groq=1 ;;
-        *) echo "Možnosti: --check, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."; exit 2 ;;
+        --with-groq-chat|--with-mistral-chat)
+            chat=${option#--with-}
+            [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
+            with_chat+=("$chat") ;;
+        *) echo "Možnosti: --check, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."
+           for chat in groq-chat mistral-chat; do
+               [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
+           done
+           exit 2 ;;
     esac
 done
 [[ $EUID = 0 && -n $owner && $(id -u "$owner") -gt 0 ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
@@ -63,8 +72,10 @@ if [[ -f $state/revision && $(cat "$state/revision") != "$revision" ]]; then
 fi
 printf '%s\n' "$revision" >"$state/revision"
 echo "1/4  Závislosti Ubuntu"
+chat_packages=()
+if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates curl gpg gpg-agent
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates curl gpg gpg-agent "${chat_packages[@]}"
 systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
@@ -90,7 +101,9 @@ cmp SHA256SUMS "$target/SHA256SUMS"
 (cd "$target" && sha256sum --strict -c SHA256SUMS >/dev/null)
 if [[ ! -L $base/current ]]; then ln -s "$target" "$base/current"; fi
 [[ $(readlink -e "$base/current") = "$target" ]] || exit 1
-for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qwen /opt/redimo-nexus-kimi /opt/redimo-nexus-groq; do
+chat_dirs=()
+if [[ -f "$target/install-groq-chat.sh" ]]; then chat_dirs+=(/opt/redimo-nexus-groq-chat); fi
+for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qwen /opt/redimo-nexus-kimi /opt/redimo-nexus-groq "${chat_dirs[@]}"; do
     [[ ! -L $directory ]] || exit 1
     [[ -d $directory ]] || install -d -o root -g root -m 0755 "$directory"
     [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
@@ -105,6 +118,7 @@ if [[ $with_kimi = 1 ]]; then bash "$target/install-kimi.sh"; fi
 if [[ $with_deepseek = 1 ]]; then bash "$target/install-deepseek.sh"; fi
 if [[ $with_cerebras = 1 ]]; then bash "$target/install-cerebras.sh"; fi
 if [[ $with_groq = 1 ]]; then bash "$target/install-groq.sh"; fi
+for chat in "${with_chat[@]}"; do bash "$target/install-$chat.sh"; done
 echo "3/4  Databáza vlastníka"
 socket=/run/mysqld/mysqld.sock
 if [[ ! -f $state/db-ready ]]; then

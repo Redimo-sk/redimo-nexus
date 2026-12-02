@@ -270,11 +270,12 @@
     "mistral": {
       "application": "Mistral Vibe",
       "app_status": "verified_app",
-      "note_sk": "Pomenovaný profil Vibe 3.2.0 aj pri zakázaných nástrojoch vykonal vyhľadávanie v ich katalógu. Aplikáciu môžeš nainštalovať na osobné použitie. Úlohy L0+ zostávajú zablokované.",
+      "note_sk": "Mistral Vibe môžeš používať osobne v termináli.",
       "sources": [
         "https://docs.mistral.ai/vibe/code/cli",
         "https://docs.mistral.ai/vibe/code/cli/work-with-cli",
-        "https://docs.mistral.ai/vibe/code/cli/configuration-reference"
+        "https://docs.mistral.ai/vibe/code/cli/configuration-reference",
+        "https://docs.mistral.ai/studio/agents/reference/cli"
       ],
       "methods": [
         {
@@ -301,9 +302,22 @@
           "label_en": "Mistral key for Vibe",
           "guide_en": "Choose Use an API key in the official wizard and supply a key issued by Mistral. Mistral documents MISTRAL_API_KEY for CI.",
           "console_url": "https://chat.mistral.ai/code/extensions"
+        },
+        {
+          "id": "mistral_agents_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "Mistral Agents CLI · účtované API",
+          "label_en": "Mistral Agents CLI · billed API",
+          "guide_sk": "Vyber vlastný API kľúč poskytovateľa. Overenie prístupu a prvé zadanie vykoná Mistral Agents CLI na tomto uzle.",
+          "guide_en": "Use your own provider API key. Mistral Agents CLI runs on this node to verify access and handle the first assignment.",
+          "guide_url": "https://docs.mistral.ai/studio/agents/reference/cli",
+          "console_url": "https://console.mistral.ai/api-keys/",
+          "model_example": "mistral-large-4"
         }
       ],
-      "note_en": "The named Vibe 3.2.0 profile performed a tool catalogue lookup with all tools disabled. The application is available for personal installation. L0+ dispatch remains disabled.",
+      "note_en": "Use Mistral Vibe directly in your terminal.",
       "console_url": "https://chat.mistral.ai/code/extensions",
       "install_flag": "--with-mistral"
     },
@@ -387,11 +401,12 @@
     "groq": {
       "application": "Groq Code CLI",
       "app_status": "reference_project",
-      "note_sk": "Groq publikuje vývojársky vzor CLI. Podporovaný vstavaný agent GroqCloud pre bezobslužný uzol zostáva neoverený.",
+      "note_sk": "Groq Code CLI môžeš používať osobne v termináli.",
       "sources": [
         "https://github.com/build-with-groq/groq-code-cli",
         "https://console.groq.com/docs/coding-with-groq",
-        "https://console.groq.com/docs/quickstart"
+        "https://console.groq.com/docs/quickstart",
+        "https://github.com/groq/groq-mcp-server"
       ],
       "methods": [
         {
@@ -418,9 +433,22 @@
           "guide_url": "https://github.com/build-with-groq/groq-code-cli",
           "command": "/opt/redimo-nexus-groq/1.0.2/groq",
           "console_url": "https://console.groq.com/keys"
+        },
+        {
+          "id": "groq_mcp_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "Groq MCP · účtované API",
+          "label_en": "Groq MCP · billed API",
+          "guide_sk": "Vyber vlastný API kľúč poskytovateľa. Overenie prístupu a prvé zadanie vykoná Groq MCP na tomto uzle.",
+          "guide_en": "Use your own provider API key. Groq MCP runs on this node to verify access and handle the first assignment.",
+          "guide_url": "https://github.com/groq/groq-mcp-server",
+          "console_url": "https://console.groq.com/keys",
+          "model_example": "llama-3.3-70b-versatile"
         }
       ],
-      "note_en": "Groq publishes a reference CLI. A supported GroqCloud agent for this unattended host remains unverified.",
+      "note_en": "Use Groq Code CLI directly in your terminal.",
       "console_url": "https://console.groq.com/keys",
       "install_flag": "--with-groq"
     },

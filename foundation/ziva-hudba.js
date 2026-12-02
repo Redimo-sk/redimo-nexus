@@ -337,7 +337,7 @@
     this.akordNazov = 'D'; this.akord = AKORDY.D; this.cyklus = K ? CYKLY[0][((K / 128) | 0) % 2] : CYKLY[0][0];
     this.dalsiVtak = tZ + 5 + 6 * this.rnd();
     this.pocet = { pohyb: 0, rol: 0, klik: 0, ozvena: 0, pokoj: 0, klaves: 0, navigacia: 0 };
-    this.cakaKlaves = false; this.cakaNavigacia = false; this.poslKlaves = -8;
+    this.akcentPrvku = null; this.cakaKlaves = false; this.cakaNavigacia = false; this.poslKlaves = -8;
     void self;
   }
 
@@ -561,6 +561,8 @@
         this.rol += e.d; this.okno += Math.abs(e.d) * 0.5; this.E = Math.min(1, this.E + 0.45 * Math.abs(e.d));
       } else if (e.k === 'k') {
         this.kliky.push(e); this.x = e.x; this.y = e.y; this.E = Math.min(1, this.E + 0.12);
+      } else if (e.k === 'h' || e.k === 'o') {
+        if (this.akcentPrvku !== 'o') this.akcentPrvku = e.k;
       } else if (e.k === 'n') {
         this.cakaNavigacia = true;
       } else {
@@ -613,7 +615,7 @@
     if (s - this.poslRozklad < 8) { if (q.length > 1) this.kliky = [q[q.length - 1]]; return; }
     var k = q[q.length - 1]; this.kliky = [];
     var g = this.akord.gitara, zac = medzi(Math.round((1 - k.y) * (g.length - 3)), 0, g.length - 3);
-    var pan = medzi((k.x - 0.5) * 1.0, -0.6, 0.6), sily = [0.40, 0.33, 0.37];
+    var pan = medzi((k.x - 0.5) * 1.0, -0.6, 0.6), sily = [0.44, 0.33, 0.35];
     for (var i = 0; i < 3; i++) this._naplanuj(s + i, { n: 'gitara', gpoz: zac + i, sila: sily[i], pan: pan, dozvuk: 0.3, zdroj: i === 0 ? 'klik' : 'rozklad' }, s, t);
     this.poslRozklad = s;
   };
@@ -714,9 +716,15 @@
     this._kliky(s, t);
     // A view change has a two-note harp answer. Typing adds a gentle piano accent
     // at most once per beat. Only the fact of input reaches the score.
+    if (this.akcentPrvku && !this.cakaNavigacia && !this.kliky.length) {
+      var otvorenie = this.akcentPrvku === 'o';
+      this._naplanuj(s, {n:'gitara', gpoz:otvorenie ? 3 : 2, sila:otvorenie ? .32 : .19,
+        pan:0, dozvuk:.22, zdroj:otvorenie ? 'ponuka' : 'prvok'}, s, t);
+    }
+    this.akcentPrvku = null;
     if (this.cakaNavigacia) {
       this.cakaNavigacia = false;
-      this._naplanuj(s, {n:'gitara', gpoz:1, sila:.34, pan:-.15, dozvuk:.3, zdroj:'navigacia'}, s, t);
+      this._naplanuj(s, {n:'gitara', gpoz:1, sila:.38, pan:-.15, dozvuk:.3, zdroj:'navigacia'}, s, t);
       this._naplanuj(s+2, {n:'gitara', gpoz:3, sila:.30, pan:.15, dozvuk:.3, zdroj:'navigacia'}, s, t);
     }
     if (this.cakaKlaves && s-this.poslKlaves>=4) {
@@ -789,7 +797,7 @@
   // ---------------------------------------------------------------- hlasitosť
   // Mapovanie posuvníka hlasitosti (0..1) na zosilnenie výstupu je v dB, nie lineárne (ucho vníma hlasitosť logaritmicky).
   // Zmerané na ukážkovom scenári „počítač“ (render.mjs --scenar=pocitac, 150 s, počítaná gitara): pri zosilnení 1 je integrovaná hlasitosť -22,1 LUFS.
-  // Pri 100 % je výstup -20 LUFS (HL_100), každé percento nižšie ubudne 0,3 dB (celý posuvník 30 dB), takže predvolená poloha 60 % dáva -32 LUFS.
+  // Pri 100 % je výstup -20 LUFS (HL_100), každé percento nižšie ubudne 0,3 dB (celý posuvník 30 dB), takže poloha 40 % je o 6 dB tichšia ako 60 %.
   // Pod 3 % sa výstup lineárne stráca do ticha (bez skoku), 0 = ticho.
   var HL_100 = 1.2735, HL_ROZSAH_DB = 30, HL_TICHO = 0.03;
   function hlasitostNaZisk(h) {
@@ -802,7 +810,7 @@
   function vytvor(v) {
     v = v || {};
     var AC = G.AudioContext || G.webkitAudioContext, ctx = null, stroj = null, casovac = null, hra = false;
-    var hlas = v.hlasitost == null ? 0.8 : v.hlasitost, priroda = v.priroda !== false, posluchaci = [], pripojene = false, farba = v.farba == null ? 0.15 : v.farba;
+    var hlas = v.hlasitost == null ? 0.4 : v.hlasitost, priroda = v.priroda !== false, posluchaci = [], pripojene = false, farba = v.farba == null ? 0.15 : v.farba;
     var px = null, py = null, bankaBajty = null, semienkoHry = null;
     var pozicieRolovania = new WeakMap(), poslednyPrechod = -Infinity;
     var chce = false, poradie = 0, znicene = false;   // chce: návštevník hudbu chce (od start() po stop()), aj keď kontext práve nehrá (iOS ho môže prerušiť); poradie: číslo posledného resume(); znicene: po znic()
@@ -927,9 +935,31 @@
       }
       px = e.clientX; py = e.clientY;
     }
+    var cielPrvku = 'a[href],button,summary,select,[role="button"],[role="tab"],[role="menuitem"],[aria-expanded]';
+    var tichePrvky = 'redimo-hudba,audio,[data-ziva-ticho],:disabled,[aria-disabled="true"]';
+    var poslednyPrvok = -Infinity, poslednaPonuka = -Infinity;
+    function naPrvok(e) {
+      if (!stroj || !hra || e.pointerType === 'touch' || e.buttons) return;
+      var prvok = e.target.closest && e.target.closest(cielPrvku);
+      if (!prvok || prvok.closest(tichePrvky) || (e.relatedTarget instanceof Node && prvok.contains(e.relatedTarget))) return;
+      var t = cas();
+      if (t - poslednyPrvok < .9) return;
+      poslednyPrvok = t;
+      stroj._vstup({t:t,k:'h'});
+    }
+    function naPonuku(e) {
+      if (!stroj || !hra || !e.target.matches || e.target.closest(tichePrvky)) return;
+      if (e.type === 'toggle' && !e.target.matches('details[open]')) return;
+      if (e.type === 'change' && !e.target.matches('select')) return;
+      if (e.type === 'click' && !e.target.closest('[aria-expanded]')) return;
+      var t = cas();
+      if (t - poslednaPonuka < .55) return;
+      poslednaPonuka = poslednyPrvok = t;
+      stroj._vstup({t:t,k:'o'});
+    }
     function naDole(e) {
       if (!stroj || !hra) return;
-      if (e.target && e.target.closest && e.target.closest('redimo-hudba,audio,[data-ziva-ticho]')) return;
+      if (e.target.closest && (e.target.closest(tichePrvky) || e.target.closest('summary,select,[aria-expanded]'))) return;
       var p = poloha(e);
       if (!p) return;
       px = e.clientX; py = e.clientY;
@@ -971,10 +1001,11 @@
       if (document.hidden) { if (hra && ctx.state==='running') tik(); }
       else if (ctx.state!=='running') obnov();
     }
-    var obsluhy = [['pointermove', naPohyb], ['pointerdown', naDole], ['wheel', naKoliesko], ['keydown', naKlaves]];
+    var obsluhy = [['pointerover', naPrvok], ['click', naPonuku], ['change', naPonuku], ['pointermove', naPohyb], ['pointerdown', naDole], ['wheel', naKoliesko], ['keydown', naKlaves]];
     function pripojVstupy() {
       if (pripojene || znicene) return; pripojene = true;
       for (var i = 0; i < obsluhy.length; i++) G.addEventListener(obsluhy[i][0], obsluhy[i][1], {passive:true});
+      document.addEventListener('toggle',naPonuku,true);
       G.addEventListener('scroll',naRol,{capture:true,passive:true});
       document.addEventListener('visibilitychange',naViditelnost);
       document.addEventListener('nexus:navigated',naPrechod);
@@ -988,6 +1019,7 @@
     function odpojVstupy() {
       if (!pripojene) return; pripojene = false;
       for (var i = 0; i < obsluhy.length; i++) G.removeEventListener(obsluhy[i][0], obsluhy[i][1]);
+      document.removeEventListener('toggle',naPonuku,true);
       G.removeEventListener('scroll',naRol,true);
       document.removeEventListener('visibilitychange',naViditelnost);
       document.removeEventListener('nexus:navigated',naPrechod);

@@ -134,21 +134,31 @@ function showOnboarding(parent,chat,providerKey) {
       installTimer=setTimeout(()=>pollInstall(ticket),5000);
     }
   }
-  function showPreparation(box){
-    const status=slot.prepare_state;
+  function showPreparation(box,method){
+    const status=method.prepare_state ?? slot.prepare_state;
+    const installFlag=method.install_flag ?? slot.access?.install_flag;
     if(prepStates[status])add(box,'p',prepStates[status]).setAttribute('role','status');
     if(status==='pending'){
       const ticket=installRevision;
       installTimer=setTimeout(()=>pollInstall(ticket),2200);
     }else if(status==='available' || status==='failed'){
-      action(box,isSDK()?'Nainštalovať oficiálne SDK Cerebras':'Nainštalovať oficiálnu aplikáciu',async()=>{
-        const result=await call({action:'prepare',provider:providerKey,install_consent:true});
+      const label=isSDK()?'Nainštalovať oficiálne SDK Cerebras':'Nainštalovať oficiálnu aplikáciu';
+      const buttonLabel=method.application && ['groq','mistral'].includes(providerKey)
+        ? label+' · '+method.application : label;
+      action(box,buttonLabel,async()=>{
+        const request={action:'prepare',provider:providerKey,install_consent:true};
+        if(Object.hasOwn(method,'app_installed'))request.access_method=method.id;
+        const revision=installRevision;
+        const result=await call(request);
+        if(revision!==installRevision || !panel.isConnected)return;
+        const previous=mode.value;
         slot=result;
+        setModes(previous);
         await refresh();
       });
-    }else if(slot.access?.install_flag){
+    }else if(installFlag){
       add(box,'p','Aplikáciu môže pripraviť správca uzla cez inštalátor.');
-      add(box,'code','sudo bash setup-ubuntu.sh '+slot.access.install_flag);
+      add(box,'code','sudo bash setup-ubuntu.sh '+installFlag);
     }
   }
   function showMethod(method){
@@ -170,14 +180,14 @@ function showOnboarding(parent,chat,providerKey) {
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
     if(method.command)add(controls,'code',method.command);
     guideLink(controls,method.guide_url,'Oficiálny návod');
-    if(!slot.app_installed)showPreparation(add(controls,'div'));
+    if(method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
     const rev=++generation, name=providerKey, choice=mode.value;
     stopWatching();accountStatus.textContent='';
     clearTimeout(installTimer);++installRevision;
     const method=methods.get(choice);
-    if(!method?.nexus_mode || !slot.app_installed || !slot.modes?.includes(method.nexus_mode)){
+    if(!method?.nexus_mode || !(method.app_installed ?? slot.app_installed) || !slot.modes?.includes(method.nexus_mode)){
       showMethod(method);
       return;
     }
@@ -201,7 +211,7 @@ function showOnboarding(parent,chat,providerKey) {
     const challenge=sameChoice && state==='pending' ? controls.querySelector('[data-challenge]') : null;
     shownChoice=name+'/'+choice;
     controls.replaceChildren();results.replaceChildren();
-    add(controls,'p',slot.application).dataset.userContent='';
+    add(controls,'p',method.application || slot.application).dataset.userContent='';
 
     chat.connectionState(session.ready);
     if(!session.ready)taskView=false;

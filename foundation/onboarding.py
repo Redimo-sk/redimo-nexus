@@ -9,7 +9,7 @@ import codex_adapter
 import kimi_native
 import meta_api_native
 import provider_prepare
-from l0_catalog import API_APPS, SUBSCRIPTION_APPS, application, catalogue
+from l0_catalog import API_APPS, METHOD_APPS, SUBSCRIPTION_APPS, application, catalogue
 from maria_owner import require_active_owner
 
 MIGRATION_SCOPE = "plán migrácie existujúceho ekosystému do Redimo Nexus"
@@ -70,7 +70,7 @@ class Onboarding:
 
     @staticmethod
     def ready(name, mode, method=None):
-        _, installed, modes = application(name)
+        _, installed, modes = application(name, method)
         if not installed or mode not in modes:
             return False
         if name == 'kimi':
@@ -96,9 +96,18 @@ class Onboarding:
         if action == 'access' and set(data) == {'action', 'provider'}:
             return slot
         if action == 'prepare':
-            if set(data) != {'action', 'provider', 'install_consent'} or data['install_consent'] is not True:
+            if set(data) - {'action', 'provider', 'install_consent', 'access_method'} or data.get('install_consent') is not True:
                 raise ValueError('installation_requires_consent')
-            if not slot['app_installed']:
+            if 'access_method' in data:
+                entry = next((m for m in slot['access']['methods'] if m['id'] == data['access_method']), None)
+                if entry is None:
+                    raise ValueError('select_access_method')
+                if entry.get('prepare_allowed') is False:
+                    raise ValueError('unsupported_method_preparation')
+                if not entry['app_installed']:
+                    detail = METHOD_APPS.get(entry['id'])
+                    entry['prepare_state'] = provider_prepare.request_install(detail[2] if detail else name)
+            elif not application(name)[1]:
                 slot['prepare_state'] = provider_prepare.request_install(name)
             return slot
         if not slot["app_installed"] or not slot["modes"]:
@@ -114,6 +123,10 @@ class Onboarding:
         selected = next((entry for entry in offered if entry['id'] == method), None)
         if selected is None:
             raise ValueError('select_access_method')
+        if not selected.get('app_installed', slot['app_installed']):
+            if action == 'status':
+                return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
+            raise ValueError('official_application_unavailable')
         if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of'}:
             raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
@@ -198,7 +211,7 @@ class Onboarding:
             cur.execute("""INSERT INTO owner_migration_attempt
                 (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method)
                 VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s)""",
-                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name)[0],method))
+                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method))
         self.active[name] = rid
         threading.Thread(target=self.deliver,args=(name,mode,method,rid),daemon=True).start()
         return {'request_id':rid}

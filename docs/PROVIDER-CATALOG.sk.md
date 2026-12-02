@@ -30,6 +30,8 @@ Stav zdrojov z 2. decembra 2026. Účty a platby v skúškach zastupovali lokál
 | GroqCloud · Groq Code CLI | Po osobnej inštalácii spusti v termináli na serveri `/opt/redimo-nexus-groq/1.0.2/groq`, potom v aplikácii zadaj `/login`. | Publikovaný referenčný klient neposkytol overenú cestu pre jednorazovú úlohu L0+. [Referenčná aplikácia tímu Groq](https://github.com/build-with-groq/groq-code-cli) |
 | Cerebras · oficiálne Python SDK | Kľúč z Cerebras Cloud a model dostupný pre účet. | Schválená výnimka pre Cerebras používa oficiálny SDK klient a vlastný API účet. Dokumentovaným príkladom je gpt-oss-120b. Krátka skúška modelu môže byť účtovaná. Cerebras Code má samostatné predplatné. [Oficiálny SDK klient](https://github.com/Cerebras/cerebras-cloud-sdk-python), [katalóg modelov](https://inference-docs.cerebras.ai/models/overview), [Cerebras Code](https://www.cerebras.ai/code) |
 
+Pri Groq a Mistral sa dostupnosť overuje pre zvolený spôsob prístupu. Osobné CLI si ponechá vlastnú inštaláciu. Ak vydanie obsahuje Groq MCP alebo Mistral Agents CLI, vyber jeho účtované API a potvrď inštaláciu na uzle. Program sa stiahne samostatne. Pripojenie vlastného API účtu a prípadné účtované overenie potvrdíš v ďalšom kroku.
+
 ## Podmienky aktivácie
 
 1. Overiť pôvod aplikácie, presnú verziu a odtlačok distribuovaného balíka. Inštaláciu spustí výber vlastníka.

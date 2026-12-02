@@ -11,6 +11,7 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 ProtectSystem=strict
 ReadWritePaths=/run/redimo-nexus-prepare /opt/redimo-nexus/providers /opt/redimo-nexus-claude /opt/redimo-nexus-qwen /opt/redimo-nexus-kimi /opt/redimo-nexus-groq
+ReadWritePaths=-/opt/redimo-nexus-groq-chat
 InaccessiblePaths=-/run/redimo-nexus -/var/lib/mysql -/run/mysqld
 ProtectHome=yes
 PrivateTmp=yes

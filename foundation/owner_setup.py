@@ -40,7 +40,7 @@ def provider_states(slots):
                         state = "ready"
                     elif "kimi_device" in methods and kimi_native.status("kimi_device")["login_state"] == "pending":
                         state = "unknown"
-                elif name in API_APPS and API_APPS[name].ready():
+                elif name in API_APPS and "api" in slot["modes"] and API_APPS[name].ready():
                     state = "ready"
                 elif name == "meta" and meta_api_native.ready():
                     state = "ready"

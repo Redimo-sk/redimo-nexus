@@ -24,11 +24,28 @@ APPS = {
     "deepseek": ("install-deepseek.sh", "/opt/redimo-nexus/providers/deepseek-harness-0.2.2-rc.5", "deepseek_native", "available"),
     "cerebras": ("install-cerebras.sh", "/opt/redimo-nexus/providers/cerebras-sdk-2.0.0", "cerebras_sdk", "available"),
     "groq": ("install-groq.sh", "/opt/redimo-nexus-groq/1.0.2", "groq_native", "installed"),
+    "groq-chat": ("install-groq-chat.sh", "/opt/redimo-nexus-groq-chat/34da4ef1f97c362eff5f02d297cee3aece112fb0", "groq_chat", "available"),
+    "mistral-chat": ("install-mistral-chat.sh", "/opt/redimo-nexus/providers/mistral-agents-1.1.3", "mistral_chat", "available"),
 }
 
 
+def packaged(name):
+    if not isinstance(name, str) or name not in APPS:
+        return False
+    script, _, module, _ = APPS[name]
+    supporting = {
+        "groq-chat": (module + ".py", "install_groq_chat.py", "groq-chat-lock.json"),
+        "mistral-chat": (module + ".py", "mistral-chat-requirements.lock"),
+    }
+    return all((RELEASE / item).is_file() for item in (script, *supporting.get(name, ())))
+
+
 def _supported(name):
-    return isinstance(name, str) and name in APPS and (RELEASE / APPS[name][0]).is_file()
+    if not packaged(name):
+        return False
+    if name == "groq-chat":
+        return all(os.access(path, os.X_OK) for path in ("/usr/bin/ld", "/usr/bin/objdump", "/usr/bin/dpkg-deb"))
+    return True
 
 
 def _process_start(pid):

@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """DB-first catalogue. Execution requires the provider's pinned first-party application."""
 import json
+import importlib
 from functools import lru_cache
 from pathlib import Path
 
@@ -24,6 +25,14 @@ import claude_native
 # Only first-party integrations exercised by this release may receive an account or brief.
 API_APPS = {"qwen": qwen_native, "grok": grok_native, "deepseek": deepseek_native, "cerebras": cerebras_sdk}
 SUBSCRIPTION_APPS = {"qwen": qwen_subscription, "grok": grok_account, "meta": meta_subscription}
+# Only packaged, individually qualified first-party agents can enable these routes.
+METHOD_APPS = {
+    "groq_mcp_api": ("groq", "groq_chat", "groq-chat", "Groq MCP"),
+    "mistral_agents_api": ("mistral", "mistral_chat", "mistral-chat", "Mistral Agents CLI"),
+}
+for owner, module, target, _ in METHOD_APPS.values():
+    if provider_prepare.packaged(target):
+        API_APPS[owner] = importlib.import_module(module)
 
 
 @lru_cache(maxsize=1)
@@ -34,7 +43,10 @@ def access_catalogue():
     return release["providers"]
 
 
-def application(name):
+def application(name, method=None):
+    detail = METHOD_APPS.get(method)
+    if detail and detail[0] == name and name in API_APPS:
+        return detail[3], API_APPS[name].available(), ["api"]
     if name == "codex":
         return "OpenAI Codex", codex_adapter.available(), ["subscription", "api"]
     if name == "claude":
@@ -66,7 +78,34 @@ def catalogue(cur, key=None):
         row = dict(record)
         name, installed, modes = application(row["provider_key"])
         modes = [mode for mode in modes if mode != "subscription" or row["subscription_mode"]]
-        access = access_catalogue().get(row["provider_key"], {})
+        provider = row["provider_key"]
+        access = dict(access_catalogue().get(provider, {}))
+        methods = []
+        for entry in access.get("methods", []):
+            method = dict(entry)
+            if method["id"] == "groqcloud_info":
+                method.update(application=None, app_installed=False, prepare_allowed=False,
+                              prepare_state="unavailable", install_flag=None)
+                methods.append(method)
+                continue
+            detail = METHOD_APPS.get(method["id"])
+            if detail:
+                if detail[0] != provider or provider not in API_APPS:
+                    continue
+                title, prepared, supported = application(provider, method["id"])
+                target = detail[2]
+                if prepared:
+                    modes = list(dict.fromkeys([*modes, *supported]))
+            else:
+                title, prepared, target = name, installed, provider
+            method.update(application=title, app_installed=prepared,
+                          prepare_state=None if prepared else provider_prepare.status(target),
+                          install_flag="--with-" + target if detail else access.get("install_flag"))
+            methods.append(method)
+        access["methods"] = methods
+        active = next((m for m in methods if m["app_installed"] and m["nexus_mode"]), None)
+        if active:
+            name, installed = active["application"], True
         runnable = {method["nexus_mode"] for method in access.get("methods", [])}
         row.update(application=name, app_installed=installed, access=access,
                    modes=[mode for mode in modes if installed and mode in runnable],
