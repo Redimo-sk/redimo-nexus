@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Nie udało się potwierdzić zapisania wiadomości dla wybranych adresatów.",
   "Zoznam adresátov sa nepodarilo overiť.": "Nie udało się sprawdzić listy adresatów.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Wiadomość została zapisana. Nie udało się odświeżyć historii.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Zadanie uległo zmianie. Otwórz nowy podgląd i sprawdź treść przed wysłaniem."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Zadanie uległo zmianie. Otwórz nowy podgląd i sprawdź treść przed wysłaniem.",
+  "Trezor poverení": "Sejf danych uwierzytelniających",
+  "Čaká na vlastníka": "Czeka na właściciela",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Na laptopie otwórz ten plik z rozpakowanego instalatora, aby utworzyć własny klucz odzyskiwania.",
+  "Zamknutý": "Zablokowany",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Otwórz ten plik na laptopie i wybierz istniejący folder odzyskiwania.",
+  "Čaká na dokončenie": "Konfiguracja do dokończenia",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Otwórz ten plik na laptopie i dokończ konfigurację za pomocą istniejącego klucza.",
+  "Pripravený": "Gotowy",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "Sejf jest odblokowany. Konta dostawców podłącza się osobno.",
+  "Služba nedostupná": "Usługa niedostępna",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Sprawdź na serwerze, czy usługa sejfu działa, a następnie odśwież stan.",
+  "Stav sa nepodarilo overiť": "Nie udało się potwierdzić stanu",
+  "Over pripojenie k Nexusu a obnov stav.": "Sprawdź połączenie z Nexusem i odśwież stan."
 }

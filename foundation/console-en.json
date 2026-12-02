@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Could not confirm that the message was saved for the selected recipients.",
   "Zoznam adresátov sa nepodarilo overiť.": "Could not verify the recipient list.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "The message was saved. The history could not be refreshed.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "The assignment has changed. Open the new preview and review it before sending."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "The assignment has changed. Open the new preview and review it before sending.",
+  "Trezor poverení": "Credential vault",
+  "Čaká na vlastníka": "Waiting for the owner",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Open this file from the extracted installer on your laptop to create your own recovery key.",
+  "Zamknutý": "Locked",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "On your laptop, open this file and select your existing recovery folder.",
+  "Čaká na dokončenie": "Setup incomplete",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Open this file on your laptop and finish setup with your existing key.",
+  "Pripravený": "Ready",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "The vault is unlocked. Connect provider accounts separately.",
+  "Služba nedostupná": "Service unavailable",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Check that the vault service is running on the server, then refresh its status.",
+  "Stav sa nepodarilo overiť": "Could not verify status",
+  "Over pripojenie k Nexusu a obnov stav.": "Check the Nexus connection and refresh the status."
 }

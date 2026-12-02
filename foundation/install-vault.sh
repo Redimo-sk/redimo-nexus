@@ -33,7 +33,7 @@ if [[ -e $marker || -L $marker ]]; then
  [[ -f $marker && ! -L $marker && $(stat -c %u "$marker") = 0 && $(stat -c %a "$marker") = 600 ]]
  [[ $(cat "$marker") = "$owner $(id -u "$owner")" ]]
 else
- for path in "$base" "$unit" "$unit.d" "$rule" /var/lib/{private/,}redimo-nexus-vault /var/lib/redimo-nexus-vault-enrollment /run/redimo-nexus-vault /run/redimo-nexus-vault-leases; do
+ for path in "$base" "$unit" "$unit.d" /etc/systemd/system/redimo-nexus-vault-health.{service,socket} /etc/systemd/system/redimo-nexus-vault-health.{service,socket}.d /run/redimo-nexus-vault-health.sock "$rule" /var/lib/{private/,}redimo-nexus-vault /var/lib/redimo-nexus-vault-enrollment /run/redimo-nexus-vault /run/redimo-nexus-vault-leases; do
    [[ ! -e $path && ! -L $path ]] || { echo "Existing vault path requires an owner-reviewed recovery."; exit 1; }
  done
  pending=$(mktemp "$setup/.vault-owner.XXXXXXXX")
@@ -92,9 +92,19 @@ if [[ -e $rule || -L $rule ]]; then
 else
  install -m 0440 "$sudo_stage" "$rule"
 fi
+for suffix in service socket; do
+ health=/etc/systemd/system/redimo-nexus-vault-health.$suffix
+ if [[ -e $health || -L $health ]]; then
+   [[ -f $health && ! -L $health && $(stat -c %u "$health") = 0 && $((8#$(stat -c %a "$health") & 022)) = 0 ]] && cmp -s "$src/redimo-nexus-vault-health.$suffix" "$health" || exit 1
+ else
+   install -m 0644 "$src/redimo-nexus-vault-health.$suffix" "$health"
+ fi
+done
 systemctl daemon-reload
 systemctl enable --now redimo-nexus-vault.service
 for unused in {1..30}; do [[ -S /run/redimo-nexus-vault/bao.sock ]] && break; sleep .3; done
 [[ -S /run/redimo-nexus-vault/bao.sock ]]
 systemctl is-active --quiet redimo-nexus-vault.service
+systemctl enable --now redimo-nexus-vault-health.socket
+systemctl is-active --quiet redimo-nexus-vault-health.socket
 # Creating recovery material and granting access require separate owner actions.

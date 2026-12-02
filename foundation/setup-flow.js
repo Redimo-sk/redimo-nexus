@@ -4,6 +4,41 @@
 function showSetupFlow(host, actions) {
   const title=add(host,'h2');
   const titleText=add(title,'span','Úvodné nastavenie');titleText.className='rd-kristal';
+  const vaultPanel=add(host,'details');
+  const vaultSummary=add(vaultPanel,'summary');
+  add(vaultSummary,'span','Trezor poverení');
+  vaultSummary.append(document.createTextNode(' · '));
+  const vaultState=add(vaultSummary,'span','Načítava sa…');
+  vaultState.setAttribute('aria-live','polite');
+  const vaultHint=add(vaultPanel,'p');
+  const vaultFile=add(vaultPanel,'code','Open-NexusVault.vbs');
+  const vaultRefresh=add(vaultPanel,'button','Obnoviť stav');
+  vaultRefresh.type='button';
+  let healthRequest=null,lastHealth=0,paintedHealth=null;
+  const vaultCopy={
+    awaiting_owner:['Čaká na vlastníka','Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.'],
+    sealed:['Zamknutý','Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.'],
+    configure:['Čaká na dokončenie','Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.'],
+    ready:['Pripravený','Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.'],
+    unavailable:['Služba nedostupná','Over na serveri, či beží služba trezoru. Potom obnov stav.'],
+    unknown:['Stav sa nepodarilo overiť','Over pripojenie k Nexusu a obnov stav.']
+  };
+  function loadHealth(force=false){
+    if(healthRequest || !host.isConnected || (!force && Date.now()-lastHealth<15000))return;
+    lastHealth=Date.now();
+    healthRequest=request('/vault/status').then(result=>
+      Object.hasOwn(vaultCopy,result?.state)?result.state:'unknown'
+    ).catch(()=>'unknown').then(state=>{
+      if(!host.isConnected || paintedHealth===state)return;
+      paintedHealth=state;
+      const [label,hint]=vaultCopy[state];
+      vaultState.textContent=label;vaultHint.textContent=hint;
+      vaultFile.hidden=!['awaiting_owner','sealed','configure'].includes(state);
+    }).finally(()=>{healthRequest=null;});
+  }
+  vaultFile.hidden=true;
+  vaultRefresh.onclick=()=>loadHealth(true);
+  vaultPanel.ontoggle=()=>{if(vaultPanel.open)loadHealth(true);};
   const body=add(host,'div');
   const notice=add(host,'p','Načítava sa…');
   notice.className='setup-notice';
@@ -206,6 +241,7 @@ function showSetupFlow(host, actions) {
   }
   async function reload(force=false) {
     if(!host.isConnected || busy)return;
+    loadHealth(force);
     if(fetchPromise)return fetchPromise;
     if(!force && Date.now()-lastLoad<5000)return;
     lastLoad=Date.now();

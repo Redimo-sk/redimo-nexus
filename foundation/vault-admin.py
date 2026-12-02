@@ -155,7 +155,8 @@ def manage_lease(command,payload):
 def dispatch(command,payload):
     if command=='status':
         data = vault.call('GET','sys/seal-status')
-        return {k:data.get(k) for k in ('initialized','sealed','cluster_id')}
+        import vault_health
+        return {**{k:data.get(k) for k in ('initialized','sealed','cluster_id')},'state':vault_health.measure()}
     if command=='enroll':
         return enroll(payload)
     if command=='unseal':

@@ -9,8 +9,18 @@ header{display:flex;align-items:center;justify-content:space-between;gap:1rem;bo
 h1,h2,h3{line-height:1.18;letter-spacing:-.025em;scroll-margin-top:1rem}
 h1{font-size:clamp(2rem,4vw,3.2rem)}h2{margin-top:2.5rem;font-size:1.55rem}
 a{color:var(--accent);text-underline-offset:.18em}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-li{margin-block:.65rem}ol,ul{padding-inline-start:1.55rem}blockquote,.contents{background:var(--panel);margin-inline:0;padding:.65rem 1rem;border:1px solid var(--line);border-radius:.5rem}blockquote{border-inline-start:4px solid var(--warn)}blockquote p:first-child{margin-top:.25rem}blockquote p:last-child{margin-bottom:.25rem}
+li{margin-block:.65rem}ol,ul{padding-inline-start:1.55rem}blockquote,.guide-toc{background:var(--panel);margin-inline:0;padding:.65rem 1rem;border:1px solid var(--line);border-radius:.5rem}blockquote{border-inline-start:4px solid var(--warn)}blockquote p:first-child{margin-top:.25rem}blockquote p:last-child{margin-bottom:.25rem}
 summary{cursor:pointer;font-weight:650}pre,code{font: .94em/1.55 ui-monospace,monospace}pre{white-space:pre-wrap;background:var(--panel);border:1px solid var(--line);border-radius:.35rem;padding:.8rem}table{border-collapse:collapse;width:100%;margin-block:1.2rem}th,td{text-align:start;vertical-align:top;padding:.45rem;border:1px solid var(--line)}th{background:var(--panel)}
 .skip{position:absolute;left:1rem;top:-8rem}.skip:focus{top:.5rem;background:var(--panel);padding:.5rem}footer{border-top:1px solid var(--line)}
 @media(max-width:32rem){body{font-size:1rem}th,td{padding:.32rem}}
-@media print{header,.contents,.skip{display:none}body{background:white;color:black}blockquote{break-inside:avoid}}
+@media print{header,.guide-toc,.skip{display:none}body{background:white;color:black}blockquote{break-inside:avoid}}
+
+@font-face{font-family:"Instrument Sans";src:url(instrument-sans-latin.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap}
+html body.redimo-studio.nx-guide{font-family:"Instrument Sans",system-ui,sans-serif;--rd-lens-image:url(sosovka-den.webp);--rd-lens-compact:url(sosovka-mala-den.webp);--rd-lens-shade:url(sosovka-den-tien.webp);--rd-lens-compact-shade:url(sosovka-mala-den-tien.webp);--rd-pointer:auto;--rd-action-pointer:pointer}
+@media(prefers-color-scheme:dark){html:not([data-theme]) body.redimo-studio.nx-guide{--rd-lens-image:url(sosovka-noc.webp);--rd-lens-compact:url(sosovka-mala-noc.webp);--rd-lens-shade:url(sosovka-noc-tien.webp);--rd-lens-compact-shade:url(sosovka-mala-noc-tien.webp)}}
+.guide-brand{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);text-decoration:none}.guide-brand img{display:block;object-fit:contain}
+body.nx-guide .guide-route{position:relative;display:inline-flex;align-items:center;min-height:44px;padding:.3em 1.25em;margin:.2rem .35rem .2rem .1rem;text-align:center;text-decoration:none}
+@media(forced-colors:active){.guide-route{border:1px solid ButtonText}}
+
+@font-face{font-family:"Instrument Sans";src:url(instrument-sans-latin-italic.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-style:italic;font-display:swap}
+body.nx-guide main h1{font-size:clamp(2rem,4vw,3.2rem);margin-block:1.75rem 1rem}body.nx-guide main h2{font-size:1.6rem;margin-block:2.5rem .75rem}body.nx-guide main h3{margin-block:1.6rem .5rem}.guide-toc{display:block;position:relative}

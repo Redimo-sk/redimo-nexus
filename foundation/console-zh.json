@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "无法确认是否已为所选收件人保存消息。",
   "Zoznam adresátov sa nepodarilo overiť.": "无法验证收件人列表。",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "消息已保存。无法刷新历史记录。",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "任务已更改。请打开新的预览，核对内容后再发送。"
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "任务已更改。请打开新的预览，核对内容后再发送。",
+  "Trezor poverení": "凭据保管库",
+  "Čaká na vlastníka": "等待所有者操作",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "在笔记本电脑上打开已解压安装包中的此文件，创建自己的恢复密钥。",
+  "Zamknutý": "已锁定",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "在笔记本电脑上打开此文件并选择现有的恢复文件夹。",
+  "Čaká na dokončenie": "等待完成设置",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "在笔记本电脑上打开此文件，使用现有密钥完成设置。",
+  "Pripravený": "已就绪",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "保管库已解锁。请单独连接各提供商的账户。",
+  "Služba nedostupná": "服务不可用",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "请检查服务器上的保管库服务是否正在运行，然后刷新状态。",
+  "Stav sa nepodarilo overiť": "无法验证状态",
+  "Over pripojenie k Nexusu a obnov stav.": "请检查与 Nexus 的连接并刷新状态。"
 }

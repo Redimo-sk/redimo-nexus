@@ -14,8 +14,36 @@ import sys
 import uuid
 
 
+class OwnerSSHError(RuntimeError):
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__('Owner SSH connection failed: '+reason)
+
+
+def gpg_program():
+    if os.name!='nt':
+        return shutil.which('gpg')
+    for variable in ('ProgramFiles','ProgramFiles(x86)'):
+        if os.environ.get(variable):
+            for directory in ('GnuPG','Gpg4win'):
+                path=Path(os.environ[variable])/directory/'bin'/'gpg.exe'
+                if path.is_file():
+                    return str(path)
+    return shutil.which('gpg.exe')
+
+
+def ssh_program():
+    if os.name!='nt':
+        return shutil.which('ssh')
+    for folder in ('Sysnative','System32'):
+        exe=Path(os.environ['SystemRoot'])/folder/'OpenSSH'/'ssh.exe'
+        if exe.is_file():
+            return str(exe)
+    return None
+
+
 def gpg(home, args, data=None, interactive=False):
-    program=shutil.which('gpg')
+    program=gpg_program()
     if not program:
         raise RuntimeError('Install GnuPG (Gpg4win on Windows) first.')
     result=subprocess.run([program,'--no-options','--homedir',str(home),*args],input=data,
@@ -28,14 +56,37 @@ def remote(target, action, payload):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@:-]{0,160}',target):
         raise ValueError('Use a pinned SSH host alias.')
     command='sudo -n /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py '+action
-    result=subprocess.run(['ssh','-T','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no',
-                           target,command],input=json.dumps(payload).encode(),
-                          stdout=subprocess.PIPE,check=True)
+    ssh=ssh_program()
+    if not ssh:
+        raise OwnerSSHError('network')
+    result=subprocess.run([ssh,'-T','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no',
+                           '-o','BatchMode=yes','-o','ConnectTimeout=8','-o','ServerAliveInterval=10',
+                           '-o','ServerAliveCountMax=2',target,command],input=json.dumps(payload).encode(),
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+    if result.returncode:
+        reason=result.stderr.lower()
+        if b'host key verification' in reason or b'host identification has changed' in reason:
+            raise OwnerSSHError('host_key')
+        if b'permission denied' in reason:
+            raise OwnerSSHError('identity')
+        if result.returncode==255:
+            raise OwnerSSHError('network')
+        raise OwnerSSHError('server')
     return json.loads(result.stdout)
 
 
 def create(home):
     home.mkdir(mode=0o700,parents=False,exist_ok=False)
+    if os.name=='nt':
+        # Restrict the newly created GnuPG directory before it contains any key material.
+        import csv
+        native=Path(os.environ['SystemRoot'])/'System32'
+        who=subprocess.check_output([str(native/'whoami.exe'),'/user','/fo','csv','/nh'])
+        sid=next(csv.reader([who.decode('mbcs').strip()]))[-1]
+        if not re.fullmatch(r'S-1-[0-9-]+',sid):
+            raise ValueError('Windows owner SID unavailable.')
+        subprocess.run([str(native/'icacls.exe'),str(home),'/inheritance:r','/grant:r',
+                        '*'+sid+':(OI)(CI)F','*S-1-5-18:(OI)(CI)F'],capture_output=True,check=True)
     gpg(home,['--quick-generate-key','Nexus recovery '+str(uuid.uuid4()),'rsa3072','cert','0'],interactive=True)
     fp=fingerprint(home)
     gpg(home,['--quick-add-key',fp,'rsa3072','encr','0'],interactive=True)

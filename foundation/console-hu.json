@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Nem sikerült megerősíteni, hogy az üzenetet elmentettük a kiválasztott címzetteknek.",
   "Zoznam adresátov sa nepodarilo overiť.": "A címzettek listáját nem sikerült ellenőrizni.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Az üzenet mentve. Az előzményeket nem sikerült frissíteni.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "A feladat megváltozott. Nyisd meg az új előnézetet, és küldés előtt ellenőrizd."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "A feladat megváltozott. Nyisd meg az új előnézetet, és küldés előtt ellenőrizd.",
+  "Trezor poverení": "Hitelesítőadat-tároló",
+  "Čaká na vlastníka": "A tulajdonosra vár",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "A saját helyreállítási kulcsod létrehozásához nyisd meg ezt a fájlt a laptopodon a kicsomagolt telepítőből.",
+  "Zamknutý": "Zárolva",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Nyisd meg ezt a fájlt a laptopodon, és válaszd ki a meglévő helyreállítási mappát.",
+  "Čaká na dokončenie": "A beállítás befejezésére vár",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Nyisd meg ezt a fájlt a laptopodon, és fejezd be a beállítást a meglévő kulcsoddal.",
+  "Pripravený": "Kész",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "A tároló fel van oldva. A szolgáltatói fiókokat külön csatlakoztasd.",
+  "Služba nedostupná": "A szolgáltatás nem érhető el",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Ellenőrizd a szerveren, hogy fut-e a tároló szolgáltatása, majd frissítsd az állapotot.",
+  "Stav sa nepodarilo overiť": "Az állapot nem ellenőrizhető",
+  "Over pripojenie k Nexusu a obnov stav.": "Ellenőrizd a Nexus-kapcsolatot, majd frissítsd az állapotot."
 }

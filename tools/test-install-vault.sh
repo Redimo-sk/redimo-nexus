@@ -12,7 +12,7 @@ mount --make-rprivate /
 ip link set lo up
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mkdir /tmp/{src,cache,commands}
-cp "$foundation"/{install-vault.sh,redimo-nexus-vault.hcl,redimo-nexus-vault.service} /tmp/src/
+cp "$foundation"/{install-vault.sh,redimo-nexus-vault.hcl,redimo-nexus-vault.service,redimo-nexus-vault-health.socket,redimo-nexus-vault-health.service} /tmp/src/
 cp "$cache"/{openbao_2.7.3_linux_amd64.tar.gz,openbao_2.7.3_linux_amd64.tar.gz.gpgsig,openbao-gpg-pub-20240618.asc} /tmp/cache/
 for dir in /opt /var/lib /etc/systemd/system /etc/sudoers.d /run /root /home /mnt; do mount -t tmpfs -o mode=0755 tmpfs "$dir"; done
 mkdir -p /run/lock /var/lib/redimo-nexus-setup
@@ -24,7 +24,9 @@ cat > /tmp/commands/systemctl <<'SH'
 set -eu
 case "$1" in
  daemon-reload) test -f /etc/systemd/system/redimo-nexus-vault.service ;;
- enable) test "$2" = --now && test "$3" = redimo-nexus-vault.service
+ enable) test "$2" = --now
+   if [ "$3" = redimo-nexus-vault-health.socket ]; then test -f /etc/systemd/system/redimo-nexus-vault-health.socket; exit; fi
+   test "$3" = redimo-nexus-vault.service
    if [ ! -S /run/redimo-nexus-vault/bao.sock ]; then
     mkdir -p /run/redimo-nexus-vault /var/lib/redimo-nexus-vault
     /opt/redimo-nexus-vault/2.7.3/bao server -config=/opt/redimo-nexus-vault/2.7.3/vault.hcl > /tmp/bao-output 2>&1 8>&- &

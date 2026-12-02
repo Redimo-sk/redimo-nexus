@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "تعذّر تأكيد حفظ الرسالة للمستلمين المحددين.",
   "Zoznam adresátov sa nepodarilo overiť.": "تعذّر التحقق من قائمة المستلمين.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "حُفظت الرسالة. تعذّر تحديث السجل.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "تغيّرت المهمة. افتح المعاينة الجديدة وراجعها قبل الإرسال."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "تغيّرت المهمة. افتح المعاينة الجديدة وراجعها قبل الإرسال.",
+  "Trezor poverení": "خزنة بيانات الاعتماد",
+  "Čaká na vlastníka": "بانتظار المالك",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "افتح هذا الملف من حزمة التثبيت بعد فك ضغطها على حاسوبك المحمول لإنشاء مفتاح الاسترداد الخاص بك.",
+  "Zamknutý": "مقفلة",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "افتح هذا الملف على حاسوبك المحمول واختر مجلد الاسترداد الحالي.",
+  "Čaká na dokončenie": "الإعداد غير مكتمل",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "افتح هذا الملف على حاسوبك المحمول وأكمل الإعداد باستخدام مفتاحك الحالي.",
+  "Pripravený": "جاهزة",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "الخزنة مفتوحة. يتم ربط حسابات المزوّدين بشكل منفصل.",
+  "Služba nedostupná": "الخدمة غير متاحة",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "تحقّق من تشغيل خدمة الخزنة على الخادم، ثم حدّث الحالة.",
+  "Stav sa nepodarilo overiť": "تعذّر التحقق من الحالة",
+  "Over pripojenie k Nexusu a obnov stav.": "تحقّق من الاتصال بـ Nexus ثم حدّث الحالة."
 }

@@ -1,7 +1,45 @@
 <!doctype html>
-<html lang="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VAULT · Redimo Nexus</title><link rel="stylesheet" href="start-guide.css"></head><body><a class="skip" href="#obsah">Preskočiť na návod</a><header><a href="START.html">Redimo Nexus</a><a href="START.html">Vybrať inú cestu</a></header><main id="obsah"><details class="contents"><summary>Obsah tejto cesty</summary><ol><li><a href="#prve-nastavenie-z-notebooku">Prvé nastavenie z notebooku</a></li><li><a href="#rozhranie-pre-instalator-a-sprievodcu">Rozhranie pre inštalátor a sprievodcu</a></li><li><a href="#migracia-povereni-poskytovatelov">Migrácia poverení poskytovateľov</a></li><li><a href="#obnova-rovnakej-instalacie">Obnova rovnakej inštalácie</a></li></ol></details><h1 id="miestny-trezor-povereni">Miestny trezor poverení</h1>
+<html lang="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VAULT · Redimo Nexus</title><link rel="stylesheet" href="site-studio.css"><link rel="stylesheet" href="start-guide.css"></head><body class="redimo-studio nx-guide"><a class="skip" href="#obsah">Preskočiť na návod</a><header><a class="guide-brand" href="START.html" aria-label="Redimo Nexus"><img width="34" height="34" src="redimo-znak.webp" alt=""><picture><source media="(prefers-color-scheme:dark)" srcset="redimo-nazov-tmavy.svg"><img width="94" height="28" src="redimo-nazov-svetly.svg" alt="Redimo"></picture><b>Nexus</b></a><a href="START.html">Vybrať inú cestu</a></header><main id="obsah"><details class="guide-toc"><summary>Obsah tejto cesty</summary><ol><li><a href="#windows-a-prvy-rozhovor">Windows a prvý rozhovor</a></li><li><a href="#postup-cez-terminal-na-notebooku">Postup cez terminál na notebooku</a></li><li><a href="#rozhranie-pre-instalator-a-sprievodcu">Rozhranie pre inštalátor a sprievodcu</a></li><li><a href="#migracia-povereni-poskytovatelov">Migrácia poverení poskytovateľov</a></li><li><a href="#obnova-rovnakej-instalacie">Obnova rovnakej inštalácie</a></li></ol></details><h1 id="miestny-trezor-povereni"><span class="rd-kristal">Miestny trezor poverení</span></h1>
 <p>Nová inštalácia pripraví vlastnú zapečatenú službu OpenBao. Pri prvom nastavení vlastník vytvorí obnovovaciu identitu na svojom počítači. Aplikácia odlíši pripravenú službu, dokončenú inicializáciu, odomknutie a úspešné prihlásenie ku konkrétnemu poskytovateľovi.</p>
-<h2 id="prve-nastavenie-z-notebooku">Prvé nastavenie z notebooku</h2>
+<h2 id="windows-a-prvy-rozhovor"><span class="rd-kristal">Windows a prvý rozhovor</span></h2>
+<p>V prvom rozhovore rozbaľ <strong>Trezor poverení</strong>. Keď stav ukáže <strong>Čaká na vlastníka</strong>, na vlastnom notebooku otvor dvojklikom <code>Open-NexusVault.vbs</code> z celého rozbaleného inštalačného balíka. Zadaj rovnaký SSH účet a server ako pri bežnom spárovaní Nexusu. Sprievodca overí spojenie pred vytváraním kľúčov. Vyber súkromné miesto na pevnom lokálnom disku a potvrď cieľový server aj umiestnenie. Novú kľúčenku vytvorí v samostatnom priečinku s právami pre tvoje konto a Windows SYSTEM.</p>
+<p>Spúšťač vyžaduje Python 3.10 alebo novší s Tcl/Tk, GnuPG s Pinentry a klienta Windows OpenSSH. Ak chýbajú, vypíše požadovanú súčasť. Zmenený alebo neznámy SSH odtlačok over zo serverovej konzoly. Pri zamietnutí prihlásenia odomkni schválený osobný SSH kľúč. Heslo obnovovacieho kľúča zadávaj iba v miestnom dialógu GnuPG.</p>
+<table>
+<thead>
+<tr>
+<th>Stav v prvom rozhovore</th>
+<th>Úkon vlastníka</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Čaká na vlastníka</td>
+<td>Vytvor nový obnovovací kľúč cez miestny spúšťač.</td>
+</tr>
+<tr>
+<td>Zamknutý</td>
+<td>Otvor miestny spúšťač a vyber existujúci súkromný priečinok obnovy.</td>
+</tr>
+<tr>
+<td>Čaká na dokončenie</td>
+<td>Vyber existujúci priečinok a dokonči prípravu úložiska.</td>
+</tr>
+<tr>
+<td>Pripravený</td>
+<td>Môžeš pokračovať v pripájaní účtov.</td>
+</tr>
+<tr>
+<td>Služba nedostupná</td>
+<td>Skontroluj na serveri služby trezoru a jeho stavovej zásuvky.</td>
+</tr>
+<tr>
+<td>Stav sa nepodarilo overiť</td>
+<td>Obnov vlastnícke spojenie s Nexusom a klikni na Obnoviť stav.</td>
+</tr>
+</tbody>
+</table>
+<p>Stav panel obnovuje aj počas práce v rozhovore. Tlačidlo ho opätovne načíta. Tlačidlo nevyvolá inicializáciu ani odomknutie. Celý osobný postup vrátane voľby priečinka je miestny. Webový prehliadač nedostáva súkromný kľúč, token ani obnovovací diel.</p>
+<h2 id="postup-cez-terminal-na-notebooku"><span class="rd-kristal">Postup cez terminál na notebooku</span></h2>
 <ol>
 <li>
 <p>Na notebooku použi Python 3, OpenSSH a GnuPG s osobným dialógom na zadanie hesla. GnuPG pre Windows je súčasťou Gpg4win. Súbor <code>vault-owner.py</code> sa spúšťa z distribúcie na notebooku. Over odtlačok SSH hostiteľa rovnakým spôsobom ako pri prvom spárovaní Nexusu. V konfigurácii SSH môžeš tomuto hostiteľovi prideliť vlastný alias.</p>
@@ -23,15 +61,15 @@
 </li>
 </ol>
 <p>Ak sa prenos výsledku inicializácie preruší, zopakuj <code>enroll</code> alebo <code>start</code> s rovnakým kľúčom. Server vracia pôvodnú zašifrovanú obálku. Ak OpenBao potvrdí inicializáciu bez uloženej obálky, nástroj zastaví ďalšiu prácu. V takom prípade pred vkladaním údajov vyrieš obnovu s vlastníkom.</p>
-<h2 id="rozhranie-pre-instalator-a-sprievodcu">Rozhranie pre inštalátor a sprievodcu</h2>
+<h2 id="rozhranie-pre-instalator-a-sprievodcu"><span class="rd-kristal">Rozhranie pre inštalátor a sprievodcu</span></h2>
 <ul>
 <li>Štandardné systémové závislosti sú <code>acl</code>, <code>gnupg</code>, <code>sudo</code>, <code>curl</code>, <code>ca-certificates</code>, <code>util-linux</code>, <code>tar</code> a systemd. Po vytvorení vlastníka inštalácie a chráneného symlinku <code>/opt/redimo-nexus/current</code> spusti ako root <code>bash &quot;$target/install-vault.sh&quot;</code>. Skript podporuje aj <code>--artifacts PRIECINOK</code> s archívom, jeho podpisom a oficiálnym verejným kľúčom. Kontroluje vydavateľa, SHA-256 archívu aj výslednej binárky. Opakovanie inštalácie overí existujúci obsah. Modul nepodporuje automatickú výmenu verzie trezoru.</li>
 <li>OpenBao 2.7.3 pre x86-64 používa vlastné úložisko Raft. Dynamické systémové UID má prístup do <code>/var/lib/redimo-nexus-vault</code>. Poskytovateľom sa tento adresár nemontuje. Hostiteľ pristupuje k API cez <code>/run/redimo-nexus-vault/bao.sock</code>. TCP slučka pre Raft žije v samostatnom sieťovom priestore služby. Systemd vypína swap tejto služby a výpisy pamäte. Aj pre procesy sprostredkúvajúce tajomstvá vyžaduj ochranu swapu, žiadne výpisy pamäte a bezpečné úložisko.</li>
-<li>Prvý sprievodca môže z autorizovanej SSH relácie zavolať <code>sudo -n /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py status</code> s prázdnym JSON objektom na štandardnom vstupe. Dostane len <code>initialized</code>, <code>sealed</code> a prípadne <code>cluster_id</code>. Rovnaká presne vymedzená sudo politika pre vlastníka povoľuje <code>enroll</code>, <code>unseal</code> a <code>provision</code>. GnuPG a súkromný kľúč ostávajú na notebooku. Sprievodca má rozlišovať chybu služieb od čakania na vlastníka. Táto samostatná fáza obsahuje terminálový postup vlastníka. Prepojenie s ovládacími prvkami webového sprievodcu je integračná úloha.</li>
+<li>Prvý sprievodca môže z autorizovanej SSH relácie zavolať <code>sudo -n /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py status</code> s prázdnym JSON objektom na štandardnom vstupe. Dostane len <code>initialized</code>, <code>sealed</code> a prípadne <code>cluster_id</code>. Rovnaká presne vymedzená sudo politika pre vlastníka povoľuje <code>enroll</code>, <code>unseal</code> a <code>provision</code>. GnuPG a súkromný kľúč ostávajú na notebooku. Sprievodca má rozlišovať chybu služieb od čakania na vlastníka. Prvý rozhovor používa výlučne vlastnícke čítanie <code>GET /vault/status</code>. Dostáva jediné pole <code>state</code>. Unix socket pre stav odpovedá obmedzenou sadou hodnôt. Nástroje vlastníka spúšťajú osobné operácie cez samostatné overené SSH spojenie. Po úspešnej konfigurácii sa do interného zoznamu OpenBao zverejní iba názov a typ KV mountu. Jeho obsah a operácie stále vyžadujú samostatné oprávnenia.</li>
 <li>Overiteľný identifikátor inštalácie je <code>cluster_id</code> poskytované samotným neuzamknutým OpenBao. Kopírovanie hlbokých snímok do nového zákazníckeho prostredia by prenieslo aj identitu. Obnova z rovnakého snapshotu smie predstavovať pokračovanie tej istej inštalácie.</li>
 <li>Natívny audit používa HMAC pre hodnoty a zapisuje do <code>requests.audit</code> pod Raft adresárom. Tento audit obsahuje prevádzkové metadáta a vyžaduje obmedzený prístup. Prevádzka má sledovať miesto, samostatne archivovať audit a po premenovaní logu poslať službe SIGHUP na jeho opätovné otvorenie. Nedostupný povinný audit môže zastaviť obsluhu požiadaviek.</li>
 </ul>
-<h2 id="migracia-povereni-poskytovatelov">Migrácia poverení poskytovateľov</h2>
+<h2 id="migracia-povereni-poskytovatelov"><span class="rd-kristal">Migrácia poverení poskytovateľov</span></h2>
 <p>Doterajšie adaptéry držia kľúče alebo relácie v procesnej pamäti. Vybrané oficiálne aplikácie udržujú prihlásenie v súkromnom tmpfs. Súčasný proces konzoly používa rovnaké POSIX UID pre viac ako jedného manažéra. Vyžiadanie samostatného grantu sa preto povoľuje iba oddelenému servisnému UID <code>nxv-…</code> so shellom <code>/usr/sbin/nologin</code>. Konto musí vytvoriť správca konkrétnej inštalácie. Servisné UID sa nesmie recyklovať, kým existujú jeho tokeny alebo prístupové súbory.</p>
 <ol>
 <li>V projekcii MariaDB eviduj identitu inštalácie, službu, poskytovateľa, označenie konkrétnej metódy z katalógu, stabilné UUID účtu, súhlas vlastníka, verziu KV a stav. Jedinečný kľúč má zahŕňať inštaláciu, pracovníka, poskytovateľa, metódu a UUID účtu. Referencia má tvar <code>bao:&lt;cluster UUID&gt;:&lt;servisné meno&gt;:&lt;provider&gt;:&lt;method&gt;:&lt;account UUID&gt;</code>. Staršie riadky s prázdnym odkazom vyžadujú osobný vstup vlastníka. ID manažéra a hlas zostávajú viazané na poskytovateľa.</li>
@@ -40,7 +78,7 @@
 <li>API kľúč môže vlastník vložiť ručne pre podporovanú platenú metódu. ChatGPT, Qwen účet, Grok, Meta, Kimi a Mistral môžu vyžadovať osobné prihlásenie alebo schválenie kódu v oficiálnej aplikácii. Cloudové identity a interaktívne produkty majú vlastné pravidlá vydavateľa. Pred prenosom alebo uložením OAuth profilu over podporovaný export a obnovu v tej istej konkrétnej metóde. Pri chýbajúcej podpore po reštarte vyžiadaj osobné prihlásenie. Stav odomknutia trezoru nikdy nezakladá nový hlas, kredit alebo prevzatie úlohy.</li>
 <li>Odložené pre ďalšiu integráciu ostávajú zmena schémy DB, izolované jednotky pre jednotlivé účty, prepojenie s natívnymi adaptérmi, odvolanie pri odpojení, automatizovaný manažment obnovy tokenov a overenie každej prihlasovacej metódy. Pred týmto prepojením majú adaptéry pôvodné správanie.</li>
 </ol>
-<h2 id="obnova-rovnakej-instalacie">Obnova rovnakej inštalácie</h2>
+<h2 id="obnova-rovnakej-instalacie"><span class="rd-kristal">Obnova rovnakej inštalácie</span></h2>
 <p>Na chránenom úložisku udržuj samostatne zašifrovaný natívny Raft snapshot z <code>bao operator raft snapshot save</code>, overenú integritu zálohy, kópiu zašifrovanej obálky a ochranu auditných záznamov. SQL evidenciu referencií obnov na konzistentný bod. Per-process tokeny a súbory z tmpfs sa nestrhávajú do záloh. Privátny kľúč vlastníka a jeho obnova ostávajú mimo servera.</p>
 <p>Obnovuj cez schválenú bránu do izolovaného cieľa. Pre nový prázdny uzol OpenBao vyžaduje jednorazovú inicializáciu, odomknutie a <code>bao operator raft snapshot restore -force</code> so správcovským oprávnením do tohto cieľa. Ten krok nahradí stav cieľového uzla. Potom použi pôvodný obnovovací diel, pôvodnú koreňovú identitu alebo oficiálny postup <code>generate-root</code>. Nasaď pôvodnú zašifrovanú obálku do chráneného úložiska vlastníckeho vstupu. Verejne porovnaj len pôvodné <code>cluster_id</code>, počty a výsledky kontrol oprávnení. Odvolaj prístupové tokeny platné ku dňu zálohy skôr, než obnovený uzol dostane produkčný prístup. Znovu udeľ iba schválené krátke granty.</p>
 <p>Primárne zdroje poskytujú postup inicializácie, inštalácie, auditu a záloh. <a href="https://openbao.org/docs/install/">Inštalácia a podpisy</a> · <a href="https://openbao.org/docs/commands/operator/init/">Inicializácia</a> · <a href="https://openbao.org/docs/configuration/audit/">Deklaratívny audit</a> · <a href="https://openbao.org/docs/commands/operator/raft/">Raft snapshot</a></p>

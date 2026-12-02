@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "No se pudo confirmar que el mensaje se guardara para los destinatarios seleccionados.",
   "Zoznam adresátov sa nepodarilo overiť.": "No se pudo verificar la lista de destinatarios.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "El mensaje se ha guardado. No se pudo actualizar el historial.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "La tarea ha cambiado. Abre la nueva vista previa y revísala antes de enviarla."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "La tarea ha cambiado. Abre la nueva vista previa y revísala antes de enviarla.",
+  "Trezor poverení": "Bóveda de credenciales",
+  "Čaká na vlastníka": "Esperando al propietario",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Abre este archivo del instalador descomprimido en tu portátil para crear tu clave de recuperación.",
+  "Zamknutý": "Bloqueada",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Abre este archivo en tu portátil y selecciona la carpeta de recuperación existente.",
+  "Čaká na dokončenie": "Configuración pendiente",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Abre este archivo en tu portátil y termina la configuración con tu clave existente.",
+  "Pripravený": "Lista",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "La bóveda está desbloqueada. Las cuentas de proveedores se conectan por separado.",
+  "Služba nedostupná": "Servicio no disponible",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Comprueba que el servicio de la bóveda se ejecuta en el servidor y actualiza el estado.",
+  "Stav sa nepodarilo overiť": "No se pudo verificar el estado",
+  "Over pripojenie k Nexusu a obnov stav.": "Comprueba la conexión a Nexus y actualiza el estado."
 }

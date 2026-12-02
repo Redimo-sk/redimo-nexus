@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+[Unit]
+Description=Nexus read-only vault status
+After=redimo-nexus-vault.service
+[Service]
+DynamicUser=yes
+User=redimo-nexus-vault
+ExecStart=/usr/bin/python3 -IB /opt/redimo-nexus/current/vault_health.py
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/redimo-nexus-vault -/var/lib/private -/var/lib/redimo-nexus-vault-enrollment -/run/redimo-nexus-vault-leases
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+MemorySwapMax=0
+LimitCORE=0

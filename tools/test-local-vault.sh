@@ -14,7 +14,7 @@ ip link set lo up
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -t tmpfs -o mode=0755 tmpfs /run
 mkdir -m 0755 /tmp/src
-cp "$src"/{redimo-nexus-vault.hcl,vault-admin.py,vault-owner.py,local_vault.py} /tmp/src/
+cp "$src"/{redimo-nexus-vault.hcl,vault-admin.py,vault-owner.py,local_vault.py,vault_health.py} /tmp/src/
 cp "$(dirname "$0")"/test_local_vault.py /tmp/test.py
 install -m 0755 "$bao" /tmp/bao
 install -m 0755 "$acl" /tmp/setfacl

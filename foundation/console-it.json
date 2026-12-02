@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Impossibile confermare il salvataggio del messaggio per i destinatari selezionati.",
   "Zoznam adresátov sa nepodarilo overiť.": "Impossibile verificare l’elenco dei destinatari.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Il messaggio è stato salvato. Impossibile aggiornare la cronologia.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "L’incarico è cambiato. Apri la nuova anteprima e controllala prima dell’invio."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "L’incarico è cambiato. Apri la nuova anteprima e controllala prima dell’invio.",
+  "Trezor poverení": "Cassaforte delle credenziali",
+  "Čaká na vlastníka": "In attesa del proprietario",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Sul portatile, apri questo file dal pacchetto di installazione estratto per creare la tua chiave di recupero.",
+  "Zamknutý": "Bloccata",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Apri questo file sul portatile e seleziona la cartella di recupero esistente.",
+  "Čaká na dokončenie": "Configurazione da completare",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Apri questo file sul portatile e completa la configurazione con la chiave esistente.",
+  "Pripravený": "Pronta",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "La cassaforte è sbloccata. Collega separatamente gli account dei fornitori.",
+  "Služba nedostupná": "Servizio non disponibile",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Verifica che il servizio della cassaforte sia in esecuzione sul server e aggiorna lo stato.",
+  "Stav sa nepodarilo overiť": "Impossibile verificare lo stato",
+  "Over pripojenie k Nexusu a obnov stav.": "Verifica la connessione a Nexus e aggiorna lo stato."
 }

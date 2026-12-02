@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Не удалось подтвердить сохранение сообщения для выбранных адресатов.",
   "Zoznam adresátov sa nepodarilo overiť.": "Не удалось проверить список адресатов.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Сообщение сохранено. Не удалось обновить историю.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Задание изменилось. Откройте новый предварительный просмотр и проверьте текст перед отправкой."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Задание изменилось. Откройте новый предварительный просмотр и проверьте текст перед отправкой.",
+  "Trezor poverení": "Хранилище учётных данных",
+  "Čaká na vlastníka": "Ожидает владельца",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Открой этот файл из распакованного установочного пакета на ноутбуке, чтобы создать свой ключ восстановления.",
+  "Zamknutý": "Заблокировано",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Открой этот файл на ноутбуке и выбери существующую папку восстановления.",
+  "Čaká na dokončenie": "Настройка не завершена",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Открой этот файл на ноутбуке и заверши настройку с помощью имеющегося ключа.",
+  "Pripravený": "Готово",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "Хранилище разблокировано. Учётные записи поставщиков подключаются отдельно.",
+  "Služba nedostupná": "Служба недоступна",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Проверь, работает ли служба хранилища на сервере, затем обнови статус.",
+  "Stav sa nepodarilo overiť": "Не удалось проверить статус",
+  "Over pripojenie k Nexusu a obnov stav.": "Проверь подключение к Nexus и обнови статус."
 }

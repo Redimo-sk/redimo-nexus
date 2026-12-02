@@ -30,8 +30,8 @@ class LocalHTTP(http.client.HTTPConnection):
         self.sock.connect(str(SOCKET))
 
 
-def call(method, route, payload=None, token=None):
-    connection = LocalHTTP('localhost', timeout=20)
+def call(method, route, payload=None, token=None, *, timeout=20):
+    connection = LocalHTTP('localhost', timeout=timeout)
     headers = {'Content-Type':'application/json'}
     if token:
         headers['X-Vault-Token'] = token
@@ -109,6 +109,8 @@ def provision(token):
     elif mounts['nexus/']['type'] != 'kv' or mounts['nexus/']['options'].get('version') != '2':
         raise VaultError('unexpected mount')
     call('POST','nexus/config',{'cas_required':True,'max_versions':3},token)
+    # Publish only the engine name/type after successful setup; its keys remain protected.
+    call('POST','sys/mounts/nexus/tune',{'listing_visibility':'unauth'},token)
 
 
 def issue_reader(ref, admin_token):

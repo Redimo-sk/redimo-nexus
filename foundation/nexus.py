@@ -2,7 +2,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
-from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict
+from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
+import vault_health
 from owner_access import OwnerAccess
 from notifications import Notifications
 from chat_goal import ChatGoal, GoalSchemaUnavailable
@@ -159,6 +160,17 @@ def main():
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
             if not self.local_host():
                 return self.respond(403,b"{}")
+            if self.path == "/vault/status":
+                if not access or not store or not self.permitted():
+                    return self.respond(403,b"{}")
+                try:
+                    with store.cursor() as cur:
+                        require_active_owner(cur)
+                    return self.respond(200,json.dumps(vault_health.snapshot()).encode())
+                except InactiveOwner:
+                    return self.respond(403,b"{}")
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path.partition("?")[0] == "/attachment":
                 if not self.permitted():
                     return self.respond(403,b"{}")

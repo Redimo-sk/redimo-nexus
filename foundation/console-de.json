@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Das Speichern der Nachricht für die ausgewählten Empfänger konnte nicht bestätigt werden.",
   "Zoznam adresátov sa nepodarilo overiť.": "Die Empfängerliste konnte nicht überprüft werden.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Die Nachricht wurde gespeichert. Der Verlauf konnte nicht aktualisiert werden.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Der Auftrag hat sich geändert. Öffne die neue Vorschau und prüfe sie vor dem Senden."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Der Auftrag hat sich geändert. Öffne die neue Vorschau und prüfe sie vor dem Senden.",
+  "Trezor poverení": "Tresor für Zugangsdaten",
+  "Čaká na vlastníka": "Wartet auf den Eigentümer",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Öffne diese Datei aus dem entpackten Installationspaket auf deinem Laptop, um deinen Wiederherstellungsschlüssel zu erstellen.",
+  "Zamknutý": "Gesperrt",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Öffne diese Datei auf deinem Laptop und wähle den vorhandenen Wiederherstellungsordner.",
+  "Čaká na dokončenie": "Einrichtung unvollständig",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Öffne diese Datei auf deinem Laptop und schließe die Einrichtung mit deinem vorhandenen Schlüssel ab.",
+  "Pripravený": "Bereit",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "Der Tresor ist entsperrt. Verbinde die Anbieterkonten separat.",
+  "Služba nedostupná": "Dienst nicht verfügbar",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Prüfe, ob der Tresordienst auf dem Server läuft, und aktualisiere den Status.",
+  "Stav sa nepodarilo overiť": "Status konnte nicht geprüft werden",
+  "Over pripojenie k Nexusu a obnov stav.": "Prüfe die Verbindung zu Nexus und aktualisiere den Status."
 }

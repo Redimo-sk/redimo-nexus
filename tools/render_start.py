@@ -46,19 +46,27 @@ def render(files):
             for child in token.children or []:
                 if child.type == "link_open":
                     href = child.attrGet("href")
+                    if href in ("START-PC.html", "START-VM.html"):
+                        child.attrSet("class", "rd-btn guide-route")
                     if href in targets:
                         child.attrSet("href", targets[href])
         contents = md.renderer.render(tokens, md.options, {})
+        contents = re.sub(r'(<h[1-3]\b[^>]*>)(.*?)(</h[1-3]>)',
+                          r'\1<span class="rd-kristal">\2</span>\3', contents, flags=re.S)
         nav = ""
         if links and not home:
             items = "".join(f'<li><a href="#{ref}">{escape(label)}</a></li>' for ref, label in links)
-            nav = f'<details class="contents"><summary>Obsah tejto cesty</summary><ol>{items}</ol></details>'
+            nav = f'<details class="guide-toc"><summary>Obsah tejto cesty</summary><ol>{items}</ol></details>'
         back = '' if home else '<a href="START.html">Vybrať inú cestu</a>'
         html = (f'<!doctype html>\n<html lang="sk"><head><meta charset="utf-8">'
                 f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-                f'<title>{escape(title)} · Redimo Nexus</title><link rel="stylesheet" href="start-guide.css"></head>'
-                f'<body><a class="skip" href="#obsah">Preskočiť na návod</a>'
-                f'<header><a href="START.html">Redimo Nexus</a>{back}</header><main id="obsah">'
+                f'<title>{escape(title)} · Redimo Nexus</title><link rel="stylesheet" href="site-studio.css"><link rel="stylesheet" href="start-guide.css"></head>'
+                f'<body class="redimo-studio nx-guide"><a class="skip" href="#obsah">Preskočiť na návod</a>'
+                f'<header><a class="guide-brand" href="START.html" aria-label="Redimo Nexus">'
+                '<img width="34" height="34" src="redimo-znak.webp" alt=""><picture>'
+                '<source media="(prefers-color-scheme:dark)" srcset="redimo-nazov-tmavy.svg">'
+                '<img width="94" height="28" src="redimo-nazov-svetly.svg" alt="Redimo"></picture>'
+                f'<b>Nexus</b></a>{back}</header><main id="obsah">'
                 f'{nav}{contents}</main><footer><a href="#obsah">Na začiatok stránky</a>'
                 '<p>Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk</p></footer></body></html>\n')
         products[file] = html.encode("utf-8")

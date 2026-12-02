@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Uložení zprávy pro vybrané adresáty se nepodařilo potvrdit.",
   "Zoznam adresátov sa nepodarilo overiť.": "Seznam adresátů se nepodařilo ověřit.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Zpráva je uložená. Historii se nepodařilo obnovit.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Zadání se změnilo. Otevři nový náhled a před odesláním ho zkontroluj."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Zadání se změnilo. Otevři nový náhled a před odesláním ho zkontroluj.",
+  "Trezor poverení": "Trezor přihlašovacích údajů",
+  "Čaká na vlastníka": "Čeká na vlastníka",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Na notebooku otevři tento soubor z rozbaleného instalátoru. Vytvoříš si vlastní klíč pro obnovu.",
+  "Zamknutý": "Zamčený",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Na notebooku otevři tento soubor a vyber stávající složku pro obnovu.",
+  "Čaká na dokončenie": "Čeká na dokončení",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Na notebooku otevři tento soubor a dokonči nastavení se stávajícím klíčem.",
+  "Pripravený": "Připravený",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "Trezor je odemčený. Účty poskytovatelů se připojují samostatně.",
+  "Služba nedostupná": "Služba nedostupná",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Ověř na serveru, zda běží služba trezoru. Poté obnov stav.",
+  "Stav sa nepodarilo overiť": "Stav se nepodařilo ověřit",
+  "Over pripojenie k Nexusu a obnov stav.": "Ověř připojení k Nexusu a obnov stav."
 }

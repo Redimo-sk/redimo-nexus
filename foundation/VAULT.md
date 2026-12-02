@@ -2,7 +2,24 @@
 
 Nová inštalácia pripraví vlastnú zapečatenú službu OpenBao. Pri prvom nastavení vlastník vytvorí obnovovaciu identitu na svojom počítači. Aplikácia odlíši pripravenú službu, dokončenú inicializáciu, odomknutie a úspešné prihlásenie ku konkrétnemu poskytovateľovi.
 
-## Prvé nastavenie z notebooku
+## Windows a prvý rozhovor
+
+V prvom rozhovore rozbaľ **Trezor poverení**. Keď stav ukáže **Čaká na vlastníka**, na vlastnom notebooku otvor dvojklikom `Open-NexusVault.vbs` z celého rozbaleného inštalačného balíka. Zadaj rovnaký SSH účet a server ako pri bežnom spárovaní Nexusu. Sprievodca overí spojenie pred vytváraním kľúčov. Vyber súkromné miesto na pevnom lokálnom disku a potvrď cieľový server aj umiestnenie. Novú kľúčenku vytvorí v samostatnom priečinku s právami pre tvoje konto a Windows SYSTEM.
+
+Spúšťač vyžaduje Python 3.10 alebo novší s Tcl/Tk, GnuPG s Pinentry a klienta Windows OpenSSH. Ak chýbajú, vypíše požadovanú súčasť. Zmenený alebo neznámy SSH odtlačok over zo serverovej konzoly. Pri zamietnutí prihlásenia odomkni schválený osobný SSH kľúč. Heslo obnovovacieho kľúča zadávaj iba v miestnom dialógu GnuPG.
+
+| Stav v prvom rozhovore | Úkon vlastníka |
+| --- | --- |
+| Čaká na vlastníka | Vytvor nový obnovovací kľúč cez miestny spúšťač. |
+| Zamknutý | Otvor miestny spúšťač a vyber existujúci súkromný priečinok obnovy. |
+| Čaká na dokončenie | Vyber existujúci priečinok a dokonči prípravu úložiska. |
+| Pripravený | Môžeš pokračovať v pripájaní účtov. |
+| Služba nedostupná | Skontroluj na serveri služby trezoru a jeho stavovej zásuvky. |
+| Stav sa nepodarilo overiť | Obnov vlastnícke spojenie s Nexusom a klikni na Obnoviť stav. |
+
+Stav panel obnovuje aj počas práce v rozhovore. Tlačidlo ho opätovne načíta. Tlačidlo nevyvolá inicializáciu ani odomknutie. Celý osobný postup vrátane voľby priečinka je miestny. Webový prehliadač nedostáva súkromný kľúč, token ani obnovovací diel.
+
+## Postup cez terminál na notebooku
 
 1. Na notebooku použi Python 3, OpenSSH a GnuPG s osobným dialógom na zadanie hesla. GnuPG pre Windows je súčasťou Gpg4win. Súbor `vault-owner.py` sa spúšťa z distribúcie na notebooku. Over odtlačok SSH hostiteľa rovnakým spôsobom ako pri prvom spárovaní Nexusu. V konfigurácii SSH môžeš tomuto hostiteľovi prideliť vlastný alias.
 2. Vyber nový, súkromný priečinok na šifrovanom lokálnom disku vlastníka. Na Windows ho vytvor pod vlastným používateľským profilom s prístupom iba pre vlastníka a správu zariadenia. Priečinok zdieľaný cez sieť alebo cloudovú synchronizáciu je nevhodný. Rodič vybraného priečinka musí existovať.
@@ -22,7 +39,7 @@ Ak sa prenos výsledku inicializácie preruší, zopakuj `enroll` alebo `start` 
 
 - Štandardné systémové závislosti sú `acl`, `gnupg`, `sudo`, `curl`, `ca-certificates`, `util-linux`, `tar` a systemd. Po vytvorení vlastníka inštalácie a chráneného symlinku `/opt/redimo-nexus/current` spusti ako root `bash "$target/install-vault.sh"`. Skript podporuje aj `--artifacts PRIECINOK` s archívom, jeho podpisom a oficiálnym verejným kľúčom. Kontroluje vydavateľa, SHA-256 archívu aj výslednej binárky. Opakovanie inštalácie overí existujúci obsah. Modul nepodporuje automatickú výmenu verzie trezoru.
 - OpenBao 2.7.3 pre x86-64 používa vlastné úložisko Raft. Dynamické systémové UID má prístup do `/var/lib/redimo-nexus-vault`. Poskytovateľom sa tento adresár nemontuje. Hostiteľ pristupuje k API cez `/run/redimo-nexus-vault/bao.sock`. TCP slučka pre Raft žije v samostatnom sieťovom priestore služby. Systemd vypína swap tejto služby a výpisy pamäte. Aj pre procesy sprostredkúvajúce tajomstvá vyžaduj ochranu swapu, žiadne výpisy pamäte a bezpečné úložisko.
-- Prvý sprievodca môže z autorizovanej SSH relácie zavolať `sudo -n /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py status` s prázdnym JSON objektom na štandardnom vstupe. Dostane len `initialized`, `sealed` a prípadne `cluster_id`. Rovnaká presne vymedzená sudo politika pre vlastníka povoľuje `enroll`, `unseal` a `provision`. GnuPG a súkromný kľúč ostávajú na notebooku. Sprievodca má rozlišovať chybu služieb od čakania na vlastníka. Táto samostatná fáza obsahuje terminálový postup vlastníka. Prepojenie s ovládacími prvkami webového sprievodcu je integračná úloha.
+- Prvý sprievodca môže z autorizovanej SSH relácie zavolať `sudo -n /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py status` s prázdnym JSON objektom na štandardnom vstupe. Dostane len `initialized`, `sealed` a prípadne `cluster_id`. Rovnaká presne vymedzená sudo politika pre vlastníka povoľuje `enroll`, `unseal` a `provision`. GnuPG a súkromný kľúč ostávajú na notebooku. Sprievodca má rozlišovať chybu služieb od čakania na vlastníka. Prvý rozhovor používa výlučne vlastnícke čítanie `GET /vault/status`. Dostáva jediné pole `state`. Unix socket pre stav odpovedá obmedzenou sadou hodnôt. Nástroje vlastníka spúšťajú osobné operácie cez samostatné overené SSH spojenie. Po úspešnej konfigurácii sa do interného zoznamu OpenBao zverejní iba názov a typ KV mountu. Jeho obsah a operácie stále vyžadujú samostatné oprávnenia.
 - Overiteľný identifikátor inštalácie je `cluster_id` poskytované samotným neuzamknutým OpenBao. Kopírovanie hlbokých snímok do nového zákazníckeho prostredia by prenieslo aj identitu. Obnova z rovnakého snapshotu smie predstavovať pokračovanie tej istej inštalácie.
 - Natívny audit používa HMAC pre hodnoty a zapisuje do `requests.audit` pod Raft adresárom. Tento audit obsahuje prevádzkové metadáta a vyžaduje obmedzený prístup. Prevádzka má sledovať miesto, samostatne archivovať audit a po premenovaní logu poslať službe SIGHUP na jeho opätovné otvorenie. Nedostupný povinný audit môže zastaviť obsluhu požiadaviek.
 

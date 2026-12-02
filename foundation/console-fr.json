@@ -347,5 +347,18 @@
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Impossible de confirmer l’enregistrement du message pour les destinataires sélectionnés.",
   "Zoznam adresátov sa nepodarilo overiť.": "Impossible de vérifier la liste des destinataires.",
   "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Le message a été enregistré. Impossible d’actualiser l’historique.",
-  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "La tâche a changé. Ouvrez le nouvel aperçu et vérifiez-le avant l’envoi."
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "La tâche a changé. Ouvrez le nouvel aperçu et vérifiez-le avant l’envoi.",
+  "Trezor poverení": "Coffre des identifiants",
+  "Čaká na vlastníka": "En attente du propriétaire",
+  "Na notebooku otvor tento súbor z rozbaleného inštalátora. Vytvoríš si vlastný obnovovací kľúč.": "Sur ton ordinateur, ouvre ce fichier depuis le dossier d’installation décompressé pour créer ta clé de récupération.",
+  "Zamknutý": "Verrouillé",
+  "Na notebooku otvor tento súbor a vyber existujúci priečinok obnovy.": "Ouvre ce fichier sur ton ordinateur et sélectionne ton dossier de récupération existant.",
+  "Čaká na dokončenie": "Configuration à terminer",
+  "Na notebooku otvor tento súbor a dokonči nastavenie s existujúcim kľúčom.": "Ouvre ce fichier sur ton ordinateur et termine la configuration avec ta clé existante.",
+  "Pripravený": "Prêt",
+  "Trezor je odomknutý. Účty poskytovateľov sa pripájajú samostatne.": "Le coffre est déverrouillé. Connecte séparément les comptes des fournisseurs.",
+  "Služba nedostupná": "Service indisponible",
+  "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Vérifie que le service du coffre fonctionne sur le serveur, puis actualise son état.",
+  "Stav sa nepodarilo overiť": "État impossible à vérifier",
+  "Over pripojenie k Nexusu a obnov stav.": "Vérifie la connexion à Nexus et actualise l’état."
 }

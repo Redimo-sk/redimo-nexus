@@ -17,6 +17,7 @@ import uuid
 src=Path(sys.argv[1])
 sys.path.insert(0,str(src))
 import local_vault as vault
+import vault_health
 spec=importlib.util.spec_from_file_location('nexus_vault_admin',src/'vault-admin.py')
 admin=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(admin)
@@ -83,14 +84,18 @@ def decrypt(gpg, encrypted):
 
 
 def init(gpg, payload):
+    assert vault_health.measure()=='awaiting_owner'
     e=admin.enroll(payload)
+    assert vault_health.measure()=='sealed'
     assert e==admin.enroll(payload)
     root=decrypt(gpg,e['root'])
     key=decrypt(gpg,e['unseal'])
     result=vault.call('PUT','sys/unseal',{'key':key})
     assert not result['sealed']
     wait_for(lambda: vault.call('GET','sys/leader')['is_self'])
+    assert vault_health.measure()=='configure'
     vault.provision(root)
+    assert vault_health.measure()=='ready'
     return e, root, key, result['cluster_id']
 
 
@@ -145,7 +150,7 @@ else:raise AssertionError()
     assert a_value.encode() not in (scratch/'restore.snap').read_bytes()
 
 with server('one'):
-    assert vault.call('GET','sys/seal-status')['sealed']
+    assert vault.call('GET','sys/seal-status')['sealed'] and vault_health.measure()=='sealed'
     owner.unlock(scratch/'owner1','local-fixture')
     wait_for(lambda:vault.call('GET','sys/leader')['is_self'])
     assert vault.read(a,root)==a_value
