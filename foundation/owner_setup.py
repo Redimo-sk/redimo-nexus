@@ -5,7 +5,9 @@ import json
 import subprocess
 import uuid
 
-from l0_catalog import catalogue
+from l0_catalog import API_APPS, SUBSCRIPTION_APPS, catalogue
+import kimi_native
+import meta_api_native
 import claude_native
 import codex_adapter
 
@@ -32,6 +34,19 @@ def provider_states(slots):
                         state = "ready"
                     elif login in ("pending", "failed", "unknown"):
                         state = "unknown"
+                elif name == "kimi":
+                    methods = [m["id"] for m in slot["access"]["methods"] if m["nexus_mode"] in slot["modes"]]
+                    if any(kimi_native.ready(method) for method in methods):
+                        state = "ready"
+                    elif "kimi_device" in methods and kimi_native.status("kimi_device")["login_state"] == "pending":
+                        state = "unknown"
+                elif name in API_APPS and API_APPS[name].ready():
+                    state = "ready"
+                elif name == "meta" and meta_api_native.ready():
+                    state = "ready"
+                elif name in SUBSCRIPTION_APPS:
+                    login = SUBSCRIPTION_APPS[name].status()["login_state"]
+                    state = "ready" if login == "ready" else ("unknown" if login in ("pending","unverified","unknown") else "disconnected")
                 elif name == "claude" and claude_native.ready():
                     state = "ready"
             except (OSError, RuntimeError, subprocess.SubprocessError):

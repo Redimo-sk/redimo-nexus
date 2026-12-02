@@ -23,19 +23,19 @@ ON DUPLICATE KEY UPDATE position=VALUES(position),selector_label=VALUES(selector
 INSERT INTO provider(provider_key,display_name,source,created_by)
 VALUES ('grok','Grok','foundation','installer') ON DUPLICATE KEY UPDATE id=id;
 INSERT INTO l0_provider_slot(provider_id,position,selector_label,console_url,subscription_mode)
-SELECT id,3,'Grok Build / xAI','https://docs.grok.com/build/overview',0 FROM provider WHERE provider_key='grok'
+SELECT id,3,'Grok Build / xAI','https://docs.grok.com/build/overview',1 FROM provider WHERE provider_key='grok'
 ON DUPLICATE KEY UPDATE position=VALUES(position),selector_label=VALUES(selector_label),
     console_url=VALUES(console_url),subscription_mode=VALUES(subscription_mode);
 INSERT INTO provider(provider_key,display_name,source,created_by)
 VALUES ('qwen','Qwen','foundation','installer') ON DUPLICATE KEY UPDATE id=id;
 INSERT INTO l0_provider_slot(provider_id,position,selector_label,console_url,subscription_mode)
-SELECT id,4,'Qwen Code / Qwen','https://qwenlm.github.io/qwen-code-docs/',0 FROM provider WHERE provider_key='qwen'
+SELECT id,4,'Qwen Code / Qwen','https://qwenlm.github.io/qwen-code-docs/',1 FROM provider WHERE provider_key='qwen'
 ON DUPLICATE KEY UPDATE position=VALUES(position),selector_label=VALUES(selector_label),
     console_url=VALUES(console_url),subscription_mode=VALUES(subscription_mode);
 INSERT INTO provider(provider_key,display_name,source,created_by)
 VALUES ('meta','Meta','foundation','installer') ON DUPLICATE KEY UPDATE id=id;
 INSERT INTO l0_provider_slot(provider_id,position,selector_label,console_url,subscription_mode)
-SELECT id,5,'Muse Code / Meta','https://dev.meta.ai/docs/muse-code',0 FROM provider WHERE provider_key='meta'
+SELECT id,5,'Muse Code / Meta','https://dev.meta.ai/docs/muse-code',1 FROM provider WHERE provider_key='meta'
 ON DUPLICATE KEY UPDATE position=VALUES(position),selector_label=VALUES(selector_label),
     console_url=VALUES(console_url),subscription_mode=VALUES(subscription_mode);
 INSERT INTO provider(provider_key,display_name,source,created_by)
@@ -53,7 +53,7 @@ ON DUPLICATE KEY UPDATE position=VALUES(position),selector_label=VALUES(selector
 INSERT INTO provider(provider_key,display_name,source,created_by)
 VALUES ('kimi','Kimi','foundation','installer') ON DUPLICATE KEY UPDATE id=id;
 INSERT INTO l0_provider_slot(provider_id,position,selector_label,console_url,subscription_mode)
-SELECT id,8,'Kimi Code / Moonshot AI','https://platform.kimi.ai/',0 FROM provider WHERE provider_key='kimi'
+SELECT id,8,'Kimi Code / Moonshot AI','https://platform.kimi.ai/',1 FROM provider WHERE provider_key='kimi'
 ON DUPLICATE KEY UPDATE position=VALUES(position),selector_label=VALUES(selector_label),
     console_url=VALUES(console_url),subscription_mode=VALUES(subscription_mode);
 INSERT INTO provider(provider_key,display_name,source,created_by)

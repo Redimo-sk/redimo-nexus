@@ -4,6 +4,7 @@
 USE nexus;
 ALTER TABLE owner_migration_attempt
     ADD COLUMN IF NOT EXISTS access_mode ENUM('subscription','api') NULL,
+    ADD COLUMN IF NOT EXISTS access_method VARCHAR(64) NULL,
     ADD COLUMN IF NOT EXISTS runtime_app VARCHAR(64) NULL;
 -- Original release: Codex always used the ChatGPT device session, all other
 -- supported slots used their API. Unrecognised third-party slots stay unknown.

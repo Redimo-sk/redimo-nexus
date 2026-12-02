@@ -10,7 +10,17 @@ base=https://downloads.claude.ai
 [[ $(uname -sm) = 'Linux x86_64' ]]
 mode=${1:-}
 [[ $# = 0 || ( $# = 1 && $mode = --verify-only ) ]]
-if [[ $mode != --verify-only ]]; then [[ $EUID = 0 ]]; fi
+if [[ $mode != --verify-only ]]; then
+    [[ $EUID = 0 ]]
+    dest=/opt/redimo-nexus-claude
+    [[ ! -L $dest ]]
+    if [[ -d $dest ]]; then [[ $(stat -c '%u:%a' "$dest") = 0:755 ]]; else install -d -o root -g root -m 0755 "$dest"; fi
+    if [[ -e $dest/claude || -L $dest/claude ]]; then
+        [[ ! -L $dest/claude && -f $dest/claude && $(stat -c '%u:%a' "$dest/claude") = 0:755 ]]
+        printf '%s  %s\n' "$expected" "$dest/claude" | sha256sum --strict -c -
+        exit
+    fi
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -52,12 +62,9 @@ assert result['type']=='result' and result['is_error'] is True
 assert any(text in str(result.get('result','')).lower() for text in ('log in','login','authentication','api key','logged in','credentials'))
 PY
 if [[ $mode != --verify-only ]]; then
- dest=/opt/redimo-nexus-claude
- [[ ! -L $dest ]]
- if [[ -d $dest ]]; then [[ $(stat -c '%u:%a' "$dest") = 0:755 ]]; else install -d -o root -g root -m 0755 "$dest"; fi
  next=$(mktemp "$dest/.claude.XXXXXXXX")
  trap 'rm -rf -- "$tmp"; rm -f -- "$next"' EXIT
  install -o root -g root -m 0755 claude "$next"
- mv -Tf -- "$next" "$dest/claude"
+ ln -T -- "$next" "$dest/claude"
 fi
 echo "Verified Anthropic Claude Code $version (linux-x64)."

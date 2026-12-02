@@ -1,0 +1,13 @@
+[Unit]
+Description=Redimo Nexus owner-requested provider installation
+
+[Socket]
+ListenStream=/run/redimo-nexus-prepare.sock
+SocketUser=nexus-console
+SocketMode=0600
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

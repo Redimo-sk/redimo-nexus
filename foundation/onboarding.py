@@ -6,7 +6,10 @@ import threading
 
 import claude_native
 import codex_adapter
-from l0_catalog import application, catalogue
+import kimi_native
+import meta_api_native
+import provider_prepare
+from l0_catalog import API_APPS, SUBSCRIPTION_APPS, application, catalogue
 from maria_owner import require_active_owner
 
 MIGRATION_SCOPE = "plán migrácie existujúceho ekosystému do Redimo Nexus"
@@ -36,19 +39,19 @@ class Onboarding:
     def status(self):
         with self.activity_lock, self.store.cursor() as cur:
             query = """SELECT a.request_id, p.provider_key AS provider, a.attempt_no,
-                a.access_mode AS mode, a.runtime_app, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
+                a.access_mode AS mode, a.access_method, a.runtime_app, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
                 FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
                 JOIN owner_console_threads t ON t.id=a.thread_id AND t.thread_key='first'
                 ORDER BY a.submitted_at,a.request_id"""
             # Old deployments can show their original history during an additive upgrade.
-            for field in range(3):
+            for field in range(4):
                 try:
                     cur.execute(query)
                     break
                 except self.store.driver.OperationalError as err:
-                    missing = next((name for name in ('runtime_app', 'answered_at')
+                    missing = next((name for name in ('runtime_app', 'answered_at', 'access_method')
                                     if "a."+name in str(err.args[1]) and "a."+name in query), None)
-                    if err.args[0] != 1054 or not missing or field == 2:
+                    if err.args[0] != 1054 or not missing or field == 3:
                         raise
                     query = query.replace("a."+missing, "NULL AS "+missing)
 
@@ -66,109 +69,159 @@ class Onboarding:
         return 'subscription' if name == 'codex' else 'api'
 
     @staticmethod
-    def ready(name, mode):
+    def ready(name, mode, method=None):
         _, installed, modes = application(name)
         if not installed or mode not in modes:
             return False
+        if name == 'kimi':
+            return kimi_native.ready(method)
         if name == 'codex':
             return codex_adapter.ready(mode)
-        return name == 'claude' and claude_native.ready()
+        if mode == 'subscription' and name in SUBSCRIPTION_APPS:
+            return SUBSCRIPTION_APPS[name].ready()
+        if name in ('claude','meta'):
+            return (claude_native if name == 'claude' else meta_api_native).ready()
+        return name in API_APPS and API_APPS[name].ready()
 
     def invoke(self, data):
         name = data['provider']
         with self.store.cursor() as cur:
             require_active_owner(cur)
-            slot = next((row for row in catalogue(cur) if row["provider_key"] == name), None)
+            slot = next((row for row in catalogue(cur, name) if row["provider_key"] == name), None)
         if slot is None:
             raise ValueError("unsupported_provider")
         # Older clients omit mode and retain their original billing route.
         mode = data.get('mode', self.default_mode(name))
         action = data['action']
+        if action == 'access' and set(data) == {'action', 'provider'}:
+            return slot
+        if action == 'prepare':
+            if set(data) != {'action', 'provider', 'install_consent'} or data['install_consent'] is not True:
+                raise ValueError('installation_requires_consent')
+            if not slot['app_installed']:
+                slot['prepare_state'] = provider_prepare.request_install(name)
+            return slot
         if not slot["app_installed"] or not slot["modes"]:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
             raise ValueError('official_application_unavailable')
-        if mode not in slot["modes"]:
+        offered = [entry for entry in slot['access']['methods'] if entry['nexus_mode'] == mode]
+        if mode not in slot['modes'] or not offered:
             raise ValueError('unsupported_mode')
-        if action == 'assign' and set(data)-{'action','request_id','provider','mode','send_brief','retry_of'}:
+        method = data.get('access_method')
+        if method is None and len(offered) == 1:
+            method = offered[0]['id']
+        selected = next((entry for entry in offered if entry['id'] == method), None)
+        if selected is None:
+            raise ValueError('select_access_method')
+        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of'}:
             raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
+            if name == 'kimi':
+                return {'provider': name, 'mode': mode, **kimi_native.status(method)}
             if name == 'codex' and mode == 'subscription':
                 lifecycle = codex_adapter.login_state()
                 return {'provider': name, 'mode': mode, 'ready': lifecycle == 'ready', 'login_state': lifecycle}
-            return {'ready': self.ready(name, mode), 'provider': name, 'mode': mode}
+            if mode == 'subscription' and name in SUBSCRIPTION_APPS:
+                return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}
+            return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
         with self.lock:
             if action == 'assign' and data.get('send_brief') is True:
                 with self.activity_lock:
-                    return self.assign(name, mode, data)
+                    return self.assign(name, mode, method, data)
             if name in self.active:
                 raise ValueError('busy')
             if action == 'disconnect':
-                if name == 'codex':
+                if name == 'kimi':
+                    kimi_native.disconnect(method)
+                elif name == 'codex':
                     codex_adapter.disconnect(mode)
-                elif name == 'claude':
-                    claude_native.disconnect()
+                elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
+                    SUBSCRIPTION_APPS[name].disconnect()
+                elif name in ('claude','meta'):
+                    (claude_native if name == 'claude' else meta_api_native).disconnect()
+                elif name in API_APPS:
+                    API_APPS[name].disconnect()
+            elif action == 'login' and name == 'kimi' and method == 'kimi_device':
+                return kimi_native.begin()
             elif action == 'login' and name == 'codex' and mode == 'subscription':
                 return codex_adapter.begin()
-            elif action == 'connect' and mode == 'api' and data.get('api_consent') is True:
-                if name == 'codex':
+            elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
+                return SUBSCRIPTION_APPS[name].begin()
+            elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:
+                if name == 'kimi':
+                    kimi_native.connect(data['credential'], data['model'], method)
+                elif name == 'codex':
                     codex_adapter.connect_api(data['credential'], data['model'], api_consent=True)
-                elif name == 'claude':
-                    claude_native.finish(data['credential'], data['model'])
+                elif name in ('claude','meta'):
+                    app = claude_native if name == 'claude' else meta_api_native
+                    app.finish(data['credential'], data['model'], api_consent=True)
+                elif name in API_APPS:
+                    API_APPS[name].connect(data['credential'], data['model'])
                 else:
                     raise ValueError('official_application_unavailable')
             else:
                 raise ValueError()
-        return {'ready': self.ready(name, mode), 'provider': name, 'mode': mode}
+        return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
 
-    def assign(self, name, mode, data):
+    def assign(self, name, mode, method, data):
         rid = str(uuid.UUID(data['request_id']))
         with self.store.cursor() as cur:
             cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' FOR UPDATE")
             thread = cur.fetchone()['id']
-            cur.execute("""SELECT p.provider_key,a.access_mode FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
+            cur.execute("""SELECT p.provider_key,a.access_mode,a.access_method FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
                            WHERE a.thread_id=%s AND a.request_id=%s""",(thread,rid))
             saved = cur.fetchone()
             if saved:
-                if saved['provider_key']!=name or (saved['access_mode'] or self.default_mode(name))!=mode:
+                if (saved['provider_key']!=name or (saved['access_mode'] or self.default_mode(name))!=mode
+                        or (saved['access_method'] is not None and saved['access_method']!=method)):
                     raise ValueError('request_mode_conflict')
                 return {'request_id':rid}
             if name in self.active:
                 raise ValueError('busy')
             cur.execute("SELECT id FROM provider WHERE provider_key=%s",(name,))
             provider = cur.fetchone()['id']
-            cur.execute("""SELECT request_id,run_id,status,attempt_no,access_mode FROM owner_migration_attempt
+            cur.execute("""SELECT request_id,run_id,status,attempt_no,access_mode,access_method FROM owner_migration_attempt
                            WHERE thread_id=%s AND provider_id=%s ORDER BY attempt_no DESC LIMIT 1""",
                         (thread,provider))
             last = cur.fetchone()
             if last:
                 uncertain = last['status']=='uncertain' or (last['status']=='sending' and
                     (last['run_id']!=self.run_id or name not in self.active))
-                if not uncertain or data.get('retry_of') != last['request_id']:
+                if (not uncertain or data.get('retry_of') != last['request_id']
+                        or (last['access_mode'] or self.default_mode(name))!=mode
+                        or (last['access_method'] is not None and last['access_method']!=method)):
                     raise ValueError()
-            if not self.ready(name, mode):
+            if not self.ready(name, mode, method):
                 raise ValueError()
             cur.execute("CALL owner_require_migration()")
             cur.execute("""INSERT INTO owner_migration_attempt
-                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app)
-                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s)""",
-                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name)[0]))
+                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method)
+                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s)""",
+                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name)[0],method))
         self.active[name] = rid
-        threading.Thread(target=self.deliver,args=(name,mode,rid),daemon=True).start()
+        threading.Thread(target=self.deliver,args=(name,mode,method,rid),daemon=True).start()
         return {'request_id':rid}
 
-    def deliver(self, name, mode, rid):
+    def deliver(self, name, mode, method, rid):
         status, reply = 'uncertain', None
         try:
             with self.store.cursor() as cur:
                 require_active_owner(cur)
-                slot = next((row for row in catalogue(cur) if row["provider_key"] == name), None)
-            if slot is None or mode not in slot["modes"]:
+                slot = next((row for row in catalogue(cur, name) if row["provider_key"] == name), None)
+            if (slot is None or mode not in slot["modes"] or not any(
+                    entry['id']==method and entry['nexus_mode']==mode for entry in slot['access']['methods'])):
                 raise RuntimeError('official_application_unavailable')
-            if name == 'codex':
+            if name == 'kimi':
+                answer = kimi_native.plan(BRIEF, method)
+            elif name == 'codex':
                 answer = codex_adapter.plan(BRIEF, mode)
-            elif name == 'claude' and mode == 'api':
-                answer = claude_native.plan(BRIEF)
+            elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
+                answer = SUBSCRIPTION_APPS[name].plan(BRIEF)
+            elif name in ('claude','meta') and mode == 'api':
+                answer = (claude_native if name == 'claude' else meta_api_native).plan(BRIEF)
+            elif name in API_APPS and mode == 'api':
+                answer = API_APPS[name].plan(BRIEF)
             else:
                 raise RuntimeError('official_application_unavailable')
             if isinstance(answer,str) and 0 < len(answer.strip()) <= 12000:

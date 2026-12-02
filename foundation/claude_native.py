@@ -153,8 +153,10 @@ def _run(key, model, prompt, generation, budget):
         raise ProviderError('Aplikáciu Claude Code sa nepodarilo spustiť alebo ukončiť v časovom limite.') from None
 
 
-def finish(key, model):
+def finish(key, model, *, api_consent=False):
     global _session
+    if api_consent is not True:
+        raise ProviderError('Potvrď účtovanie v Claude Console vrátane overovacieho volania.')
     if not isinstance(key,str) or not re.fullmatch(r'sk-ant-api[A-Za-z0-9_-]{12,500}',key):
         raise ProviderError('Zadaj platný kľúč Anthropic Console.')
     if not isinstance(model,str) or not re.fullmatch(r'claude-[A-Za-z0-9._-]{1,120}',model):

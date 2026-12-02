@@ -1,0 +1,24 @@
+[Unit]
+Description=Install a pinned native provider application for Redimo Nexus
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/redimo-nexus/current/provider_prepare.py
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeDirectory=redimo-nexus-prepare
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ReadWritePaths=/run/redimo-nexus-prepare /opt/redimo-nexus/providers /opt/redimo-nexus-claude /opt/redimo-nexus-qwen /opt/redimo-nexus-kimi /opt/redimo-nexus-groq
+InaccessiblePaths=-/run/redimo-nexus -/var/lib/mysql -/run/mysqld
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+UMask=0022
+LimitCORE=0
+RuntimeMaxSec=25min

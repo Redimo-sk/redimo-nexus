@@ -8,18 +8,36 @@ function showOnboarding(parent,chat,providerKey) {
     add(panel,'p','Zatiaľ bez záznamov.');
     return {migration(){},openAssignment(){}};
   }
+  let slot=slots.get(providerKey);
+  function vendorText(parent,tag,source,key){
+    const node=add(parent,tag,source[key+'_sk'] || '');
+    if(source[key+'_en'])node.dataset.vendorEnglish=source[key+'_en'];
+    // Run after assigning the fallback attribute, including the first render.
+    return node;
+  }
   const mode=field(panel,'Spôsob pripojenia','mode',[]);
-  function setModes() {
+  const modeLabel=mode.closest('label');
+  const isSDK=()=>slot.access?.app_status==='official_sdk' || providerKey==='cerebras' && slot.access?.methods?.some(m=>m.id==='cerebras_sdk_api');
+  const prepStates={pending:'Prebieha príprava aplikácie.',failed:'Príprava aplikácie zlyhala.'};
+  let installTimer,installRevision=0;
+  let methods;
+  function setModes(previous) {
+    // Older servers only advertise methods they can execute.
+    const offered=slot.access?.methods || (slot.modes || []).map(key=>({
+      id:key,nexus_mode:key,label_sk:key==='subscription'?'Predplatné ChatGPT':'API s vlastnou fakturáciou'
+    }));
+    methods=new Map(offered.map(method=>{
+      const unique=method.nexus_mode && offered.filter(other=>other.nexus_mode===method.nexus_mode).length===1;
+      return [unique?method.nexus_mode:method.id,method];
+    }));
     mode.replaceChildren();
-    const modes=slots.get(providerKey)?.modes || [];
-    if(modes.includes('subscription')){
-      const option=add(mode,'option','Predplatné ChatGPT');option.value='subscription';
+    for(const [id,method] of methods){
+      const option=vendorText(mode,'option',method,'label');
+      option.value=id;
     }
-    if(modes.includes('api')){
-      const option=add(mode,'option','API s vlastnou fakturáciou');option.value='api';
-    }
-    mode.disabled=modes.length<=1;
-
+    modeLabel.hidden=!methods.size;
+    if(methods.has(previous))mode.value=previous;
+    else if(methods.has(slot.modes?.[0]))mode.value=slot.modes[0];
   }
   const controls = add(panel,'div'), results = add(panel,'div');
   const accountStatus=add(panel,'p');accountStatus.setAttribute('role','status');
@@ -46,9 +64,11 @@ function showOnboarding(parent,chat,providerKey) {
   let shownChoice='';
   const loginText={
     idle:'Poskytovateľ čaká na pripojenie.',
-    pending:'Čaká sa na potvrdenie v OpenAI.',
+    pending:'Čaká sa na potvrdenie u poskytovateľa.',
     ready:'Relácia je pripravená.',
     failed:'Prihlásenie sa nepodarilo. Môžeš ho skúsiť znova.',
+    unverified:'Účet je prihlásený. Oficiálna aplikácia zatiaľ nepotvrdila aktívne predplatné.',
+    unknown:'Stav účtu sa zatiaľ nepodarilo overiť.',
     expired:'Platnosť prihlásenia vypršala. Môžeš ho začať znova.'
   };
   function loginState(session) {
@@ -94,16 +114,75 @@ function showOnboarding(parent,chat,providerKey) {
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)check();},{signal:events.signal});
     if(initialState==='pending')timer=setTimeout(check,delay);
   }
+  function guideLink(parent,url,label) {
+    if(!url)return;
+    const link=add(parent,'a',label);
+    link.href=url;link.target='_blank';link.rel='noopener noreferrer';
+  }
+  async function pollInstall(ticket){
+    if(ticket!==installRevision || !panel.isConnected)return;
+    try{
+      const latest=await call({action:'access',provider:providerKey});
+      if(ticket!==installRevision || !panel.isConnected)return;
+      const previous=mode.value;
+      slot=latest;
+      setModes(previous);
+      await refresh();
+    }catch{
+      if(ticket!==installRevision || !panel.isConnected)return;
+      accountStatus.textContent='Stav prípravy sa nepodarilo overiť.';
+      installTimer=setTimeout(()=>pollInstall(ticket),5000);
+    }
+  }
+  function showPreparation(box){
+    const status=slot.prepare_state;
+    if(prepStates[status])add(box,'p',prepStates[status]).setAttribute('role','status');
+    if(status==='pending'){
+      const ticket=installRevision;
+      installTimer=setTimeout(()=>pollInstall(ticket),2200);
+    }else if(status==='available' || status==='failed'){
+      action(box,isSDK()?'Nainštalovať oficiálne SDK Cerebras':'Nainštalovať oficiálnu aplikáciu',async()=>{
+        const result=await call({action:'prepare',provider:providerKey,install_consent:true});
+        slot=result;
+        await refresh();
+      });
+    }else if(slot.access?.install_flag){
+      add(box,'p','Aplikáciu môže pripraviť správca uzla cez inštalátor.');
+      add(box,'code','sudo bash setup-ubuntu.sh '+slot.access.install_flag);
+    }
+  }
+  function showMethod(method){
+    controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
+    const access=slot.access;
+    if(!method){
+      if(access?.note_sk)vendorText(controls,'p',access,'note');
+      else add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
+      guideLink(controls,access?.sources?.[0],'Oficiálny návod');
+      return;
+    }
+    if(!method.nexus_mode){
+      add(controls,'strong',access?.app_status==='verified_app'?'Priame použitie u poskytovateľa':'Služba poskytovateľa');
+      if(access?.note_sk)vendorText(controls,'p',access,'note');
+      add(controls,'p','Tento spôsob nepripojí manažéra k úlohám v Nexuse.');
+    }else{
+      add(controls,'p',isSDK()?'Na uzle treba pripraviť oficiálne Python SDK Cerebras.':'Na pripojenie manažéra treba pripraviť oficiálnu aplikáciu na uzle.');
+    }
+    if(method.guide_sk)vendorText(controls,'p',method,'guide');
+    if(method.command)add(controls,'code',method.command);
+    guideLink(controls,method.guide_url,'Oficiálny návod');
+    if(!slot.app_installed)showPreparation(add(controls,'div'));
+  }
   async function refresh(knownSession=null,knownSnapshot=null) {
     const rev=++generation, name=providerKey, choice=mode.value;
     stopWatching();accountStatus.textContent='';
-    const slot=slots.get(name);
-    if(!slot?.app_installed || !slot.modes?.length){
-      controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
-      add(controls,'p','Oficiálna aplikácia na tomto uzle nie je pripravená.');
+    clearTimeout(installTimer);++installRevision;
+    const method=methods.get(choice);
+    if(!method?.nexus_mode || !slot.app_installed || !slot.modes?.includes(method.nexus_mode)){
+      showMethod(method);
       return;
     }
-    const selected={provider:name,mode:choice};
+    const selected={provider:name,mode:method.nexus_mode,access_method:method.id};
+    const device=method.nexus_mode==='subscription' && method.flow!=='api_key';
     const sameChoice=shownChoice===name+'/'+choice;
     if(!sameChoice){controls.replaceChildren();results.replaceChildren();}
     let snapshot,session;
@@ -112,7 +191,7 @@ function showOnboarding(parent,chat,providerKey) {
     } catch(e) {
       if(rev!==generation || !panel.isConnected)return;
       const previous=controls.querySelector('[data-login-state]');
-      if(choice==='subscription' && sameChoice && previous) {
+      if(device && sameChoice && previous) {
         watchLogin(rev,selected,previous.dataset.loginState,previous);
       }
       throw e;
@@ -129,13 +208,15 @@ function showOnboarding(parent,chat,providerKey) {
     else if(snapshot.attempts.some(row=>row.provider===name))taskView=true;
     const message=add(controls,'p',loginText[state]);
     message.setAttribute('role','status');
-    if(choice==='subscription')message.dataset.loginState=state;
+    if(device)message.dataset.loginState=state;
     const actions = document.createElement('div');
     actions.className = 'nx-provider-actions';
-    if (session.ready) {
+    if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
+    if(device && method.guide_sk)vendorText(controls,'p',method,'guide');
+    if (session.ready || session.account_verified) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
-    } else if (choice==='subscription') {
-      action(actions,'Prihlásiť cez ChatGPT',async()=>{
+    } else if (device) {
+      action(actions,name==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa',async()=>{
         stopWatching();
         let auth;
         try {
@@ -148,22 +229,24 @@ function showOnboarding(parent,chat,providerKey) {
         if (rev!==generation || !panel.isConnected) return;
         message.dataset.loginState='pending';
         message.textContent=loginText.pending;
-        showGuide('Potvrdenie zariadenia','Otvor stránku OpenAI, skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
+        showGuide('Potvrdenie zariadenia','Na stránke poskytovateľa skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
         controls.querySelector('[data-challenge]')?.remove();
         const challenge=add(controls,'div');challenge.dataset.challenge='';
-        const link=add(challenge,'a','Otvoriť prihlásenie OpenAI');
+        const link=add(challenge,'a','Otvoriť prihlásenie');
         link.href=auth.url;link.target='_blank';link.rel='noopener noreferrer';
         add(challenge,'p','Na stránke poskytovateľa potvrď kód '+auth.code+'.');
         watchLogin(rev,selected,'pending',message);
       });
     } else {
       const link=add(controls,'a','Otvoriť konzolu poskytovateľa');
-      link.href=slots.get(name).console_url;link.target='_blank';link.rel='noopener noreferrer';
+      link.href=method.console_url || slot.console_url;link.target='_blank';link.rel='noopener noreferrer';
       const key=field(controls,'API kľúč','credential');key.type='password';key.autocomplete='off';
       const model=field(controls,'Presné ID modelu dostupného v účte','model');
-      add(controls,'p','API má vlastnú fakturáciu. Overenie modelu a vypracovanie plánu môžu spotrebovať kredit. Po reštarte služby treba účet znovu pripojiť.');
+      if(method.model_example)model.placeholder=method.model_example;
+      if(method.guide_sk)vendorText(controls,'p',method,'guide');
+      add(controls,'p',method.billing==='subscription'?'Kľúč používa členský plán. Overenie modelu a vypracovanie plánu môžu čerpať jeho limit.':'API má vlastnú fakturáciu. Overenie modelu a vypracovanie plánu môžu spotrebovať kredit. Po reštarte služby treba účet znovu pripojiť.');
       if(name==='claude')add(controls,'p','Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.');
-      action(actions,'Súhlasím s použitím API a pripájam účet',async()=>{
+      action(actions,method.billing==='subscription'?'Pripojiť členský kľúč a overiť model':'Súhlasím s použitím API a pripájam účet',async()=>{
         const credential=key.value; key.value='';
         await call({action:'connect',api_consent:true,...selected,credential,model:model.value.trim()});
         await refresh();
@@ -172,13 +255,13 @@ function showOnboarding(parent,chat,providerKey) {
     controls.append(actions);
     action(actions,'Obnoviť stav',()=>refresh());
     if(challenge)controls.append(challenge);
-    if(choice==='subscription')watchLogin(rev,selected,state,message);
-    displayed={snapshot,session,selected,rev,state,choice};
+    if(device)watchLogin(rev,selected,state,message);
+    displayed={snapshot,session,selected,rev,state,choice,device};
     present();
   }
   function present(){
     if(!displayed || displayed.rev!==generation || !panel.isConnected)return;
-    const {snapshot,session,selected,rev,state,choice}=displayed;
+    const {snapshot,session,selected,rev,state,device}=displayed;
     results.replaceChildren();
     if (session.ready && !migration) {
       return;
@@ -188,9 +271,9 @@ function showOnboarding(parent,chat,providerKey) {
       showGuide('Účet je pripojený','Môžeš skontrolovať prvé zadanie. Pred odoslaním uvidíš celý text a zvolený spôsob pripojenia.');
       action(results,'Zobraziť prvé zadanie',()=>{taskView=true;renderAttempts(snapshot,session,selected,rev);});
     } else if (state==='pending') {
-      showGuide('Potvrdenie zariadenia','Otvor stránku OpenAI, skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
-    } else if (choice==='subscription') {
-      showGuide('Prihlásenie cez predplatné','Vyber poskytovateľa a spôsob pripojenia. Tlačidlom Prihlásiť cez ChatGPT si vyžiadaš odkaz a jednorazový kód.');
+      showGuide('Potvrdenie zariadenia','Na stránke poskytovateľa skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
+    } else if (device) {
+      showGuide('Prihlásenie cez predplatné','Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.');
     } else {
       showGuide('Pripojenie cez API','Otvor konzolu poskytovateľa a vyber projekt s povolenou fakturáciou. Zadaj jeho kľúč a ID modelu. Po potvrdení Nexus overí prístup.');
     }
@@ -252,17 +335,14 @@ function showOnboarding(parent,chat,providerKey) {
     async openAssignment(){
       if(!migration || [...controls.querySelectorAll('input')].some(input=>input.value))return;
       const initial=generation;
-      const modes=[...new Set([mode.value,...(slots.get(providerKey)?.modes || [])])].filter(Boolean);
+      const method=methods.get(mode.value);
+      const selected=method?.nexus_mode;
+      if(!selected || !slot.modes?.includes(selected))return;
       try {
-        for(const candidate of modes){
-          const session=await call({action:'status',provider:providerKey,mode:candidate});
-          if(!migration || initial!==generation || !panel.isConnected ||
-             [...controls.querySelectorAll('input')].some(input=>input.value))return;
-          if(!session.ready)continue;
-          mode.value=candidate;taskView=true;
-          await refresh(session);
-          return;
-        }
+        const session=await call({action:'status',provider:providerKey,mode:selected,access_method:method.id});
+        if(!migration || initial!==generation || !panel.isConnected || !session.ready ||
+            [...controls.querySelectorAll('input')].some(input=>input.value))return;
+        taskView=true;await refresh(session);
       } catch(e){if(initial===generation)accountStatus.textContent=e.message;}
     }
   };

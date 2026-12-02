@@ -120,17 +120,16 @@ Pri inštalácii diktovania bez internetu má správca vopred pripraviť `python
 
 ### Účet poskytovateľa
 
-Na stránke konkrétneho manažéra zvoľ spôsob pripojenia a riaď sa pokynmi pre vybranú aplikáciu. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor. Pre Claude Code pridaj pri inštalácii voľbu `--with-claude`. Voľby môžeš spojiť, napríklad `sudo bash setup-ubuntu.sh --with-claude --with-dictation`. Stiahne sa overené vydanie priamo od Anthropic.
+Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle chýba podporovaná aplikácia, použi **Nainštalovať oficiálnu aplikáciu**. Príprava prebehne na serveri a stav sa obnoví v tej istej karte. Server potrebuje odchádzajúce HTTPS spojenie na stiahnutie aplikácie a na spojenie s poskytovateľom.
 
-| Miesto | Čo pripraví vlastník |
+| Zvolený prístup | Čo urobíš na notebooku |
 |---|---|
-| Codex · predplatné ChatGPT | Vyber **Prihlásiť cez ChatGPT**. Otvor ponúknutú stránku OpenAI na notebooku a potvrď kód pre túto inštaláciu. Over účet a prípadnú požiadavku MFA. Vráť sa do pôvodnej karty. Konzola automaticky skontroluje potvrdenie a zobrazí stav pripojenia. Po dočasnom výpadku spojenia v kontrole pokračuje. Ak účet alebo pracovný priestor nepovoľuje prihlásenie zariadenia, skontroluj jeho nastavenia u poskytovateľa. |
-| Codex · OpenAI API | Vyber prístup cez API. Zadaj kľúč svojho API projektu a presné ID podporovaného modelu. Po potvrdení pripojenia Codex odošle krátku spoplatniteľnú skúšku zvolenému modelu. Požiadavky sa účtujú podľa API projektu. Prepnutie režimu vykonáva vlastník. |
-| Claude Code · API | Pri nainštalovanej oficiálnej aplikácii Anthropic vyber Claude, jej presný model a vlastný API kľúč. Pripojenie overuje krátka platená skúška cez Claude Code. Rozpočet aplikácie na overenie je 0,10 USD a na plán 0,75 USD. Konečné vyúčtovanie určuje Anthropic. |
-
-Pre kontrolu aplikácie Meta môžeš pridať voľbu `--with-meta`. Inštalátor stiahne Muse Code z oficiálneho kanála Meta a overí odtlačok. Prihlásenie Meta a zadávanie úloh čakajú na overenie celej integrácie.
-
-Nexus zobrazuje aj poskytovateľov plánovanej zostavy. Pri položke bez podporovanej a overenej aplikácie zostáva pripojenie účtu nedostupné. Zvoľ iného manažéra alebo túto položku ponechaj na neskôr. Predplatné či API určuje spôsob prihlásenia a fakturácie v príslušnej aplikácii.
+| Účet alebo predplatné s kódom zariadenia | Otvor odkaz z Nexusu, skontroluj účet a jednorazový kód a potvrď ho u poskytovateľa. Po návrate do Nexusu skontroluj výsledok. Pri Meta sa samostatne overí aj nárok na predplatné. |
+| API kľúč | Otvor konzolu poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť. |
+| Členský kľúč Kimi | Vyber metódu pre členstvo Kimi Code. Pred potvrdením skontroluj členský plán. Samostatnú fakturáciu Moonshot Open Platform vyber iba pri použití jeho API kľúča. |
+| Osobné predplatné Claude | Sprievodca uvedie postup priameho prihlásenia do nezmenenej aplikácie Claude Code. Na automatické vypracovanie zadania v Nexuse slúži vlastný kľúč Claude Console. |
+| Cerebras – oficiálne SDK | Použi **Nainštalovať oficiálne SDK Cerebras**, potom zadaj svoj kľúč a model Cerebras. Jedno potvrdenie povoľuje overenie modelu. Plán odošleš osobitne. |
+| Priame použitie u poskytovateľa | Sprievodca zobrazí oficiálny návod a stav podpory úloh v Nexuse. Ak konkrétny spôsob nespracuje zadanie z pracovného priestoru, môžeš účet odložiť alebo zvoliť iného manažéra. |
 
 Ak tvoj poskytovateľ chýba, pri výbere manažéra otvor **Chýba poskytovateľ?**. Zadaj názov a podľa potreby HTTPS adresu oficiálnej dokumentácie. Uložený návrh sa zobrazí ako **Nepripojený · čaká na overenie konektora**. Kľúč do návrhu nepatrí.
 

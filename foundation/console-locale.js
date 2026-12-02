@@ -45,7 +45,9 @@ function update(node,attribute,current,set) {
   if(!records) {records=new Map();original.set(node,records);}
   const prior=records.get(attribute);
   const source=prior && prior.displayed===current ? prior.source:current;
-  const displayed=language==='sk'?source:translate(source);
+  let displayed=language==='sk'?source:translate(source);
+  if(language!=='sk' && displayed===source && node.nodeType===Node.TEXT_NODE && node.parentElement?.dataset.vendorEnglish)
+    displayed=node.parentElement.dataset.vendorEnglish;
   if(source!==displayed || prior) records.set(attribute,{source,displayed});
   if(displayed!==current) set(displayed);
 }

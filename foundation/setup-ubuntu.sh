@@ -17,12 +17,26 @@ fi
 dictation=0
 with_claude=0
 with_meta=0
+with_qwen=0
+with_mistral=0
+with_grok=0
+with_kimi=0
+with_deepseek=0
+with_cerebras=0
+with_groq=0
 for option in "$@"; do
     case "$option" in
         --with-dictation) dictation=1 ;;
         --with-claude) with_claude=1 ;;
         --with-meta) with_meta=1 ;;
-        *) echo "Možnosti: --check, --with-claude, --with-meta, --with-dictation."; exit 2 ;;
+        --with-qwen) with_qwen=1 ;;
+        --with-mistral) with_mistral=1 ;;
+        --with-grok) with_grok=1 ;;
+        --with-kimi) with_kimi=1 ;;
+        --with-deepseek) with_deepseek=1 ;;
+        --with-cerebras) with_cerebras=1 ;;
+        --with-groq) with_groq=1 ;;
+        *) echo "Možnosti: --check, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."; exit 2 ;;
     esac
 done
 [[ $EUID = 0 && -n $owner && $(id -u "$owner") -gt 0 ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
@@ -34,7 +48,7 @@ exec 9>/run/lock/redimo-nexus-setup.lock
 flock -x 9
 revision=$(sha256sum SHA256SUMS); revision=${revision%% *}
 if [[ ! -f $state/owner ]]; then
-    for target in "$state" "$base" "$unit" "$connector" /etc/systemd/system/redimo-nexus-update.{timer,service}; do
+    for target in "$state" "$base" "$unit" "$connector" /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service}; do
         [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
     done
     if getent passwd nexus-console >/dev/null || getent group nexus-owners >/dev/null || getent passwd nexus-update >/dev/null || getent group nexus-update >/dev/null; then
@@ -50,7 +64,7 @@ fi
 printf '%s\n' "$revision" >"$state/revision"
 echo "1/4  Závislosti Ubuntu"
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography openssh-server ca-certificates curl
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates curl gpg gpg-agent
 systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
@@ -76,12 +90,21 @@ cmp SHA256SUMS "$target/SHA256SUMS"
 (cd "$target" && sha256sum --strict -c SHA256SUMS >/dev/null)
 if [[ ! -L $base/current ]]; then ln -s "$target" "$base/current"; fi
 [[ $(readlink -e "$base/current") = "$target" ]] || exit 1
+for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qwen /opt/redimo-nexus-kimi /opt/redimo-nexus-groq; do
+    [[ ! -L $directory ]] || exit 1
+    [[ -d $directory ]] || install -d -o root -g root -m 0755 "$directory"
+    [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
+done
 bash "$target/install-codex.sh"
-if [[ $with_claude = 1 ]]; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends gpg gpg-agent
-    bash "$target/install-claude-native.sh"
-fi
+if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh"; fi
 if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi
+if [[ $with_qwen = 1 ]]; then bash "$target/install-qwen.sh"; fi
+if [[ $with_mistral = 1 ]]; then bash "$target/install-mistral.sh"; fi
+if [[ $with_grok = 1 ]]; then bash "$target/install-grok.sh"; fi
+if [[ $with_kimi = 1 ]]; then bash "$target/install-kimi.sh"; fi
+if [[ $with_deepseek = 1 ]]; then bash "$target/install-deepseek.sh"; fi
+if [[ $with_cerebras = 1 ]]; then bash "$target/install-cerebras.sh"; fi
+if [[ $with_groq = 1 ]]; then bash "$target/install-groq.sh"; fi
 echo "3/4  Databáza vlastníka"
 socket=/run/mysqld/mysqld.sock
 if [[ ! -f $state/db-ready ]]; then
@@ -92,6 +115,8 @@ runuser -u nexus-console -- /usr/bin/python3 -B -c 'import sys;sys.path.insert(0
 echo "4/4  Služba a súkromný vstup"
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
 install -m 0644 "$target/redimo-nexus.service" "$unit"
+install -m 0644 "$target/redimo-nexus-prepare.socket" /etc/systemd/system/redimo-nexus-prepare.socket
+install -m 0644 "$target/redimo-nexus-prepare-worker.service" /etc/systemd/system/redimo-nexus-prepare@.service
 for name in service timer; do
     install -m 0644 "$target/redimo-nexus-update.$name" "/etc/systemd/system/redimo-nexus-update.$name"
 done
@@ -107,7 +132,7 @@ for file in updates.json publisher-ed25519.pem; do
     fi
 done
 systemctl daemon-reload
-systemctl enable --now redimo-nexus.service redimo-nexus-update.timer
+systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }

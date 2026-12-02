@@ -24,7 +24,8 @@ def server(db_socket, ticket_socket, port, calls, slow):
     from onboarding import BRIEF
 
     connected = False
-    def connect(key, model):
+    def connect(key, model, *, api_consent=False):
+        assert api_consent is True
         nonlocal connected
         assert key == "synthetic-local-fixture" and model == "claude-fixture"
         connected = True

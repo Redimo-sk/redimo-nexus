@@ -159,7 +159,9 @@ function renderFirstChat(item, heading, detail) {
     for(const event of events) {
       const row=event.row;
       if(event.kind==='answer'){
-        const answer=entry(content,(row.runtime_app || names[row.provider] || row.provider)+' · '+(row.mode==='subscription'?'ChatGPT':'API'),row.answered_at);
+        const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
+        const method=slot?.access?.methods.find(item=>item.id===row.access_method);
+        const answer=entry(content,(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at);
         answer.dataset.eventId=event.key;
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');

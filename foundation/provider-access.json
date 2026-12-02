@@ -1,0 +1,466 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-02",
+  "providers": {
+    "codex": {
+      "application": "OpenAI Codex",
+      "app_status": "verified_app",
+      "note_sk": "Codex CLI sa inštaluje v základe. Každý spôsob prístupu má samostatnú reláciu.",
+      "sources": [
+        "https://developers.openai.com/codex/auth/",
+        "https://developers.openai.com/codex/app-server/"
+      ],
+      "methods": [
+        {
+          "id": "chatgpt_device",
+          "billing": "subscription",
+          "flow": "device_code",
+          "nexus_mode": "subscription",
+          "label_sk": "Účet ChatGPT",
+          "guide_sk": "Otvor prihlasovaciu stránku z Nexusu na notebooku a potvrď kód pre účet s prístupom ku Codexu.",
+          "guide_url": "https://developers.openai.com/codex/auth/",
+          "label_en": "ChatGPT account",
+          "guide_en": "Open the login link on your laptop. Confirm the device code using a ChatGPT account with Codex access."
+        },
+        {
+          "id": "openai_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "OpenAI API",
+          "guide_sk": "Zvoľ API, zadaj vlastný kľúč a model. Pred overením potvrď účtovanie v OpenAI API.",
+          "guide_url": "https://developers.openai.com/codex/auth/",
+          "label_en": "OpenAI API",
+          "guide_en": "Select API, enter your API key and model, and review the charge for verification.",
+          "console_url": "https://platform.openai.com/api-keys"
+        }
+      ],
+      "note_en": "Codex CLI is installed by default. Each billing mode uses a separate session.",
+      "console_url": "https://platform.openai.com/api-keys"
+    },
+    "claude": {
+      "application": "Claude Code",
+      "app_status": "verified_app",
+      "install_flag": "--with-claude",
+      "note_sk": "Pre pripojenie z Nexusu táto verzia používa Claude Code s účtom Anthropic Console.",
+      "sources": [
+        "https://code.claude.com/docs/en/authentication",
+        "https://code.claude.com/docs/en/headless",
+        "https://code.claude.com/docs/en/amazon-bedrock",
+        "https://code.claude.com/docs/en/microsoft-foundry",
+        "https://code.claude.com/docs/en/claude-platform-on-aws",
+        "https://code.claude.com/docs/en/legal-and-compliance",
+        "https://www.anthropic.com/legal/consumer-terms",
+        "https://www.anthropic.com/legal/commercial-terms"
+      ],
+      "methods": [
+        {
+          "id": "anthropic_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "Anthropic Console API",
+          "guide_sk": "Zadaj vlastný kľúč Anthropic Console a presné ID modelu. Skontroluj rozpočet krátkej overovacej požiadavky.",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "label_en": "Anthropic Console API",
+          "guide_en": "Enter an Anthropic Console API key and the exact model ID. Check the budget before approving the verification request.",
+          "console_url": "https://platform.claude.com/settings/keys"
+        },
+        {
+          "id": "claude_personal",
+          "billing": "subscription",
+          "flow": "browser",
+          "nexus_mode": null,
+          "label_sk": "Účet Claude v osobnej aplikácii",
+          "guide_sk": "Spusť oficiálny Claude Code, vyber účet Claude s oprávneným plánom a dokonči jeho prihlásenie v prehliadači. Účet slúži pre osobnú aplikáciu.",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "command": "claude",
+          "label_en": "Claude account in the personal app",
+          "guide_en": "Launch Claude Code, choose your eligible Claude account and complete sign-in in the browser. The session belongs to your personal app."
+        },
+        {
+          "id": "bedrock",
+          "billing": "cloud_account",
+          "flow": "cloud_identity",
+          "nexus_mode": null,
+          "label_sk": "Amazon Bedrock",
+          "guide_sk": "V podnikovom účte AWS over prístup k modelu, región a zvolenú identitu IAM podľa návodu pre Claude Code.",
+          "guide_url": "https://code.claude.com/docs/en/amazon-bedrock",
+          "label_en": "Amazon Bedrock",
+          "guide_en": "Ask your AWS administrator to confirm the model, region and IAM identity for Claude Code."
+        },
+        {
+          "id": "foundry",
+          "billing": "cloud_account",
+          "flow": "cloud_identity",
+          "nexus_mode": null,
+          "label_sk": "Microsoft Foundry",
+          "guide_sk": "V organizácii over svoj projekt, nasadenie modelu a prístup k zdroju Foundry pre oficiálny Claude Code.",
+          "guide_url": "https://code.claude.com/docs/en/microsoft-foundry",
+          "label_en": "Microsoft Foundry",
+          "guide_en": "Verify the Foundry project, model deployment and resource access with your organization."
+        },
+        {
+          "id": "claude_aws",
+          "billing": "cloud_account",
+          "flow": "cloud_identity",
+          "nexus_mode": null,
+          "label_sk": "Claude Platform on AWS",
+          "guide_sk": "Pre účet Claude Platform on AWS použi postup výrobcu pre túto službu a over pracovný priestor a identitu.",
+          "guide_url": "https://code.claude.com/docs/en/claude-platform-on-aws",
+          "label_en": "Claude Platform on AWS",
+          "guide_en": "Follow the separate Claude Platform on AWS setup and verify your workspace and identity."
+        }
+      ],
+      "note_en": "This Nexus release connects Claude Code using your Anthropic Console API account.",
+      "console_url": "https://platform.claude.com/settings/keys"
+    },
+    "qwen": {
+      "application": "Qwen Code",
+      "app_status": "verified_app",
+      "note_sk": "Oficiálna aplikácia ponúka samostatný účet Qwen aj platformu QwenCloud. Zvoľ región, v ktorom máš účet.",
+      "sources": [
+        "https://github.com/QwenLM/qwen-code/blob/v0.29.2/docs/design/qwen-subscription.md",
+        "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+      ],
+      "methods": [
+        {
+          "id": "qwen_account",
+          "billing": "subscription",
+          "flow": "browser",
+          "nexus_mode": "subscription",
+          "label_sk": "Predplatné účtu Qwen",
+          "guide_sk": "Spusť Qwen Code, zvoľ Qwen Account with Subscription a potvrď autorizáciu v prehliadači.",
+          "guide_url": "https://github.com/QwenLM/qwen-code/blob/v0.29.2/docs/design/qwen-subscription.md",
+          "command": "qwen",
+          "label_en": "Qwen account subscription",
+          "guide_en": "Open Qwen Code, select Qwen Account with Subscription and approve in the browser."
+        },
+        {
+          "id": "qwen_cloud_intl_standard",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "QwenCloud International · štandardné API",
+          "guide_sk": "Vyber štandardný API účet QwenCloud International, vlož kľúč a skontroluj model a vlastnú fakturáciu.",
+          "guide_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys",
+          "command": "qwen",
+          "label_en": "QwenCloud International · Standard API",
+          "guide_en": "Choose QwenCloud International Standard API, enter your key and check the model and billing.",
+          "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+        },
+        {
+          "id": "qwen_cloud_other",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": null,
+          "label_sk": "Ďalší región alebo plán QwenCloud",
+          "guide_sk": "V oficiálnej aplikácii vyber vlastný región a prístupový plán. Skontroluj, či sa kľúč aj endpoint viažu k rovnakému účtu.",
+          "guide_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys",
+          "command": "qwen",
+          "label_en": "Other QwenCloud region or plan",
+          "guide_en": "In Qwen Code, choose your region and plan. Check that the key and endpoint both belong to that account.",
+          "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+        }
+      ],
+      "install_flag": "--with-qwen",
+      "note_en": "Qwen Code offers a Qwen account and QwenCloud. Choose the region where your account is registered.",
+      "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+    },
+    "grok": {
+      "application": "Grok Build",
+      "app_status": "verified_app",
+      "note_sk": "Grok Build podporuje zariadenie aj vlastný API kľúč. Pri použití API môže aplikácia účtovať aj pomenovanie relácie rovnakým modelom.",
+      "sources": [
+        "https://docs.grok.com/build/overview",
+        "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md",
+        "https://docs.grok.com/build/agents-window/cloud-agent"
+      ],
+      "methods": [
+        {
+          "id": "grok_device",
+          "billing": "provider_plan",
+          "flow": "device_code",
+          "nexus_mode": "subscription",
+          "label_sk": "Účet Grok na vzdialenom serveri",
+          "guide_sk": "V Grok Build na serveri vyžiadaj kód a schváľ ho na notebooku pod príslušným účtom.",
+          "guide_url": "https://docs.grok.com/build/overview",
+          "command": "grok login --device-auth",
+          "label_en": "Grok account on a remote server",
+          "guide_en": "Request a device code in Grok Build on your server and approve it on your laptop using your account."
+        },
+        {
+          "id": "grok_browser",
+          "billing": "provider_plan",
+          "flow": "browser",
+          "nexus_mode": null,
+          "label_sk": "Účet Grok na vlastnom počítači",
+          "guide_sk": "Pri spustení Grok Build na počítači dokonči prihlásenie v prehliadači výrobcu.",
+          "guide_url": "https://docs.grok.com/build/overview",
+          "command": "grok",
+          "label_en": "Grok account on this computer",
+          "guide_en": "Launch Grok Build and complete sign-in in the provider's browser window."
+        },
+        {
+          "id": "xai_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "xAI API pre Grok Build",
+          "guide_sk": "Zvoľ kľúč xAI v Nexuse a potvrď API fakturáciu. Grok Build môže tým istým modelom pomenovať reláciu a účtovať aj toto volanie.",
+          "guide_url": "https://docs.grok.com/build/overview",
+          "label_en": "xAI API for Grok Build",
+          "guide_en": "Choose your xAI key in Nexus and confirm API billing. Grok Build may use the same model to name the session and charge for that call as well.",
+          "console_url": "https://console.x.ai/"
+        },
+        {
+          "id": "grok_cloud",
+          "billing": "provider_plan",
+          "flow": "hosted_app",
+          "nexus_mode": null,
+          "label_sk": "Grok Cloud Agents",
+          "guide_sk": "V návode výrobcu otvor Cloud Agents a skontroluj prístup k hosťovanému prostrediu. Úlohy tam bežia mimo mozgu.",
+          "guide_url": "https://docs.grok.com/build/agents-window/cloud-agent",
+          "label_en": "Grok Cloud Agents",
+          "guide_en": "Open the manufacturer's guide and check your access to Cloud Agents. Jobs run on vendor infrastructure."
+        }
+      ],
+      "note_en": "Grok Build supports device sign-in and a separate xAI key. In API mode it can also use the same model to name the session, which can incur an additional charge.",
+      "install_flag": "--with-grok",
+      "console_url": "https://console.x.ai/"
+    },
+    "meta": {
+      "application": "Muse Code",
+      "app_status": "verified_app",
+      "install_flag": "--with-meta",
+      "note_sk": "Muse Code umožňuje kľúč Meta API aj účet Meta schválený cez zariadenie. Pre tento účet musí výrobca pred úlohou potvrdiť platené oprávnenie.",
+      "sources": [
+        "https://dev.meta.ai/docs/muse-code/auth",
+        "https://dev.meta.ai/docs/muse-code/extending"
+      ],
+      "methods": [
+        {
+          "id": "meta_device",
+          "billing": "provider_plan",
+          "flow": "device_code",
+          "nexus_mode": "subscription",
+          "label_sk": "Účet Meta v Muse Code",
+          "guide_sk": "Na serveri spusti prihlásenie Muse Code. Na notebooku otvor zobrazenú adresu Meta a skontroluj kód, účet a vybraný plán.",
+          "guide_url": "https://dev.meta.ai/docs/muse-code/auth",
+          "command": "muse login",
+          "label_en": "Meta account in Muse Code",
+          "guide_en": "Start Muse Code login on your server. Open the Meta address on your laptop and verify the code, account and plan."
+        },
+        {
+          "id": "meta_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "Meta API pre Muse Code",
+          "guide_sk": "V Nexuse vyber API režim Muse Code. Použi vlastný kľúč Meta, skontroluj model a pred overením potvrď API fakturáciu.",
+          "guide_url": "https://dev.meta.ai/docs/muse-code/auth",
+          "label_en": "Meta API for Muse Code",
+          "guide_en": "Select Muse Code API mode in Nexus, supply your Meta key, check the model and confirm API billing before verification.",
+          "console_url": "https://dev.meta.ai/"
+        }
+      ],
+      "note_en": "Muse Code supports a Meta API key and a Meta account approved by device code. The provider must confirm a paid entitlement before an account-based task.",
+      "console_url": "https://dev.meta.ai/"
+    },
+    "mistral": {
+      "application": "Mistral Vibe",
+      "app_status": "verified_app",
+      "note_sk": "Pomenovaný profil Vibe 3.2.0 aj pri zakázaných nástrojoch vykonal vyhľadávanie v ich katalógu. Aplikáciu môžeš nainštalovať na osobné použitie. Úlohy L0+ zostávajú zablokované.",
+      "sources": [
+        "https://docs.mistral.ai/vibe/code/cli",
+        "https://docs.mistral.ai/vibe/code/cli/work-with-cli",
+        "https://docs.mistral.ai/vibe/code/cli/configuration-reference"
+      ],
+      "methods": [
+        {
+          "id": "mistral_account",
+          "billing": "provider_plan",
+          "flow": "browser",
+          "nexus_mode": null,
+          "label_sk": "Účet Mistral vo Vibe",
+          "guide_sk": "V sprievodcovi vyber Launch browser a svoj účet Mistral. Skontroluj podmienky plánu a prípadnú spotrebnú fakturáciu.",
+          "guide_url": "https://docs.mistral.ai/vibe/code/cli",
+          "command": "/opt/redimo-nexus/providers/mistral-vibe-3.2.0/bin/vibe --setup",
+          "label_en": "Mistral account in Vibe",
+          "guide_en": "Choose Launch browser in the wizard and select your Mistral account. Review plan limits and any usage-based billing."
+        },
+        {
+          "id": "mistral_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": null,
+          "label_sk": "Kľúč Mistral pre Vibe",
+          "guide_sk": "V oficiálnom sprievodcovi vyber Use an API key a kľúč vydaný Mistral pre tvoj účet. Pre CI výrobca dokumentuje MISTRAL_API_KEY.",
+          "guide_url": "https://docs.mistral.ai/vibe/code/cli",
+          "command": "/opt/redimo-nexus/providers/mistral-vibe-3.2.0/bin/vibe --setup",
+          "label_en": "Mistral key for Vibe",
+          "guide_en": "Choose Use an API key in the official wizard and supply a key issued by Mistral. Mistral documents MISTRAL_API_KEY for CI.",
+          "console_url": "https://chat.mistral.ai/code/extensions"
+        }
+      ],
+      "note_en": "The named Vibe 3.2.0 profile performed a tool catalogue lookup with all tools disabled. The application is available for personal installation. L0+ dispatch remains disabled.",
+      "console_url": "https://chat.mistral.ai/code/extensions",
+      "install_flag": "--with-mistral"
+    },
+    "deepseek": {
+      "application": "DeepSeek Harness",
+      "app_status": "verified_app",
+      "note_sk": "Headless profil používa vlastné nastavenie poverení. Prihlásenie desktopovej aplikácie samo osebe nepreukazuje stav headless relácie.",
+      "sources": [
+        "https://www.deepseek.com/en/harness/",
+        "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md"
+      ],
+      "methods": [
+        {
+          "id": "deepseek_headless_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "DeepSeek API v headless profile",
+          "guide_sk": "V konzole DeepSeek vytvor API kľúč. Pripojenie overí model deepseek-flash krátkou účtovanou požiadavkou cez DeepSeek Harness.",
+          "guide_url": "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md",
+          "label_en": "DeepSeek API in the headless profile",
+          "guide_en": "Create an API key in the DeepSeek console. Connecting checks deepseek-flash with a short billable request through DeepSeek Harness.",
+          "console_url": "https://platform.deepseek.com/api_keys"
+        }
+      ],
+      "note_en": "The headless profile has its own credential settings. A desktop sign-in does not establish a headless session.",
+      "console_url": "https://platform.deepseek.com/api_keys",
+      "install_flag": "--with-deepseek"
+    },
+    "kimi": {
+      "application": "Kimi Code CLI",
+      "app_status": "verified_app",
+      "note_sk": "Členstvo Kimi Code možno overiť kódom v prehliadači alebo jeho členským kľúčom. Kľúč Moonshot Open Platform používa samostatnú fakturáciu API.",
+      "sources": [
+        "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command",
+        "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
+        "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/providers.html"
+      ],
+      "methods": [
+        {
+          "id": "kimi_device",
+          "billing": "subscription",
+          "flow": "device_code",
+          "nexus_mode": "subscription",
+          "label_sk": "Členstvo Kimi Code",
+          "guide_sk": "V Kimi Code CLI vyžiadaj kód a schváľ ho na zobrazenej prihlasovacej stránke Kimi.",
+          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command",
+          "command": "kimi login",
+          "label_en": "Kimi Code membership",
+          "guide_en": "Request a code in Kimi Code CLI and approve it on the displayed Kimi page."
+        },
+        {
+          "id": "kimi_membership_key",
+          "billing": "subscription",
+          "flow": "api_key",
+          "nexus_mode": "subscription",
+          "label_sk": "Kľúč Kimi Code z členskej kvóty",
+          "guide_sk": "V Kimi Code Console over aktívne členstvo a použi kľúč určený pre Kimi Code podľa návodu výrobcu.",
+          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
+          "label_en": "Kimi Code membership key",
+          "guide_en": "Check your membership in Kimi Code Console and use the key issued for Kimi Code as documented.",
+          "console_url": "https://www.kimi.com/code/console"
+        },
+        {
+          "id": "moonshot_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "Moonshot Open Platform API",
+          "guide_sk": "V podporovanom profile Kimi Code CLI nastav vlastný účet Moonshot Open Platform. Skontroluj región a spotrebnú fakturáciu.",
+          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/providers.html",
+          "label_en": "Moonshot Open Platform API",
+          "guide_en": "Choose a Moonshot Open Platform profile in Kimi Code CLI. Check your region and usage-based billing.",
+          "console_url": "https://platform.kimi.ai/console/api-keys"
+        }
+      ],
+      "note_en": "Connect Kimi Code membership by browser code or membership key. A Moonshot Open Platform key uses separate API billing.",
+      "console_url": "https://platform.kimi.ai/console/api-keys",
+      "install_flag": "--with-kimi"
+    },
+    "groq": {
+      "application": "Groq Code CLI",
+      "app_status": "reference_project",
+      "note_sk": "Groq publikuje vývojársky vzor CLI. Podporovaný vstavaný agent GroqCloud pre bezobslužný uzol zostáva neoverený.",
+      "sources": [
+        "https://github.com/build-with-groq/groq-code-cli",
+        "https://console.groq.com/docs/coding-with-groq",
+        "https://console.groq.com/docs/quickstart"
+      ],
+      "methods": [
+        {
+          "id": "groqcloud_info",
+          "billing": "api",
+          "flow": "hosted_service",
+          "nexus_mode": null,
+          "label_sk": "GroqCloud pre vývojárov",
+          "guide_sk": "Otvor dokumentáciu GroqCloud a pozri si API a dostupné integrácie. V tomto režime sa účet k Nexusu nepripája.",
+          "guide_url": "https://console.groq.com/docs/quickstart",
+          "label_en": "GroqCloud for developers",
+          "guide_en": "Read the GroqCloud API and integrations guide. This option does not connect an account to Nexus.",
+          "console_url": "https://console.groq.com/keys"
+        },
+        {
+          "id": "groq_reference_tui",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": null,
+          "label_sk": "Referenčný Groq Code CLI",
+          "label_en": "Groq Code CLI reference app",
+          "guide_sk": "Spusť pripravenú aplikáciu na serveri cez svoj osobný terminál. Po otvorení aplikácie zadaj /login. Prihlásenie platí pre tvoju interaktívnu reláciu.",
+          "guide_en": "Start the prepared application from your personal terminal on the server. Enter /login inside the application. This signs in your interactive session.",
+          "guide_url": "https://github.com/build-with-groq/groq-code-cli",
+          "command": "/opt/redimo-nexus-groq/1.0.2/groq",
+          "console_url": "https://console.groq.com/keys"
+        }
+      ],
+      "note_en": "Groq publishes a reference CLI. A supported GroqCloud agent for this unattended host remains unverified.",
+      "console_url": "https://console.groq.com/keys",
+      "install_flag": "--with-groq"
+    },
+    "cerebras": {
+      "application": "Cerebras – oficiálne SDK",
+      "app_status": "official_sdk",
+      "note_sk": "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.",
+      "sources": [
+        "https://www.cerebras.ai/code",
+        "https://inference-docs.cerebras.ai/api-reference/chat-completions"
+      ],
+      "methods": [
+        {
+          "id": "cerebras_sdk_api",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": "api",
+          "label_sk": "Cerebras API cez oficiálne SDK",
+          "label_en": "Cerebras API with the official SDK",
+          "guide_sk": "V konzole Cerebras vytvor API kľúč a zisti ID modelu dostupného pre svoj účet. Pri pripojení Nexus vykoná krátku účtovanú skúšku zvoleného modelu.",
+          "guide_en": "Create an API key in Cerebras Cloud and look up a model ID available to your account. Connecting runs a short billable probe on that model.",
+          "guide_url": "https://inference-docs.cerebras.ai/api-reference/chat-completions",
+          "console_url": "https://cloud.cerebras.ai/"
+        },
+        {
+          "id": "cerebras_code_info",
+          "billing": "subscription",
+          "flow": "hosted_service",
+          "nexus_mode": null,
+          "label_sk": "Cerebras Code",
+          "guide_sk": "Na stránke Cerebras Code over dostupnosť plánu. Výrobca popisuje použitie kľúča s externými editormi a agentmi.",
+          "guide_url": "https://www.cerebras.ai/code",
+          "label_en": "Cerebras Code",
+          "guide_en": "Check plan availability on the Cerebras Code page. The vendor describes using the key in external editors and agents.",
+          "console_url": "https://cloud.cerebras.ai/"
+        }
+      ],
+      "note_en": "Nexus uses the official Cerebras Python SDK with API billing. Cerebras Code subscriptions have a separate workflow.",
+      "console_url": "https://cloud.cerebras.ai/",
+      "install_flag": "--with-cerebras"
+    }
+  }
+}
