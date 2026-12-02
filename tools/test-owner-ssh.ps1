@@ -33,7 +33,7 @@ Check-Category 'synthetic-sensitive-marker: Permission denied (publickey).' 30
 Check-Category ('a' * 32768 + 'REMOTE HOST IDENTIFICATION HAS CHANGED!') 0
 Check-Category 'synthetic-sensitive-marker' 0
 $offer = 'debug1: Server accepts key: synthetic-sensitive-marker'
-$denied = 'fixture@example.invalid: Permission denied (publickey).'
+$denied = 'fixture@localhost: Permission denied (publickey).'
 $signFailure = 'sign_and_send_pubkey: signing failed for ED25519 "synthetic-sensitive-marker" from agent: agent refused operation'
 Check-Category "$offer`n$denied" 42
 Check-Category "$offer`n$signFailure`n$denied" 46
