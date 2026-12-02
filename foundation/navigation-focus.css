@@ -1,0 +1,15 @@
+/* A destination heading is focused to announce navigation. Its inline links
+   and other interactive descendants retain their own focus indicator. */
+:is(h1,h2,h3,h4,h5,h6)[tabindex="-1"]:focus {
+  outline: none;
+}
+:is(h1,h2,h3,h4,h5,h6)[tabindex="-1"]:focus-visible {
+  text-decoration: underline;
+  text-decoration-thickness: .09em;
+  text-underline-offset: .18em;
+}
+@media (forced-colors: active) {
+  :is(h1,h2,h3,h4,h5,h6)[tabindex="-1"]:focus-visible {
+    text-decoration-color: CanvasText;
+  }
+}

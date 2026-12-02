@@ -307,13 +307,17 @@ html body.nexus-console main .nx-reading::before,
 html body.nexus-console main .nx-reading::after { content:none; display:none; }
 #risk-details { width:fit-content; max-width:100%; margin:.7rem 0; font-size:.88rem; }
 #risk-details summary { cursor:pointer; }
-#risk-title[tabindex="-1"]:focus {outline:0;}
+/* A native fragment and restored notification can still focus a reading container. */
+.nexus-console .nx-reading:focus,
+.nexus-console .nx-notification-row[tabindex="-1"]:focus {outline:none;}
+.nexus-console .nx-reading:focus-visible h1,
+.nexus-console .nx-notification-row:focus-visible h2 {text-decoration:underline;}
 #risk-screen #risk-title {max-width:12ch;}
 .nx-reading h1 em { font-style:italic; font-weight:inherit; }
 .nx-reading .nx-intro-lead { max-width:35rem; padding-block:clamp(1rem,3vh,2.4rem); }
 .nx-reading .nx-intro-actions,#risk-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem .7rem}
 .nx-reading #risk-actions button { min-height:44px; margin:0; }
-#risk-screen :focus-visible {outline:3px solid currentColor;outline-offset:3px}
+#risk-screen :is(button,input,a,summary):focus-visible {outline:3px solid currentColor;outline-offset:3px}
 #risk-version {font-size:.84rem;overflow-wrap:anywhere}
 @media(min-width:55rem){
   .nx-guide-article:has(.nx-intro-lead) .nx-intro-lead {

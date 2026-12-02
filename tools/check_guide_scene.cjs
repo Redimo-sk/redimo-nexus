@@ -131,6 +131,12 @@ const server=http.createServer((req,res)=>{
         await page.locator('a.rd-header__logo').focus();
         await page.keyboard.press('Enter');
         assert.equal(await page.locator('article h1').evaluate(h => document.activeElement === h), true);
+        const outline = await page.locator('article h1').evaluate(h => ({
+          heading:getComputedStyle(h).outlineStyle,
+          text:getComputedStyle(h.querySelector('.rd-kristal')).outlineStyle,
+          cue:getComputedStyle(h).textDecorationLine
+        }));
+        assert.deepEqual(outline, {heading:'none', text:'none', cue:'underline'});
         await page.locator('article p').first().click();
         assert.equal(await page.locator('article').evaluate(a => getComputedStyle(a).outlineStyle), 'none');
         await page.keyboard.press('Tab');

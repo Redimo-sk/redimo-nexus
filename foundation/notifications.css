@@ -70,7 +70,7 @@
 }
 .nx-notification-panel button:disabled {opacity:.65;cursor:default;}
 .nx-notification-panel a {display:inline-block;padding:.25rem;color:inherit;text-decoration:underline;}
-.nx-notification-panel :is(button,a,article):focus-visible {outline:3px solid currentColor;outline-offset:2px;}
+.nx-notification-panel :is(button,a):focus-visible {outline:3px solid currentColor;outline-offset:2px;}
 .nx-notification-panel .nx-notification-head button {flex:none;min-inline-size:2.4rem;font-size:1.35rem;line-height:1;}
 .nx-notification-panel .nx-notification-status:empty {display:none;}
 .nx-notification-panel .nx-notification-filters {margin:.45rem 0 .7rem;}

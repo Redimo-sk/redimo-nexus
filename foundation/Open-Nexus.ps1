@@ -5,9 +5,75 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
 
+# Drain SSH diagnostics independently of the ticket channel. Retain only a category.
+function Initialize-OwnerSshDiagnostics {
+    if ('NexusOwnerSshDiagnostic' -as [type]) { return }
+    Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+public static class NexusOwnerSshDiagnostic {
+    static int Classify(string value) {
+        string s = value.ToLowerInvariant();
+        if (s.Contains("remote host identification has changed") || s.Contains("revoked host key detected")) return 70;
+        if (s.StartsWith("no ") && s.Contains(" host key is known for ") && s.Contains("strict checking")) return 65;
+        if (s == "host key verification failed.") return 60;
+        if (s.StartsWith("ssh: could not resolve hostname ")) return 55;
+        if (s.StartsWith("ssh: connect to host ") && (s.EndsWith("connection refused") ||
+            s.EndsWith("connection timed out") || s.EndsWith("operation timed out") ||
+            s.EndsWith("no route to host") || s.EndsWith("network is unreachable"))) return 50;
+        if (s.StartsWith("sign_and_send_pubkey: signing failed") && s.Contains("agent refused operation")) return 45;
+        if (s.StartsWith("no such identity:") && s.EndsWith("no such file or directory")) return 40;
+        if (s.Contains(": permission denied (") && s.EndsWith(").")) return 30;
+        return 0;
+    }
+    public static Task<int> Drain(StreamReader reader) {
+        return Task.Run(() => {
+            int best = 0, count;
+            char[] chunk = new char[512];
+            var line = new StringBuilder(256);
+            bool overflow = false;
+            try {
+                while ((count = reader.Read(chunk, 0, chunk.Length)) > 0) {
+                    for (int i = 0; i < count; ++i) {
+                        char c = chunk[i];
+                        if (c == '\n') {
+                            if (!overflow) best = Math.Max(best, Classify(line.ToString().TrimEnd('\r')));
+                            line.Clear(); overflow = false;
+                        } else if (line.Length < 4096) line.Append(c);
+                        else overflow = true;
+                    }
+                }
+            } catch (IOException) {} catch (ObjectDisposedException) {}
+            return overflow ? best : Math.Max(best, Classify(line.ToString().TrimEnd('\r')));
+        });
+    }
+}
+"@
+}
+
+function Get-OwnerSshIssue($Process) {
+    $category = 0
+    if ($Process.NexusDiagnostic -and $Process.NexusDiagnostic.Wait(350)) { $category = $Process.NexusDiagnostic.Result }
+    switch ($category) {
+        70 { return 'Identita servera sa zmenila alebo bol jeho kľúč odvolaný. Zastav pripojenie a porovnaj odtlačok s vlastníkom cez dôveryhodnú konzolu servera.' }
+        65 { return 'Pre túto adresu chýba overený odtlačok servera. Porovnaj ho s odtlačkom na dôveryhodnej konzole a podľa návodu ho pridaj do známych serverov.' }
+        60 { return 'SSH nedokázalo overiť kľúč servera. Over adresu a odtlačok podľa návodu.' }
+        55 { return 'SSH nevie nájsť názov servera. Over zadaný alias, adresu a pripojenie k schválenej sieti.' }
+        50 { return 'SSH spojenie so serverom sa nepodarilo nadviazať. Over schválenú sieť, adresu, port a dostupnosť služby SSH na serveri.' }
+        45 { return 'Podpisovací agent odmietol podpis. V osobnom trezore alebo na podpisovacom zariadení povoľ podpis schváleným kľúčom pre tento účet.' }
+        40 { return 'SSH hlási chýbajúci súbor identity. Over nastavenie IdentityFile pre zvolený alias a dostupnosť podpisovača podľa návodu.' }
+        30 { return 'Server odmietol prihlásenie. Over meno vlastníka, priradenie jeho verejného kľúča k účtu a dostupnosť jeho osobného podpisovača.' }
+        default { return 'SSH spojenie neprinieslo potvrdenie Nexusu. Over SSH adresu, prístup svojho účtu a stav služby redimo-nexus na serveri.' }
+    }
+}
+
 function Start-OwnerSsh([int]$ForwardPort) {
     $ssh = [Diagnostics.ProcessStartInfo]::new()
-    $ssh.FileName = (Get-Command ssh.exe -CommandType Application | Select-Object -First 1).Source
+    $client = Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$client) { throw 'Windows nenašiel klienta OpenSSH. V nastaveniach Windows pridaj voliteľnú súčasť Klient OpenSSH a otvor Nexus znova.' }
+    $ssh.FileName = $client.Source
     $flags = '-T -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ConnectTimeout=10'
     if ($Desktop) { $flags += ' -o BatchMode=yes' }
     if ($ForwardPort) { $flags += " -L 127.0.0.1:${ForwardPort}:127.0.0.1:18745" }
@@ -16,10 +82,11 @@ function Start-OwnerSsh([int]$ForwardPort) {
     $ssh.CreateNoWindow = $Desktop.IsPresent
     $ssh.RedirectStandardInput = $true
     $ssh.RedirectStandardOutput = $true
-    $ssh.RedirectStandardError = $Desktop.IsPresent
+    $ssh.RedirectStandardError = $true
+    Initialize-OwnerSshDiagnostics
     $proc = [Diagnostics.Process]::Start($ssh)
     $proc.StandardInput.NewLine = [string][char]10
-    if ($Desktop) { $proc.BeginErrorReadLine() }
+    Add-Member -InputObject $proc -NotePropertyName NexusDiagnostic -NotePropertyValue ([NexusOwnerSshDiagnostic]::Drain($proc.StandardError))
     return $proc
 }
 
@@ -33,10 +100,10 @@ function Close-OwnerSsh($Process) {
 
 function Read-OwnerTicket($Process) {
     $read = $Process.StandardOutput.ReadLineAsync()
-    if ($Desktop -and !$read.Wait(12000)) { throw [TimeoutException]::new('SSH včas nepotvrdilo tvoje oprávnenie. Odomkni schválený kľúč tohto počítača a klikni na Skúsiť znova.') }
+    if ($Desktop -and !$read.Wait(12000)) { throw [TimeoutException]::new('Včas neprišlo potvrdenie zo servera. Over sieť, dostupnosť SSH a či podpisovacie zariadenie čaká na tvoje potvrdenie.') }
     $ticket = $read.GetAwaiter().GetResult()
     if ($ticket -eq 'UNAVAILABLE') { throw 'Služba Nexus ešte nie je pripravená. Klikni na Skúsiť znova.' }
-    if ($ticket -cnotmatch '^[A-Za-z0-9_-]{43}$') { throw 'SSH nepotvrdilo prístup. Odomkni svoj schválený kľúč a klikni na Skúsiť znova.' }
+    if ($ticket -cnotmatch '^[A-Za-z0-9_-]{43}$') { throw (Get-OwnerSshIssue $Process) }
     return $ticket
 }
 
@@ -49,7 +116,13 @@ function Connect-Owner([int]$Port) {
 }
 
 function Confirm-Retry([string]$Issue) {
-    return [Windows.Forms.MessageBox]::Show($Issue,'Pripojiť REDIMO Nexus','RetryCancel','Warning') -eq 'Retry'
+    $guide = Join-Path $PSScriptRoot 'KLUCE.html'
+    if (!(Test-Path -LiteralPath $guide -PathType Leaf)) {
+        return [Windows.Forms.MessageBox]::Show("$Issue`n`nRozbaľ celý balík Nexus, aby bol dostupný návod KLUCE.html.",'Pripojiť REDIMO Nexus','RetryCancel','Warning') -eq 'Retry'
+    }
+    $choice = [Windows.Forms.MessageBox]::Show("$Issue`n`nÁno – skúsiť znova. Nie – otvoriť miestny návod ku kľúčom. Zrušiť – zavrieť.",'Pripojiť REDIMO Nexus','YesNoCancel','Warning','Button3')
+    if ($choice -eq 'No') { Start-Process -FilePath $guide }
+    return $choice -eq 'Yes'
 }
 function Show-Failure([string]$Message) {
     [void][Windows.Forms.MessageBox]::Show($Message,'REDIMO Nexus','OK','Error')
