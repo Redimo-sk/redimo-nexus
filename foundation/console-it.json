@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Verifica che il servizio della cassaforte sia in esecuzione sul server e aggiorna lo stato.",
   "Stav sa nepodarilo overiť": "Impossibile verificare lo stato",
   "Over pripojenie k Nexusu a obnov stav.": "Verifica la connessione a Nexus e aggiorna lo stato.",
+  "Použiť vymyslený príklad": "Usa un esempio fittizio",
+  "Skontrolovať bez uloženia": "Verifica senza salvare",
+  "Overené odkazy položiek": "Riferimenti degli elementi verificati",
+  "SHA-256 uloženého obsahu": "SHA-256 del contenuto salvato",
+  "SHA-256 obsahu": "SHA-256 del contenuto",
+  "Táto verzia je už aktívna.": "Questa versione è già attiva.",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "Il contenuto salvato è diverso dall’anteprima. Verifica la versione attiva.",
   "Dizajnový katalóg": "Catalogo di design",
   "Katalóg sa nepodarilo otvoriť.": "Impossibile aprire il catalogo.",
   "Katalóg sa nepodarilo načítať.": "Impossibile caricare il catalogo.",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "Verifica di nuovo la connessione.",
   "Overené pripojenie sa zmenilo.": "La connessione verificata è cambiata.",
   "Otvor pripojenie znova.": "Riapri la connessione.",
-  "Server nepotvrdil prístup.": "Il server non ha confermato l’accesso."
+  "Server nepotvrdil prístup.": "Il server non ha confermato l’accesso.",
+  "Skopírovať verejný údaj tejto karty": "Copia i dati pubblici di questa scheda",
+  "Verejný údaj tejto karty": "Dati pubblici di questa scheda",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "Dati copiati. Torna al programma di installazione, apri la conferma della prima scheda e incolla i dati.",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "Premi Ctrl+C e incolla i dati pubblici selezionati nel programma di installazione.",
+  "Porovnávacia značka karty:": "Codice di verifica della scheda:"
 }

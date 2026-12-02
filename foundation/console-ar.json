@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "تحقّق من تشغيل خدمة الخزنة على الخادم، ثم حدّث الحالة.",
   "Stav sa nepodarilo overiť": "تعذّر التحقق من الحالة",
   "Over pripojenie k Nexusu a obnov stav.": "تحقّق من الاتصال بـ Nexus ثم حدّث الحالة.",
+  "Použiť vymyslený príklad": "استخدام مثال خيالي",
+  "Skontrolovať bez uloženia": "التحقق دون حفظ",
+  "Overené odkazy položiek": "مراجع العناصر التي تم التحقق منها",
+  "SHA-256 uloženého obsahu": "بصمة SHA-256 للمحتوى المحفوظ",
+  "SHA-256 obsahu": "بصمة SHA-256 للمحتوى",
+  "Táto verzia je už aktívna.": "هذا الإصدار نشط بالفعل.",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "يختلف المحتوى المحفوظ عن المعاينة. تحقق من الإصدار النشط.",
   "Dizajnový katalóg": "كتالوج التصميم",
   "Katalóg sa nepodarilo otvoriť.": "تعذر فتح الكتالوج.",
   "Katalóg sa nepodarilo načítať.": "تعذر تحميل الكتالوج.",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "تحقق من الاتصال مجددًا.",
   "Overené pripojenie sa zmenilo.": "تغيّر الاتصال الذي تم التحقق منه.",
   "Otvor pripojenie znova.": "افتح الاتصال مجددًا.",
-  "Server nepotvrdil prístup.": "لم يؤكد الخادم صلاحية الوصول."
+  "Server nepotvrdil prístup.": "لم يؤكد الخادم صلاحية الوصول.",
+  "Skopírovať verejný údaj tejto karty": "نسخ بيانات الاقتران العامة لعلامة التبويب هذه",
+  "Verejný údaj tejto karty": "بيانات الاقتران العامة لعلامة التبويب هذه",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "تم النسخ. ارجع إلى برنامج التثبيت وافتح الموافقة على علامة التبويب الأولى ثم الصق البيانات.",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "اضغط على Ctrl+C ثم الصق البيانات العامة المحددة في برنامج التثبيت.",
+  "Porovnávacia značka karty:": "رمز التحقق من علامة التبويب:"
 }

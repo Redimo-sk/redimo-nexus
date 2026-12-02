@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Ověř na serveru, zda běží služba trezoru. Poté obnov stav.",
   "Stav sa nepodarilo overiť": "Stav se nepodařilo ověřit",
   "Over pripojenie k Nexusu a obnov stav.": "Ověř připojení k Nexusu a obnov stav.",
+  "Použiť vymyslený príklad": "Použít smyšlený příklad",
+  "Skontrolovať bez uloženia": "Zkontrolovat bez uložení",
+  "Overené odkazy položiek": "Ověřené odkazy položek",
+  "SHA-256 uloženého obsahu": "SHA-256 uloženého obsahu",
+  "SHA-256 obsahu": "SHA-256 obsahu",
+  "Táto verzia je už aktívna.": "Tato verze je již aktivní.",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "Obsah v databázi se neshoduje s náhledem. Zkontrolujte aktivní verzi.",
   "Dizajnový katalóg": "Katalog designu",
   "Katalóg sa nepodarilo otvoriť.": "Katalog se nepodařilo otevřít.",
   "Katalóg sa nepodarilo načítať.": "Katalog se nepodařilo načíst.",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "Znovu ověř připojení.",
   "Overené pripojenie sa zmenilo.": "Ověřené připojení se změnilo.",
   "Otvor pripojenie znova.": "Znovu otevři připojení.",
-  "Server nepotvrdil prístup.": "Server nepotvrdil přístup."
+  "Server nepotvrdil prístup.": "Server nepotvrdil přístup.",
+  "Skopírovať verejný údaj tejto karty": "Zkopírovat veřejný údaj této karty",
+  "Verejný údaj tejto karty": "Veřejný údaj této karty",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "Údaj je zkopírován. Vrať se do instalátoru, otevři Schválit první kartu a údaj vlož.",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "Stiskni Ctrl+C a vlož označený veřejný údaj do instalátoru.",
+  "Porovnávacia značka karty:": "Porovnávací značka karty:"
 }

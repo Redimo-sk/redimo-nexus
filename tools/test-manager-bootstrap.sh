@@ -103,14 +103,16 @@ if [[ $2 = cold-recovery ]]; then
     echo "PASS: plans 1/2/3 with zero topology evidence; DB down after source loss; cold backup restored to empty datadir, original chat/attachment/IDs and socket-role read/write; later write absent."
     exit
 fi
-if [[ $2 = fresh || $2 = browser || $2 = device || $2 = tab ]]; then
+if [[ $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
     install -d -m 0700 /var/lib/redimo-nexus-setup
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
-    if [[ $2 = tab ]]; then
+    if [[ $2 = design-catalog ]]; then
+        owner tools/test_design_catalog.py --mariadb-socket "$D/db.sock"
+    elif [[ $2 = tab ]]; then
         PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"
     elif [[ $2 = device ]]; then
         PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_first_device.py "$D/db.sock"

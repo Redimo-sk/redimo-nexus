@@ -18,7 +18,8 @@ function Start-NexusInstallation($Values) {
     }
     $worker=[PowerShell]::Create()
     try {
-        [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
+        $entry=if ($Values.Personal) {'Start-NexusPersonalConsole.ps1'} else {'Install-NexusSsh.ps1'}
+        [void]$worker.AddCommand((Join-Path $PSScriptRoot $entry))
         foreach ($key in 'Archive','Sha256','Server','Admin','Owner') { [void]$worker.AddParameter($key,$Values[$key]) }
         if ($Values.HostFingerprint) {[void]$worker.AddParameter('HostFingerprint',$Values.HostFingerprint)}
         [void]$worker.AddParameter('NoBrowser',$true)
@@ -35,6 +36,13 @@ function Complete-NexusInstallation($Job) {
     } catch {
         $failure=$_.Exception.ToString()+[string]$Job.Worker.InvocationStateInfo.Reason+($Job.Worker.Streams.Error | Out-String)
         switch -Regex ($failure) {
+            'SSH_PERSONAL_AUTH' {throw 'SSH nepotvrdilo osobný účet. Over meno, povolené prihlasovanie heslom a odtlačok servera.'}
+            'SSH_PERSONAL_CONSOLE|SSH_PERSONAL_CLOSED' {throw 'Osobný terminál sa zatvoril. Pred opakovaním over stav inštalácie na Ubuntu.'}
+            'SSH_PERSONAL_OWNER' {throw 'Pri osobnej inštalácii sa prihlás vlastným používateľským účtom Ubuntu s právom sudo.'}
+            'SSH_PERSONAL_UPLOAD' {throw 'Prenos balíka cez SFTP zlyhal. Over prihlásenie a službu SFTP na Ubuntu.'}
+            'SSH_PERSONAL_INSTALL|SSH_PERSONAL_SUDO' {throw 'Ubuntu nepotvrdilo úspech kroku sudo. Over oprávnenie svojho účtu a stav inštalácie na serveri.'}
+            'SSH_PERSONAL_RECEIPT' {throw 'Potvrdenie adresy Nexusu sa nepodarilo prevziať. Pred opakovaním over stav inštalácie na Ubuntu.'}
+            'SSH_PERSONAL_CHECKSUM' {throw 'Odtlačok balíka ZIP nesúhlasí s vydaním.'}
             'SSH_CPU_UNSUPPORTED' {throw 'Server potrebuje CPU x86-64-v2. Vo vypnutej VM nastav podporovaný typ procesora s touto úrovňou alebo použi vhodný fyzický server a kontrolu zopakuj.'}
             'SSH_CPU_UNKNOWN' {throw 'Na Ubuntu sa cez SSH nepodarilo overiť procesor. Skontroluj dostupnosť Pythonu 3 a spojenie so serverom.'}
             'SSH_PIN_FORMAT' {throw 'Skopíruj celý odtlačok SSH zo serverovej konzoly vrátane predpony SHA256:.'}
@@ -44,6 +52,7 @@ function Complete-NexusInstallation($Job) {
             'SSH_PIN_STORE|SSH_PIN_PROFILE' {throw 'Známe kľúče alebo nastavenia profilu SSH sa nepodarilo bezpečne skontrolovať.'}
             'RFC 1918' {throw 'Zadaj súkromnú IPv4 adresu alebo SSH alias smerujúci na takú adresu.'}
             'checksum mismatch' {throw 'Odtlačok súboru ZIP nesúhlasí s vydaním. Skontroluj súbor a jeho odtlačok.'}
+            'Permission denied\s*\(publickey|No supported authentication methods available' {throw 'Ubuntu neprijalo SSH kľúč tohto správcu. Pri osobnej inštalácii môžeš použiť vlastné meno a heslo, ak ich server povoľuje. Pri správcovskej inštalácii over pridelený kľúč.'}
             'authentication or host verification|approved SSH profile' {throw 'SSH nepotvrdilo server alebo správcu. Over odtlačok hostiteľa a prístup vlastným schváleným SSH kľúčom.'}
             'sudo -n' {throw 'Správca potrebuje v Ubuntu oprávnenie na inštaláciu cez sudo bez hesla.'}
             'OpenSSH Client' {throw 'Na notebooku treba nainštalovať súčasť Windows Klient OpenSSH.'}
@@ -64,6 +73,7 @@ function Open-NexusInstalled([string]$PublicProfile) {
 }
 function Show-NexusInstaller {
     Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+    . (Join-Path $PSScriptRoot 'RedimoStudioWindow.ps1')
     [Windows.Forms.Application]::EnableVisualStyles()
     $form=[Windows.Forms.Form]::new()
     $form.Text='Inštalácia Redimo Nexus'
@@ -76,7 +86,6 @@ function Show-NexusInstaller {
     $layout.AutoSize=$true
     $layout.Padding=16
     $layout.ColumnCount=3
-    $form.Controls.Add($layout)
     $state=@{Job=$null; Profile=$null; Browser=$null}
     $fields=@{}
     $labels=[ordered]@{Archive='Súbor vydania ZIP';Sha256='SHA-256 z oznámenia vydania';Server='Súkromná IPv4 alebo alias SSH';HostFingerprint='Odtlačok SSH z konzoly Ubuntu (voliteľný)';Admin='Správca SSH v Ubuntu';Owner='Osobný vlastník v Ubuntu'}
@@ -86,7 +95,7 @@ function Show-NexusInstaller {
         $label.Text=$labels[$key]; $label.AutoSize=$true; $label.Anchor='Left'
         $layout.Controls.Add($label,0,$row)
         $field=[Windows.Forms.TextBox]::new()
-        $field.Width=330; $field.AccessibleName=$label.Text
+        $field.Name=$key; $field.Width=330; $field.AccessibleName=$label.Text
         $layout.Controls.Add($field,1,$row)
         $fields[$key]=$field
         $row++
@@ -99,15 +108,50 @@ function Show-NexusInstaller {
         try { if ($dialog.ShowDialog($form) -eq 'OK') { $fields.Archive.Text=$dialog.FileName } }
         finally { $dialog.Dispose() }
     })
+    $help=[Windows.Forms.LinkLabel]::new()
+    $help.Text='Kde nájdem údaje Ubuntu?';$help.AutoSize=$true;$help.Anchor='Left'
+    $layout.Controls.Add($help,2,3)
+    $help.Add_LinkClicked({
+        try {
+            $guide=[Uri]::new((Get-Item -LiteralPath (Join-Path $PSScriptRoot 'START.html')).FullName)
+            . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
+            Open-NexusPage ($guide.AbsoluteUri+'#kde-v-ubuntu-najdem-meno-adresu-a-odtlacok')
+        } catch { $status.Text='V rozbalenom priečinku otvor START.html a vyhľadaj časť Kde v Ubuntu nájdem meno, adresu a odtlačok.' }
+    })
     $confirm=[Windows.Forms.CheckBox]::new()
-    $confirm.Text='Potvrdzujem SHA-256 získaný z dôveryhodného zdroja vydania.'
-    $confirm.AutoSize=$true; $layout.Controls.Add($confirm,0,$row); $layout.SetColumnSpan($confirm,3)
+    $confirm.Name='VerifyArchive'; $confirm.Text='Potvrdzujem SHA-256 získaný z dôveryhodného zdroja vydania.'
+    $confirm.AutoSize=$true; $layout.Controls.Add($confirm,0,($row+1)); $layout.SetColumnSpan($confirm,3)
+    $personal=[Windows.Forms.CheckBox]::new()
+    $personal.Name='PersonalMode'; $personal.Text='Osobná inštalácia cez SSH heslo a sudo v samostatnom termináli'
+    $personal.AutoSize=$true
+    $layout.Controls.Add($personal,0,$row); $layout.SetColumnSpan($personal,3)
+    $personal.Add_CheckedChanged({
+        $fields.Owner.Enabled=!$personal.Checked
+        if ($personal.Checked) {
+            $state.PreviousOwner=$fields.Owner.Text
+            $fields.Owner.Text=$fields.Admin.Text
+            $status.Text='Bežný priebeh má štyri prihlásenia cez OpenSSH a jedno potvrdenie sudo. Heslo zadávaj v termináli až pri výzve.'
+        } else {
+            $fields.Owner.Text=[string]$state.PreviousOwner
+            $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'
+        }
+    })
+    $fields.Admin.Add_TextChanged({if ($personal.Checked) {$fields.Owner.Text=$fields.Admin.Text}})
     $status=[Windows.Forms.Label]::new()
-    $status.AutoSize=$true; $status.MaximumSize=[Drawing.Size]::new(560,0)
+    $status.Name='InstallStatus'; $status.AutoSize=$true; $status.MaximumSize=[Drawing.Size]::new(560,0)
     $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'
-    $layout.Controls.Add($status,0,($row+1)); $layout.SetColumnSpan($status,3)
-    $action=[Windows.Forms.Button]::new(); $action.AutoSize=$true; $action.Text='Nainštalovať'
-    $layout.Controls.Add($action,0,($row+2)); $layout.SetColumnSpan($action,3)
+    $personal.Checked=$true
+    $layout.Controls.Add($status,0,($row+2)); $layout.SetColumnSpan($status,3)
+    $action=[Windows.Forms.Button]::new(); $action.Name='InstallAction'; $action.AutoSize=$true; $action.Text='Nainštalovať'
+    $layout.Controls.Add($action,0,($row+3)); $layout.SetColumnSpan($action,3)
+    $card=[Windows.Forms.Button]::new();$card.Name='ApproveCard'; $card.AutoSize=$true;$card.Text='Schváliť prvú kartu…';$card.Visible=$false
+    $layout.Controls.Add($card,0,($row+4));$layout.SetColumnSpan($card,3)
+    $card.Add_Click({
+        if (!$state.Profile -or !$state.Installed) { return }
+        . (Join-Path $PSScriptRoot 'Confirm-NexusCard.ps1')
+        Show-NexusCardApproval $form $state.Installed
+    })
+    Set-RedimoStudioWindow $form $layout
     $timer=[Windows.Forms.Timer]::new(); $timer.Interval=200
     $openBrowser={
         try {
@@ -119,11 +163,13 @@ function Show-NexusInstaller {
     $action.Add_Click({
         if ($state.Job) {return}
         if ($state.Profile) { & $openBrowser; return }
-        $values=@{Confirmed=$confirm.Checked}
+        $values=@{Confirmed=$confirm.Checked;Personal=$personal.Checked}
         foreach ($key in $fields.Keys) { $values[$key]=$fields[$key].Text.Trim() }
+        if ($personal.Checked) {$values.Owner=$values.Admin}
         try {
             $state.Job=Start-NexusInstallation $values
-            foreach ($control in @($fields.Values)+@($confirm,$action,$browse)) {$control.Enabled=$false}
+            $state.Installed=$values.Clone()
+            foreach ($control in @($fields.Values)+@($confirm,$personal,$action,$browse)) {$control.Enabled=$false}
             $status.Text='Prebieha overenie a inštalácia cez SSH. Môže to trvať niekoľko minút.'
         } catch { $status.Text=$_.Exception.Message }
     })
@@ -131,11 +177,12 @@ function Show-NexusInstaller {
         if ($state.Job -and $state.Job.Pending.IsCompleted) {
             try {
                 $state.Profile=Complete-NexusInstallation $state.Job
-                $action.Text='Otvoriť Nexus'
+                $action.Text='Otvoriť Nexus';$card.Visible=$true
                 & $openBrowser
             } catch {
                 $status.Text=$_.Exception.Message
-                foreach ($control in @($fields.Values)+@($confirm,$browse)) {$control.Enabled=$true}
+                foreach ($control in @($fields.Values)+@($confirm,$personal,$browse)) {$control.Enabled=$true}
+                $fields.Owner.Enabled=!$personal.Checked
             } finally { $state.Job=$null; $action.Enabled=$true }
         }
         if ($state.Browser -and $state.Browser.HasExited) {

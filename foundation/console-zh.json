@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "请检查服务器上的保管库服务是否正在运行，然后刷新状态。",
   "Stav sa nepodarilo overiť": "无法验证状态",
   "Over pripojenie k Nexusu a obnov stav.": "请检查与 Nexus 的连接并刷新状态。",
+  "Použiť vymyslený príklad": "使用虚构示例",
+  "Skontrolovať bez uloženia": "检查但不保存",
+  "Overené odkazy položiek": "已验证的条目引用",
+  "SHA-256 uloženého obsahu": "已保存内容的 SHA-256",
+  "SHA-256 obsahu": "内容的 SHA-256",
+  "Táto verzia je už aktívna.": "此版本已启用。",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "数据库内容与预览不同。请检查当前版本。",
   "Dizajnový katalóg": "设计目录",
   "Katalóg sa nepodarilo otvoriť.": "无法打开目录。",
   "Katalóg sa nepodarilo načítať.": "无法加载目录。",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "请重新检查连接。",
   "Overené pripojenie sa zmenilo.": "已验证的连接发生了变化。",
   "Otvor pripojenie znova.": "请重新建立连接。",
-  "Server nepotvrdil prístup.": "服务器未确认访问权限。"
+  "Server nepotvrdil prístup.": "服务器未确认访问权限。",
+  "Skopírovať verejný údaj tejto karty": "复制此标签页的公开配对信息",
+  "Verejný údaj tejto karty": "此标签页的公开配对信息",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "已复制。请返回安装程序，打开首个标签页的批准选项并粘贴信息。",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "按 Ctrl+C，再将所选的公开信息粘贴到安装程序中。",
+  "Porovnávacia značka karty:": "标签页验证码："
 }

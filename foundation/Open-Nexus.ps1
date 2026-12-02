@@ -253,7 +253,8 @@ function Show-Failure([string]$Message) {
 }
 
 if ($Desktop) {
-    Add-Type -AssemblyName System.Windows.Forms,System.Drawing,Microsoft.VisualBasic
+    Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+    . (Join-Path $PSScriptRoot 'RedimoStudioWindow.ps1')
     [Windows.Forms.Application]::EnableVisualStyles()
 }
 $mutex = $null
@@ -267,9 +268,9 @@ $timer = $null
 $context = $null
 try {
     if (!$Server -and $Desktop) {
-        $Server = [Microsoft.VisualBasic.Interaction]::InputBox(
-            'Zadaj SSH účet a adresu mozgu alebo jeho SSH alias. Napríklad jana@nexus.',
-            'Pripojiť REDIMO Nexus')
+        $Server = Show-RedimoStudioTextPrompt -Title 'Pripojiť REDIMO Nexus' -FieldName 'Účet a adresa SSH' `
+            -Prompt 'Zadaj SSH účet a adresu mozgu alebo jeho SSH alias. Napríklad jana@nexus.' `
+            -AcceptText 'Pripojiť' -CancelText 'Zrušiť'
         if (!$Server) { return }
     }
     if (!$Server) { $Server = Read-Host 'SSH účet a adresa servera (napríklad jana@nexus)' }

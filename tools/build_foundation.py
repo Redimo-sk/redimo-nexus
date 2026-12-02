@@ -6,6 +6,7 @@
 import argparse
 import hashlib
 import io
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -44,6 +45,11 @@ def build(revision, deny=()):
     if expected != actual:
         raise ValueError("Committed installer manifest does not match the files")
     verify_studio_library(files)
+    if "RedimoStudioWindow.ps1" in files:
+        native_pin = json.loads(git("show", commit + ":tools/redimo-studio-windows.lock.json"))
+        native_files = {name: actual.get(name) for name in ("RedimoStudioWindow.ps1", "RedimoStudio.ico")}
+        if native_pin["files"] != native_files:
+            raise ValueError("Windows controls differ from the pinned Redimo Studio component")
     if "START.html" in files:
         from render_start import render
         if any(files.get(name) != page for name, page in render(files).items()):

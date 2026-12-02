@@ -341,8 +341,13 @@ def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contac
                 until("document.body.dataset.testPrivateExport","false")
                 assert evaluate("sessionStorage.getItem('access')") is None
                 assert not evaluate("document.querySelector('#risk-text')?.textContent")
-                approve(evaluate("document.querySelector('[data-request]').textContent"),
-                        evaluate("document.querySelector('[data-fingerprint]').textContent"))
+                rid=evaluate("document.querySelector('[data-request]').textContent")
+                fp=evaluate("document.querySelector('[data-fingerprint]').textContent")
+                # The isolated browser captures only this explicit copy; leave the Windows clipboard untouched.
+                evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.testCard=text;}}});"
+                         "[...document.querySelectorAll('#device-pair button')].find(e=>e.textContent.includes('verejn')).click()")
+                until("window.testCard","NEXUS-CARD/1 "+rid+" "+fp)
+                approve(rid,fp)
             else:
                 evaluate("document.querySelector('#browser-pair-form input').value='ffffffffffffffffffffffffff';document.querySelector('#browser-pair-form').requestSubmit()")
             until("document.querySelector('#risk-text')?.innerText","Synthetic owner consent.")

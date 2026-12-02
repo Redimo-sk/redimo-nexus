@@ -41,9 +41,21 @@ $base=Join-Path ([IO.Path]::GetTempPath()) "nexus-install-gui-$id"
 [void][IO.Directory]::CreateDirectory($base)
 try {
     Copy-Item (Join-Path $PSScriptRoot '../foundation/Install-NexusGui.ps1') $base
+    foreach ($helper in 'Start-NexusPersonalConsole.ps1','NexusSshHostPin.ps1','Confirm-NexusCard.ps1','RedimoStudioWindow.ps1','RedimoStudio.ico') {
+        Copy-Item (Join-Path $PSScriptRoot ('../foundation/'+$helper)) $base
+    }
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
-param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser)
+param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[string]`$ApproveCard)
+if (`$ApproveCard) {
+    if (`$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing host pin'}
+    if ((`$Admin -eq 'owner') -ne [bool]`$Personal) {throw 'Incorrect approval route'}
+    if (`$ApproveCard -ne ('NEXUS-CARD/1 456789ab-1000-4000-8000-000000000001 '+('a'*64))) {throw 'foreign fixture'}
+    Add-Content (Join-Path `$PSScriptRoot 'card-calls') 'once'
+    'exact-card-approved'
+    return
+}
 if (!`$NoBrowser -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'invalid handoff'}
+if (`$Admin -eq 'owner' -and (!`$Personal -or [Console]::IsInputRedirected)) {throw 'Expected personal terminal'}
 Add-Content -LiteralPath (Join-Path `$PSScriptRoot 'calls') 'started'
 Start-Sleep -Milliseconds 500
 if (`$Admin -eq 'denied') {throw 'The delegated account requires preauthorized sudo -n for this installer.'}
@@ -68,24 +80,30 @@ function Open-NexusPage([string]`$Url) {
         try {
             $test.Ticks++
             if ($test.Ticks -gt 250) {throw 'Dialog timeout'}
-            $table=$window.Controls[0]
-            $action=$table.GetControlFromPosition(0,8)
-            $status=$table.GetControlFromPosition(0,7)
+            $table=$window.Controls.Find('RedimoStudioContent',$true)[0]
+            $action=$table.Controls['InstallAction']
+            $status=$table.Controls['InstallStatus']
             if ($test.Phase -eq 0) {
+                if (!$table.Controls['PersonalMode'].Checked) {throw 'Expected personal installation by default'}
+                $table.Controls['PersonalMode'].Checked=$false
                 $values=@($zip,('a'*64),'fixture',('SHA256:'+('A'*43)),'denied','owner')
-                for ($i=0;$i -lt 6;$i++) {$table.GetControlFromPosition(1,$i).Text=$values[$i]}
+                $fieldNames=@('Archive','Sha256','Server','HostFingerprint','Admin','Owner')
+                for ($i=0;$i -lt $fieldNames.Count;$i++) {$table.Controls[$fieldNames[$i]].Text=$values[$i]}
                 $action.PerformClick()
                 if ($status.Text -notmatch 'SHA-256' -or (Test-Path (Join-Path $base 'calls'))) {throw 'Hash confirmation missing'}
-                $table.GetControlFromPosition(0,6).Checked=$true
+                $table.Controls['VerifyArchive'].Checked=$true
                 $action.PerformClick(); $action.PerformClick()
                 $test.Phase=1
             } elseif (!$action.Enabled) {$test.Mid++}
             elseif ($test.Phase -eq 1) {
                 if ($status.Text -notmatch 'sudo' -or (Test-Path (Join-Path $base 'opened'))) {throw 'Failure handling'}
-                $table.GetControlFromPosition(1,4).Text='admin'
+                $table.Controls['PersonalMode'].Checked=$true
+                $table.Controls['Admin'].Text='owner'
+                if ($table.Controls['Owner'].Text -ne 'owner' -or $table.Controls['Owner'].Enabled) {throw 'Personal owner binding'}
                 $action.PerformClick();$test.Phase=2
             } elseif ($test.Phase -eq 2) {
                 if (!(Test-Path (Join-Path $base 'opened')) -or @(Get-Content (Join-Path $base 'calls')).Count -ne 2 -or $test.Mid -lt 2) {throw 'Handoff, duplicate or unresponsive UI'}
+                if (!$table.Controls['ApproveCard'].Visible) {throw 'Missing personal card button'}
                 $test.Phase=3;$window.Close()
             }
         } catch { $test.Error=$_.Exception.Message; $window.Close() }
@@ -93,6 +111,33 @@ function Open-NexusPage([string]`$Url) {
     $heartbeat.Start()
     try {Show-NexusInstaller} finally {$heartbeat.Dispose()}
     if ($test.Error -or $test.Phase -ne 3) {throw "UI test failed: $($test.Error)"}
+    . (Join-Path $base 'Confirm-NexusCard.ps1')
+    foreach ($isPersonal in @($false,$true)) {
+    $cardTest=@{Phase=0;Error=$null;Count=1+[int]$isPersonal}
+    $cardTimer=[Windows.Forms.Timer]::new();$cardTimer.Interval=40
+    $cardTimer.Add_Tick({
+        $dialog=[Windows.Forms.Application]::OpenForms | Select-Object -First 1
+        if (!$dialog) {return}
+        try {
+            $controls=$dialog.Controls[0].Controls
+            $inputField=$controls[1];$sendButton=$controls[3]
+            if ($cardTest.Phase -eq 0) {
+                if ($inputField.Text -or $sendButton.Enabled) {throw 'automatic selection'}
+                $inputField.Text='invalid';if ($sendButton.Enabled) {throw 'invalid input'}
+                $inputField.Text='NEXUS-CARD/1 456789ab-1000-4000-8000-000000000001 '+('a'*64)
+                if (!$sendButton.Enabled -or $controls[2].Text -notmatch '456789ab / aaaaaaaaaaaa') {throw 'visible comparison missing'}
+                $cardTest.Phase=1;$sendButton.PerformClick();$sendButton.PerformClick()
+            } elseif ($controls[4].Text -like 'Server potvrdil*') {
+                if (@(Get-Content (Join-Path $base 'card-calls')).Count -ne $cardTest.Count) {throw 'wrong approval count'}
+                $cardTest.Phase=2;$dialog.Close()
+            } elseif ($sendButton.Enabled) {throw 'explicit approval failed'}
+        } catch {$cardTest.Error=$_.Exception.Message;$dialog.Close()}
+    })
+    $cardTimer.Start()
+    $admin=if ($isPersonal) {'owner'} else {'admin'}
+    try {Show-NexusCardApproval $null @{Server='fixture';Owner='owner';Admin=$admin;Personal=$isPersonal;HostFingerprint=('SHA256:'+('A'*43));Archive=$zip;Sha256=('a'*64)}} finally {$cardTimer.Dispose()}
+    if ($cardTest.Error -or $cardTest.Phase -ne 2) {throw 'Card dialog test failed'}
+    }
     'PASS Windows Forms: unchecked SHA rejected, asynchronous SSH handoff, double click, sudo failure, success and default browser invocation'
 } finally {
     $expected=Join-Path ([IO.Path]::GetTempPath()) "nexus-install-gui-$id"

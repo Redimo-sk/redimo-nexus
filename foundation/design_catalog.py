@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Copyright (C) 2026 Ing. Mgr. Milan PleÄąË‡ko Ă˘â‚¬â€ś REDIMO
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Versioned local reference material. Nothing is imported during setup."""
 import base64
@@ -81,6 +81,26 @@ def unpack(data):
     return json.dumps(doc,ensure_ascii=False,separators=(',',':'))
 
 
+def proof(doc):
+    canonical = json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return dict(content_sha256=hashlib.sha256(canonical).hexdigest(),
+                projects=len(doc['projects']), references=len(doc['items']))
+
+
+def example_archive():
+    version = 'example-1'
+    doc = dict(schema=1, version=version,
+               projects=[dict(id='studio', name='Ukážkové štúdio', repository='example/studio', revision='v1')],
+               items=[dict(id='sign', name='Vzorová značka', project='studio', source='example/sign', gitBlob='example-1')])
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, 'w') as package:
+        folder = 'design-catalog/' + version + '/'
+        for name, material in [('catalog.json', json.dumps(doc).encode()), ('index.html', b'<!doctype html><title>Example</title>')]:
+            package.writestr(zipfile.ZipInfo(folder + name), material)
+    raw = archive.getvalue()
+    return dict(version=version, pin=hashlib.sha256(raw).hexdigest(), archive=base64.b64encode(raw).decode())
+
+
 class Catalog:
     def __init__(self,store,db):
         self.store,self.db=store,db
@@ -103,7 +123,19 @@ class Catalog:
             row=query("SELECT revision, active_pin, entries FROM design_catalog_selection LEFT JOIN design_catalog_release ON pin=active_pin WHERE singleton=1").fetchone()
             versions=query("SELECT pin,version FROM design_catalog_release ORDER BY version").fetchall()
             payload=json.loads(row['entries']) if row['entries'] else {'items':[], 'projects':[]}
-            return dict(revision=row['revision'],active=row['active_pin'],items=payload['items'],projects=payload['projects'],versions=[dict(v) for v in versions])
+            evidence = {'proof': proof(payload)} if row['entries'] else {}
+            return dict(**evidence,revision=row['revision'],active=row['active_pin'],items=payload['items'],projects=payload['projects'],versions=[dict(v) for v in versions])
+
+    def preview(self, data):
+        require(set(data) == {'op', 'version', 'pin', 'archive'})
+        doc = json.loads(unpack(data))
+        with self.transaction() as query:
+            row = query("SELECT revision,active_pin FROM design_catalog_selection WHERE singleton=1").fetchone()
+            version = query("SELECT pin FROM design_catalog_release WHERE version=?", (data['version'],)).fetchone()
+            if version and version['pin'] != data['pin']:
+                raise Conflict()
+            return dict(version=data['version'], pin=data['pin'], revision=row['revision'],
+                        already_active=row['active_pin']==data['pin'], proof=proof(doc))
 
     def change(self,data):
         require(isinstance(data,dict) and data.get('confirmed') is True)
@@ -134,7 +166,12 @@ class Catalog:
             if write:
                 n=int(handler.headers.get('Content-Length',0))
                 require(handler.headers.get_content_type()=='application/json' and 0<n<=2810000)
-                self.change(json.loads(handler.rfile.read(n),object_pairs_hook=unique_keys))
+                data=json.loads(handler.rfile.read(n),object_pairs_hook=unique_keys)
+                if data == {'op':'example'}:
+                    return handler.respond(200, json.dumps(example_archive()).encode())
+                if isinstance(data, dict) and data.get('op') == 'preview':
+                    return handler.respond(200, json.dumps(self.preview(data)).encode())
+                self.change(data)
             result=self.snapshot()
         except Conflict:
             return handler.respond(409,b'{"error":"catalog_changed"}')

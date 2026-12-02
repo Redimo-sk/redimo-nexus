@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Sprawdź na serwerze, czy usługa sejfu działa, a następnie odśwież stan.",
   "Stav sa nepodarilo overiť": "Nie udało się potwierdzić stanu",
   "Over pripojenie k Nexusu a obnov stav.": "Sprawdź połączenie z Nexusem i odśwież stan.",
+  "Použiť vymyslený príklad": "Użyj fikcyjnego przykładu",
+  "Skontrolovať bez uloženia": "Sprawdź bez zapisywania",
+  "Overené odkazy položiek": "Sprawdzone powiązania pozycji",
+  "SHA-256 uloženého obsahu": "SHA-256 zapisanej treści",
+  "SHA-256 obsahu": "SHA-256 treści",
+  "Táto verzia je už aktívna.": "Ta wersja jest już aktywna.",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "Zapisana treść różni się od podglądu. Sprawdź aktywną wersję.",
   "Dizajnový katalóg": "Katalog wzornictwa",
   "Katalóg sa nepodarilo otvoriť.": "Nie udało się otworzyć katalogu.",
   "Katalóg sa nepodarilo načítať.": "Nie udało się wczytać katalogu.",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "Sprawdź połączenie ponownie.",
   "Overené pripojenie sa zmenilo.": "Zweryfikowane połączenie uległo zmianie.",
   "Otvor pripojenie znova.": "Otwórz połączenie ponownie.",
-  "Server nepotvrdil prístup.": "Serwer nie potwierdził dostępu."
+  "Server nepotvrdil prístup.": "Serwer nie potwierdził dostępu.",
+  "Skopírovať verejný údaj tejto karty": "Skopiuj publiczne dane tej karty",
+  "Verejný údaj tejto karty": "Publiczne dane tej karty",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "Dane skopiowano. Wróć do instalatora, otwórz zatwierdzanie pierwszej karty i wklej dane.",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "Naciśnij Ctrl+C i wklej zaznaczone dane publiczne w instalatorze.",
+  "Porovnávacia značka karty:": "Kod weryfikacyjny karty:"
 }

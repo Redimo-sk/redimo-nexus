@@ -54,6 +54,21 @@ class Session:
     checked: float = 0
 
 
+class ClusterDispatchUnavailable(SetupConflict):
+    """No cross-node owner for a potentially billable external call yet."""
+
+
+def require_single_writer_db(cur):
+    # wsrep_on alone can be OFF on a particular session or during recovery.
+    # A configured provider remains a cluster even when the other nodes are down.
+    cur.execute("SHOW GLOBAL VARIABLES WHERE Variable_name IN ('wsrep_provider','wsrep_on','wsrep_cluster_address')")
+    values = {row["Variable_name"].lower(): str(row["Value"]).strip().lower() for row in cur.fetchall()}
+    if (values.get("wsrep_provider") not in ("none","")
+            or values.get("wsrep_on") not in ("off","0")
+            or values.get("wsrep_cluster_address") != ""):
+        raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
+
+
 class AgentDispatch:
     def __init__(self,store):
         self.store = store
@@ -159,6 +174,7 @@ class AgentDispatch:
         self.refresh(provider,ready,required=True)
         with self.store.cursor() as cur:
             require_active_owner(cur)
+            require_single_writer_db(cur)
             row=agent_readiness.manager_gate(cur,thread_id,provider,mode,method,session.generation,own_request_id=own_request_id)
         if not row or row["connection_id"]!=session.generation or not row["dispatchable"]:
             raise SetupConflict("agent_readiness_required")

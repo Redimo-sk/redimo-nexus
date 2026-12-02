@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Check that the vault service is running on the server, then refresh its status.",
   "Stav sa nepodarilo overiť": "Could not verify status",
   "Over pripojenie k Nexusu a obnov stav.": "Check the Nexus connection and refresh the status.",
+  "Použiť vymyslený príklad": "Use fictional example",
+  "Skontrolovať bez uloženia": "Preview without saving",
+  "Overené odkazy položiek": "Verified item references",
+  "SHA-256 uloženého obsahu": "Stored content SHA-256",
+  "SHA-256 obsahu": "Content SHA-256",
+  "Táto verzia je už aktívna.": "This version is already active.",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "The stored content differs from the preview. Check the active version.",
   "Dizajnový katalóg": "Design catalog",
   "Katalóg sa nepodarilo otvoriť.": "The catalog could not be opened.",
   "Katalóg sa nepodarilo načítať.": "The catalog could not be loaded.",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "Check the connection again.",
   "Overené pripojenie sa zmenilo.": "The verified connection has changed.",
   "Otvor pripojenie znova.": "Open the connection again.",
-  "Server nepotvrdil prístup.": "The server did not confirm access."
+  "Server nepotvrdil prístup.": "The server did not confirm access.",
+  "Skopírovať verejný údaj tejto karty": "Copy this tab’s public pairing details",
+  "Verejný údaj tejto karty": "Public pairing details for this tab",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "Copied. Return to the installer, open Approve first tab and paste the details.",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "Press Ctrl+C and paste the selected public details into the installer.",
+  "Porovnávacia značka karty:": "Tab verification code:"
 }

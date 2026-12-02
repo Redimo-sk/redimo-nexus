@@ -5,6 +5,23 @@ function setupDevicePairing(onPaired) {
   const message = panel.querySelector('[role=status]');
   const details = panel.querySelector('dl');
   const retry = panel.querySelector('button');
+  const copy=document.createElement('button'), manual=document.createElement('input'), mark=document.createElement('p');
+  copy.type='button';copy.textContent='Skopírovať verejný údaj tejto karty';
+  manual.readOnly=true;manual.setAttribute('aria-label','Verejný údaj tejto karty');
+  copy.hidden=manual.hidden=mark.hidden=true;
+  details.after(mark,copy,manual);
+  copy.onclick=async()=>{
+    const flow=active;
+    if(!flow?.card || performance.now()>=flow.expires)return;
+    try {
+      await navigator.clipboard.writeText(flow.card);
+      if(active===flow)message.textContent='Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.';
+    } catch {
+      if(active!==flow)return;
+      manual.value=flow.card;manual.hidden=false;manual.focus();manual.select();
+      message.textContent='Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.';
+    }
+  };
   let active;
   const encode = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
     .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
@@ -62,6 +79,7 @@ function setupDevicePairing(onPaired) {
       clearTimeout(active.timer);
       active = undefined;
     }
+    copy.hidden=manual.hidden=mark.hidden=true;manual.value='';mark.textContent='';
     details.hidden = true;
     for (const field of details.querySelectorAll('dd')) field.textContent = '';
   }
@@ -103,8 +121,15 @@ function setupDevicePairing(onPaired) {
       const until = performance.now() + data.expires_in*1000;
       details.querySelector('[data-request]').textContent = data.request_id;
       details.querySelector('[data-fingerprint]').textContent = fingerprint;
+      flow.card='NEXUS-CARD/1 '+data.request_id+' '+fingerprint;
+      flow.expires=until;
+      const markValue=document.createElement('bdi');
+      markValue.dir='ltr';markValue.translate=false;
+      markValue.textContent=data.request_id.slice(0,8)+' / '+fingerprint.slice(-12);
+      mark.replaceChildren(document.createTextNode('Porovnávacia značka karty: '),markValue);
+      copy.hidden=mark.hidden=false;
       details.hidden = false;
-      message.textContent = 'Poverenému správcovi alebo inštalačnému agentovi ukáž oba údaje. Porovná ich s konzolou servera a schváli túto konkrétnu žiadosť. Nechaj kartu otvorenú.';
+      message.textContent = 'V inštalátore môže poverený správca schváliť práve túto kartu. Skopíruj verejný údaj, porovnaj značku a nechaj kartu otvorenú.';
       async function poll() {
         if (active !== flow) return;
         try {

@@ -10,6 +10,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import pwd
+import runpy
 import secrets
 import socket
 import ssl
@@ -106,6 +107,13 @@ def run(db, folder):
                 if msg["command"]=="rotate":
                     stop();proc=None;trust=certificate()
                 restart(False);result={"pid":proc.pid}
+            elif msg.get("command")=="approve":
+                approve=runpy.run_path(str(Path(nexus.__file__).with_name("approve-first-device.py")))["approve"]
+                try:
+                    approve(msg["rid"],msg["fp"],folder/"owner.sock",db,user.pw_uid)
+                    result={"approved":True}
+                except (ValueError,OSError):
+                    result={"approved":False}
             else:
                 result=request(msg["method"],msg["path"],msg["headers"],msg.get("body"))
             print(json.dumps(result),flush=True)

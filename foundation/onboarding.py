@@ -241,6 +241,7 @@ class Onboarding:
                         or (saved['access_method'] is not None and saved['access_method']!=method)):
                     raise ValueError('request_mode_conflict')
                 return {'request_id':rid}
+            agent_dispatch.require_single_writer_db(cur)
             public=manager_bootstrap.read(cur)
             if data.get("brief_digest")!=public["digest"]:
                 raise SetupConflict("brief_preview_changed")
@@ -295,6 +296,7 @@ class Onboarding:
         try:
             with self.store.cursor() as cur:
                 require_active_owner(cur)
+                agent_dispatch.require_single_writer_db(cur)
                 slot = next((row for row in catalogue(cur, name) if row["provider_key"] == name), None)
             if (slot is None or mode not in slot["modes"] or not any(
                     entry['id']==method and entry['nexus_mode']==mode and entry.get('app_installed', slot['app_installed'])
@@ -336,6 +338,9 @@ class Onboarding:
                 if isinstance(answer,str) and 0 < len(answer.strip()) <= 12000:
                     status, reply = 'answered', answer.strip()
                     self.dispatch.sessions[name].last_reply = agent_dispatch.utcnow()
+        except agent_dispatch.ClusterDispatchUnavailable:
+            # A durable sending marker can predate the change of topology. Preserve uncertainty.
+            status = 'uncertain'
         except Exception:
             pass  # Keep application errors, account details and credentials out of the DB/log.
         try:

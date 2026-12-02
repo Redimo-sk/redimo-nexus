@@ -55,6 +55,30 @@ async function test(){
       try{return await r.fulfill({body:await fs.readFile(path.join(root,filename)),contentType:mime[path.extname(filename)]||'application/octet-stream'});}
       catch{return r.fulfill({status:404,body:''});}
     });
+    if(process.env.NEXUS_FIRST_CARD_TEST==='1'){
+      await ctx.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+        writeText:async text=>{window.testCopiedCard=text;}
+      }}));
+      const other=await ctx.newPage();
+      await Promise.all([tab.goto(origin),other.goto(origin)]);
+      async function card(page){
+        await page.getByRole('button',{name:/Skop.*verejn/}).click();
+        const value=await page.evaluate(()=>window.testCopiedCard);
+        assert.match(value,/^NEXUS-CARD\/1 [0-9a-f-]{36} [0-9a-f]{64}$/);
+        const [,rid,fp]=value.split(' ');
+        assert((await page.locator('#device-pair').innerText()).includes(rid.slice(0,8)+' / '+fp.slice(-12)));
+        return {rid,fp};
+      }
+      const selected=await card(tab),foreign=await card(other);
+      assert.notEqual(selected.rid,foreign.rid);assert.notEqual(selected.fp,foreign.fp);
+      assert.deepEqual(await call({command:'approve',rid:selected.rid,fp:foreign.fp}),{approved:false});
+      assert.deepEqual(await call({command:'approve',...selected}),{approved:true});
+      await tab.locator('#risk-accept').waitFor();
+      assert.equal(await other.locator('#risk-accept').isVisible(),false);
+      assert.deepEqual(await call({command:'approve',...foreign}),{approved:false});
+      console.log('PASS two real browser cards + MariaDB: explicit copy, swapped public values denied, only the approved card claimed, separate personal consent');
+      return;
+    }
     await tab.goto(origin);
     const stamp=await tab.evaluate(()=>performance.timeOrigin);
     const remember=tab.getByRole('checkbox',{name:/Povoliť návrat po reštarte/});

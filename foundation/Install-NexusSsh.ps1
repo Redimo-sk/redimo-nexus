@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+﻿# SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
 [CmdletBinding()]
 param(
@@ -10,7 +10,9 @@ param(
     [string]$SshConfig,
     [string]$HostFingerprint,
     [switch]$NoBrowser,
-    [switch]$CheckOnly
+    [switch]$Personal,
+    [switch]$CheckOnly,
+    [string]$ApproveCard
 )
 $ErrorActionPreference='Stop'
 function Test-PrivateIPv4([string]$Value) {
@@ -32,11 +34,19 @@ if (!(Test-Path -LiteralPath $ssh -PathType Leaf) -or !(Test-Path -LiteralPath $
 $file=(Get-Item -LiteralPath $Archive).FullName
 if (!(Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Select a release ZIP file.'}
 $Sha256=$Sha256.ToLowerInvariant()
-$options=@('-4','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
-    '-o','PreferredAuthentications=publickey','-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
+$options=@('-4','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
+    '-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
     '-o','PermitLocalCommand=no','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none',
     '-o','ProxyJump=none','-o','ConnectTimeout=12')
 if ($SshConfig) {$options+=@('-F',(Get-Item -LiteralPath $SshConfig).FullName)}
+if ($Personal) {
+    if ($Admin -cne $Owner -or $Admin -eq 'root') {throw 'SSH_PERSONAL_OWNER'}
+    $options=@('-o','BatchMode=no','-o','PreferredAuthentications=password','-o','PasswordAuthentication=yes',
+               '-o','PubkeyAuthentication=no','-o','KbdInteractiveAuthentication=no','-o','NumberOfPasswordPrompts=2',
+               '-o','EscapeChar=none','-o','StdinNull=no')+$options
+} else {
+    $options=@('-o','BatchMode=yes','-o','PreferredAuthentications=publickey')+$options
+}
 $destination=$Admin+'@'+$Server
 $effective=@(& $ssh @options -T -G $destination)
 if ($LASTEXITCODE -ne 0) {throw 'Could not read the approved SSH profile.'}
@@ -59,6 +69,18 @@ try {
     $stream.Position=0
     $bundle=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$true)
     try {
+        if ($PSBoundParameters.ContainsKey('ApproveCard')) {
+            if ($CheckOnly -or $ApproveCard -cnotmatch '\ANEXUS-CARD/1 ([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}) ([a-f0-9]{64})\z') {
+                throw 'Invalid exact card approval.'
+            }
+            $requestId=$Matches[1]; $fingerprint=$Matches[2]
+            $manifest=$bundle.GetEntry('SHA256SUMS')
+            if (!$manifest -or $manifest.Length -gt 1MB) {throw 'Invalid release manifest.'}
+            $sha=[Security.Cryptography.SHA256]::Create()
+            $inputManifest=$manifest.Open()
+            try { $revision=([BitConverter]::ToString($sha.ComputeHash($inputManifest))).Replace('-','').ToLowerInvariant() }
+            finally {$inputManifest.Dispose();$sha.Dispose()}
+        }
         $entry=$bundle.GetEntry('ssh_install_stage.py')
         if (!$entry -or $entry.Length -gt 32768) {throw 'This release lacks the delegated SSH installer.'}
         $reader=[IO.StreamReader]::new($entry.Open(),[Text.Encoding]::UTF8)
@@ -79,6 +101,33 @@ if ($HostFingerprint) {
     $pinDirectory=New-NexusSshPinDirectory
     $options=@(Set-NexusSshPin $pinDirectory $address $Server $effective $HostFingerprint $bin)+$options
 }
+if ($Personal) {
+    . (Join-Path $PSScriptRoot 'NexusPersonalSsh.ps1')
+    if ($PSBoundParameters.ContainsKey('ApproveCard')) {
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {throw 'SSH_PERSONAL_CONSOLE'}
+        $env:SSH_ASKPASS_REQUIRE='never'
+        Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
+        $expected='/opt/redimo-nexus/releases/'+$revision
+        # The release directory may be private to root. Check the active slot and
+        # exec the fixed CLI under the same personal sudo invocation.
+        $approvalCheck=@'
+import os, sys
+from pathlib import Path
+slot, rid, fingerprint = sys.argv[1:]
+if Path("/opt/redimo-nexus/current").resolve(strict=True) != Path(slot):
+    raise SystemExit(1)
+exe="/usr/bin/python3"
+os.execv(exe, [exe, "-IB", slot + "/approve-first-device.py", "--request-id", rid, "--fingerprint", fingerprint])
+'@
+        $command='/usr/bin/sudo -- '+(ConvertTo-NexusPythonCommand $approvalCheck)+' '+$expected+' '+$requestId+' '+$fingerprint
+        Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,$command))
+        if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_CARD'}
+        Write-Output 'exact-card-approved'
+        return
+    }
+    $receipt=@(Invoke-NexusPersonalInstall)
+    if ($CheckOnly) {Write-Output 'Personal SSH access, host verification and sudo confirmed.';return}
+} else {
 $identity=@(& $ssh @options -n -T $destination '/usr/bin/id -u')
 if ($LASTEXITCODE -ne 0 -or $identity.Count -ne 1 -or $identity[0] -notmatch '^[0-9]+$') {
     throw 'SSH authentication or host verification failed. Check your own authorized identity and the approved host fingerprint.'
@@ -94,6 +143,19 @@ if ($cpuCheck) {
     if ($cpuExit -ne 0) {throw 'SSH_CPU_UNKNOWN'}
 }
 $elevate=if ($identity[0] -eq '0') {''} else {'/usr/bin/sudo -n '}
+if ($PSBoundParameters.ContainsKey('ApproveCard')) {
+    $expected='/opt/redimo-nexus/releases/'+$revision
+    $slot=@(& $ssh @options -n -T $destination '/usr/bin/readlink -e /opt/redimo-nexus/current')
+    if ($LASTEXITCODE -ne 0 -or $slot.Count -ne 1 -or $slot[0] -cne $expected) {
+        throw 'The verified release is not active on the selected server.'
+    }
+    # Bind this call to the previously verified immutable release path.
+    $command=$elevate+'/usr/bin/python3 -IB '+$expected+'/approve-first-device.py --request-id '+$requestId+' --fingerprint '+$fingerprint
+    $null=& $ssh @options -n -T $destination $command
+    if ($LASTEXITCODE -ne 0) {throw 'Exact card approval was not confirmed. Check grant, card and expiry.'}
+    Write-Output 'exact-card-approved'
+    return
+}
 # The check exercises exactly the interpreter used for installation without modifying the server.
 $test='import os,sys;sys.exit(0 if os.geteuid()==0 else 1)'
 $test | & $ssh @options -T $destination ($elevate+'/usr/bin/python3 -I -')
@@ -130,6 +192,7 @@ finally:os.close(fd)
 '@
     $cleanup | & $ssh @options -T $destination ("/usr/bin/python3 -I - "+$remote)
     if ($LASTEXITCODE -ne 0) {Write-Warning ('Could not remove the single upload directory '+$remote)}
+}
 }
  } finally {
     if ($pinDirectory) {

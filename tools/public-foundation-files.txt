@@ -4,6 +4,7 @@ ADDITIONAL-TERMS.md
 ARCHITEKTURA.md
 CC-BY-4.0.txt
 CC0-VCSL.txt
+Confirm-NexusCard.ps1
 Install-Nexus.vbs
 Install-NexusGui.ps1
 Install-NexusSsh.ps1
@@ -12,6 +13,7 @@ LAN.html
 LICENSE
 LanBrowserRelay.cs
 NOTICE
+NexusPersonalSsh.ps1
 NexusSshHostPin.ps1
 OFL-InstrumentSans.txt
 Open-Nexus.ps1
@@ -21,11 +23,14 @@ Open-NexusLan.ps1
 Open-NexusVault.vbs
 PRIPOJENIE.html
 README.md
+RedimoStudio.ico 805711a206fbb1c0a58ec8685b40e087d008e302ab5a0454b3dc6000ef889293
+RedimoStudioWindow.ps1
 SHA256SUMS
 START-PC.html
 START-VM.html
 START.html
 START.md
+Start-NexusPersonalConsole.ps1
 THEME-NOTICES.txt
 TRADEMARKS.md
 VAULT.html

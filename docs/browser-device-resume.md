@@ -6,6 +6,12 @@ Server overí osobný kód a podpis aktuálnej výzvy. V miestnej DB eviduje ver
 
 Po obnovení stránky, zatvorení karty, odpojení používateľa alebo vypršaní oprávnenia spáruj kartu novým osobným kódom. Pri opustení dokumentu aplikácia zahodí kľúč a pokúsi sa odvolať zodpovedajúce oprávnenie na serveri. Pri náhlom páde prehliadača oprávnenie na serveri vyprší najneskôr po ôsmich hodinách. Po skončení platnosti sa verejný záznam prestane používať a pri ďalšom zápise zariadenia sa vyčistí. **Odpojiť prehliadač** odvolá prístup prihlásenej karty. Príkaz `nexus-pripojit revoke` na osobnej konzole Ubuntu odvolá všetky karty vlastníka.
 
+## Prvá karta po poverenej inštalácii z Windows
+
+V karte ktorú otvoril inštalátor zvoľ **Skopírovať verejný údaj tejto karty**. V otvorenom inštalátore klikni na **Schváliť prvú kartu…** a údaj vlož cez Ctrl+V. Porovnaj značku v oboch oknách a pri zhode stlač **Značka sa zhoduje – schváliť**. Kartu ponechaj otvorenú. Po potvrdení serverom prehliadač preukáže vlastníctvo jej súkromného kľúča a zobrazí osobné rozhodnutie o riziku.
+
+Údaj obsahuje číslo konkrétnej krátkodobej žiadosti a celý odtlačok verejného kľúča. Pri inej značke alebo expirácii skopíruj aktuálny údaj zo správnej karty. Tento spôsob potrebuje už udelené správcovské oprávnenie na overenom SSH spojení a použiteľnú prvú žiadosť novej inštalácie. Pri jeho nedostupnosti môže vlastník použiť svoj osobný kód z Ubuntu.
+
 ## Hranice prevádzky a vydania
 
 - Pri zmene verejného certifikátu, vlastníka alebo inštancie je potrebné nové osobné párovanie. Platí to aj pri legitímnej obnove certifikátu s rovnakým DNS menom. Pri uzavretom trezore najprv obnov dostupnosť existujúceho dôveryhodného HTTPS podľa návodu k trezoru.

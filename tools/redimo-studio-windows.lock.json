@@ -1,0 +1,15 @@
+{
+  "sourceRevision": "4649b948dd37e86b56b628f402505ce282f58f53",
+  "library": "redimo-studio",
+  "component": "windows-forms",
+  "version": "1.0.0-rc.1",
+  "webBaseline": "1.0.0-rc.10",
+  "sourceArtwork": {
+    "path": "public/obraz/redimo-vyvoj/redimo-icon-512.png",
+    "sha256": "aaa9e632be2b35030fa767af85025759814ae48983c97ca81b28979c92346187"
+  },
+  "files": {
+    "RedimoStudioWindow.ps1": "c60747161370d4b44e8ff09fc2435a96b495503ba4ca2b6609e012865aecb8f0",
+    "RedimoStudio.ico": "805711a206fbb1c0a58ec8685b40e087d008e302ab5a0454b3dc6000ef889293"
+  }
+}

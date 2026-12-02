@@ -75,10 +75,24 @@ def main(socket_path):
             terms=req("/consent",key)[1]
             assert req('/consent',key,{**{k:terms[k] for k in ('version','sequence')},'decision':'accept'})[0]==200
             assert req(path,key)[1]==dict(revision=0,active=None,items=[],projects=[],versions=[])
+            assert req(path,obj={'op':'example'})[0]==403
+            sample=req(path,key,{'op':'example'})[1]
+            assert sample==req(path,key,{'op':'example'})[1]
+            assert req(path,key,dict(sample,op='preview'))[1]['proof']['references']==1
+            preview={k:v for k,v in first.items() if k not in ('revision','confirmed')}
+            preview['op']='preview'
+            assert req(path,obj=preview)[0]==403
+            code,plan=req(path,key,preview)
+            digest=hashlib.sha256(json.dumps(doc,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+            assert code==200 and plan['proof']==dict(content_sha256=digest,projects=4,references=242)
+            assert plan['revision']==0 and not plan['already_active']
+            assert req(path,key)[1]['versions']==[]
             for bad in [dict(first,pin="a"*64),dict(first,version="other"),dict(first,confirmed=False),payload(doc,extra=True),
                         payload(doc,oversized=True),payload(dict(doc,items=[dict(doc["items"][0],project="unknown")]))]:
                 assert req(path,key,bad)[0]==400
             code,ready=req(path,key,first);assert code==200 and ready["items"]==doc["items"] and ready["projects"]==doc["projects"]
+            assert ready['proof']==req(path,key)[1]['proof']==plan['proof']
+            assert req(path,key,preview)[1]['already_active']
             assert req(path,key,first)==(200,ready)
             second=payload(demo("2.0",2));assert req(path,key,second)[0]==409
             code,later=req(path,key,dict(second,revision=1));assert code==200 and len(later["versions"])==2
@@ -93,7 +107,23 @@ def main(socket_path):
             web.terminate();web.wait(10);web.stdout.close()
 
 
+def browser_fixture():
+    service=Path(__file__).resolve().parents[1]/'foundation/nexus.py'
+    with tempfile.TemporaryDirectory() as work:
+        web=subprocess.Popen([sys.executable,'-B',str(service),'--no-browser','--port','0','--data',work+'/db'],
+                             stdout=subprocess.PIPE,text=True)
+        try:
+            print(web.stdout.readline().strip().split()[-1],flush=True)
+            sys.stdin.readline()
+        finally:
+            web.terminate()
+            web.wait(10)
+
+
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--mariadb-socket")
-    main(p.parse_args().mariadb_socket)
+    p.add_argument("--browser-fixture",action="store_true")
+    args=p.parse_args()
+    if args.browser_fixture:browser_fixture()
+    else:main(args.mariadb_socket)

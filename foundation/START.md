@@ -136,9 +136,23 @@ Na vlastnom Windows otvor **Open-NexusVault.vbs**, keď panel **Trezor poverení
 
 Na notebooku otvor **Prieskumník** (Windows + E), nájdi overený ZIP vydania a zvoľ **Extrahovať všetko**. V rozbalenom priečinku dvakrát klikni na **Install-Nexus.vbs**. Pôvodný ZIP si ponechaj spolu s jeho SHA-256 získaným dôveryhodnou cestou. Ak máš otvorený online návod, rozbalený priečinok nájdeš na notebooku podľa miesta, ktoré si vybral pri extrakcii. V lokálnom návode môžeš tlačidlom **Zobraziť rozbalený priečinok vydania** otvoriť jeho obsah na novej karte. Ak prehliadač otvorenie obmedzí alebo ukáže len zoznam súborov, použi Prieskumník a dvojklik na **Install-Nexus.vbs**.
 
-- **Ubuntu má pripravené SSH.** V inštalačnom okne vyber pôvodný ZIP, zadaj očakávaný SHA-256 vydania, súkromnú IPv4 alebo schválený SSH alias, správcovský účet a meno osobného účtu vlastníka v Ubuntu. Na notebooku musí fungovať prihlasovanie tvojím kľúčom. Pri prvom spojení vlož do poľa **Odtlačok SSH z konzoly Ubuntu** údaj začínajúci `SHA256:`, ktorý vidíš na osobnej konzole servera. Pri už overenom serveri môžeš pole ponechať prázdne. Správcovský účet musí už mať oprávnenie root alebo schválené `sudo -n` pre inštaláciu. Osobné heslo vlastník správcovi neodovzdáva.
+- **Inštaluješ vlastný server.** Zvoľ osobnú inštaláciu. Vyber ZIP, vlož odtlačok vydania, súkromnú adresu servera a meno používateľa, ktoré si zvolil pri inštalácii Ubuntu. Počítač potrebuje službu SSH s povoleným prihlásením tvojím heslom a tvoj účet musí môcť použiť sudo. Pri prvom spojení vlož verejný **odtlačok SSH** z dôveryhodnej konzoly správneho Ubuntu. Na už overenom serveri môžeš toto pole ponechať prázdne. Stlač **Nainštalovať**.
+- V osobnom režime sa otvorí terminál pre prihlásenie. Počas overenia servera, prenosu súboru, inštalácie a prevzatia webovej adresy si OpenSSH postupne vypýta heslo Ubuntu. Pri bežnom priebehu to sú štyri prihlásenia cez SSH a jedno potvrdenie sudo. Pri písaní sa znaky hesla nezobrazujú. Počkaj, kým inštalátor otvorí prehliadač. Pri výpadku v poslednom kroku najskôr skontroluj na konzole Ubuntu, či je Nexus už nainštalovaný.
+- **Inštaluje poverený správca alebo agent.** Vypni osobnú inštaláciu, zadaj prihlasovacie meno svojho správcu a osobitne meno vlastníka Nexusu. Správca použije vlastný schválený SSH kľúč a už pridelené oprávnenie na inštaláciu cez root alebo sudo bez výzvy. Odovzdanie karty vlastníkovi nájdeš v kroku 4.
 - **Začínaš s prázdnou VM alebo PC/NB.** Najprv dokonči kroky 1 a 2 vrátane inštalácie Ubuntu. Ak nemáš pripravený správcovský SSH prístup, môžeš použiť miestnu konzolu Ubuntu a osobne potvrdiť `sudo` podľa postupu nižšie.
 - **Po inštalácii** sa na notebooku otvorí predvolený prehliadač Windows alebo osobitne zvolený Chrome. Spáruj kartu na notebooku podľa kroku 4. Poverený správca môže schváliť konkrétnu žiadosť tejto karty. Súhlas s rizikom a prihlásenie svojho účtu ChatGPT potvrdzuješ osobne.
+
+### Kde v Ubuntu nájdem meno, adresu a odtlačok
+
+Otvor obrazovku **už nainštalovaného Ubuntu**. Pri VM je to jej vlastná konzola v Proxmoxe, pri PC alebo notebooku jeho obrazovka. Prihlás sa osobným menom, ktoré si vytvoril v Ubuntu. Nasledujúce tri príkazy zadaj po jednom. Sú dostupné aj pred skopírovaním Nexusu na server.
+
+```sh
+whoami
+hostname -I
+ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Prvý riadok ti dá používateľské meno. Z druhého vyber adresu Ubuntu v rovnakej súkromnej sieti ako notebook. V poslednom výpise odčítaj iba celý údaj začínajúci `SHA256:` a končiaci pred medzerou. To je verejný odtlačok **servera SSH** pre inštalačné okno. Odtlačok ZIP-u nájdeš osobitne pri vydaní. Ak Ubuntu verejný súbor nenájde alebo zobrazuje viac neznámych sietí, pokračuj miestnym spôsobom v nasledujúcej časti. Pri predvolenom osobnom režime má byť v Ubuntu nainštalovaný OpenSSH server a povolené prihlásenie heslom. Pri importe vlastného SSH kľúča môže inštalátor Ubuntu prihlásenie heslom vypnúť. [Obrazovky inštalácie Ubuntu Server](https://canonical-subiquity.readthedocs-hosted.com/en/latest/tutorial/screen-by-screen.html#ssh)
 
 ### Inštalácia priamo v konzole Ubuntu
 
@@ -208,6 +222,8 @@ Ak SSH odmietne identitu, hostiteľ sa zmenil alebo `sudo -n` chýba, správca n
 
 Agent použije správu servera, ktorú mu vlastník pridelil už na vytvorenie VM alebo na inštaláciu Ubuntu. Na novom serveri overí kanonický odtlačok ZIP-u, spustí štandardný inštalátor pre zvoleného osobného vlastníka a skontroluje verejný spojovací údaj. Na notebooku vlastníka otvorí toto vydanie v prehliadači cez `Open-Nexus.vbs`. Verejný údaj môže preniesť cez overený správcovský kanál.
 
+Po úspešnej inštalácii z Windows nechaj inštalátor otvorený. Na novej karte klikni na **Skopírovať verejný údaj tejto karty**. V okne inštalátora otvor **Schváliť prvú kartu**, vlož údaj, porovnaj značky v oboch oknách a potvrď zhodu. V osobnom režime potvrdíš prístup ešte raz v natívnom okne OpenSSH a sudo. Pri úspechu sa pôvodná karta sama prepne na osobný súhlas. Pri vypršaní požiadaj o novú žiadosť v tej istej karte. Nainštalovaný server môže ďalej bežať.
+
 Na obrazovke **Spárovanie cez správcu** vznikne žiadosť s číslom a odtlačkom. Agent prečíta oba údaje priamo z tejto konkrétnej karty na notebooku a porovná ich pri pridelení na správnej VM. V overenej správcovskej relácii na Ubuntu použije `sudo python3 -IB /opt/redimo-nexus/current/approve-first-device.py --request-id CISLO --fingerprint ODTLACOK`. Pri práci pod root vynechá sudo. Príkaz schvaľuje jediné zariadenie. Súkromnú časť kľúča vytvorí a použije prehliadač vo svojej pamäti. Nezatváraj ani neobnovuj kartu počas párovania. Ak päť minút uplynie, v tej istej karte vyžiadaj novú žiadosť a over oba nové údaje.
 
 Po spárovaní sa karta sama prepne na **Pred vstupom do Nexusu**. Osobný súhlas a autorizáciu súkromného predplatného vykoná vlastník. Možnosť prvotného poverenia je dostupná počas prvých 24 hodín od vytvorenia novej databázy. Po prvom úspešnom pridelení alebo osobnom rozhodnutí sa možnosť prvotného poverenia uzavrie. Pracovná relácia prehliadača platí najviac osem hodín a po reštarte služby treba znovu overiť prístup. Pri neskoršom prihlásení môže vlastník použiť svoje osobné SSH spojenie alebo miestnu konzolu podľa nasledujúceho postupu.
@@ -240,8 +256,9 @@ Kliknutím na notu zapneš generovanú hudbu. Počas práce reaguje na kliknutia
 Po inštalácii je **Dizajnový katalóg** vypnutý a prázdny. Vlastník ho môže zapnúť po otvorení konzoly. Potrebuje ZIP a nezávislé potvrdenie schválenej verzie a jej odtlačku SHA-256, napríklad od správcu vydania cez už overený kanál. Údaj uvedený iba v samotnom ZIP-e nestačí na overenie pôvodu.
 
 1. Na notebooku porovnaj odtlačok celého ZIP-u so schválenou hodnotou. Vo Windows otvor v priečinku s archívom PowerShell a spusti `Get-FileHash -Algorithm SHA256 -LiteralPath .\katalog.zip` s vlastným názvom súboru. V Ubuntu použi `sha256sum katalog.zip`. Porovnaj všetkých 64 znakov. Ak sa líšia, import zastav.
-2. V menu otvor **Dizajnový katalóg**, vyber ZIP, zadaj schválenú verziu a jej SHA-256 malými písmenami. Zaškrtni súhlas a stlač **Importovať a aktivovať**. Skontroluj zobrazenú verziu, počet položiek a názvy projektov.
-3. Na návrat zvoľ predchádzajúcu uloženú verziu v časti **Zmeniť aktívnu verziu**. Ak katalóg nechceš používať, vyber **Vypnuté**. Potvrď voľbu a stlač **Použiť výber**. Uložené verzie zostanú v miestnej databáze.
+2. V menu otvor **Dizajnový katalóg**, vyber ZIP, zadaj schválenú verziu a jej SHA-256 malými písmenami. Pre samostatnú skúšku na čistej inštalácii môžeš namiesto súboru stlačiť **Použiť vymyslený príklad**. Ukážka obsahuje jeden projekt a jednu položku.
+3. Stlač **Skontrolovať bez uloženia**. Náhľad spočíta projekty, overí väzbu každej položky na projekt a vypočíta SHA-256 obsahu. Po kontrole zaškrtni súhlas a stlač **Importovať a aktivovať**. Porovnaj odtlačok uloženého obsahu s náhľadom. Zopakovaním toho istého ZIP-u nevzniknú ďalšie položky.
+4. Na návrat zvoľ predchádzajúcu uloženú verziu v časti **Zmeniť aktívnu verziu**. Ak katalóg nechceš používať, vyber **Vypnuté**. Potvrď voľbu a stlač **Použiť výber**. Uložené verzie zostanú v miestnej databáze.
 
 ### Nové vydania v upozorneniach
 

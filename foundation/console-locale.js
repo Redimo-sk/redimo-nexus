@@ -51,16 +51,17 @@ function update(node,attribute,current,set) {
   if(source!==displayed || prior) records.set(attribute,{source,displayed});
   if(displayed!==current) set(displayed);
 }
-const excluded='[data-user-content],[translate="no"],script,style,svg,textarea,input,pre,code';
+const excluded='[data-user-content],[translate="no"],script,style,svg,pre,code';
 function localize(node) {
   if(node.nodeType===Node.TEXT_NODE) {
-    if(node.parentElement && !node.parentElement.closest(excluded)) update(node,'text',node.data,t=>{node.data=t;});
+    if(node.parentElement && !node.parentElement.closest(excluded+",textarea,input")) update(node,'text',node.data,t=>{node.data=t;});
     return;
   }
   if(!(node instanceof Element) || node.closest(excluded)) return;
   if(node.tagName==='OPTGROUP')update(node,'label',node.label,value=>{node.label=value;});
   for(const name of attributes) if(node.hasAttribute(name))
     update(node,name,node.getAttribute(name),value=>node.setAttribute(name,value));
+  if(node.matches("textarea,input")) return;
   for(const child of node.childNodes) localize(child);
 }
 const observer=new MutationObserver(changes=>{

@@ -361,6 +361,13 @@
   "Over na serveri, či beží služba trezoru. Potom obnov stav.": "Ellenőrizd a szerveren, hogy fut-e a tároló szolgáltatása, majd frissítsd az állapotot.",
   "Stav sa nepodarilo overiť": "Az állapot nem ellenőrizhető",
   "Over pripojenie k Nexusu a obnov stav.": "Ellenőrizd a Nexus-kapcsolatot, majd frissítsd az állapotot.",
+  "Použiť vymyslený príklad": "Kitalált példa használata",
+  "Skontrolovať bez uloženia": "Ellenőrzés mentés nélkül",
+  "Overené odkazy položiek": "Ellenőrzött elemhivatkozások",
+  "SHA-256 uloženého obsahu": "A tárolt tartalom SHA-256 értéke",
+  "SHA-256 obsahu": "A tartalom SHA-256 értéke",
+  "Táto verzia je už aktívna.": "Ez a verzió már aktív.",
+  "Obsah v databáze sa nezhoduje s náhľadom. Skontroluj aktívnu verziu.": "A tárolt tartalom eltér az előnézettől. Ellenőrizze az aktív verziót.",
   "Dizajnový katalóg": "Dizájnkatalógus",
   "Katalóg sa nepodarilo otvoriť.": "A katalógust nem sikerült megnyitni.",
   "Katalóg sa nepodarilo načítať.": "A katalógust nem sikerült betölteni.",
@@ -460,5 +467,10 @@
   "Over pripojenie znova.": "Ellenőrizd újra a kapcsolatot.",
   "Overené pripojenie sa zmenilo.": "Az ellenőrzött kapcsolat megváltozott.",
   "Otvor pripojenie znova.": "Nyisd meg újra a kapcsolatot.",
-  "Server nepotvrdil prístup.": "A kiszolgáló nem erősítette meg a hozzáférést."
+  "Server nepotvrdil prístup.": "A kiszolgáló nem erősítette meg a hozzáférést.",
+  "Skopírovať verejný údaj tejto karty": "A lap nyilvános párosítási adatainak másolása",
+  "Verejný údaj tejto karty": "A lap nyilvános párosítási adatai",
+  "Údaj je skopírovaný. Vráť sa do inštalátora, otvor Schváliť prvú kartu a vlož údaj.": "Az adatok a vágólapra kerültek. Térj vissza a telepítőbe, nyisd meg az első lap jóváhagyását, és illeszd be az adatokat.",
+  "Stlač Ctrl+C a vlož označený verejný údaj do inštalátora.": "Nyomd meg a Ctrl+C billentyűket, és illeszd be a kijelölt nyilvános adatokat a telepítőbe.",
+  "Porovnávacia značka karty:": "A lap ellenőrzőkódja:"
 }
