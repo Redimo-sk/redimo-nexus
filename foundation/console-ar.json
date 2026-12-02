@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "الإقران بموافقة المسؤول",
   "Číslo žiadosti": "معرّف الطلب",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "بصمة المفتاح العام للمتصفح (SHA-256)",
-  "Vytvoriť novú žiadosť": "إنشاء طلب جديد"
+  "Vytvoriť novú žiadosť": "إنشاء طلب جديد",
+  "Vyber spôsob pripojenia": "اختر طريقة الاتصال",
+  "Pripojenie manažéra k Nexusu": "ربط مدير بمنصة Nexus",
+  "Samostatné použitie u poskytovateľa": "الاستخدام بشكل منفصل لدى المزوّد",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "السماح بإعادة الاتصال بعد إعادة التشغيل في علامة التبويب المفتوحة هذه فقط",
+  "Overuje sa pripojenie tejto karty.": "جارٍ التحقق من اتصال علامة التبويب هذه.",
+  "Over pripojenie znova.": "تحقق من الاتصال مجددًا.",
+  "Overené pripojenie sa zmenilo.": "تغيّر الاتصال الذي تم التحقق منه.",
+  "Otvor pripojenie znova.": "افتح الاتصال مجددًا.",
+  "Server nepotvrdil prístup.": "لم يؤكد الخادم صلاحية الوصول."
 }

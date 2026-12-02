@@ -35,5 +35,5 @@
 }
 html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas); }
 @media print {
-  html .rd-text-underlay, html[data-theme=hc] .rd-text-underlay { background: none; padding: 0; }
+  html .rd-text-underlay, html[data-theme=hc] .rd-text-underlay { background: none; padding: 0; color: #000; }
 }

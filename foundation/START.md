@@ -18,11 +18,13 @@ Odkazy na ďalšie časti návodu a Nexusu zostanú v tejto karte. Web výrobcu 
 
 **Ako otvoriť návod.** Pri stiahnutom ZIP-e vyber **Extrahovať všetko**, otvor rozbalený priečinok a dvojklikom otvor **START.html**. Návod si môžeš otvoriť aj na druhom počítači alebo telefóne, aby si ho videl počas reštartovania servera.
 
-**Čo si priprav.** Potrebuješ server alebo vyhradený počítač s procesorom Intel alebo AMD x86-64, napájanie, sieťový kábel alebo funkčnú spravovanú sieť, internet na stiahnutie programov a dôveryhodný ZIP Nexusu. Pre prvú malú inštaláciu môžeš vychádzať zo zostavy so 4 procesorovými jadrami, 4 GiB pamäte a 128 GiB disku. Je to východisko pre skúšku jedného uzla. Veľkosť dát, indexovanie a lokálne diktovanie ovplyvňujú potrebnú kapacitu.
+**Čo si priprav.** Potrebuješ server alebo vyhradený počítač s procesorom Intel alebo AMD, ktorý podporuje x86-64-v2 pre vektorové vyhľadávanie, napájanie, sieťový kábel alebo funkčnú spravovanú sieť, internet na stiahnutie programov a dôveryhodný ZIP Nexusu. Pre prvú malú inštaláciu môžeš vychádzať zo zostavy so 4 procesorovými jadrami, 4 GiB pamäte a 128 GiB disku. Je to východisko pre skúšku jedného uzla. Veľkosť dát, indexovanie a lokálne diktovanie ovplyvňujú potrebnú kapacitu.
 
 [Ako otvoriť Nexus z notebooku](START-VM.html#4-otvor-nexus-na-nb-pc) · [Voliteľné prihlásenie správcu cez SSH](KLUCE.html)
 
 **Kde skončíš.** Na Ubuntu pobežia databáza MariaDB, miestny trezor OpenBao, textové vyhľadávanie Qdrant a konzola Nexus. V prehliadači na svojom počítači si vyberieš manažérov, počet uzlov a nový projekt alebo prípravu migrácie. Na prvú skúšku stačí prázdny projekt. Prihlásenie k platenému účtu môžeš odložiť.
+
+**Koľko to stojí?** Redimo Nexus si môžeš stiahnuť a používať bez licenčného poplatku. Server a prípadnú prevádzku v cloude si zabezpečuješ sám. Pri pripájaní manažéra uvidíš, či používa predplatné alebo API. Spotrebu API účtuje poskytovateľ podľa tvojho účtu. Aj krátke overenie modelu môže byť spoplatnené.
 
 ## Ak tým poveruješ agenta
 
@@ -62,7 +64,7 @@ Agent si vyžiada výber VM alebo fyzického počítača, názov zariadenia, spr
 
 1. Na vyhradenom x86-64 stroji skontroluj v nastavení firmvéru zapnutú hardvérovú virtualizáciu Intel VT-x alebo AMD-V. Z oficiálnej stránky Proxmox stiahni inštalačné ISO, porovnaj SHA-256 s údajom vydavateľa a priprav samostatné štartovacie USB. Pri zápise obrazu Proxmox v Rufuse vyber režim DD, ak ho ponúkne. Spusť z USB grafický inštalátor Proxmox VE. Pred potvrdením skontroluj fyzický disk, ktorý sa prepíše. Nastav časové pásmo, heslo správcu a správny sieťový adaptér, názov hostiteľa, stabilnú správcovskú IP, bránu a DNS podľa svojej siete. Po reštarte otvor na NB/PC adresu z konzoly hostiteľa (štandardne HTTPS na porte 8006), over identitu servera a prihlás sa. Na existujúcom spoločnom hostiteľovi použije agent pridelený účet s právom vytvoriť konkrétnu VM. [Príprava hostiteľa Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/get-started)
 2. Vo webovej správe vyber uzol, na ktorom má VM bežať. Skontroluj voľnú RAM, disk a privátnu sieť. Vyber úložisko podporujúce **ISO Images → Upload** a nahraj overené **Ubuntu Server** ISO. Na disk VM vyber úložisko podporujúce obrazy diskov; môže byť iné než úložisko ISO.
-3. Klikni **Create VM**. Na karte **General** zadaj voľné VM ID a názov, napríklad `nexus-pilot`. Na **OS** vyber nahraté Ubuntu ISO a typ Linux. Na **System** pre prvú skúšku ponechaj kompatibilné predvolené hodnoty. Na **Disks** vytvor nový virtuálny disk. Ako úvodné dimenzovanie pilotnej konzoly použi **128 GiB disku, 4 virtuálne CPU a 4096 MiB RAM**; import dát a indexovanie budú vyžadovať vlastné meranie. Na **Network** vyber bridge vedúci do schválenej siete a prípadný VLAN tag podľa správcu.
+3. Klikni **Create VM**. Na karte **General** zadaj voľné VM ID a názov, napríklad `nexus-pilot`. Na **OS** vyber nahraté Ubuntu ISO a typ Linux. Na **System** pre prvú skúšku ponechaj kompatibilné predvolené hodnoty. Na **Disks** vytvor nový virtuálny disk. Na **CPU → Type** vyber **x86-64-v2-AES**, ak ho hostiteľ podporuje. Pri už vytvorenej VM zmeníš typ po jej vypnutí cez **Hardvér → Procesory**. Potom ju znova spusti. Inštalátor si schopnosti procesora v Ubuntu overí pred zmenami. Ako úvodné dimenzovanie pilotnej konzoly použi **128 GiB disku, 4 virtuálne CPU a 4096 MiB RAM**; import dát a indexovanie budú vyžadovať vlastné meranie. Na **Network** vyber bridge vedúci do schválenej siete a prípadný VLAN tag podľa správcu.
 4. Na **Confirm** over, že VM má iba nový virtuálny disk. Zdieľané priečinky a priame pripojenie fyzického disku sprístupňujú údaje z hostiteľa. Pre prvú skúšku ich nechaj odpojené. Porovnaj uzol, VM ID, úložisko, veľkosť a sieť s dohodnutým cieľom. Dokonči vytvorenie. Vyber VM → **Start** → **Console**. Prvým výsledkom má byť inštalátor Ubuntu. Ak sa neotvorí, skontroluj pripojené ISO a **Options → Boot Order**. Pokračuj krokom 2 nižšie. Agent zaznamená VM ID a umiestnenie disku pre prípad obnovy.
 
 ## 1B. Ubuntu priamo na fyzickom PC/NB
@@ -134,16 +136,30 @@ Na vlastnom Windows otvor **Open-NexusVault.vbs**, keď panel **Trezor poverení
 
 Na notebooku otvor **Prieskumník** (Windows + E), nájdi overený ZIP vydania a zvoľ **Extrahovať všetko**. V rozbalenom priečinku dvakrát klikni na **Install-Nexus.vbs**. Pôvodný ZIP si ponechaj spolu s jeho SHA-256 získaným dôveryhodnou cestou. Ak máš otvorený online návod, rozbalený priečinok nájdeš na notebooku podľa miesta, ktoré si vybral pri extrakcii. V lokálnom návode môžeš tlačidlom **Zobraziť rozbalený priečinok vydania** otvoriť jeho obsah na novej karte. Ak prehliadač otvorenie obmedzí alebo ukáže len zoznam súborov, použi Prieskumník a dvojklik na **Install-Nexus.vbs**.
 
-- **Ubuntu má pripravené SSH.** V inštalačnom okne vyber pôvodný ZIP, zadaj očakávaný SHA-256 vydania, súkromnú IPv4 alebo schválený SSH alias, správcovský účet a meno osobného účtu vlastníka v Ubuntu. Na notebooku musí fungovať prihlasovanie kľúčom s overeným odtlačkom hostiteľa. Správcovský účet musí už mať oprávnenie root alebo schválené `sudo -n` pre inštaláciu. Osobné heslo vlastník správcovi neodovzdáva.
+- **Ubuntu má pripravené SSH.** V inštalačnom okne vyber pôvodný ZIP, zadaj očakávaný SHA-256 vydania, súkromnú IPv4 alebo schválený SSH alias, správcovský účet a meno osobného účtu vlastníka v Ubuntu. Na notebooku musí fungovať prihlasovanie tvojím kľúčom. Pri prvom spojení vlož do poľa **Odtlačok SSH z konzoly Ubuntu** údaj začínajúci `SHA256:`, ktorý vidíš na osobnej konzole servera. Pri už overenom serveri môžeš pole ponechať prázdne. Správcovský účet musí už mať oprávnenie root alebo schválené `sudo -n` pre inštaláciu. Osobné heslo vlastník správcovi neodovzdáva.
 - **Začínaš s prázdnou VM alebo PC/NB.** Najprv dokonči kroky 1 a 2 vrátane inštalácie Ubuntu. Ak nemáš pripravený správcovský SSH prístup, môžeš použiť miestnu konzolu Ubuntu a osobne potvrdiť `sudo` podľa postupu nižšie.
 - **Po inštalácii** sa na notebooku otvorí predvolený prehliadač Windows alebo osobitne zvolený Chrome. Spáruj kartu na notebooku podľa kroku 4. Poverený správca môže schváliť konkrétnu žiadosť tejto karty. Súhlas s rizikom a prihlásenie svojho účtu ChatGPT potvrdzuješ osobne.
 
 ### Inštalácia priamo v konzole Ubuntu
 
+**Prvá inštalácia bez SSH kľúča.** Prihlás sa osobným menom z inštalácie Ubuntu na obrazovke PC/NB alebo v konzole konkrétnej VM. Potrebuješ bežné oprávnenie svojho účtu použiť sudo s vlastným heslom. SSH kľúč aj vzdialeného správcu môžeš riešiť neskôr. Na Windows po tejto miestnej inštalácii použiješ spúšťač na otvorenie už bežiaceho Nexusu.
+
 Na notebooku nechaj rozbalenú kópiu vydania so spúšťačom **Open-Nexus.vbs**. Ten istý overený ZIP ulož na Ubuntu do domovského priečinka vlastníka pod názvom `nexus-foundation.zip`. Vyber si dostupný spôsob prenosu.
 
 - Pri distribúcii cez HTTPS môžeš súbor stiahnuť na Ubuntu z dôveryhodnej adresy konkrétneho vydania. V konzole spusti `read -r -p 'HTTPS adresa ZIP-u vydania: ' release_url`, vlož distribučnú adresu a potom spusti `curl --fail --location --proto '=https' --proto-redir '=https' --output ~/nexus-foundation.zip "$release_url"`. Pomocou `sha256sum ~/nexus-foundation.zip` porovnaj celý odtlačok s hodnotou, ktorú vydavateľ oznámil dôveryhodnou cestou.
-- Pri offline prenose použi schválené médium s overeným ZIP-om. Po jeho pripojení len na čítanie skopíruj súbor do domovského priečinka vlastníka a porovnaj odtlačok rovnakým spôsobom. Pri VM môže správca pripojiť virtuálne médium.
+- Pre prenos bez SSH ulož ZIP na USB pod názvom `nexus-foundation.zip`. V Ubuntu pomocou `lsblk -o NAME,SIZE,LABEL,FSTYPE,MOUNTPOINTS` nájdi vložené médium podľa názvu a kapacity. Na VM môže správca rovnaký súbor pripojiť ako virtuálne médium. Ak je médium pripojené, skopíruj ZIP z jeho uvedeného priečinka. Ak ešte pripojené nie je, nasledujúce príkazy spusti **po jednom**. Na výzvu zadaj cestu oddielu daného média, napríklad `/dev/sdb1`, alebo zariadenie vloženého virtuálneho CD, napríklad `/dev/sr0`. Pri chybe ďalej nepokračuj.
+
+  ```sh
+  read -r -p 'Oddiel USB alebo virtuálne CD: ' medium
+  ciel=$(mktemp -d)
+  sudo mount -o ro,nosuid,nodev,noexec -- "$medium" "$ciel"
+  cp -- "$ciel/nexus-foundation.zip" ~/nexus-foundation.zip
+  sudo umount -- "$ciel"
+  rmdir -- "$ciel"
+  sha256sum ~/nexus-foundation.zip
+  ```
+
+  Pred rozbalením porovnaj všetkých 64 znakov SHA-256 s údajom vydavateľa získaným dôveryhodnou cestou. ZIP aj návod môžeš preniesť bez internetu. Prvý štart čistého Ubuntu si počas inštalácie sťahuje systémové balíky a programy.
 - Ak už máš schválený prístup SSH, na notebooku v priečinku s archívom použi `scp nexus-foundation.zip jana@nexus:~/`. Nahraď meno a adresu svojimi údajmi.
 
 Teraz už píšeš do konzoly Ubuntu na serveri. Zadaj nasledujúce príkazy. Pri `sudo` zadávaš heslo svojho účtu Ubuntu. Počas písania hesla obrazovka nezobrazuje znaky.
@@ -155,7 +171,9 @@ bash setup-ubuntu.sh --check
 bash instalovat.sh
 ```
 
-Pomocník `bash instalovat.sh` sa spúšťa pod tvojím bežným menom na miestnej konzole. Vyžiada si osobné potvrdenie pre `sudo bash setup-ubuntu.sh`. Po dokončení sa vráti k tvojmu účtu a môže rovno zobraziť jednorazový kód. Pri priamom spustení `sudo bash setup-ubuntu.sh` sa po inštalácii odhlás a znova osobne prihlás do Ubuntu.
+Ak potrebuješ údaje pre voliteľné SSH vo Windows, z rozbaleného vydania spusti `bash instalovat.sh --identita-servera`. Na osobnej obrazovke uvidíš názov servera, svoje prihlasovacie meno a pri jednoznačne určenej sieti súkromnú IPv4. Ak SSH beží s predvoleným kľúčom ED25519 na porte 22, uvidíš aj jeho verejný odtlačok `SHA256:…`. Porovnaj ho s odtlačkom rovnakého typu na notebooku. Odtlačok SSH slúži na overenie servera pri správe cez SSH. Pre spúšťač prehliadača použi samostatný celý údaj začínajúci `https://`.
+
+Pomocník `bash instalovat.sh` sa spúšťa pod tvojím bežným menom na miestnej konzole. Vyžiada si osobné potvrdenie pre `sudo bash setup-ubuntu.sh`. Po dokončení sa vráti k tvojmu účtu, zobrazí verejné údaje servera a pri prvom spustení cez LAN ponúkne päťminútový párovací kód na osobnej konzole. Na notebooku otvor **Open-Nexus.vbs**, použi potvrdenú HTTPS adresu z Ubuntu a do párovacieho formulára prepíš kód. Ak vyprší, zadaj na osobnej konzole Ubuntu `nexus-pripojit`. Potom v prehliadači osobne rozhodni o upozornení na riziko a pokračuj sprievodcom. Pri priamom spustení `sudo bash setup-ubuntu.sh` sa po inštalácii odhlás a znova osobne prihlás do Ubuntu.
 
 Inštalátor vytvorí vyhradený servisný účet, priradí vlastníctvo tvojmu osobnému účtu a spustí databázu aj služby. Na čistej inštalácii predvolene pripraví **HTTPS v súkromnej LAN**. Na dôveryhodnej konzole Ubuntu si odčítaj celý spojovací údaj v tvare `https://IP:8443/#sha256=…`. Použi skutočný výpis vrátane všetkých 64 znakov odtlačku. NB/PC musí mať spojenie so schválenou privátnou sieťou servera. Ak sa zobrazí viac možných sieťových rozhraní alebo inštalátor nevypíše potvrdenú adresu, skontroluj správnu privátnu adresu VM alebo PC so správcom.
 
@@ -171,7 +189,7 @@ Pri automatizovanej inštalácii môže poverený agent použiť vlastné schvá
 
 ### Inštalácia zo správcovského notebooku cez SSH
 
-Ak správca alebo poverený agent už má vlastný administrátorský SSH prístup do čistého Ubuntu 24.04, môže z notebooku nainštalovať Nexus na server pre určeného používateľa. Priprav skutočný osobný účet vlastníka v Ubuntu, dôveryhodný ZIP vydania a jeho SHA-256 získaný nezávisle od ZIP-u. Otvor PowerShell v rozbalenom vydaní na Windows. Použi vlastný účet správcu a známu privátnu IPv4 alebo už overený SSH alias s privátnou IPv4 v nastavení `HostName`. Odtlačok hostiteľa musí byť vopred overený v OpenSSH na notebooku. Pri aliasoch platia aj nastavenia portu, konkrétnej identity a SSH agenta.
+Ak správca alebo poverený agent už má vlastný administrátorský SSH prístup do čistého Ubuntu 24.04, môže z notebooku nainštalovať Nexus na server pre určeného používateľa. Priprav skutočný osobný účet vlastníka v Ubuntu, dôveryhodný ZIP vydania a jeho SHA-256 získaný nezávisle od ZIP-u. Otvor PowerShell v rozbalenom vydaní na Windows. Použi vlastný účet správcu a známu privátnu IPv4 alebo už overený SSH alias s privátnou IPv4 v nastavení `HostName`. Použi už overený záznam servera v OpenSSH alebo pridaj do príkazu parameter `-HostFingerprint` s celým odtlačkom z konzoly Ubuntu. Pri aliasoch platia aj nastavenia portu, konkrétnej identity a SSH agenta.
 
 ```powershell
 $release = Read-Host 'Cesta k overenému ZIP-u tohto vydania'
@@ -203,7 +221,7 @@ Po spárovaní sa karta sama prepne na **Pred vstupom do Nexusu**. Osobný súhl
 
 **Ak pomocník hlási iný odtlačok**, otvor dôveryhodnú konzolu pôvodného Ubuntu a over aktuálny spojovací údaj. Pri dočasnom certifikáte ho po reštarte môže byť potrebné zadať znova. Pri výstrahe prehliadača o nedôveryhodnom certifikáte ukonči pokus. Použi spojovací údaj overený pomocníkom alebo správcom nasadený dôveryhodný certifikát.
 
-**Vlastný dôveryhodný certifikát.** Správca môže pre súkromnú LAN nastaviť certifikát vystavený presne pre meno alebo IP adresu servera, verejný reťazec certifikátov a odkaz na súkromný TLS kľúč v lokálnom trezore. Notebook musí dôverovať vydávajúcej autorite. Pri konfigurácii použije správca nástroj `/opt/redimo-nexus/current/lan_tls_setup.py` s voľbami `configure IP SIET/CIDR --hostname MENO --cert VEREJNY-RETAZEC.pem --key-ref ODKAZ-V-TREZORE`. Zástupné hodnoty nahradí údajmi svojej siete. Po povolenom reštarte služby overí živú adresu a odtlačok cez `sudo python3 /opt/redimo-nexus/current/lan_tls_setup.py status`. Na notebooku potom otvor v prehliadači priamo potvrdenú adresu `https://MENO:8443/` podľa certifikátu. Po overení spojenia pokračuj osobným kódom z kroku 2. Pri zatvorení pracovnej karty reláciu znovu otvor podľa stavu prístupu. Tlačidlom **Odpojiť prehliadač** ukončíš jeho vlastnícku reláciu.
+**Vlastný dôveryhodný certifikát.** Správca môže pre súkromnú LAN nastaviť certifikát vystavený presne pre meno alebo IP adresu servera, verejný reťazec certifikátov a odkaz na súkromný TLS kľúč v lokálnom trezore. Notebook musí dôverovať vydávajúcej autorite. Pri konfigurácii použije správca nástroj `/opt/redimo-nexus/current/lan_tls_setup.py` s voľbami `configure IP SIET/CIDR --hostname MENO --cert VEREJNY-RETAZEC.pem --key-ref ODKAZ-V-TREZORE`. Zástupné hodnoty nahradí údajmi svojej siete. Po povolenom reštarte služby overí živú adresu a odtlačok cez `sudo python3 /opt/redimo-nexus/current/lan_tls_setup.py status`. Na notebooku potom otvor v prehliadači priamo potvrdenú adresu `https://MENO:8443/` podľa certifikátu. Po overení spojenia pokračuj osobným kódom z kroku 2. Pri vyhradenom mene a dôveryhodnom certifikáte môžeš pri zadávaní kódu zaškrtnúť **Povoliť návrat po reštarte iba v tejto otvorenej karte**. Ak služba reštartuje s tým istým certifikátom, karta overí spojenie znova. Táto možnosť platí najviac osem hodín od spárovania. Po stlačení F5, zatvorení karty, odpojení alebo zmene certifikátu potrebuješ nový osobný kód. Pri spojení cez spúšťač s dočasným certifikátom si po reštarte z konzoly over nový spojovací údaj. Tlačidlom **Odpojiť prehliadač** ukončíš jeho vlastnícku reláciu.
 
 ### Voliteľná správa cez SSH
 

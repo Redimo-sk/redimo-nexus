@@ -42,8 +42,8 @@ $base=Join-Path ([IO.Path]::GetTempPath()) "nexus-install-gui-$id"
 try {
     Copy-Item (Join-Path $PSScriptRoot '../foundation/Install-NexusGui.ps1') $base
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
-param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[switch]`$NoBrowser)
-if (!`$NoBrowser -or `$Owner -ne 'owner') {throw 'invalid handoff'}
+param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser)
+if (!`$NoBrowser -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'invalid handoff'}
 Add-Content -LiteralPath (Join-Path `$PSScriptRoot 'calls') 'started'
 Start-Sleep -Milliseconds 500
 if (`$Admin -eq 'denied') {throw 'The delegated account requires preauthorized sudo -n for this installer.'}
@@ -69,20 +69,20 @@ function Open-NexusPage([string]`$Url) {
             $test.Ticks++
             if ($test.Ticks -gt 250) {throw 'Dialog timeout'}
             $table=$window.Controls[0]
-            $action=$table.GetControlFromPosition(0,7)
-            $status=$table.GetControlFromPosition(0,6)
+            $action=$table.GetControlFromPosition(0,8)
+            $status=$table.GetControlFromPosition(0,7)
             if ($test.Phase -eq 0) {
-                $values=@($zip,('a'*64),'fixture','denied','owner')
-                for ($i=0;$i -lt 5;$i++) {$table.GetControlFromPosition(1,$i).Text=$values[$i]}
+                $values=@($zip,('a'*64),'fixture',('SHA256:'+('A'*43)),'denied','owner')
+                for ($i=0;$i -lt 6;$i++) {$table.GetControlFromPosition(1,$i).Text=$values[$i]}
                 $action.PerformClick()
                 if ($status.Text -notmatch 'SHA-256' -or (Test-Path (Join-Path $base 'calls'))) {throw 'Hash confirmation missing'}
-                $table.GetControlFromPosition(0,5).Checked=$true
+                $table.GetControlFromPosition(0,6).Checked=$true
                 $action.PerformClick(); $action.PerformClick()
                 $test.Phase=1
             } elseif (!$action.Enabled) {$test.Mid++}
             elseif ($test.Phase -eq 1) {
                 if ($status.Text -notmatch 'sudo' -or (Test-Path (Join-Path $base 'opened'))) {throw 'Failure handling'}
-                $table.GetControlFromPosition(1,3).Text='admin'
+                $table.GetControlFromPosition(1,4).Text='admin'
                 $action.PerformClick();$test.Phase=2
             } elseif ($test.Phase -eq 2) {
                 if (!(Test-Path (Join-Path $base 'opened')) -or @(Get-Content (Join-Path $base 'calls')).Count -ne 2 -or $test.Mid -lt 2) {throw 'Handoff, duplicate or unresponsive UI'}

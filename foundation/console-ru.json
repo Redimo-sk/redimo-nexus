@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "Сопряжение с одобрения администратора",
   "Číslo žiadosti": "Идентификатор запроса",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "Отпечаток открытого ключа браузера (SHA-256)",
-  "Vytvoriť novú žiadosť": "Создать новый запрос"
+  "Vytvoriť novú žiadosť": "Создать новый запрос",
+  "Vyber spôsob pripojenia": "Выберите способ подключения",
+  "Pripojenie manažéra k Nexusu": "Подключить менеджера к Nexus",
+  "Samostatné použitie u poskytovateľa": "Использовать отдельно у поставщика",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "Разрешить повторное подключение после перезапуска только в этой открытой вкладке",
+  "Overuje sa pripojenie tejto karty.": "Проверяется подключение этой вкладки.",
+  "Over pripojenie znova.": "Проверьте подключение ещё раз.",
+  "Overené pripojenie sa zmenilo.": "Проверенное подключение изменилось.",
+  "Otvor pripojenie znova.": "Откройте подключение заново.",
+  "Server nepotvrdil prístup.": "Сервер не подтвердил доступ."
 }

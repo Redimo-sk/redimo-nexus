@@ -28,10 +28,18 @@ mount --bind "$D/passwd" /etc/passwd
 chmod 0711 "$D"
 getent passwd nexus-update >/dev/null
 $B/bin/mariadb-install-db --no-defaults --basedir="$B" --datadir="$D/data" --user=root --auth-root-authentication-method=normal >"$D/install.log" 2>&1 || { tail -20 "$D/install.log"; exit 1; }
-$B/sbin/mariadbd --no-defaults --user=root --basedir="$B" --datadir="$D/data" --socket="$D/db.sock" --pid-file="$D/db.pid" --skip-networking --log-error="$D/log" --lc-messages-dir="$B/share/mysql" &
-pid=$!
 db() { "$B/bin/mariadb" --no-defaults -uroot --socket="$D/db.sock" "$@"; }
-for i in {1..70}; do if db -N -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep .2; done
+start_private_db() {
+    "$B/sbin/mariadbd" --no-defaults --user=root --basedir="$B" --datadir="$1" --socket="$D/db.sock" --pid-file="$D/db.pid" --skip-networking --log-error="$D/log" --lc-messages-dir="$B/share/mysql" &
+    pid=$!
+    for i in {1..70}; do
+        if db -N -e 'SELECT 1' >/dev/null 2>&1; then return; fi
+        sleep .2
+    done
+    echo "Private database did not start" >&2
+    return 1
+}
+start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$D/pkg/"
 (cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
@@ -45,14 +53,66 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
-if [[ $2 = fresh || $2 = browser || $2 = device ]]; then
+if [[ $2 = cold-recovery ]]; then
+    # The fixture has one MariaDB datadir and no external tablespaces or log files.
+    # Record node targets using the real owner procedure; none constitute proof of membership.
+    setup_choice() {
+        db nexus -e "CALL owner_change_setup(UUID(),(SELECT revision FROM owner_console_setup),'$1','$2')"
+    }
+    setup_choice managers 1
+    for target in 1 2 3; do
+        setup_choice nodes "$target"
+        [[ $(db -Ns nexus -e 'SELECT CONCAT(nodes_target,":",COALESCE(verified_nodes,0)) FROM owner_console_setup') = "$target:0" ]]
+        [[ $(db -Ns nexus -e "SELECT status FROM owner_notification WHERE notification_type='single-node'") = active ]]
+    done
+    [[ $(db -Ns nexus -e 'SELECT COUNT(*) FROM notification_topology_evidence') = 0 ]]
+    proof_sql="SELECT CONCAT_WS(':',t.id,m.id,u.id,SHA2(m.body,256),SHA2(u.content,256))
+        FROM owner_thread t JOIN owner_message m ON m.thread_id=t.id JOIN owner_message_upload u ON u.message_id=m.id
+        WHERE t.thread_key='first' AND m.body='SYNTHETIC_PRIVATE_MESSAGE' AND u.content='SYNTHETIC_PRIVATE_BYTES'"
+    expected=$(db -Ns nexus -e "$proof_sql")
+    [[ -n $expected ]]
+    # Capture only after a normal, confirmed shutdown. Store the fixture archive privately.
+    db -e 'SHUTDOWN'
+    wait "$pid"; pid=
+    (umask 077; tar -C "$D/data" -cf "$D/cold.tar" .)
+    (cd "$D"; sha256sum cold.tar > cold.sha256)
+    start_private_db "$D/data"
+    db nexus -e "CALL owner_post_files((SELECT id FROM owner_thread WHERE thread_key='first'),UUID(),'AFTER_SNAPSHOT',JSON_ARRAY())"
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM owner_message WHERE body='AFTER_SNAPSHOT'") = 1 ]]
+    # Simulate the failure of this one disposable database process and confirm the outage.
+    kill -KILL "$pid"
+    wait "$pid" 2>/dev/null || true
+    pid=
+    if db -e 'SELECT 1' >/dev/null 2>&1; then echo 'Source remained reachable' >&2; exit 1; fi
+    mkdir -m 700 "$D/restored"
+    (cd "$D"; sha256sum --strict -c cold.sha256)
+    tar -C "$D/restored" -xf "$D/cold.tar"
+    start_private_db "$D/restored"
+    [[ $(db -Ns -e "SELECT @@datadir") = "$D/restored/" ]]
+    [[ $(db -Ns nexus -e "$proof_sql") = "$expected" ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM owner_message WHERE body='AFTER_SNAPSHOT'") = 0 ]]
+    chmod 0777 "$D/db.sock"
+    user_db=(runuser -u nobody -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" -Ns nexus)
+    [[ $("${user_db[@]}" -e 'SELECT nodes_target FROM owner_console_setup') = 3 ]]
+    if "${user_db[@]}" -e 'SELECT 1 FROM mysql.user LIMIT 0' >/dev/null 2>&1; then
+        echo 'Restored application role unexpectedly has access to DB administration' >&2
+        exit 1
+    fi
+    "${user_db[@]}" -e "CALL owner_post_files((SELECT id FROM owner_console_threads LIMIT 1),UUID(),'RESTORED_WRITE',JSON_ARRAY())"
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM owner_message WHERE body='RESTORED_WRITE'") = 1 ]]
+    echo "PASS: plans 1/2/3 with zero topology evidence; DB down after source loss; cold backup restored to empty datadir, original chat/attachment/IDs and socket-role read/write; later write absent."
+    exit
+fi
+if [[ $2 = fresh || $2 = browser || $2 = device || $2 = tab ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
     install -d -m 0700 /var/lib/redimo-nexus-setup
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
-    if [[ $2 = device ]]; then
+    if [[ $2 = tab ]]; then
+        PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"
+    elif [[ $2 = device ]]; then
         PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_first_device.py "$D/db.sock"
     elif [[ $2 = browser ]]; then
         owner tools/test_browser_owner.py "$D/db.sock"

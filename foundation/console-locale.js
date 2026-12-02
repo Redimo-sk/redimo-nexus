@@ -58,6 +58,7 @@ function localize(node) {
     return;
   }
   if(!(node instanceof Element) || node.closest(excluded)) return;
+  if(node.tagName==='OPTGROUP')update(node,'label',node.label,value=>{node.label=value;});
   for(const name of attributes) if(node.hasAttribute(name))
     update(node,name,node.getAttribute(name),value=>node.setAttribute(name,value));
   for(const child of node.childNodes) localize(child);

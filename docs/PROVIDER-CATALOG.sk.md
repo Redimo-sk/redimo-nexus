@@ -6,6 +6,25 @@ Vlastník si vyberá poskytovateľa, jeho oficiálnu aplikáciu alebo schválen�
 
 Verejný súbor `foundation/provider-access.json` mapuje stabilné DB identifikátory na oficiálne návody a režimy účtu. Každá metóda obsahuje typ fakturácie, spôsob autorizácie, krok používateľa a zdroj. Len kombinácia neprázdneho `nexus_mode`, rovnakého režimu v odpovedi servera a overenej aplikácie na uzle umožňuje pripojenie. Návod pre osobnú aplikáciu či cloud otvorí dokumentáciu. Ukážkový príkaz si používateľ môže prečítať. Inštalačnú voľbu v poli `install_flag` vynucuje samostatná lokálna brána.
 
+## Čo môže prevziať prvé zadanie
+
+Katalóg tohto vydania obsahuje 10 poskytovateľov a 28 spôsobov prístupu. Pre 16 spôsobov existuje cesta na odoslanie schváleného zadania. Zvyšných 12 poskytuje návod na osobné použitie, inú oblasť alebo hosťovanú službu. Všetky čísla opisujú možnosti balíka. Pripravenosť konkrétneho účtu ukáže až pripojenie na vybranom uzle.
+
+| Poskytovateľ | Cez Nexus po pripojení účtu | Samostatný postup u výrobcu |
+|---|---|---|
+| OpenAI | Codex cez účet ChatGPT alebo OpenAI API | — |
+| Anthropic | Claude Code cez Anthropic Console API | Osobný Claude, Amazon Bedrock, Microsoft Foundry, Claude Platform on AWS |
+| Qwen | Účet Qwen alebo Qwen Cloud International Standard | Iný región alebo plán Qwen Cloud |
+| xAI | Grok Build cez kód zariadenia alebo xAI API | Osobné prihlásenie Grok Build v prehliadači, Cloud Agents |
+| Meta | Muse Code cez účet s overeným nárokom alebo Meta API | — |
+| Mistral | Mistral Agents CLI cez účtované API | Vibe cez osobný účet alebo API |
+| DeepSeek | DeepSeek Harness cez API | — |
+| Moonshot AI | Kimi Code cez kód zariadenia alebo členský kľúč, Moonshot Open Platform cez API | — |
+| Groq | Groq MCP cez účtované API | GroqCloud pre vývojárov, osobný Groq Code CLI |
+| Cerebras | Oficiálne Python SDK cez účtované API | Predplatné Cerebras Code |
+
+Pri hosťovaných službách sa otvára návod výrobcu. Samostatnú miestnu aplikáciu možno pripraviť pri tej metóde, ktorá ju skutočne používa. Návrh cez **Chýba poskytovateľ?** uloží požiadavku na overenie konektora. Na použitie nového poskytovateľa treba pridať a overiť jeho vlastnú aplikáciu a pripojiť účet. [Grok Cloud Agents](https://docs.grok.com/build/agents-window/cloud-agent), [GroqCloud](https://console.groq.com/docs/quickstart), [Cerebras Code](https://www.cerebras.ai/code)
+
 ## OpenAI a Anthropic v inštalátore
 
 | Poskytovateľ | Aplikácia | Prihlásenie v Nexuse |
@@ -14,6 +33,14 @@ Verejný súbor `foundation/provider-access.json` mapuje stabilné DB identifik�
 | Anthropic | Voliteľný Claude Code. Pri inštalácii sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Kľúč Anthropic Console sa odovzdá procesu Claude Code. Krátka platená skúška overí, či zvolený model odpovedá. [Dokumentácia Claude Code](https://code.claude.com/docs/en/headless) |
 
 Claude Code má aj samostatný osobný prihlasovací postup cez účet Claude a podnikové postupy Amazon Bedrock, Claude Platform on AWS a Microsoft Foundry. Každý mieri na vlastnú identitu a fakturáciu. Sprievodca otvorí príslušný návod výrobcu. Osobné prihlásenie v CLI zostane osobným prihlásením. Pre konkrétny účet a použitie treba zohľadniť príslušné podmienky. [Autentifikácia Claude Code](https://code.claude.com/docs/en/authentication), [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Claude Platform on AWS](https://code.claude.com/docs/en/claude-platform-on-aws), [Microsoft Foundry](https://code.claude.com/docs/en/microsoft-foundry), [podmienky Claude Code](https://code.claude.com/docs/en/legal-and-compliance), [spotrebiteľské podmienky](https://www.anthropic.com/legal/consumer-terms), [obchodné podmienky](https://www.anthropic.com/legal/commercial-terms).
+
+### Ako použiť osobné predplatné Claude
+
+V osobnom termináli Ubuntu spusti `bash /opt/redimo-nexus/current/claude-personal.sh`. Vyžaduje sa pripravený oficiálny Claude Code, bežný používateľský účet a súkromný dočasný adresár v pamäti pod `/run/user`. Otvorí sa pôvodná interaktívna aplikácia výrobcu v prázdnom pracovnom priečinku. Zvoľ svoj účet Claude, dokonči prihlásenie na stránke Anthropic a pokračuj v termináli. Cez `/status` a `/usage` si skontroluj účet, plán a spotrebu. Pred platenou prácou skontroluj v nastaveniach účtu aj možnosť dokúpených kreditov. Po skončení aplikácie spúšťač odstráni dočasný profil. Pri ďalšom spustení sa prihlasuješ znova. [Autentifikácia a uloženie údajov](https://code.claude.com/docs/en/authentication), [náklady a využitie](https://code.claude.com/docs/en/costs)
+
+Anthropic umožňuje používateľovi osobné prihlásenie v nemodifikovanej Claude Code aj na platforme tretej strany. Obmedzuje sprostredkovanie prihlasovacích údajov a smerovanie požiadaviek aplikáciou tretej strany v mene používateľa cez jeho osobné predplatné. Preto úlohu v tomto režime zadávaš priamo v termináli. Návrat do Nexusu zachová osobný návod. Zo sprievodcu možno zvlášť zvoliť vlastnú fakturáciu Anthropic Console. [Podmienky hostovania a používania osobných poverení](https://code.claude.com/docs/en/legal-and-compliance)
+
+Pri vlastnom programovom spustení `claude -p` Anthropic rozlišuje prihlásenie plánom a prihlásenie API kľúčom. Kľúč má v tomto režime prednosť pred uloženým osobným loginom. Voľba `--bare` osobný login vynechá. Stav prihlásenia sám osebe neurčuje, či ďalšiu požiadavku pokryje kvóta plánu alebo povolené dokúpené kredity. [Programové použitie CLI](https://code.claude.com/docs/en/headless), [účtovanie podľa zvoleného prihlásenia](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), [dokúpené kredity](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans)
 
 ## Dostupnosť pre čistý mozog
 

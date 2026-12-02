@@ -51,6 +51,9 @@ async function request(path,data) {
   }
   if(response.status===403){
     const reason=await response.clone().json().catch(()=>({}));
+    if(reason.error==='personal_owner_required' && devicePair.hasGrant()){
+      lockScreen('Overuje sa pripojenie tejto karty.'); queueMicrotask(verifyRisk);
+    }
     if(reason.error==='risk_consent_required'){
       lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
     }
@@ -200,10 +203,28 @@ function allowPairOrigin(){
     (location.protocol==='http:' && location.hostname==='127.0.0.1'));
 }
 const devicePair = setupDevicePairing(finishBrowserPair);
-async function finishBrowserPair(session) {
+let abandonedTab=false;
+window.addEventListener('pagehide',()=>{
+  const personal=devicePair.hasGrant() || devicePair.waiting();
+  devicePair.forgetTab();
+  if(!personal)return;
+  abandonedTab=true;
+  if(token)void fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},keepalive:true,
+    redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'}).catch(()=>{});
+  token='';
+});
+window.addEventListener('pageshow',event=>{if(event.persisted && abandonedTab)location.replace('/');});
+
+async function finishBrowserPair(session,tabOnly=false) {
   if(typeof session!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(session)) throw Error();
   devicePair.hide();
-  token=session;sessionStorage.setItem('access',token);sessionStorage.setItem('nx-browser-session','1');
+  token=session;
+  if(tabOnly){
+    sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');
+  }else{
+    devicePair.forgetTab();
+    sessionStorage.setItem('access',token);sessionStorage.setItem('nx-browser-session','1');
+  }
   pairScreen.hidden=true;document.querySelector('#risk-screen').hidden=false;
   checkingPair=false;
   await verifyRisk();
@@ -237,9 +258,11 @@ pairForm.addEventListener('submit',async event=>{
   if(checkingPair || pairForm.hidden || !allowPairOrigin())return;
   const proof=pairProof.value.trim().toUpperCase();
   if(!proof){pairProof.focus();return;}
-  devicePair.hide();
+  const remembering=devicePair.rememberSelected();
+  if(!remembering)devicePair.hide();
   checkingPair=true;pairProof.value='';pairForm.querySelector('button').disabled=true;
   try{
+    if(remembering){await devicePair.enroll(proof);return;}
     const response=await fetch('/browser/pair',{method:'POST',headers:{'Content-Type':'application/json'},
       cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify({code:proof})});
     if(!response.ok){
@@ -297,7 +320,7 @@ async function openWorkspace(){
     title('Výsledky hľadania');const q=e.target.value.toLocaleLowerCase();
     for(const i of db.item.filter(i=>(i.name+' '+i.detail).toLocaleLowerCase().includes(q)))itemLink(i);
   };
-  if(sessionStorage.getItem('nx-browser-session')==='1'){
+  if(devicePair.hasGrant() || sessionStorage.getItem('nx-browser-session')==='1'){
     const logout=button(document.querySelector('.sidebar'),'Odpojiť prehliadač',async()=>{
       logout.disabled=true;
       try{

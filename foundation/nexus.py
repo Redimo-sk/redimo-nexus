@@ -12,8 +12,7 @@ from chat_goal import ChatGoal, GoalSchemaUnavailable
 from owner_setup import OwnerSetup, SetupConflict, SetupSchemaUnavailable
 import re
 import argparse
-import io
-import zipfile
+from distribution_archive import installed_distribution
 import datetime
 import json
 import os
@@ -318,16 +317,11 @@ def main():
                 except DatabaseUnavailable:
                     return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path in ("/source", "/guide-source.html"):
-                output = io.BytesIO()
-                with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
-                    manifest=(SOURCE/"SHA256SUMS").read_text(encoding="ascii")
-                    for line in manifest.splitlines():
-                        name=line.split("  ",1)[1]
-                        if not re.fullmatch(r"[a-zA-Z0-9._-]+",name):
-                            raise ValueError("Invalid source manifest")
-                        bundle.write(SOURCE/name,name)
-                    bundle.write(SOURCE/"SHA256SUMS","SHA256SUMS")
-                return self.respond(200, output.getvalue(), "application/zip")
+                try:
+                    source_zip = installed_distribution(SOURCE)
+                except (OSError, ValueError):
+                    return self.respond(503, b'{"error":"release_source_unavailable"}')
+                return self.respond(200, source_zip, "application/zip")
             asset_path = self.path.partition("?")[0]
             if asset_path in files:
                 name,mime=files[asset_path]

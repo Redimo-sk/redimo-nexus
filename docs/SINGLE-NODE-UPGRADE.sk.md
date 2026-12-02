@@ -2,6 +2,16 @@
 
 Samostatný nástroj `tools/upgrade-single-node.py` podporuje vydanie `e70539c` a presný cieľ `4e6c624` s príručkou prvého manažéra. Je určený pre jednočlennú inštaláciu Ubuntu s pôvodnou službou systemd, lokálnou MariaDB a prihláseným vlastníkom. Prvú inštaláciu na čistý server naďalej zabezpečuje `setup-ubuntu.sh`.
 
+## Ako overiť obnoviteľnosť dát
+
+Voľba jedného, dvoch alebo troch uzlov v sprievodcovi zaznamenáva plán. Počet overených uzlov sa vedie zvlášť. Pred spoliehaním sa na druhé zariadenie si vyžiadaj skúšku, ktorá po odpojení prvého uzla prečíta poslednú potvrdenú správu na druhom a bezpečne povolí ďalší zápis. V tomto vydaní je dostupná samostatná skúška obnovy databázy zo zálohy.
+
+1. Dohodni so správcom okamih zastavenia zápisov, povolenú stratu zmien od poslednej zálohy a cieľ obnovy. Na chránenom úložisku mimo pôvodného zariadenia ulož zálohu, jej čas, verziu služby a overiteľný odtlačok. Pri studenej kópii dátového adresára sa musí MariaDB najprv riadne zastaviť. Správca overí aj prípadné externé tabuľkové priestory, kľúče šifrovania, konfiguráciu a samostatné súbory.
+2. Obnov najprv na oddelený prázdny cieľ s rovnakou verziou. Skontroluj konkrétny rozhovor, jeho prílohu a oprávnenia. Vyskúšaj nový zápis. Pred obnovením prevádzky porovnaj aj zmeny oprávnení od času zálohy. Pri možnej strate už potvrdených údajov rozhoduje vlastník po vyčíslení dopadu.
+3. V zdrojovom repozitári môže správca na izolovanom Ubuntu použiť `sudo bash tools/test-manager-bootstrap.sh cold-recovery`. Vytvorí vlastnú MariaDB a skúšobné údaje. Zaznamená plány pre 1, 2 a 3 uzly, urobí studenú zálohu, po ďalšom zápise ukončí testovací databázový proces a obnoví dáta do prázdneho priečinka. Overí pôvodné ID, obsah prílohy, čítanie a nový zápis s pôvodnou databázovou rolou. Zároveň preukáže, že neskorší potvrdený zápis v staršej kópii chýba. Skúška používa jediný hostiteľ a dve dátové umiestnenia.
+
+Pre obnovu celého Nexusu treba zosúladiť aj stav trezoru, súborov a indexu a vyskúšať vstup z notebooku. Ochranu pri výpadku zariadenia dokladá až samostatná skúška živých uzlov.
+
 | Overovaná položka | SHA-256 |
 | --- | --- |
 | Manifest pôvodnej inštalácie | `5054fad5b996bf401a4a81ff610e31cd70279cb0e9dda8b66cb43b979831d262` |

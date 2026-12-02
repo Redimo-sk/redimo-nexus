@@ -13,8 +13,19 @@ import os,runpy,sys
 check=runpy.run_path("browser_owner.py")["local_owner_terminal"]
 sys.exit(0 if check(os.getpid(),os.getuid()) else "Použi miestnu osobnú konzolu Ubuntu.")
 '
+if [ "${1:-}" = --identita-servera ]; then
+    [ "$#" -eq 1 ] || exit 2
+    exec /usr/bin/python3 -EsB ./ubuntu_identity.py >/dev/tty
+fi
+sha256sum --strict -c SHA256SUMS >/dev/null
+/usr/bin/python3 -IB ./ubuntu_cpu.py
+# The owner enters their standard Ubuntu password in sudo's own terminal prompt.
 /usr/bin/sudo /usr/bin/bash ./setup-ubuntu.sh "$@"
 for option do
-    case "$option" in --local-only|--check|--help|-h) exit 0 ;; esac
+    case "$option" in --check|--help|-h) exit 0 ;; esac
+done
+/usr/bin/python3 -EsB /opt/redimo-nexus/current/ubuntu_identity.py >/dev/tty
+for option do
+    case "$option" in --local-only) exit 0 ;; esac
 done
 exec /usr/bin/python3 -I -B /opt/redimo-nexus/current/browser_owner.py offer

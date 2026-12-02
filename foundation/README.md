@@ -1,10 +1,12 @@
 # REDIMO Nexus · lokálny základ
 
-**Prvá inštalácia na VM alebo priamo na PC/NB:** použi [Začíname s REDIMO Nexus](START.html). Návod obsahuje spoločný postup pre vlastníka aj povereného agenta. Nasledujúce časti opisujú lokálnu ukážku a manuálne integračné skúšky.
+**Začni otvorením [START.html](START.html) v rozbalenom priečinku.** Vyber si inštaláciu na vlastný počítač alebo na virtuálny server. Návod ťa prevedie prípravou Ubuntu, otvorením Nexusu na notebooku a pripojením prvého manažéra. V rovnakom návode nájde postup aj poverený správca alebo agent.
+
+## Samostatná vývojová ukážka
 
 Vývojová ukážka pre jedného vlastníka. Vyžaduje Linux, Python 3.10+, GNU coreutils a prehliadač. Rozbaľ archív, v priečinku spusti `sh install.sh` a potom `~/.local/bin/redimo-nexus`. Server otvorí na svojej slučkovej adrese konzolu s náhodným prístupom pre dané spustenie. Na serveri bez grafického prostredia použi `--no-browser` a vlastný SSH tunel na rovnaký lokálny port. Prístupový odkaz patrí vlastníkovi.
 
-Ručný tunel uvedený vyššie patrí iba k lokálnej ukážke. Produkčný inštalátor podľa ARCHITEKTURA.md pripraví súkromné spojenie a otvorenie konzoly z autorizovaného NB/PC cez sprievodcu.
+Pri inštalácii na Ubuntu podľa [sprievodcu](START.html) otvoríš konzolu z notebooku cez súkromné spojenie a spáruješ svoj prehliadač.
 
 V režime služby Ubuntu s MariaDB vedie prvý rozhovor vlastníka cez výber manažérov L0+, počtu uzlov a spôsobu štartu. Po týchto voľbách môže založiť čistý projekt alebo skontrolovať a odoslať zadanie migračného plánu. Dostupné spôsoby pripojenia a ich fakturáciu opisuje [návod pre vlastníka](START.md#5-vyber-manažérov-uzly-a-spôsob-štartu).
 

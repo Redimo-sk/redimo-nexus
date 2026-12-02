@@ -10,6 +10,52 @@ function setupDevicePairing(onPaired) {
     .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   const decode = value => Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/') + '='), c => c.charCodeAt(0));
 
+  // This grant belongs to this document. Never serialize its signing key or bearer.
+  const ownerForm=document.querySelector('#browser-pair-form');
+  const label=document.createElement('label'), remember=document.createElement('input');
+  remember.type='checkbox'; label.hidden=true;
+  label.append(remember,document.createTextNode(' Povoliť návrat po reštarte iba v tejto otvorenej karte'));
+  ownerForm.after(label);
+  let offered='', generation=0, tabGrant=null, resumePending=null, enrolling=false;
+  async function personalOptions(available) {
+    const current=++generation;
+    offered=''; label.hidden=true; remember.checked=false;
+    if (!available || location.protocol!=='https:' || !window.isSecureContext || !window.crypto?.subtle) return;
+    try {
+      const {data}=await send('request',{operation:'availability'});
+      if (current!==generation || !/^[a-f0-9-]{36}$/.test(data.instance) ||
+          !/^[a-f0-9]{64}$/.test(data.certificate)) return;
+      offered=data.instance+':'+data.certificate; label.hidden=false;
+    } catch { /* Single-use personal pairing remains available. */ }
+  }
+  async function signForTab(operation,code) {
+    const current=generation;
+    const grant=operation==='enroll' ? {scope:offered,keys:await crypto.subtle.generateKey(
+      {name:'ECDSA',namedCurve:'P-256'},false,['sign','verify'])} : tabGrant;
+    if (!grant || !grant.scope || current!==generation) throw Error('Over pripojenie znova.');
+    const {keys,scope}=grant;
+    const publicKey=encode(await crypto.subtle.exportKey('spki',keys.publicKey));
+    const {data}=await send('request',{operation,public_key:publicKey});
+    if (keys.privateKey.extractable || current!==generation || data.instance+':'+data.certificate!==scope ||
+        !/^[A-Za-z0-9_-]{43}$/.test(data.challenge)) throw Error('Overené pripojenie sa zmenilo.');
+    const signature=encode(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,decode(data.challenge)));
+    const body={operation,request_id:data.request_id,signature};
+    if(operation==='enroll') body.code=code;
+    if(current!==generation) throw Error('Otvor pripojenie znova.');
+    const {data:result}=await send('claim',body);
+    if(current!==generation || !/^[A-Za-z0-9_-]{43}$/.test(result.session)) throw Error('Server nepotvrdil prístup.');
+    tabGrant=grant;
+    return result.session;
+  }
+  function forgetTab(){tabGrant=null;++generation;}
+  function resumeTab(){
+    if(!tabGrant)return Promise.resolve(null);
+    if(!resumePending){
+      resumePending=signForTab('resume').catch(()=>{forgetTab();return null;})
+        .finally(()=>{resumePending=null;});
+    }
+    return resumePending;
+  }
   function cancel() {
     if (active) {
       active.controller.abort();
@@ -83,9 +129,12 @@ function setupDevicePairing(onPaired) {
   }
   retry.onclick=begin;
   function show(available) {
+    void personalOptions(available);
     panel.hidden = !available || !window.isSecureContext || !window.crypto?.subtle;
     if (panel.hidden) cancel();
     else if (!active && retry.hidden) void begin();
   }
-  return {show,hide(){cancel();panel.hidden=true;retry.hidden=true;}};
+  return {show,forgetTab,resumeTab,hasGrant(){return !!tabGrant;},waiting(){return enrolling;},rememberSelected(){return !!offered && !label.hidden && remember.checked;},
+    async enroll(code){enrolling=true;try{await onPaired(await signForTab('enroll',code),true);}finally{enrolling=false;}},
+    hide(){void personalOptions(false);cancel();panel.hidden=true;retry.hidden=true;}};
 }

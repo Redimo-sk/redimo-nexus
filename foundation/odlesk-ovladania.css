@@ -19,3 +19,6 @@
     box-shadow:inset calc(-1px * var(--rd-lx,0)) calc(-1px * var(--rd-ly,0)) 1px rgb(143 215 249 / calc(.8 * var(--rd-pi,0)));
   }
 }
+
+/* Keep informational overlays in the accessibility tree and let the page underneath receive clicks. */
+[data-rd-side-controls] .tilt-status[role=status] { pointer-events: none; }

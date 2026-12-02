@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "Abbinamento con approvazione dell’amministratore",
   "Číslo žiadosti": "ID della richiesta",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "Impronta della chiave pubblica del browser (SHA-256)",
-  "Vytvoriť novú žiadosť": "Crea una nuova richiesta"
+  "Vytvoriť novú žiadosť": "Crea una nuova richiesta",
+  "Vyber spôsob pripojenia": "Scegli un metodo di connessione",
+  "Pripojenie manažéra k Nexusu": "Collega un gestore a Nexus",
+  "Samostatné použitie u poskytovateľa": "Usa separatamente presso il fornitore",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "Consenti la riconnessione dopo un riavvio solo in questa scheda aperta",
+  "Overuje sa pripojenie tejto karty.": "Verifica della connessione di questa scheda in corso.",
+  "Over pripojenie znova.": "Verifica di nuovo la connessione.",
+  "Overené pripojenie sa zmenilo.": "La connessione verificata è cambiata.",
+  "Otvor pripojenie znova.": "Riapri la connessione.",
+  "Server nepotvrdil prístup.": "Il server non ha confermato l’accesso."
 }

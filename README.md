@@ -7,8 +7,13 @@ register of people, agents, seats, subscriptions, devices, projects and skills, 
 Core API over it, and one web console where the owner sees limits, payments, devices and
 projects within three clicks, on a computer and on a phone.
 
-Status: milestone M1 (read only). Writing actions (messages to agents, approvals, task book)
-follow in M2–M4.
+**First installation on Ubuntu.** Extract the installer ZIP and open **START.html**.
+Choose a dedicated computer or a virtual server. The guide covers browser pairing and
+selecting your first manager. Nexus has no licence fee. Each provider sets its own
+subscription and API charges.
+
+The registry API in `core/` supports reads at milestone M1. The separate application in
+`foundation/` provides the first conversation, personal approvals and supported provider connections.
 
 ## Parts
 

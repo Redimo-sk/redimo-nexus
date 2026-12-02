@@ -13,6 +13,15 @@ import provider_prepare as prepare
 
 
 class PrepareState(unittest.TestCase):
+    def test_mistral_lock_matches_before_fetching_wheels(self):
+        import mistral_chat
+        self.assertTrue(any(" --hash=sha256:" in line for line in mistral_chat.verified_lock()))
+        with tempfile.TemporaryDirectory() as work:
+            changed = Path(work) / "requirements.lock"
+            changed.write_bytes(mistral_chat.LOCK.read_bytes() + b"\n")
+            with patch.object(mistral_chat, "LOCK", changed), self.assertRaises(ValueError):
+                mistral_chat.verified_lock()
+
     def test_supported_request_socket_and_stale_jobs(self):
         with tempfile.TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as server:
             root = Path(work)

@@ -83,7 +83,7 @@ def catalogue(cur, key=None):
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)
-            if method["id"] == "groqcloud_info":
+            if method["flow"] in ("hosted_app", "hosted_service") and method["nexus_mode"] is None:
                 method.update(application=None, app_installed=False, prepare_allowed=False,
                               prepare_state="unavailable", install_flag=None)
                 methods.append(method)

@@ -49,6 +49,26 @@ def main():
         methods=current["access"]["methods"]
         assert methods and len({m["id"] for m in methods})==len(methods)
         assert all(m["label_sk"] and m["guide_sk"] and urlsplit(m["guide_url"]).scheme=="https" for m in methods)
+    # Hosted documentation has no corresponding local install. Preparing the provider's
+    # other method here would request a different application's privileges and billing.
+    with patch('provider_prepare.request_install') as install:
+        hosted = set()
+        for slot in slots:
+            for method in slot["access"]["methods"]:
+                if method["flow"] not in ("hosted_app", "hosted_service"):
+                    continue
+                hosted.add(method["id"])
+                assert method["nexus_mode"] is None and method["prepare_allowed"] is False
+                assert not method["app_installed"] and method["install_flag"] is None
+                try:
+                    service.invoke(dict(provider=slot["provider_key"], action="prepare",
+                                        access_method=method["id"], install_consent=True))
+                except ValueError as exc:
+                    assert str(exc) == "unsupported_method_preparation"
+                else:
+                    raise AssertionError(method["id"])
+        assert hosted == {"groqcloud_info", "grok_cloud", "cerebras_code_info"}
+        install.assert_not_called()
     with patch('provider_prepare.request_install',return_value='pending') as install, patch('qwen_native.available',return_value=False):
         for consent in (None,False,1,'yes'):
             try:
@@ -60,6 +80,23 @@ def main():
         assert not install.called
         assert service.invoke({"provider":"qwen","action":"prepare","install_consent":True})["prepare_state"]=="pending"
         install.assert_called_once_with("qwen")
+
+    # A running Console session cannot stand in for the owner's personal Claude terminal.
+    with patch('claude_native.available',return_value=True), patch('claude_native.ready',return_value=True), \
+            patch('claude_native.finish') as connect, patch('claude_native.plan') as plan:
+        assert service.invoke(dict(provider='claude', action='status', mode='api',
+                                   access_method='anthropic_api'))['ready']
+        for mode in ('subscription','api'):
+            for action in ('status','login','connect','assign'):
+                try:
+                    service.invoke(dict(provider='claude',mode=mode,action=action,access_method='claude_personal',
+                                        api_consent=True,send_brief=True,request_id=str(uuid.uuid4())))
+                except ValueError as exc:
+                    assert str(exc) in ('unsupported_mode','select_access_method'), str(exc)
+                else:
+                    raise AssertionError((mode,action,'Personal method inherited Console session'))
+        connect.assert_not_called()
+        plan.assert_not_called()
 
     # Two Kimi membership methods share a billing type but never share account state.
     with ExitStack() as stack:

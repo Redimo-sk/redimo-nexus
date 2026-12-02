@@ -7,8 +7,13 @@ register osôb, agentov, miest, predplatných, zariadení, projektov a skillov, 
 rozhranie jadra len na čítanie a jednu webovú konzolu. V konzole majiteľ do troch klikov
 vidí limity, platby, zariadenia aj projekty, na počítači aj na telefóne.
 
-Stav: míľnik M1 (len čítanie). Zapisovacie úkony (správy agentom, schválenia, kniha úloh)
-prídu v M2 až M4.
+**Prvé spustenie na Ubuntu.** V rozbalenom inštalačnom ZIP-e otvor **START.html**.
+Vyber si samostatný PC, notebook alebo virtuálny server. Sprievodca ťa privedie až k
+spárovaniu prehliadača a k výberu prvého manažéra. Nexus neúčtuje licenčný poplatok.
+Poskytovatelia agentov spravujú vlastné predplatné a poplatky za API.
+
+Rozhranie registra v `core/` je vo fáze M1 a podporuje čítanie. Samostatná aplikácia vo
+`foundation/` už obsahuje prvý rozhovor, osobné potvrdenia a pripojenie vybraných poskytovateľov.
 
 ## Časti
 

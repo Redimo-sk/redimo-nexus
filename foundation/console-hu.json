@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "Párosítás rendszergazdai jóváhagyással",
   "Číslo žiadosti": "Kérelemazonosító",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "A böngésző nyilvános kulcsának ujjlenyomata (SHA-256)",
-  "Vytvoriť novú žiadosť": "Új kérelem létrehozása"
+  "Vytvoriť novú žiadosť": "Új kérelem létrehozása",
+  "Vyber spôsob pripojenia": "Válassz kapcsolódási módot",
+  "Pripojenie manažéra k Nexusu": "Menedzser csatlakoztatása a Nexushoz",
+  "Samostatné použitie u poskytovateľa": "Külön használat a szolgáltatónál",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "Újracsatlakozás engedélyezése újraindítás után csak ezen a nyitott lapon",
+  "Overuje sa pripojenie tejto karty.": "A lap kapcsolatának ellenőrzése folyamatban van.",
+  "Over pripojenie znova.": "Ellenőrizd újra a kapcsolatot.",
+  "Overené pripojenie sa zmenilo.": "Az ellenőrzött kapcsolat megváltozott.",
+  "Otvor pripojenie znova.": "Nyisd meg újra a kapcsolatot.",
+  "Server nepotvrdil prístup.": "A kiszolgáló nem erősítette meg a hozzáférést."
 }

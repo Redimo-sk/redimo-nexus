@@ -72,11 +72,11 @@
           "flow": "browser",
           "nexus_mode": null,
           "label_sk": "Účet Claude v osobnej aplikácii",
-          "guide_sk": "Spusť oficiálny Claude Code, vyber účet Claude s oprávneným plánom a dokonči jeho prihlásenie v prehliadači. Účet slúži pre osobnú aplikáciu.",
+          "guide_sk": "V osobnom termináli Ubuntu spusti uvedený príkaz. Pri prvom otvorení vyber svoj účet Claude, prihlásenie potvrď na stránke Anthropic a vráť sa do terminálu. Príkazy /status a /usage ukážu účet a jeho spotrebu. Úlohu zadávaš priamo v Claude Code. Po ukončení sa dočasný profil odstráni.",
           "guide_url": "https://code.claude.com/docs/en/authentication",
-          "command": "claude",
+          "command": "bash /opt/redimo-nexus/current/claude-personal.sh",
           "label_en": "Claude account in the personal app",
-          "guide_en": "Launch Claude Code, choose your eligible Claude account and complete sign-in in the browser. The session belongs to your personal app."
+          "guide_en": "Run this command in your own Ubuntu terminal. Select your Claude account, complete sign-in on Anthropic’s site and return to the terminal. Use /status and /usage to check the account and its usage. Enter your task directly in Claude Code. Exiting clears this temporary profile."
         },
         {
           "id": "bedrock",

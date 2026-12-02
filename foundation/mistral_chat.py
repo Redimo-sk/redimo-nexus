@@ -19,7 +19,7 @@ import zipfile
 
 ROOT = Path("/opt/redimo-nexus/providers/mistral-agents-1.1.3")
 LOCK = Path(__file__).with_name("mistral-chat-requirements.lock")
-LOCK_HASH = "4a1b8aa6769e8b27ddcf0ae1e086c9d16454c942eec638d75df2cddecd28e4d4"
+LOCK_HASH = "62cd2488c2f8eca1b49278044834340e81f51252c4cb6a21cf65edcf263d08d2"
 TREE_HASH = "1ee7922669db37938b978174daaf779b2a0a99d4bf4f3eb64f2a4363753a21c3"
 MODEL = "mistral-large-4"
 RUNTIME = Path("/run/redimo-nexus")
@@ -36,10 +36,15 @@ _epoch = 0
 _operation = threading.Lock()
 
 
-def extract(wheels, target):
-    if hashlib.sha256(LOCK.read_bytes()).hexdigest() != LOCK_HASH:
+def verified_lock():
+    raw = LOCK.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != LOCK_HASH:
         raise ValueError("Invalid wheel lock")
-    expected = {line.rsplit("sha256:",1)[1] for line in LOCK.read_text().splitlines() if not line.startswith("#")}
+    return raw.decode("utf-8").splitlines()
+
+
+def extract(wheels, target):
+    expected = {line.rsplit("sha256:",1)[1] for line in verified_lock() if not line.startswith("#")}
     for path in sorted(wheels.glob("*.whl")):
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream,"sha256").hexdigest()
@@ -237,7 +242,9 @@ def plan(prompt):
 
 
 if __name__=="__main__":
-    if len(sys.argv)==4 and sys.argv[1]=="--extract":
+    if sys.argv[1:] == ["--verify-lock"]:
+        verified_lock()
+    elif len(sys.argv)==4 and sys.argv[1]=="--extract":
         extract(Path(sys.argv[2]),Path(sys.argv[3]))
     elif len(sys.argv)==3 and sys.argv[1]=="--verify":
         sys.exit(0 if tree(Path(sys.argv[2]))==TREE_HASH else 1)

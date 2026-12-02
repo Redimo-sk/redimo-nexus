@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "由管理员批准配对",
   "Číslo žiadosti": "请求编号",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "浏览器公钥指纹（SHA-256）",
-  "Vytvoriť novú žiadosť": "创建新请求"
+  "Vytvoriť novú žiadosť": "创建新请求",
+  "Vyber spôsob pripojenia": "选择连接方式",
+  "Pripojenie manažéra k Nexusu": "将管理者连接到 Nexus",
+  "Samostatné použitie u poskytovateľa": "在提供商处单独使用",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "仅允许当前打开的标签页在重启后重新连接",
+  "Overuje sa pripojenie tejto karty.": "正在检查此标签页的连接。",
+  "Over pripojenie znova.": "请重新检查连接。",
+  "Overené pripojenie sa zmenilo.": "已验证的连接发生了变化。",
+  "Otvor pripojenie znova.": "请重新建立连接。",
+  "Server nepotvrdil prístup.": "服务器未确认访问权限。"
 }

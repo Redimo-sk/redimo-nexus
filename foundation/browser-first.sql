@@ -50,3 +50,42 @@ BEGIN
 END//
 DELIMITER ;
 GRANT EXECUTE ON PROCEDURE nexus.browser_first_consume TO nexus_owner_console;
+
+-- Personal browser re-entry v1. Only public SPKI fingerprints are retained.
+CREATE TABLE IF NOT EXISTS browser_owner_device (
+ instance_id CHAR(36) CHARACTER SET ascii NOT NULL REFERENCES risk_owner_install(instance_id),
+ owner_id BIGINT UNSIGNED NOT NULL REFERENCES person(id),
+ principal VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ tls_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ expires_at DATETIME(6) NOT NULL,
+ PRIMARY KEY(instance_id,fingerprint)
+) ENGINE=InnoDB;
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW browser_owner_device_current AS
+SELECT d.instance_id,d.principal,d.fingerprint,d.tls_digest FROM browser_owner_device d
+JOIN risk_console_binding b ON b.instance_id=d.instance_id AND b.owner_id=d.owner_id AND b.principal=d.principal
+WHERE d.expires_at>UTC_TIMESTAMP(6);
+GRANT SELECT ON nexus.browser_owner_device_current TO nexus_owner_console;
+DELIMITER //
+CREATE OR REPLACE PROCEDURE browser_owner_device_remember(IN inst CHAR(36),IN actor VARCHAR(255),
+ IN fp CHAR(64),IN tls CHAR(64))
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE person_id BIGINT UNSIGNED;
+ SELECT owner_id INTO person_id FROM risk_console_binding WHERE instance_id=inst AND BINARY principal=BINARY actor;
+ IF person_id IS NULL OR fp NOT REGEXP BINARY '^[0-9a-f]{64}$' OR tls NOT REGEXP BINARY '^[0-9a-f]{64}$' THEN
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='device_not_allowed'; END IF;
+ DELETE FROM browser_owner_device WHERE instance_id=inst AND expires_at<=UTC_TIMESTAMP(6);
+ IF (SELECT COUNT(*) FROM browser_owner_device WHERE instance_id=inst)>=12 THEN
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='device_capacity'; END IF;
+ INSERT INTO browser_owner_device VALUES(inst,person_id,actor,fp,tls,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR);
+END//
+CREATE OR REPLACE PROCEDURE browser_owner_device_forget(IN actor VARCHAR(255), IN fp CHAR(64))
+SQL SECURITY DEFINER
+BEGIN
+ DELETE d FROM browser_owner_device d JOIN risk_console_binding b ON b.instance_id=d.instance_id
+ WHERE BINARY b.principal=BINARY actor AND (fp IS NULL OR BINARY d.fingerprint=BINARY fp);
+END//
+DELIMITER ;
+GRANT EXECUTE ON PROCEDURE nexus.browser_owner_device_remember TO nexus_owner_console;
+GRANT EXECUTE ON PROCEDURE nexus.browser_owner_device_forget TO nexus_owner_console;

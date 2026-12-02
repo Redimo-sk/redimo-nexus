@@ -13,10 +13,14 @@ function Start-NexusInstallation($Values) {
     if ([IO.Path]::GetExtension($Values.Archive) -ine '.zip' -or ![IO.File]::Exists($Values.Archive)) {
         throw 'Vyber súbor ZIP s vydaním Redimo Nexus.'
     }
+    if ($Values.HostFingerprint -and $Values.HostFingerprint -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}$') {
+        throw 'Skopíruj celý odtlačok SSH zo serverovej konzoly vrátane predpony SHA256:.'
+    }
     $worker=[PowerShell]::Create()
     try {
         [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
         foreach ($key in 'Archive','Sha256','Server','Admin','Owner') { [void]$worker.AddParameter($key,$Values[$key]) }
+        if ($Values.HostFingerprint) {[void]$worker.AddParameter('HostFingerprint',$Values.HostFingerprint)}
         [void]$worker.AddParameter('NoBrowser',$true)
         return @{ Worker=$worker; Pending=$worker.BeginInvoke() }
     } catch { $worker.Dispose(); throw }
@@ -29,8 +33,16 @@ function Complete-NexusInstallation($Job) {
         }
         return [string]$answers[0]
     } catch {
-        $failure=$_.Exception.ToString()
+        $failure=$_.Exception.ToString()+[string]$Job.Worker.InvocationStateInfo.Reason+($Job.Worker.Streams.Error | Out-String)
         switch -Regex ($failure) {
+            'SSH_CPU_UNSUPPORTED' {throw 'Server potrebuje CPU x86-64-v2. Vo vypnutej VM nastav podporovaný typ procesora s touto úrovňou alebo použi vhodný fyzický server a kontrolu zopakuj.'}
+            'SSH_CPU_UNKNOWN' {throw 'Na Ubuntu sa cez SSH nepodarilo overiť procesor. Skontroluj dostupnosť Pythonu 3 a spojenie so serverom.'}
+            'SSH_PIN_FORMAT' {throw 'Skopíruj celý odtlačok SSH zo serverovej konzoly vrátane predpony SHA256:.'}
+            'SSH_PIN_CONFLICT' {throw 'Uložený kľúč tohto servera je odlišný. Over zmenu so správcom servera.'}
+            'SSH_PIN_MISMATCH' {throw 'Odtlačok SSH servera nesúhlasí. Over cieľ, port a odtlačok na dôveryhodnej konzole Ubuntu.'}
+            'SSH_PIN_NO_RESPONSE' {throw 'Server neposkytol verejný SSH kľúč. Skontroluj adresu, port a dostupnosť služby SSH.'}
+            'SSH_PIN_STORE|SSH_PIN_PROFILE' {throw 'Známe kľúče alebo nastavenia profilu SSH sa nepodarilo bezpečne skontrolovať.'}
+            'RFC 1918' {throw 'Zadaj súkromnú IPv4 adresu alebo SSH alias smerujúci na takú adresu.'}
             'checksum mismatch' {throw 'Odtlačok súboru ZIP nesúhlasí s vydaním. Skontroluj súbor a jeho odtlačok.'}
             'authentication or host verification|approved SSH profile' {throw 'SSH nepotvrdilo server alebo správcu. Over odtlačok hostiteľa a prístup vlastným schváleným SSH kľúčom.'}
             'sudo -n' {throw 'Správca potrebuje v Ubuntu oprávnenie na inštaláciu cez sudo bez hesla.'}
@@ -67,7 +79,7 @@ function Show-NexusInstaller {
     $form.Controls.Add($layout)
     $state=@{Job=$null; Profile=$null; Browser=$null}
     $fields=@{}
-    $labels=[ordered]@{Archive='Súbor vydania ZIP';Sha256='SHA-256 z oznámenia vydania';Server='Súkromná IPv4 alebo alias SSH';Admin='Správca SSH v Ubuntu';Owner='Osobný vlastník v Ubuntu'}
+    $labels=[ordered]@{Archive='Súbor vydania ZIP';Sha256='SHA-256 z oznámenia vydania';Server='Súkromná IPv4 alebo alias SSH';HostFingerprint='Odtlačok SSH z konzoly Ubuntu (voliteľný)';Admin='Správca SSH v Ubuntu';Owner='Osobný vlastník v Ubuntu'}
     $row=0
     foreach ($key in $labels.Keys) {
         $label=[Windows.Forms.Label]::new()
@@ -89,13 +101,13 @@ function Show-NexusInstaller {
     })
     $confirm=[Windows.Forms.CheckBox]::new()
     $confirm.Text='Potvrdzujem SHA-256 získaný z dôveryhodného zdroja vydania.'
-    $confirm.AutoSize=$true; $layout.Controls.Add($confirm,0,5); $layout.SetColumnSpan($confirm,3)
+    $confirm.AutoSize=$true; $layout.Controls.Add($confirm,0,$row); $layout.SetColumnSpan($confirm,3)
     $status=[Windows.Forms.Label]::new()
     $status.AutoSize=$true; $status.MaximumSize=[Drawing.Size]::new(560,0)
     $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'
-    $layout.Controls.Add($status,0,6); $layout.SetColumnSpan($status,3)
+    $layout.Controls.Add($status,0,($row+1)); $layout.SetColumnSpan($status,3)
     $action=[Windows.Forms.Button]::new(); $action.AutoSize=$true; $action.Text='Nainštalovať'
-    $layout.Controls.Add($action,0,7); $layout.SetColumnSpan($action,3)
+    $layout.Controls.Add($action,0,($row+2)); $layout.SetColumnSpan($action,3)
     $timer=[Windows.Forms.Timer]::new(); $timer.Interval=200
     $openBrowser={
         try {

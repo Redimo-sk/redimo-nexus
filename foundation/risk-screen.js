@@ -22,7 +22,7 @@ function lockScreen(message){
   document.querySelector('#risk-details').hidden=true;
   riskStatus.textContent=message;
 }
-async function verifyRisk(){
+async function verifyRisk(recovered=false){
   if(leftRisk)return;
   const stamp=++riskCheck;
   try{
@@ -52,6 +52,12 @@ async function verifyRisk(){
     if(stamp!==riskCheck)return;
     if(e.ownerExpired){
       token='';sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');riskState=null;
+      if(!recovered && devicePair.hasGrant()){
+        lockScreen('Overuje sa pripojenie tejto karty.');
+        const fresh=await devicePair.resumeTab();
+        if(stamp!==riskCheck || leftRisk)return;
+        if(fresh){token=fresh;return verifyRisk(true);}
+      }
       // A stale workspace belongs to the previous authorized session.
       if(workspacePromise){location.replace('/');return;}
       await showBrowserPair(true);
@@ -59,7 +65,8 @@ async function verifyRisk(){
   }
 }
 function leaveRisk(){
-      if(sessionStorage.getItem('nx-browser-session')==='1' && token){
+      const personal=devicePair.hasGrant();devicePair.forgetTab();
+      if((personal || sessionStorage.getItem('nx-browser-session')==='1') && token){
         void fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
           redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'}).catch(()=>{});
       }

@@ -41,6 +41,27 @@ def render(files):
     targets = {"VAULT.md": "VAULT.html", "VECTOR.md": "VECTOR.html"}
     products = {}
 
+    route_notes = {
+        "START-PC.html": "Použi vyhradený počítač s prázdnym diskom.",
+        "START-VM.html": "Použi virtuálny počítač na serveri Proxmox.",
+    }
+
+    def entry_choices(children):
+        choices = []
+        for i, child in enumerate(children):
+            if child.type != "link_open":
+                continue
+            href = child.attrGet("href")
+            end = next(j for j in range(i + 1, len(children)) if children[j].type == "link_close")
+            link = md.renderer.renderInline(children[i:end + 1], md.options, {})
+            choices.append(f'<li>{link}<span class="guide-choice-note"><span class="rd-text-underlay">'
+                           f'{escape(route_notes[href])}</span></span></li>')
+        install = anchor(starts("3."))
+        return ('<ul class="guide-choices">' + "".join(choices) + '</ul>'
+                '<p class="guide-ready"><span class="rd-text-underlay">'
+                f'<a href="#{install}">Už mám Ubuntu Server 24.04 LTS. '
+                'Prejsť na inštaláciu Nexusu</a></span></p>')
+
     def page(file, title, tokens, home=False):
         links = []
         for i, token in enumerate(tokens):
@@ -59,7 +80,7 @@ def render(files):
                     if url.netloc and url.scheme.lower() in ("", "http", "https"):
                         child.attrSet("target", "_blank")
                         child.attrSet("rel", "noopener noreferrer")
-                    if href in ("START-PC.html", "START-VM.html"):
+                    if href in route_notes:
                         child.attrSet("class", "rd-btn guide-route")
                         if home:
                             paragraph = tokens[i - 1]
@@ -74,7 +95,10 @@ def render(files):
         for i, token in enumerate(tokens):
             if token.type != "inline" or not i or tokens[i - 1].type != "paragraph_open":
                 continue
-            if tokens[i - 1].attrGet("class") == "nx-intro-actions":
+            if home and tokens[i - 1].attrGet("class") == "nx-intro-actions":
+                decorated[i - 1] = Token("html_block", "", 0, content='<nav class="nx-entry-choices" aria-label="Výber spôsobu inštalácie">')
+                decorated[i] = Token("html_block", "", 0, content=entry_choices(token.children or []))
+                decorated[i + 1] = Token("html_block", "", 0, content="</nav>")
                 continue
             run = copy(token)
             run.children = [Token("html_inline", "", 0, content='<span class="rd-text-underlay">'),
@@ -88,7 +112,6 @@ def render(files):
             if not boundary:
                 raise ValueError("The introduction must lead into the preparation guide")
             lead = lead.replace("Začíname s REDIMO Nexus</span>", "Začíname s <br><em>Redimo Nexus</em></span>", 1)
-            lead = lead.replace("</a> · <a ", "</a> <a ")
             contents = '<div class="nx-intro-lead">' + lead + '</div>' + boundary + following
         nav = ""
         if links and not home:
@@ -98,15 +121,23 @@ def render(files):
         contents = back + nav + contents + '<p><a href="#obsah">Na začiatok stránky</a></p>'
         products[file] = shell_page(files, title, contents)
 
-    page("START.html", "Začíname", sections[intro] + sections[preparation] + sections[delegate], home=True)
-    warning_start = next(i for i, t in enumerate(sections[intro]) if t.type == "blockquote_open")
-    warning_end = next(i for i, t in enumerate(sections[intro]) if t.type == "blockquote_close")
+    opening = sections[intro]
+    warning_start = next(i for i, t in enumerate(opening) if t.type == "blockquote_open")
+    warning_end = next(i for i, t in enumerate(opening) if t.type == "blockquote_close")
+    warning = opening[warning_start:warning_end + 1]
+    choices = next(i for i, t in enumerate(opening) if any(
+        c.type == "link_open" and c.attrGet("href") in route_notes for c in t.children or []))
+    # Let readers pick their route before the preparatory material. The full warning
+    # follows the choices and also opens both hardware-specific guides.
+    intro_tokens = opening[:warning_start] + opening[warning_end + 1:choices + 2] + warning + opening[choices + 2:]
+    home_sections = (preparation, delegate, starts("3."), starts("4."))
+    page("START.html", "Začíname", intro_tokens + [t for name in home_sections for t in sections[name]], home=True)
     for selected, label, file in [
         (physical, "Inštalácia na PC alebo notebook", "START-PC.html"),
         (virtual, "Inštalácia VM na serveri", "START-VM.html"),
     ]:
         lead = md.parse("# " + label + "\n\n")
-        lead.extend(sections[intro][warning_start:warning_end + 1])
+        lead.extend(warning)
         for heading, group in sections.items():
             if heading in (intro, preparation, delegate) or heading in (virtual, physical) and heading != selected:
                 continue
@@ -120,7 +151,7 @@ def render(files):
     status = ('<h1><span class="rd-kristal">Pripojenie k Nexusu</span></h1>'
               '<section aria-live="polite"><h2 data-connect-heading>Spustenie pripojenia</h2>'
               '<p data-connect-detail>Otvor Open-Nexus.vbs v rozbalenom priečinku.</p></section>'
-              '<p><a href="KLUCE.html" target="_blank" rel="noopener">Kľúče a párovanie notebooku</a></p>')
+              '<p><a href="KLUCE.html">Kľúče a párovanie notebooku</a></p>')
     products["PRIPOJENIE.html"] = shell_page(files, "Pripojenie", status)
     lan_form = (
         '<h1><span class="rd-kristal">Otvor svoj Nexus</span></h1>'

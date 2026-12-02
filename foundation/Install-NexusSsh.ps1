@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][string]$Archive,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256,
     [string]$SshConfig,
+    [string]$HostFingerprint,
     [switch]$NoBrowser,
     [switch]$CheckOnly
 )
@@ -62,11 +63,35 @@ try {
         if (!$entry -or $entry.Length -gt 32768) {throw 'This release lacks the delegated SSH installer.'}
         $reader=[IO.StreamReader]::new($entry.Open(),[Text.Encoding]::UTF8)
         try {$bootstrap=$reader.ReadToEnd()} finally {$reader.Dispose()}
+        $cpuCheck=$null
+        $cpuEntry=$bundle.GetEntry('ubuntu_cpu.py')
+        if ($cpuEntry) {
+            if ($cpuEntry.Length -lt 1 -or $cpuEntry.Length -gt 32768) {throw 'SSH_CPU_UNKNOWN'}
+            $reader=[IO.StreamReader]::new($cpuEntry.Open(),[Text.Encoding]::UTF8)
+            try {$cpuCheck=$reader.ReadToEnd()} finally {$reader.Dispose()}
+        }
     } finally {$bundle.Dispose()}
 } finally {$stream.Dispose()}
+$pinDirectory=$null
+try {
+if ($HostFingerprint) {
+    . (Join-Path $PSScriptRoot 'NexusSshHostPin.ps1')
+    $pinDirectory=New-NexusSshPinDirectory
+    $options=@(Set-NexusSshPin $pinDirectory $address $Server $effective $HostFingerprint $bin)+$options
+}
 $identity=@(& $ssh @options -n -T $destination '/usr/bin/id -u')
 if ($LASTEXITCODE -ne 0 -or $identity.Count -ne 1 -or $identity[0] -notmatch '^[0-9]+$') {
     throw 'SSH authentication or host verification failed. Check your own authorized identity and the approved host fingerprint.'
+}
+if ($cpuCheck) {
+    $cpuExit=& {
+        $ErrorActionPreference='Continue'
+        $OutputEncoding=[Text.UTF8Encoding]::new($false)
+        $cpuCheck | & $ssh @options -T $destination '/usr/bin/python3 -I -' 2>$null | Out-Null
+        $LASTEXITCODE
+    }
+    if ($cpuExit -eq 42) {throw 'SSH_CPU_UNSUPPORTED'}
+    if ($cpuExit -ne 0) {throw 'SSH_CPU_UNKNOWN'}
 }
 $elevate=if ($identity[0] -eq '0') {''} else {'/usr/bin/sudo -n '}
 # The check exercises exactly the interpreter used for installation without modifying the server.
@@ -105,6 +130,13 @@ finally:os.close(fd)
 '@
     $cleanup | & $ssh @options -T $destination ("/usr/bin/python3 -I - "+$remote)
     if ($LASTEXITCODE -ne 0) {Write-Warning ('Could not remove the single upload directory '+$remote)}
+}
+ } finally {
+    if ($pinDirectory) {
+        $pinFile=Join-Path $pinDirectory 'known_hosts'
+        if ([IO.File]::Exists($pinFile)) {[IO.File]::Delete($pinFile)}
+        [IO.Directory]::Delete($pinDirectory)
+    }
 }
 $profile=[string]$receipt[0]
 $pin=$profile -cmatch '^https://([0-9.]+):8443/#sha256=[0-9a-f]{64}$'

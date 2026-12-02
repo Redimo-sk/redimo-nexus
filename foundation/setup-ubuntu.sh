@@ -7,6 +7,7 @@ cd -- "$(dirname -- "$0")"
 source /etc/os-release
 [[ $ID = ubuntu && $VERSION_ID = 24.04 && $(uname -m) = x86_64 ]] || { echo "Potrebné je Ubuntu Server 24.04 LTS x86-64."; exit 1; }
 sha256sum --strict -c SHA256SUMS >/dev/null
+/usr/bin/python3 -IB ./ubuntu_cpu.py
 # Display the same first-install notice as the offline guide, also during --check.
 sed -n '/^> /{s/^> //;s/\*\*//g;p;}' START.md
 owner=${SUDO_USER:-}
@@ -139,7 +140,9 @@ if [[ ! -f $state/db-ready ]]; then
 fi
 sh "$target/bind-risk-owner.sh" "$socket"
 runuser -u nexus-console -- /usr/bin/python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;OwnerStore(sys.argv[2]).state()' "$target" "$socket"
-echo "4/4  Služba a súkromný vstup"
+echo "4/4  Vektorové vyhľadávanie a prvý vstup"
+bash "$target/install-vector.sh"
+if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
 install -m 0644 "$target/redimo-nexus.service" "$unit"
 install -m 0644 "$target/redimo-nexus-prepare.socket" /etc/systemd/system/redimo-nexus-prepare.socket
@@ -175,8 +178,6 @@ systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-n
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
-bash "$target/install-vector.sh"
-if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
 # Verify the actual first page before announcing the installation to the owner.
 console_url=http://127.0.0.1:18745
 for asset in index.html risk-screen.js; do

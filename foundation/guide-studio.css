@@ -37,7 +37,7 @@
 }
 html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas); }
 @media print {
-  html .rd-text-underlay, html[data-theme=hc] .rd-text-underlay { background: none; padding: 0; }
+  html .rd-text-underlay, html[data-theme=hc] .rd-text-underlay { background: none; padding: 0; color: #000; }
 }
 
 /* SPDX-License-Identifier: AGPL-3.0-only
@@ -306,7 +306,6 @@ html body.nexus-console main #content .nx-notification-agenda {
   .nx-scene-rail button svg {width:19px;height:19px;}
   .nx-scene-rail button > span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
   .nx-scene-rail button:focus-visible {outline:3px solid var(--focus);outline-offset:1px;}
-  .nx-scene-rail .tilt-status {pointer-events:none;}
   .nx-scene-rail .tilt-status:not(:empty) {inset-inline:auto 100%;max-inline-size:min(15rem,65vw);}
   html[data-theme=hc] body.redimo-studio.nexus-console .nx-scene-rail[data-rd-side-controls] .rd-trace button[aria-pressed] {background:Canvas;color:ButtonText;border-color:ButtonText;}
 }
@@ -799,6 +798,9 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
     box-shadow:inset calc(-1px * var(--rd-lx,0)) calc(-1px * var(--rd-ly,0)) 1px rgb(143 215 249 / calc(.8 * var(--rd-pi,0)));
   }
 }
+
+/* Keep informational overlays in the accessibility tree and let the page underneath receive clicks. */
+[data-rd-side-controls] .tilt-status[role=status] { pointer-events: none; }
 
 /* A destination heading is focused to announce navigation. Its inline links
    and other interactive descendants retain their own focus indicator. */

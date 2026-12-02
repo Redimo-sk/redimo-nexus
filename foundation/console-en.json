@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "Pair with administrator approval",
   "Číslo žiadosti": "Request ID",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "Browser public key fingerprint (SHA-256)",
-  "Vytvoriť novú žiadosť": "Create a new request"
+  "Vytvoriť novú žiadosť": "Create a new request",
+  "Vyber spôsob pripojenia": "Choose a connection method",
+  "Pripojenie manažéra k Nexusu": "Connect a manager to Nexus",
+  "Samostatné použitie u poskytovateľa": "Use separately with the provider",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "Allow reconnection after a restart in this open tab only",
+  "Overuje sa pripojenie tejto karty.": "Checking this tab’s connection.",
+  "Over pripojenie znova.": "Check the connection again.",
+  "Overené pripojenie sa zmenilo.": "The verified connection has changed.",
+  "Otvor pripojenie znova.": "Open the connection again.",
+  "Server nepotvrdil prístup.": "The server did not confirm access."
 }

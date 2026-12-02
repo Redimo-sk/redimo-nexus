@@ -10,9 +10,10 @@ from pathlib import Path
 import re
 import subprocess
 import tarfile
-import zipfile
 
 from studio_library import verify_studio_library
+from check_distribution import INVENTORY, distribution_bytes, verify_archive
+from check_public import load_deny
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args])
 
 
-def build(revision):
+def build(revision, deny=()):
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
     # Archive the committed LF bytes even when building from a Windows checkout.
     tree = git("-c", "core.autocrlf=false", "archive", "--format=tar", commit + ":foundation")
@@ -55,22 +56,23 @@ def build(revision):
         from build_guide_scene import build as build_scene
         if files["guide-scene-offline.js"] != build_scene(files):
             raise ValueError("Offline scene differs from its Studio assets")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        for name in sorted(files):
-            entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            entry.create_system = 3
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, files[name], compress_type=zipfile.ZIP_STORED)
-    return commit, buf.getvalue()
+    result = distribution_bytes(files)
+    # Older commits predate the public inventory and can contain a subset of its files.
+    # Their own committed SHA256SUMS still has to match every byte.
+    inventoried = git("ls-tree", "--name-only", commit, "--", "tools/public-foundation-files.txt")
+    inventory = git("show", commit + ":tools/public-foundation-files.txt").decode("ascii") if inventoried else INVENTORY
+    verify_archive(io.BytesIO(result), deny, inventory, exact_inventory=bool(inventoried))
+    return commit, result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--revision", default="HEAD")
+    parser.add_argument("--deny-file", type=Path, action="append", default=[],
+                        help="Private term list used for release review, kept outside the ZIP")
     args = parser.parse_args()
-    commit, data = build(args.revision)
+    commit, data = build(args.revision, load_deny(args.deny_file))
     with args.output.open("xb") as target:
         target.write(data)
     print(f"{commit}  {hashlib.sha256(data).hexdigest()}  {args.output}")

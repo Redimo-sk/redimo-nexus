@@ -31,13 +31,22 @@ function showOnboarding(parent,chat,providerKey) {
       return [unique?method.nexus_mode:method.id,method];
     }));
     mode.replaceChildren();
+    const placeholder=add(mode,'option','Vyber spôsob pripojenia');
+    placeholder.value='';
+    const groups=new Map();
+    for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
+      if(!offered.some(method=>Boolean(method.nexus_mode)===connected))continue;
+      const group=document.createElement('optgroup');
+      group.label=label;
+      mode.append(group);
+      groups.set(connected,group);
+    }
     for(const [id,method] of methods){
-      const option=vendorText(mode,'option',method,'label');
+      const option=vendorText(groups.get(Boolean(method.nexus_mode)),'option',method,'label');
       option.value=id;
     }
     modeLabel.hidden=!methods.size;
-    if(methods.has(previous))mode.value=previous;
-    else if(methods.has(slot.modes?.[0]))mode.value=slot.modes[0];
+    mode.value=methods.has(previous)?previous:'';
   }
   const controls = add(panel,'div'), results = add(panel,'div');
   const accountStatus=add(panel,'p');accountStatus.setAttribute('role','status');
@@ -176,14 +185,11 @@ function showOnboarding(parent,chat,providerKey) {
     controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
     const access=slot.access;
     if(!method){
-      if(access?.note_sk)vendorText(controls,'p',access,'note');
-      else add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
-      guideLink(controls,access?.sources?.[0],'Oficiálny návod');
+      if(!methods.size)add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
       return;
     }
     if(!method.nexus_mode){
       add(controls,'strong',access?.app_status==='verified_app'?'Priame použitie u poskytovateľa':'Služba poskytovateľa');
-      if(access?.note_sk)vendorText(controls,'p',access,'note');
       add(controls,'p','Tento spôsob nepripojí manažéra k úlohám v Nexuse.');
     }else{
       add(controls,'p',isSDK()?'Na uzle treba pripraviť oficiálne Python SDK Cerebras.':'Na pripojenie manažéra treba pripraviť oficiálnu aplikáciu na uzle.');
@@ -191,7 +197,7 @@ function showOnboarding(parent,chat,providerKey) {
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
     if(method.command)add(controls,'code',method.command);
     guideLink(controls,method.guide_url,'Oficiálny návod');
-    if(method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
+    if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
     const rev=++generation, name=providerKey, choice=mode.value;
@@ -295,7 +301,7 @@ function showOnboarding(parent,chat,providerKey) {
       showGuide('Potvrdenie zariadenia','Na stránke poskytovateľa skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
     } else if (device) {
       showGuide('Prihlásenie cez predplatné','Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.');
-    } else {
+    } else if (selected.mode==='api') {
       showGuide('Pripojenie cez API','Otvor konzolu poskytovateľa a vyber projekt s povolenou fakturáciou. Zadaj jeho kľúč a ID modelu. Po potvrdení Nexus overí prístup.');
     }
 

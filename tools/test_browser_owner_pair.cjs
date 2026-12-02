@@ -8,12 +8,16 @@ const crypto=require('node:crypto');
 const {chromium}=require('playwright');
 const assets=path.resolve(__dirname,'../foundation');
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.webp':'image/webp','.woff2':'font/woff2'};
-async function run(browser,origin,width,available=true){
+async function run(browser,origin,width,available=true,personal=false){
   const ctx=await browser.newContext({viewport:{width,height:820}});
+  if(personal) await ctx.addInitScript(()=>Object.defineProperty(window,'indexedDB',{get(){throw Error('Persistent key storage is unavailable');}}));
   const tab=await ctx.newPage();
-  const token=crypto.randomBytes(32).toString('base64url');
+  let token=crypto.randomBytes(32).toString('base64url');
   const code=Array.from(crypto.randomBytes(26),b=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b%32]).join('');
   let accepted=false,authorized=true,pairError=0,pairs=0,tickets=0,stateReads=0;
+  const instance=crypto.randomUUID(), certificate=crypto.randomBytes(32).toString('hex');
+  let saved=null,claims=0;
+  const challenges=new Map();
   try {
     await ctx.route('**/*',async r=>{
       const req=r.request(),url=new URL(req.url());
@@ -22,6 +26,27 @@ async function run(browser,origin,width,available=true){
       const body=(status,object)=>r.fulfill({status,json:object});
       switch(url.pathname){
         case '/browser/status':return body(200,{available,transport:'https'});
+        case '/browser/device/request': {
+          const value=req.postDataJSON();
+          if(!personal || !value.operation)return body(403,{});
+          if(value.operation==='availability')return body(200,{instance,certificate});
+          const request_id=crypto.randomUUID(), challenge=crypto.randomBytes(32).toString('base64url');
+          challenges.set(request_id,{...value,challenge});
+          return body(200,{instance,certificate,request_id,challenge});
+        }
+        case '/browser/device/claim': {
+          const value=req.postDataJSON(), prior=challenges.get(value.request_id);
+          if(!personal || !prior)return body(403,{});
+          challenges.delete(value.request_id);
+          const pub=crypto.createPublicKey({key:Buffer.from(prior.public_key,'base64url'),format:'der',type:'spki'});
+          assert(crypto.verify('sha256',Buffer.from(prior.challenge,'base64url'),{key:pub,dsaEncoding:'ieee-p1363'},Buffer.from(value.signature,'base64url')));
+          if(value.operation==='enroll'){assert.equal(value.code,code);saved=prior.public_key;}
+          else assert.equal(prior.public_key,saved);
+          claims++;
+          if(value.operation==='forget'){saved=null;return body(200,{forgotten:true});}
+          token=crypto.randomBytes(32).toString('base64url');authorized=true;
+          return body(200,{session:token});
+        }
         case '/browser/pair':
           pairs++;assert.deepEqual(req.postDataJSON(),{code});assert.equal(req.method(),'POST');
           return pairError?body(pairError,{error:'invalid_code'}):body(200,{session:token});
@@ -41,6 +66,26 @@ async function run(browser,origin,width,available=true){
       catch{return body(404,{});}
     });
     await tab.goto(origin);
+    if(personal){
+      const remember=tab.getByRole('checkbox',{name:/Povoliť návrat po reštarte/});
+      await remember.waitFor();assert(!await remember.isChecked());
+      const originStamp=await tab.evaluate(()=>performance.timeOrigin);
+      await remember.check();await tab.locator('#pair-proof').fill(code);
+      await tab.locator('#browser-pair-form button').click();
+      await tab.locator('#risk-accept').waitFor();
+      assert.equal(claims,1);
+      const storage=await tab.evaluate(()=>[sessionStorage.getItem('access'),localStorage.getItem('access')]);
+      assert.deepEqual(storage,[null,null]);
+      await tab.locator('#risk-accept').click();await tab.locator('#content h1').waitFor();
+      authorized=false;await tab.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
+      await tab.waitForTimeout(300);
+      assert.equal(claims,2);assert.equal(await tab.evaluate(()=>performance.timeOrigin),originStamp);
+      assert.equal(await tab.locator('#browser-pair-form').isVisible(),false);
+      await tab.reload();await tab.locator('#browser-pair-form').waitFor();
+      assert.equal(claims,2);assert(!await remember.isChecked());
+      return;
+    }
     const form=tab.locator('#browser-pair-form'),input=tab.locator('#pair-proof'),submit=form.locator('button');
     if(!available || (origin.startsWith('http:') && !origin.includes('127.0.0.1'))){
       await tab.locator('#pair-retry').waitFor();
@@ -74,10 +119,11 @@ async function run(browser,origin,width,available=true){
 (async()=>{
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   try{
+    await run(browser,'https://nexus.invalid',1280,true,true);
     await run(browser,'https://nexus.invalid',1280);
     await run(browser,'http://127.0.0.1:48231',360);
     await run(browser,'http://nexus.invalid',360);
     await run(browser,'http://127.0.0.1:48231',360,false);
-    console.log('PASS desktop HTTPS, mobile verified loopback, insecure origin refusal, expiry, consent, refresh, session, logout and SSH ticket');
+    console.log('PASS RAM-only tab key with IndexedDB unavailable, same-document signed return and fresh authentication after reload; desktop HTTPS, mobile verified loopback, insecure origin refusal, expiry, consent, refresh, session, logout and SSH ticket');
   } finally {await browser.close();}
 })().catch(err=>{console.error(err.message);process.exitCode=1;});

@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Reviewed distribution names. Binary assets also require a reviewed SHA-256.
+ADDITIONAL-TERMS.md
+ARCHITEKTURA.md
+CC-BY-4.0.txt
+CC0-VCSL.txt
+Install-Nexus.vbs
+Install-NexusGui.ps1
+Install-NexusSsh.ps1
+KLUCE.html
+LAN.html
+LICENSE
+LanBrowserRelay.cs
+NOTICE
+NexusSshHostPin.ps1
+OFL-InstrumentSans.txt
+Open-Nexus.ps1
+Open-Nexus.vbs
+Open-NexusBrowser.ps1
+Open-NexusLan.ps1
+Open-NexusVault.vbs
+PRIPOJENIE.html
+README.md
+SHA256SUMS
+START-PC.html
+START-VM.html
+START.html
+START.md
+THEME-NOTICES.txt
+TRADEMARKS.md
+VAULT.html
+VAULT.md
+VECTOR.html
+VECTOR.md
+VERSION
+agent-readiness.js
+agent-readiness.sql
+agent_dispatch.py
+agent_readiness.py
+app.js
+approve-first-device.py
+attachment-readers.sql
+attachment_reader.py
+bind-risk-owner.sh
+browser-device.js
+browser-first.sql
+browser_owner.py
+cerebras-sdk-lock.json
+cerebras_sdk.py
+chat-goal.sql
+chat-message.js
+chat_goal.py
+claude-personal.sh
+claude_native.py
+codex_adapter.py
+composer.css
+composer.js
+console-ar.json
+console-cs.json
+console-de.json
+console-en.json
+console-es.json
+console-fr.json
+console-hu.json
+console-it.json
+console-locale.js
+console-locales.json
+console-pl.json
+console-ru.json
+console-zh.json
+deepseek-package-lock.json
+deepseek_native.py
+design-catalog.js
+design-catalog.sql
+design_catalog.py
+distribution_archive.py
+first-chat.css
+first-chat.js
+first_device.py
+foundation-mariadb.sql
+grok_account.py
+grok_native.py
+groq-chat-lock.json
+groq_chat.py
+groq_native.py
+guide-controls.js
+guide-navigation.js
+guide-scene-offline.js
+guide-scene.js
+guide-source.html
+guide-studio.css
+harfa-banka-v1.json
+harfa-banka-v1.mp3 514fd8f25cbe04f5b82a774a4e2232d8cd7855caa1ea2ae2a430c94fda6305ac
+header-offers.js
+index.html
+init-owner-db.sh
+install-cerebras.sh
+install-claude-native.sh
+install-codex.sh
+install-deepseek.sh
+install-dictation.sh
+install-grok.sh
+install-groq-chat.sh
+install-groq.sh
+install-kimi.sh
+install-meta.sh
+install-mistral-chat.sh
+install-mistral.sh
+install-qwen.sh
+install-vault.sh
+install-vector.sh
+install.sh
+install_cerebras.py
+install_groq_chat.py
+instalovat.sh
+instrument-sans-latin-italic.woff2 75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83
+instrument-sans-latin.woff2 bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c
+kimi_native.py
+klavir-banka-v1.json
+klavir-banka-v1.mp3 092153b603144cc4e3ee54053d73c2552c01dae90ec2dce78f88f09d96323128
+kurzor-sklo-akcia.svg
+kurzor-sklo.svg
+l0_catalog.py
+lan-tls.conf
+lan_tls.py
+lan_tls_setup.py
+link-navigation.js
+local_vault.py
+manager-bootstrap.sql
+manager_bootstrap.py
+maria_owner.py
+message-uploads.sql
+message_uploads.py
+meta_api_native.py
+meta_native.py
+meta_subscription.py
+migration-task.sql
+mistral-chat-requirements.lock
+mistral_chat.py
+mistral_native.py
+navigation-focus.css
+nexus-browser-login.sh
+nexus-pripojit
+nexus.py
+notifications.css
+notifications.js
+notifications.py
+notifications.sql
+odlesk-ovladania.css
+onboarding.js
+onboarding.py
+open-nexus.py
+opticka-scena.css
+opticka-scena.js
+opticke-pasmo.svg
+opticke-vlakna-lesk.webp 2b332bf941f4b655768790ec67d5f68efb0a913a0f7906b327a5ef370295e82f
+opticke-vlakna-svetle-lesk.webp ab005932bd0d4a401e9972ba6304aea2264a7c89e5ec68a1996343a64f739dbf
+opticke-vlakna-svetle-v3.webp 73181ae25350c3ab3a4ce179f64a34faf775ae8de0546433fab8d451f4b609e8
+opticke-vlakna-v3.webp fac6b840aeed774d92f7945c76a6247f04ff79e9f2bd8fbf39a0dc7fac333944
+opticky-znak-kontrast.svg
+owner-chat.sql
+owner-setup.sql
+owner_access.py
+owner_setup.py
+provider-access.json
+provider-catalog.sql
+provider-mode.sql
+provider_observations.py
+provider_prepare.py
+provider_requests.py
+publish-release.py
+qwen_native.py
+qwen_subscription.py
+redimo-nazov-svetly.svg
+redimo-nazov-tmavy.svg
+redimo-nexus-connect
+redimo-nexus-prepare-worker.service
+redimo-nexus-prepare.socket
+redimo-nexus-update.service
+redimo-nexus-update.timer
+redimo-nexus-vault-health.service
+redimo-nexus-vault-health.socket
+redimo-nexus-vault.hcl
+redimo-nexus-vault.service
+redimo-nexus-vector-gateway.service
+redimo-nexus-vector-gateway.socket
+redimo-nexus-vector.service
+redimo-nexus.service
+redimo-studio.lock.json
+redimo-znak.webp 61165e04ed783aa4168fbcadf64cfc0b25331b326221c03aefe32d98d0c9e26a
+risk-consent.sql
+risk-screen.js
+risk_consent.py
+schema.sql
+setup-flow.js
+setup-ubuntu.sh
+site-light.js
+site-locale.js
+site-motion.js
+site-music.js
+site-studio.css
+site-tilt.js
+sklo-svetlo.js
+sosovka-den-tien.webp ba136389b4ddf59a9068180ffedf7ead76498664b3f997b968c299755887e2db
+sosovka-den.webp 5034f7e96a3bcfa2472af55d6d502084d29272a98aa8da0eb6ea33fa98fe20f1
+sosovka-mala-den-tien.webp fae5242282ed536f4ca567b5e8689c6bc75faf90a8d6d00ed4e5181c098c839d
+sosovka-mala-den.webp 38ffa1406d0d94bf38092c392a101687cb9b8264672ab16d04eba87419942b9b
+sosovka-mala-noc-tien.webp 938719ec529e2c1584dcdcc17f6767a4c246bd57d1705852c2f57c4eca0a96a6
+sosovka-mala-noc.webp 1df0203233a64a22f3a5d81b7f906b99f9b9d94ac1eb3ca3ef3c286cc53f065f
+sosovka-noc-tien.webp 2ebccdd510cd487d798e650fec47dc925f5d0705d14684c256e65714f135bdca
+sosovka-noc.webp cb8acf41863ca2e6c823cec302e85bea46743819ce4808301ebd2b2f6a344b53
+speech-model.sha256
+speech-requirements.lock
+speech_worker.py
+ssh_install_stage.py
+start-guide.css
+start-knowledge.sql
+style.css
+svetlo-mapy-svetly.webp 9caa07889bd3a1017deb04c5970e1736ae3dc33ab074223d43f02efbe7e5f5ff
+svetlo-mapy-tmavy.webp fa1fde950df5ac8619d42bff91916f7884562d61587f7686a1a93e276300f56f
+svetlo-pozadie-svetly.webp 9e09bad68f69e3fba2d67f2e2e1d5433c930a6339548d2ada9ba9fc047590eb1
+svetlo-pozadie-tmavy.webp 897f1e67dbbf32badbb808ccd7ca991b8c3dc23667aab9392bc9d7989a1cb8ce
+svetlo-tien-svetly.webp e2074554ad9c38ff49c563bdef2b40e45b11b140c5d563260a77ba076983423c
+svetlo-tien-tmavy.webp f2424bfb43463f7ad03875af9278c5928f0edbf59219de58f831943b7f2f0f64
+test-first-task.py
+test-owner-http.py
+text-underlay.css
+theme-init.js
+theme-toggle.js
+thread-recipients.sql
+ticho-v1.wav 55006117b5f1c40e8a7f00497ea6bfb14a433eb19c32cb74fd09d853c1aa81ee
+transcription.py
+ubuntu_cpu.py
+ubuntu_identity.py
+update_checker.py
+vault-admin.py
+vault-owner.py
+vault-windows.py
+vault_health.py
+vector-documents.sql
+vector-runtime.lock
+vector_client.py
+vector_documents.py
+vector_index.py
+vlakna-pokracovanie-svetle.webp a87dae81ced04911441b2f58e389bde37bd03193a49721dff00c9c5bdd26cb12
+vlakna-pokracovanie-tmave.webp 1c040ed4ae2b434b251dcd6a33f6c3c899373a1315997dde40e5a0feb9b20e19
+ziva-hudba.js

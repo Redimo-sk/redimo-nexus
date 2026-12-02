@@ -19,8 +19,15 @@ def check(source, socket_path=None, warning=None):
         tmp=Path(tmp)
         f=tmp/"app"
         shutil.copytree(source, f, ignore=shutil.ignore_patterns("__pycache__"))
+        def update_guide_checksum():
+            manifest = f / "SHA256SUMS"
+            rows = manifest.read_text(encoding="ascii").splitlines()
+            digest = hashlib.sha256((f / "START.md").read_bytes()).hexdigest()
+            manifest.write_bytes(("".join((digest + "  START.md" if row.endswith("  START.md") else row)
+                                          + "\n" for row in rows)).encode("ascii"))
         if warning:
             shutil.copyfile(warning,f/"START.md")
+            update_guide_checksum()
         guide=f/"START.md"
         original=guide.read_text(encoding="utf-8-sig")
         assert "> **Prvý štart" in original
@@ -77,6 +84,8 @@ def check(source, socket_path=None, warning=None):
                 assert rc==200 and accepted["accepted"] and get("/state")[0]==200
                 assert choose(declined,"accept")== (200,accepted)
                 guide.write_text(original.replace("> **Prvý štart","> **Prvý štart (test revízie)",1),encoding="utf-8")
+                assert call("GET","/source") == (503, {"error":"release_source_unavailable"})
+                update_guide_checksum()
                 assert get("/state")[0]==403 and choose(accepted,"accept")[0]==409
                 rc,revised=get("/consent")
                 assert rc==200 and not revised["accepted"] and revised["version"]!=accepted["version"]

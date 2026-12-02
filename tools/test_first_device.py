@@ -139,3 +139,5 @@ def check(db,folder):
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
         check(sys.argv[1],Path(folder))
+    from test_personal_device import run
+    run(sys.argv[1])

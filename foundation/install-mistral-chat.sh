@@ -7,7 +7,7 @@ base=/opt/redimo-nexus/providers
 dest=$base/mistral-agents-1.1.3
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 [[ $EUID = 0 && $(uname -sm) = 'Linux x86_64' && $(/usr/bin/python3 -I -c 'import sys; print(sys.version_info[:2])') = '(3, 12)' ]]
-(cd -- "$src"; printf '%s  %s\n' 4a1b8aa6769e8b27ddcf0ae1e086c9d16454c942eec638d75df2cddecd28e4d4 mistral-chat-requirements.lock | sha256sum --status -c -)
+/usr/bin/python3 -IB "$src/mistral_chat.py" --verify-lock
 cache=
 if (( $# )); then [[ $# = 2 && $1 = --wheelhouse && -d $2 ]]; cache=$(realpath -- "$2"); fi
 for dir in /opt /opt/redimo-nexus "$base"; do

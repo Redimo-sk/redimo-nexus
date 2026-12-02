@@ -10,6 +10,7 @@ source /etc/os-release
 [[ $ID = ubuntu && $VERSION_ID = 24.04 && $(uname -m) = x86_64 && $EUID = 0 ]]
 [[ $(readlink -e /opt/redimo-nexus/current) = "$src" ]]
 (cd "$src" && sha256sum --strict -c SHA256SUMS >/dev/null)
+/usr/bin/python3 -IB "$src/ubuntu_cpu.py"
 exec 8>/run/lock/redimo-nexus-vector-install.lock
 flock -x 8
 units=(redimo-nexus-vector.service redimo-nexus-vector-gateway.service redimo-nexus-vector-gateway.socket)

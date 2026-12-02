@@ -16,5 +16,19 @@
 .nx-guide-article pre{white-space:pre-wrap;background:var(--sheet);border:1px solid var(--edge);border-radius:.35rem;padding:.8rem}
 .nx-guide-article table{border-collapse:collapse;width:100%}.nx-guide-article :is(th,td){text-align:start;vertical-align:top;padding:.45rem;border:1px solid var(--edge)}
 .nx-guide-article a.guide-route{position:relative;display:inline-flex;align-items:center;min-height:44px;padding:.3em 1.25em;margin:0;text-align:center;text-decoration:none}
+.nx-guide-article .nx-entry-choices { margin-block: .8rem 1rem; padding-inline: .65em; }
+.nx-guide-article .guide-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .75rem 1rem;
+  padding: 0;
+  list-style: none;
+}
+.nx-guide-article .guide-choices li { min-inline-size: 0; margin: 0; }
+.nx-guide-article .guide-choices a { max-inline-size: 100%; justify-content: center; }
+.nx-guide-article .guide-choice-note { display: block; margin-block-start: .4rem; line-height: 1.55; }
+.nx-guide-article .guide-ready { margin-block-start: 1rem; }
+.nx-guide-article .guide-ready a { text-underline-offset: .18em; }
+.nx-guide-article .nx-entry-choices a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 @media(max-width:500px){.nx-guide-article :is(th,td){padding:.23rem}}
 @media print{body.nx-guide .nx-scroll{overflow:visible}.nx-guide .nx-guide-article{max-width:none;padding:0;border:0;background:white;color:black}.guide-toc{display:none}}

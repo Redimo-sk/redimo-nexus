@@ -451,5 +451,14 @@
   "Spárovanie cez správcu": "Kopplung mit Administratorfreigabe",
   "Číslo žiadosti": "Anfrage-ID",
   "Odtlačok verejného kľúča prehliadača (SHA-256)": "Fingerabdruck des öffentlichen Browserschlüssels (SHA-256)",
-  "Vytvoriť novú žiadosť": "Neue Anfrage erstellen"
+  "Vytvoriť novú žiadosť": "Neue Anfrage erstellen",
+  "Vyber spôsob pripojenia": "Verbindungsart wählen",
+  "Pripojenie manažéra k Nexusu": "Manager mit Nexus verbinden",
+  "Samostatné použitie u poskytovateľa": "Separat beim Anbieter nutzen",
+  "Povoliť návrat po reštarte iba v tejto otvorenej karte": "Nach einem Neustart nur diesen geöffneten Tab erneut verbinden",
+  "Overuje sa pripojenie tejto karty.": "Die Verbindung dieses Tabs wird geprüft.",
+  "Over pripojenie znova.": "Prüfe die Verbindung erneut.",
+  "Overené pripojenie sa zmenilo.": "Die geprüfte Verbindung hat sich geändert.",
+  "Otvor pripojenie znova.": "Öffne die Verbindung erneut.",
+  "Server nepotvrdil prístup.": "Der Server hat den Zugriff nicht bestätigt."
 }

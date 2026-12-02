@@ -149,6 +149,7 @@ class BrowserSessions:
         self.lock = threading.Lock()
         self.pending = None
         self.sessions = {}
+        self.remembered = None  # Installed by the database-backed personal device service.
         self.failures = 0
         self.window = 0
 
@@ -160,6 +161,8 @@ class BrowserSessions:
                 self.pending = None
                 self.sessions.clear()
                 self.device_bindings.clear()
+                if self.remembered:
+                    self.remembered.forget(uid, None)
                 return "OK"
             offer = mode == b"BROWSER_OFFER\n"
             if offer:
@@ -177,7 +180,7 @@ class BrowserSessions:
                 self.window = elapsed()
             return code
 
-    def exchange(self, code):
+    def exchange(self, code, enroll=None):
         with self.lock:
             now = elapsed()
             if now - self.window >= 60:
@@ -194,7 +197,8 @@ class BrowserSessions:
             self.pending = None
             if not self.owner_check(uid):
                 return None
-            return self._session(uid,now)
+            binding = enroll(uid) if enroll else None
+            return self._session(uid,now,binding)
 
     def device_session(self,uid,instance):
         with self.lock:
@@ -220,10 +224,19 @@ class BrowserSessions:
             entry = self.sessions.get(key)
             if entry is None:
                 return None
+            instance=self.device_bindings.get(key)
             if revoke or entry[0] <= elapsed():
                 del self.sessions[key]
                 self.device_bindings.pop(key,None)
-            instance=self.device_bindings.get(key)
+            if revoke and entry[0]>elapsed() and isinstance(instance,tuple) and self.remembered:
+                if not self.remembered.valid(entry[1],instance):
+                    return None
+                self.remembered.forget(entry[1],instance[1])
+                return entry[1]
+        if isinstance(instance,tuple):
+            if not self.remembered or not self.remembered.valid(entry[1],instance):
+                return None
+            instance=instance[0]
         if instance and (not self.device_binding_check or not self.device_binding_check(entry[1],instance)):
             return None
         return entry[1] if entry[0] > elapsed() else None
