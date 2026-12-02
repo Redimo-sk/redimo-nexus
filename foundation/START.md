@@ -154,6 +154,14 @@ V hlavičke otvor ponuku **SK** a zvoľ jazyk konzoly. Vedľa nej je prepínač 
 
 Kliknutím na notu zapneš generovanú hudbu. Počas práce reaguje na kliknutia, pohyb, posúvanie, klávesnicu aj otvorenie inej agendy. Prehrávanie pokračuje aj na pozadí, pokiaľ prehliadač alebo zariadenie kartu neuspí. Hudbu môžeš vypnúť notou a znova spustiť nastavením hlasitosti nad nulu.
 
+### Voliteľný dizajnový katalóg
+
+Po inštalácii je **Dizajnový katalóg** vypnutý a prázdny. Vlastník ho môže zapnúť po otvorení konzoly. Potrebuje ZIP a nezávislé potvrdenie schválenej verzie a jej odtlačku SHA-256, napríklad od správcu vydania cez už overený kanál. Údaj uvedený iba v samotnom ZIP-e nestačí na overenie pôvodu.
+
+1. Na notebooku porovnaj odtlačok celého ZIP-u so schválenou hodnotou. Vo Windows otvor v priečinku s archívom PowerShell a spusti `Get-FileHash -Algorithm SHA256 -LiteralPath .\katalog.zip` s vlastným názvom súboru. V Ubuntu použi `sha256sum katalog.zip`. Porovnaj všetkých 64 znakov. Ak sa líšia, import zastav.
+2. V menu otvor **Dizajnový katalóg**, vyber ZIP, zadaj schválenú verziu a jej SHA-256 malými písmenami. Zaškrtni súhlas a stlač **Importovať a aktivovať**. Skontroluj zobrazenú verziu, počet položiek a názvy projektov.
+3. Na návrat zvoľ predchádzajúcu uloženú verziu v časti **Zmeniť aktívnu verziu**. Ak katalóg nechceš používať, vyber **Vypnuté**. Potvrď voľbu a stlač **Použiť výber**. Uložené verzie zostanú v miestnej databáze.
+
 ### Nové vydania v upozorneniach
 
 Na serveri kontroluje dostupnosť nového jadra časovač po štarte a každú noc. Otvor zvonček v hlavičke. V časti **Aktualizácie jadra** uvidíš výsledok kontroly. Pri novšom overenom vydaní sa zobrazí jeho číslo a upozornenie zostane aktívne až do potvrdenia inštalácie. Prečítanie upozornenia nemení verziu systému. O samotnej inštalácii rozhoduje vlastník cez bránu zmien.

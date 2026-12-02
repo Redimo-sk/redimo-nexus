@@ -35,7 +35,10 @@ for i in {1..70}; do if db -N -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sle
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$D/pkg/"
 (cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
-if [[ $2 = historical ]]; then sed -i '/^db < manager-bootstrap.sql$/d' "$D/pkg/init-owner-db.sh"; fi
+if [[ $2 = historical ]]; then
+    # The topic catalogue references the handbook, which did not yet exist.
+    sed -i -e '/^db < manager-bootstrap[.]sql$/d' -e '/^db < start-knowledge[.]sql$/d' "$D/pkg/init-owner-db.sh"
+fi
 (cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
@@ -43,6 +46,12 @@ ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
 if [[ $2 = fresh ]]; then
+    # Reproduce setup-ubuntu's owner binding in this private mount namespace.
+    # Overlay the parent before creating the setup dir, even on a clean host.
+    mount -t tmpfs -o mode=0755 tmpfs /var/lib
+    install -d -m 0700 /var/lib/redimo-nexus-setup
+    printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
+    sh foundation/bind-risk-owner.sh "$D/db.sock"
     owner foundation/test-first-task.py "$D/db.sock"
     exit
 fi
@@ -58,6 +67,7 @@ WHERE t.thread_key='first' AND p.provider_key='codex';
 SQL
 db < foundation/manager-bootstrap.sql
 db < foundation/manager-bootstrap.sql
+db < foundation/start-knowledge.sql
 owner tools/test_manager_bootstrap.py "$D/db.sock" "$rid"
 if db nexus -e "INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app) SELECT UUID(),thread_id,provider_id,2,UUID(),'sending','OpenAI Codex' FROM owner_migration_attempt WHERE request_id='$rid'" >/dev/null 2>&1; then
     echo "Old writer unexpectedly accepted" >&2; exit 1

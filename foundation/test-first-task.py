@@ -90,6 +90,7 @@ def test(db_socket, work):
         with socket.socket(socket.AF_UNIX) as channel:
             channel.settimeout(4)
             channel.connect(str(ticket_socket))
+            channel.sendall(b"SESSION\n")
             with channel.makefile("r") as stream:
                 ticket = stream.readline(100).strip()
         url = f"http://127.0.0.1:{port}"
@@ -99,6 +100,12 @@ def test(db_socket, work):
 
     try:
         proc, token = launch(True)
+        assert api("/onboarding", expected=403) == {"error": "risk_consent_required"}
+        notice = api("/consent")
+        assert notice["accepted"] is False and notice["sequence"] == 0
+        decision = api("/consent", {"version": notice["version"], "sequence": notice["sequence"],
+                                    "decision": "accept"})
+        assert decision["accepted"] is True and decision["sequence"] == 1
         connect = {"provider": "claude", "action": "connect", "credential": "synthetic-local-fixture",
                    "model": "claude-fixture", "api_consent": True}
         rid, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -194,7 +201,7 @@ def test(db_socket, work):
                 return 200
             assert sorted(workers.map(competing_choice,(2,3)))==[200,409]
         assert api("/setup")["revision"]==10
-        print("PASS owner pairing, persisted ordered setup, topology and provider targets, "
+        print("PASS owner pairing, pre-consent 403, personal consent, persisted ordered setup, topology and provider targets, "
               "concurrent revisions, migration consent, historical replays, restart and explicit retry")
     finally:
         for proc in children:

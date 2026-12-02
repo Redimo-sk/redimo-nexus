@@ -186,6 +186,12 @@ async function start(){
 async function openWorkspace(){
   db=await request('/state');
   for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
+  button(document.querySelector('#nav'),'Dizajnový katalóg',async()=>{
+    try {
+      const {showCatalog}=await import('/design-catalog.js');
+      await showCatalog({pane,title,add,addStudioHeading,request});
+    } catch {statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
+  });
   document.querySelector('#search').oninput=e=>{
     title('Výsledky hľadania');const q=e.target.value.toLocaleLowerCase();
     for(const i of db.item.filter(i=>(i.name+' '+i.detail).toLocaleLowerCase().includes(q)))itemLink(i);
