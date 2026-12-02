@@ -208,6 +208,8 @@ Po prvom otvorení si prečítaj upozornenie o možnej nevratnej strate dát. Ak
 
 ### Diktovanie a prílohy v prvom rozhovore
 
+**Pamäť pre voliteľné diktovanie.** Pred inštaláciou spusti v Ubuntu `free -h`. V riadku `Mem:` ukazuje stĺpec `total` pamäť, ktorú Ubuntu vidí, a `available` odhad pamäte dostupnej pre ďalšiu prácu. Pri jednej krátkej slovenskej nahrávke potreboval samotný prepisovací program na načítanie modelu až **1,67 GiB** a pri prepise až **2,13 GiB**. Je to príklad z jedného merania. Nechaj rezervu pre Ubuntu, databázu a ďalšie bežiace služby. Pri VM kontroluj hodnoty priamo v Ubuntu počas bežnej záťaže. Nastavené maximum VM môže byť vyššie než pamäť, ktorú má práve pridelenú. Ak rezerva nestačí, môžeš začať písaním a diktovanie doplniť po pridelení ďalšej pamäte.
+
 Ak chceš aj miestny slovenský prepis na serveri, pri prvej inštalácii použi `sudo bash setup-ubuntu.sh --with-dictation`. Po inštalácii ho môžeš doplniť cez `sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable`. Tým povolíš stiahnutie asi 2 GB pre lokálny model a jeho knižnice. Na rozpoznávanie Nexus používa lokálny faster-whisper a overenú konverziu modelu Whisper. Nahrávka sa spracuje v pamäti. V prehliadači klikni na mikrofón, povoľ ho pre danú stránku a nadiktuj najviac 30 sekúnd. Prepis môžeš upraviť pred odoslaním.
 
 Sponkou pripojíš najviac tri neprázdne súbory ľubovoľného formátu, spolu do 1 MiB. Pri chýbajúcej čítačke preskúmaj požiadavku v rozhovore. Pri známom balíku uvidíš konkrétnu verziu a zdroj. Po schválení môže správca prevziať plán zmeny, vykonať ho cez bránu a tlačidlom **Overiť znovu** otestovať pôvodnú prílohu. Pri neznámom formáte môžeš samostatne povoliť zistenie vhodnej čítačky.
