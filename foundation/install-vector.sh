@@ -48,7 +48,6 @@ if [[ ! -e $dest ]]; then
 fi
 [[ -d $dest && $(stat -c '%u:%a' "$dest") = 0:755 && -f $dest/seal.sha256 ]]
 (cd "$dest" && sha256sum --strict -c seal.sha256 >/dev/null)
-getent group nexus-vector-clients >/dev/null || groupadd --system nexus-vector-clients
 for unit in "${units[@]}"; do
     if [[ ! -e /etc/systemd/system/$unit ]]; then install -m 0644 "$src/$unit" "/etc/systemd/system/$unit"; fi
 done

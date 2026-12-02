@@ -107,7 +107,7 @@ function displayChatFiles(parent,row){
         setTimeout(()=>URL.revokeObjectURL(url),60000);
       }catch(e){statusBox.textContent=e.message;}finally{link.disabled=false;}
     });
-    link.className='nx-chat-file';link.dataset.userContent='';link.title=file.name;
+    link.className='nx-chat-file';link.dataset.userContent='';link.title=file.name;link.dataset.uploadId=String(file.id);
     displayReader(parent,file);
   }
 }

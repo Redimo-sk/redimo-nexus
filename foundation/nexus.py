@@ -24,6 +24,7 @@ from urllib.parse import quote
 import provider_requests
 import message_uploads
 import attachment_reader
+import vector_documents
 
 SOURCE = Path(__file__).resolve().parent
 
@@ -249,7 +250,7 @@ def main():
                 if not session:
                     return self.respond(403,b"{}")
                 return self.respond(200,json.dumps({"session":session}).encode())
-            if self.path not in ("/change","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
+            if self.path not in ("/change","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
                 return self.respond(403,b"{}")
             try:
                 size=int(self.headers.get("Content-Length","0"))
@@ -264,6 +265,17 @@ def main():
                 if self.path in ("/attachment/inspect","/attachment/decision"):
                     inspection=attachment_reader.route(store,db,self.path,payload)
                     return self.respond(200,json.dumps(inspection).encode())
+                if self.path == "/vector-documents":
+                    if not access or not store:
+                        return self.respond(403,b"{}")
+                    try:
+                        result = vector_documents.route(store,payload)
+                    except (UnicodeError, ValueError) as exc:
+                        code = "section_too_long" if str(exc)=="section_too_long" else "invalid_document_request"
+                        return self.respond(422,json.dumps({"error":code}).encode())
+                    except vector_documents.VectorUnavailable:
+                        return self.respond(503,b'{"error":"index_unavailable"}')
+                    return self.respond(200,json.dumps(result).encode())
                 if self.path == "/agent-draft":
                     if not access or not store:
                         return self.respond(403,b"{}")

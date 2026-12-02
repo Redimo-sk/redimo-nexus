@@ -26,6 +26,10 @@ function field(form, label, name, options) {
 }
 async function request(path,data) {
   const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
+  if(path==='/vector-documents' && response.status===422){
+    const why=(await response.json()).error;
+    throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
+  }
   if(response.status===503) throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
   if(response.status===409){
     const code=(await response.json().catch(()=>({}))).error;
@@ -60,6 +64,10 @@ function itemLink(item){
 function list(kind){
   title(db.kind.find(k=>k.code===kind).label);
   const items=db.item.filter(x=>x.kind===kind || (kind==='project' && x.project));
+  if(db.mode==='owner-mariadb' && kind==='project'){
+    const summary=add(pane,'p');
+    request('/vector-documents',{op:'summary'}).then(v=>{summary.textContent='Schválené zdroje pre lokálne vyhľadávanie: '+v.approved;}).catch(()=>{summary.textContent='Počet schválených zdrojov je nedostupný.';});
+  }
   for(const item of items)itemLink(item);
   if(!items.length)add(pane,'p','Zatiaľ bez záznamov.');
   if(kind==='subscription') {
@@ -83,6 +91,50 @@ function list(kind){
   }
   submit();
 }
+function projectSearch(container, thread) {
+  const panel=add(container,'details');
+  add(panel,'summary','Lokálne vyhľadávanie v dokumentoch projektu');
+  const docs=add(panel,'div'), results=add(panel,'div');
+  results.setAttribute('aria-live','polite');
+  const labels={unapproved:'Bez súhlasu',approved:'Povolené, čaká na indexovanie',indexed:'Zaindexované',
+    changed:'Obsah sa zmenil',revoked_cleanup_pending:'Prístup odobratý, čaká na odstránenie vektora'};
+  const search=add(panel,'form'), query=field(search,'Hľadať v povolených dokumentoch','query');
+  add(search,'button','Vyhľadať').type='submit';
+  const ask=(op,extra={})=>request('/vector-documents',{op,thread,...extra});
+  async function load(){
+    const snapshot=await ask('status');
+    docs.replaceChildren();
+    if(!snapshot.documents.length)add(docs,'p','Projekt zatiaľ nemá krátke textové prílohy TXT alebo MD.');
+    for(const doc of snapshot.documents){
+      const row=add(docs,'p');
+      add(row,'span',doc.name).dataset.userContent='';
+      add(row,'span',' · '+labels[doc.state]+' ');
+      const action=(op,label)=>button(row,label,async()=>{
+        try{await ask(op,{doc:doc.id}); results.replaceChildren(); await load();}
+        catch(e){results.textContent=e.message;}
+      });
+      if(['unapproved','changed','revoked_cleanup_pending'].includes(doc.state))action('grant','Povoliť lokálne indexovanie');
+      if(['approved','indexed'].includes(doc.state))action('index','Indexovať schválený obsah');
+      if(doc.state!=='unapproved')action('revoke','Odobrať prístup a odstrániť vektor');
+    }
+  }
+  panel.ontoggle=()=>{if(panel.open)load().catch(e=>{results.textContent=e.message;});};
+  search.onsubmit=async e=>{
+    e.preventDefault();results.replaceChildren();
+    try{
+      const answer=await ask('search',{text:query.value});
+      if(!answer.hits.length)add(results,'p','Žiadne dostupné výsledky.');
+      for(const hit of answer.hits){
+        const link=button(results,hit.name,()=>{
+          const attachment=pane.querySelector('[data-upload-id="'+Number(hit.doc)+'"]');
+          if(attachment){attachment.scrollIntoView({block:'center'});attachment.focus();}
+        });
+        link.dataset.userContent='';
+      }
+    }catch(error){results.textContent=error.message;}
+  };
+  return ()=>{if(panel.open)load().catch(e=>{results.textContent=e.message;});};
+}
 function openItem(id){
   const item=db.item.find(x=>x.id===id);
   const heading=title(item.name), detail=add(pane,'p',item.detail);
@@ -104,7 +156,9 @@ function openItem(id){
       }
     }
     paintMessages();
-    composeChat(add(pane,'form'),id,state=>{db=state;paintMessages();});
+    const composer=add(pane,'form');
+    const refreshIndex=item.project && db.mode==='owner-mariadb' ? projectSearch(pane,id) : ()=>{};
+    composeChat(composer,id,state=>{db=state;paintMessages();refreshIndex();});
   }
   if(db.mode==='owner-mariadb')return;
   addStudioHeading(pane,'h2','Prepojenia');

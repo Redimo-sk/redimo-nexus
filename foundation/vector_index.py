@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Local derived index for short project text sections. No source discovery."""
-import grp
 import hashlib
 import json
 import os
@@ -14,24 +13,9 @@ from pathlib import Path
 from urllib import request
 
 MODELS = Path("/opt/redimo-nexus-vector/v1")
-COLLECTION = "nexus_text_minilm_e8f8c211_fp32_v1"
+COLLECTION = "nexus_docs_minilm_e8f8c211_fp32_v1"
 BASE = "http://127.0.0.1:6333"
 MAX_WIRE = 65536
-
-
-def permitted(uid, project, operation):
-    # A shared agent or HTTP service identity must never receive these groups.
-    if uid == 0:
-        return True
-    try:
-        principal = pwd.getpwuid(uid)
-    except KeyError:
-        return False
-    if principal.pw_name in {"nexus-console", "nexus-update", "nobody"}:
-        return False
-    gids = os.getgrouplist(principal.pw_name, principal.pw_gid)
-    names = {grp.getgrgid(gid).gr_name for gid in gids}
-    return f"nxv-w-{project}" in names or (operation == "search" and f"nxv-r-{project}" in names)
 
 
 class LocalEncoder:
@@ -97,15 +81,19 @@ class Index:
                 raise PermissionError()
             info = self.call("GET", "/collections/" + COLLECTION)
             return {"collection": COLLECTION, "stored_sections": info["points_count"]}
+        try:
+            console = pwd.getpwnam("nexus-console").pw_uid
+        except KeyError:
+            raise PermissionError() from None
+        if uid == 0 or uid != console:
+            raise PermissionError()
         project, op = msg.get("project"), msg.get("op")
         if type(project) is not int or not 1 <= project <= 2147483647:
             raise ValueError("invalid_project")
         fields = {"put": {"source", "section", "text"}, "remove": {"source", "section"},
-                  "search": {"text"}}
+                  "search": {"text", "sources"}}
         if op not in fields or set(msg) != fields[op] | {"project", "op"}:
             raise ValueError("invalid_request")
-        if not permitted(uid, project, op):
-            raise PermissionError()
         path = "/collections/" + COLLECTION + "/points"
         if op != "search":
             for key in ("source", "section"):
@@ -115,6 +103,11 @@ class Index:
         if op == "remove":
             self.call("POST", path + "/delete?wait=true", {"points": [point]})
             return {"removed": True}
+        if op == "search":
+            sources = msg["sources"]
+            if not isinstance(sources, list) or not 1 <= len(sources) <= 128 or any(
+                    not isinstance(ref, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", ref) for ref in sources):
+                raise ValueError("invalid_reference")
         text = msg["text"]
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 8192:
             raise ValueError("invalid_text")
@@ -127,12 +120,13 @@ class Index:
             self.call("PUT", path + "?wait=true", {"points": [{"id": point, "vector": vector, "payload": payload}]})
             return payload
         result = self.call("POST", path + "/query", {"query": vector, "limit": 5,
-                           "filter": {"must": [{"key": "project", "match": {"value": project}}]},
+                           "filter": {"must": [{"key": "project", "match": {"value": project}},
+                                               {"key": "source", "match": {"any": sources}}]},
                            "with_payload": True, "with_vector": False})
         hits = []
         for hit in result["points"]:
             payload = hit["payload"]
-            if payload["project"] != project:
+            if payload["project"] != project or payload["source"] not in sources:
                 raise RuntimeError("scope_mismatch")
             hits.append({key: payload[key] for key in ("source", "section", "sha256")} | {"score": hit["score"]})
         return hits

@@ -5,9 +5,9 @@ Description=Local authorized Nexus vector requests
 
 [Socket]
 ListenStream=/run/redimo-nexus-vector.sock
-SocketUser=root
-SocketGroup=nexus-vector-clients
-SocketMode=0660
+SocketUser=nexus-console
+SocketGroup=root
+SocketMode=0600
 RemoveOnStop=yes
 
 [Install]
