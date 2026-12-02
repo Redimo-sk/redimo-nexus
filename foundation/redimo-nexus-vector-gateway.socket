@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+[Unit]
+Description=Local authorized Nexus vector requests
+
+[Socket]
+ListenStream=/run/redimo-nexus-vector.sock
+SocketUser=root
+SocketGroup=nexus-vector-clients
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

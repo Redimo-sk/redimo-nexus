@@ -150,5 +150,6 @@ systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-n
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
+bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
 echo "Pripravené. Na NB/PC otvor Open-Nexus.vbs s SSH adresou vlastníka. Použi nové SSH spojenie."

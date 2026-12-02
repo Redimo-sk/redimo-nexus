@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+[Unit]
+Description=Redimo Nexus project-scoped local semantic search
+BindsTo=redimo-nexus-vector.service
+PartOf=redimo-nexus-vector.service
+After=redimo-nexus-vector.service
+JoinsNamespaceOf=redimo-nexus-vector.service
+
+[Service]
+DynamicUser=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+Environment=HF_HUB_OFFLINE=1
+Environment=TOKENIZERS_PARALLELISM=false
+ExecStart=/opt/redimo-nexus-vector/v1/venv/bin/python -IB /opt/redimo-nexus/current/vector_index.py
+Restart=on-failure
+RestartSec=2
