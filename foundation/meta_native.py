@@ -42,7 +42,7 @@ def installed():
                 and _verified(file))
 
 
-def install():
+def install(artifact=None):
     if os.geteuid() != 0 or platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("Vyžaduje sa správca na zariadení Linux x86-64.")
     for directory in reversed(BINARY.parents):
@@ -56,16 +56,34 @@ def install():
         raise RuntimeError("Existujúci súbor nezodpovedá schválenej verzii.")
 
     with tempfile.NamedTemporaryFile(dir=BINARY.parent, prefix=".muse-") as tmp:
-        # curl reads no user configuration and follows no redirects. A total deadline
-        # and a minimum sustained rate bound stalls even on slow proxy paths.
-        fetch = subprocess.run(
-            ["/usr/bin/curl", "-q", "--proto", "=https", "--tlsv1.2", "--fail", "--silent",
-             "--connect-timeout", "20", "--max-time", "600", "--speed-limit", "32768",
-             "--speed-time", "45", "--max-filesize", str(SIZE), URL],
-            env={"PATH": "/usr/bin:/bin", "LANG": "C"}, stdin=subprocess.DEVNULL,
-            stdout=tmp, stderr=subprocess.DEVNULL, timeout=610)
-        if fetch.returncode:
-            raise RuntimeError("Stiahnutie aplikácie Meta zlyhalo. Inštaláciu možno zopakovať.")
+        if artifact is None:
+            # curl reads no user configuration and follows no redirects. A total deadline
+            # and a minimum sustained rate bound stalls even on slow proxy paths.
+            fetch = subprocess.run(
+                ["/usr/bin/curl", "-q", "--proto", "=https", "--tlsv1.2", "--fail", "--silent",
+                 "--connect-timeout", "20", "--max-time", "600", "--speed-limit", "32768",
+                 "--speed-time", "45", "--max-filesize", str(SIZE), URL],
+                env={"PATH": "/usr/bin:/bin", "LANG": "C"}, stdin=subprocess.DEVNULL,
+                stdout=tmp, stderr=subprocess.DEVNULL, timeout=610)
+            if fetch.returncode:
+                raise RuntimeError("Stiahnutie aplikácie Meta zlyhalo. Inštaláciu možno zopakovať.")
+        else:
+            fd = os.open(artifact, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as source:
+                st = os.fstat(source.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size != SIZE:
+                    raise RuntimeError("Nesprávny typ alebo veľkosť súboru Muse Code.")
+                # Copy at most the pinned length even if the input changes concurrently.
+                remaining = SIZE
+                while remaining:
+                    block = source.read(min(remaining, 1024 * 1024))
+                    if not block:
+                        break
+                    tmp.write(block)
+                    remaining -= len(block)
+                if remaining or source.read(1):
+                    raise RuntimeError("Veľkosť vstupu sa počas kopírovania zmenila.")
+            tmp.flush()
         tmp.seek(0)
         if not _verified(tmp):
             raise RuntimeError("Odtlačok aplikácie nesúhlasí s overeným vydaním Meta.")
@@ -80,6 +98,9 @@ def install():
 
 if __name__ == "__main__":
     import sys
-    if sys.argv[1:] != ["--install"]:
-        raise SystemExit("Použitie: meta_native.py --install")
-    install()
+    if sys.argv[1:] == ["--install"]:
+        install()
+    elif len(sys.argv) == 4 and sys.argv[1:3] == ["--install", "--artifact"]:
+        install(sys.argv[3])
+    else:
+        raise SystemExit("Použitie: meta_native.py --install [--artifact SÚBOR]")
