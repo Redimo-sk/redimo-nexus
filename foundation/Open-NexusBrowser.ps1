@@ -2,7 +2,13 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Windows opens a clean local address. The short-lived ticket stays inside the
 # already-authenticated SSH and browser processes, outside shell arguments.
-function Open-OwnerBrowser([string]$Ticket,[int]$TunnelPort) {
+function Test-OwnerTunnel([int]$TunnelPort,[Diagnostics.Process]$TunnelProcess) {
+    if (!$TunnelProcess -or $TunnelProcess.HasExited) { return $false }
+    $listeners = @(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $TunnelPort -State Listen -ErrorAction SilentlyContinue)
+    return $listeners.Count -eq 1 -and $listeners[0].OwningProcess -eq $TunnelProcess.Id -and !$TunnelProcess.HasExited
+}
+
+function Open-OwnerBrowser([string]$Ticket,[int]$TunnelPort,[Diagnostics.Process]$TunnelProcess) {
     Import-Module (Join-Path $PSHOME "Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1") -ErrorAction Stop
     $landing = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $landing.Start()
@@ -61,6 +67,9 @@ function Open-OwnerBrowser([string]$Ticket,[int]$TunnelPort) {
                     }
                 }
                 $headers = "Cache-Control: no-store`r`nReferrer-Policy: no-referrer`r`nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'`r`nConnection: close`r`nContent-Length: 0`r`n"
+                if ($valid -and $TunnelProcess -and !(Test-OwnerTunnel $TunnelPort $TunnelProcess)) {
+                    throw 'Súkromný SSH tunel už nepočúva na zvolenom porte. Otvor Nexus znovu cez jeho spúšťač.'
+                }
                 if ($valid) {
                     $response = "HTTP/1.1 302 Found`r`nLocation: http://127.0.0.1:$TunnelPort/#ticket=$Ticket`r`n$headers`r`n"
                 } else {

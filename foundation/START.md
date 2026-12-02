@@ -91,7 +91,24 @@ Tento postup je spoločný pre Ubuntu na PC/NB aj pre Ubuntu vo VM. **SSH kľú�
 
 ### Ak máš pracovný notebook s centrálnym trezorom
 
-Požiadaj správcu alebo povereného agenta: „Vytvor nový kľúč len pre párovanie tohto notebooku s mojím účtom na tomto Nexuse. Vytvor a ulož ho v našom schválenom trezore. Priraď môjmu notebooku právo podpisovať prihlásenie a odovzdaj mi verejnú časť, odtlačok a postup odvolania.“ Správca overí vlastníka notebooku, cieľový účet a voľný názov položky. Potom novú identitu zaregistruje a odskúša podpis cez schváleného klienta. V projektovej evidencii stačí referencia, odtlačok a výsledok. Na server patrí verejný riadok. Kým trezor nepotvrdí vystavenie a úspešný podpis, pripojenie je rozpracované.
+Požiadaj správcu tímového trezoru o nový SSH kľúč pre **tento notebook a konkrétny účet vlastníka na serveri Nexus**. Potrebuješ oprávnenie podpisovať cez SSH agenta na notebooku. Vyžiadaj si verejný súbor `.pub`, jeho odtlačok SHA256, postup odvolania a pri vlastnom agentovi aj adresu a nastavenie pre Windows OpenSSH. Súkromný kľúč zostáva v trezore. Ak správca zatiaľ dodal iba verejnú časť, over ešte dostupnosť podpisovania.
+
+Na notebooku otvor PowerShell. Pri vlastnom podpisovacom agentovi nastav v tomto okne `$env:SSH_AUTH_SOCK = Read-Host 'Adresa agenta od správcu'` a zadaj konkrétnu adresu jeho Windows named pipe. Pri štandardnom Windows agentovi so správne nastaveným prostredím tento krok preskoč. Potom zadaj cestu k dodanému verejnému súboru.
+
+```powershell
+$pubKeyPath = Read-Host 'Úplná cesta k súboru .pub'
+ssh-keygen.exe -lf "$pubKeyPath" -E sha256
+if ($LASTEXITCODE -ne 0) { throw 'Skontroluj cestu a formát verejného kľúča.' }
+```
+
+Porovnaj celý vypísaný odtlačok s **odtlačkom osobného kľúča** od správcu. Pri zhode spusti skúšku podpisu. Ak trezor zobrazí výzvu, over názov kľúča a potvrď túto konkrétnu skúšku osobne.
+
+```powershell
+ssh-add.exe -T "$pubKeyPath"
+if ($LASTEXITCODE -ne 0) { throw 'Podpis sa nepotvrdil. Over podpisovacie právo, odomknutie a adresu agenta.' }
+```
+
+Úspech s návratovým kódom 0 potvrdzuje podpis týmto kľúčom. Prístup na server overíš v časti **Spáruj notebook so svojím Ubuntu**. `ssh-add` vyberá agenta cez `SSH_AUTH_SOCK` alebo systémový predvolený vstup. Pri prihlásení môže `ssh.exe` použiť pre konkrétny SSH alias vlastné nastavenie `IdentityAgent`, ktoré má prednosť. Zosúlaď ho s otestovaným agentom podľa návodu správcu. Účinné nastavenie pre príkladový alias skontroluješ cez `ssh.exe -G nexus | Select-String '^identityagent '`. Premenná nastavená v PowerShelli platí v tomto okne a procesoch, ktoré z neho spustíš. Pre bežný dvojklik použi správcom nastavený alias alebo systémového agenta. [Skúška podpisu v OpenSSH](https://man.openbsd.org/ssh-add) · [Nastavenie IdentityAgent](https://man.openbsd.org/ssh_config#IdentityAgent)
 
 ### Keď notebook stratíš alebo vymeníš
 
@@ -136,7 +153,7 @@ Pri automatizovanom štarte z čistej serverovej konzoly môže správca použi�
 
 ## 4. Otvor Nexus na NB/PC
 
-**Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Otvorí sa predvolený prehliadač. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Opakované otvorenie tej istej adresy využije existujúce spojenie. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
+**Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Otvorí sa predvolený prehliadač. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Pri dvojkliku sa port vyberie automaticky. Ak chceš pevný port v rozsahu 1024–65535, spusti napríklad `wscript.exe .\Open-Nexus.vbs jana@nexus 49160`. Rovnaký alias a port znovu otvoria príslušný tunel. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
 
 Súčasťou serverovej inštalácie je lokálny Qdrant a viacjazyčný model na vyhľadávanie v schválenom textovom obsahu. Čistý index je prázdny. Overenie, príklady, oprávnenia a podporovaný rozsah uvádza [návod pre vektorovú databázu](VECTOR.md).
 
@@ -149,6 +166,15 @@ Ak Windows Script Host alebo firemná politika spustenie obmedzuje, použi schv�
 **Linux, macOS alebo PC s Pythonom 3:** v rozbalenom priečinku spusti `python3 open-nexus.py jana@nexus` (vo Windows aj `py -3 open-nexus.py jana@nexus`).
 
 Spúšťač vytvorí tunel, vyžiada krátkodobý jednorazový vstup a otvorí predvolený prehliadač. Prihlásenie do SSH vykoná vlastník. Pri použití Python variantu ponechaj terminál otvorený počas práce a spojenie ukonči klávesom Enter. Novým spustením sa dostaneš k tým istým dátam. Právo na vydanie vstupu má účet, ktorému správca udelil členstvo v skupine vlastníkov. Táto verzia identifikuje účet cez SSH. Samostatná evidencia a odvolanie konkrétnych NB/PC bude súčasťou plného párovania.
+
+**Keď sa stránka neotvorí:** v konzole Ubuntu skontroluj `systemctl is-active redimo-nexus.service`. Potom spusti `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18745/start`. Očakávaj `200` pre požiadavku **GET**. Konzola na **HEAD** (napr. `curl -I`) odpovedá `501`, čo samo osebe neznamená výpadok. Adresa 127.0.0.1 vždy označuje zariadenie, na ktorom príkaz beží. Na notebooku pri otvorenom tuneli použi port z adresného riadka prehliadača. V PowerShelli ho over takto:
+
+```powershell
+$nexusPort = [int](Read-Host 'Číslo lokálneho portu z adresného riadka')
+curl.exe -sS -o NUL -w "%{http_code}\n" "http://127.0.0.1:$nexusPort/start"
+```
+
+Ak server vráti 200 a notebook sa nepripojí, skontroluj bežiaci spúšťač a zopakuj SSH prihlásenie pre ten istý alias. Ak aj notebook vráti 200, tunel sprístupnil verejnú príručku. Prístup vlastníka over otvorením konzoly cez spúšťač a vlastným rozhodnutím na obrazovke súhlasu. Pri žiadosti o pomoc stačí výsledok jednotlivých krokov a kód chyby. Úplnú adresu s lístkom, interné názvy a adresy zariadení či podrobnosti tímového trezoru nechaj v súkromnom prostredí.
 
 V hlavičke otvor ponuku **SK** a zvoľ jazyk konzoly. Vedľa nej je prepínač vzhľadu. Názvy vlastných projektov, správy a odpovede agentov ostanú v jazyku autora. Prejdi myšou nad zvonček a pod ikonou sa otvorí náhľad upozornení. Kliknutím alebo klávesom Enter ho necháš otvorený. Zavri ho klávesom Esc, tlačidlom **Zavrieť upozornenia** alebo kliknutím mimo neho. V pôvodnom formulári môžeš hneď pokračovať s rovnakými hodnotami. Upozornenie **Jeden uzol** môžeš označiť ako prečítané. Jeho farba a aktívny stav ostanú, kým Nexus neoverí ďalší samostatný aktívny uzol.
 
@@ -167,6 +193,8 @@ Po inštalácii je **Dizajnový katalóg** vypnutý a prázdny. Vlastník ho mô
 Na serveri kontroluje dostupnosť nového jadra časovač po štarte a každú noc. Otvor zvonček v hlavičke. V časti **Aktualizácie jadra** uvidíš výsledok kontroly. Pri novšom overenom vydaní sa zobrazí jeho číslo a upozornenie zostane aktívne až do potvrdenia inštalácie. Prečítanie upozornenia nemení verziu systému. O samotnej inštalácii rozhoduje vlastník cez bránu zmien.
 
 Verejné vydanie dostane adresu HTTPS aj verejný overovací kľúč od vydavateľa už v inštalátore. Interný základ pred otvorením oficiálneho kanála zobrazí stav chýbajúceho zdroja. Pri výpadku siete alebo neplatnom podpise zostáva posledný overený výsledok uložený. Ak chce správca zopakovať kontrolu hneď, na Ubuntu spustí `sudo systemctl start redimo-nexus-update.service` a otvorí zvonček.
+
+**Ak vydanie mení databázovú schému:** správca najprv overí podporovaný migračný postup pre konkrétnu východiskovú a cieľovú revíziu. `setup-ubuntu.sh` pri už nainštalovanej inej revízii skončí hlásením „Iné vydanie je už nainštalované.“ Záznam revízie ponechaj na mieste. Pred schválenou zmenou priprav konzistentný bod obnovy pre databázu, súbory a trezor v rovnakej verzii a over možnosť návratu. Ak nie je dostupný overený upgrade, na čistej skúšobnej VM možno skúsiť novú inštaláciu až po potvrdení vlastníka, že netreba preniesť žiadne reálne údaje. Pôvodnú inštanciu ponechaj dostupnú na návrat. Ak skúška zlyhá, zastav zápisy do novej inštancie, obnov overený pôvodný stav a pred pokračovaním skontroluj prihlásenie vlastníka a údaje.
 
 ## 5. Vyber manažérov, uzly a spôsob štartu
 

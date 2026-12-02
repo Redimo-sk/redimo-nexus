@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Owner-approved one-node upgrade from e70539c to the 4e6c624 manager handbook."""
+"""Owner-approved one-node upgrades for explicitly pinned release pairs."""
 import argparse
 import contextlib
 import fcntl
@@ -23,6 +23,10 @@ import zipfile
 OLD = "5054fad5b996bf401a4a81ff610e31cd70279cb0e9dda8b66cb43b979831d262"
 NEW = "e25c0b6c2cd95511d61a3abac45c60e1d82d9e1e029bfa6f039ed3fa9a6e24e2"
 ARCHIVE_SHA = "84df52f5427f9c5ef645d122b147a9f1f726989cc0ef8f31b93e8560667a4c8e"
+CATALOG_OLD = "c3a0f81ac26b34dcc051d0d4171e1d9988f92b5bb1d463e9f244ef9ccd20694d"
+CATALOG_NEW = "7971e8e32082fee84f4c9fdd07d85cdc45745f810b663c242cc567a86b9e8c7a"
+CATALOG_DDL = "a055985b0bbc6386241d868973b3d66532ee5f54e18791a89c2011ade8b75048"
+CATALOG_ZIP = "655cea88090f6f2c32b20be5b8fd5b229ff32fdc031f3212fc1b16ec2b9045d5"
 BASE = Path("/opt/redimo-nexus")
 STATE = Path("/var/lib/redimo-nexus-setup")
 UNIT = "redimo-nexus.service"
@@ -127,6 +131,7 @@ def check_release(path, rev):
 
 
 def stage(files, rev):
+    require(rev in (NEW,CATALOG_NEW), "unsupported target slot")
     releases = BASE / "releases"
     target = releases / rev
     if not target.exists():
@@ -142,7 +147,7 @@ def stage(files, rev):
             check_release(directory, rev)
             directory.rename(target)
             sync_dir(releases)
-    require(check_release(target, rev) == NEW, "unsupported candidate")
+    require(check_release(target, rev) == rev, "unsupported candidate")
 
 
 def run(argv, data=None):
@@ -179,6 +184,63 @@ def schema_preflight(old, new):
     receipt = STATE / "release-gate-schema"
     secure(receipt, stat.S_ISREG)
     require(json.loads(receipt.read_text()) == [old, new], "unowned schema additions")
+
+
+def catalog_inventory(old, files):
+    previous, _ = manifest((BASE/"releases"/old/"SHA256SUMS").read_bytes())
+    candidate, _ = manifest(files["SHA256SUMS"])
+    require(set(candidate)-set(previous)=={"design-catalog.js","design-catalog.sql","design_catalog.py","navigation-focus.css"}
+            and not set(previous)-set(candidate), "unexpected catalog release inventory")
+    for name in previous:
+        if name.endswith((".sql",".service",".timer",".socket")):
+            require(previous[name]==candidate[name], "unexpected existing SQL or systemd change")
+    require(candidate["design-catalog.sql"]==CATALOG_DDL, "unreviewed design catalog migration")
+
+
+def confirm_catalog_owner(owner_name):
+    import pwd
+    try:
+        uid = pwd.getpwnam(owner_name).pw_uid
+    except KeyError:
+        raise RuntimeError("installation owner account missing") from None
+    require(uid > 0 and os.environ.get("SUDO_UID")==str(uid), "requires original owner's sudo session")
+    # PAM sets the audit login uid on normal Ubuntu SSH/logins. When available, it
+    # distinguishes the owner's original session from sudo reached through another login.
+    login = Path("/proc/self/loginuid").read_text().strip()
+    require(login == str(uid), "requires a personal login session of the original owner")
+
+
+def catalog_tables():
+    return db("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='nexus' AND "
+              "TABLE_NAME IN ('design_catalog_release','design_catalog_selection') ORDER BY TABLE_NAME").splitlines()
+
+
+def catalog_preflight(old, new):
+    # A previous rollback may retain user catalogs. Do not adopt tables from another application.
+    if catalog_tables():
+        receipt = STATE / "release-gate-catalog-schema"
+        secure(receipt, stat.S_ISREG)
+        require(json.loads(receipt.read_text()) == [old, new], "unowned design catalog tables")
+
+
+def validate_catalog():
+    require(catalog_tables() == ["design_catalog_release","design_catalog_selection"], "missing design catalog tables")
+    require(db("SELECT COUNT(*) FROM design_catalog_selection s WHERE s.singleton=1 AND s.revision>=0 "
+               "AND (s.active_pin IS NULL OR EXISTS (SELECT 1 FROM design_catalog_release r WHERE r.pin=s.active_pin))")
+            == "1", "invalid catalog selection")
+    require(db("SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA='nexus' AND "
+               "GRANTEE=CONCAT(CHAR(39),'nexus_owner_console',CHAR(39,64,39,39)) AND ((TABLE_NAME='design_catalog_release' "
+               "AND PRIVILEGE_TYPE IN ('SELECT','INSERT')) OR (TABLE_NAME='design_catalog_selection' "
+               "AND PRIVILEGE_TYPE='SELECT'))") == "3", "catalog read or import permissions missing")
+    require(db("SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE TABLE_SCHEMA='nexus' AND "
+               "GRANTEE=CONCAT(CHAR(39),'nexus_owner_console',CHAR(39,64,39,39)) AND TABLE_NAME='design_catalog_selection' AND "
+               "PRIVILEGE_TYPE='UPDATE' AND COLUMN_NAME IN ('revision','active_pin')") == "2",
+            "catalog revision permissions missing")
+
+
+def release_pair(old, new):
+    require((old,new) in ((OLD,NEW),(CATALOG_OLD,CATALOG_NEW)), "unsupported transition")
+    return "catalog" if new == CATALOG_NEW else "handbook"
 
 
 def validate_handbook():
@@ -282,6 +344,10 @@ def restart_at(rev):
 
 
 def rollback(old):
+    if old == CATALOG_OLD:
+        restart_at(old)
+        return
+    require(old == OLD, "unsupported rollback baseline")
     if trigger():
         db("DROP TRIGGER nexus.require_confirmed_handbook")
     restart_at(old)
@@ -295,8 +361,14 @@ class Restored(RuntimeError):
 def change(old, new):
     # No snapshot restore. MariaDB retains every committed row, including later writes.
     try:
-        db((BASE / "releases" / new / "manager-bootstrap.sql").read_text(encoding="utf-8"))
-        validate_handbook()
+        if release_pair(old,new) == "catalog":
+            ddl=(BASE / "releases" / new / "design-catalog.sql").read_bytes()
+            require(digest(ddl)==CATALOG_DDL, "unreviewed design catalog migration")
+            db(ddl.decode("utf-8"))
+            validate_catalog()
+        else:
+            db((BASE / "releases" / new / "manager-bootstrap.sql").read_text(encoding="utf-8"))
+            validate_handbook()
         restart_at(new)
     except BaseException:
         freeze_if_active()
@@ -311,7 +383,8 @@ def txn(old, new, action):
     if action == "apply":
         require(not journal.exists(), "use recover first")
         atomic(journal, record)
-        atomic(STATE / "release-gate-schema", record)
+        schema_receipt = "release-gate-catalog-schema" if new == CATALOG_NEW else "release-gate-schema"
+        atomic(STATE / schema_receipt, record)
         try:
             change(old, new)
         except Restored:
@@ -358,14 +431,24 @@ def main():
                 st = os.fstat(source.fileno())
                 require(stat.S_ISREG(st.st_mode) and st.st_size <= CAP, "provide regular bounded ZIP")
                 blob = source.read(CAP + 1)
-                require(len(blob) <= CAP and digest(blob) == ARCHIVE_SHA, "unexpected distribution ZIP")
+                expected_zips = {NEW:ARCHIVE_SHA,CATALOG_NEW:CATALOG_ZIP}
+                require(len(blob) <= CAP and digest(blob) == expected_zips.get(args.approve_manifest),
+                        "unexpected distribution ZIP for approved manifest")
                 files, core = archive(io.BytesIO(blob))
             new = digest(files["SHA256SUMS"])
             old = active
-            require(core == NEW and new == args.approve_manifest, "unsupported or unapproved target")
-            require(check_release(BASE / "releases" / old, old) == OLD and not trigger(), "unsupported baseline")
+            require(core == new == args.approve_manifest, "unapproved target manifest")
+            transition = release_pair(old,new)
+            check_release(BASE / "releases" / old, old)
+            if transition == "handbook":
+                require(not trigger(), "unsupported handbook baseline")
             require((STATE / "revision").read_text().strip() == old, "recorded baseline differs")
-            schema_preflight(old, new)
+            if transition == "catalog":
+                confirm_catalog_owner(owner.read_text().strip())
+                catalog_inventory(old,files)
+                catalog_preflight(old,new)
+            else:
+                schema_preflight(old,new)
             stage(files, new)
         else:
             record = STATE / ("release-gate-last" if args.action == "rollback" else "release-gate-pending")
@@ -373,10 +456,18 @@ def main():
             old, new = json.loads(record.read_text())
             require(all(isinstance(v, str) and HASH.fullmatch(v) for v in (old, new)), "invalid receipt")
             require(args.approve_manifest == old and active in (old, new), "unapproved rollback")
-            require(check_release(BASE / "releases" / old, old) == OLD, "invalid legacy slot")
-            require(check_release(BASE / "releases" / new, new) == NEW, "invalid new slot")
+            transition = release_pair(old,new)
+            if transition == "catalog":
+                confirm_catalog_owner(owner.read_text().strip())
+            check_release(BASE / "releases" / old, old)
+            check_release(BASE / "releases" / new, new)
             if args.action == "rollback":
-                require(active == new and trigger(), "new release not active")
+                require(active == new, "new release not active")
+                require((STATE / "revision").read_text().strip()==new, "recorded active revision differs")
+                if transition == "catalog":
+                    validate_catalog()
+                else:
+                    require(trigger(), "handbook trigger missing")
         unit = Path("/etc/systemd/system") / UNIT
         secure(unit, stat.S_ISREG)
         require(unit.read_bytes() == (BASE / "releases" / old / UNIT).read_bytes(), "unrecognized unit")

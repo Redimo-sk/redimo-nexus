@@ -1,6 +1,6 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-param([string]$Server, [switch]$Desktop, [switch]$Disconnect)
+param([string]$Server, [switch]$Desktop, [switch]$Disconnect, [ValidateRange(1024,65535)][int]$LocalPort)
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
@@ -107,6 +107,17 @@ function Read-OwnerTicket($Process) {
     return $ticket
 }
 
+function Get-OwnerTunnelPort([int]$RequestedPort) {
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$RequestedPort)
+    try {
+        $probe.ExclusiveAddressUse = $true
+        $probe.Start()
+        return $probe.LocalEndpoint.Port
+    } catch [Net.Sockets.SocketException] {
+        throw 'Lokálny port je obsadený alebo neprístupný. Over číslo portu pre túto inštaláciu a jej už otvorený spúšťač.'
+    } finally { $probe.Stop() }
+}
+
 function Connect-Owner([int]$Port) {
     $proc = Start-OwnerSsh $Port
     try {
@@ -155,7 +166,9 @@ try {
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $sha = [Security.Cryptography.SHA256]::Create()
         try {
-            $id = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$sid|$Server"))).Replace('-','')
+            $scope = "$sid|$Server"
+            if ($LocalPort) { $scope += "|port=$LocalPort" }
+            $id = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($scope))).Replace('-','')
         } finally { $sha.Dispose() }
         $prefix = "Local\RedimoNexus-$id"
         $reopen = [Threading.EventWaitHandle]::new($false,'AutoReset',"$prefix-open")
@@ -169,14 +182,12 @@ try {
         if ($Disconnect) { return }
     }
 
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $probe.Start()
-    try { $port = $probe.LocalEndpoint.Port } finally { $probe.Stop() }
+    $port = Get-OwnerTunnelPort $LocalPort
     do {
         try {
             $active = Connect-Owner $port
             $connection = $active.Process
-            Open-OwnerBrowser $active.Ticket $port
+            Open-OwnerBrowser $active.Ticket $port $active.Process
             $active.Remove('Ticket')
             break
         } catch {
@@ -218,7 +229,7 @@ try {
                     try {
                         $replacement=Connect-Owner $port
                         $active.Process=$replacement.Process
-                        Open-OwnerBrowser $replacement.Ticket $port
+                        Open-OwnerBrowser $replacement.Ticket $port $replacement.Process
                         $replacement.Remove('Ticket')
                         break
                     } catch {
@@ -232,7 +243,7 @@ try {
                 $active.Process.StandardInput.WriteLine('PAIR')
                 $active.Process.StandardInput.Flush()
                 $ticket=Read-OwnerTicket $active.Process
-                Open-OwnerBrowser $ticket $port
+                Open-OwnerBrowser $ticket $port $active.Process
             }
         } catch {
             $issue=$_.Exception
