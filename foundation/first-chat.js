@@ -57,16 +57,17 @@ function renderFirstChat(item, heading, detail) {
     chat.scrollIntoView({block:'start'});
   };
   chat.setAttribute('aria-labelledby',chatTitle.id);
-  const handbook=block(chat,'details','first-handbook');
-  handbook.hidden=true;
-  const handbookTitle=add(handbook,'summary','');
-  const handbookContent=add(handbook,'div','');
-  handbookTitle.dataset.userContent=handbookContent.dataset.userContent='';
-  renderStartGuide(chat);
   const log=block(chat,'div','first-log');
   log.tabIndex=0;
   log.setAttribute('role','region');
   log.setAttribute('aria-label','História rozhovoru');
+  const handbook=block(log,'details','first-handbook');
+  handbook.hidden=true;
+  const handbookTitle=add(handbook,'summary','');
+  const handbookContent=add(handbook,'div','');
+  handbookTitle.dataset.userContent=handbookContent.dataset.userContent='';
+  renderStartGuide(log);
+  const transcript=block(log,'div','first-transcript');
   const feedStatus=block(chat,'p','first-feed-status');
   feedStatus.setAttribute('role','status');
   const composer=block(chat,'form','first-composer');
@@ -168,8 +169,8 @@ function renderFirstChat(item, heading, detail) {
     if(key===rowsKey)return;
     const wasBottom=log.scrollHeight-log.scrollTop-log.clientHeight<24;
     const oldTop=log.scrollTop;
-    const hadRows=log.querySelector('article')!==null;
-    const focusKey=log.contains(document.activeElement)?document.activeElement.closest('article')?.dataset.eventId:null;
+    const hadRows=transcript.querySelector('article')!==null;
+    const focusKey=transcript.contains(document.activeElement)?document.activeElement.closest('article')?.dataset.eventId:null;
     rowsKey=key;
     const events=ownerMessages.map(row=>({at:row.at,key:'m'+row.id,row,kind:'note'}));
     for(const row of attempts){
@@ -200,14 +201,14 @@ function renderFirstChat(item, heading, detail) {
       }
     }
     if(!events.length)add(content,'p',latest?'Zatiaľ bez správ.':'Načítava sa…');
-    log.replaceChildren(content);
+    transcript.replaceChildren(content);
     if(focusKey){
-      const previous=[...log.children].find(el=>el.dataset.eventId===focusKey);
+      const previous=[...transcript.children].find(el=>el.dataset.eventId===focusKey);
       (previous?.querySelector('[tabindex]') || log).focus({preventScroll:true});
     }
     log.scrollTop=oldTop;
     if(hadRows && wasBottom){
-      const last=log.lastElementChild;
+      const last=transcript.lastElementChild;
       if(last)log.scrollTop=Math.min(log.scrollHeight-log.clientHeight, Math.max(oldTop,last.getBoundingClientRect().top-log.getBoundingClientRect().top+log.scrollTop));
     }
   }

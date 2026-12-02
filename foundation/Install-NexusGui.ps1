@@ -1,0 +1,147 @@
+﻿# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+$ErrorActionPreference='Stop'
+function Start-NexusInstallation($Values) {
+    if (!$Values.Confirmed -or $Values.Sha256 -notmatch '^[a-fA-F0-9]{64}$') {
+        throw 'Potvrď odtlačok SHA-256 z dôveryhodného oznámenia vydania.'
+    }
+    if ($Values.Server -notmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$' -or
+        $Values.Admin -cnotmatch '^[a-z_][a-z0-9_-]{0,30}$' -or
+        $Values.Owner -cnotmatch '^[a-z_][a-z0-9_-]{0,30}$' -or $Values.Owner -eq 'root') {
+        throw 'Skontroluj adresu servera a názvy účtov Ubuntu. Vlastníkom musí byť osobný účet.'
+    }
+    if ([IO.Path]::GetExtension($Values.Archive) -ine '.zip' -or ![IO.File]::Exists($Values.Archive)) {
+        throw 'Vyber súbor ZIP s vydaním Redimo Nexus.'
+    }
+    $worker=[PowerShell]::Create()
+    try {
+        [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
+        foreach ($key in 'Archive','Sha256','Server','Admin','Owner') { [void]$worker.AddParameter($key,$Values[$key]) }
+        [void]$worker.AddParameter('NoBrowser',$true)
+        return @{ Worker=$worker; Pending=$worker.BeginInvoke() }
+    } catch { $worker.Dispose(); throw }
+}
+function Complete-NexusInstallation($Job) {
+    try {
+        $answers=@($Job.Worker.EndInvoke($Job.Pending))
+        if ($answers.Count -ne 1 -or $answers[0] -cnotmatch '^https://[a-z0-9][a-z0-9.-]{0,252}:8443/(#sha256=[0-9a-f]{64})?$') {
+            throw 'Invalid installer receipt'
+        }
+        return [string]$answers[0]
+    } catch {
+        $failure=$_.Exception.ToString()
+        switch -Regex ($failure) {
+            'checksum mismatch' {throw 'Odtlačok súboru ZIP nesúhlasí s vydaním. Skontroluj súbor a jeho odtlačok.'}
+            'authentication or host verification|approved SSH profile' {throw 'SSH nepotvrdilo server alebo správcu. Over odtlačok hostiteľa a prístup vlastným schváleným SSH kľúčom.'}
+            'sudo -n' {throw 'Správca potrebuje v Ubuntu oprávnenie na inštaláciu cez sudo bez hesla.'}
+            'OpenSSH Client' {throw 'Na notebooku treba nainštalovať súčasť Windows Klient OpenSSH.'}
+            default {throw 'Inštaláciu sa nepodarilo overiť. Pred opakovaním skontroluj stav na konzole Ubuntu.'}
+        }
+    } finally { $Job.Worker.Dispose() }
+}
+function Open-NexusInstalled([string]$PublicProfile) {
+    if ($PublicProfile -cmatch '^https://[0-9.]+:8443/#sha256=[0-9a-f]{64}$') {
+        $exe=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $relay=Join-Path $PSScriptRoot 'Open-NexusLan.ps1'
+        $process=Start-Process $exe -WindowStyle Hidden -ArgumentList ('-NoProfile -STA -File "'+$relay+'" -Profile "'+$PublicProfile+'"') -PassThru
+        return $process
+    }
+    if ($PublicProfile -cnotmatch '^https://[a-z0-9][a-z0-9.-]{0,252}:8443/$') { throw 'Invalid profile' }
+    . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
+    Open-NexusPage $PublicProfile
+}
+function Show-NexusInstaller {
+    Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+    [Windows.Forms.Application]::EnableVisualStyles()
+    $form=[Windows.Forms.Form]::new()
+    $form.Text='Inštalácia Redimo Nexus'
+    $form.AutoScaleMode='Font'
+    $form.AutoSize=$true
+    $form.AutoSizeMode='GrowAndShrink'
+    $form.MaximizeBox=$false
+    $form.StartPosition='CenterScreen'
+    $layout=[Windows.Forms.TableLayoutPanel]::new()
+    $layout.AutoSize=$true
+    $layout.Padding=16
+    $layout.ColumnCount=3
+    $form.Controls.Add($layout)
+    $state=@{Job=$null; Profile=$null; Browser=$null}
+    $fields=@{}
+    $labels=[ordered]@{Archive='Súbor vydania ZIP';Sha256='SHA-256 z oznámenia vydania';Server='Súkromná IPv4 alebo alias SSH';Admin='Správca SSH v Ubuntu';Owner='Osobný vlastník v Ubuntu'}
+    $row=0
+    foreach ($key in $labels.Keys) {
+        $label=[Windows.Forms.Label]::new()
+        $label.Text=$labels[$key]; $label.AutoSize=$true; $label.Anchor='Left'
+        $layout.Controls.Add($label,0,$row)
+        $field=[Windows.Forms.TextBox]::new()
+        $field.Width=330; $field.AccessibleName=$label.Text
+        $layout.Controls.Add($field,1,$row)
+        $fields[$key]=$field
+        $row++
+    }
+    $browse=[Windows.Forms.Button]::new(); $browse.Text='Vybrať…'; $browse.AutoSize=$true
+    $layout.Controls.Add($browse,2,0)
+    $browse.Add_Click({
+        $dialog=[Windows.Forms.OpenFileDialog]::new()
+        $dialog.Filter='Vydanie Nexus (*.zip)|*.zip'
+        try { if ($dialog.ShowDialog($form) -eq 'OK') { $fields.Archive.Text=$dialog.FileName } }
+        finally { $dialog.Dispose() }
+    })
+    $confirm=[Windows.Forms.CheckBox]::new()
+    $confirm.Text='Potvrdzujem SHA-256 získaný z dôveryhodného zdroja vydania.'
+    $confirm.AutoSize=$true; $layout.Controls.Add($confirm,0,5); $layout.SetColumnSpan($confirm,3)
+    $status=[Windows.Forms.Label]::new()
+    $status.AutoSize=$true; $status.MaximumSize=[Drawing.Size]::new(560,0)
+    $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'
+    $layout.Controls.Add($status,0,6); $layout.SetColumnSpan($status,3)
+    $action=[Windows.Forms.Button]::new(); $action.AutoSize=$true; $action.Text='Nainštalovať'
+    $layout.Controls.Add($action,0,7); $layout.SetColumnSpan($action,3)
+    $timer=[Windows.Forms.Timer]::new(); $timer.Interval=200
+    $openBrowser={
+        try {
+            if ($state.Browser) {$state.Browser.Dispose(); $state.Browser=$null}
+            $state.Browser=Open-NexusInstalled $state.Profile
+            $status.Text='Nexus je nainštalovaný. Otvára sa pripojenie pre vlastníka.'
+        } catch { $status.Text='Nexus je nainštalovaný. Otvorenie prehliadača sa nepodarilo. Skontroluj spúšťač spojenia.' }
+    }
+    $action.Add_Click({
+        if ($state.Job) {return}
+        if ($state.Profile) { & $openBrowser; return }
+        $values=@{Confirmed=$confirm.Checked}
+        foreach ($key in $fields.Keys) { $values[$key]=$fields[$key].Text.Trim() }
+        try {
+            $state.Job=Start-NexusInstallation $values
+            foreach ($control in @($fields.Values)+@($confirm,$action,$browse)) {$control.Enabled=$false}
+            $status.Text='Prebieha overenie a inštalácia cez SSH. Môže to trvať niekoľko minút.'
+        } catch { $status.Text=$_.Exception.Message }
+    })
+    $timer.Add_Tick({
+        if ($state.Job -and $state.Job.Pending.IsCompleted) {
+            try {
+                $state.Profile=Complete-NexusInstallation $state.Job
+                $action.Text='Otvoriť Nexus'
+                & $openBrowser
+            } catch {
+                $status.Text=$_.Exception.Message
+                foreach ($control in @($fields.Values)+@($confirm,$browse)) {$control.Enabled=$true}
+            } finally { $state.Job=$null; $action.Enabled=$true }
+        }
+        if ($state.Browser -and $state.Browser.HasExited) {
+            if ($state.Browser.ExitCode -ne 0) { $status.Text='Nexus je nainštalovaný. Spúšťač spojenia hlási chybu. Skontroluj, či lokálny port používa iná inštalácia.' }
+            $state.Browser.Dispose(); $state.Browser=$null
+        }
+    })
+    $form.Add_FormClosing({param($source,$eventArgs) if ($state.Job) {$eventArgs.Cancel=$true}})
+    $timer.Start()
+    try { [void]$form.ShowDialog() }
+    finally { $timer.Dispose(); $form.Dispose(); if ($state.Browser) {$state.Browser.Dispose()} }
+}
+if ($MyInvocation.InvocationName -ne '.') {
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $mutex=[Threading.Mutex]::new($false,"Local\RedimoNexusInstall-$sid")
+    $owned=$false
+    try {
+        try {$owned=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$owned=$true}
+        if ($owned) {Show-NexusInstaller}
+    } finally {if ($owned) {$mutex.ReleaseMutex()}; $mutex.Dispose()}
+}

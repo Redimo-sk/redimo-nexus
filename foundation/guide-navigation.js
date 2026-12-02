@@ -31,6 +31,30 @@ function installGuideNavigation(pages) {
     if (known(name) && (local || name !== 'guide-source.html')) return {name, anchor};
   }
 
+  function addPageActions() {
+    const installer = article.querySelector('[data-guide-installer]');
+    if (local && installer) {
+      const folder = document.createElement('a');
+      folder.className = 'rd-btn guide-route';
+      folder.textContent = 'Zobraziť rozbalený priečinok vydania';
+      folder.href = './';
+      folder.target = '_blank';
+      folder.rel = 'noopener';
+      folder.dataset.rdNavigation = 'managed';
+      installer.after(folder);
+    }
+    if (local || !['http:', 'https:'].includes(location.protocol)) return;
+    try {
+      if (!sessionStorage.getItem('access')) return;
+    } catch { return; }
+    const heading = article.querySelector('h1');
+    const link = document.createElement('a');
+    link.dataset.guideWorkspace = '';
+    link.href = '/';
+    link.textContent = 'Späť do pracovného priestoru Nexus';
+    heading?.after(link);
+  }
+
   function targetURL(name, anchor) {
     if (local) {
       const params = new URLSearchParams({guide:name});
@@ -57,6 +81,7 @@ function installGuideNavigation(pages) {
         const page = pages[next.name];
         // All article markup is compiled from the release's versioned sources.
         article.innerHTML = page.body;
+        addPageActions();
         document.title = page.title;
         pageName = next.name;
       }
@@ -80,6 +105,7 @@ function installGuideNavigation(pages) {
 
   const initial = route(new URL(location.href));
   if (!initial) return;
+  addPageActions();
   pageName = location.pathname.split('/').pop();
   if (pageName === 'start') pageName = 'START.html';
   history.scrollRestoration = 'manual';

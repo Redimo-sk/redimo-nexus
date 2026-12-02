@@ -47,6 +47,8 @@ def render(files):
             if token.type == "heading_open":
                 heading = tokens[i + 1].content
                 token.attrSet("id", anchor(heading))
+                if heading == "Spusti inštaláciu z Windows":
+                    token.attrSet("data-guide-installer", "")
                 if token.tag == "h2":
                     links.append((anchor(heading), heading))
             for child in token.children or []:

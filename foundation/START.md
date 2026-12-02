@@ -130,6 +130,16 @@ Na vlastnom Windows otvor **Open-NexusVault.vbs**, keď panel **Trezor poverení
 
 ## 3. Nainštaluj Nexus
 
+### Spusti inštaláciu z Windows
+
+Na notebooku otvor **Prieskumník** (Windows + E), nájdi overený ZIP vydania a zvoľ **Extrahovať všetko**. V rozbalenom priečinku dvakrát klikni na **Install-Nexus.vbs**. Pôvodný ZIP si ponechaj spolu s jeho SHA-256 získaným dôveryhodnou cestou. Ak máš otvorený online návod, rozbalený priečinok nájdeš na notebooku podľa miesta, ktoré si vybral pri extrakcii. V lokálnom návode môžeš tlačidlom **Zobraziť rozbalený priečinok vydania** otvoriť jeho obsah na novej karte. Ak prehliadač otvorenie obmedzí alebo ukáže len zoznam súborov, použi Prieskumník a dvojklik na **Install-Nexus.vbs**.
+
+- **Ubuntu má pripravené SSH.** V inštalačnom okne vyber pôvodný ZIP, zadaj očakávaný SHA-256 vydania, súkromnú IPv4 alebo schválený SSH alias, správcovský účet a meno osobného účtu vlastníka v Ubuntu. Na notebooku musí fungovať prihlasovanie kľúčom s overeným odtlačkom hostiteľa. Správcovský účet musí už mať oprávnenie root alebo schválené `sudo -n` pre inštaláciu. Osobné heslo vlastník správcovi neodovzdáva.
+- **Začínaš s prázdnou VM alebo PC/NB.** Najprv dokonči kroky 1 a 2 vrátane inštalácie Ubuntu. Ak nemáš pripravený správcovský SSH prístup, môžeš použiť miestnu konzolu Ubuntu a osobne potvrdiť `sudo` podľa postupu nižšie.
+- **Po inštalácii** sa na notebooku otvorí predvolený prehliadač Windows alebo osobitne zvolený Chrome. Spáruj kartu na notebooku podľa kroku 4. Poverený správca môže schváliť konkrétnu žiadosť tejto karty. Súhlas s rizikom a prihlásenie svojho účtu ChatGPT potvrdzuješ osobne.
+
+### Inštalácia priamo v konzole Ubuntu
+
 Na notebooku nechaj rozbalenú kópiu vydania so spúšťačom **Open-Nexus.vbs**. Ten istý overený ZIP ulož na Ubuntu do domovského priečinka vlastníka pod názvom `nexus-foundation.zip`. Vyber si dostupný spôsob prenosu.
 
 - Pri distribúcii cez HTTPS môžeš súbor stiahnuť na Ubuntu z dôveryhodnej adresy konkrétneho vydania. V konzole spusti `read -r -p 'HTTPS adresa ZIP-u vydania: ' release_url`, vlož distribučnú adresu a potom spusti `curl --fail --location --proto '=https' --proto-redir '=https' --output ~/nexus-foundation.zip "$release_url"`. Pomocou `sha256sum ~/nexus-foundation.zip` porovnaj celý odtlačok s hodnotou, ktorú vydavateľ oznámil dôveryhodnou cestou.
@@ -170,7 +180,7 @@ $sha = Read-Host 'Očakávaný SHA-256 od vydavateľa'
 .\Install-NexusSsh.ps1 -Server nexus-lan -Admin spravca -Owner jana -Archive $release -Sha256 $sha
 ```
 
-Nahraď `nexus-lan`, `spravca` a `jana` vlastnými údajmi. Prvý príkaz so spúšťačom skontroluje balík, potvrdený SSH server a vopred delegované oprávnenie root alebo `sudo -n`. Druhý prenesie overený balík do jednorazového priečinka, znova skontroluje jeho odtlačok a všetky súbory a spustí štandardný `setup-ubuntu.sh --owner`. Po kontrole živej služby vypíše verejný spojovací údaj a odovzdá ho spúšťaču pre Chrome. Pri vlastnom dôveryhodnom certifikáte otvorí potvrdenú HTTPS adresu. Pre automatizovanú prípravu bez otvorenia prehliadača uveď `-NoBrowser`. Samostatnú schválenú konfiguráciu OpenSSH možno zvoliť cez `-SshConfig`.
+Nahraď `nexus-lan`, `spravca` a `jana` vlastnými údajmi. Prvý príkaz so spúšťačom skontroluje balík, potvrdený SSH server a vopred delegované oprávnenie root alebo `sudo -n`. Druhý prenesie overený balík do jednorazového priečinka, znova skontroluje jeho odtlačok a všetky súbory a spustí štandardný `setup-ubuntu.sh --owner`. Po kontrole živej služby vypíše verejný spojovací údaj a odovzdá ho spúšťaču prehliadača. Pri vlastnom dôveryhodnom certifikáte otvorí potvrdenú HTTPS adresu. Pre automatizovanú prípravu bez otvorenia prehliadača uveď `-NoBrowser`. Samostatnú schválenú konfiguráciu OpenSSH možno zvoliť cez `-SshConfig`.
 
 Ak SSH odmietne identitu, hostiteľ sa zmenil alebo `sudo -n` chýba, správca najprv preverí vlastné existujúce oprávnenia. Pri prvom otvorení môže poverený správca spárovať prehliadač postupom v nasledujúcej časti. Osobný súhlas s rizikom a prihlásenie poskytovateľov vykoná vlastník v prehliadači.
 
@@ -178,7 +188,7 @@ Ak SSH odmietne identitu, hostiteľ sa zmenil alebo `sudo -n` chýba, správca n
 
 ### Prvé otvorenie, ak inštaláciu robí poverený agent
 
-Agent použije správu servera, ktorú mu vlastník pridelil už na vytvorenie VM alebo na inštaláciu Ubuntu. Na novom serveri overí kanonický odtlačok ZIP-u, spustí štandardný inštalátor pre zvoleného osobného vlastníka a skontroluje verejný spojovací údaj. Na notebooku vlastníka otvorí toto vydanie v Chrome cez `Open-Nexus.vbs`. Verejný údaj môže preniesť cez overený správcovský kanál.
+Agent použije správu servera, ktorú mu vlastník pridelil už na vytvorenie VM alebo na inštaláciu Ubuntu. Na novom serveri overí kanonický odtlačok ZIP-u, spustí štandardný inštalátor pre zvoleného osobného vlastníka a skontroluje verejný spojovací údaj. Na notebooku vlastníka otvorí toto vydanie v prehliadači cez `Open-Nexus.vbs`. Verejný údaj môže preniesť cez overený správcovský kanál.
 
 Na obrazovke **Spárovanie cez správcu** vznikne žiadosť s číslom a odtlačkom. Agent prečíta oba údaje priamo z tejto konkrétnej karty na notebooku a porovná ich pri pridelení na správnej VM. V overenej správcovskej relácii na Ubuntu použije `sudo python3 -IB /opt/redimo-nexus/current/approve-first-device.py --request-id CISLO --fingerprint ODTLACOK`. Pri práci pod root vynechá sudo. Príkaz schvaľuje jediné zariadenie. Súkromnú časť kľúča vytvorí a použije prehliadač vo svojej pamäti. Nezatváraj ani neobnovuj kartu počas párovania. Ak päť minút uplynie, v tej istej karte vyžiadaj novú žiadosť a over oba nové údaje.
 
@@ -186,9 +196,9 @@ Po spárovaní sa karta sama prepne na **Pred vstupom do Nexusu**. Osobný súhl
 
 ### Prvý vstup cez súkromnú LAN
 
-1. **Na notebooku s Windows** dvakrát klikni na **Open-Nexus.vbs** v rozbalenom vydaní. Spusti ho bez parametrov. Otvorí Google Chrome. Do vstupného okna spojenia vlož celý údaj `https://IP:8443/#sha256=…` z konzoly Ubuntu a potvrď. Tento údaj je verejná adresa a odtlačok certifikátu servera. Pomocník ním overí druhú stranu a otvorí konzolu Nexus. Server bez pracovnej plochy sám prehliadač na notebooku neotvorí. Pomocníka spúšťaš na zariadení, na ktorom chceš pracovať.
+1. **Na notebooku s Windows** dvakrát klikni na **Open-Nexus.vbs** v rozbalenom vydaní. Spusti ho bez parametrov. Otvorí predvolený prehliadač Windows alebo osobitne zvolený Chrome. Do vstupného okna spojenia vlož celý údaj `https://IP:8443/#sha256=…` z konzoly Ubuntu a potvrď. Tento údaj je verejná adresa a odtlačok certifikátu servera. Pomocník ním overí druhú stranu a otvorí konzolu Nexus. Server bez pracovnej plochy sám prehliadač na notebooku neotvorí. Pomocníka spúšťaš na zariadení, na ktorom chceš pracovať.
 2. **Na Ubuntu sa prihlás ako vlastník inštalácie.** Ak už máš osobný SSH prístup z povolenej súkromnej siete, na notebooku otvor terminál, zadaj `ssh -t meno@server` a v prihlásenom termináli spusti `nexus-pripojit` bez `sudo`. Použi prístup, ktorý server už povoľuje pre tvoje konto, vrátane hesla alebo osobného kľúča. Pri inštalácii cez `--owner` použi uvedeného vlastníka. Druhou možnosťou je osobné prihlásenie na miestnej konzole Ubuntu. Pri použití pomocníka môžeš už mať kód na tej istej obrazovke. Pri ďalšom osobnom prihlásení na miestnej konzole Ubuntu ponúkne kód automaticky, ak ešte nemáš čakajúci kód alebo platnú reláciu. Pri VM použi obrazovku Ubuntu v Proxmoxe alebo jej nakonfigurovanú sériovú konzolu s osobným prihlásením. Pri fyzickom stroji použi jeho miestnu klávesnicu a obrazovku. Ak sa kód nezobrazil alebo potrebuješ nový, na tomto mieste zadaj **`nexus-pripojit`** ako svoj bežný používateľ. Zobrazí sa **26-znakový jednorazový kód** s platnosťou päť minút.
-3. **V Chrome na notebooku** nájdi obrazovku **Pripojiť tento prehliadač**. Do poľa **Jednorazový párovací kód** zadaj uvedených 26 znakov a zvoľ **Pripojiť prehliadač**. Kód zadávaj iba do tohto poľa. Ak vyprší alebo už bol použitý, vyžiadaj si v osobnom termináli vlastníka nový cez `nexus-pripojit`.
+3. **V prehliadači na notebooku** nájdi obrazovku **Pripojiť tento prehliadač**. Do poľa **Jednorazový párovací kód** zadaj uvedených 26 znakov a zvoľ **Pripojiť prehliadač**. Kód zadávaj iba do tohto poľa. Ak vyprší alebo už bol použitý, vyžiadaj si v osobnom termináli vlastníka nový cez `nexus-pripojit`.
 4. Na obrazovke **Pred vstupom do Nexusu** si prečítaj upozornenie. Ak súhlasíš, osobne zvoľ **Odsúhlasiť riziko**. Výber **Odísť bez súhlasu** ponechá pracovné údaje zatvorené. Po prijatí otvor **Prvý rozhovor → Úvodné nastavenie** a pokračuj na [výber manažérov L0+, uzlov a spôsobu štartu](#5-vyber-manazerov-uzly-a-sposob-startu).
 
 **Ak pomocník hlási iný odtlačok**, otvor dôveryhodnú konzolu pôvodného Ubuntu a over aktuálny spojovací údaj. Pri dočasnom certifikáte ho po reštarte môže byť potrebné zadať znova. Pri výstrahe prehliadača o nedôveryhodnom certifikáte ukonči pokus. Použi spojovací údaj overený pomocníkom alebo správcom nasadený dôveryhodný certifikát.
@@ -230,6 +240,16 @@ Po prvom otvorení si prečítaj upozornenie o možnej nevratnej strate dát. Ak
 1. **Manažéri L0+.** Vyber počet manažérov a pokračuj. Pre každého sa otvorí vlastný krok. Vyber poskytovateľa, skontroluj dostupnosť jeho oficiálnej aplikácie a zvoľ spôsob pripojenia. Účet môžeš pripojiť hneď alebo pripojenie odložiť. Potvrdením uložíš dané miesto v zostave. Po poslednom manažérovi nasledujú uzly. Odporúčaná zostava má tri miesta. Pri nedostatku hlasov sa úkon s predpísaným kvórom pozastaví. Pri nezhode o závažnej zmene rozhoduje CEO.
 2. **Uzly mozgu.** Odporúčané sú tri nezávislé zariadenia. Jeden uzol stačí na štart, jeho výpadok však zastaví prácu. Pri dvoch uzloch bez nezávislého svedka treba pri nejasnom rozdelení siete zastaviť zápisy. Panel **Ako pripraviť ďalšie uzly** vysvetľuje prípravu. Zvolený počet sa uloží ako plán. Overený počet sa zmení až na základe dôkazu o stave uzlov. Automatické rozšírenie a prevzatie práce po výpadku sú vo vývoji.
 3. **Spôsob štartu.** Vyber **Začať s novým projektom** alebo **Pripraviť migráciu**. Tým sa pôvodný rozhovor premenuje na **Koordinácia ekosystému**. CEO v ňom pokračuje so svojimi manažérmi L0+ a má k dispozícii celú doterajšiu históriu. Panel **Správa manažérov L0+** sa zbalí. Rozbaľ ho, keď potrebuješ pripojiť odložený účet alebo upraviť zostavu. Pri príprave migrácie si pred odoslaním skontroluj adresáta a znenie zadania.
+
+### Pripoj prvý Codex cez predplatné ChatGPT
+
+Po osobnom prijatí rizika sa otvorí **Prvý rozhovor** s panelom **Úvodné nastavenie**. Ak práve čítaš online návod v tej istej spárovanej karte, klikni pod jeho nadpisom na **Späť do pracovného priestoru Nexus**. Pri návode otvorenom zo súboru na notebooku sa vráť do pôvodnej karty Nexusu. Ak jej relácia vypršala, prístup obnov podľa kroku 4.
+
+1. Vyber počet manažérov a klikni na **Nastaviť manažérov**. Pri prvom mieste v poli **Poskytovateľ** vyber Codex. V poli **Spôsob pripojenia** zvoľ **Účet ChatGPT**.
+2. Klikni na **Prihlásiť cez ChatGPT** a potom na **Otvoriť prihlásenie**. Na stránke OpenAI osobne skontroluj účet s prístupom ku Codexu a potvrď jednorazový kód zobrazený v Nexuse.
+3. Vráť sa do pôvodnej karty. Stav sa obnoví automaticky. Keď uvidíš **Relácia je pripravená.**, klikni na **Potvrdiť manažéra**. Sprievodca otvorí ďalšie miesto alebo výber počtu uzlov. Pripojenie účtu a odoslanie prvej úlohy potvrdzuješ samostatne.
+
+Ak sa zobrazí **Platnosť prihlásenia vypršala. Môžeš ho začať znova.**, klikni opäť na **Prihlásiť cez ChatGPT**, otvor nový odkaz a potvrď nový kód.
 
 ### Diktovanie a prílohy v prvom rozhovore
 

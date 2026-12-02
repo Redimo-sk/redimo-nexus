@@ -12,7 +12,7 @@ if ($Profile) {
 function Open-LocalConsole {
     if ($Profile) {
         $url="http://127.0.0.1:$LocalPort/_nexus/installed"
-        Open-NexusPage $url -UseChrome
+        Open-NexusPage $url
     } else { Open-NexusPage ("http://127.0.0.1:$LocalPort/") }
 }
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value

@@ -42,8 +42,8 @@ html body.nexus-console main #content section.first-provider {
 }
 .first-conversation > h2 {padding-block-end:.8rem;}
 .first-log {
-  min-height:0; flex:1 1 0; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable;
-  overscroll-behavior-y:contain; border-block:1px solid var(--line);
+  min-height:0; min-width:0; flex:1 1 0; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable;
+  overflow-wrap:anywhere; border-block:1px solid var(--line);
   padding:.2rem .65rem .65rem .25rem; line-height:1.55; scroll-padding-block:.65rem;
 }
 .first-entry {min-width:0; padding:.9rem 0;}
@@ -81,13 +81,17 @@ html body.nexus-console main #content section.first-provider {
   .nexus-console main:has(.first-workspace) {padding:.65rem; gap:.65rem;}
   .first-jump {display:inline-flex;align-items:center;min-height:44px;}
   .first-workspace,.first-context {grid-template-columns:minmax(0,1fr);gap:.65rem;}
-  .first-conversation {height:max(22rem,calc(100cqh - 1.3rem));}
   .first-identity,.first-glass {padding: .8rem 1rem;}
   .first-identity p {margin:.2rem 0 0;}
   .first-conversation .agent-message table {min-width:27rem;}
   .first-conversation .agent-message-table {overscroll-behavior-x:contain;}
   #content .first-composer {grid-template-columns:minmax(0,1fr);}
   .first-composer button {justify-self:start;}
+}
+/* Leave a readable viewport even when the composer wraps or the keyboard opens. */
+@media (max-width:720px), (max-height:640px) {
+  .first-conversation {position:static;height:auto;}
+  .first-log {flex:none;block-size:clamp(12rem,46cqh,24rem);}
 }
 @media (forced-colors:active) {
   .first-glass,.first-identity {background:Canvas;border-color:CanvasText;backdrop-filter:none;}

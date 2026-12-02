@@ -7,6 +7,7 @@ import hashlib
 import secrets
 import uuid
 import json
+import mimetypes
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -71,31 +72,59 @@ def test(ip, tmp):
             if self.path == "/": data = b"<h1>Fixture Nexus</h1>"
             if self.path == "/browser/pair": data = ('{"session":"'+state["session"]+'"}').encode()
             if state.get("product"):
-                static={"/":"index.html","/app.js":"app.js","/risk-screen.js":"risk-screen.js","/browser-device.js":"browser-device.js"}
-                if self.path in static:
-                    data=(assets/static[self.path]).read_bytes()
+                from urllib.parse import urlsplit
+                stem=urlsplit(self.path).path
+                static_name={"/":"index.html","/start":"START.html"}.get(stem,stem.lstrip("/"))
+                is_asset=(Path(static_name).name==static_name and Path(static_name).suffix in
+                          (".js",".css",".html",".json",".svg",".png",".webp",".woff2",".mp3",".wav") and (assets/static_name).is_file())
+                known={"/state","/setup","/onboarding","/goal","/vault/status","/notifications","/transcribe/status"}
+                if is_asset:
+                    data=(assets/static_name).read_bytes()
+                elif stem in known:
+                    if not state.get("accepted") or self.headers.get("X-Nexus-Key")!=state["session"]:
+                        self.send_error(403)
+                        return
+                    record={"id":7,"kind":"chat","name":"Prvý rozhovor","detail":"Synthetic test","parent":None}
+                    sample={"/state":{"first":7,"onboarding":True,"mode":"owner-mariadb","kind":[{"code":"chat","label":"Rozhovory"}],
+                                      "l0_providers":[{"provider_key":"codex","display_name":"Codex","modes":["subscription"]}],
+                                      "item":[record],"message":[],"link":[],"thread_members":[]},
+                            "/setup":{"revision":state.get("setuprev",1),"manager_draft":state.get("draft"),"managers_target":None,
+                                      "nodes_target":None,"path":None,"ready_providers":[],"provider_states":{},"verified_nodes":1},
+                            "/vault/status":{"state":"unknown"},"/goal":{"phase":"direction","revision":1,"text":"Synthetic direction"},
+                            "/onboarding":{"ready":False,"providers":{},"attempts":[]},
+                            "/notifications":{"items":[],"unread":0},"/transcribe/status":{"available":False,"state":"absent"}}
+                    data=json.dumps(sample[stem]).encode()
                 elif self.path=="/browser/status":
                     data=b'{"available":true,"transport":"https"}'
                 elif self.path=="/consent":
                     if self.headers.get("X-Nexus-Key")!=state["session"]:
                         self.send_error(403)
                         return
-                    data=b'{"accepted":false,"version":"test-version","sequence":1,"text":"Synthetic owner consent."}'
+                    data=json.dumps({"accepted":state.get("accepted",False),"version":"test-version","sequence":1,"text":"Synthetic owner consent."}).encode()
                 elif self.path=="/browser/logout":
                     data=b'{}'
                 elif self.path!="/browser/pair":
                     self.send_error(404)
                     return
             mime="text/javascript" if self.path.endswith(".js") else "application/json" if self.path in ("/browser/status","/consent","/browser/pair","/browser/logout") else "text/html" if self.path=="/" else "application/octet-stream"
+            if state.get("product") and is_asset:
+                mime={".js":"text/javascript",".woff2":"font/woff2"}.get(Path(static_name).suffix,mimetypes.guess_type(static_name)[0] or "application/octet-stream")
             self.send_response(200)
             self.send_header("Content-Type",mime)
             if self.path == "/binary": self.send_header("Content-Disposition","attachment; filename=fixture.bin")
-            self.send_header("Content-Security-Policy","default-src 'none'; connect-src 'self'; script-src 'self'")
+            self.send_header("Content-Security-Policy","default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'")
             self.send_header("Content-Length",str(len(data)))
             self.end_headers()
             self.wfile.write(data)
         def do_POST(self):
             body=self.rfile.read(int(self.headers["Content-Length"]))
+            if state.get("product") and self.path in ("/consent","/setup") and self.headers.get("X-Nexus-Key")==state["session"]:
+                saved=json.loads(body)
+                if self.path=="/consent":
+                    state["accepted"]=saved.get("decision")=="accept"
+                elif state.get("accepted") and saved.get("step")=="manager_count":
+                    state["draft"]={"target":saved["value"],"providers":[]}
+                    state["setuprev"]=2
             if state.get("product") and self.path.startswith("/browser/device/"):
                 payload=json.loads(body)
                 if self.path.endswith("/request"):
@@ -303,7 +332,7 @@ def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contac
                 while time.monotonic()<stop:
                     if evaluate(expression)==value:return
                     time.sleep(.1)
-                raise AssertionError((expression,evaluate("document.querySelector('#pair-status')?.textContent")))
+                raise AssertionError((expression,evaluate("document.querySelector('#pair-status')?.textContent"),evaluate("document.querySelector('#risk-progress')?.textContent"),evaluate("document.querySelector('#content')?.innerText.slice(0,350)")))
             until("document.querySelector('#browser-pair-form')?.hidden",False)
             if approve:
                 until("document.querySelector('#device-pair dl')?.hidden",False)
@@ -319,7 +348,24 @@ def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contac
             until("document.querySelector('#risk-text')?.innerText","Synthetic owner consent.")
             assert evaluate("document.querySelector('#risk-actions').hidden")==False
             if approve:
-                print("PASS real browser: pending -> exact administrator-approved UUID and SPKI -> verified P-256 signature -> read-only owner consent screen.")
+                if "--wizard" in sys.argv:
+                    evaluate("document.querySelector('#risk-accept').click()")
+                    until("!!document.querySelector('select[name=manager_count]')",True)
+                    until("document.body.hasAttribute('data-risk-pending')",False)
+                    assert evaluate("location.pathname")=="/"
+                    evaluate("document.querySelector('select[name=manager_count]').value='1';[...document.querySelectorAll('button')].find(b=>b.textContent==='Nastaviť manažérov').click()")
+                    until("!!document.querySelector('select[name=manager_provider]')",True)
+                    print("PASS accepted risk -> live first wizard count -> saved manager selection")
+                    failed_resources = evaluate("performance.getEntriesByType('resource').filter(r=>r.responseStatus>=400).map(r=>[new URL(r.name).pathname,r.responseStatus])")
+                    assert not failed_resources, failed_resources
+                    evaluate("document.querySelector('a[href=\"/start\"]').click()")
+                    until("location.pathname","/start")
+                    until("!!document.querySelector('[data-guide-workspace]')",True)
+                    evaluate("document.querySelector('[data-guide-workspace]').click()")
+                    until("!!document.querySelector('select[name=manager_provider]')",True)
+                    assert evaluate("location.pathname")=="/"
+                    print("PASS guide -> same tab, same confirmed manager slot and owner session")
+                print("PASS approved device pairing via P-256 signature and personal consent screen.")
                 return
             evaluate("document.querySelector('#risk-decline').click()")
             until("sessionStorage.getItem('access')",None)

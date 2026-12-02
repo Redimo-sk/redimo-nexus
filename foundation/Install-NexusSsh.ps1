@@ -129,9 +129,6 @@ if ($pin) {
         Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -STA -File "'+$launcher+'"') -WindowStyle Hidden
     }
 } else {
-    $chrome=@($env:ProgramW6432,$env:ProgramFiles,${env:ProgramFiles(x86)},$env:LOCALAPPDATA) |
-        Where-Object {$_} | ForEach-Object {Join-Path $_ 'Google/Chrome/Application/chrome.exe'} |
-        Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
-    if (!$chrome) {throw 'Google Chrome is unavailable. Open the verified HTTPS address in your trusted browser.'}
-    Start-Process -FilePath $chrome -ArgumentList $profile
+    . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
+    Open-NexusPage $profile
 }
