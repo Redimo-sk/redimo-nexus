@@ -2,6 +2,13 @@
  * Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
  * Page content only. The shared Nexus shell controls all navigation, optics and disclosure panels. */
 .nx-guide .nx-guide-article :is(h1,h2,h3){scroll-margin-block-start:1rem}
+/* A native fragment can focus the article even without the guide router. */
+.nx-guide-article:focus-visible,
+.nx-guide-article :is(h1,h2,h3)[tabindex="-1"]:focus-visible {outline:none}
+.nx-guide-article:focus-visible h1 > .rd-kristal,
+.nx-guide-article :is(h1,h2,h3)[tabindex="-1"]:focus-visible > .rd-kristal {
+  outline:2px solid var(--focus);outline-offset:2px;
+}
 .nx-guide .nx-guide-article h2{font-size:clamp(1.4rem,3vw,1.8rem);margin-block:2.1rem .75rem}
 .nx-guide .nx-guide-article h3{margin-block:1.4rem .5rem}
 .nx-guide-article :is(p,ol,ul,table,pre){margin-block:.65rem}

@@ -174,9 +174,13 @@ function installGuideNavigation(pages) {
         pageName = next.name;
       }
       const requested = next.anchor && document.getElementById(next.anchor);
-      const target = requested && article.contains(requested) ? requested : article.querySelector('h1') || article;
-      target.tabIndex = -1;
-      target.focus({preventScroll:true});
+      // #obsah denotes the whole scrollable article. Announce its title instead.
+      const target = requested && requested !== article && article.contains(requested)
+        ? requested : article.querySelector('h1');
+      if (target) {
+        target.tabIndex = -1;
+        target.focus({preventScroll:true});
+      }
       if (Number.isFinite(savedTop)) scroller.scrollTop = savedTop;
       else if (requested && requested !== article && article.contains(requested))
         requested.scrollIntoView({block:'start',behavior:'instant'});
