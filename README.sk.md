@@ -22,7 +22,7 @@ prídu v M2 až M4.
 | `deploy/pki/` | `nexus_pki.py`, malá interná certifikačná autorita pre TLS. Kľúče idú len do trezoru. |
 | `deploy/templates/` | Šablóny jednotiek systemd a konfigurácie. |
 | `tools/` | `check_public.py` (v strome nie sú súkromné údaje), `pin_design.py`, `run_tests.sh`. |
-| `foundation/` | Samostatný inštalátor Ubuntu a prvý rozhovor. Overený ZIP vytvoríš z commitu príkazom `python3 tools/build_foundation.py nexus.zip --revision HEAD`. [Návod pre vlastníka](foundation/START.md). |
+| `foundation/` | Samostatný inštalátor Ubuntu a prvý rozhovor. V zostavovacom prostredí s Python 3 a `markdown-it-py==4.0.0` vytvoríš overený ZIP z commitu príkazom `python3 tools/build_foundation.py nexus.zip --revision HEAD`. V rozbalenom ZIP-e otvor vlastnícky návod `START.html`. [Zdroj návodu](foundation/START.md). |
 | `docs/` | Dokumentácia po anglicky, v `docs/sk/` po slovensky. |
 
 ## Ako ho používa inštalácia
