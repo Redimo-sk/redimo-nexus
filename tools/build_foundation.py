@@ -24,7 +24,8 @@ def git(*args):
 
 def build(revision):
     commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
-    tree = git("archive", "--format=tar", commit + ":foundation")
+    # Archive the committed LF bytes even when building from a Windows checkout.
+    tree = git("-c", "core.autocrlf=false", "archive", "--format=tar", commit + ":foundation")
     files = {}
     with tarfile.open(fileobj=io.BytesIO(tree)) as archive:
         for item in archive:
