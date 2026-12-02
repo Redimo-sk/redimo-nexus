@@ -302,10 +302,16 @@ html body.nexus-console main .nx-reading h1 {
   line-height:.97; letter-spacing:-.055em; margin:0 0 .24em; padding:0;
   min-height:0; border:0; background:none;
 }
-.nx-reading-ink,#risk-text p {
+.nx-reading-ink,#risk-text p,#risk-progress,#risk-details summary {
   background:color-mix(in srgb,var(--paper) 82%,transparent);
   -webkit-box-decoration-break:clone; box-decoration-break:clone;
 }
+html body.nexus-console main .nx-reading::before,
+html body.nexus-console main .nx-reading::after { content:none; display:none; }
+#risk-details { width:fit-content; max-width:100%; margin:.7rem 0; font-size:.88rem; }
+#risk-details summary { cursor:pointer; }
+#risk-title[tabindex="-1"]:focus {outline:0;}
+#risk-screen #risk-title {max-width:12ch;}
 .nx-reading h1 em { font-style:italic; font-weight:inherit; }
 .nx-reading .nx-intro-lead { max-width:35rem; padding-block:clamp(1rem,3vh,2.4rem); }
 .nx-reading .nx-intro-actions,#risk-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem .7rem}

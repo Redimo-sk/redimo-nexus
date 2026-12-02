@@ -18,6 +18,7 @@ function lockScreen(message){
   document.body.setAttribute('data-risk-pending','');
   document.querySelectorAll('body > .skip, header a.rd-header__logo').forEach(a=>a.setAttribute('href','#risk-title'));
   riskActions.hidden=true;
+  document.querySelector('#risk-details').hidden=true;
   riskStatus.textContent=message;
 }
 async function verifyRisk(){
@@ -40,7 +41,8 @@ async function verifyRisk(){
     lockScreen('Pred otvorením pracovného priestoru si prečítaj upozornenie a vyber jednu možnosť.');
     riskText.replaceChildren();
     for(const paragraph of state.text.split(/\n\s*\n/))add(riskText,'p',paragraph);
-    riskVersion.textContent='Verzia upozornenia (SHA-256): '+state.version;
+    riskVersion.textContent='SHA-256 · '+state.version;
+    document.querySelector('#risk-details').hidden=false;
     riskActions.hidden=false;
     if(opening)document.querySelector('#risk-title').focus();
   }catch(e){if(stamp===riskCheck)lockScreen(e.message);}
