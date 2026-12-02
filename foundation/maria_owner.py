@@ -114,6 +114,10 @@ class OwnerStore:
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")
             rows = cur.fetchall()
+            parents = {}
+            if any(row["thread_key"].startswith("import-") for row in rows):
+                cur.execute("SELECT thread_id,parent_thread FROM owner_console_project_import WHERE parent_thread IS NOT NULL")
+                parents = {r["thread_id"]:r["parent_thread"] for r in cur.fetchall()}
             first = next((r["id"] for r in rows if r["thread_key"] == "first"), None)
             if first is None:
                 raise DatabaseUnavailable
@@ -147,6 +151,7 @@ class OwnerStore:
         return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
+                         **({"parent":parents[r["id"]]} if r["id"] in parents else {}),
                          "recipients":members.get(r["id"],[]),"project":r["project_name"] is not None} for r in rows],
                 "message":messages,"link":[],"subscription":[]}
 

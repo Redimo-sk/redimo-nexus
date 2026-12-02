@@ -7,23 +7,25 @@ function Get-NexusCardMark([string]$Card) {
     return $Matches[1]+' / '+$Matches[2]
 }
 function Show-NexusCardApproval($ParentWindow,$Installed) {
+    . (Join-Path $PSScriptRoot 'RedimoStudioWindow.ps1')
     $dialog=[Windows.Forms.Form]::new()
-    $dialog.Text='Schváliť prvú kartu';$dialog.StartPosition='CenterParent'
-    $dialog.AutoSize=$true;$dialog.AutoSizeMode='GrowAndShrink';$dialog.MaximizeBox=$false;$dialog.MinimizeBox=$false
-    $layout=[Windows.Forms.FlowLayoutPanel]::new()
-    $layout.Padding=14;$layout.AutoSize=$true;$layout.WrapContents=$false;$layout.FlowDirection='TopDown'
-    $dialog.Controls.Add($layout)
+    $dialog.Text='Schváliť prvú kartu';$dialog.MinimizeBox=$false
+    $layout=[Windows.Forms.TableLayoutPanel]::new()
+    $layout.Padding=14;$layout.ColumnCount=1
     $info=[Windows.Forms.Label]::new();$info.AutoSize=$true;$info.MaximumSize=[Drawing.Size]::new(495,0)
     $info.Text='Na správnej karte stlač Skopírovať verejný údaj tejto karty. Sem ho vlož cez Ctrl+V a porovnaj značku s kartou.'
-    $layout.Controls.Add($info)
+    $layout.Controls.Add($info,0,0)
     $entry=[Windows.Forms.TextBox]::new();$entry.Width=490;$entry.MaxLength=160
-    $entry.AccessibleName='Verejný údaj vybranej karty';$layout.Controls.Add($entry)
-    $mark=[Windows.Forms.Label]::new();$mark.AutoSize=$true;$layout.Controls.Add($mark)
+    $entry.AccessibleName='Verejný údaj vybranej karty';$layout.Controls.Add($entry,0,1)
+    $mark=[Windows.Forms.Label]::new();$mark.AutoSize=$true;$layout.Controls.Add($mark,0,2)
     $send=[Windows.Forms.Button]::new();$send.Text='Značka sa zhoduje – schváliť';$send.AutoSize=$true;$send.Enabled=$false
-    $layout.Controls.Add($send)
+    $layout.Controls.Add($send,0,3)
     $status=[Windows.Forms.Label]::new();$status.AutoSize=$true;$status.MaximumSize=[Drawing.Size]::new(495,0)
     $status.Text='Server: '+$Installed.Server+'   ·   Správca: '+$Installed.Admin+'   ·   Vlastník: '+$Installed.Owner
-    $layout.Controls.Add($status)
+    $layout.Controls.Add($status,0,4)
+    Set-RedimoStudioWindow $dialog $layout
+    $dialog.StartPosition='CenterParent'
+    $dialog.ActiveControl=$entry
     $state=@{Worker=$null;Pending=$null;Done=$false}
     $timer=[Windows.Forms.Timer]::new();$timer.Interval=180
     $entry.Add_TextChanged({
@@ -63,6 +65,13 @@ function Show-NexusCardApproval($ParentWindow,$Installed) {
         }
     })
     $dialog.Add_FormClosing({param($source,$eventArgs) if ($state.Worker) {$eventArgs.Cancel=$true}})
+    $dialog.KeyPreview=$true
+    $dialog.Add_KeyDown({param($source,$eventArgs)
+        if ($eventArgs.KeyCode -eq 'Escape') {
+            $eventArgs.SuppressKeyPress=$true
+            $source.Close()
+        }
+    })
     $timer.Start()
     try {[void]$dialog.ShowDialog($ParentWindow)} finally {$timer.Dispose();$dialog.Dispose()}
 }

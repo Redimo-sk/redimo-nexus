@@ -9,26 +9,69 @@ function Invoke-NexusPersonalInstall {
     $env:SSH_ASKPASS_REQUIRE='never'
     Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
     Write-Host 'Pri každom spojení si OpenSSH vyžiada heslo vášho účtu Ubuntu. Sudo si ho počas inštalácie vyžiada na serveri. Pri písaní sa znaky nezobrazujú.'
-    $stageCommand='umask 077 && /usr/bin/mktemp -d /tmp/redimo-nexus-ssh.XXXXXXXXXX'
-    if ($CheckOnly) {$stageCommand='/usr/bin/true'}
+    $cpuPrelude=''
     if ($cpuCheck) {
-        $cpuCommand=ConvertTo-NexusPythonCommand $cpuCheck
-        $stageCommand="$cpuCommand >/dev/null && $stageCommand"
+        $cpuPrelude=(ConvertTo-NexusPythonCommand $cpuCheck)+' >/dev/null || { code=$?; [ $code -eq 42 ] && exit 42; exit 43; }; '
     }
-    # This non-PTY command returns only the generated directory. OpenSSH itself
-    # reads authentication from the Windows console, independently of stdout.
-    Write-Host '1. Overenie servera a procesora'
-    $stage=@(& $ssh @options -T $destination $stageCommand)
-    if ($LASTEXITCODE -eq 42) {throw 'SSH_CPU_UNSUPPORTED'}
-    if ($LASTEXITCODE -eq 255) {throw 'SSH_PERSONAL_AUTH'}
-    if ($LASTEXITCODE -ne 0) {throw 'SSH_CPU_UNKNOWN'}
     if ($CheckOnly) {
-        Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,'/usr/bin/sudo -- /usr/bin/true'))
+        $test=$cpuPrelude+'/usr/bin/sudo -- /usr/bin/true'
+        Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,$test))
+        if ($script:NexusPersonalExit -eq 42) {throw 'SSH_CPU_UNSUPPORTED'}
+        if ($script:NexusPersonalExit -eq 43) {throw 'SSH_CPU_UNKNOWN'}
+        if ($script:NexusPersonalExit -eq 255) {throw 'SSH_PERSONAL_AUTH'}
         if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_SUDO'}
         return
     }
-    if ($stage.Count -ne 1 -or $stage[0] -cnotmatch '^/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10}$') {throw 'SSH_PERSONAL_STAGE'}
-    $remote=$stage[0]
+    # This subprocess receives ZIP bytes and a receipt request. It has no
+    # remote PTY. OpenSSH itself prompts for SSH authentication on CONIN$.
+    $transferSource=@'
+import hashlib, os, stat, subprocess, sys
+def transfer(expected, count):
+    if os.geteuid() == 0 or not 1 <= count <= 64 * 1024 * 1024:
+        raise ValueError()
+    os.umask(0o077)
+    path = subprocess.check_output(["/usr/bin/mktemp","-d","/tmp/redimo-nexus-ssh.XXXXXXXXXX"], text=True).strip()
+    directory = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        meta = os.fstat(directory)
+        if meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+            raise ValueError()
+        try:
+            print("READY " + path, flush=True)
+            out = os.open("bundle.zip", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            digest = hashlib.sha256()
+            with os.fdopen(out, "wb") as target:
+                while count:
+                    block = sys.stdin.buffer.read(min(count, 1024*1024))
+                    if not block: raise EOFError()
+                    target.write(block)
+                    digest.update(block)
+                    count -= len(block)
+            if digest.hexdigest() != expected: raise ValueError()
+            print("STORED", flush=True)
+            # EOF cancels the transfer. Only the successful, independent sudo
+            # terminal permits the caller to request the root-owned profile.
+            if sys.stdin.buffer.readline(9) != b"RECEIPT\n": return
+            fd = os.open("public-profile", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as profile:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                        or stat.S_IMODE(info.st_mode) != 0o444 or not 1 <= info.st_size <= 1024):
+                    raise ValueError()
+                value = profile.read(1025)
+            if len(value) != info.st_size or value.count(b"\n") != 1 or not value.endswith(b"\n"):
+                raise ValueError()
+            print(value[:-1].decode("ascii"), flush=True)
+        finally:
+            for name in ("public-profile","bundle.zip"):
+                try: os.unlink(name, dir_fd=directory)
+                except FileNotFoundError: pass
+            if os.path.samestat(meta,os.stat(path,follow_symlinks=False)): os.rmdir(path)
+    finally:
+        os.close(directory)
+try: transfer(sys.argv[1], int(sys.argv[2]))
+except (OSError, EOFError, ValueError): raise SystemExit(1) from None
+'@
     $wrap=@'
 import os, stat, sys
 ns = {"__name__": "nexus_verified_stage"}
@@ -51,54 +94,65 @@ finally:
     $wrap=$wrap.Replace('SOURCE',("base64.b64decode('"+$encoded+"')"))
     $command=ConvertTo-NexusPythonCommand ("import base64`n"+$wrap)
     if ($command.Length -gt 28500) {throw 'SSH_PERSONAL_SIZE'}
-    $cleanup=@'
-import os, stat, sys
-p=sys.argv[1]
-fd=os.open(p,os.O_DIRECTORY|os.O_NOFOLLOW)
-meta=os.fstat(fd)
-if meta.st_uid!=os.getuid() or stat.S_IMODE(meta.st_mode)!=0o700: raise SystemExit(1)
-try:
-    if sys.argv[2]=="read":
-        f=os.open("public-profile",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
-        with os.fdopen(f,"rb") as profile:
-            st=os.fstat(f)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_nlink!=1 or st.st_size>1024: raise SystemExit(1)
-            print(profile.read(1025).decode("ascii").strip())
-finally:
-    for name in ("public-profile","bundle.zip"):
-        try: os.unlink(name,dir_fd=fd)
-        except FileNotFoundError: pass
-    if os.path.samestat(meta,os.stat(p,follow_symlinks=False)): os.rmdir(p)
-    os.close(fd)
-'@
-    $cleanupCommand=ConvertTo-NexusPythonCommand $cleanup
-    $readStarted=$false
+    $source=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
-        Write-Host '2. Prenos overeného balíka'
-        & $scp @options $file ("${destination}:$remote/bundle.zip") | Out-Host
-        if ($LASTEXITCODE -ne 0) {throw 'SSH_PERSONAL_UPLOAD'}
-        # The complete PTY belongs to ssh.exe. Never read or log its stream in Nexus.
-        # All elevated Python source came directly from the locally verified release.
-        Write-Host '3. Inštalácia cez SSH a sudo'
-        $sudoCommand="/usr/bin/sudo -- $command $remote $Sha256 $Owner"
-        Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,$sudoCommand))
-        if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_INSTALL'}
-        $readStarted=$true
-        Write-Host '4. Prevzatie adresy prehliadača a odstránenie dočasného balíka'
-        $result=@(& $ssh @options -T $destination "$cleanupCommand $remote read")
-        if ($LASTEXITCODE -ne 0 -or $result.Count -ne 1) {throw 'SSH_PERSONAL_RECEIPT'}
-        return $result[0]
-    } finally {
-        if (!$readStarted) {
-            Write-Host 'OpenSSH sa pripája na odstránenie dočasného balíka.'
-            & $ssh @options -T $destination "$cleanupCommand $remote clean" | Out-Host
+        if ($source.Length -lt 1 -or $source.Length -gt 64MB) {throw 'SSH_PERSONAL_SIZE'}
+        $sendCommand=$cpuPrelude+(ConvertTo-NexusPythonCommand $transferSource)+' '+$Sha256+' '+$source.Length
+        Write-Host '1. Overenie procesora a prenos balíka cez SSH'
+        $start=New-NexusNativeProcessInfo $ssh (@($options)+@('-T',$destination,$sendCommand))
+        $start.RedirectStandardInput=$true
+        $start.RedirectStandardOutput=$true
+        $channel=[Diagnostics.Process]::Start($start)
+        try {
+            $inputStream=$channel.StandardInput.BaseStream
+            $outputStream=$channel.StandardOutput.BaseStream
+            $first=Read-NexusTransferLine $outputStream
+            if (!$first -or $first -cnotmatch '^READY (/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10})$') {
+                $inputStream.Close()
+                if ($channel.WaitForExit(3000)) {
+                    if ($channel.ExitCode -eq 42) {throw 'SSH_CPU_UNSUPPORTED'}
+                    if ($channel.ExitCode -eq 43) {throw 'SSH_CPU_UNKNOWN'}
+                    if ($channel.ExitCode -eq 255) {throw 'SSH_PERSONAL_AUTH'}
+                }
+                throw 'SSH_PERSONAL_STAGE'
+            }
+            $remote=$Matches[1]
+            $source.CopyTo($inputStream)
+            $inputStream.Flush()
+            if ((Read-NexusTransferLine $outputStream) -cne 'STORED') {throw 'SSH_PERSONAL_UPLOAD'}
+            Write-Host '2. Osobné prihlásenie SSH a potvrdenie sudo na Ubuntu'
+            Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,"/usr/bin/sudo -- $command $remote $Sha256 $Owner"))
+            if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_INSTALL'}
+            try {
+                $get=[Text.Encoding]::ASCII.GetBytes("RECEIPT`n")
+                $inputStream.Write($get,0,$get.Length)
+                $inputStream.Close()
+                $profile=Read-NexusTransferLine $outputStream
+                if (!$profile -or !$channel.WaitForExit(10000) -or $channel.ExitCode -ne 0) {throw 'SSH_PERSONAL_RECEIPT'}
+                return $profile
+            } catch {throw 'SSH_PERSONAL_RECEIPT'}
+        } finally {
+            $channel.StandardInput.BaseStream.Close()
+            try {if (!$channel.WaitForExit(3000)) {$channel.Kill();$channel.WaitForExit()}} finally {$channel.Dispose()}
         }
+    } finally {$source.Dispose()}
+}
+
+function Read-NexusTransferLine([IO.Stream]$Stream) {
+    $line=[Text.StringBuilder]::new()
+    while ($line.Length -le 1024) {
+        $byte=$Stream.ReadByte()
+        if ($byte -eq -1) {return}
+        if ($byte -eq 10) {return $line.ToString()}
+        if ($byte -lt 32 -or $byte -gt 126) {throw 'SSH_PERSONAL_STAGE'}
+        [void]$line.Append([char]$byte)
     }
+    throw 'SSH_PERSONAL_STAGE'
 }
 
 # Pass arguments using the documented Windows C runtime quoting rules. The
 # child inherits the console handles directly. No stdin/stdout/stderr pipes.
-function Invoke-NexusNativeTerminal([string]$Executable,[string[]]$Arguments) {
+function New-NexusNativeProcessInfo([string]$Executable,[string[]]$Arguments) {
     $quoted=foreach ($arg in $Arguments) {
         '"'+[regex]::Replace(([regex]::Replace($arg,'(\\*)"','$1$1\"')),'(\\+)$','$1$1')+'"'
     }
@@ -106,6 +160,10 @@ function Invoke-NexusNativeTerminal([string]$Executable,[string[]]$Arguments) {
     $start.FileName=$Executable
     $start.UseShellExecute=$false
     $start.Arguments=$quoted -join ' '
+    return $start
+}
+function Invoke-NexusNativeTerminal([string]$Executable,[string[]]$Arguments) {
+    $start=New-NexusNativeProcessInfo $Executable $Arguments
     $proc=[Diagnostics.Process]::Start($start)
     try {$proc.WaitForExit();$script:NexusPersonalExit=$proc.ExitCode} finally {$proc.Dispose()}
 }

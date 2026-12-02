@@ -1,18 +1,20 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Install')]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$')][string]$Server,
     [Parameter(Mandatory)][ValidatePattern('^[a-z_][a-z0-9_-]{0,30}$')][string]$Admin,
     [Parameter(Mandatory)][ValidatePattern('^[a-z_][a-z0-9_-]{0,30}$')][string]$Owner,
-    [Parameter(Mandatory)][string]$Archive,
-    [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256,
+    [Parameter(Mandatory,ParameterSetName='Install')][string]$Archive,
+    [Parameter(Mandatory,ParameterSetName='Install')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256,
     [string]$SshConfig,
     [string]$HostFingerprint,
     [switch]$NoBrowser,
     [switch]$Personal,
-    [switch]$CheckOnly,
-    [string]$ApproveCard
+    [Parameter(ParameterSetName='Install')][switch]$CheckOnly,
+    [Parameter(Mandatory,ParameterSetName='Reopen')][switch]$Reopen,
+    [Parameter(ParameterSetName='Reopen')][switch]$IssueCode,
+    [Parameter(ParameterSetName='Install')][string]$ApproveCard
 )
 $ErrorActionPreference='Stop'
 function Test-PrivateIPv4([string]$Value) {
@@ -31,14 +33,12 @@ $scp=Join-Path $bin 'scp.exe'
 if (!(Test-Path -LiteralPath $ssh -PathType Leaf) -or !(Test-Path -LiteralPath $scp -PathType Leaf)) {
     throw 'Install Windows OpenSSH Client on this notebook.'
 }
-$file=(Get-Item -LiteralPath $Archive).FullName
-if (!(Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Select a release ZIP file.'}
-$Sha256=$Sha256.ToLowerInvariant()
 $options=@('-4','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
     '-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
     '-o','PermitLocalCommand=no','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none',
     '-o','ProxyJump=none','-o','ConnectTimeout=12')
 if ($SshConfig) {$options+=@('-F',(Get-Item -LiteralPath $SshConfig).FullName)}
+if ($Reopen -and !$Personal) {throw 'SSH_REOPEN_OWNER'}
 if ($Personal) {
     if ($Admin -cne $Owner -or $Admin -eq 'root') {throw 'SSH_PERSONAL_OWNER'}
     $options=@('-o','BatchMode=no','-o','PreferredAuthentications=password','-o','PasswordAuthentication=yes',
@@ -56,6 +56,10 @@ if ($hostname.Count -ne 1 -or !(Test-PrivateIPv4 $hostname[0])) {
 }
 $address=$hostname[0]
 $options+=@('-o',('Hostname='+$address))
+if (!$Reopen) {
+$file=(Get-Item -LiteralPath $Archive).FullName
+if (!(Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Select a release ZIP file.'}
+$Sha256=$Sha256.ToLowerInvariant()
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
@@ -94,6 +98,7 @@ try {
         }
     } finally {$bundle.Dispose()}
 } finally {$stream.Dispose()}
+}
 $pinDirectory=$null
 try {
 if ($HostFingerprint) {
@@ -125,7 +130,11 @@ os.execv(exe, [exe, "-IB", slot + "/approve-first-device.py", "--request-id", ri
         Write-Output 'exact-card-approved'
         return
     }
-    $receipt=@(Invoke-NexusPersonalInstall)
+    if ($Reopen) {
+        . (Join-Path $PSScriptRoot 'NexusExistingSsh.ps1')
+        $receipt=@(Invoke-NexusPersonalReturn)
+        if ($IssueCode) {Write-Output $receipt[0];return}
+    } else {$receipt=@(Invoke-NexusPersonalInstall)}
     if ($CheckOnly) {Write-Output 'Personal SSH access, host verification and sudo confirmed.';return}
 } else {
 $identity=@(& $ssh @options -n -T $destination '/usr/bin/id -u')

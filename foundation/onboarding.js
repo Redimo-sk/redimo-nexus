@@ -28,7 +28,9 @@ function showOnboarding(parent,chat,providerKey) {
     }));
     methods=new Map(offered.map(method=>{
       const unique=method.nexus_mode && offered.filter(other=>other.nexus_mode===method.nexus_mode).length===1;
-      return [unique?method.nexus_mode:method.id,method];
+      // Previously these two Qwen routes were the sole options in their billing mode.
+      const savedQwenChoice=providerKey==='qwen' && ['qwen_account','qwen_cloud_intl_standard'].includes(method.id);
+      return [unique || savedQwenChoice ? method.nexus_mode : method.id,method];
     }));
     mode.replaceChildren();
     const placeholder=add(mode,'option','Vyber spôsob pripojenia');

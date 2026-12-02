@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import shutil
 import threading
+import provider_prepare
 import time
 import wave
 
@@ -16,9 +18,19 @@ MAX_SECONDS = 30
 FILES = ("config.json","model.bin","tokenizer.json","vocabulary.json","preprocessor_config.json")
 
 
+LEGACY = Path("/opt/redimo-nexus-speech")
+MANAGED = Path("/opt/redimo-nexus/providers/speech-sk")
+
+
+def managed_installed():
+    # The installer has already probed the model as nexus-console. This fixed
+    # metadata check must never execute third-party model code as root.
+    return any(not root.is_symlink() and (root/"venv/bin/python").is_file() and
+               all((root/"model"/f).is_file() for f in FILES) for root in (LEGACY, MANAGED))
+
+
 class Dictation:
-    def __init__(self, runtime=Path("/opt/redimo-nexus-speech/venv/bin/python"),
-                 model=Path("/opt/redimo-nexus-speech/model")):
+    def __init__(self, runtime=None, model=None):
         self.runtime, self.model = runtime, model
         self.lock = threading.Lock()
         self.busy = threading.Lock()
@@ -26,13 +38,20 @@ class Dictation:
         self.state = "absent"
         self.last = 0
 
+    def paths(self):
+        if self.runtime is not None and self.model is not None:
+            return self.runtime,self.model
+        root = LEGACY if os.path.lexists(LEGACY) else MANAGED
+        return root/"venv/bin/python",root/"model"
+
     def worker(self, mode, body):
         # No tokens or provider environment inherited by the worker.
         env = {k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","LANG") if k in os.environ}
         env.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",
                    OMP_NUM_THREADS="4",OPENBLAS_NUM_THREADS="1")
-        result = subprocess.run([str(self.runtime),"-I",str(Path(__file__).with_name("speech_worker.py")),
-                                 mode,str(self.model)],input=body,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+        runtime, model = self.paths()
+        result = subprocess.run([str(runtime),"-I",str(Path(__file__).with_name("speech_worker.py")),
+                                 mode,str(model)],input=body,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                 timeout=90,check=True,env=env,close_fds=True)
         return json.loads(result.stdout)
 
@@ -49,7 +68,8 @@ class Dictation:
 
     def status(self):
         try:
-            fs = [p.stat() for p in (self.runtime,*(self.model/f for f in FILES))]
+            runtime, model = self.paths()
+            fs = [p.stat() for p in (runtime,*(model/f for f in FILES))]
             identity = tuple((s.st_ino,s.st_size,s.st_mtime_ns) for s in fs)
         except OSError:
             identity = None
@@ -62,13 +82,42 @@ class Dictation:
             return {"available":self.state=="ready","state":self.state,"language":"sk",
                     "max_seconds":MAX_SECONDS,"max_bytes":MAX_BYTES,"format":"wav-pcm16-mono-16000"}
 
+    def preparation(self):
+        stage = provider_prepare.status("dictation-sk")
+        if stage not in ("available","failed"):
+            return stage
+        if os.path.lexists(LEGACY) or os.path.lexists(MANAGED):
+            return "installed"
+        try:
+            if shutil.disk_usage(MANAGED.parent).free < 3*1024**3:
+                return "low_disk"
+        except OSError:
+            return "unavailable"
+        return stage
+
     def handle(self, h, permitted, method):
         def reply(code,obj):
             return h.respond(code,json.dumps(obj).encode())
         if not permitted:
             return reply(403,{})
         if method=="GET":
-            return reply(200,self.status())
+            return reply(200,dict(self.status(),preparation=self.preparation()))
+        if method=="PREPARE":
+            sizes=h.headers.get_all("Content-Length",[])
+            if (len(sizes)!=1 or not sizes[0].isdecimal() or not 1<=int(sizes[0])<=128 or
+                    h.headers.get("Transfer-Encoding") is not None or h.headers.get_content_type()!="application/json"):
+                return reply(400,{"error":"invalid_preparation"})
+            try:
+                from design_catalog import unique_keys
+                data=json.loads(h.rfile.read(int(sizes[0])),object_pairs_hook=unique_keys)
+            except (ValueError,UnicodeError):
+                return reply(400,{"error":"invalid_preparation"})
+            if not isinstance(data,dict) or set(data)!={"confirmed"} or data["confirmed"] is not True:
+                return reply(400,{"error":"approval_required"})
+            stage=self.preparation()
+            if stage in ("available","failed"):
+                stage=provider_prepare.request_install("dictation-sk")
+            return reply(202 if stage in ("pending","available","installed") else 503,{"preparation":stage})
         if self.status()["state"]!="ready":
             return reply(503,{"error":"dictation_unavailable"})
         if h.headers.get("Transfer-Encoding") is not None or len(h.headers.get_all("Content-Length",[]))!=1:

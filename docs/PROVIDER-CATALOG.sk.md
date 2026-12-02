@@ -8,13 +8,13 @@ Verejný súbor `foundation/provider-access.json` mapuje stabilné DB identifik�
 
 ## Čo môže prevziať prvé zadanie
 
-Katalóg tohto vydania obsahuje 10 poskytovateľov a 28 spôsobov prístupu. Pre 16 spôsobov existuje cesta na odoslanie schváleného zadania. Zvyšných 12 poskytuje návod na osobné použitie, inú oblasť alebo hosťovanú službu. Všetky čísla opisujú možnosti balíka. Pripravenosť konkrétneho účtu ukáže až pripojenie na vybranom uzle.
+Katalóg tohto vydania obsahuje 10 poskytovateľov a 30 spôsobov prístupu. Pre 19 spôsobov existuje cesta na odoslanie schváleného zadania. Zvyšných 11 poskytuje návod na osobné použitie, inú oblasť alebo hosťovanú službu. Všetky čísla opisujú možnosti balíka. Pripravenosť konkrétneho účtu ukáže až pripojenie na vybranom uzle.
 
 | Poskytovateľ | Cez Nexus po pripojení účtu | Samostatný postup u výrobcu |
 |---|---|---|
 | OpenAI | Codex cez účet ChatGPT alebo OpenAI API | — |
 | Anthropic | Claude Code cez Anthropic Console API | Osobný Claude, Amazon Bedrock, Microsoft Foundry, Claude Platform on AWS |
-| Qwen | Účet Qwen alebo Qwen Cloud International Standard | Iný región alebo plán Qwen Cloud |
+| Qwen | Účet Qwen Plus/Pro, štandardné API alebo Token Plan v regióne International a Čína | — |
 | xAI | Grok Build cez kód zariadenia alebo xAI API | Osobné prihlásenie Grok Build v prehliadači, Cloud Agents |
 | Meta | Muse Code cez účet s overeným nárokom alebo Meta API | — |
 | Mistral | Mistral Agents CLI cez účtované API | Vibe cez osobný účet alebo API |
@@ -49,7 +49,7 @@ Stav zdrojov z 2. decembra 2026. Účty a platby v skúškach zastupovali lokál
 | Poskytovateľ | Voľba vlastníka v sprievodcovi | Čo sa pri nej overuje |
 |---|---|---|
 | Meta · Muse Code | Kód zariadenia v prehliadači alebo API kľúč. | Osobný účet potrebuje pred úlohou kladný výsledok natívnej kontroly plateného oprávnenia. Prehliadač môže byť na notebooku. [Prihlásenie Muse Code](https://dev.meta.ai/docs/muse-code/auth) |
-| Qwen · Qwen Code | Prihlásenie cez účet Qwen Plus/Pro alebo API kľúč QwenCloud International Standard. | Každá voľba používa vlastnú trasu a vyžaduje príslušné oprávnenie. Pre ostatné regióny sa otvorí návod. [Prihlásenie Qwen Code](https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/auth.md) <!-- check-public: allow home-path (public Qwen documentation URL) --> |
+| Qwen · Qwen Code | Plus/Pro sa prihlasuje v prehliadači. Pre QwenCloud vyber región svojho účtu a buď štandardný API kľúč účtovaný podľa spotreby, alebo kľúč Token Plan (`sk-sp-`) čerpajúci kredity predplatného. | Overovací krok aj schválené zadanie použijú zvolenú trasu. Pri zamietnutí overenia skontroluj región, plán a dostupnosť modelu vo svojom účte. [International](https://docs.qwencloud.com/developer-guides/administration/api-keys), [Čína](https://platform.qianwenai.com/docs/developer-guides/administration/api-keys) |
 | xAI · Grok Build | Schválenie kódu zariadenia alebo API kľúč. | Pri jednorazovej úlohe môže Grok použiť ten istý model aj na pomenovanie relácie. To môže zvýšiť spotrebu. [Grok Build](https://docs.grok.com/build/overview) |
 | Mistral · Vibe | Po osobnej inštalácii spusti v termináli na serveri `/opt/redimo-nexus/providers/mistral-vibe-3.2.0/bin/vibe --setup`. | Pri skúške 3.2.0 štyri profily vrátane pomenovaného agenta s pravidlami never naďalej posielali modelu sedem definícií nástrojov. Pomenovaný agent aj pri výslovnom zákaze vykonal vyhľadanie v internom katalógu nástrojov. Úlohy L0+ zostávajú zablokované. [Vibe 3.2.0](https://github.com/mistralai/mistral-vibe/releases/tag/v3.2.0) |
 | DeepSeek · Harness | Vlastný kľúč platformy DeepSeek. Inštalácia zaberá približne 1,3 GiB. | V izolovanej skúške skutočný headless klient zavolal deepseek-flash raz na kontrolu a raz pre schválený migračný plán. Ponuka nástrojov bola prázdna. Limity výstupu boli 64 a 2048 tokenov. Zamietnutý kľúč aj odhlásenie zabránili ďalšej práci. [DeepSeek Harness](https://www.deepseek.com/en/harness/), [headless profil](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) |

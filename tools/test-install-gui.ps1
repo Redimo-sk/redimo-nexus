@@ -45,7 +45,13 @@ try {
         Copy-Item (Join-Path $PSScriptRoot ('../foundation/'+$helper)) $base
     }
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
-param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[string]`$ApproveCard)
+param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
+if (`$Reopen) {
+    if (!`$Personal -or `$IssueCode -or `$Archive -or `$Sha256 -or `$Admin -ne 'owner' -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing installation only'}
+    Add-Content (Join-Path `$PSScriptRoot 'reopens') 'once'
+    'https://nexus.example:8443/'
+    return
+}
 if (`$ApproveCard) {
     if (`$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing host pin'}
     if ((`$Admin -eq 'owner') -ne [bool]`$Personal) {throw 'Incorrect approval route'}
@@ -111,6 +117,28 @@ function Open-NexusPage([string]`$Url) {
     $heartbeat.Start()
     try {Show-NexusInstaller} finally {$heartbeat.Dispose()}
     if ($test.Error -or $test.Phase -ne 3) {throw "UI test failed: $($test.Error)"}
+    $returnTest=@{Phase=0;Error=$null}
+    $timer=[Windows.Forms.Timer]::new();$timer.Interval=50
+    $timer.Add_Tick({
+        $window=[Windows.Forms.Application]::OpenForms | Select-Object -First 1
+        if (!$window) {return}
+        try {
+            $table=$window.Controls.Find('RedimoStudioContent',$true)[0]
+            if ($returnTest.Phase -eq 0) {
+                if ($table.Controls['InstallAction'].Visible -or $table.Controls['Archive'].Visible) {throw 'Unexpected installer controls'}
+                $table.Controls['Server'].Text='fixture';$table.Controls['Admin'].Text='owner'
+                $table.Controls['HostFingerprint'].Text='SHA256:'+('A'*43)
+                $returnTest.Phase=1;$table.Controls['ReopenExisting'].PerformClick()
+            } elseif ($table.Controls['ReopenExisting'].Enabled) {
+                if (!$table.Controls['PersonalPairingCode'].Visible -or !(Test-Path (Join-Path $base 'reopens')) -or
+                    @(Get-Content (Join-Path $base 'calls')).Count -ne 2) {throw 'Return retriggered installation or failed'}
+                $returnTest.Phase=2;$window.Close()
+            }
+        } catch {$returnTest.Error=$_.Exception.Message;$window.Close()}
+    })
+    $timer.Start()
+    try {Show-NexusInstaller -ExistingMode} finally {$timer.Dispose()}
+    if ($returnTest.Error -or $returnTest.Phase -ne 2) {throw 'Existing installation GUI flow failed'}
     . (Join-Path $base 'Confirm-NexusCard.ps1')
     foreach ($isPersonal in @($false,$true)) {
     $cardTest=@{Phase=0;Error=$null;Count=1+[int]$isPersonal}
@@ -119,7 +147,7 @@ function Open-NexusPage([string]`$Url) {
         $dialog=[Windows.Forms.Application]::OpenForms | Select-Object -First 1
         if (!$dialog) {return}
         try {
-            $controls=$dialog.Controls[0].Controls
+            $controls=$dialog.Controls.Find('RedimoStudioContent',$true)[0].Controls
             $inputField=$controls[1];$sendButton=$controls[3]
             if ($cardTest.Phase -eq 0) {
                 if ($inputField.Text -or $sendButton.Enabled) {throw 'automatic selection'}

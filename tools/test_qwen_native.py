@@ -12,7 +12,7 @@ import threading
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'foundation'))
 import qwen_native as app
-from onboarding import BRIEF
+from onboarding import BRIEF, Onboarding
 
 
 class LocalModel(BaseHTTPRequestHandler):
@@ -56,11 +56,18 @@ def main():
     assert os.geteuid()!=0 and not os.getenv('QWEN_CODE_TEST_ENDPOINT')
     assert app.available() and not app.ready()
     assert app.begin()['url'].startswith('https://docs.qwencloud.com/')
-    assert app.ENDPOINT == 'https://maas.qwencloudapi.com/compatible-mode/v1'
+    domains = {
+        'qwen_cloud_intl_standard': 'maas.qwencloudapi.com',
+        'qwen_cloud_cn_standard': 'maas.qianwenaiapi.com',
+        'qwen_cloud_intl_token': 'token-plan.maas.qwencloudapi.com',
+        'qwen_cloud_cn_token': 'token-plan.maas.qianwenaiapi.com',
+    }
+    assert app.CLOUD_ENDPOINTS == {m: f'https://{host}/compatible-mode/v1' for m,host in domains.items()}
     key, model = 'sk-'+secrets.token_urlsafe(24), 'qwen-test'
     with tempfile.TemporaryDirectory(dir='/dev/shm') as tmp, ThreadingHTTPServer(('127.0.0.1',0),LocalModel) as server:
         app.RUNTIME=Path(tmp)
-        app.ENDPOINT=f'http://127.0.0.1:{server.server_port}/v1'
+        for method in domains:
+            app.CLOUD_ENDPOINTS[method] = f'http://127.0.0.1:{server.server_port}/{method}/v1'
         server.requests=[];server.mode='ok';server.answer='OK'
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
@@ -73,7 +80,7 @@ def main():
             assert app.plan(BRIEF)==server.answer
             assert len(server.requests)==2
             for (endpoint,request),text in zip(server.requests,(app.PROBE,BRIEF)):
-                assert endpoint=='/v1/chat/completions' and request['model']==model
+                assert endpoint=='/'+app.DEFAULT_METHOD+'/v1/chat/completions' and request['model']==model
                 assert not request.get('tools') and text in str(request['messages'])
                 assert key not in str(request) and not list(Path(tmp).iterdir())
             server.mode='tool'
@@ -85,10 +92,36 @@ def main():
             server.mode='ok';server.answer='wrong'
             must_fail(app.connect,key,model)
             assert not app.ready()
+            for method in domains:
+                token_key = 'sk-sp-' + secrets.token_urlsafe(24)
+                candidate = token_key if method.endswith('_token') else key
+                wrong = key if method.endswith('_token') else token_key
+                before = len(server.requests)
+                must_fail(app.connect, wrong, model, method)
+                assert len(server.requests) == before
+                server.answer = 'OK'
+                app.connect(candidate, model, method)
+                for other in domains:
+                    assert app.ready(other) == (method == other)
+                    assert Onboarding.ready('qwen', app.cloud_mode(other), other) == (method == other)
+                    wrong_mode = 'api' if app.cloud_mode(other) == 'subscription' else 'subscription'
+                    assert not Onboarding.ready('qwen', wrong_mode, other)
+                    if method != other:
+                        must_fail(app.plan, BRIEF, other)
+                server.answer = 'Regional fixture reply'
+                assert app.plan(BRIEF, method) == server.answer
+                assert len(server.requests) == before + 2
+                assert all(path == f'/{method}/v1/chat/completions' and not req.get('tools')
+                           for path, req in server.requests[before:])
+                server.mode = 'reject'
+                must_fail(app.connect, candidate, model, method)
+                assert not app.ready() and len(server.requests) == before + 3
+                server.mode = 'ok'
             app.disconnect();must_fail(app.plan,BRIEF)
         finally:
             server.shutdown()
-    print('PASS native 0.29.2: probe, public plan, empty tools, refused injected tool, API rejection, bad probe, disconnect.')
+    print('PASS Qwen 0.29.2: 4 regional billing routes, 4 probes + 4 public plans, no cross-route dispatch, '
+          '4 denials without fallback; empty tools, bad probe, disconnect.')
 
 
 if __name__=='__main__':

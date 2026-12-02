@@ -120,6 +120,30 @@ def main():
             else:
                 raise AssertionError('Ambiguous or cross-account request was accepted')
         assert connect.call_count==2 and login.call_count==1
+    # Verify the same method travels from the real owner route through DB
+    # selection to the native client. Missing method retains the legacy route.
+    import qwen_native
+    with patch('qwen_native.available',return_value=True), patch('qwen_native.connect') as connect, \
+            patch('qwen_native.ready',return_value=False), patch('qwen_subscription.status') as personal:
+        for method in qwen_native.CLOUD_ENDPOINTS:
+            mode = qwen_native.cloud_mode(method)
+            request = dict(provider='qwen', mode=mode, access_method=method)
+            assert not service.invoke(dict(request,action='status'))['ready']
+            assert not service.invoke(dict(request, action='connect', api_consent=True,
+                                           credential='fixture', model='qwen-test'))['ready']
+            connect.assert_called_with('fixture','qwen-test',method)
+            for wrong in (dict(request,action='login'),dict(request,action='connect',api_consent=False),
+                          dict(request,action='status',mode='api' if mode=='subscription' else 'subscription')):
+                try:
+                    service.invoke(wrong)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('Cross-billing, missing consent, or wrong login admitted')
+        assert not personal.called
+        service.invoke(dict(provider='qwen', mode='api', action='connect', api_consent=True,
+                            credential='fixture', model='qwen-test'))
+        connect.assert_called_with('fixture','qwen-test',qwen_native.DEFAULT_METHOD)
     assert not service.status()['attempts']
     print("PASS official-application gate: catalogue preserved, no fallback, no dispatch or recorded attempts")
 

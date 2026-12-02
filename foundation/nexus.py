@@ -28,6 +28,7 @@ import message_uploads
 import attachment_reader
 import vector_documents
 import design_catalog
+import project_import
 import risk_consent
 
 SOURCE = Path(__file__).resolve().parent
@@ -52,6 +53,7 @@ def open_db(folder):
         message_uploads.sqlite_schema(db)
         attachment_reader.sqlite_schema(db)
         design_catalog.sqlite_schema(db)
+        project_import.sqlite_schema(db)
         risk_consent.sqlite_schema(db,risk_consent.local_actor())
         db.commit()
     except Exception:
@@ -383,11 +385,15 @@ def main():
         def do_POST(self):
             if self.guard_owner('POST'):
                 return
+            if self.path == "/project-import":
+                return project_import.handle(self,catalog)
             if self.path == "/design-catalog":
                 try:
                     return catalog.handle(self,True)
                 except (DatabaseUnavailable,sqlite3.Error):
                     return self.respond(503,b'{"error":"catalog_unavailable"}')
+            if self.path == "/transcribe/prepare":
+                return dictation.handle(self, bool(access and self.permitted()), "PREPARE")
             if self.path == "/transcribe":
                 return dictation.handle(self, bool(access and self.permitted()), "POST")
             if self.path=="/pair" and access and self.local_host():

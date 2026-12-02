@@ -13,9 +13,11 @@ LAN.html
 LICENSE
 LanBrowserRelay.cs
 NOTICE
+NexusExistingSsh.ps1
 NexusPersonalSsh.ps1
 NexusSshHostPin.ps1
 OFL-InstrumentSans.txt
+Open-ExistingNexus.vbs
 Open-Nexus.ps1
 Open-Nexus.vbs
 Open-NexusBrowser.ps1
@@ -78,6 +80,9 @@ deepseek_native.py
 design-catalog.js
 design-catalog.sql
 design_catalog.py
+project-import.js
+project-import.sql
+project_import.py
 distribution_archive.py
 first-chat.css
 first-chat.js

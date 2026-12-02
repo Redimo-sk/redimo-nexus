@@ -345,6 +345,44 @@ function bindComposerVoice(form,text,mic,feedback,send){
     if(text.value.length-(b-a)+replacement.length>text.maxLength){feedback.textContent='Text je príliš dlhý.';return;}
     text.setRangeText(replacement,a,b,'end');text.dispatchEvent(new Event('input',{bubbles:true}));
   }
+  let preparationRound=0;
+  function showPreparation(service,round,monitor=false){
+    if(!alive || !form.isConnected || round!==preparationRound)return;
+    const stage=service.preparation;
+    finish();
+    if(service.available===true){
+      feedback.textContent='Slovenský prepis je pripravený. Keď chceš diktovať, stlač mikrofón.';
+      return;
+    }
+    const checking=service.state==='checking'||stage==='pending';
+    if(checking){
+      feedback.textContent=service.state==='checking'?'Overujem, či server dokáže načítať model.':'Príprava čaká alebo prebieha. Môžeš ďalej písať.';
+      if(monitor)setTimeout(async()=>{
+        if(!alive||!form.isConnected||round!==preparationRound)return;
+        try{showPreparation(await request('/transcribe/status'),round,true);}
+        catch{if(alive&&round===preparationRound)finish('Spojenie sa prerušilo. Stlač mikrofón na opätovné overenie.');}
+      },3500);
+      return;
+    }
+    add(feedback,'span','Slovenský prepis beží na CPU servera. Stiahne približne 2 GB. Priprav aspoň 3 GiB voľného disku. Pri skúške prepis použil 2,13 GiB RAM navyše. Zvuk sa spracuje v pamäti servera.');
+    if(stage==='available'||stage==='failed'){
+      if(stage==='failed')add(feedback,'p','Príprava zlyhala. Skontroluj internetové pripojenie a miesto na disku. Potom ju môžeš zopakovať.');
+      const approve=button(feedback,'Schvaľujem stiahnutie a prípravu prepisu',async()=>{
+        approve.disabled=true;
+        try{
+          await request('/transcribe/prepare',{confirmed:true});
+          showPreparation(await request('/transcribe/status'),round,true);
+        }catch{
+          if(round!==preparationRound||!form.isConnected)return;
+          finish('Prípravu sa nepodarilo spustiť. Stlač mikrofón na opätovné overenie.');
+        }
+      });
+    }else{
+      add(feedback,'p',stage==='low_disk'?'Uvoľni na serveri aspoň 3 GiB a stlač mikrofón znova.':
+        'Požiadaj správcu o kontrolu miestneho modulu alebo o inštaláciu podľa príručky.');
+      const guide=add(feedback,'a','Otvoriť návod na diktovanie');guide.href='/START-VM.html#diktovanie-a-prilohy-v-prvom-rozhovore';guide.target='_blank';guide.rel='noopener';
+    }
+  }
   function nativeDictation(Recognition,lang){
     const engine=new Recognition();engine.lang=lang;engine.processLocally=true;
     engine.continuous=true;engine.interimResults=false;
@@ -388,6 +426,7 @@ function bindComposerVoice(form,text,mic,feedback,send){
   mic.onclick=async()=>{
     if(active==='listening'){stop?.();return;}
     if(active)return;
+    const round=++preparationRound;
     state('checking');feedback.textContent='';
     const lang=document.documentElement.lang || 'sk';
     try{
@@ -399,10 +438,10 @@ function bindComposerVoice(form,text,mic,feedback,send){
       }
       if(!alive)return;
       if(availability==='available'){nativeDictation(Recognition,lang);return;}
-      let local=null, why='';
+      let local=null, service=null, why='';
       if(navigator.mediaDevices?.getUserMedia && window.MediaRecorder){
         try{
-          const service=await request('/transcribe/status');
+          service=await request('/transcribe/status');
           why=service.state || '';
           if(service.available===true && service.language===lang.split('-')[0] &&
              service.format==='wav-pcm16-mono-16000' && service.max_seconds>0 && service.max_bytes>44)local=service;
@@ -411,6 +450,7 @@ function bindComposerVoice(form,text,mic,feedback,send){
       }
       if(!alive)return;
       if(local){await serverDictation(local);return;}
+      if(service?.preparation && service.language===lang.split('-')[0]){showPreparation(service,round,true);return;}
       if(availability==='downloadable' && Recognition.install){
         finish();
         const install=button(feedback,'Stiahnuť jazyk pre diktovanie',async()=>{

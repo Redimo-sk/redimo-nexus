@@ -7,6 +7,7 @@ from decimal import Decimal
 import time
 from uuid import uuid4
 
+import qwen_native
 import agent_readiness
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
@@ -114,7 +115,9 @@ class AgentDispatch:
         if session is None or action == "disconnect":
             return
         session.confirmed_action = True
-        if action == "connect" and session.bound and session.mode == "api" and PROBED_API_METHODS.get(provider)==session.method:
+        api_probe = session.mode == "api" and PROBED_API_METHODS.get(provider) == session.method
+        qwen_probe = provider == "qwen" and qwen_native.cloud_mode(session.method) == session.mode
+        if action == "connect" and session.bound and (api_probe or qwen_probe):
             session.last_reply = utcnow()
 
     def ensure_bound(self,provider,session):

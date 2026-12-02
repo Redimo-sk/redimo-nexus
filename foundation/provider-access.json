@@ -121,7 +121,10 @@
       "note_sk": "Oficiálna aplikácia ponúka samostatný účet Qwen aj platformu QwenCloud. Zvoľ región, v ktorom máš účet.",
       "sources": [
         "https://github.com/QwenLM/qwen-code/blob/v0.29.2/docs/design/qwen-subscription.md",
-        "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+        "https://docs.qwencloud.com/developer-guides/administration/api-keys",
+        "https://platform.qianwenai.com/docs/developer-guides/administration/api-keys",
+        "https://docs.qwencloud.com/token-plan/overview",
+        "https://platform.qianwenai.com/docs/token-plan/overview"
       ],
       "methods": [
         {
@@ -150,17 +153,40 @@
           "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
         },
         {
-          "id": "qwen_cloud_other",
+          "id": "qwen_cloud_cn_standard",
           "billing": "api",
           "flow": "api_key",
-          "nexus_mode": null,
-          "label_sk": "Ďalší región alebo plán QwenCloud",
-          "guide_sk": "V oficiálnej aplikácii vyber vlastný región a prístupový plán. Skontroluj, či sa kľúč aj endpoint viažu k rovnakému účtu.",
-          "guide_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys",
-          "command": "qwen",
-          "label_en": "Other QwenCloud region or plan",
-          "guide_en": "In Qwen Code, choose your region and plan. Check that the key and endpoint both belong to that account.",
-          "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
+          "nexus_mode": "api",
+          "label_sk": "QwenCloud Čína · štandardné API",
+          "label_en": "QwenCloud China · Standard API",
+          "guide_sk": "Vlož kľúč štandardného API platformy 千问AI平台 pre Čínu a ID modelu Qwen. Overenie sa účtuje podľa spotreby.",
+          "guide_en": "Enter a standard API key issued by 千问AI平台 in China and an available Qwen model ID. Verification uses pay-as-you-go billing.",
+          "guide_url": "https://platform.qianwenai.com/docs/developer-guides/administration/api-keys",
+          "console_url": "https://platform.qianwenai.com/docs/developer-guides/administration/api-keys"
+        },
+        {
+          "id": "qwen_cloud_intl_token",
+          "billing": "subscription",
+          "flow": "api_key",
+          "nexus_mode": "subscription",
+          "label_sk": "QwenCloud International · Token Plan",
+          "label_en": "QwenCloud International · Token Plan",
+          "guide_sk": "Vyber tento spôsob, ak máš Token Plan pre región International. Vlož kľúč plánu (sk-sp-) a presné ID dostupného modelu Qwen. Overenie čerpá kredity plánu.",
+          "guide_en": "Use a Token Plan key (sk-sp-) issued for International and a Qwen model ID included in your plan. Verification consumes plan credits.",
+          "guide_url": "https://docs.qwencloud.com/token-plan/overview",
+          "console_url": "https://docs.qwencloud.com/token-plan/overview"
+        },
+        {
+          "id": "qwen_cloud_cn_token",
+          "billing": "subscription",
+          "flow": "api_key",
+          "nexus_mode": "subscription",
+          "label_sk": "QwenCloud Čína · Token Plan",
+          "label_en": "QwenCloud China · Token Plan",
+          "guide_sk": "Vyber tento spôsob, ak máš Token Plan pre región Čína. Vlož kľúč plánu (sk-sp-) a presné ID dostupného modelu Qwen. Overenie čerpá kredity plánu.",
+          "guide_en": "Use a Token Plan key (sk-sp-) issued for China and a Qwen model ID included in your plan. Verification consumes plan credits.",
+          "guide_url": "https://platform.qianwenai.com/docs/token-plan/overview",
+          "console_url": "https://platform.qianwenai.com/docs/token-plan/overview"
         }
       ],
       "install_flag": "--with-qwen",

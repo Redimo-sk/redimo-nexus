@@ -12,30 +12,58 @@ source /etc/os-release
     echo "Spusti sudo bash install-dictation.sh --enable pre miestny slovenský prepis (približne 2 GB)."; exit 2
 }
 shift
+managed=0
+if [[ $# = 1 && $1 = --managed ]]; then managed=1; shift; fi
+# Offline cache is optional and provisioned by the administrator. The browser
+# never chooses a package source. Both install modes enforce the release hashes.
+cache=/var/cache/redimo-nexus/dictation
+if [[ $managed = 1 && -d $cache ]]; then
+    for dir in /var/cache/redimo-nexus "$cache" "$cache/wheels" "$cache/model"; do
+        [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") = 0 ]] || exit 1
+        (( (8#$(stat -c %a "$dir") & 022) == 0 )) || exit 1
+    done
+    set -- --offline "$cache/wheels" "$cache/model"
+fi
 [[ $# = 0 || ( $# = 3 && $1 = --offline && -d $2 && -d $3 ) ]] || {
     echo "Voliteľná inštalácia bez siete: --enable --offline ABSOLÚTNA_CESTA_K_WHEELS ABSOLÚTNA_CESTA_K_MODELU"; exit 2
 }
 sha256sum --strict -c SHA256SUMS >/dev/null
-target=/opt/redimo-nexus-speech
+legacy=/opt/redimo-nexus-speech
+managed_root=/opt/redimo-nexus/providers/speech-sk
+target=$legacy
+if [[ $managed = 1 || -e $managed_root || -L $managed_root ]]; then target=$managed_root; fi
+if [[ -e $legacy || -L $legacy ]]; then target=$legacy; fi
 worker=/opt/redimo-nexus/current/speech_worker.py
+if [[ $managed = 1 ]]; then
+    [[ $(readlink -e /opt/redimo-nexus/current) = "$src" ]] || exit 1
+    worker=$src/speech_worker.py
+fi
 [[ -r $worker ]] && id nexus-console >/dev/null || { echo "Najprv nainštaluj základ Nexus."; exit 1; }
-exec 9>/run/lock/redimo-nexus-speech.lock
+install -d -m 0755 /opt/redimo-nexus/providers
+exec 9>/opt/redimo-nexus/providers/.dictation-install.lock
 flock -x 9
 probe() {
     runuser -u nexus-console -- env HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
         timeout 90 "$1/venv/bin/python" -I "$worker" probe "$1/model" | \
         python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ready") is True else 1)'
 }
+# Choose again inside the lock if a simultaneous manual installation finished.
+if [[ -e $legacy || -L $legacy ]]; then target=$legacy
+elif [[ -e $managed_root || -L $managed_root ]]; then target=$managed_root
+fi
 if [[ -e $target || -L $target ]]; then
     [[ -d $target && ! -L $target ]] && (cd "$target/model" && sha256sum --strict -c "$src/speech-model.sha256" >/dev/null) && probe "$target" || {
         echo "Existujúci modul sa nepodarilo overiť. Ďalšiu zmenu musí posúdiť správca."; exit 1
     }
     echo "Miestne diktovanie je pripravené."; exit 0
 fi
-stage=$(mktemp -d /opt/.redimo-nexus-speech.XXXXXXXX)
+stage=$(mktemp -d "$(dirname -- "$target")/.redimo-nexus-speech.XXXXXXXX")
 trap 'if [[ -d $stage ]]; then rm -rf -- "$stage"; fi' EXIT
+trap 'exit 1' TERM INT HUP
 if [[ $# = 0 ]]; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends python3-venv libseccomp2 ca-certificates curl
+    if [[ $managed = 0 ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends python3-venv libseccomp2 ca-certificates curl
+    fi
     packages=(--index-url https://pypi.org/simple)
 else
     python3 -c 'import ensurepip, pathlib, sys; sys.exit(0 if list(pathlib.Path("/usr/share/python-wheels").glob("pip-*.whl")) else 1)' >/dev/null 2>&1 || {
@@ -45,7 +73,7 @@ else
 fi
 python3 -m venv "$stage/venv"
 "$stage/venv/bin/python" -m pip --isolated --disable-pip-version-check --no-input install \
-    --only-binary=:all: --require-hashes --no-deps "${packages[@]}" -r "$src/speech-requirements.lock"
+    --no-cache-dir --only-binary=:all: --require-hashes --no-deps "${packages[@]}" -r "$src/speech-requirements.lock"
 "$stage/venv/bin/python" -m pip --isolated check
 mkdir "$stage/model"
 base=https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf
@@ -60,5 +88,7 @@ done < "$src/speech-model.sha256"
 (cd "$stage/model" && sha256sum --strict -c "$src/speech-model.sha256" >/dev/null)
 chmod 0755 "$stage"
 probe "$stage"
-mv -T -- "$stage" "$target"
+if [[ $managed = 1 ]]; then [[ $(readlink -e /opt/redimo-nexus/current) = "$src" ]] || exit 1; fi
+mv -Tn -- "$stage" "$target"
+[[ ! -e $stage ]] || exit 1
 echo "Miestne diktovanie je pripravené. V prvom rozhovore klikni na mikrofón."

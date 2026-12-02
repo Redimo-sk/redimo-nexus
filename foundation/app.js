@@ -91,6 +91,12 @@ function list(kind){
     const summary=add(pane,'p');
     request('/vector-documents',{op:'summary'}).then(v=>{summary.textContent='Schválené zdroje pre lokálne vyhľadávanie: '+v.approved;}).catch(()=>{summary.textContent='Počet schválených zdrojov je nedostupný.';});
   }
+  if(kind==='project'){
+    const section=add(pane,'section');
+    import('/project-import.js').then(({projectImport})=>{
+      if(section.isConnected)projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
+    }).catch(()=>{section.textContent='Import projektov sa nepodarilo otvoriť.';});
+  }
   for(const item of items)itemLink(item);
   if(!items.length)add(pane,'p','Zatiaľ bez záznamov.');
   if(kind==='subscription') {

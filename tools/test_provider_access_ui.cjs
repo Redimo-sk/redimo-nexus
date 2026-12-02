@@ -66,6 +66,10 @@ async function check(browser,width,installed,catalogue){
       for(const m of ordered){
         await mode.press('ArrowDown');
         assert.equal(await mode.evaluate(el=>el.selectedOptions[0].textContent),m.label_sk);
+        if(key==='qwen'){
+          const historical={qwen_account:'subscription',qwen_cloud_intl_standard:'api'};
+          assert.equal(await mode.inputValue(),historical[m.id] || m.id);
+        }
         if(!m.nexus_mode){
           await account.getByText('Tento spôsob nepripojí manažéra k úlohám v Nexuse.').waitFor();
           assert.equal(await account.locator('input[name=credential]').count(),0);
@@ -94,7 +98,7 @@ async function check(browser,width,installed,catalogue){
       if(lang==='ar')assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
     }
     assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
-    console.log(width,installed?'installed':'available for install',keys.length,'providers / 28 methods, keyboard PASS');
+    console.log(width,installed?'installed':'available for install',keys.length,'providers /',Object.values(catalogue).reduce((n,p)=>n+p.methods.length,0),'methods, keyboard PASS');
   }finally{await ctx.close();}
 }
 (async()=>{

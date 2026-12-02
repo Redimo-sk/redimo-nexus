@@ -36,7 +36,34 @@ def bind(src, target, readonly=False):
         run("mount", "-o", "remount,bind,ro", target)
 
 
-def linux(shared, sshd, db_prefix):
+def cancelled_transfers(jail):
+    # Exercise exactly the receiver sent via non-PTY OpenSSH, under the same uid.
+    powershell=(Path(__file__).resolve().parents[1]/"foundation/NexusPersonalSsh.ps1").read_text(encoding="utf-8-sig")
+    source=powershell.split("$transferSource=@'\n",1)[1].split("\n'@",1)[0]
+    body=b"synthetic release bytes"
+    digest=hashlib.sha256(body).hexdigest()
+    for case in ("partial","hash","eof","forged"):
+        with sp.Popen(["chroot","--userspec=61522:61522",jail,"/usr/bin/python3","-I","-c",source,
+                       digest,str(len(body))],stdin=sp.PIPE,stdout=sp.PIPE) as proc:
+            mark,remote=proc.stdout.readline().decode().strip().split(" ")
+            assert mark=="READY" and re.fullmatch(r"/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10}",remote)
+            folder=jail/remote.lstrip("/")
+            assert folder.stat().st_uid==61522 and folder.stat().st_mode & 0o777==0o700
+            data=body[:4] if case=="partial" else bytes(len(body)) if case=="hash" else body
+            proc.stdin.write(data);proc.stdin.flush()
+            if case in ("eof","forged"):
+                assert proc.stdout.readline()==b"STORED\n" and (folder/"bundle.zip").read_bytes()==body
+            if case=="forged":
+                profile=folder/"public-profile"
+                profile.write_bytes(b"https://127.0.0.1:8443/\n")
+                os.chown(profile,61522,61522);profile.chmod(0o444)
+                proc.stdin.write(b"RECEIPT\n")
+            proc.stdin.close()
+            assert proc.stdout.read()==b"" and proc.wait(5)==(0 if case=="eof" else 1)
+            assert not folder.exists()
+
+
+def linux(shared, sshd, db_prefix, prepare=None):
     import crypt
     assert os.geteuid() == 0 and os.getpid() == 1
     run("mount", "--make-rprivate", "/")
@@ -75,9 +102,11 @@ def linux(shared, sshd, db_prefix):
     (jail/"etc/sudoers").write_text("Defaults timestamp_timeout=0\nnxperson ALL=(root) PASSWD: ALL\n")
     (jail/"etc/sudoers").chmod(0o440)
     (jail/"etc/pam.d/sudo").write_text("auth required pam_unix.so\naccount required pam_permit.so\nsession required pam_permit.so\n")
+    cancelled_transfers(jail)
     run("ssh-keygen","-q","-t","ed25519","-N","","-f",base/"host")
     route=json.loads(sp.check_output(["ip","-4","-j","route","show","default"]))[0]
     addr=json.loads(sp.check_output(["ip","-4","-j","addr","show","dev",route["dev"]]))[0]["addr_info"][0]["local"]
+    if prepare:prepare(jail,shared,addr)
     with socket.socket() as test:
         test.bind((addr,0))
         port=test.getsockname()[1]
@@ -151,7 +180,7 @@ def win(sshd, db_prefix):
             cmd=["powershell.exe","-NoProfile","-File",str(dist/"Install-NexusSsh.ps1"),"-Server","qa","-Admin","nxperson",
                  "-Owner","nxperson","-Archive",str(archive),"-Sha256",hashlib.sha256(archive.read_bytes()).hexdigest(),
                  "-SshConfig",str(cfg),"-HostFingerprint",fp,"-Personal","-NoBrowser"]
-            def terminal(command,expected,ssh_count):
+            def terminal(command,expected,ssh_count,sudo_count=1):
                 proc=PtyProcess.spawn(command,dimensions=(35,180))
                 chunks=queue.Queue()
                 def reader():
@@ -177,9 +206,17 @@ def win(sshd, db_prefix):
                             proc.write(password+"\r")
                         if expected in tail:
                             public_result=True
-                    assert public_result and prompts=={"ssh":ssh_count,"sudo":1},(prompts,tail.replace(password,"[redacted]")[-1200:])
+                    assert public_result and prompts=={"ssh":ssh_count,"sudo":sudo_count},(prompts,tail.replace(password,"[redacted]")[-1200:])
                 finally:proc.close()
-            terminal(cmd,f"https://{addr}:8443/#sha256="+"0"*64,4)
+            incompatible=shared/"incompatible.zip"
+            with zipfile.ZipFile(incompatible,"w") as bundle:
+                for name,body in files.items():
+                    bundle.writestr(name,b"raise SystemExit(42)\n" if name=="ubuntu_cpu.py" else body)
+            bad_cpu=cmd.copy()
+            bad_cpu[bad_cpu.index(str(archive))]=str(incompatible)
+            bad_cpu[bad_cpu.index("-Sha256")+1]=hashlib.sha256(incompatible.read_bytes()).hexdigest()
+            terminal(bad_cpu,"SSH_CPU_UNSUPPORTED",1,0)
+            terminal(cmd,f"https://{addr}:8443/#sha256="+"0"*64,2)
             if card:
                 rid,fp=card
                 wrong=("0" if fp[0]!="0" else "1")+fp[1:]
@@ -190,7 +227,7 @@ def win(sshd, db_prefix):
             rc=guest.wait(15)
         assert rc==0
         if db_prefix: print("PASS real personal PTY grant: mismatch rejected, 1 exact MariaDB approval, 0 consent, 1 SSH + 1 sudo per action")
-        print("PASS Windows ConPTY, native SSH password x4, real Ubuntu sudo PAM x1, CPU check, root-owned profile and cleanup")
+        print("PASS Windows ConPTY, native SSH password x2, real Ubuntu sudo PAM x1, CPU check, root-owned profile and cleanup")
 
 
 if __name__=="__main__":

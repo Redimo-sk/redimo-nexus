@@ -16,6 +16,7 @@ import meta_api_native
 import provider_prepare
 from l0_catalog import API_APPS, METHOD_APPS, SUBSCRIPTION_APPS, application, catalogue
 from maria_owner import require_active_owner
+import qwen_native
 import agent_dispatch
 import agent_readiness
 
@@ -116,6 +117,12 @@ class Onboarding:
         _, installed, modes = application(name, method)
         if not installed or mode not in modes:
             return False
+        if name == 'qwen':
+            if method is None:
+                method = 'qwen_account' if mode == 'subscription' else qwen_native.DEFAULT_METHOD
+            if method != 'qwen_account':
+                return mode == qwen_native.cloud_mode(method) and qwen_native.ready(method)
+            return mode == 'subscription' and SUBSCRIPTION_APPS[name].ready()
         if name == 'kimi':
             return kimi_native.ready(method)
         if name == 'codex':
@@ -161,6 +168,8 @@ class Onboarding:
         if mode not in slot['modes'] or not offered:
             raise ValueError('unsupported_mode')
         method = data.get('access_method')
+        if method is None and name == 'qwen':
+            method = 'qwen_account' if mode == 'subscription' else qwen_native.DEFAULT_METHOD
         if method is None and len(offered) == 1:
             method = offered[0]['id']
         selected = next((entry for entry in offered if entry['id'] == method), None)
@@ -178,7 +187,7 @@ class Onboarding:
             if name == 'codex' and mode == 'subscription':
                 lifecycle = codex_adapter.login_state()
                 return {'provider': name, 'mode': mode, 'ready': lifecycle == 'ready', 'login_state': lifecycle}
-            if mode == 'subscription' and name in SUBSCRIPTION_APPS:
+            if mode == 'subscription' and selected['flow'] != 'api_key' and name in SUBSCRIPTION_APPS:
                 return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}
             return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
         with self.lock, self.store.provider_lock(name):
@@ -195,6 +204,8 @@ class Onboarding:
             if action == 'disconnect':
                 if name == 'kimi':
                     kimi_native.disconnect(method)
+                elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
+                    qwen_native.disconnect()
                 elif name == 'codex':
                     codex_adapter.disconnect(mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
@@ -212,6 +223,8 @@ class Onboarding:
             elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:
                 if name == 'kimi':
                     kimi_native.connect(data['credential'], data['model'], method)
+                elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
+                    qwen_native.connect(data['credential'], data['model'], method)
                 elif name == 'codex':
                     codex_adapter.connect_api(data['credential'], data['model'], api_consent=True)
                 elif name in ('claude','meta'):
@@ -324,6 +337,8 @@ class Onboarding:
                 status = 'uncertain'
                 if name == 'kimi':
                     answer = kimi_native.plan(approved_brief, method)
+                elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
+                    answer = qwen_native.plan(approved_brief, method)
                 elif name == 'codex':
                     answer = codex_adapter.plan(approved_brief, mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:

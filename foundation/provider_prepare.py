@@ -15,6 +15,7 @@ SOCKET = Path("/run/redimo-nexus-prepare.sock")
 STATE = Path("/run/redimo-nexus-prepare")
 RELEASE = Path(__file__).resolve().parent
 APPS = {
+    "dictation-sk": ("install-dictation.sh", "/opt/redimo-nexus/providers/speech-sk", "transcription", "managed_installed"),
     "codex": ("install-codex.sh", "/opt/redimo-nexus/providers/codex-0.173.0", "codex_adapter", "available"),
     "claude": ("install-claude-native.sh", "/opt/redimo-nexus-claude/claude", "claude_native", "available"),
     "qwen": ("install-qwen.sh", "/opt/redimo-nexus-qwen/0.29.2", "qwen_native", "available"),
@@ -35,6 +36,7 @@ def packaged(name):
         return False
     script, _, module, _ = APPS[name]
     supporting = {
+        "dictation-sk": ("speech-requirements.lock","speech-model.sha256","transcription.py","speech_worker.py"),
         "groq-chat": (module + ".py", "install_groq_chat.py", "groq-chat-lock.json"),
         "mistral-chat": (module + ".py", "mistral-chat-requirements.lock"),
     }
@@ -135,10 +137,13 @@ def _install(name):
         def run(args):
             return subprocess.run(args, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  check=False, timeout=900, umask=0o022).returncode == 0
+                                  check=False, timeout=1320 if name == "dictation-sk" else 900, umask=0o022).returncode == 0
 
         # Never pass a pre-existing directory, foreign binary or symlink to an installer.
-        if not os.path.lexists(target) and not run(["/bin/bash", str(RELEASE / script)]):
+        args = ["/bin/bash", str(RELEASE / script)]
+        if name == "dictation-sk":
+            args = ["/usr/bin/timeout", "--kill-after=15s", "20m", *args, "--enable", "--managed"]
+        if not os.path.lexists(target) and not run(args):
             return False
         verify = ("import importlib,sys;sys.path.insert(0,sys.argv[1]);"
                   "sys.exit(0 if getattr(importlib.import_module(sys.argv[2]),sys.argv[3])() else 1)")

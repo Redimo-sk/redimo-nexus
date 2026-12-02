@@ -43,7 +43,7 @@ def payload(doc,**kwargs):
                 archive=base64.b64encode(raw).decode())
 
 
-def main(socket_path):
+def main(socket_path, scenario=None):
     with tempfile.TemporaryDirectory() as work:
         root=Path(work)
         port=0
@@ -69,6 +69,8 @@ def main(socket_path):
                     s.connect(str(pair));s.sendall(b"SESSION\n");ticket=s.makefile('rb').readline().decode().strip()
                 key=req('/pair',ticket,method='POST')[1]['session']
             else:key=web.stdout.readline().rsplit(b'#',1)[1].decode().strip()
+            if scenario:
+                return scenario(req,key,root,bool(socket_path))
             path="/design-catalog";doc=demo();first=payload(doc)
             assert req(path)[0]==req(path,obj=first)[0]==403
             assert req(path,key)[0]==req(path,key,first)[0]==403

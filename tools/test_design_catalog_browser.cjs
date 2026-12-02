@@ -25,6 +25,28 @@ async function run(){
     }
     await page.goto(url,{waitUntil:'domcontentloaded'});
     await page.locator('#risk-accept').click();
+    if(process.env.NEXUS_PROJECT_IMPORT_TEST==='1'){
+      await page.getByRole('button',{name:'Projekty',exact:true}).click();
+      await page.getByText('Importovať strom projektov',{exact:true}).click();
+      const action=name=>page.getByRole('button',{name,exact:true});
+      await action('Použiť vymyslený príklad').click();
+      await action('Skontrolovať bez uloženia').click();
+      await page.getByText('Náhľad bez zápisu',{exact:true}).waitFor();
+      const code=await page.locator('#content details code').textContent();
+      assert.match(code,/^[a-f0-9]{64}$/);
+      assert(await action('Importovať projekty').isDisabled());
+      await page.getByLabel('Potvrdzujem import zobrazených projektov').check();
+      await action('Importovať projekty').click();
+      await page.getByText('Obsah a väzby boli overené v databáze.',{exact:true}).waitFor();
+      assert.equal(await page.locator('#content details code').textContent(),code);
+      await action('Otvoriť aktualizované projekty').click();
+      await action('Ovocný sad').click();
+      await page.getByRole('heading',{name:'Ovocný sad',exact:true}).waitFor();
+      await action('Ukážková záhrada').click();
+      await page.getByRole('heading',{name:'Ukážková záhrada',exact:true}).waitFor();
+      console.log('PASS Chrome normal projects: preview, explicit approval, same stored digest, child detail and parent navigation.');
+      return;
+    }
     await page.getByRole('button',{name:'Dizajnový katalóg',exact:true}).click();
     const button=name=>page.getByRole('button',{name,exact:true});
     const submit=button('Importovať a aktivovať');

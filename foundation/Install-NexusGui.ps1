@@ -1,5 +1,6 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+param([switch]$Existing)
 $ErrorActionPreference='Stop'
 function Start-NexusInstallation($Values) {
     if (!$Values.Confirmed -or $Values.Sha256 -notmatch '^[a-fA-F0-9]{64}$') {
@@ -26,6 +27,21 @@ function Start-NexusInstallation($Values) {
         return @{ Worker=$worker; Pending=$worker.BeginInvoke() }
     } catch { $worker.Dispose(); throw }
 }
+function Start-NexusExisting($Values,[switch]$IssueCode) {
+    if ($Values.Server -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$' -or
+        $Values.Owner -cnotmatch '^[a-z_][a-z0-9_-]{0,30}$' -or $Values.Owner -eq 'root') {
+        throw 'Zadaj adresu SSH a osobný účet pôvodného vlastníka v Ubuntu.'
+    }
+    $worker=[PowerShell]::Create()
+    try {
+        [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Start-NexusPersonalConsole.ps1'))
+        foreach ($key in 'Server','Owner','HostFingerprint') {[void]$worker.AddParameter($key,$Values[$key])}
+        [void]$worker.AddParameter('Admin',$Values.Owner)
+        [void]$worker.AddParameter('Reopen',$true)
+        if ($IssueCode) {[void]$worker.AddParameter('IssueCode',$true)}
+        return @{Worker=$worker;Pending=$worker.BeginInvoke()}
+    } catch {$worker.Dispose();throw}
+}
 function Complete-NexusInstallation($Job) {
     try {
         $answers=@($Job.Worker.EndInvoke($Job.Pending))
@@ -36,6 +52,9 @@ function Complete-NexusInstallation($Job) {
     } catch {
         $failure=$_.Exception.ToString()+[string]$Job.Worker.InvocationStateInfo.Reason+($Job.Worker.Streams.Error | Out-String)
         switch -Regex ($failure) {
+            'SSH_REOPEN_OWNER' {throw 'Ubuntu nepotvrdilo pôvodného osobného vlastníka inštalácie.'}
+            'SSH_REOPEN_STATUS' {throw 'Nepodarilo sa overiť aktuálnu HTTPS adresu. Over stav služby Nexus na Ubuntu.'}
+            'SSH_REOPEN_CODE' {throw 'Server nevydal osobný kód. Over účet vlastníka, povolenú sieť a osobnú SSH reláciu.'}
             'SSH_PERSONAL_AUTH' {throw 'SSH nepotvrdilo osobný účet. Over meno, povolené prihlasovanie heslom a odtlačok servera.'}
             'SSH_PERSONAL_CONSOLE|SSH_PERSONAL_CLOSED' {throw 'Osobný terminál sa zatvoril. Pred opakovaním over stav inštalácie na Ubuntu.'}
             'SSH_PERSONAL_OWNER' {throw 'Pri osobnej inštalácii sa prihlás vlastným používateľským účtom Ubuntu s právom sudo.'}
@@ -71,7 +90,7 @@ function Open-NexusInstalled([string]$PublicProfile) {
     . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
     Open-NexusPage $PublicProfile
 }
-function Show-NexusInstaller {
+function Show-NexusInstaller([switch]$ExistingMode) {
     Add-Type -AssemblyName System.Windows.Forms,System.Drawing
     . (Join-Path $PSScriptRoot 'RedimoStudioWindow.ps1')
     [Windows.Forms.Application]::EnableVisualStyles()
@@ -130,7 +149,7 @@ function Show-NexusInstaller {
         if ($personal.Checked) {
             $state.PreviousOwner=$fields.Owner.Text
             $fields.Owner.Text=$fields.Admin.Text
-            $status.Text='Bežný priebeh má štyri prihlásenia cez OpenSSH a jedno potvrdenie sudo. Heslo zadávaj v termináli až pri výzve.'
+            $status.Text='Bežný priebeh má dve prihlásenia cez OpenSSH a jedno potvrdenie sudo. Heslo zadávaj v termináli až pri výzve.'
         } else {
             $fields.Owner.Text=[string]$state.PreviousOwner
             $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'
@@ -151,6 +170,40 @@ function Show-NexusInstaller {
         . (Join-Path $PSScriptRoot 'Confirm-NexusCard.ps1')
         Show-NexusCardApproval $form $state.Installed
     })
+    $reopen=[Windows.Forms.Button]::new();$reopen.Name='ReopenExisting';$reopen.AutoSize=$true;$reopen.Text='Otvoriť existujúci Nexus'
+    $layout.Controls.Add($reopen,0,($row+5));$layout.SetColumnSpan($reopen,3)
+    $code=[Windows.Forms.Button]::new();$code.Name='PersonalPairingCode';$code.AutoSize=$true;$code.Text='Zobraziť osobný párovací kód';$code.Visible=$false
+    $layout.Controls.Add($code,0,($row+6));$layout.SetColumnSpan($code,3)
+    $reopen.Add_Click({
+        if ($state.Job) {return}
+        try {
+            $person=if ($personal.Checked) {$fields.Admin.Text.Trim()} else {$fields.Owner.Text.Trim()}
+            $route=@{Server=$fields.Server.Text.Trim();Owner=$person;HostFingerprint=$fields.HostFingerprint.Text.Trim()}
+            $state.Job=Start-NexusExisting $route
+            $state.ReturnRoute=$null;$code.Visible=$false
+            $state.PendingRoute=$route
+            $state.ReturnType='profile'
+            $action.Enabled=$false;$reopen.Enabled=$false;$code.Enabled=$false;$card.Enabled=$false
+            $status.Text='V osobnom termináli potvrď SSH a overenie aktuálnej adresy cez sudo.'
+        } catch {$status.Text=$_.Exception.Message}
+    })
+    $code.Add_Click({
+        if ($state.Job -or !$state.ReturnRoute) {return}
+        try {
+            $state.Job=Start-NexusExisting $state.ReturnRoute -IssueCode
+            $state.ReturnType='code'
+            $action.Enabled=$false;$reopen.Enabled=$false;$code.Enabled=$false;$card.Enabled=$false
+            $status.Text='V termináli OpenSSH sa prihlás osobne ako vlastník.'
+        } catch {$status.Text=$_.Exception.Message}
+    })
+    if ($ExistingMode) {
+        $form.Text='Otvoriť existujúci Nexus'
+        $layout.GetControlFromPosition(0,4).Text='Pôvodný osobný vlastník v Ubuntu'
+        $fields.Admin.AccessibleName='Pôvodný osobný vlastník v Ubuntu'
+        foreach ($r in 0,1,5,6,7) {for ($c=0;$c -lt 3;$c++) {$el=$layout.GetControlFromPosition($c,$r);if ($el) {$el.Visible=$false}}}
+        $action.Visible=$false
+        $status.Text='Zadaj adresu servera a meno pôvodného vlastníka v Ubuntu. Pri prvom SSH spojení pridaj odtlačok z konzoly servera.'
+    }
     Set-RedimoStudioWindow $form $layout
     $timer=[Windows.Forms.Timer]::new(); $timer.Interval=200
     $openBrowser={
@@ -174,7 +227,26 @@ function Show-NexusInstaller {
         } catch { $status.Text=$_.Exception.Message }
     })
     $timer.Add_Tick({
-        if ($state.Job -and $state.Job.Pending.IsCompleted) {
+        if ($state.Job -and $state.Job.Pending.IsCompleted -and $state.ReturnType) {
+            try {
+                if ($state.ReturnType -eq 'profile') {
+                    $state.Profile=Complete-NexusInstallation $state.Job
+                    $state.ReturnRoute=$state.PendingRoute
+                    $state.Installed=$null;$card.Visible=$false;$code.Visible=$true;$action.Text='Otvoriť Nexus'
+                    & $openBrowser
+                } else {
+                    $job=$state.Job
+                    try {$result=@($job.Worker.EndInvoke($job.Pending))} finally {$job.Worker.Dispose()}
+                    if ($result.Count -ne 1 -or $result[0] -cne 'personal-code-on-terminal') {throw 'Vydanie kódu sa nepotvrdilo.'}
+                    $status.Text='Osobný kód vydal server do terminálu. Dokonči prihlásenie v prehliadači.'
+                }
+            } catch {
+                $status.Text=if ($state.ReturnType -eq 'code') {'Server nepotvrdil vydanie kódu. Over vlastníka, sieť a osobnú SSH reláciu.'} else {$_.Exception.Message}
+            } finally {
+                $state.Job=$null;$state.ReturnType=$null;$state.PendingRoute=$null
+                foreach ($el in $action,$reopen,$code,$card) {$el.Enabled=$true}
+            }
+        } elseif ($state.Job -and $state.Job.Pending.IsCompleted) {
             try {
                 $state.Profile=Complete-NexusInstallation $state.Job
                 $action.Text='Otvoriť Nexus';$card.Visible=$true
@@ -201,6 +273,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     $owned=$false
     try {
         try {$owned=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$owned=$true}
-        if ($owned) {Show-NexusInstaller}
+        if ($owned) {Show-NexusInstaller -ExistingMode:$Existing}
     } finally {if ($owned) {$mutex.ReleaseMutex()}; $mutex.Dispose()}
 }
