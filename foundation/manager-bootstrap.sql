@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Release-owned public content. Preserve old revisions when inserting a new release.
 USE nexus;
 CREATE TABLE IF NOT EXISTS owner_public_handbook (

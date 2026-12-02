@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Test the official paid device grant via synthetic TLS inside the private net namespace."""
 import json
 import os

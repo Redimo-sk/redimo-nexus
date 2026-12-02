@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Acceptance against the pinned CLI in a private Linux mount/network namespace."""
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json

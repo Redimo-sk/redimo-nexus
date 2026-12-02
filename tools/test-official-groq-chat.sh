@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Requires Ubuntu 24.04, local verified artifacts, root and unshare. No external traffic.
 set -euo pipefail
 foundation=$(cd -- "$(dirname "$0")/../foundation" && pwd)

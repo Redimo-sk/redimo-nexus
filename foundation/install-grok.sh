@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 set -euo pipefail
 version=1.0.98
 sha=60e9ae9afbe0f06ed154877593a31a26460b6bc61374ebab1ec1009261c5b0aa

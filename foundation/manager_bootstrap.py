@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Only this release's public DB seed can enter an external preview."""
 import hashlib
 from owner_setup import SetupConflict

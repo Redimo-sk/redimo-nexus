@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Inspect the real Groq Code CLI, with no account, credentials or provider requests."""
 import fcntl
 import struct

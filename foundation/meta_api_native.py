@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Owner's isolated, pay-as-you-go Meta Muse Code session."""
 from functools import lru_cache
 import json

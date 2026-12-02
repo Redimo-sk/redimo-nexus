@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Isolated API fixture for the actual published Cerebras SDK. No live credentials."""
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json

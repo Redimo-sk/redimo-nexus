@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Run with the console's Unix account and an isolated MariaDB socket, seeded with a 3-manager roster."""
 import sys
 import uuid

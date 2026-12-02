@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Text-only GroqCloud via the local, pinned first-party Groq MCP application."""
 import functools
 import hashlib

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Run the actual Grok binary against loopback with networking isolated by the test wrapper."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
