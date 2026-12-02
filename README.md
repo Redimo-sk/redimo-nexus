@@ -22,6 +22,7 @@ follow in M2–M4.
 | `deploy/pki/` | `nexus_pki.py`, a small internal CA for the TLS listeners; keys go only to a vault. |
 | `deploy/templates/` | systemd unit and configuration templates for an installation. |
 | `tools/` | `check_public.py` (no private data in the tree), `pin_design.py`, `run_tests.sh`. |
+| `foundation/` | Standalone Ubuntu installer and first conversation. Build a verified ZIP from a commit with `python3 tools/build_foundation.py nexus.zip --revision HEAD`. [Owner guide](foundation/START.md). |
 | `docs/` | Documentation in English, `docs/sk/` in Slovak. |
 
 ## How an installation uses it
