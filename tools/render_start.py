@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Render the offline and served guides from the same sources (markdown-it-py 4.0.0)."""
+from html import escape
+from pathlib import Path
+import re
+import unicodedata
+
+
+def anchor(title):
+    normalized = unicodedata.normalize("NFKD", title)
+    ascii_title = normalized.encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_title).strip("-")
+
+
+def render(files):
+    from markdown_it import MarkdownIt
+
+    md = MarkdownIt("commonmark", {"html": False}).enable("table")
+    groups = []
+    for token in md.parse(files["START.md"].decode("utf-8")):
+        if token.type == "heading_open" and token.tag in ("h1", "h2"):
+            groups.append([])
+        groups[-1].append(token)
+    sections = {group[1].content: group for group in groups}
+
+    def starts(prefix):
+        return next(key for key in sections if key.startswith(prefix))
+
+    intro = starts("Začíname")
+    physical = starts("1B.")
+    virtual = starts("1A.")
+    delegate = starts("Ak tým")
+    targets = {"VAULT.md": "VAULT.html", "VECTOR.md": "VECTOR.html"}
+    products = {}
+
+    def page(file, title, tokens, home=False):
+        links = []
+        for i, token in enumerate(tokens):
+            if token.type == "heading_open":
+                heading = tokens[i + 1].content
+                token.attrSet("id", anchor(heading))
+                if token.tag == "h2":
+                    links.append((anchor(heading), heading))
+            for child in token.children or []:
+                if child.type == "link_open":
+                    href = child.attrGet("href")
+                    if href in targets:
+                        child.attrSet("href", targets[href])
+        contents = md.renderer.render(tokens, md.options, {})
+        nav = ""
+        if links and not home:
+            items = "".join(f'<li><a href="#{ref}">{escape(label)}</a></li>' for ref, label in links)
+            nav = f'<details class="contents"><summary>Obsah tejto cesty</summary><ol>{items}</ol></details>'
+        back = '' if home else '<a href="START.html">Vybrať inú cestu</a>'
+        html = (f'<!doctype html>\n<html lang="sk"><head><meta charset="utf-8">'
+                f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+                f'<title>{escape(title)} · Redimo Nexus</title><link rel="stylesheet" href="start-guide.css"></head>'
+                f'<body><a class="skip" href="#obsah">Preskočiť na návod</a>'
+                f'<header><a href="START.html">Redimo Nexus</a>{back}</header><main id="obsah">'
+                f'{nav}{contents}</main><footer><a href="#obsah">Na začiatok stránky</a>'
+                '<p>Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk</p></footer></body></html>\n')
+        products[file] = html.encode("utf-8")
+
+    page("START.html", "Začíname", sections[intro] + sections[delegate], home=True)
+    warning_start = next(i for i, t in enumerate(sections[intro]) if t.type == "blockquote_open")
+    warning_end = next(i for i, t in enumerate(sections[intro]) if t.type == "blockquote_close")
+    for selected, label, file in [
+        (physical, "Inštalácia na PC alebo notebook", "START-PC.html"),
+        (virtual, "Inštalácia VM na serveri", "START-VM.html"),
+    ]:
+        lead = md.parse("# " + label + "\n\n")
+        lead.extend(sections[intro][warning_start:warning_end + 1])
+        for heading, group in sections.items():
+            if heading in (intro, delegate) or heading in (virtual, physical) and heading != selected:
+                continue
+            lead.extend(group)
+        page(file, label, lead)
+    for source, file in targets.items():
+        page(file, source.split(".")[0], md.parse(files[source].decode("utf-8")))
+    return products
+
+
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parents[1] / "foundation"
+    sources = {name: (root / name).read_bytes() for name in ("START.md", "VAULT.md", "VECTOR.md")}
+    for name, body in render(sources).items():
+        (root / name).write_bytes(body)

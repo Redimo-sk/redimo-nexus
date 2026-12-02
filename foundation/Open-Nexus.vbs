@@ -21,7 +21,7 @@ End If
 On Error Resume Next
 status = shell.Run(command, 0, True)
 If Err.Number <> 0 Or status <> 0 Then
-    MsgBox "Windows nespustil Nexus. Over, ci je balik rozbaleny a ci firemna politika povoluje spustenie skriptu. Podrobnosti najdes v START.md.", vbExclamation, "REDIMO Nexus"
+    MsgBox "Windows nespustil Nexus. Over, ci je balik rozbaleny a ci firemna politika povoluje spustenie skriptu. Podrobnosti najdes v START.html.", vbExclamation, "REDIMO Nexus"
 End If
 Function Quote(value)
     Quote = Chr(34) & value & Chr(34)

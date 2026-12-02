@@ -1,6 +1,6 @@
 # REDIMO Nexus · lokálny základ
 
-**Prvá inštalácia na VM alebo priamo na PC/NB:** použi [Začíname s REDIMO Nexus](START.md). Návod obsahuje spoločný postup pre vlastníka aj povereného agenta. Nasledujúce časti opisujú lokálnu ukážku a manuálne integračné skúšky.
+**Prvá inštalácia na VM alebo priamo na PC/NB:** použi [Začíname s REDIMO Nexus](START.html). Návod obsahuje spoločný postup pre vlastníka aj povereného agenta. Nasledujúce časti opisujú lokálnu ukážku a manuálne integračné skúšky.
 
 Vývojová ukážka pre jedného vlastníka. Vyžaduje Linux, Python 3.10+, GNU coreutils a prehliadač. Rozbaľ archív, v priečinku spusti `sh install.sh` a potom `~/.local/bin/redimo-nexus`. Server otvorí na svojej slučkovej adrese konzolu s náhodným prístupom pre dané spustenie. Na serveri bez grafického prostredia použi `--no-browser` a vlastný SSH tunel na rovnaký lokálny port. Prístupový odkaz patrí vlastníkovi.
 

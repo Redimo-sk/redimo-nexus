@@ -7,7 +7,14 @@ cd -- "$(dirname -- "$0")"
 source /etc/os-release
 [[ $ID = ubuntu && $VERSION_ID = 24.04 && $(uname -m) = x86_64 ]] || { echo "Potrebné je Ubuntu Server 24.04 LTS x86-64."; exit 1; }
 sha256sum --strict -c SHA256SUMS >/dev/null
+# Display the same first-install notice as the offline guide, also during --check.
+sed -n '/^> /{s/^> //;s/\*\*//g;p;}' START.md
 owner=${SUDO_USER:-}
+if [[ ${1:-} = --owner ]]; then
+    [[ $EUID = 0 && $# -ge 2 && ${2:-} =~ ^[a-z_][a-z0-9_-]{0,30}$ && ( -z $owner || $owner = root || $owner = "$2" ) ]] || { echo "Správca uvedie existujúci osobný účet: --owner MENO"; exit 2; }
+    owner=$2
+    shift 2
+fi
 if [[ ${1:-} = --check ]]; then
     echo "Ubuntu 24.04 x86-64 a integrita súborov: OK."
     command -v systemctl >/dev/null
@@ -48,7 +55,7 @@ for option in "$@"; do
            exit 2 ;;
     esac
 done
-[[ $EUID = 0 && -n $owner && $(id -u "$owner") -gt 0 ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
+[[ $EUID = 0 && -n $owner && $owner =~ ^[a-z_][a-z0-9_-]{0,30}$ && $(id -u -- "$owner") -ge $(awk '$1=="UID_MIN"{print $2; exit}' /etc/login.defs) && $(id -un -- "$owner") = "$owner" ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
 base=/opt/redimo-nexus
 state=/var/lib/redimo-nexus-setup
 unit=/etc/systemd/system/redimo-nexus.service
@@ -75,7 +82,7 @@ echo "1/4  Závislosti Ubuntu"
 chat_packages=()
 if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates curl gpg gpg-agent "${chat_packages[@]}"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates curl gnupg sudo acl util-linux "${chat_packages[@]}"
 systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
@@ -108,6 +115,7 @@ for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qw
     [[ -d $directory ]] || install -d -o root -g root -m 0755 "$directory"
     [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
 done
+bash "$target/install-vault.sh"
 bash "$target/install-codex.sh"
 if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh"; fi
 if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi

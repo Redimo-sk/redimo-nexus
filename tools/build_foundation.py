@@ -42,6 +42,10 @@ def build(revision):
     if expected != actual:
         raise ValueError("Committed installer manifest does not match the files")
     verify_studio_library(files)
+    if "START.html" in files:
+        from render_start import render
+        if any(files.get(name) != page for name, page in render(files).items()):
+            raise ValueError("Offline guides differ from their source. Run tools/render_start.py.")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         for name in sorted(files):

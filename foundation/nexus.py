@@ -119,7 +119,9 @@ def main():
     # Expose only shipped UI resources. Source archive contents use their separate route.
     asset_types = {".js":"text/javascript", ".css":"text/css", ".webp":"image/webp",
                    ".svg":"image/svg+xml", ".woff2":"font/woff2", ".png":"image/png", ".wav":"audio/wav", ".mp3":"audio/mpeg"}
-    files = {"/":("index.html","text/html"), "/start":("START.md","text/plain")}
+    files = {"/":("index.html","text/html"), "/start":("START.html","text/html"), "/start.md":("START.md","text/plain")}
+    for guide in ("START.html", "START-PC.html", "START-VM.html", "VECTOR.html", "VAULT.html"):
+        files["/" + guide] = (guide, "text/html")
     for line in (SOURCE/"SHA256SUMS").read_text(encoding="ascii").splitlines():
         name = line.split("  ",1)[1]
         mime = asset_types.get(Path(name).suffix)

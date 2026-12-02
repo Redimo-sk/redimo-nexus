@@ -1,0 +1,45 @@
+# Miestny trezor poverení
+
+Nová inštalácia pripraví vlastnú zapečatenú službu OpenBao. Pri prvom nastavení vlastník vytvorí obnovovaciu identitu na svojom počítači. Aplikácia odlíši pripravenú službu, dokončenú inicializáciu, odomknutie a úspešné prihlásenie ku konkrétnemu poskytovateľovi.
+
+## Prvé nastavenie z notebooku
+
+1. Na notebooku použi Python 3, OpenSSH a GnuPG s osobným dialógom na zadanie hesla. GnuPG pre Windows je súčasťou Gpg4win. Súbor `vault-owner.py` sa spúšťa z distribúcie na notebooku. Over odtlačok SSH hostiteľa rovnakým spôsobom ako pri prvom spárovaní Nexusu. V konfigurácii SSH môžeš tomuto hostiteľovi prideliť vlastný alias.
+2. Vyber nový, súkromný priečinok na šifrovanom lokálnom disku vlastníka. Na Windows ho vytvor pod vlastným používateľským profilom s prístupom iba pre vlastníka a správu zariadenia. Priečinok zdieľaný cez sieť alebo cloudovú synchronizáciu je nevhodný. Rodič vybraného priečinka musí existovať.
+3. Spusť nasledujúci príkaz. Názov hostiteľa a umiestnenie priečinka nahraď svojimi hodnotami. V dialógu GnuPG zadaj silné heslo pre svoj nový obnovovací kľúč.
+
+   ```text
+   python vault-owner.py start --key-dir C:\MojeSukromneKlucenky\nexus-obnova --ssh-host moj-nexus
+   ```
+
+   OpenBao vygeneruje kľúče na novom serveri. Obnovovací diel aj počiatočný správcovský token zašifruje pre tento verejný kľúč vlastníka. Notebook uloží šifrovanú obálku `nexus-envelope.json`. Úvodný profil vyžaduje jeden diel z jedného. Strata súkromného kľúča aj jeho zálohy znemožní odomknutie. Viacčlenná úschova vyžaduje samostatný návrh nositeľov dielov.
+4. V GnuPG/Kleopatre vytvor chránenú zálohu súkromného kľúča s príslušnými podkľúčmi. Ulož ju spolu so šifrovanou obálkou na vlastné šifrované offline médium. Heslo ulož samostatne. Over import do osobitnej miestnej kľúčenky a dešifrovanie obálky v súkromnom prostredí vlastníka. Koordinátor potrebuje iba výsledok.
+5. Po reštarte stačí akcia `unlock` s rovnakým priečinkom a hostiteľom. Správcovský token sa používa pri prvotnej konfigurácii alebo osobitnej akcii `configure`. Pripojenie poskytovateľa sa vykoná samostatne. Notebook musí zostať pod kontrolou vlastníka. Heslo pre GnuPG patrí iba do osobného dialógu.
+
+Ak sa prenos výsledku inicializácie preruší, zopakuj `enroll` alebo `start` s rovnakým kľúčom. Server vracia pôvodnú zašifrovanú obálku. Ak OpenBao potvrdí inicializáciu bez uloženej obálky, nástroj zastaví ďalšiu prácu. V takom prípade pred vkladaním údajov vyrieš obnovu s vlastníkom.
+
+## Rozhranie pre inštalátor a sprievodcu
+
+- Štandardné systémové závislosti sú `acl`, `gnupg`, `sudo`, `curl`, `ca-certificates`, `util-linux`, `tar` a systemd. Po vytvorení vlastníka inštalácie a chráneného symlinku `/opt/redimo-nexus/current` spusti ako root `bash "$target/install-vault.sh"`. Skript podporuje aj `--artifacts PRIECINOK` s archívom, jeho podpisom a oficiálnym verejným kľúčom. Kontroluje vydavateľa, SHA-256 archívu aj výslednej binárky. Opakovanie inštalácie overí existujúci obsah. Modul nepodporuje automatickú výmenu verzie trezoru.
+- OpenBao 2.7.3 pre x86-64 používa vlastné úložisko Raft. Dynamické systémové UID má prístup do `/var/lib/redimo-nexus-vault`. Poskytovateľom sa tento adresár nemontuje. Hostiteľ pristupuje k API cez `/run/redimo-nexus-vault/bao.sock`. TCP slučka pre Raft žije v samostatnom sieťovom priestore služby. Systemd vypína swap tejto služby a výpisy pamäte. Aj pre procesy sprostredkúvajúce tajomstvá vyžaduj ochranu swapu, žiadne výpisy pamäte a bezpečné úložisko.
+- Prvý sprievodca môže z autorizovanej SSH relácie zavolať `sudo -n /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py status` s prázdnym JSON objektom na štandardnom vstupe. Dostane len `initialized`, `sealed` a prípadne `cluster_id`. Rovnaká presne vymedzená sudo politika pre vlastníka povoľuje `enroll`, `unseal` a `provision`. GnuPG a súkromný kľúč ostávajú na notebooku. Sprievodca má rozlišovať chybu služieb od čakania na vlastníka. Táto samostatná fáza obsahuje terminálový postup vlastníka. Prepojenie s ovládacími prvkami webového sprievodcu je integračná úloha.
+- Overiteľný identifikátor inštalácie je `cluster_id` poskytované samotným neuzamknutým OpenBao. Kopírovanie hlbokých snímok do nového zákazníckeho prostredia by prenieslo aj identitu. Obnova z rovnakého snapshotu smie predstavovať pokračovanie tej istej inštalácie.
+- Natívny audit používa HMAC pre hodnoty a zapisuje do `requests.audit` pod Raft adresárom. Tento audit obsahuje prevádzkové metadáta a vyžaduje obmedzený prístup. Prevádzka má sledovať miesto, samostatne archivovať audit a po premenovaní logu poslať službe SIGHUP na jeho opätovné otvorenie. Nedostupný povinný audit môže zastaviť obsluhu požiadaviek.
+
+## Migrácia poverení poskytovateľov
+
+Doterajšie adaptéry držia kľúče alebo relácie v procesnej pamäti. Vybrané oficiálne aplikácie udržujú prihlásenie v súkromnom tmpfs. Súčasný proces konzoly používa rovnaké POSIX UID pre viac ako jedného manažéra. Vyžiadanie samostatného grantu sa preto povoľuje iba oddelenému servisnému UID `nxv-…` so shellom `/usr/sbin/nologin`. Konto musí vytvoriť správca konkrétnej inštalácie. Servisné UID sa nesmie recyklovať, kým existujú jeho tokeny alebo prístupové súbory.
+
+1. V projekcii MariaDB eviduj identitu inštalácie, službu, poskytovateľa, označenie konkrétnej metódy z katalógu, stabilné UUID účtu, súhlas vlastníka, verziu KV a stav. Jedinečný kľúč má zahŕňať inštaláciu, pracovníka, poskytovateľa, metódu a UUID účtu. Referencia má tvar `bao:<cluster UUID>:<servisné meno>:<provider>:<method>:<account UUID>`. Staršie riadky s prázdnym odkazom vyžadujú osobný vstup vlastníka. ID manažéra a hlas zostávajú viazané na poskytovateľa.
+2. Vlastník si vyberie konkrétny účet a metódu, potvrdí uloženie a prípadný účtovaný overovací krok. Najskôr zapíš do DB zámer s jedinečným ID akcie. Zapíš hodnotu do KV v2 cez `local_vault.store` a CAS 0. Ak má DB zápis zlyhanie s neznámym výsledkom, zopakuj overenie existujúcej referencie a verzie pred ďalším zápisom. Po potvrdení verzie ulož referenciu a skutočný výsledok spojenia. Vyžaduj výslovný CAS pri rotácii. Pôvodný platný profil zachovaj počas prechodu.
+3. `grant-reader` patrí iba správcu identity pracovníka. Vytvára úzku politiku na jednu konkrétnu cestu, token najviac na 15 minút bez obnovy a súbor 0600 iba pre konkrétne UID v tmpfs. Funkcia `local_vault.read_lease(ref)` vyžaduje príslušné UID, kontroluje stav inštalácie a číta presne danú položku. Pred zmenou identity a pri odpojení zruš token podľa jeho accessora, ukonči aktívny oficiálny klient a odstráň jeho tmpfs poverenia. Osobitne rozhodni o odvolaní poverenia u poskytovateľa. Prístup na Unix socket povoľ na novom inode až po overení novej relácie. Krátkodobé granty backendu dnes nevydáva webová konzola.
+4. API kľúč môže vlastník vložiť ručne pre podporovanú platenú metódu. ChatGPT, Qwen účet, Grok, Meta, Kimi a Mistral môžu vyžadovať osobné prihlásenie alebo schválenie kódu v oficiálnej aplikácii. Cloudové identity a interaktívne produkty majú vlastné pravidlá vydavateľa. Pred prenosom alebo uložením OAuth profilu over podporovaný export a obnovu v tej istej konkrétnej metóde. Pri chýbajúcej podpore po reštarte vyžiadaj osobné prihlásenie. Stav odomknutia trezoru nikdy nezakladá nový hlas, kredit alebo prevzatie úlohy.
+5. Odložené pre ďalšiu integráciu ostávajú zmena schémy DB, izolované jednotky pre jednotlivé účty, prepojenie s natívnymi adaptérmi, odvolanie pri odpojení, automatizovaný manažment obnovy tokenov a overenie každej prihlasovacej metódy. Pred týmto prepojením majú adaptéry pôvodné správanie.
+
+## Obnova rovnakej inštalácie
+
+Na chránenom úložisku udržuj samostatne zašifrovaný natívny Raft snapshot z `bao operator raft snapshot save`, overenú integritu zálohy, kópiu zašifrovanej obálky a ochranu auditných záznamov. SQL evidenciu referencií obnov na konzistentný bod. Per-process tokeny a súbory z tmpfs sa nestrhávajú do záloh. Privátny kľúč vlastníka a jeho obnova ostávajú mimo servera.
+
+Obnovuj cez schválenú bránu do izolovaného cieľa. Pre nový prázdny uzol OpenBao vyžaduje jednorazovú inicializáciu, odomknutie a `bao operator raft snapshot restore -force` so správcovským oprávnením do tohto cieľa. Ten krok nahradí stav cieľového uzla. Potom použi pôvodný obnovovací diel, pôvodnú koreňovú identitu alebo oficiálny postup `generate-root`. Nasaď pôvodnú zašifrovanú obálku do chráneného úložiska vlastníckeho vstupu. Verejne porovnaj len pôvodné `cluster_id`, počty a výsledky kontrol oprávnení. Odvolaj prístupové tokeny platné ku dňu zálohy skôr, než obnovený uzol dostane produkčný prístup. Znovu udeľ iba schválené krátke granty.
+
+Primárne zdroje poskytujú postup inicializácie, inštalácie, auditu a záloh. [Inštalácia a podpisy](https://openbao.org/docs/install/) · [Inicializácia](https://openbao.org/docs/commands/operator/init/) · [Deklaratívny audit](https://openbao.org/docs/configuration/audit/) · [Raft snapshot](https://openbao.org/docs/commands/operator/raft/)

@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
+:root{color-scheme:light dark;--paper:#f6fafb;--panel:#fff;--ink:#122c38;--line:#b7c8ce;--accent:#07567b;--warn:#794b00}
+@media(prefers-color-scheme:dark){:root{--paper:#0e1920;--panel:#192832;--ink:#e7f2f6;--line:#4e6976;--accent:#92d8fb;--warn:#f6c37c}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:1.04rem/1.65 system-ui,sans-serif;overflow-wrap:anywhere}
+header,main,footer{max-width:54rem;margin:auto;padding:1.2rem clamp(1rem,4vw,2.7rem)}
+header{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-bottom:1px solid var(--line);font-weight:650}
+h1,h2,h3{line-height:1.18;letter-spacing:-.025em;scroll-margin-top:1rem}
+h1{font-size:clamp(2rem,4vw,3.2rem)}h2{margin-top:2.5rem;font-size:1.55rem}
+a{color:var(--accent);text-underline-offset:.18em}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+li{margin-block:.65rem}ol,ul{padding-inline-start:1.55rem}blockquote,.contents{background:var(--panel);margin-inline:0;padding:.65rem 1rem;border:1px solid var(--line);border-radius:.5rem}blockquote{border-inline-start:4px solid var(--warn)}blockquote p:first-child{margin-top:.25rem}blockquote p:last-child{margin-bottom:.25rem}
+summary{cursor:pointer;font-weight:650}pre,code{font: .94em/1.55 ui-monospace,monospace}pre{white-space:pre-wrap;background:var(--panel);border:1px solid var(--line);border-radius:.35rem;padding:.8rem}table{border-collapse:collapse;width:100%;margin-block:1.2rem}th,td{text-align:start;vertical-align:top;padding:.45rem;border:1px solid var(--line)}th{background:var(--panel)}
+.skip{position:absolute;left:1rem;top:-8rem}.skip:focus{top:.5rem;background:var(--panel);padding:.5rem}footer{border-top:1px solid var(--line)}
+@media(max-width:32rem){body{font-size:1rem}th,td{padding:.32rem}}
+@media print{header,.contents,.skip{display:none}body{background:white;color:black}blockquote{break-inside:avoid}}
