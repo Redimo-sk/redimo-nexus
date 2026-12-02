@@ -65,6 +65,7 @@ db < thread-recipients.sql
 db < manager-bootstrap.sql
 db < start-knowledge.sql
 db < vector-documents.sql
+db < risk-consent.sql
 db -e "CREATE USER '$service_user'@'localhost' IDENTIFIED VIA unix_socket;
 GRANT nexus_owner_console TO '$service_user'@'localhost';
 SET DEFAULT ROLE nexus_owner_console FOR '$service_user'@'localhost';"

@@ -273,3 +273,19 @@ html body.nexus-console main #content .nx-notification-agenda {
 @media (forced-colors:active) {
   html body.nexus-console main #content,.nexus-console main .sidebar {background:Canvas;border-color:CanvasText;}
 }
+
+body[data-risk-pending] > :not(#risk-screen){display:none!important}
+body:not([data-risk-pending]) > #risk-screen{display:none}
+#risk-screen{max-width:44rem;margin:clamp(1rem,6vh,5rem) auto;padding:clamp(1rem,4vw,2.4rem);line-height:1.55;overflow-wrap:anywhere}
+#risk-screen h1{font-size:clamp(1.7rem,5vw,2.6rem)}
+#risk-screen button{min-height:44px;margin:.3rem .6rem .3rem 0}
+#risk-screen :focus-visible{outline:3px solid currentColor;outline-offset:3px}
+#risk-version{font-size:.875rem}
+
+body.redimo-studio.nexus-console[data-risk-pending]{display:block;overflow:auto;height:auto;min-height:100vh;padding:1px clamp(.65rem,3vw,2rem)}
+#risk-screen{position:relative;isolation:isolate;background:var(--sheet);color:var(--ink);border:1px solid var(--edge);border-radius:1rem}
+#risk-screen::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;border-radius:inherit;background:url('/opticke-vlakna-v3.webp') center/cover;opacity:.055}
+#risk-version{font-size:.875rem}
+@media(forced-colors:active){#risk-screen::before{display:none}#risk-screen .rd-kristal{background:none;color:CanvasText;-webkit-text-fill-color:CanvasText}}
+html[data-theme=light] #risk-screen::before{background-image:url('/opticke-vlakna-svetle-v3.webp')}
+html[data-theme=hc] #risk-screen::before{display:none}

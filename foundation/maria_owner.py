@@ -75,6 +75,12 @@ class OwnerStore:
             finally:
                 connection.close()
         except driver.MySQLError as err:
+            if len(err.args)>1 and err.args[0]==1644:
+                from risk_consent import RiskOwnerRequired, RiskStale
+                if err.args[1]=="risk_owner_required":
+                    raise RiskOwnerRequired() from None
+                if err.args[1]=="risk_stale":
+                    raise RiskStale() from None
             if (err.args and err.args[0] in (1142,1146,1305,1370) and
                     any(name in str(err.args[1]) for name in ('owner_console_setup','owner_change_setup','owner_require_migration'))):
                 raise SetupSchemaUnavailable from None

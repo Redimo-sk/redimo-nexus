@@ -185,21 +185,24 @@ class OwnerAccess:
             return token
 
     def valid(self,key):
+        return self.uid(key) is not None
+
+    def uid(self,key):
         if not isinstance(key,str) or not re.fullmatch('[A-Za-z0-9_-]{43}',key):
-            return False
+            return None
         digest=hashlib.sha256(key.encode('ascii')).hexdigest()
         with self.lock:
             entry=self.sessions.get(digest)
             if not entry:
-                return False
+                return None
             if entry[0]>time.monotonic() and self.allowed(entry[1]):
-                return True
+                return entry[1][0]
             del self.sessions[digest]
             try:
                 self.persist()
             except OSError:
                 pass
-            return False
+            return None
 
     def close(self):
         self.server.shutdown()

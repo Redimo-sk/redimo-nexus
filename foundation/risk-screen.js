@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+const riskStatus=document.querySelector('#risk-progress'),riskActions=document.querySelector('#risk-actions');
+const riskText=document.querySelector('#risk-text'),riskVersion=document.querySelector('#risk-version');
+let riskState=null,riskCheck=0,leftRisk=false,workspacePromise=null;
+const riskChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('nexus-owner-risk'):null;
+
+async function consentCall(data){
+  const res=await fetch('/consent',{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},
+    body:data?JSON.stringify(data):undefined});
+  if(!res.ok){
+    if(res.status===409)throw Object.assign(Error('Rozhodnutie alebo znenie sa medzičasom zmenilo.'),{stale:true});
+    throw Error(res.status===403?'Otvor konzolu cez prístup pôvodného vlastníka.':'Súhlas sa nepodarilo overiť. Konzola ostáva zatvorená.');
+  }
+  return res.json();
+}
+function lockScreen(message){
+  document.body.setAttribute('data-risk-pending','');
+  riskActions.hidden=true;
+  riskStatus.textContent=message;
+}
+async function verifyRisk(){
+  if(leftRisk)return;
+  const stamp=++riskCheck;
+  try{
+    const state=await consentCall();
+    if(stamp!==riskCheck || leftRisk)return;
+    riskState=state;
+    if(state.accepted){
+      if(!workspacePromise)workspacePromise=openWorkspace().catch(err=>{workspacePromise=null;throw err;});
+      await workspacePromise;
+      if(stamp===riskCheck && !leftRisk)document.body.removeAttribute('data-risk-pending');
+      return;
+    }
+    const opening=!document.body.hasAttribute('data-risk-pending') || !riskText.childElementCount;
+    lockScreen('Pred otvorením pracovného priestoru si prečítaj upozornenie a vyber jednu možnosť.');
+    riskText.replaceChildren();
+    for(const paragraph of state.text.split(/\n\s*\n/))add(riskText,'p',paragraph);
+    riskVersion.textContent='Verzia upozornenia (SHA-256): '+state.version;
+    riskActions.hidden=false;
+    if(opening)document.querySelector('#risk-title').focus();
+  }catch(e){if(stamp===riskCheck)lockScreen(e.message);}
+}
+function leaveRisk(){
+      leftRisk=true;token='';sessionStorage.removeItem('access');
+      riskText.replaceChildren();riskVersion.textContent='';
+      lockScreen('Odišiel si bez súhlasu. Ak sa budeš chcieť vrátiť, otvor konzolu znova cez svoj spúšťač.');
+}
+
+async function decideRisk(decision){
+  if(!riskState || riskActions.hidden)return;
+  const shown=riskState;
+  ++riskCheck;
+  lockScreen('Ukladá sa tvoje rozhodnutie…');
+  try{
+    await consentCall({version:shown.version,sequence:shown.sequence,decision});
+    riskChannel?.postMessage('changed');
+    if(decision==='decline'){leaveRisk();return;}
+    await verifyRisk();
+  }catch(e){if(decision==='decline'){leaveRisk();return;}if(e.stale)await verifyRisk();else{lockScreen(e.message);riskActions.hidden=false;}}
+}
+document.querySelector('#risk-accept').onclick=()=>decideRisk('accept');
+document.querySelector('#risk-decline').onclick=()=>decideRisk('decline');
+if(riskChannel)riskChannel.onmessage=()=>{if(token&&!leftRisk)verifyRisk();};
+window.addEventListener('focus',()=>{if(token&&riskState&&!leftRisk)verifyRisk();});

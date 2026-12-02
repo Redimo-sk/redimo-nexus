@@ -35,6 +35,12 @@ async function request(path,data) {
     const code=(await response.json().catch(()=>({}))).error;
     throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409,code});
   }
+  if(response.status===403){
+    const reason=await response.clone().json().catch(()=>({}));
+    if(reason.error==='risk_consent_required'){
+      lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
+    }
+  }
   if(!response.ok) throw Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.');
   return response.json();
 }
@@ -175,6 +181,9 @@ async function start(){
     token=(await response.json()).session;
   } else if(/^[A-Za-z0-9_-]{43}$/.test(fragment))token=fragment;
   sessionStorage.setItem('access',token);
+  await verifyRisk();
+}
+async function openWorkspace(){
   db=await request('/state');
   for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
   document.querySelector('#search').oninput=e=>{
@@ -183,4 +192,4 @@ async function start(){
   };
   openItem(db.first ?? 2);
 }
-start().catch(e=>statusBox.textContent=e.message);
+start().catch(e=>lockScreen(e.message));

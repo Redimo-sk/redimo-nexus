@@ -26,6 +26,7 @@ import provider_requests
 import message_uploads
 import attachment_reader
 import vector_documents
+import risk_consent
 
 SOURCE = Path(__file__).resolve().parent
 
@@ -48,6 +49,7 @@ def open_db(folder):
             raise ValueError("Nepodporovaná verzia databázy")
         message_uploads.sqlite_schema(db)
         attachment_reader.sqlite_schema(db)
+        risk_consent.sqlite_schema(db,risk_consent.local_actor())
         db.commit()
     except Exception:
         db.rollback()
@@ -117,6 +119,8 @@ def main():
     goal = ChatGoal(onboarding) if onboarding else None
     setup = OwnerSetup(store) if onboarding else None
     notifications = Notifications(store, db, onboarding)
+    consent = risk_consent.Consent(SOURCE / 'START.md',store,db)
+    local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)
     # Expose only shipped UI resources. Source archive contents use their separate route.
     asset_types = {".js":"text/javascript", ".css":"text/css", ".webp":"image/webp",
@@ -155,7 +159,49 @@ def main():
                 return self.local_host() and access.valid(self.headers.get("X-Nexus-Key",""))
             return self.headers.get("Host")==host and secrets.compare_digest(
                 self.headers.get("X-Nexus-Key","").encode(),key.encode())
+        def guard_owner(self, method):
+            if not self.local_host():
+                self.respond(403,b'{}')
+                return True
+            path=self.path.partition("?")[0]
+            if method=="GET" and (path in files or self.path=="/source"):
+                return False
+            if method=="POST" and self.path=="/pair":
+                return False
+            try:
+                if access:
+                    uid=access.uid(self.headers.get("X-Nexus-Key",""))
+                    actor=risk_consent.unix_actor(uid) if uid is not None else None
+                else:
+                    actor=local_principal if self.permitted() else None
+                if not actor:
+                    raise risk_consent.RiskOwnerRequired()
+                if self.path=="/consent" and method=="POST":
+                    size=int(self.headers.get("Content-Length","0"))
+                    if self.headers.get_content_type()!="application/json" or not 1<=size<=1024:
+                        raise ValueError("invalid_consent")
+                    state=consent.decide(actor,json.loads(self.rfile.read(size)))
+                else:
+                    state=consent.snapshot(actor)
+                if self.path=="/consent":
+                    self.respond(200,json.dumps(state).encode())
+                elif not state["accepted"]:
+                    self.respond(403,b'{"error":"risk_consent_required"}')
+                else:
+                    return False
+            except risk_consent.RiskOwnerRequired:
+                self.respond(403,b'{"error":"personal_owner_required"}')
+            except risk_consent.RiskStale:
+                self.respond(409,b'{"error":"risk_consent_stale"}')
+            except (OSError,DatabaseUnavailable,sqlite3.Error):
+                self.respond(503,b'{"error":"risk_store_unavailable"}')
+            except (ValueError,TypeError):
+                self.respond(400,b'{"error":"risk_consent_unavailable"}')
+            return True
+
         def do_GET(self):
+            if self.guard_owner("GET"):
+                return
             if self.path == "/transcribe/status":
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
             if not self.local_host():
@@ -255,6 +301,8 @@ def main():
                 return self.respond(200,json.dumps(snapshot).encode())
             self.respond(403,b"{}")
         def do_POST(self):
+            if self.guard_owner('POST'):
+                return
             if self.path == "/transcribe":
                 return dictation.handle(self, bool(access and self.permitted()), "POST")
             if self.path=="/pair" and access and self.local_host():

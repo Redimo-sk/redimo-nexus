@@ -133,6 +133,7 @@ if [[ ! -f $state/db-ready ]]; then
     sh "$target/init-owner-db.sh" "$socket" nexus-console
     touch "$state/db-ready"
 fi
+sh "$target/bind-risk-owner.sh" "$socket"
 runuser -u nexus-console -- /usr/bin/python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;OwnerStore(sys.argv[2]).state()' "$target" "$socket"
 echo "4/4  Služba a súkromný vstup"
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
