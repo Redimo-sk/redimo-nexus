@@ -113,9 +113,6 @@ function displayChatFiles(parent,row){
 }
 function composeChat(form,thread,onSent){
   form.classList.add('nx-composer');
-  const text=field(form,'Správa do tohto rozhovoru','body');
-  text.maxLength=12000;text.required=true;
-  const actions=add(form,'div');actions.className='nx-compose-actions';
   let recipient=null;
   if(thread===db.first && db.onboarding){
     const label=add(form,'label','Adresát');
@@ -125,6 +122,10 @@ function composeChat(form,thread,onSent){
       const option=add(recipient,'option',name);option.value=key;
     }
   }
+  const row=add(form,'div');row.className='nx-compose-row';
+  const text=field(row,'Správa do tohto rozhovoru','body');
+  text.maxLength=12000;text.required=true;
+  const actions=add(row,'div');actions.className='nx-compose-actions';
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
   const clip=composerIcon(actions,'clip','Priložiť súbor');
   const mic=composerIcon(actions,'mic','Hlasové zadávanie');
