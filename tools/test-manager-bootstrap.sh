@@ -45,14 +45,20 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
-if [[ $2 = fresh ]]; then
+if [[ $2 = fresh || $2 = browser || $2 = device ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
     install -d -m 0700 /var/lib/redimo-nexus-setup
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
-    owner foundation/test-first-task.py "$D/db.sock"
+    if [[ $2 = device ]]; then
+        PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_first_device.py "$D/db.sock"
+    elif [[ $2 = browser ]]; then
+        owner tools/test_browser_owner.py "$D/db.sock"
+    else
+        owner foundation/test-first-task.py "$D/db.sock"
+    fi
     exit
 fi
 [[ $2 = historical ]]

@@ -350,3 +350,10 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
 .nx-agent-readiness dt {font-size:.875em;}
 .nx-agent-readiness dd {margin:0;font-weight:600;}
 .nx-agent-window {border-inline-start:2px solid var(--line);padding-inline-start:.85rem;margin-block:.6rem;}
+
+#browser-pair-screen form {display:grid;gap:.65rem;max-inline-size:26rem;margin-block:1.25rem}
+#browser-pair-screen input {box-sizing:border-box;min-inline-size:0;width:100%;min-height:44px;font:inherit}
+#browser-pair-screen button {justify-self:start;min-height:44px}
+#browser-pair-screen :is(input,button,a):focus-visible {outline:3px solid currentColor;outline-offset:3px}
+
+#device-pair dd { overflow-wrap: anywhere; }

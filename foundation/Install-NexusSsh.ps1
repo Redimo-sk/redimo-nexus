@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$')][string]$Server,
+    [Parameter(Mandatory)][ValidatePattern('^[a-z_][a-z0-9_-]{0,30}$')][string]$Admin,
+    [Parameter(Mandatory)][ValidatePattern('^[a-z_][a-z0-9_-]{0,30}$')][string]$Owner,
+    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256,
+    [string]$SshConfig,
+    [switch]$NoBrowser,
+    [switch]$CheckOnly
+)
+$ErrorActionPreference='Stop'
+function Test-PrivateIPv4([string]$Value) {
+    $ip=$null
+    if (![Net.IPAddress]::TryParse($Value,[ref]$ip) -or $ip.AddressFamily -ne 'InterNetwork' -or
+        $ip.ToString() -cne $Value) { return $false }
+    $bytes=$ip.GetAddressBytes()
+    return $bytes[0] -eq 10 -or ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+           ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
+}
+if ($Admin -cnotmatch '^[a-z_][a-z0-9_-]{0,30}$' -or $Owner -cnotmatch '^[a-z_][a-z0-9_-]{0,30}$' -or
+    $Owner -eq 'root' -or $Server.StartsWith('-') -or $Server.EndsWith('.')) {throw 'Invalid SSH server, administrator or personal owner.'}
+$bin=Join-Path $env:SystemRoot 'System32/OpenSSH'
+$ssh=Join-Path $bin 'ssh.exe'
+$scp=Join-Path $bin 'scp.exe'
+if (!(Test-Path -LiteralPath $ssh -PathType Leaf) -or !(Test-Path -LiteralPath $scp -PathType Leaf)) {
+    throw 'Install Windows OpenSSH Client on this notebook.'
+}
+$file=(Get-Item -LiteralPath $Archive).FullName
+if (!(Test-Path -LiteralPath $file -PathType Leaf)) {throw 'Select a release ZIP file.'}
+$Sha256=$Sha256.ToLowerInvariant()
+$options=@('-4','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
+    '-o','PreferredAuthentications=publickey','-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
+    '-o','PermitLocalCommand=no','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none',
+    '-o','ProxyJump=none','-o','ConnectTimeout=12')
+if ($SshConfig) {$options+=@('-F',(Get-Item -LiteralPath $SshConfig).FullName)}
+$destination=$Admin+'@'+$Server
+$effective=@(& $ssh @options -T -G $destination)
+if ($LASTEXITCODE -ne 0) {throw 'Could not read the approved SSH profile.'}
+$hostname=@($effective | Where-Object {$_ -cmatch '^hostname '} | ForEach-Object {$_.Substring(9)})
+if ($hostname.Count -ne 1 -or !(Test-PrivateIPv4 $hostname[0])) {
+    throw 'Use an RFC 1918 IPv4 address or an approved OpenSSH alias with a private IPv4 HostName.'
+}
+$address=$hostname[0]
+$options+=@('-o',('Hostname='+$address))
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.IO.Compression
+$stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+try {
+    if ($stream.Length -gt 64MB) {throw 'Archive too large.'}
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try {$actual=([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','')} finally {$hasher.Dispose()}
+    if ($actual -ine $Sha256) {
+        throw 'ZIP checksum mismatch or archive too large.'
+    }
+    $stream.Position=0
+    $bundle=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$true)
+    try {
+        $entry=$bundle.GetEntry('ssh_install_stage.py')
+        if (!$entry -or $entry.Length -gt 32768) {throw 'This release lacks the delegated SSH installer.'}
+        $reader=[IO.StreamReader]::new($entry.Open(),[Text.Encoding]::UTF8)
+        try {$bootstrap=$reader.ReadToEnd()} finally {$reader.Dispose()}
+    } finally {$bundle.Dispose()}
+} finally {$stream.Dispose()}
+$identity=@(& $ssh @options -n -T $destination '/usr/bin/id -u')
+if ($LASTEXITCODE -ne 0 -or $identity.Count -ne 1 -or $identity[0] -notmatch '^[0-9]+$') {
+    throw 'SSH authentication or host verification failed. Check your own authorized identity and the approved host fingerprint.'
+}
+$elevate=if ($identity[0] -eq '0') {''} else {'/usr/bin/sudo -n '}
+# The check exercises exactly the interpreter used for installation without modifying the server.
+$test='import os,sys;sys.exit(0 if os.geteuid()==0 else 1)'
+$test | & $ssh @options -T $destination ($elevate+'/usr/bin/python3 -I -')
+if ($LASTEXITCODE -ne 0) {throw 'The delegated account requires preauthorized sudo -n for this installer. No password was requested.'}
+if ($CheckOnly) {Write-Output 'ZIP digest, private SSH target, verified SSH access and unattended administration confirmed.';return}
+$stage=@(& $ssh @options -n -T $destination 'umask 077 && /usr/bin/mktemp -d /tmp/redimo-nexus-ssh.XXXXXXXXXX')
+if ($LASTEXITCODE -ne 0 -or $stage.Count -ne 1 -or $stage[0] -cnotmatch '^/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10}$') {
+    throw 'Could not establish a private upload directory.'
+}
+$remote=$stage[0]
+try {
+    & $scp @options -B $file ("${destination}:$remote/bundle.zip")
+    if ($LASTEXITCODE -ne 0) {throw 'Upload failed; check the authorized SSH/SFTP route.'}
+    Write-Host 'Installing the verified release on Ubuntu. This may take several minutes.'
+    $receipt=@($bootstrap | & $ssh @options -T $destination ($elevate+"/usr/bin/python3 -I - $remote $Sha256 $Owner"))
+    if ($LASTEXITCODE -ne 0 -or $receipt.Count -ne 1) {
+        throw 'Remote installation or verification failed. Check the local Ubuntu console before continuing.'
+    }
+} finally {
+    $cleanup=@'
+import os,stat,sys
+path=sys.argv[1]
+fd=os.open(path,os.O_NOFOLLOW|os.O_DIRECTORY)
+try:
+    meta=os.fstat(fd)
+    if meta.st_uid!=os.getuid() or stat.S_IMODE(meta.st_mode)!=0o700:
+        raise SystemExit(1)
+    try:os.unlink("bundle.zip",dir_fd=fd)
+    except FileNotFoundError:pass
+    if not os.path.samestat(meta,os.stat(path,follow_symlinks=False)):
+        raise SystemExit(1)
+    os.rmdir(path)
+finally:os.close(fd)
+'@
+    $cleanup | & $ssh @options -T $destination ("/usr/bin/python3 -I - "+$remote)
+    if ($LASTEXITCODE -ne 0) {Write-Warning ('Could not remove the single upload directory '+$remote)}
+}
+$profile=[string]$receipt[0]
+$pin=$profile -cmatch '^https://([0-9.]+):8443/#sha256=[0-9a-f]{64}$'
+if ($pin) {
+    if (!(Test-PrivateIPv4 $Matches[1])) {throw 'Invalid private TLS listener in the confirmation.'}
+} elseif ($profile -cmatch '^https://([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?):8443/$') {
+    $certHost=$Matches[1]
+    $ips=@([Net.Dns]::GetHostAddresses($certHost))
+    if (!$ips.Count -or @($ips | Where-Object {!(Test-PrivateIPv4 $_.ToString())}).Count) {
+        throw 'The verified private HTTPS listener must resolve to private IPv4 addresses on the notebook.'
+    }
+} else {throw 'The verified Ubuntu listener did not return a supported public connection profile.'}
+Write-Output $profile
+if ($NoBrowser) {return}
+if ($pin) {
+    $launcher=Join-Path $PSScriptRoot 'Open-NexusLan.ps1'
+    $powershell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    if ((Get-Command -Name $launcher).Parameters.ContainsKey('Profile')) {
+        Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -STA -File "'+$launcher+'" -Profile "'+$profile+'"') -WindowStyle Hidden
+    } else {
+        Write-Host 'Paste the displayed public profile into the Nexus connection window.'
+        Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -STA -File "'+$launcher+'"') -WindowStyle Hidden
+    }
+} else {
+    $chrome=@($env:ProgramW6432,$env:ProgramFiles,${env:ProgramFiles(x86)},$env:LOCALAPPDATA) |
+        Where-Object {$_} | ForEach-Object {Join-Path $_ 'Google/Chrome/Application/chrome.exe'} |
+        Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+    if (!$chrome) {throw 'Google Chrome is unavailable. Open the verified HTTPS address in your trusted browser.'}
+    Start-Process -FilePath $chrome -ArgumentList $profile
+}

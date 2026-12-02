@@ -67,6 +67,9 @@ db < manager-bootstrap.sql
 db < start-knowledge.sql
 db < vector-documents.sql
 db < risk-consent.sql
+db < browser-first.sql
+# Only this clean-schema path creates the short initial enrollment window.
+db -e "INSERT INTO nexus.browser_first_install(singleton) VALUES(1)"
 db < design-catalog.sql
 db -e "CREATE USER '$service_user'@'localhost' IDENTIFIED VIA unix_socket;
 GRANT nexus_owner_console TO '$service_user'@'localhost';

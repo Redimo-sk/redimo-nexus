@@ -11,7 +11,7 @@ sha256sum --strict -c SHA256SUMS >/dev/null
 sed -n '/^> /{s/^> //;s/\*\*//g;p;}' START.md
 owner=${SUDO_USER:-}
 if [[ ${1:-} = --owner ]]; then
-    [[ $EUID = 0 && $# -ge 2 && ${2:-} =~ ^[a-z_][a-z0-9_-]{0,30}$ && ( -z $owner || $owner = root || $owner = "$2" ) ]] || { echo "Správca uvedie existujúci osobný účet: --owner MENO"; exit 2; }
+    [[ $EUID = 0 && $# -ge 2 && ${2:-} =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Správca uvedie existujúci osobný účet: --owner MENO"; exit 2; }
     owner=$2
     shift 2
 fi
@@ -21,6 +21,8 @@ if [[ ${1:-} = --check ]]; then
     systemctl show --property=Version --value >/dev/null
     exit 0
 fi
+lan_mode=auto
+lan_interface=
 dictation=0
 with_claude=0
 with_meta=0
@@ -34,6 +36,8 @@ with_groq=0
 with_chat=()
 for option in "$@"; do
     case "$option" in
+        --local-only) [[ $lan_mode = auto ]] || exit 2; lan_mode=off ;;
+        --lan=*) [[ $lan_mode = auto && -n ${option#*=} ]] || exit 2; lan_mode=explicit; lan_interface=${option#*=} ;;
         --with-dictation) dictation=1 ;;
         --with-claude) with_claude=1 ;;
         --with-meta) with_meta=1 ;;
@@ -48,7 +52,7 @@ for option in "$@"; do
             chat=${option#--with-}
             [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."
+        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
@@ -64,7 +68,7 @@ exec 9>/run/lock/redimo-nexus-setup.lock
 flock -x 9
 revision=$(sha256sum SHA256SUMS); revision=${revision%% *}
 if [[ ! -f $state/owner ]]; then
-    for target in "$state" "$base" "$unit" "$connector" /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service}; do
+    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service}; do
         [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
     done
     if getent passwd nexus-console >/dev/null || getent group nexus-owners >/dev/null || getent passwd nexus-update >/dev/null || getent group nexus-update >/dev/null; then
@@ -82,7 +86,7 @@ echo "1/4  Závislosti Ubuntu"
 chat_packages=()
 if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates curl gnupg sudo acl util-linux "${chat_packages[@]}"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv openssh-server ca-certificates openssl iproute2 curl gnupg sudo acl util-linux "${chat_packages[@]}"
 systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
@@ -154,6 +158,18 @@ for file in updates.json publisher-ed25519.pem; do
         install -o root -g root -m 0644 "$target/$file" "$config/$file"
     fi
 done
+install -m 0755 "$target/nexus-pripojit" /usr/local/bin/nexus-pripojit
+if [[ $lan_mode != off ]]; then
+    lan_args=(install-defaults)
+    if [[ -n $lan_interface ]]; then lan_args+=(--interface "$lan_interface"); fi
+    python3 -B "$target/lan_tls_setup.py" "${lan_args[@]}"
+    install -m 0644 "$target/nexus-browser-login.sh" /etc/profile.d/redimo-nexus-browser.sh
+    install -d -m 0755 "$unit.d"
+    install -m 0644 "$target/lan-tls.conf" "$unit.d/20-lan.conf"
+elif [[ -e $config/lan.json ]]; then
+    echo "Táto inštalácia už má nakonfigurovanú LAN. Nastavenie lokálneho vstupu musí vykonať správca." >&2
+    exit 1
+fi
 systemctl daemon-reload
 systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
@@ -173,4 +189,9 @@ for asset in index.html risk-screen.js; do
 done
 status=$(curl --noproxy '*' --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' "$console_url/consent")
 [[ $status = 403 ]] || { echo "Súkromný vstup vlastníka neprešiel kontrolou." >&2; exit 1; }
-echo "Webrozhranie je pripravené na serveri. Na svojom notebooku otvor Open-Nexus.vbs z rozbaleného balíka a vyber účet vlastníka. Prvé rozhodnutie potvrdíš v prehliadači."
+if [[ $lan_mode != off ]]; then
+    python3 -B "$target/lan_tls_setup.py" status
+    echo "Na Windows otvor Open-Nexus.vbs z rozbaleného inštalátora. Pri osobnom prihlásení na konzole Ubuntu sa kód ponúkne používateľovi $owner. Ak vyprší, nový vyžiadaš príkazom nexus-pripojit."
+else
+    echo "Lokálny vstup je pripravený. Na notebooku použi správcovský postup SSH z návodu."
+fi

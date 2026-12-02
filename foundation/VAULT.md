@@ -4,7 +4,11 @@ Nová inštalácia pripraví vlastnú zapečatenú službu OpenBao. Pri prvom na
 
 ## Windows a prvý rozhovor
 
-V prvom rozhovore rozbaľ **Trezor poverení**. Keď stav ukáže **Čaká na vlastníka**, na vlastnom notebooku otvor dvojklikom `Open-NexusVault.vbs` z celého rozbaleného inštalačného balíka. Zadaj rovnaký SSH účet a server ako pri bežnom spárovaní Nexusu. Sprievodca overí spojenie pred vytváraním kľúčov. Vyber súkromné miesto na pevnom lokálnom disku a potvrď cieľový server aj umiestnenie. Novú kľúčenku vytvorí v samostatnom priečinku s právami pre tvoje konto a Windows SYSTEM.
+V prvom rozhovore rozbaľ **Trezor poverení**. Panel zobrazí stav miestneho trezoru. Výber manažérov, prihlásenie podporovaného poskytovateľa a plánovanie v sprievodcovi môžeš vykonať v spárovanom prehliadači. Prihlásenie k predplatnému dokonči v oficiálnej aplikácii poskytovateľa. Pri metóde s API kľúčom skontroluj účet, model a potvrdenie možného účtovania.
+
+Na prvú inicializáciu alebo odomknutie trezoru potrebuješ osobný SSH prístup vlastníka k Ubuntu. Ak si prišiel cez jednorazový kód prehliadača a osobný SSH prístup ešte nemáš, priprav ho podľa [návodu na kľúče a párovanie notebooku](KLUCE.html). Otvorený rozhovor môžeš ponechať v pôvodnej karte.
+
+Keď stav ukáže **Čaká na vlastníka**, na vlastnom notebooku otvor dvojklikom `Open-NexusVault.vbs` z celého rozbaleného inštalačného balíka. Zadaj osobný SSH účet vlastníka inštalácie a overený názov jeho servera. Sprievodca overí spojenie pred vytváraním kľúčov. Vyber súkromné miesto na pevnom lokálnom disku a potvrď cieľový server aj umiestnenie. Novú kľúčenku vytvorí v samostatnom priečinku s právami pre tvoje konto a Windows SYSTEM.
 
 Spúšťač vyžaduje Python 3.10 alebo novší s Tcl/Tk, GnuPG s Pinentry a klienta Windows OpenSSH. Ak chýbajú, vypíše požadovanú súčasť. Zmenený alebo neznámy SSH odtlačok over zo serverovej konzoly. Pri zamietnutí prihlásenia odomkni schválený osobný SSH kľúč. Heslo obnovovacieho kľúča zadávaj iba v miestnom dialógu GnuPG.
 

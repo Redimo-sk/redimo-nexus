@@ -12,6 +12,10 @@ function showSetupFlow(host, actions) {
   vaultState.setAttribute('aria-live','polite');
   const vaultHint=add(vaultPanel,'p');
   const vaultFile=add(vaultPanel,'code','Open-NexusVault.vbs');
+  const vaultGuide=add(vaultPanel,'a','Návod pre vlastníka');
+  vaultGuide.href='/VAULT.html';
+  vaultGuide.target='_blank';
+  vaultGuide.rel='noopener noreferrer';
   const vaultRefresh=add(vaultPanel,'button','Obnoviť stav');
   vaultRefresh.type='button';
   let healthRequest=null,lastHealth=0,paintedHealth=null;

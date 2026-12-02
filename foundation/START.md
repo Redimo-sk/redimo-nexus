@@ -20,7 +20,7 @@ Odkazy na ďalšie časti návodu a Nexusu zostanú v tejto karte. Web výrobcu 
 
 **Čo si priprav.** Potrebuješ server alebo vyhradený počítač s procesorom Intel alebo AMD x86-64, napájanie, sieťový kábel alebo funkčnú spravovanú sieť, internet na stiahnutie programov a dôveryhodný ZIP Nexusu. Pre prvú malú inštaláciu môžeš vychádzať zo zostavy so 4 procesorovými jadrami, 4 GiB pamäte a 128 GiB disku. Je to východisko pre skúšku jedného uzla. Veľkosť dát, indexovanie a lokálne diktovanie ovplyvňujú potrebnú kapacitu.
 
-[Ako vytvoriť kľúč, pripojiť notebook a pripraviť obnovu](KLUCE.html)
+[Ako otvoriť Nexus z notebooku](START-VM.html#4-otvor-nexus-na-nb-pc) · [Voliteľné prihlásenie správcu cez SSH](KLUCE.html)
 
 **Kde skončíš.** Na Ubuntu pobežia databáza MariaDB, miestny trezor OpenBao, textové vyhľadávanie Qdrant a konzola Nexus. V prehliadači na svojom počítači si vyberieš manažérov, počet uzlov a nový projekt alebo prípravu migrácie. Na prvú skúšku stačí prázdny projekt. Prihlásenie k platenému účtu môžeš odložiť.
 
@@ -73,11 +73,16 @@ Agent si vyžiada výber VM alebo fyzického počítača, názov zariadenia, spr
 
 ## 2. Dokonči Ubuntu a priprav prístup zo svojho NB/PC
 
-1. V konzole VM alebo na obrazovke fyzického počítača vyber jazyk, klávesnicu a **Ubuntu Server**. V sieti skontroluj adresu z DHCP alebo nastav údaje pridelené správcom. Pokračuj až s funkčnou cestou do vlastnej siete a prístupom k repozitárom Ubuntu. Proxy vypĺňaj, ak ho sieť vyžaduje.
+1. V konzole VM alebo na obrazovke fyzického počítača vyber jazyk, klávesnicu a **Ubuntu Server**. V sieti skontroluj adresu z DHCP alebo nastav údaje pridelené správcom. Pokračuj až s funkčnou cestou do vlastnej siete a prístupom k repozitárom Ubuntu. Proxy vypĺňaj, ak ho sieť vyžaduje. Aby sa po reštarte nezmenila adresa Nexusu, v správe smerovača otvor zoznam prenájmov DHCP, vyber tento server podľa MAC adresy jeho sieťovej karty a rezervuj preň pridelenú IP. Ak sieť spravuje iná osoba, vyžiadaj si rezerváciu alebo dohodnutú voľnú statickú adresu mimo dynamického rozsahu vrátane prefixu, brány a DNS. Adresu napevno nastav až po tomto overení. Z notebooku potom over spojenie pred inštaláciou aj po reštarte.
 2. Obrazovka úložiska rozhoduje o tom, ktoré údaje inštalátor Ubuntu prepíše. Ak disk nevieš jednoznačne určiť, vráť sa späť a skontroluj ho. Pri prázdnej VM vyber jej nový virtuálny disk. Pri fyzickom PC/NB porovnaj model a kapacitu interného disku. Voľbu **Use an entire disk** potvrď iba pre disk, ktorý vlastník výslovne určil na prepísanie. V súhrne ešte raz skontroluj cieľ. [Sprievodca inštaláciou Ubuntu Server](https://documentation.ubuntu.com/server/tutorial/basic-installation/)
-3. Vytvor osobný účet správcu a názov zariadenia. V návode je príklad účtu `jana` a servera `nexus`. Heslo zadá vlastník. Vyber **Install OpenSSH server**. Ak ešte nemáš verejný SSH kľúč, dokonči inštaláciu a prihlás sa do konzoly Ubuntu. Kľúč vytvoríš v nasledujúcom kroku na notebooku.
-4. Dokonči inštaláciu, odpoj ISO z virtuálnej mechaniky alebo vytiahni USB na výzvu a reštartuj. Prihlás sa **v konzole servera** a spusti `cat /etc/os-release`, `uname -m`, `hostname -I` a `systemctl is-active ssh.socket ssh.service`. Zapíš si prihlasovacie meno a pridelenú IP adresu servera. Tie zadáš na svojom NB/PC. Skontroluj Ubuntu 24.04, architektúru x86_64, adresu v dohodnutej sieti a aspoň jednu aktívnu jednotku SSH. Pri VM si odčítaj adresu z konzoly Ubuntu vo vnútri VM. Adresa, ktorou otváraš správu Proxmox, patrí hostiteľskému serveru. Ak OpenSSH pri inštalácii chýbal, použi `sudo apt-get update`, `sudo apt-get install openssh-server` a `sudo systemctl enable --now ssh.service`. Vypíš verejný odtlačok hostiteľa cez `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-## Vytvor si vlastný kľúč
+3. Na obrazovke **Profile configuration** zvoľ názov servera, svoje používateľské meno a heslo. Tento prvý bežný účet Ubuntu bude vlastníkom Nexusu. Zapamätaj si presné **používateľské meno** a heslo. Voľbu **Install OpenSSH server** vyber, ak chceš aj vzdialenú správu alebo prenos súborov cez SSH. Na otvorenie Nexusu cez súkromnú LAN stačí osobná konzola Ubuntu a prehliadač na notebooku.
+4. Odpoj inštalačné médium na výzvu a reštartuj. Na fyzickom PC/NB použi jeho obrazovku a klávesnicu. Pri VM otvor v Proxmoxe **konkrétnu VM → Console**. Po výzve `login:` napíš svoje meno používateľa Ubuntu a potom heslo. Pri písaní hesla sa znaky nezobrazujú. Príkazy `whoami`, `cat /etc/os-release`, `uname -m` a `hostname -I` majú ukázať tvoj bežný účet, Ubuntu 24.04, x86_64 a adresu Ubuntu v dohodnutej sieti. Účet správcu Proxmoxu slúži na otvorenie obrazovky VM. Na zobrazenie párovacieho kódu budeš potrebovať prihlásenie priamo do Ubuntu pod účtom, ktorý vykoná inštaláciu Nexusu.
+
+**Pokračuješ cez súkromnú LAN?** Prejdi priamo na [3. Nainštaluj Nexus](#3-nainstaluj-nexus). Nasledujúce dve časti sa používajú pri voliteľnej správe cez SSH.
+
+## Vytvor si vlastný kľúč pre voliteľné SSH
+
+Pre prvé párovanie cez prehliadač otvor postup pre [serverovú VM](START-VM.html#4-otvor-nexus-na-nb-pc) alebo [Ubuntu na PC/NB](START-PC.html#4-otvor-nexus-na-nb-pc).
 
 Tento postup je spoločný pre Ubuntu na PC/NB aj pre Ubuntu vo VM. **SSH kľúč notebooku** je tvoj prístup ku konkrétnemu serveru. Má súkromnú časť, ktorou trezor podpíše prihlásenie, a verejnú časť, ktorú pridáš do Ubuntu. **Odtlačok servera** overuje opačný smer: podľa neho spoznáš, že sa pripájaš k správnemu Ubuntu. **Obnovovací kľúč trezoru Nexus** si vytvoríš osobitne po prvom vstupe. Tieto tri údaje si pomenuj podľa účelu.
 
@@ -118,19 +123,18 @@ V správe trezoru odvolaj podpisovacie právo strateného zariadenia. Z dôveryh
 
 Na vlastnom Windows otvor **Open-NexusVault.vbs**, keď panel **Trezor poverení** zobrazí **Čaká na vlastníka**. Sprievodca potrebuje Python s Tcl/Tk, GnuPG a OpenSSH. Zadaj overenú SSH adresu, vyber nový súkromný priečinok a v miestnom okne GnuPG zadaj heslo k novému kľúču. Vznikne chránená kľúčenka vlastníka a zašifrovaná obnovovacia obálka. Pred vložením prvého tajomstva odlož zálohu kľúča aj obálky na vlastné šifrované médium a vyskúšaj obnovu podľa [návodu k trezoru](VAULT.md). Stav **Pripravený** a úspešná skúška obnovy sú dve samostatné kontroly.
 
-## Spáruj notebook so svojím Ubuntu
+## Spáruj notebook so svojím Ubuntu cez SSH
 
 1. Ak verejný kľúč vlastníka nebol pridaný pri inštalácii, v konzole servera **pod osobným účtom vlastníka** spusti `mkdir -p -m 700 ~/.ssh`, potom `nano ~/.ssh/authorized_keys`. Pridaj celý verejný riadok zo súboru s príponou `.pub`, zachovaj pôvodné riadky, ulož cez Ctrl+O, Enter a ukonči Ctrl+X. Ak editor nano chýba, použi `sudo apt-get install nano`. Nastav `chmod 700 ~/.ssh` a `chmod 600 ~/.ssh/authorized_keys`.
-2. Na NB/PC otvor terminál a skontroluj `ssh -V`. Ak Windows príkaz nepozná, v Nastaveniach vyhľadaj Voliteľné súčasti a pridaj **OpenSSH Client**. Otvor nové okno PowerShellu. Ak názov servera ešte nie je dostupný cez DNS, použi jeho IP. Spusti `ssh -o HostKeyAlgorithms=ssh-ed25519 jana@nexus` s vlastným účtom a adresou. Pri prvom spojení porovnaj odtlačok s údajom priamo z konzoly. Over `whoami` a `hostname`, potom `exit`. Pri prístupe cez SSH alias používaj ten istý alias aj pri kopírovaní a spúšťači. Pred dvojklikom na spúšťač zadaj na Windows v PowerShelli `ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes jana@nexus whoami`. Musí sa vypísať tvoje meno bez výzvy na heslo servera. Pri chybe najprv odomkni SSH kľúč v osobnom správcovi a skontroluj používateľské meno, verejný kľúč aj adresu. Agent má vlastný autorizovaný prístup. [OpenSSH v Ubuntu](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
+2. Na NB/PC otvor terminál a skontroluj `ssh -V`. Ak Windows príkaz nepozná, v Nastaveniach vyhľadaj Voliteľné súčasti a pridaj **OpenSSH Client**. Otvor nové okno PowerShellu. Ak názov servera ešte nie je dostupný cez DNS, použi jeho IP. Spusti `ssh -o HostKeyAlgorithms=ssh-ed25519 jana@nexus` s vlastným účtom a adresou. Pri prvom spojení porovnaj odtlačok s údajom priamo z konzoly. Over `whoami` a `hostname`, potom `exit`. Pri prístupe cez SSH alias používaj ten istý alias aj pri kopírovaní a spúšťači. Pred prvým spustením SSH variantu zadaj na Windows v PowerShelli `ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes jana@nexus whoami`. Musí sa vypísať tvoje meno bez výzvy na heslo servera. Pri chybe najprv odomkni SSH kľúč v osobnom správcovi a skontroluj používateľské meno, verejný kľúč aj adresu. Agent má vlastný autorizovaný prístup. [OpenSSH v Ubuntu](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
 
 ## 3. Nainštaluj Nexus
 
-Rozbaľ dôveryhodný archív aj na svojom NB/PC. Na serveri treba Python 3, ktorý štandardná inštalácia Ubuntu Server obsahuje, a prístup k podpísaným balíkom Ubuntu. Na NB/PC otvor terminál v priečinku, kde sa nachádza samotný ZIP. V súkromnom pracovnom priečinku na NB/PC pomenuj svoju kópiu ZIP-u `nexus-foundation.zip`. Nasledujúce príkazy spúšťaj po jednom. V každom z nich nahraď `jana@nexus` svojím menom a adresou servera. Skopíruj archív a otvor spojenie.
+Na notebooku nechaj rozbalenú kópiu vydania so spúšťačom **Open-Nexus.vbs**. Ten istý overený ZIP ulož na Ubuntu do domovského priečinka vlastníka pod názvom `nexus-foundation.zip`. Vyber si dostupný spôsob prenosu.
 
-```text
-scp nexus-foundation.zip jana@nexus:~/
-ssh jana@nexus
-```
+- Pri distribúcii cez HTTPS môžeš súbor stiahnuť na Ubuntu z dôveryhodnej adresy konkrétneho vydania. V konzole spusti `read -r -p 'HTTPS adresa ZIP-u vydania: ' release_url`, vlož distribučnú adresu a potom spusti `curl --fail --location --proto '=https' --proto-redir '=https' --output ~/nexus-foundation.zip "$release_url"`. Pomocou `sha256sum ~/nexus-foundation.zip` porovnaj celý odtlačok s hodnotou, ktorú vydavateľ oznámil dôveryhodnou cestou.
+- Pri offline prenose použi schválené médium s overeným ZIP-om. Po jeho pripojení len na čítanie skopíruj súbor do domovského priečinka vlastníka a porovnaj odtlačok rovnakým spôsobom. Pri VM môže správca pripojiť virtuálne médium.
+- Ak už máš schválený prístup SSH, na notebooku v priečinku s archívom použi `scp nexus-foundation.zip jana@nexus:~/`. Nahraď meno a adresu svojimi údajmi.
 
 Teraz už píšeš do konzoly Ubuntu na serveri. Zadaj nasledujúce príkazy. Pri `sudo` zadávaš heslo svojho účtu Ubuntu. Počas písania hesla obrazovka nezobrazuje znaky.
 
@@ -138,45 +142,66 @@ Teraz už píšeš do konzoly Ubuntu na serveri. Zadaj nasledujúce príkazy. Pr
 python3 -m zipfile -e ~/nexus-foundation.zip ~/nexus-prvy-start
 cd ~/nexus-prvy-start
 bash setup-ubuntu.sh --check
-sudo bash setup-ubuntu.sh
+bash instalovat.sh
 ```
 
-Na čistej podporovanej inštalácii tento posledný príkaz zabezpečuje potrebné balíky, vyhradený účet služby, prístup vlastníka, inicializáciu registra MariaDB a službu systemd s automatickým štartom. MariaDB používa lokálny socket. Webová konzola počúva na slučkovej adrese servera. Po úspechu musí `systemctl is-active redimo-nexus` vrátiť `active`. Potom ukonči staré SSH spojenie cez `exit`; nové spojenie už použije nové členstvo vlastníka. Kontrolné súčty overujú obsah balíka. Distribučný podpis zostáva podmienkou verejného vydania.
+Pomocník `bash instalovat.sh` sa spúšťa pod tvojím bežným menom na miestnej konzole. Vyžiada si osobné potvrdenie pre `sudo bash setup-ubuntu.sh`. Po dokončení sa vráti k tvojmu účtu a môže rovno zobraziť jednorazový kód. Pri priamom spustení `sudo bash setup-ubuntu.sh` sa po inštalácii odhlás a znova osobne prihlás do Ubuntu.
+
+Inštalátor vytvorí vyhradený servisný účet, priradí vlastníctvo tvojmu osobnému účtu a spustí databázu aj služby. Na čistej inštalácii predvolene pripraví **HTTPS v súkromnej LAN**. Na dôveryhodnej konzole Ubuntu si odčítaj celý spojovací údaj v tvare `https://IP:8443/#sha256=…`. Použi skutočný výpis vrátane všetkých 64 znakov odtlačku. NB/PC musí mať spojenie so schválenou privátnou sieťou servera. Ak sa zobrazí viac možných sieťových rozhraní alebo inštalátor nevypíše potvrdenú adresu, skontroluj správnu privátnu adresu VM alebo PC so správcom.
+
+Ak vyžaduješ prevádzku iba cez lokálne rozhranie a vlastný SSH tunel, pri tejto inštalácii zvoľ **`sudo bash setup-ubuntu.sh --local-only`**. Pre túto voľbu použi nižšie uvedený postup SSH. Pri oboch možnostiach ostáva MariaDB na lokálnom sockete Ubuntu.
 
 ### Pred vstupom z notebooku
 
 Na Ubuntu zadaj `systemctl is-active mariadb redimo-nexus redimo-nexus-vault redimo-nexus-vector redimo-nexus-vector-gateway`. Očakávaj päť riadkov `active`. Ak niektorý chýba, poznač si názov služby a jej stav. Pri výpadku internetu môžeš po obnovení siete zopakovať pôvodný inštalačný príkaz z toho istého ZIP-u pod tým istým vlastníkom. Pri hlásení o inom vydaní alebo existujúcich údajoch sa vráť k overeniu cieľa a postupu zmeny.
 
-Trezor začína zapečatený. Po odsúhlasení vstupu rozbaľ v prvom rozhovore **Trezor poverení**. Keď vidíš **Čaká na vlastníka**, vo Windows otvor z rozbaleného priečinka **Open-NexusVault.vbs**. Vlastník si u seba vytvorí obnovovací kľúč a jeho chránenú zálohu. Tieto kroky urob pred ukladaním prvých tajomstiev. Postup vrátane odomknutia po reštarte je v [návode k miestnemu trezoru](VAULT.md). Počiatočný vektorový index je prázdny.
+Trezor začína zapečatený. Po odsúhlasení vstupu rozbaľ v prvom rozhovore **Trezor poverení**. Keď vidíš **Čaká na vlastníka**, vo Windows otvor z rozbaleného priečinka **Open-NexusVault.vbs**. Tento samostatný sprievodca trezorom na notebooku používa osobné SSH spojenie, GnuPG a Python podľa návodu k trezoru. Môžeš ho pripraviť po vstupe do konzoly. Vlastník si u seba vytvorí obnovovací kľúč a jeho chránenú zálohu. Tieto kroky urob pred ukladaním prvých tajomstiev. Postup vrátane odomknutia po reštarte je v [návode k miestnemu trezoru](VAULT.md). Počiatočný vektorový index je prázdny.
 
-Pri automatizovanom štarte z čistej serverovej konzoly môže správca použiť `bash setup-ubuntu.sh --owner MENO` pod účtom root. MENO nahradí existujúcim bežným používateľským účtom určeným vlastníkom. Príkaz na bežnej ručnej inštalácii zostáva `sudo bash setup-ubuntu.sh`.
+Pri automatizovanej inštalácii môže poverený agent použiť vlastné schválené správcovské spojenie cez SSH alebo konzolu hypervízora. Na čistom Ubuntu spustí `bash setup-ubuntu.sh --owner MENO` ako root, prípadne `sudo -n bash setup-ubuntu.sh --owner MENO` cez už poverený správcovský účet. MENO je osobný existujúci účet vlastníka. Opakovanie inštalácie overuje pôvodného vlastníka. Webová služba používa vlastný systémový účet. Osobné heslo Ubuntu sa v správe agentovi ani v rozhraní Nexusu nezadáva.
+
+### Inštalácia zo správcovského notebooku cez SSH
+
+Ak správca alebo poverený agent už má vlastný administrátorský SSH prístup do čistého Ubuntu 24.04, môže z notebooku nainštalovať Nexus na server pre určeného používateľa. Priprav skutočný osobný účet vlastníka v Ubuntu, dôveryhodný ZIP vydania a jeho SHA-256 získaný nezávisle od ZIP-u. Otvor PowerShell v rozbalenom vydaní na Windows. Použi vlastný účet správcu a známu privátnu IPv4 alebo už overený SSH alias s privátnou IPv4 v nastavení `HostName`. Odtlačok hostiteľa musí byť vopred overený v OpenSSH na notebooku. Pri aliasoch platia aj nastavenia portu, konkrétnej identity a SSH agenta.
+
+```powershell
+$release = Read-Host 'Cesta k overenému ZIP-u tohto vydania'
+$sha = Read-Host 'Očakávaný SHA-256 od vydavateľa'
+.\Install-NexusSsh.ps1 -Server nexus-lan -Admin spravca -Owner jana -Archive $release -Sha256 $sha -CheckOnly
+.\Install-NexusSsh.ps1 -Server nexus-lan -Admin spravca -Owner jana -Archive $release -Sha256 $sha
+```
+
+Nahraď `nexus-lan`, `spravca` a `jana` vlastnými údajmi. Prvý príkaz so spúšťačom skontroluje balík, potvrdený SSH server a vopred delegované oprávnenie root alebo `sudo -n`. Druhý prenesie overený balík do jednorazového priečinka, znova skontroluje jeho odtlačok a všetky súbory a spustí štandardný `setup-ubuntu.sh --owner`. Po kontrole živej služby vypíše verejný spojovací údaj a odovzdá ho spúšťaču pre Chrome. Pri vlastnom dôveryhodnom certifikáte otvorí potvrdenú HTTPS adresu. Pre automatizovanú prípravu bez otvorenia prehliadača uveď `-NoBrowser`. Samostatnú schválenú konfiguráciu OpenSSH možno zvoliť cez `-SshConfig`.
+
+Ak SSH odmietne identitu, hostiteľ sa zmenil alebo `sudo -n` chýba, správca najprv preverí vlastné existujúce oprávnenia. Pri prvom otvorení môže poverený správca spárovať prehliadač postupom v nasledujúcej časti. Osobný súhlas s rizikom a prihlásenie poskytovateľov vykoná vlastník v prehliadači.
 
 ## 4. Otvor Nexus na NB/PC
 
-**Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Prehliadač najprv ukáže stav pripojenia. Ak podpisovací agent žiada potvrdenie, over kľúč a povoľ ho osobne. Pri chybe otvor odkaz na návod k párovaniu a po oprave použi možnosť skúsiť znova v okne spúšťača. Po overení sa konzola otvorí v samostatnej karte. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Pri dvojkliku sa port vyberie automaticky. Ak chceš pevný port v rozsahu 1024–65535, spusti napríklad `wscript.exe .\Open-Nexus.vbs jana@nexus 49160`. Rovnaký alias a port znovu otvoria príslušný tunel. Pre spravované párovanie môže správca pripraviť samostatný profil napríklad v `%LOCALAPPDATA%\REDIMO\Nexus\ssh-config\nexus.conf`. Pre `nexus` aj `jana@nexus` ho spúšťač odovzdá OpenSSH cez `-F`. Nastavenie pre ostatné SSH spojenia ostáva samostatné. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
+### Prvé otvorenie, ak inštaláciu robí poverený agent
 
-**Ak karta Pripojenie oznámi, že server prijal verejný kľúč a podpis zlyhal**, notebook sa už dostal k správnemu účtu na serveri. Pri tímovom trezore oznám správcovi výsledok a verejný odtlačok kľúča. Správca overí, či Windows dokáže použiť ten istý kľúč na podpis. Keď podpis funguje, v okne spúšťača klikni na **Skúsiť znova**. Prehliadač otvorí súkromnú konzolu, v ktorej si môžeš prečítať a potvrdiť prvý súhlas.
+Agent použije správu servera, ktorú mu vlastník pridelil už na vytvorenie VM alebo na inštaláciu Ubuntu. Na novom serveri overí kanonický odtlačok ZIP-u, spustí štandardný inštalátor pre zvoleného osobného vlastníka a skontroluje verejný spojovací údaj. Na notebooku vlastníka otvorí toto vydanie v Chrome cez `Open-Nexus.vbs`. Verejný údaj môže preniesť cez overený správcovský kanál.
 
-Súčasťou serverovej inštalácie je lokálny Qdrant a viacjazyčný model na vyhľadávanie v schválenom textovom obsahu. Čistý index je prázdny. Overenie, príklady, oprávnenia a podporovaný rozsah uvádza [návod pre vektorovú databázu](VECTOR.md).
+Na obrazovke **Spárovanie cez správcu** vznikne žiadosť s číslom a odtlačkom. Agent prečíta oba údaje priamo z tejto konkrétnej karty na notebooku a porovná ich pri pridelení na správnej VM. V overenej správcovskej relácii na Ubuntu použije `sudo python3 -IB /opt/redimo-nexus/current/approve-first-device.py --request-id CISLO --fingerprint ODTLACOK`. Pri práci pod root vynechá sudo. Príkaz schvaľuje jediné zariadenie. Súkromnú časť kľúča vytvorí a použije prehliadač vo svojej pamäti. Nezatváraj ani neobnovuj kartu počas párovania. Ak päť minút uplynie, v tej istej karte vyžiadaj novú žiadosť a over oba nové údaje.
 
-Ak chceš na tomto počítači vždy otvárať Nexus v Google Chrome, v PowerShelli raz spusti `[Environment]::SetEnvironmentVariable("REDIMO_NEXUS_BROWSER","chrome","User")`. Táto voľba platí iba pre spúšťač Nexusu. Na obnovenie predvoleného prehliadača Windows použi rovnaký príkaz s hodnotou `$null` namiesto `"chrome"`.
+Po spárovaní sa karta sama prepne na **Pred vstupom do Nexusu**. Osobný súhlas a autorizáciu súkromného predplatného vykoná vlastník. Možnosť prvotného poverenia je dostupná počas prvých 24 hodín od vytvorenia novej databázy. Po prvom úspešnom pridelení alebo osobnom rozhodnutí sa možnosť prvotného poverenia uzavrie. Pracovná relácia prehliadača platí najviac osem hodín a po reštarte služby treba znovu overiť prístup. Pri neskoršom prihlásení môže vlastník použiť svoje osobné SSH spojenie alebo miestnu konzolu podľa nasledujúceho postupu.
 
-Nový spúšťač žiada ďalšie otvorenie konzoly cez pôvodné overené SSH spojenie. Po bežnom reštarte služby obnov otvorenú kartu. Pokiaľ jej platí pôvodná osemhodinová relácia a pôvodné SSH spojenie stále beží, môžeš pokračovať. Po výpadku siete spúšťač obnovuje tunel na rovnakom lokálnom porte. Ak potrebuje nový podpis, odomkni schválený kľúč vo svojom správcovi a klikni na **Skúsiť znova**. Pri explicitnom odpojení zanikne prístup kariet patriacich k tomuto spojeniu. Pri zastavení služby alebo vypnutí servera sa odstráni aj súkromná dočasná evidencia relácií.
+### Prvý vstup cez súkromnú LAN
 
-Ak Windows Script Host alebo firemná politika spustenie obmedzuje, použi schválený spôsob spúšťania alebo Python variant. Diagnostický režim spustíš v PowerShelli príkazom `.\Open-Nexus.ps1 jana@nexus`. V tomto režime Enter ukončí spojenie.
+1. **Na notebooku s Windows** dvakrát klikni na **Open-Nexus.vbs** v rozbalenom vydaní. Spusti ho bez parametrov. Otvorí Google Chrome. Do vstupného okna spojenia vlož celý údaj `https://IP:8443/#sha256=…` z konzoly Ubuntu a potvrď. Tento údaj je verejná adresa a odtlačok certifikátu servera. Pomocník ním overí druhú stranu a otvorí konzolu Nexus. Server bez pracovnej plochy sám prehliadač na notebooku neotvorí. Pomocníka spúšťaš na zariadení, na ktorom chceš pracovať.
+2. **Na Ubuntu sa prihlás ako vlastník inštalácie.** Ak už máš osobný SSH prístup z povolenej súkromnej siete, na notebooku otvor terminál, zadaj `ssh -t meno@server` a v prihlásenom termináli spusti `nexus-pripojit` bez `sudo`. Použi prístup, ktorý server už povoľuje pre tvoje konto, vrátane hesla alebo osobného kľúča. Pri inštalácii cez `--owner` použi uvedeného vlastníka. Druhou možnosťou je osobné prihlásenie na miestnej konzole Ubuntu. Pri použití pomocníka môžeš už mať kód na tej istej obrazovke. Pri ďalšom osobnom prihlásení na miestnej konzole Ubuntu ponúkne kód automaticky, ak ešte nemáš čakajúci kód alebo platnú reláciu. Pri VM použi obrazovku Ubuntu v Proxmoxe alebo jej nakonfigurovanú sériovú konzolu s osobným prihlásením. Pri fyzickom stroji použi jeho miestnu klávesnicu a obrazovku. Ak sa kód nezobrazil alebo potrebuješ nový, na tomto mieste zadaj **`nexus-pripojit`** ako svoj bežný používateľ. Zobrazí sa **26-znakový jednorazový kód** s platnosťou päť minút.
+3. **V Chrome na notebooku** nájdi obrazovku **Pripojiť tento prehliadač**. Do poľa **Jednorazový párovací kód** zadaj uvedených 26 znakov a zvoľ **Pripojiť prehliadač**. Kód zadávaj iba do tohto poľa. Ak vyprší alebo už bol použitý, vyžiadaj si v osobnom termináli vlastníka nový cez `nexus-pripojit`.
+4. Na obrazovke **Pred vstupom do Nexusu** si prečítaj upozornenie. Ak súhlasíš, osobne zvoľ **Odsúhlasiť riziko**. Výber **Odísť bez súhlasu** ponechá pracovné údaje zatvorené. Po prijatí otvor **Prvý rozhovor → Úvodné nastavenie** a pokračuj na [výber manažérov L0+, uzlov a spôsobu štartu](#5-vyber-manazerov-uzly-a-sposob-startu).
 
-**Linux, macOS alebo PC s Pythonom 3:** v rozbalenom priečinku spusti `python3 open-nexus.py jana@nexus` (vo Windows aj `py -3 open-nexus.py jana@nexus`).
+**Ak pomocník hlási iný odtlačok**, otvor dôveryhodnú konzolu pôvodného Ubuntu a over aktuálny spojovací údaj. Pri dočasnom certifikáte ho po reštarte môže byť potrebné zadať znova. Pri výstrahe prehliadača o nedôveryhodnom certifikáte ukonči pokus. Použi spojovací údaj overený pomocníkom alebo správcom nasadený dôveryhodný certifikát.
 
-Spúšťač vytvorí tunel, vyžiada krátkodobý jednorazový vstup a otvorí predvolený prehliadač. Prihlásenie do SSH vykoná vlastník. Pri použití Python variantu ponechaj terminál otvorený počas práce a spojenie ukonči klávesom Enter. Novým spustením sa dostaneš k tým istým dátam. Právo na vydanie vstupu má účet, ktorému správca udelil členstvo v skupine vlastníkov. Táto verzia identifikuje účet cez SSH. Samostatná evidencia a odvolanie konkrétnych NB/PC bude súčasťou plného párovania.
+**Vlastný dôveryhodný certifikát.** Správca môže pre súkromnú LAN nastaviť certifikát vystavený presne pre meno alebo IP adresu servera, verejný reťazec certifikátov a odkaz na súkromný TLS kľúč v lokálnom trezore. Notebook musí dôverovať vydávajúcej autorite. Pri konfigurácii použije správca nástroj `/opt/redimo-nexus/current/lan_tls_setup.py` s voľbami `configure IP SIET/CIDR --hostname MENO --cert VEREJNY-RETAZEC.pem --key-ref ODKAZ-V-TREZORE`. Zástupné hodnoty nahradí údajmi svojej siete. Po povolenom reštarte služby overí živú adresu a odtlačok cez `sudo python3 /opt/redimo-nexus/current/lan_tls_setup.py status`. Na notebooku potom otvor v prehliadači priamo potvrdenú adresu `https://MENO:8443/` podľa certifikátu. Po overení spojenia pokračuj osobným kódom z kroku 2. Pri zatvorení pracovnej karty reláciu znovu otvor podľa stavu prístupu. Tlačidlom **Odpojiť prehliadač** ukončíš jeho vlastnícku reláciu.
 
-**Keď sa stránka neotvorí:** v konzole Ubuntu skontroluj `systemctl is-active redimo-nexus.service`. Potom spusti `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18745/start`. Očakávaj `200` pre požiadavku **GET**. Konzola na **HEAD** (napr. `curl -I`) odpovedá `501`, čo samo osebe neznamená výpadok. Adresa 127.0.0.1 vždy označuje zariadenie, na ktorom príkaz beží. Na notebooku pri otvorenom tuneli použi port z adresného riadka prehliadača. V PowerShelli ho over takto:
+### Voliteľná správa cez SSH
 
-```powershell
-$nexusPort = [int](Read-Host 'Číslo lokálneho portu z adresného riadka')
-curl.exe -sS -o NUL -w "%{http_code}\n" "http://127.0.0.1:$nexusPort/start"
-```
+Ak si zvolil `--local-only` alebo už máš schválený SSH prístup, odomkni vlastný kľúč na notebooku podľa [návodu k SSH](KLUCE.html). Vo Windows v priečinku distribúcie spusti `wscript.exe .\Open-Nexus.vbs jana@nexus`. Použi skutočný účet a adresu servera. Pri inom systéme s Pythonom 3 použi `python3 open-nexus.py jana@nexus`. Spúšťač zaistí tunel, vyžiada si jednorazový vstup a otvorí prehliadač. Pri tejto ceste potvrdzuješ podpis osobného SSH kľúča. Pri verzii s Pythonom nechaj terminál otvorený a po práci spojenie ukonči klávesom Enter.
 
-Ak server vráti 200 a notebook sa nepripojí, skontroluj bežiaci spúšťač a zopakuj SSH prihlásenie pre ten istý alias. Ak aj notebook vráti 200, tunel sprístupnil verejnú príručku. Prístup vlastníka over otvorením konzoly cez spúšťač a vlastným rozhodnutím na obrazovke súhlasu. Pri žiadosti o pomoc stačí výsledok jednotlivých krokov a kód chyby. Úplnú adresu s lístkom, interné názvy a adresy zariadení či podrobnosti tímového trezoru nechaj v súkromnom prostredí.
+Pre už schválený SSH profil Windows podporuje samostatný súbor `%LOCALAPPDATA%\REDIMO\Nexus\ssh-config\nexus.conf`. Voliteľný pevný lokálny port zadáš napríklad cez `wscript.exe .\Open-Nexus.vbs jana@nexus 49160`. Stav tunela nájdeš pri hodinách pod **REDIMO Nexus**. Pravým tlačidlom otvor **Otvoriť konzolu** alebo **Odpojiť Nexus**. Pri chybe podpisovania over trezor, účet a odtlačok SSH servera. V spravovanom prostredí použi firemne schválený spôsob spustenia.
+
+**Kontrola služby na serveri.** `systemctl is-active redimo-nexus.service` má vrátiť `active`. Požiadavka `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18745/start` na Ubuntu overí lokálnu príručku výsledkom `200`. Dostupnosť LAN a vlastníckeho vstupu overíš až z notebooku cez kroky 1 až 4. Detaily lokálneho textového vyhľadávania sú v [návode k vektorovej databáze](VECTOR.md).
 
 V hlavičke otvor ponuku **SK** a zvoľ jazyk konzoly. Vedľa nej je prepínač vzhľadu. Názvy vlastných projektov, správy a odpovede agentov ostanú v jazyku autora. Prejdi myšou nad zvonček a pod ikonou sa otvorí náhľad upozornení. Kliknutím alebo klávesom Enter ho necháš otvorený. Zavri ho klávesom Esc, tlačidlom **Zavrieť upozornenia** alebo kliknutím mimo neho. V pôvodnom formulári môžeš hneď pokračovať s rovnakými hodnotami. Upozornenie **Jeden uzol** môžeš označiť ako prečítané. Jeho farba a aktívny stav ostanú, kým Nexus neoverí ďalší samostatný aktívny uzol.
 
@@ -258,7 +283,7 @@ Vo vlákne **Koordinácia ekosystému** napíš krátku správu a klikni na **Od
 |---|---|
 | SSH nepozná server alebo sa zmenil odtlačok | Porovnaj adresu a odtlačok cez konzolu správneho stroja. Po zmene servera nech jeho identitu potvrdí vlastník. |
 | Existujúca schéma alebo kolízia systémového účtu | Zastav inicializáciu, zisti vlastníka existujúcich údajov a vyber čistú inštanciu alebo plán riadenej migrácie. |
-| Účet nemôže získať jednorazový vstup | Prihlás sa novým SSH spojením. Over `id`, členstvo v `nexus-owners` a stav služby. |
+| Konzola Ubuntu nevydala jednorazový kód | Prihlás sa osobne pod pôvodným účtom vlastníka na miestnej konzole alebo cez interaktívne SSH z povolenej siete. Po inštalácii obnov prihlásenie, over meno cez `whoami` a spusti `nexus-pripojit`. |
 | Databáza dočasne nedostupná | Správca overí `systemctl status mariadb redimo-nexus`. Po obnovení DB zopakuj pôvodnú požiadavku. |
 | Poskytovateľ odmieta prístup | Skontroluj zvolený účet, oprávnenia, model, región a kredit. Ak prihlásenie cez ChatGPT zlyhá alebo kód vyprší, zvoľ znova **Prihlásiť cez ChatGPT** a na stránke OpenAI potvrď nový kód. |
 

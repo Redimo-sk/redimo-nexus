@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Single-use owner tickets. Resumable sessions stay bound to the signed SSH process."""
+from first_device import DeviceError
 import errno
 import fcntl
 import hashlib
@@ -50,7 +51,7 @@ def tmpfs(path):
 
 
 class OwnerAccess:
-    def __init__(self, path):
+    def __init__(self, path, browser=None, first_device=None):
         self.path = Path(path)
         self.tickets = {}
         self.sessions = {}
@@ -76,6 +77,23 @@ class OwnerAccess:
                     mode = self.rfile.readline(24)
                 except (TimeoutError,OSError):
                     mode = b""
+                if mode == b"FIRST_DEVICE_LOOKUP\n":
+                    if uid != 0 or first_device is None:
+                        return
+                    try:
+                        rid,fp = self.rfile.readline(104).decode("ascii").strip().split(" ")
+                        result = first_device.lookup(rid,fp)
+                        self.wfile.write(json.dumps(result).encode("ascii")+b"\n")
+                    except (OSError,ValueError,TimeoutError,DeviceError):
+                        return
+                    return
+                if mode in (b"BROWSER_ISSUE\n", b"BROWSER_REVOKE\n", b"BROWSER_OFFER\n"):
+                    actor = process_identity(pid)
+                    if browser and actor and actor[0] == uid and access.allowed(actor):
+                        result = browser.console_action(mode, pid, uid)
+                        if result and process_identity(pid) == actor:
+                            self.wfile.write((result + "\n").encode("ascii"))
+                    return
                 if mode not in (b"",b"SESSION\n"):
                     return
                 actor=process_identity(pid) if mode else [uid,0,0]

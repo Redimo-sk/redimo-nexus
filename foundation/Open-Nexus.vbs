@@ -7,6 +7,9 @@ Set shell = CreateObject("WScript.Shell")
 folder = fs.GetParentFolderName(WScript.ScriptFullName)
 executable = shell.ExpandEnvironmentStrings("%SystemRoot%") & "\System32\WindowsPowerShell\v1.0\powershell.exe"
 command = Quote(executable) & " -NoProfile -STA -WindowStyle Hidden -File " & Quote(fs.BuildPath(folder, "Open-Nexus.ps1")) & " -Desktop"
+If WScript.Arguments.Count = 0 Then
+    command = Quote(executable) & " -NoProfile -STA -WindowStyle Hidden -File " & Quote(fs.BuildPath(folder, "Open-NexusLan.ps1"))
+End If
 If WScript.Arguments.Count > 2 Then WScript.Quit 2
 If WScript.Arguments.Count >= 1 Then
     server = WScript.Arguments(0)

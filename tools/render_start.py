@@ -120,6 +120,16 @@ def render(files):
               '<p data-connect-detail>Otvor Open-Nexus.vbs v rozbalenom priečinku.</p></section>'
               '<p><a href="KLUCE.html" target="_blank" rel="noopener">Kľúče a párovanie notebooku</a></p>')
     products["PRIPOJENIE.html"] = shell_page(files, "Pripojenie", status)
+    lan_form = (
+        '<h1><span class="rd-kristal">Otvor svoj Nexus</span></h1>'
+        '<p><span class="rd-text-underlay">Po dokončení inštalácie Ubuntu zobrazí spojovací údaj. '
+        'Skopíruj celý riadok začínajúci https:// z konzoly svojho servera.</span></p>'
+        '<form action="/connect" method="post"><label for="lan-profile">Spojovací údaj zo servera</label> '
+        '<input id="lan-profile" name="profile" type="text" required maxlength="200" '
+        'autocomplete="off" autocapitalize="off" spellcheck="false"> '
+        '<button class="rd-btn" type="submit">Otvoriť Nexus</button></form>'
+        '<p><a href="START.html">Návod pre PC, notebook a VM</a></p>')
+    products["LAN.html"] = shell_page(files, "Prvé pripojenie", lan_form)
     products["guide-studio.css"] = shell_styles(files)
     return products
 

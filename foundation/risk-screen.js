@@ -10,7 +10,8 @@ async function consentCall(data){
     body:data?JSON.stringify(data):undefined});
   if(!res.ok){
     if(res.status===409)throw Object.assign(Error('Rozhodnutie alebo znenie sa medzičasom zmenilo.'),{stale:true});
-    throw Error(res.status===403?'Otvor konzolu cez prístup pôvodného vlastníka.':'Súhlas sa nepodarilo overiť. Konzola ostáva zatvorená.');
+    if(res.status===403)throw Object.assign(Error(),{ownerExpired:true});
+    throw Error('Súhlas sa nepodarilo overiť. Konzola ostáva zatvorená.');
   }
   return res.json();
 }
@@ -47,9 +48,22 @@ async function verifyRisk(){
     document.querySelector('#risk-details').hidden=false;
     riskActions.hidden=false;
     if(opening)document.querySelector('#risk-title').focus();
-  }catch(e){if(stamp===riskCheck)lockScreen(e.message);}
+  }catch(e){
+    if(stamp!==riskCheck)return;
+    if(e.ownerExpired){
+      token='';sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');riskState=null;
+      // A stale workspace belongs to the previous authorized session.
+      if(workspacePromise){location.replace('/');return;}
+      await showBrowserPair(true);
+    }else lockScreen(e.message);
+  }
 }
 function leaveRisk(){
+      if(sessionStorage.getItem('nx-browser-session')==='1' && token){
+        void fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
+          redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'}).catch(()=>{});
+      }
+      sessionStorage.removeItem('nx-browser-session');
       leftRisk=true;token='';sessionStorage.removeItem('access');
       riskText.replaceChildren();riskVersion.textContent='';
       lockScreen('Odišiel si bez súhlasu. Ak sa budeš chcieť vrátiť, otvor konzolu znova cez svoj spúšťač.');

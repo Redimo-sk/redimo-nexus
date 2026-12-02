@@ -49,6 +49,21 @@
   </div>
 </redimo-optics>
 <!-- nexus:page -->
+<article id="browser-pair-screen" class="nx-reading" aria-labelledby="pair-title" hidden>
+<h1 id="pair-title" tabindex="-1"><span class="rd-kristal">Pripojiť tento prehliadač</span></h1>
+<p><span id="pair-status" class="rd-text-underlay" role="status" aria-live="polite"></span></p>
+<form id="browser-pair-form" method="post" autocomplete="off" hidden>
+<label for="pair-proof"><span class="rd-text-underlay">Jednorazový párovací kód</span></label>
+<input id="pair-proof" type="password" maxlength="26" minlength="26" pattern="[A-Za-z2-7]{26}" autocapitalize="none" spellcheck="false" autocomplete="off" required>
+<button class="rd-btn" type="submit">Pripojiť prehliadač</button>
+</form>
+<section id="device-pair" hidden><h2><span class="rd-kristal">Spárovanie cez správcu</span></h2>
+<p role="status" aria-live="polite"></p>
+<dl hidden><dt>Číslo žiadosti</dt><dd data-request></dd><dt>Odtlačok verejného kľúča prehliadača (SHA-256)</dt><dd data-fingerprint></dd></dl>
+<button type="button" class="rd-btn rd-btn--secondary" hidden>Vytvoriť novú žiadosť</button></section>
+<button class="rd-btn rd-btn--secondary" type="button" id="pair-retry" hidden>Overiť pripojenie znova</button>
+<p><a href="/KLUCE.html" class="rd-text-underlay">Kľúče a párovanie</a></p>
+</article>
 <article id="risk-screen" class="nx-reading" lang="sk" translate="no" data-user-content aria-labelledby="risk-title">
 <h1 id="risk-title" tabindex="-1"><span class="rd-kristal">Pred vstupom do Nexusu</span></h1>
 <p role="status"><span id="risk-progress" class="rd-text-underlay">Overuje sa prístup vlastníka…</span></p>
@@ -79,7 +94,7 @@
 <script src="/setup-flow.js"></script>
 <script src="/onboarding.js"></script>
 <script src="/composer.js"></script><script src="/chat-message.js"></script><script src="/first-chat.js"></script>
-<script src="/risk-screen.js"></script><script src="/app.js"></script><script src="/notifications.js"></script>
+<script src="/risk-screen.js"></script><script src="/browser-device.js"></script><script src="/app.js"></script><script src="/notifications.js"></script>
 <script src="/site-locale.js" type="module"></script><script src="/theme-toggle.js" type="module"></script><script src="/site-motion.js" type="module"></script><script src="/site-tilt.js" type="module"></script><script src="/site-music.js" type="module"></script><script src="/site-light.js" type="module"></script><script src="/console-locale.js" type="module"></script><script type="module" src="/header-offers.js"></script><!-- /nexus:scripts -->
 </body>
 </html>

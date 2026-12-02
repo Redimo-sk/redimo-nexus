@@ -26,6 +26,20 @@ function field(form, label, name, options) {
 }
 async function request(path,data) {
   const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
+  if(response.status===502 && response.headers.get('X-Nexus-Reconnect')==='1'
+      && location.hostname==='127.0.0.1'){
+    if(!document.getElementById('nx-reconnect')){
+      const notice=document.createElement('p');
+      notice.id='nx-reconnect';
+      notice.setAttribute('role','alert');
+      const link=add(notice,'a','Obnoviť stav');
+      link.href='/_nexus/reconnect';
+      link.target='_blank';
+      link.rel='noopener';
+      statusBox.before(notice);
+    }
+    throw Error('Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.');
+  }
   if(path==='/vector-documents' && response.status===422){
     const why=(await response.json()).error;
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
@@ -174,12 +188,83 @@ function openItem(id){
     const [form,submit]=formFor('link',{id},'Prepojiť'); field(form,'Súvisiaci záznam','target',options);submit();
   }
 }
+const pairScreen=document.querySelector('#browser-pair-screen');
+const pairForm=document.querySelector('#browser-pair-form');
+const pairProof=document.querySelector('#pair-proof');
+const pairStatus=document.querySelector('#pair-status');
+const pairRetry=document.querySelector('#pair-retry');
+let checkingPair=false;
+
+function allowPairOrigin(){
+  return window.isSecureContext && (location.protocol==='https:' ||
+    (location.protocol==='http:' && location.hostname==='127.0.0.1'));
+}
+const devicePair = setupDevicePairing(finishBrowserPair);
+async function finishBrowserPair(session) {
+  if(typeof session!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(session)) throw Error();
+  devicePair.hide();
+  token=session;sessionStorage.setItem('access',token);sessionStorage.setItem('nx-browser-session','1');
+  pairScreen.hidden=true;document.querySelector('#risk-screen').hidden=false;
+  checkingPair=false;
+  await verifyRisk();
+}
+async function showBrowserPair(expired=false){
+  if(checkingPair)return;
+  checkingPair=true;
+  const opening=pairScreen.hidden;
+  document.body.setAttribute('data-risk-pending','');
+  document.querySelector('#risk-screen').hidden=true;
+  pairScreen.hidden=false;
+  document.querySelectorAll('body > .skip, header a.rd-header__logo').forEach(a=>a.setAttribute('href','#pair-title'));
+  if(opening)document.querySelector('#pair-title').focus();
+  pairForm.hidden=true;pairProof.value='';pairRetry.hidden=true;
+  pairStatus.textContent='Overuje sa pripojenie…';
+  let usable=false;
+  try{
+    if(allowPairOrigin()){
+      const res=await fetch('/browser/status',{cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
+      const state=res.ok && await res.json();
+      usable=state.available===true && state.transport==='https';
+    }
+    pairStatus.textContent=usable ? (expired?'Prístup vypršal. Zadaj nový kód z konzoly svojho servera.':'Zadaj kód z konzoly svojho servera Nexus.') :
+      'Otvor overenú adresu Nexusu alebo použi spúšťač SSH.';
+  }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}
+  finally{checkingPair=false;pairForm.hidden=!usable;pairRetry.hidden=usable;devicePair.show(usable);}
+}
+pairRetry.onclick=()=>showBrowserPair();
+pairForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(checkingPair || pairForm.hidden || !allowPairOrigin())return;
+  const proof=pairProof.value.trim().toUpperCase();
+  if(!proof){pairProof.focus();return;}
+  devicePair.hide();
+  checkingPair=true;pairProof.value='';pairForm.querySelector('button').disabled=true;
+  try{
+    const response=await fetch('/browser/pair',{method:'POST',headers:{'Content-Type':'application/json'},
+      cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',body:JSON.stringify({code:proof})});
+    if(!response.ok){
+      const error=(await response.json().catch(()=>({}))).error;
+      if(response.status===410)pairStatus.textContent='Platnosť kódu vypršala. Vytvor nový kód na serveri.';
+      else if(response.status===429)pairStatus.textContent='Príliš veľa pokusov. Počkaj a skús znova.';
+      else if(response.status===403 && error==='untrusted_transport'){
+        pairStatus.textContent='Otvor overenú adresu Nexusu alebo použi spúšťač SSH.';
+        pairForm.hidden=true;pairRetry.hidden=false;
+      }else if(response.status===403)pairStatus.textContent='Kód je neplatný alebo už použitý. Zadaj nový kód.';
+      else pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';
+      return;
+    }
+    const result=await response.json();
+    await finishBrowserPair(result.session);
+  }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}
+  finally{checkingPair=false;pairForm.querySelector('button').disabled=false;if(!pairScreen.hidden && !pairForm.hidden){pairProof.focus();devicePair.show(true);}}
+});
 async function start(){
   if(fragment.startsWith('ticket=')){
     const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':fragment.slice(7)}});
-    if(!response.ok)throw Error('Prístup vypršal. Otvor Nexus z NB/PC znova.');
-    token=(await response.json()).session;
-  } else if(/^[A-Za-z0-9_-]{43}$/.test(fragment))token=fragment;
+    if(!response.ok && !token){await showBrowserPair(true);return;}
+    if(response.ok){token=(await response.json()).session;sessionStorage.removeItem('nx-browser-session');}
+  } else if(/^[A-Za-z0-9_-]{43}$/.test(fragment)){token=fragment;sessionStorage.removeItem('nx-browser-session');}
+  if(!token){await showBrowserPair();return;}
   sessionStorage.setItem('access',token);
   await verifyRisk();
 }
@@ -212,6 +297,18 @@ async function openWorkspace(){
     title('Výsledky hľadania');const q=e.target.value.toLocaleLowerCase();
     for(const i of db.item.filter(i=>(i.name+' '+i.detail).toLocaleLowerCase().includes(q)))itemLink(i);
   };
+  if(sessionStorage.getItem('nx-browser-session')==='1'){
+    const logout=button(document.querySelector('.sidebar'),'Odpojiť prehliadač',async()=>{
+      logout.disabled=true;
+      try{
+        const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
+          redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'});
+        if(!result.ok && result.status!==403)throw Error();
+        sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');
+        location.replace('/');
+      }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
+    });
+  }
   openItem(db.first ?? 2);
 }
 start().catch(e=>lockScreen(e.message));

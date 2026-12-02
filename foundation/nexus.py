@@ -5,6 +5,8 @@
 from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
 import vault_health
 from owner_access import OwnerAccess
+from browser_owner import BrowserSessions
+from first_device import FirstDevice
 from notifications import Notifications
 from chat_goal import ChatGoal, GoalSchemaUnavailable
 from owner_setup import OwnerSetup, SetupConflict, SetupSchemaUnavailable
@@ -129,6 +131,22 @@ def main():
     notifications = Notifications(store, db, onboarding)
     catalog = design_catalog.Catalog(store,db)
     consent = risk_consent.Consent(SOURCE / 'START.md',store,db)
+    def installed_owner(uid):
+        try:
+            consent.snapshot(risk_consent.unix_actor(uid))
+            return True
+        except (risk_consent.RiskOwnerRequired, DatabaseUnavailable, InactiveOwner, OSError, ValueError):
+            return False
+    def device_binding(uid,instance):
+        try:
+            with store.cursor() as cur:
+                cur.execute("SELECT instance_id FROM risk_console_binding WHERE BINARY principal=BINARY %s",
+                            (risk_consent.unix_actor(uid),))
+                return (cur.fetchone() or {}).get("instance_id")==instance
+        except (DatabaseUnavailable,InactiveOwner,risk_consent.RiskOwnerRequired,OSError):
+            return False
+    browser_sessions = BrowserSessions(installed_owner,device_binding)
+    first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)
     # Expose only shipped UI resources. Source archive contents use their separate route.
@@ -159,13 +177,21 @@ def main():
             self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(body)
+        def https(self):
+            return getattr(self.server, "nexus_https", False)
+        def owner_uid(self):
+            authority = browser_sessions if self.https() else access
+            return authority.uid(self.headers.get("X-Nexus-Key", "")) if authority else None
         def local_host(self):
+            if self.https():
+                # lan_tls validates Host, Origin and source network before dispatch.
+                return True
             if access:
                 return re.fullmatch(r"127[.]0[.]0[.]1:[0-9]{1,5}",self.headers.get("Host","")) is not None
             return self.headers.get("Host")==host
         def permitted(self):
             if access:
-                return self.local_host() and access.valid(self.headers.get("X-Nexus-Key",""))
+                return self.local_host() and self.owner_uid() is not None
             return self.headers.get("Host")==host and secrets.compare_digest(
                 self.headers.get("X-Nexus-Key","").encode(),key.encode())
         def guard_owner(self, method):
@@ -175,11 +201,48 @@ def main():
             path=self.path.partition("?")[0]
             if method=="GET" and (path in files or self.path in ("/source", "/guide-source.html")):
                 return False
+            if self.path.startswith("/browser/"):
+                if not self.https() or not access:
+                    self.respond(403, b"{}")
+                elif self.path == "/browser/status" and method == "GET":
+                    self.respond(200, b'{"available":true,"transport":"https"}')
+                elif self.path in ("/browser/device/request","/browser/device/claim") and method == "POST" and first_device:
+                    try:
+                        first_device.http(self)
+                    except (DatabaseUnavailable,InactiveOwner):
+                        self.respond(503,b'{"error":"device_enrollment_unavailable"}')
+                elif self.path == "/browser/pair" and method == "POST":
+                    try:
+                        sizes = self.headers.get_all("Content-Length", [])
+                        if len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= 128:
+                            raise ValueError()
+                        if self.headers.get_content_type() != "application/json" or "Transfer-Encoding" in self.headers:
+                            raise ValueError()
+                        data = json.loads(self.rfile.read(int(sizes[0])))
+                        if not isinstance(data, dict) or set(data) != {"code"}:
+                            raise ValueError()
+                        token = browser_sessions.exchange(data["code"])
+                    except (ValueError, RecursionError, UnicodeError):
+                        self.respond(400, b"{}")
+                        return True
+                    if token:
+                        self.respond(200, json.dumps({"session":token}).encode())
+                    else:
+                        self.respond(403, b'{"error":"pairing_denied"}')
+                elif self.path == "/browser/logout" and method == "POST":
+                    revoked = browser_sessions.uid(self.headers.get("X-Nexus-Key", ""), revoke=True)
+                    self.respond(200 if revoked is not None else 403, b"{}")
+                else:
+                    self.respond(404, b"{}")
+                return True
+            if self.https() and self.path == "/pair":
+                self.respond(403, b"{}")
+                return True
             if method=="POST" and self.path=="/pair":
                 return False
             try:
                 if access:
-                    uid=access.uid(self.headers.get("X-Nexus-Key",""))
+                    uid=self.owner_uid()
                     actor=risk_consent.unix_actor(uid) if uid is not None else None
                 else:
                     actor=local_principal if self.permitted() else None
@@ -436,11 +499,13 @@ def main():
         host="127.0.0.1:"+str(server.server_port)
         url="http://"+host+"/#"+key
         if args.owner_socket:
-            access=OwnerAccess(args.owner_socket)
+            access=OwnerAccess(args.owner_socket, browser_sessions, first_device)
         elif args.no_browser or not webbrowser.open(url):
             print("Otvor lokálne v prehliadači:",url,flush=True)
         try:
-            server.serve_forever()
+            import lan_tls
+            with lan_tls.listener(Handler, enabled=bool(access)):
+                server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:

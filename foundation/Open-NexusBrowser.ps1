@@ -8,9 +8,9 @@ function Test-OwnerTunnel([int]$TunnelPort,[Diagnostics.Process]$TunnelProcess) 
     return $listeners.Count -eq 1 -and $listeners[0].OwningProcess -eq $TunnelProcess.Id -and !$TunnelProcess.HasExited
 }
 
-function Open-NexusPage([string]$Url) {
+function Open-NexusPage([string]$Url, [switch]$UseChrome) {
     Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
-    if ([Environment]::GetEnvironmentVariable('REDIMO_NEXUS_BROWSER','User') -eq 'chrome') {
+    if ($UseChrome -or [Environment]::GetEnvironmentVariable('REDIMO_NEXUS_BROWSER','User') -eq 'chrome') {
         $chrome = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) |
             Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Google/Chrome/Application/chrome.exe' } |
             Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
