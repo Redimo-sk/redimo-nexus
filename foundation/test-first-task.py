@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Disposable MariaDB only. Run as the console OS account: python3 test-first-task.py DB_SOCKET."""
+import json
+from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import time
+import uuid
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from unittest.mock import patch
+
+
+def server(db_socket, ticket_socket, port, calls, slow):
+    import claude_adapter
+    import codex_adapter
+    import nexus
+    from onboarding import BRIEF
+
+    def synthetic_api(path, key, payload=None):
+        assert key == "synthetic-local-fixture"
+        if path.startswith("/v1/models/"):
+            return {"type": "model", "id": "claude-fixture"}
+        assert path == "/v1/messages" and payload["messages"] == [{"role": "user", "content": BRIEF}]
+        assert "tools" not in payload
+        with calls.open("a") as out:
+            out.write("delivered\n")
+        if slow:
+            time.sleep(60)
+        return {"type": "message", "stop_reason": "end_turn", "content": [
+            {"type": "text", "text": "Testovací plán. Ktorú agendu pripravíme ako prvú?"}
+        ]}
+
+    sys.argv = ["nexus", "--mariadb-socket", db_socket, "--owner-socket", str(ticket_socket),
+                "--port", str(port)]
+    with patch.object(claude_adapter, "_api", synthetic_api), patch.object(codex_adapter, "login_state", return_value="idle"):
+        nexus.main()
+
+
+def test(db_socket, work):
+    calls = work / "calls"
+    opener = build_opener(ProxyHandler({}))
+    children = []
+    token = ""
+    url = ""
+
+    def api(path, body=None, key=None, expected=200):
+        data = json.dumps(body).encode() if body is not None else None
+        req = Request(url + path, data=data, headers={
+            "X-Nexus-Key": token if key is None else key, "Content-Type": "application/json"})
+        try:
+            with opener.open(req, timeout=5) as res:
+                status, result = res.status, json.load(res)
+        except HTTPError as err:
+            status, result = err.code, json.load(err)
+        assert status in (expected if isinstance(expected, tuple) else (expected,)), (path, status, expected, result)
+        return result
+
+    def launch(slow):
+        nonlocal url
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        ticket_socket = work / f"owner-{len(children)}.sock"
+        proc = multiprocessing.Process(target=server, args=(db_socket, ticket_socket, port, calls, slow))
+        children.append(proc)
+        proc.start()
+        for _ in range(100):
+            if ticket_socket.exists():
+                break
+            assert proc.is_alive()
+            time.sleep(.05)
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.settimeout(4)
+            channel.connect(str(ticket_socket))
+            with channel.makefile("r") as stream:
+                ticket = stream.readline(100).strip()
+        url = f"http://127.0.0.1:{port}"
+        session = api("/pair", {}, ticket)["session"]
+        api("/pair", {}, ticket, 403)
+        return proc, session
+
+    try:
+        proc, token = launch(True)
+        connect = {"provider": "claude", "action": "connect", "credential": "synthetic-local-fixture",
+                   "model": "claude-fixture", "api_consent": True}
+        rid, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
+        assignment = {"provider": "claude", "action": "assign", "request_id": rid, "send_brief": True}
+        def choice(revision,step,value,expected=200):
+            body = dict(request_id=str(uuid.uuid4()),expected_revision=revision,step=step,value=value)
+            result = api("/setup",body,expected=expected)
+            return body,result
+
+        api("/setup", key="wrong", expected=403)
+        fresh = api("/setup")
+        assert fresh["revision"]==0 and fresh["ready_providers"]==[] and fresh["verified_nodes"] is None
+        assert all(fresh[key] is None for key in ("managers_target","nodes_target","path"))
+        assert set(fresh["provider_states"].values())=={"disconnected"}
+        choice(0,"path","migration",409)
+        choice(0,"nodes",1,409)
+        choice(0,"managers",True,400)
+        initial,planned = choice(0,"managers",3)
+        assert planned["ready_providers"]==[] and planned["managers_target"]==3
+        choice(0,"managers",2,409)
+        choice(1,"path","migration",409)
+        choice(1,"nodes",3)
+        choice(2,"path","new")
+        assert api("/setup",initial)["saved_revision"]==1
+        api("/setup",dict(initial,value=1),expected=409)
+        assert api("/setup")["verified_nodes"] is None
+        api("/onboarding", key="wrong", expected=403)
+        api("/provider", connect, "wrong", 403)
+        api("/provider", assignment, expected=400)
+        api("/provider", dict(connect, api_consent=False), expected=400)
+        assert api("/provider", connect)["ready"]
+        assert api("/setup")["ready_providers"]==["claude"]
+        api("/provider", assignment, expected=409)
+        assert not calls.exists() and not api("/onboarding")["attempts"]
+        choice(3,"managers",1)
+        choice(4,"nodes",1)
+        choice(5,"path","migration")
+        api("/provider", dict(assignment, send_brief=False), expected=400)
+        assert api("/provider", assignment)["request_id"] == rid
+        for _ in range(100):
+            if calls.exists() and calls.read_text().splitlines() == ['delivered']:
+                break
+            time.sleep(.05)
+        assert calls.read_text().splitlines() == ["delivered"]
+        assert api("/onboarding")["attempts"][0]["status"] == "sending"
+        proc.terminate()
+        proc.join(5)
+        previous = token
+        _, token = launch(False)
+        api("/onboarding", key=previous, expected=403)
+        assert api("/state")["onboarding"]
+        assert api("/onboarding")["attempts"][0]["status"] == "uncertain"
+        assert not api("/provider", {"action": "status", "provider": "claude"})["ready"]
+        choice(6,"path","new")
+        assert api("/provider", assignment)["request_id"] == rid
+        assert api("/provider", connect)["ready"]
+        retry = dict(assignment, request_id=retry_id)
+        api("/provider", retry, expected=400)
+        retry["retry_of"] = rid
+        api("/provider", retry, expected=409)
+        choice(7,"path","migration")
+        api("/provider", retry)
+        for _ in range(100):
+            results = api("/onboarding")["attempts"]
+            if results[-1]["status"] == "answered":
+                break
+            time.sleep(.05)
+        assert [(a["attempt_no"], a["status"]) for a in results] == [(1, "uncertain"), (2, "answered")]
+        assert results[-1]["provider"] == "claude" and results[-1]["reply"].startswith("Testovací plán.")
+        api("/provider", retry)
+        choice(8,"path","new")
+        assert api("/provider",assignment)["request_id"]==rid
+        api("/provider", dict(retry, request_id=str(uuid.uuid4())), expected=400)
+        assert calls.read_text().splitlines() == ["delivered", "delivered"]
+        assert not api("/provider", {"action": "disconnect", "provider": "claude"})["ready"]
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            # Both browser tabs submit revision 9. Exactly one appends revision 10.
+            def competing_choice(nodes):
+                _, result = choice(9,"nodes",nodes,expected=(200,409))
+                if result.get("error")=="request_conflict":
+                    return 409
+                assert result["saved_revision"]==10
+                return 200
+            assert sorted(workers.map(competing_choice,(2,3)))==[200,409]
+        assert api("/setup")["revision"]==10
+        print("PASS owner pairing, persisted ordered setup, topology and provider targets, "
+              "concurrent revisions, migration consent, historical replays, restart and explicit retry")
+    finally:
+        for proc in children:
+            if proc.is_alive():
+                proc.terminate()
+            proc.join(5)
+
+
+if __name__ == "__main__":
+    if os.getuid() == 0 or len(sys.argv) != 2:
+        sys.exit("Run as the console service account with a disposable DB socket.")
+    with tempfile.TemporaryDirectory() as work:
+        test(sys.argv[1], Path(work))

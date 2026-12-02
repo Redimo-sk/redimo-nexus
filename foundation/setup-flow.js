@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Store each owner decision separately. A target count never establishes membership.
+function showSetupFlow(host, actions) {
+  const title=add(host,'h2','Úvodné nastavenie');
+  const body=add(host,'div');
+  const notice=add(host,'p','Načítava sa…');
+  notice.className='setup-notice';
+  notice.setAttribute('role','status');
+  host.id='first-setup';
+  title.tabIndex=-1;
+  const names={claude:'Claude',codex:'Codex',qwen:'Qwen',grok:'Grok'};
+  const labels={managers:'Manažéri L0+',nodes:'Uzly mozgu',path:'Spôsob štartu'};
+  const choices={
+    managers:[[3,'Traja manažéri (odporúčané)'],[2,'Dvaja manažéri'],[1,'Jeden manažér']],
+    nodes:[[3,'Tri nezávislé uzly (odporúčané)'],[2,'Dva uzly'],[1,'Jeden uzol']]
+  };
+  const risks={
+    managers:{
+      1:'Jediný manažér môže pracovať samostatne. Rozhodnutia vyžadujúce ďalšie hlasy musí riešiť CEO.',
+      2:'Dvaja manažéri môžu spolupracovať. Rozhodnutia vyžadujúce všetky tri hlasy zostanú na CEO.',
+      3:'Odporúčaná zostava je Claude, Codex a Qwen alebo Grok. Vyber si poskytovateľov podľa potreby.'
+    },
+    nodes:{
+      1:'Pri výpadku jediného zariadenia sa práca zastaví. Upozornenie zostane aktívne.',
+      2:'Pri rozdelení siete sa bez nezávislého svedka musia pozastaviť nové zápisy.',
+      3:'Vyber tri nezávislé hostiteľské zariadenia. Viaceré VM na tom istom stroji zdieľajú riziko jeho výpadku.'
+    }
+  };
+  let saved=null, step=null, busy=false, fetchPromise=null, retry=null, lastKey='', editRevision=0;
+  let allowMigration=false, options=null, paintLive=null, lastLoad=0;
+  function setMigration(allowed) {
+    if(allowMigration===allowed)return;
+    allowMigration=allowed; actions.migration(allowed);
+  }
+  function nextStep() {
+    if(!saved.managers_target)return 'managers';
+    if(!saved.nodes_target)return 'nodes';
+    return saved.path?'summary':'path';
+  }
+  function goto(next,focus=true) {
+    step=next;editRevision=saved.revision;
+    render();
+    if(focus)title.focus({preventScroll:true});
+  }
+  function row(parent,label,value) {
+    const line=add(parent,'p');add(line,'span',label);
+    line.append(' ');add(line,'strong',String(value));
+  }
+  function group(parent=body) {
+    const group=add(parent,'div');group.className='first-actions setup-actions';return group;
+  }
+  function liveCounts(box) {
+    box.replaceChildren();
+    if(step==='managers' || step==='summary'){
+      const providers=saved.ready_providers.map(p=>names[p] || p);
+      row(box,'Pripojení poskytovatelia',providers.length?providers.join(', '):'0');
+      if(Object.values(saved.provider_states || {}).includes('unknown'))
+        add(box,'p','Stav niektorých účtov sa nepodarilo overiť.');
+    }
+    if(step==='nodes' || step==='summary'){
+      if(saved.verified_nodes===null)add(box,'p','Miestny uzol je dostupný. Počet nezávislých kópií zatiaľ nebol overený.');
+      else row(box,'Overené uzly',saved.verified_nodes);
+    }
+  }
+  function nodeGuide(parent) {
+    const details=add(parent,'details');
+    add(details,'summary','Ako pripraviť ďalšie uzly');
+    add(details,'p','Vyber nové zariadenie alebo existujúci uzol a over jeho samostatné napájanie, úložisko a súkromné spojenie. Každý uzol potrebuje vlastnú identitu a overenie obnovy.');
+    add(details,'p','Táto verzia uloží požadovanú zostavu. Automatické pripojenie a prevzatie práce po výpadku sú vo vývoji.');
+    const guide=add(details,'a','Návod pre vlastníka');
+    guide.href='/start';guide.target='_blank';guide.rel='noopener';
+  }
+  function summary() {
+    row(body,'Plánovaný počet manažérov',saved.managers_target);
+    row(body,'Plánovaný počet uzlov',saved.nodes_target);
+    const live=add(body,'div');paintLive=()=>liveCounts(live);paintLive();
+    if(saved.nodes_target>1 && (saved.verified_nodes || 0)<saved.nodes_target)nodeGuide(body);
+    const count=saved.ready_providers.length;
+    if(count===1 || count===2)add(body,'p',risks.managers[count]).className='setup-risk';
+    if(saved.verified_nodes===1 || saved.verified_nodes===2)
+      add(body,'p',risks.nodes[saved.verified_nodes]).className='setup-risk';
+    const clean=saved.path==='new';
+    add(body,'h3',clean?'Nový projekt':'Migrácia existujúceho ekosystému');
+    const buttons=group();
+    if(clean)button(buttons,'Vytvoriť nový projekt',actions.project);
+    else button(buttons,'Prejsť k zadaniu migrácie',actions.assignment);
+    button(buttons,'Zmeniť nastavenia',()=>goto('managers'));
+  }
+  function render() {
+    if(!saved)return;
+    if(!step){step=nextStep();editRevision=saved.revision;}
+    setMigration(step==='summary' && saved.path==='migration');
+    body.replaceChildren();paintLive=null;options=null;
+    if(step==='summary'){summary();return;}
+    const stage=add(body,'h3');
+    add(stage,'span',({managers:'1',nodes:'2',path:'3'})[step]+' / 3 · ');
+    add(stage,'span',labels[step]);
+    if(step==='path'){
+      add(body,'p','Chceš začať s prázdnym projektom alebo pripraviť presun existujúcich agend?');
+      const buttons=group();
+      button(buttons,'Začať s novým projektom',()=>save('new'));
+      button(buttons,'Pripraviť migráciu',()=>save('migration'));
+    } else {
+      options=field(body,step==='managers'?'Koľko manažérov L0+ chceš zapojiť?':'Na koľkých uzloch má mozog bežať?',step,choices[step]);
+      options.value=String(saved[step+'_target'] || 3);
+      const live=add(body,'div');
+      const risk=add(body,'p');risk.className='setup-risk';
+      const currentRisk=add(body,'p');currentRisk.className='setup-risk';
+      const invite=add(body,'p');
+      paintLive=()=>{
+        liveCounts(live);
+        const actual=step==='managers'?saved.ready_providers.length:saved.verified_nodes;
+        currentRisk.hidden=!(actual>0 && actual<Number(options.value));
+        currentRisk.textContent=currentRisk.hidden?'':risks[step][actual];
+        if(step==='managers'){
+          const remaining=Number(options.value)-saved.ready_providers.length;
+          invite.textContent=saved.ready_providers.length===0?'Chceš teraz pripojiť prvého manažéra?':
+            remaining===2?'Chceš teraz pripojiť ďalších dvoch manažérov?':
+            remaining===1?'Chceš teraz pripojiť ďalšieho manažéra?':'Zvolený počet pripojení je dosiahnutý.';
+        } else invite.hidden=true;
+      };
+      const guideHost=add(body,'div');
+      function describe(){
+        paintLive();risk.textContent=risks[step][options.value];
+        guideHost.replaceChildren();
+        if(step==='nodes' && +options.value>1)nodeGuide(guideHost);
+      }
+      options.onchange=describe;describe();
+      const buttons=group();
+      if(step==='managers'){
+        button(buttons,'Pripojiť manažéra L0+',actions.connect);
+        button(buttons,'Pokračovať k uzlom',()=>save(+options.value));
+        add(body,'small','Ďalšie účty môžeš pripojiť aj neskôr.');
+      } else button(buttons,'Pokračovať k výberu štartu',()=>save(+options.value));
+    }
+    if(step!=='managers' || saved.path){
+      const nav=group();
+      if(step!=='managers')button(nav,'Späť',()=>goto(step==='nodes'?'managers':'nodes'));
+      if(saved.path)button(nav,'Späť na prehľad',()=>goto('summary'));
+    }
+  }
+  function accept(data,navigate=false) {
+    if(saved && data.revision<saved.revision)return;
+    const previous=saved, key=JSON.stringify([data.revision,data.ready_providers,data.provider_states,data.verified_nodes]);
+    saved=data;
+    if(navigate || !previous)goto(nextStep(),navigate);
+    else if(previous.revision!==data.revision){
+      // Never replace a draft choice on a background read.
+      if(step==='summary')render();
+      else if(step==='nodes' && !data.managers_target || step==='path' && !data.nodes_target)goto(nextStep(),false);
+      else paintLive?.();
+    } else if(lastKey!==key){
+      if(step==='summary')render();else paintLive?.();
+    }
+    lastKey=key;
+  }
+  async function reload(force=false) {
+    if(!host.isConnected || busy)return;
+    if(fetchPromise)return fetchPromise;
+    if(!force && Date.now()-lastLoad<5000)return;
+    lastLoad=Date.now();
+    fetchPromise=request('/setup').then(data=>{
+      if(!host.isConnected || busy)return;
+      if(!saved || notice.dataset.unavailable){notice.textContent='';delete notice.dataset.unavailable;}
+      accept(data);
+    }).catch(()=>{
+      if(!host.isConnected)return;
+      notice.dataset.unavailable='true';notice.replaceChildren();
+      add(notice,'span','Stav nastavenia sa nepodarilo načítať.');
+      button(notice,'Obnoviť stav',()=>reload(true));
+    }).finally(()=>{fetchPromise=null;});
+    return fetchPromise;
+  }
+  async function save(value) {
+    if(busy || !saved)return;
+    const from=step, revision=editRevision;
+    const dest=from==='managers'?'nodes':from==='nodes'?'path':'summary';
+    busy=true;
+    const controls=[...body.querySelectorAll('button,select')];
+    controls.forEach(node=>node.disabled=true);
+    try {
+      if(!retry || retry.expected_revision!==revision || retry.step!==from || retry.value!==value)
+        retry={request_id:crypto.randomUUID(),expected_revision:revision,step:from,value};
+      const next=await request('/setup',retry);
+      if(!host.isConnected)return;
+      saved=next;retry=null;
+      notice.textContent='';delete notice.dataset.unavailable;goto(dest);
+      // The completed decision survives navigation, reloads and restarts.
+    } catch(e){
+      if(!host.isConnected)return;
+      if(e.status===409){
+        try {
+          const latest=await request('/setup');
+          if(!host.isConnected)return;
+          retry=null;accept(latest,true);
+          notice.textContent='Nastavenie sa medzitým zmenilo. Skontroluj uložené voľby.';
+        } catch {notice.textContent=e.message;}
+      } else notice.textContent=e.message;
+    } finally {busy=false;controls.forEach(node=>node.disabled=false);}
+  }
+  return {reload, get readyProviders(){return saved?.ready_providers || [];}};
+}

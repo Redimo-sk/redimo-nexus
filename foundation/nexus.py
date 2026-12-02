@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms in ADDITIONAL-TERMS.md.
+"""Local single-owner catalogue. Python 3.10+."""
+from maria_owner import DatabaseUnavailable, OwnerStore, RequestConflict
+from owner_access import OwnerAccess
+from notifications import Notifications
+from chat_goal import ChatGoal, GoalSchemaUnavailable
+from owner_setup import OwnerSetup, SetupConflict, SetupSchemaUnavailable
+import re
+import argparse
+import io
+import zipfile
+import datetime
+import json
+import os
+import secrets
+import sqlite3
+import sys
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote
+import message_uploads
+
+SOURCE = Path(__file__).resolve().parent
+
+def open_db(folder):
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(folder / "nexus.sqlite3")
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            statement = ""
+            for line in (SOURCE / "schema.sql").read_text(encoding="utf-8-sig").splitlines(True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+        elif version != 1:
+            raise ValueError("Nepodporovaná verzia databázy")
+        message_uploads.sqlite_schema(db)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return db
+
+def connect_items(db, left, right):
+    db.execute("INSERT INTO link VALUES(?,?) ON CONFLICT DO NOTHING", sorted((left,right)))
+
+def change(db, data):
+    action = data["action"]
+    with db:
+        if action == "message":
+            return message_uploads.sqlite_post(db,data,RequestConflict)
+        if action == "link":
+            left, right = int(data["id"]), int(data["target"])
+            connect_items(db, left, right)
+            return left
+        if action != "create":
+            raise ValueError("Neznáma operácia")
+        kind, name = data["kind"], data["name"].strip()
+        parent = int(data["parent"]) if data.get("parent") else None
+        if parent and (kind != "project" or not db.execute("SELECT 1 FROM item WHERE id=? AND kind='project'", (parent,)).fetchone()):
+            raise ValueError("Nadradený projekt musí existovať")
+        cur = db.execute("INSERT INTO item(kind,name,parent,detail) VALUES(?,?,?,?)",
+                         (kind,name,parent,data.get("detail","").strip()))
+        item = cur.lastrowid
+        if kind == "agent":
+            for related in (1,2,3):
+                connect_items(db,item,related)
+        if kind == "subscription":
+            due = datetime.date.fromisoformat(data["due"]).isoformat()
+            currency = data["currency"].strip().upper()
+            if not currency.isascii() or not currency.isalpha():
+                raise ValueError("Neplatná mena")
+            db.execute("INSERT INTO subscription VALUES(?,?,?,?)",(item,due,int(data["minor_units"]),currency))
+        return item
+
+def state(db):
+    result = {}
+    for table in ("kind","item","link","message","subscription"):
+        result[table] = [dict(row) for row in db.execute("SELECT * FROM "+table)]
+    rows=db.execute("SELECT id,message_id,name,length(content) AS size,body_omitted FROM message_upload ORDER BY message_id,position")
+    message_uploads.attach_metadata(result["message"],rows)
+    return result
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, default=Path.home()/".local/share/nexus-foundation")
+    parser.add_argument("--no-browser",action="store_true")
+    parser.add_argument("--mariadb-socket", type=Path, help="Local socket for the MariaDB owner workspace")
+    parser.add_argument("--owner-socket", type=Path, help="Local socket for SSH owner pairing")
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args()
+    if args.owner_socket and not args.mariadb_socket:
+        parser.error("--owner-socket requires --mariadb-socket")
+    from transcription import Dictation
+    dictation = Dictation()
+    access = None
+    os.umask(0o077)
+    store = OwnerStore(args.mariadb_socket) if args.mariadb_socket else None
+    onboarding = None
+    if store and args.owner_socket:
+        from onboarding import Onboarding
+        onboarding = Onboarding(store)
+    db = None if store else open_db(args.data)
+    goal = ChatGoal(onboarding) if onboarding else None
+    setup = OwnerSetup(store) if onboarding else None
+    notifications = Notifications(store, db, onboarding)
+    key = secrets.token_urlsafe(32)
+    # Expose only shipped UI resources. Source archive contents use their separate route.
+    asset_types = {".js":"text/javascript", ".css":"text/css", ".webp":"image/webp",
+                   ".svg":"image/svg+xml", ".woff2":"font/woff2", ".png":"image/png", ".wav":"audio/wav", ".mp3":"audio/mpeg"}
+    files = {"/":("index.html","text/html"), "/start":("START.md","text/plain")}
+    for line in (SOURCE/"SHA256SUMS").read_text(encoding="ascii").splitlines():
+        name = line.split("  ",1)[1]
+        mime = asset_types.get(Path(name).suffix)
+        if name in ("harfa-banka-v1.json","klavir-banka-v1.json") or re.fullmatch(r"console-[a-z]{2,8}\.json", name):
+            mime = "application/json"
+        if mime and re.fullmatch(r"[a-zA-Z0-9._-]+",name):
+            files["/"+name] = (name,mime)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):
+            pass
+        def respond(self,status,body,mime="application/json",download_name=None):
+            self.send_response(status)
+            self.send_header("Content-Type",mime + ("; charset=utf-8" if mime.startswith("text/") or mime=="application/json" else ""))
+            self.send_header("Content-Length",str(len(body)))
+            if download_name is not None:
+                self.send_header("Content-Disposition","attachment; filename=download; filename*=UTF-8''"+quote(download_name,safe=""))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Referrer-Policy","no-referrer")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+        def local_host(self):
+            if access:
+                return re.fullmatch(r"127[.]0[.]0[.]1:[0-9]{1,5}",self.headers.get("Host","")) is not None
+            return self.headers.get("Host")==host
+        def permitted(self):
+            if access:
+                return self.local_host() and access.valid(self.headers.get("X-Nexus-Key",""))
+            return self.headers.get("Host")==host and secrets.compare_digest(
+                self.headers.get("X-Nexus-Key","").encode(),key.encode())
+        def do_GET(self):
+            if self.path == "/transcribe/status":
+                return dictation.handle(self, bool(access and self.permitted()), "GET")
+            if not self.local_host():
+                return self.respond(403,b"{}")
+            if self.path.partition("?")[0] == "/attachment":
+                if not self.permitted():
+                    return self.respond(403,b"{}")
+                match=re.fullmatch(r"/attachment[?]id=([1-9][0-9]{0,18})",self.path)
+                if not match or int(match[1])>9223372036854775807:
+                    return self.respond(400,b"{}")
+                try:
+                    ident=int(match[1])
+                    row=store.attachment(ident) if store else message_uploads.sqlite_file(db,ident)
+                    if row is None:
+                        return self.respond(404,b"{}")
+                    return self.respond(200,row["content"],"application/octet-stream",row["name"])
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path == "/source":
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
+                    manifest=(SOURCE/"SHA256SUMS").read_text(encoding="ascii")
+                    for line in manifest.splitlines():
+                        name=line.split("  ",1)[1]
+                        if not re.fullmatch(r"[a-zA-Z0-9._-]+",name):
+                            raise ValueError("Invalid source manifest")
+                        bundle.write(SOURCE/name,name)
+                    bundle.write(SOURCE/"SHA256SUMS","SHA256SUMS")
+                return self.respond(200, output.getvalue(), "application/zip")
+            asset_path = self.path.partition("?")[0]
+            if asset_path in files:
+                name,mime=files[asset_path]
+                return self.respond(200,(SOURCE/name).read_bytes(),mime)
+            if asset_path == "/notifications" and self.permitted():
+                try:
+                    snapshot = notifications.snapshot(self.path.partition("?")[2])
+                    return self.respond(200,json.dumps(snapshot).encode())
+                except ValueError:
+                    return self.respond(400,b"{}")
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path == "/setup" and setup and self.permitted():
+                try:
+                    return self.respond(200,json.dumps(setup.snapshot()).encode())
+                except SetupSchemaUnavailable:
+                    return self.respond(503,b'{"error":"setup_schema_unavailable"}')
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path == "/goal" and goal and self.permitted():
+                try:
+                    return self.respond(200,json.dumps(goal.snapshot()).encode())
+                except GoalSchemaUnavailable:
+                    return self.respond(503,b'{"error":"goal_schema_unavailable"}')
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path == "/onboarding" and onboarding and self.permitted():
+                try:
+                    return self.respond(200,json.dumps(onboarding.status()).encode())
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path=="/state" and self.permitted():
+                try:
+                    snapshot = store.state() if store else state(db)
+                    if onboarding:
+                        snapshot['onboarding'] = True
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
+                return self.respond(200,json.dumps(snapshot).encode())
+            self.respond(403,b"{}")
+        def do_POST(self):
+            if self.path == "/transcribe":
+                return dictation.handle(self, bool(access and self.permitted()), "POST")
+            if self.path=="/pair" and access and self.local_host():
+                session=access.exchange(self.headers.get("X-Nexus-Key",""))
+                if not session:
+                    return self.respond(403,b"{}")
+                return self.respond(200,json.dumps({"session":session}).encode())
+            if self.path not in ("/change","/provider","/notifications/read","/goal","/setup") or not self.permitted():
+                return self.respond(403,b"{}")
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+                limit=message_uploads.MAX_REQUEST if self.path=="/change" else 32000
+                if not 0<size<=limit:
+                    return self.respond(413,b"{}")
+                payload=json.loads(self.rfile.read(size))
+                if not isinstance(payload,dict):
+                    raise ValueError("Neplatná požiadavka")
+                if size>32000 and (self.path!="/change" or payload.get("action")!="message"):
+                    return self.respond(413,b"{}")
+                if self.path == "/setup":
+                    if not setup:
+                        return self.respond(403,b"{}")
+                    return self.respond(200,json.dumps(setup.change(payload)).encode())
+                if self.path == "/goal":
+                    if not goal:
+                        return self.respond(403,b"{}")
+                    return self.respond(200,json.dumps(goal.change(payload)).encode())
+                if self.path == "/notifications/read":
+                    return self.respond(200,json.dumps(notifications.mark_read(payload)).encode())
+                if self.path == "/provider":
+                    if not onboarding or not isinstance(payload,dict):
+                        return self.respond(403,b"{}")
+                    try:
+                        result = onboarding.invoke(payload)
+                    except (RuntimeError, OSError):
+                        return self.respond(502,b'{"error":"provider_unavailable"}')
+                    return self.respond(200,json.dumps(result).encode())
+                item=store.change(payload) if store else change(db,payload)
+            except SetupSchemaUnavailable:
+                return self.respond(503,b'{"error":"setup_schema_unavailable"}')
+            except SetupConflict as err:
+                return self.respond(409,json.dumps({'error':str(err)}).encode())
+            except GoalSchemaUnavailable:
+                return self.respond(503,b'{"error":"goal_schema_unavailable"}')
+            except DatabaseUnavailable:
+                return self.respond(503,b'{"error":"database_unavailable"}')
+            except RequestConflict:
+                return self.respond(409,b'{"error":"request_conflict"}')
+            except (ValueError,TypeError,KeyError,AttributeError,sqlite3.IntegrityError,OverflowError):
+                return self.respond(400,json.dumps({"error":"Skontroluj údaje, väzby a jedinečnosť názvu."}).encode())
+            self.respond(200,json.dumps({"id":item}).encode())
+    server_class = ThreadingHTTPServer if onboarding else HTTPServer
+    with server_class(("127.0.0.1",args.port),Handler) as server:
+        host="127.0.0.1:"+str(server.server_port)
+        url="http://"+host+"/#"+key
+        if args.owner_socket:
+            access=OwnerAccess(args.owner_socket)
+        elif args.no_browser or not webbrowser.open(url):
+            print("Otvor lokálne v prehliadači:",url,flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if access is not None:
+                access.close()
+            if db is not None:
+                db.close()
+if __name__=="__main__":
+    main()

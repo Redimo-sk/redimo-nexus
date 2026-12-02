@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Child of an authenticated Nexus offline dictation request. No audio files."""
+import ctypes
+import errno
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import wave
+
+
+def disable_network():
+    def audit(event, args):
+        if event.startswith("socket.") and event != "socket.__new__":
+            raise PermissionError("offline")
+    sys.addaudithook(audit)
+    if sys.platform != "linux":
+        return
+    # Native inference dependencies share the Linux worker's network denial.
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int,ctypes.c_uint]
+    lib.seccomp_load.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    ctx = lib.seccomp_init(0x7fff0000)
+    if not ctx:
+        raise RuntimeError("offline")
+    try:
+        for name in (b"socket",b"socketpair",b"connect",b"sendto",b"sendmsg",b"sendmmsg",b"io_uring_setup"):
+            number = lib.seccomp_syscall_resolve_name(name)
+            if number < 0 or lib.seccomp_rule_add(ctx, 0x00050000 | errno.EPERM, number, 0):
+                raise RuntimeError("offline")
+        if lib.seccomp_load(ctx):
+            raise RuntimeError("offline")
+    finally:
+        lib.seccomp_release(ctx)
+
+
+def run():
+    disable_network()
+    from faster_whisper import WhisperModel
+    import numpy as np
+    mode, directory = sys.argv[1:]
+    local = Path(directory)
+    model = WhisperModel(str(local), device="cpu", compute_type="int8",
+                         cpu_threads=4, local_files_only=True, num_workers=1)
+    if mode == "probe":
+        return {"ready": True}
+    with wave.open(io.BytesIO(sys.stdin.buffer.read(964097)), "rb") as wav:
+        if (wav.getframerate(),wav.getnchannels(),wav.getsampwidth(),wav.getcomptype()) != (16000,1,2,"NONE"):
+            raise ValueError()
+        count = wav.getnframes()
+        data = wav.readframes(count)
+    if not 4800 <= count <= 480000 or len(data) != count*2:
+        raise ValueError()
+    samples = np.frombuffer(data,dtype="<i2").astype("float32") / 32768
+    result, _ = model.transcribe(samples, language="sk", beam_size=1, condition_on_previous_text=False)
+    text = " ".join(segment.text.strip() for segment in result if segment.no_speech_prob < .75).strip()
+    if len(text)>4000:
+        raise ValueError()
+    return {"text":text,"language":"sk"}
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(run(),ensure_ascii=True))
+    except Exception:
+        sys.exit(1)

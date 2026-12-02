@@ -1,0 +1,138 @@
+# Začíname s REDIMO Nexus
+
+**Čo si dnes otvoríš:** z vlastného NB/PC sa prihlásiš na svoj Ubuntu server, spustíš prehliadačovú konzolu, založíš projekt a napíšeš správu do jeho vlákna. Skončenie práce na notebooku zachová dáta na serveri. Tento interný vývojový balík obsahuje službu jadra vlastníckej konzoly a MariaDB. Z prvého rozhovoru môžeš pripojiť poskytovateľa a vyžiadať plán migrácie. Multimodálne vyhľadávanie, hlasovanie a trojuzlová prevádzka sú vo vývoji.
+
+## Ak tým poveruješ agenta
+
+Odovzdaj mu tento návod a zadanie: „Priprav mi jeden Ubuntu Server 24.04 LTS x86-64 podľa START.md. Najprv mi ukáž cieľ, zvolený disk, sieť a návrh prístupu. Po mojom potvrdení priprav systém, nainštaluj Nexus a spolu so mnou over prvý projekt a správu z môjho prehliadača. Zapíš iba verziu, výsledky a otvorené kroky.“
+
+Agent si vyžiada výber VM alebo fyzického počítača, názov zariadenia, správcu, sieť a cieľové úložisko. Môže vykonať autorizované kroky cez už schválený prístup. Vlastník osobne potvrdí prípadné vymazanie konkrétneho disku, pridelí administrátorské oprávnenie, zadá svoje prihlásenie a schváli nové zariadenie. Heslá, súkromné kľúče, MFA a jednorazové odkazy patria do osobného prihlasovacieho rozhrania. Agentovi stačí výsledok kroku. Správca obnovy musí mať nezávislý prístup ku konzole VM alebo fyzickému serveru.
+
+## 1. Priprav obraz Ubuntu na svojom NB/PC
+
+1. Vytvor prázdny priečinok pre Ubuntu. Na stránke vydania vyber súbor s koncovkou `live-server-amd64.iso` z radu **24.04 LTS** pre 64-bitový procesor Intel alebo AMD. Z tej istej stránky do priečinka ulož aj `SHA256SUMS` a `SHA256SUMS.gpg`. Archív Nexus nechaj osobitne pre krok 3. [Oficiálne súbory Ubuntu 24.04](https://releases.ubuntu.com/24.04/)
+2. Over podpis zoznamu súčtov. Ak máš Ubuntu alebo Ubuntu vo WSL, otvor terminál v priečinku s tromi súbormi a spusti nasledujúci príkaz. Vo Windows s už nainštalovaným Ubuntu WSL môžeš v tomto priečinku otvoriť PowerShell a spustiť `wsl -d Ubuntu-24.04`; aktuálny priečinok over príkazom `ls`. Očakáva sa platný podpis vydavateľa Ubuntu CD Image a úspešný návrat príkazu.
+
+   ```sh
+   gpgv --keyring /usr/share/keyrings/ubuntu-archive-keyring.gpg SHA256SUMS.gpg SHA256SUMS
+   ```
+
+   Ak WSL nepoužívaš, môžeš v GnuPG pre Windows použiť `gpg --verify SHA256SUMS.gpg SHA256SUMS`. Pri chýbajúcom kľúči postupuj podľa sekcie o získaní kľúča a over **celý odtlačok** voči pokynom vydavateľa. Overenie môže urobiť aj poverený agent na dôveryhodnom stroji; pri zápise USB musí sedieť súčet tvojej konkrétnej lokálnej ISO kópie. [Overenie obrazu a podpisového kľúča](https://ubuntu.com/tutorials/how-to-verify-ubuntu)
+3. V PowerShelli v tom istom priečinku porovnaj obsah ISO s podpísaným zoznamom. Príkazy vyžadujú jeden obraz a presne jeden zodpovedajúci riadok:
+
+   ```powershell
+   $images = @(Get-ChildItem -File -Filter '*live-server-amd64.iso')
+   if ($images.Count -ne 1) { throw 'V tomto priečinku má byť jeden serverový ISO obraz.' }
+   $image = $images[0]
+   $pattern = '^([0-9a-fA-F]{64}) [ *]' + [regex]::Escape($image.Name) + '$'
+   $rows = @(Select-String -LiteralPath .\SHA256SUMS -Pattern $pattern)
+   if ($rows.Count -ne 1) { throw 'V zozname chýba jednoznačný súčet pre tento názov.' }
+   $expected = $rows[0].Matches[0].Groups[1].Value
+   if ((Get-FileHash -LiteralPath $image.FullName -Algorithm SHA256).Hash -ne $expected) {
+       throw 'Obsah ISO nesúhlasí. Stiahni ho znova.'
+   }
+   "ISO overené: $($image.Name)"
+   ```
+
+## 1A. Virtuálny server v Proxmox VE
+
+**Ak už máš Proxmox**, začni bodom 2. **Ak máš iba prázdny samostatný hostiteľ a chceš na ňom prevádzkovať VM**, začni bodom 1. Ak má Ubuntu používať celý PC/NB priamo, prejdi na 1B.
+
+1. Na vyhradenom x86-64 stroji skontroluj v nastavení firmvéru zapnutú hardvérovú virtualizáciu Intel VT-x alebo AMD-V. Z oficiálnej stránky Proxmox stiahni inštalačné ISO, porovnaj SHA-256 s údajom vydavateľa a priprav samostatné štartovacie USB. Pri zápise obrazu Proxmox v Rufuse vyber režim DD, ak ho ponúkne. Spusť z USB grafický inštalátor Proxmox VE. Pred potvrdením skontroluj fyzický disk, ktorý sa prepíše. Nastav časové pásmo, heslo správcu a správny sieťový adaptér, názov hostiteľa, stabilnú správcovskú IP, bránu a DNS podľa svojej siete. Po reštarte otvor na NB/PC adresu z konzoly hostiteľa (štandardne HTTPS na porte 8006), over identitu servera a prihlás sa. Na existujúcom spoločnom hostiteľovi použije agent pridelený účet s právom vytvoriť konkrétnu VM. [Príprava hostiteľa Proxmox VE](https://www.proxmox.com/en/products/proxmox-virtual-environment/get-started)
+2. Vo webovej správe vyber uzol, na ktorom má VM bežať. Skontroluj voľnú RAM, disk a privátnu sieť. Vyber úložisko podporujúce **ISO Images → Upload** a nahraj overené **Ubuntu Server** ISO. Na disk VM vyber úložisko podporujúce obrazy diskov; môže byť iné než úložisko ISO.
+3. Klikni **Create VM**. Na karte **General** zadaj voľné VM ID a názov, napríklad `nexus-pilot`. Na **OS** vyber nahraté Ubuntu ISO a typ Linux. Na **System** pre prvú skúšku ponechaj kompatibilné predvolené hodnoty. Na **Disks** vytvor nový virtuálny disk. Ako úvodné dimenzovanie pilotnej konzoly použi **32 GiB disku, 2 virtuálne CPU a 4096 MiB RAM**; import dát a indexovanie budú vyžadovať vlastné meranie. Na **Network** vyber bridge vedúci do schválenej siete a prípadný VLAN tag podľa správcu.
+4. Na **Confirm** porovnaj uzol, VM ID, úložisko, veľkosť a sieť s dohodnutým cieľom. Dokonči vytvorenie. Vyber VM → **Start** → **Console**. Prvým výsledkom má byť inštalátor Ubuntu. Ak sa neotvorí, skontroluj pripojené ISO a **Options → Boot Order**. Pokračuj krokom 2 nižšie. Agent zaznamená VM ID a umiestnenie disku pre prípad obnovy.
+
+## 1B. Ubuntu priamo na fyzickom PC/NB
+
+1. Priprav napájanie, sieť (najjednoduchšie Ethernet), prístup ku klávesnici a obrazovke a prázdny USB kľúč s väčšou kapacitou než ISO. Na PC/NB potvrď model a kapacitu interného disku. Ak na ňom majú zostať existujúce dáta alebo systém, použi samostatný prázdny disk alebo zvoľ VM. Zálohu potrebných dát over ešte pred štartom inštalácie.
+2. **Na pracovnom Windows NB/PC** spusti Rufus z oficiálneho zdroja. V **Device** vyber podľa názvu a kapacity správny USB kľúč. Cez **SELECT** vyber overené Ubuntu Server ISO. Pre bežný novší stroj s UEFI použi kompatibilnú kombináciu GPT/UEFI. Stlač **START**, pri ponuke spôsobu zápisu Ubuntu vyber odporúčaný ISO režim a potvrď prepísanie presne tohto USB kľúča. Po stave **READY** ho bezpečne vysuň. [Rufus](https://rufus.ie/) · [Postup Ubuntu pre Windows](https://ubuntu.com/tutorials/create-a-usb-stick-on-windows)
+3. **Na cieľovom PC/NB** vlož USB a otvor jednorazovú ponuku štartu (často F12, Esc alebo kláves uvedený výrobcom). Vyber USB v režime UEFI a potom inštaláciu Ubuntu Server. Ak USB v ponuke chýba, over dokončenie zápisu a režim zavedenia. Pokračuj krokom 2. Pri notebooku ešte pred trvalou prevádzkou otestuj správanie po zatvorení veka a návrate napájania.
+
+## 2. Dokonči Ubuntu a priprav prístup zo svojho NB/PC
+
+1. V konzole VM alebo na obrazovke fyzického počítača vyber jazyk, klávesnicu a **Ubuntu Server**. V sieti skontroluj adresu z DHCP alebo nastav údaje pridelené správcom. Pokračuj až s funkčnou cestou do vlastnej siete a prístupom k repozitárom Ubuntu. Proxy vypĺňaj, ak ho sieť vyžaduje.
+2. Na obrazovke úložiska pri prázdnej VM vyber jej nový virtuálny disk. Pri fyzickom PC/NB porovnaj model a kapacitu interného disku. Voľbu **Use an entire disk** potvrď iba pre disk, ktorý vlastník výslovne určil na prepísanie. V súhrne ešte raz skontroluj cieľ. [Sprievodca inštaláciou Ubuntu Server](https://documentation.ubuntu.com/server/tutorial/basic-installation/)
+3. Vytvor osobný účet správcu a názov zariadenia. V návode je príklad účtu `jana` a servera `nexus`. Heslo zadá vlastník. Vyber **Install OpenSSH server**. Ak máš v osobnej správe kľúčov schválený verejný SSH kľúč, priprav ho na pripojenie. Ak začínaš bez kľúča, vlastník ho vytvorí v schválenom trezore s podporou SSH a povolí použitie pre tento server. Z trezoru vyberie verejný riadok OpenSSH. Prístup na NB/PC overí cez lokálny SSH agent príkazom `ssh-add -L`, ktorý vypíše verejné časti sprístupnených identít. Na server patrí iba verejná časť.
+4. Dokonči inštaláciu, odpoj ISO z virtuálnej mechaniky alebo vytiahni USB na výzvu a reštartuj. Prihlás sa **v konzole servera** a spusti `cat /etc/os-release`, `uname -m`, `hostname -I` a `systemctl is-active ssh.socket ssh.service`. Skontroluj Ubuntu 24.04, architektúru x86_64, adresu v dohodnutej sieti a aspoň jednu aktívnu jednotku SSH. Ak OpenSSH pri inštalácii chýbal, použi `sudo apt-get update`, `sudo apt-get install openssh-server` a `sudo systemctl enable --now ssh.service`. Vypíš verejný odtlačok hostiteľa cez `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+5. Ak verejný kľúč vlastníka nebol pridaný pri inštalácii, v konzole servera **pod osobným účtom vlastníka** spusti `mkdir -p -m 700 ~/.ssh`, potom `nano ~/.ssh/authorized_keys`. Pridaj celý verejný riadok zo súboru s príponou `.pub`, zachovaj pôvodné riadky, ulož cez Ctrl+O, Enter a ukonči Ctrl+X. Ak editor nano chýba, použi `sudo apt-get install nano`. Nastav `chmod 700 ~/.ssh` a `chmod 600 ~/.ssh/authorized_keys`.
+6. Na NB/PC otvor terminál a skontroluj `ssh -V`. Ak Windows príkaz nepozná, v Nastaveniach vyhľadaj Voliteľné súčasti a pridaj **OpenSSH Client**. Otvor nové okno PowerShellu. Ak názov servera ešte nie je dostupný cez DNS, použi jeho IP. Spusti `ssh -o HostKeyAlgorithms=ssh-ed25519 jana@nexus` s vlastným účtom a adresou. Pri prvom spojení porovnaj odtlačok s údajom priamo z konzoly. Over `whoami` a `hostname`, potom `exit`. Pri prístupe cez SSH alias používaj ten istý alias aj pri kopírovaní a spúšťači. Agent má vlastný autorizovaný prístup. [OpenSSH v Ubuntu](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
+
+## 3. Nainštaluj Nexus
+
+Rozbaľ dôveryhodný archív aj na svojom NB/PC. Na serveri treba Python 3, ktorý štandardná inštalácia Ubuntu Server obsahuje, a prístup k podpísaným balíkom Ubuntu. Na NB/PC otvor terminál v priečinku, kde sa nachádza samotný ZIP. Skopíruj ho na server:
+
+```text
+scp nexus-foundation-preview.zip jana@nexus:~/
+ssh jana@nexus
+```
+
+Na serveri spusti v novom priečinku:
+
+```sh
+python3 -m zipfile -e ~/nexus-foundation-preview.zip ~/nexus-prvy-start
+cd ~/nexus-prvy-start
+bash setup-ubuntu.sh --check
+sudo bash setup-ubuntu.sh
+```
+
+Na čistej podporovanej inštalácii tento posledný príkaz zabezpečuje potrebné balíky, vyhradený účet služby, prístup vlastníka, inicializáciu registra MariaDB a službu systemd s automatickým štartom. MariaDB používa lokálny socket. Webová konzola počúva na slučkovej adrese servera. Po úspechu musí `systemctl is-active redimo-nexus` vrátiť `active`. Potom ukonči staré SSH spojenie cez `exit`; nové spojenie už použije nové členstvo vlastníka. Kontrolné súčty overujú obsah balíka. Distribučný podpis zostáva podmienkou verejného vydania.
+
+## 4. Otvor Nexus na NB/PC
+
+**Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Otvorí sa predvolený prehliadač. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Opakované otvorenie tej istej adresy využije existujúce spojenie. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
+
+Ak Windows Script Host alebo firemná politika spustenie obmedzuje, použi schválený spôsob spúšťania alebo Python variant. Diagnostický režim spustíš v PowerShelli príkazom `.\Open-Nexus.ps1 jana@nexus`. V tomto režime Enter ukončí spojenie.
+
+**Linux, macOS alebo PC s Pythonom 3:** v rozbalenom priečinku spusti `python3 open-nexus.py jana@nexus` (vo Windows aj `py -3 open-nexus.py jana@nexus`).
+
+Spúšťač vytvorí tunel, vyžiada krátkodobý jednorazový vstup a otvorí predvolený prehliadač. Prihlásenie do SSH vykoná vlastník. Pri použití Python variantu ponechaj terminál otvorený počas práce a spojenie ukonči klávesom Enter. Novým spustením sa dostaneš k tým istým dátam. Právo na vydanie vstupu má účet, ktorému správca udelil členstvo v skupine vlastníkov. Táto verzia identifikuje účet cez SSH. Samostatná evidencia a odvolanie konkrétnych NB/PC bude súčasťou plného párovania.
+
+V hlavičke otvor ponuku **SK** a zvoľ jazyk konzoly. Vedľa nej je prepínač vzhľadu. Názvy vlastných projektov, správy a odpovede agentov ostanú v jazyku autora. Prejdi myšou nad zvonček a pod ikonou sa otvorí náhľad upozornení. Kliknutím alebo klávesom Enter ho necháš otvorený. Zavri ho klávesom Esc, tlačidlom **Zavrieť upozornenia** alebo kliknutím mimo neho. V pôvodnom formulári môžeš hneď pokračovať s rovnakými hodnotami. Upozornenie **Jeden uzol** môžeš označiť ako prečítané. Jeho farba a aktívny stav ostanú, kým Nexus neoverí ďalší samostatný aktívny uzol.
+
+Kliknutím na notu zapneš generovanú hudbu. Počas práce reaguje na kliknutia, pohyb, posúvanie, klávesnicu aj otvorenie inej agendy. Prehrávanie pokračuje aj na pozadí, pokiaľ prehliadač alebo zariadenie kartu neuspí. Hudbu môžeš vypnúť notou a znova spustiť nastavením hlasitosti nad nulu.
+
+### Nové vydania v upozorneniach
+
+Na serveri kontroluje dostupnosť nového jadra časovač po štarte a každú noc. Otvor zvonček v hlavičke. V časti **Aktualizácie jadra** uvidíš výsledok kontroly. Pri novšom overenom vydaní sa zobrazí jeho číslo a upozornenie zostane aktívne až do potvrdenia inštalácie. Prečítanie upozornenia nemení verziu systému. O samotnej inštalácii rozhoduje vlastník cez bránu zmien.
+
+Verejné vydanie dostane adresu HTTPS aj verejný overovací kľúč od vydavateľa už v inštalátore. Interný základ pred otvorením oficiálneho kanála zobrazí stav chýbajúceho zdroja. Pri výpadku siete alebo neplatnom podpise zostáva posledný overený výsledok uložený. Ak chce správca zopakovať kontrolu hneď, na Ubuntu spustí `sudo systemctl start redimo-nexus-update.service` a otvorí zvonček.
+
+## 5. Vyber manažérov, uzly a spôsob štartu
+
+V **Prvom rozhovore** postupuj cez **Úvodné nastavenie**. Každú voľbu si konzola zapamätá aj po zatvorení prehliadača.
+
+1. **Manažéri L0+.** Odporúčaná zostava je Claude, Codex a Qwen alebo Grok. Tlačidlom **Pripojiť manažéra L0+** otvor prihlásenie na NB/PC. Po prvom účte môžeš doplniť ďalšie dva alebo pokračovať s jedným či dvomi. Pri nedostatku hlasov sa rozhodnutie predloží CEO. Už pripojení poskytovatelia sa zobrazia menovite.
+2. **Uzly mozgu.** Odporúčané sú tri nezávislé zariadenia. Jeden uzol stačí na štart, jeho výpadok však zastaví prácu. Pri dvoch uzloch bez nezávislého svedka treba pri nejasnom rozdelení siete zastaviť zápisy. Panel **Ako pripraviť ďalšie uzly** vysvetľuje prípravu. Zvolený počet sa uloží ako plán. Overený počet sa zmení až na základe dôkazu o stave uzlov. Automatické rozšírenie a prevzatie práce po výpadku sú vo vývoji.
+3. **Spôsob štartu.** **Začať s novým projektom** sprístupní vytvorenie prázdneho projektu. Zadaj jeho názov a potvrď vytvorenie. **Pripraviť migráciu** sprístupní kontrolu zadania pre vybraného poskytovateľa. Pripojenie ďalšieho účtu aj zmenu zostavy môžeš odložiť. Použi **Späť** počas nastavovania alebo **Zmeniť nastavenia** v prehľade. Zmena smerovania zachová existujúce projekty a rozhovory.
+
+### Pripojenie účtu
+
+Vyber poskytovateľa aj spôsob pripojenia a riaď sa pokynmi pri výbere. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k vybranému poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor.
+
+| Miesto | Čo pripraví vlastník |
+|---|---|
+| Codex · predplatné ChatGPT | Vyber **Prihlásiť cez ChatGPT**. Otvor ponúknutú stránku OpenAI na notebooku a potvrď kód pre túto inštaláciu. Over účet a prípadnú požiadavku MFA. Vráť sa do pôvodnej karty. Konzola automaticky skontroluje potvrdenie a zobrazí stav pripojenia. Po dočasnom výpadku spojenia v kontrole pokračuje. Ak účet alebo pracovný priestor nepovoľuje prihlásenie zariadenia, skontroluj jeho nastavenia u poskytovateľa. |
+| Codex · OpenAI API | Vyber prístup cez API. Zadaj kľúč svojho API projektu a presné ID podporovaného modelu. Požiadavky sa účtujú podľa API projektu. Prepnutie režimu vykonáva vlastník. |
+| Claude | V konzole Anthropic vytvor kľúč pre svoj pracovný priestor s API fakturáciou a vyber dostupný model. Jeho presné ID a kľúč zadaj do polí pripojenia. Predplatné Claude.ai a fakturácia API sa spravujú osobitne. |
+| Grok | Priprav kľúč xAI s kreditom a presné ID dostupného textového modelu. |
+| Qwen | Priprav API kľúč Alibaba Cloud Model Studio, príslušné ID pracovného priestoru v Singapure a ID textového modelu v tomto regióne. |
+
+1. Pri použití API skontroluj účet a fakturáciu a potvrď pripojenie. Kľúč zadávaj iba do poľa **API kľúč**. Overenie pri Grok a Qwen vykoná malú platenú skúšobnú požiadavku. Pri Claude overí dostupnosť modelu.
+2. Ak si zvolil migráciu, v prehľade klikni na **Prejsť k zadaniu migrácie**. Pri pripravenom účte si prečítaj celý text. Ak si účet pripojil až v tomto kroku, použi **Zobraziť prvé zadanie**. Klikni na **Odoslať zobrazené zadanie agentovi**. Poskytovateľ dostane iba tento všeobecný text. Správy CEO, prístupové údaje a obsah zdrojových systémov zostávajú mimo zadania.
+3. Sleduj **Hlavný cieľ**. Po doručení odpovede si plán prečítaj v časti **Rozhovor CEO** vpravo. Históriu môžeš posúvať pri stále dostupnom poli na správu. Na telefóne ťa k nemu presunie **Prejsť na rozhovor**. Ak agent na konci výslovne položí otázku vlastníkovi, nájdeš ju aj pri cieli. Pri potrebe ďalšieho názoru vyber iného poskytovateľa. Pokus a odpoveď zostávajú v MariaDB po zatvorení notebooku. Stav **Výsledok nepotvrdený** môže znamenať aj prerušenie po prijatí požiadavky poskytovateľom. Opätovné odoslanie sa vykoná až po tvojom kliknutí a môže opätovne spotrebovať kredit.
+4. Odpojenie ukončí miestny prístup Nexus. Úplné odvolanie oprávnenia vykonáva vlastník aj u poskytovateľa. Táto skúšobná verzia používa dočasné relácie a po reštarte služby vyžaduje nové prihlásenie. Pred ostrým prevzatím treba pre každú agendu overiť zdrojové oprávnenia, mapovanie, skúšobný import, obnovu a samostatne schváliť prechod zápisov.
+
+## 6. Over výsledok a odovzdaj ho
+
+Cieľ sa odvodzuje zo skutočne prideleného zadania. Cez **Upraviť cieľ** môžeš uložiť smerovanie vlastníka. Pri rozpracovanej úlohe zostane viditeľné, na čom už agent pracuje. **Použiť cieľ zo zadania** obnoví automatické zobrazenie.
+
+V prvom rozhovore napíš krátku správu a klikni na **Odoslať správu**. Tým sa pridá do lokálnej histórie. Otvor **Projekty**, vytvor **Moja prvá skúška**, do jeho vlákna napíš druhú správu. Zavri spojenie a otvor ho znova. Prvá správa musí byť v osobnom chate, druhá v správnom projekte. Po dohodnutom reštarte skúšobného servera over aj automatický štart, nové prihlásenie a obidve správy. Agent zapíše výsledok každej skúšky, overenú verziu a spôsob obnovy. Táto skúška overuje vlastnícku konzolu. Plné prevzatie ekosystému bude navyše vyžadovať živých L0+, prvé zadanie migrácie, prevzatie agend, obnovu a skúšky profilov 1/2/3 podľa ARCHITEKTURA.md.
+
+| Ak vidíš | Ako pokračovať |
+|---|---|
+| SSH nepozná server alebo sa zmenil odtlačok | Porovnaj adresu a odtlačok cez konzolu správneho stroja. Po zmene servera nech jeho identitu potvrdí vlastník. |
+| Existujúca schéma alebo kolízia systémového účtu | Zastav inicializáciu, zisti vlastníka existujúcich údajov a vyber čistú inštanciu alebo plán riadenej migrácie. |
+| Účet nemôže získať jednorazový vstup | Prihlás sa novým SSH spojením. Over `id`, členstvo v `nexus-owners` a stav služby. |
+| Databáza dočasne nedostupná | Správca overí `systemctl status mariadb redimo-nexus`. Po obnovení DB zopakuj pôvodnú požiadavku. |
+| Poskytovateľ odmieta prístup | Skontroluj zvolený účet, oprávnenia, model, región a kredit. Ak prihlásenie cez ChatGPT zlyhá alebo kód vyprší, zvoľ znova **Prihlásiť cez ChatGPT** a na stránke OpenAI potvrď nový kód. |

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Redimo Nexus editions after boot and each night
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=15min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

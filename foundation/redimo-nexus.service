@@ -1,0 +1,22 @@
+[Unit]
+Description=REDIMO Nexus owner workspace
+After=mariadb.service
+Wants=mariadb.service
+
+[Service]
+User=nexus-console
+Group=nexus-owners
+RuntimeDirectory=redimo-nexus
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -B /opt/redimo-nexus/current/nexus.py --mariadb-socket /run/mysqld/mysqld.sock --owner-socket /run/redimo-nexus/owner.sock --port 18745
+Restart=on-failure
+RestartSec=3
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

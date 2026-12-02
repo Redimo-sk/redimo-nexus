@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+function renderFirstChat(item, heading, detail) {
+  function block(parent, tag, className, value) {
+    const node=add(parent,tag,value);
+    node.className=className;
+    return node;
+  }
+  const workspace=block(pane,'div','first-workspace');
+  const left=block(workspace,'div','first-context');
+  const identity=block(left,'div','first-identity');
+  identity.append(heading,detail);
+  const setupPanel=block(left,'div','first-setup first-glass');
+  const goalPane=block(left,'div','first-goal first-glass');
+  add(goalPane,'h2','Hlavný cieľ');
+  const goalText=block(goalPane,'p','first-goal-text','Načítava sa…');
+  const goalPhase=block(goalPane,'p','first-phase');
+  goalPhase.setAttribute('role','status');
+  const currentWork=add(goalPane,'p');
+  currentWork.hidden=true;
+  const question=add(goalPane,'details');
+  add(question,'summary','Otázka agenta');
+  const questionText=add(question,'p');
+  questionText.dataset.userContent='';
+  question.hidden=true;
+  const editor=add(goalPane,'details');
+  editor.hidden=true;
+  add(editor,'summary','Upraviť cieľ');
+  const goalForm=add(editor,'form');
+  const goalInput=field(goalForm,'Smerovanie vlastníka','goal');
+  goalInput.maxLength=240;
+  goalInput.required=true;
+  const goalActions=block(goalForm,'div','first-actions');
+  const saveGoal=add(goalActions,'button','Uložiť cieľ');
+  const resetGoal=button(goalActions,'Použiť cieľ zo zadania',()=>writeGoal(null));
+  const goalFeedback=add(goalForm,'p');
+  goalFeedback.setAttribute('role','status');
+  const connection=block(left,'details','first-connection first-glass');
+  add(connection,'summary','Pripojenie poskytovateľa');
+  connection.open=false;
+  const chat=block(workspace,'div','first-conversation first-glass');
+  chat.setAttribute('role','region');
+  const chatTitle=add(chat,'h2','Rozhovor CEO');
+  chatTitle.id='first-chat-title';
+  chatTitle.tabIndex=-1;
+  const jump=block(identity,'a','first-jump','Prejsť na rozhovor');
+  jump.href='#first-chat-title';
+  jump.onclick=event=>{
+    event.preventDefault();
+    chatTitle.focus({preventScroll:true});
+    chat.scrollIntoView({block:'start'});
+  };
+  chat.setAttribute('aria-labelledby',chatTitle.id);
+  const log=block(chat,'div','first-log');
+  log.tabIndex=0;
+  log.setAttribute('role','region');
+  log.setAttribute('aria-label','História rozhovoru');
+  const feedStatus=block(chat,'p','first-feed-status');
+  feedStatus.setAttribute('role','status');
+  const composer=block(chat,'form','first-composer');
+  const names={codex:'Codex',claude:'Claude',grok:'Grok',qwen:'Qwen'};
+  const taskLabels={sending:'Odosielanie · čaká sa na odpoveď',answered:'Agent odpovedal',uncertain:'Výsledok nepotvrdený'};
+  const phaseLabels={direction:'Smerovanie vlastníka čaká na pridelenie.',sending:'Čaká sa na odpoveď agenta.',uncertain:'Výsledok nepotvrdený',answered:'Agent odpovedal',awaiting_owner:'Agent čaká na odpoveď vlastníka.'};
+  let goal=null, editRevision=0, pendingGoal=null, busyGoal=false;
+  let latest=null, rowsKey='', pendingSnapshot=null, pendingSync=null, timer;
+  let ownerMessages=db.message.filter(row=>row.thread===item.id);
+  const alive=()=>workspace.isConnected;
+  let goalKey='';
+  function paintGoal(next) {
+    const key=JSON.stringify(next);
+    if(key===goalKey)return;
+    goalKey=key;
+    goal=next;
+    const owner=goal.source==='owner';
+    goalText.toggleAttribute('data-user-content',owner);
+    goalText.textContent=goal.text || 'Zatiaľ bez zadaného cieľa.';
+    const providers=[...new Set((goal.tasks || []).map(task=>names[task.provider] || task.provider))].join(', ');
+    goalPhase.replaceChildren();
+    if(providers && goal.phase!=='direction')add(goalPhase,'strong',providers+' · ');
+    if(phaseLabels[goal.phase])add(goalPhase,'span',phaseLabels[goal.phase]);
+    currentWork.hidden=!(owner && goal.phase==='direction' && goal.task_text);
+    if(!currentWork.hidden){
+      currentWork.replaceChildren();
+      add(currentWork,'strong',(providers || 'Agent')+' · ');
+      add(currentWork,'span',goal.task_text);
+      if(phaseLabels[goal.work_phase]){
+        add(currentWork,'br'); add(currentWork,'span',phaseLabels[goal.work_phase]);
+      }
+    }
+    question.hidden=!goal.context?.text;
+    questionText.textContent=goal.context?.text || '';
+    editor.hidden=false;
+    resetGoal.hidden=!owner;
+    if(!editor.open)editRevision=goal.revision;
+  }
+  editor.addEventListener('toggle',()=>{
+    if(!editor.open || !goal)return;
+    editRevision=goal.revision;
+    goalInput.value=goal.source==='owner' ? goal.text : '';
+    pendingGoal=null;
+    goalFeedback.textContent='';
+  });
+  async function writeGoal(text) {
+    if(busyGoal || !goal)return;
+    busyGoal=true;
+    saveGoal.disabled=resetGoal.disabled=true;
+    if(!pendingGoal || pendingGoal.expected_revision!==editRevision || pendingGoal.text!==text)
+      pendingGoal={request_id:crypto.randomUUID(),expected_revision:editRevision,text};
+    try {
+      const updated=await request('/goal',pendingGoal);
+      if(!alive())return;
+      editor.open=false;
+      pendingGoal=null;
+      paintGoal(updated);
+    } catch(e) {
+      if(!alive())return;
+      if(e.status===409){
+        try {
+          paintGoal(await request('/goal'));
+          editRevision=goal.revision;
+          pendingGoal=null;
+          goalFeedback.textContent='Cieľ sa medzitým zmenil. Skontroluj aktuálny cieľ pred uložením.';
+        } catch {goalFeedback.textContent=e.message;}
+      } else goalFeedback.textContent=e.message;
+    } finally {busyGoal=false;saveGoal.disabled=resetGoal.disabled=false;}
+  }
+  goalForm.onsubmit=event=>{event.preventDefault();const text=goalInput.value.trim();if(text)writeGoal(text);};
+
+  function timestamp(value) {
+    const utc=String(value || '').replace(' ','T');
+    const date=new Date(/[Z+-]\d\d:\d\d$|Z$/i.test(utc)?utc:utc+'Z');
+    return Number.isFinite(date.valueOf())?date:null;
+  }
+  function entry(parent,author,when) {
+    const box=block(parent,'article','first-entry');
+    const meta=block(box,'div','first-entry-meta');
+    add(meta,'strong',author);
+    const date=timestamp(when);
+    if(date){
+      const time=add(meta,'time',date.toLocaleString(document.documentElement.lang || 'sk',{dateStyle:'short',timeStyle:'short'}));
+      time.dateTime=date.toISOString();
+    }
+    return box;
+  }
+  function paintTranscript() {
+    const attempts=latest?.attempts || [];
+    const key=JSON.stringify([latest?.brief,attempts,ownerMessages]);
+    if(key===rowsKey)return;
+    const wasBottom=log.scrollHeight-log.scrollTop-log.clientHeight<24;
+    const oldTop=log.scrollTop;
+    const hadRows=log.querySelector('article')!==null;
+    const focusKey=log.contains(document.activeElement)?document.activeElement.closest('article')?.dataset.eventId:null;
+    rowsKey=key;
+    const events=ownerMessages.map(row=>({at:row.at,key:'m'+row.id,row,kind:'note'}));
+    for(const row of attempts){
+      events.push({at:row.submitted_at,key:row.request_id+'-brief',row,kind:'brief'});
+      events.push({at:row.answered_at || row.submitted_at,key:row.request_id,row,kind:'answer'});
+    }
+    events.sort((a,b)=>(timestamp(a.at)?.valueOf() || 0)-(timestamp(b.at)?.valueOf() || 0));
+    const content=document.createDocumentFragment();
+    for(const event of events) {
+      const row=event.row;
+      if(event.kind==='answer'){
+        const answer=entry(content,(names[row.provider] || row.provider)+' · '+(row.mode==='subscription'?'ChatGPT':'API'),row.answered_at);
+        answer.dataset.eventId=event.key;
+        if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
+        else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');
+      } else {
+        const ownerEntry=entry(content,'CEO',event.at);
+        ownerEntry.dataset.eventId=event.key;
+        block(ownerEntry,'p','first-owner-text',event.kind==='brief'?latest.brief:row.body).dataset.userContent='';
+        if(event.kind==='note')displayChatFiles(ownerEntry,row);
+      }
+    }
+    if(!events.length)add(content,'p',latest?'Zatiaľ bez správ.':'Načítava sa…');
+    log.replaceChildren(content);
+    if(focusKey){
+      const previous=[...log.children].find(el=>el.dataset.eventId===focusKey);
+      (previous?.querySelector('[tabindex]') || log).focus({preventScroll:true});
+    }
+    log.scrollTop=oldTop;
+    if(hadRows && wasBottom){
+      const last=log.lastElementChild;
+      if(last)log.scrollTop=Math.min(log.scrollHeight-log.clientHeight, Math.max(oldTop,last.getBoundingClientRect().top-log.getBoundingClientRect().top+log.scrollTop));
+    }
+  }
+  function snapshot() {
+    if(!pendingSnapshot)pendingSnapshot=request('/onboarding').then(data=>{
+      if(alive()){latest=data;paintTranscript();}
+      return data;
+    }).finally(()=>{pendingSnapshot=null;});
+    return pendingSnapshot;
+  }
+  async function sync() {
+    if(pendingSync || !alive())return pendingSync;
+    clearTimeout(timer);
+    const priorRevision=goal?.revision;
+    wizard.reload();
+    pendingSync=Promise.allSettled([snapshot(),request('/goal'),request('/state')]).then(([history,current,state])=>{
+      if(!alive())return;
+      if(current.status==='fulfilled'){
+        if(!goal || current.value.revision>=goal.revision)paintGoal(current.value);
+      } else if(!goal || goal.revision===priorRevision){
+        goalKey='';
+        if(!goal)goalText.textContent='Cieľ sa nepodarilo načítať.';
+        goalPhase.textContent='Stav cieľa sa nepodarilo overiť.';
+      }
+      if(state.status==='fulfilled'){
+        ownerMessages=state.value.message.filter(row=>row.thread===item.id);
+        paintTranscript();
+      }
+      feedStatus.textContent=history.status==='rejected' || state.status==='rejected'?'Históriu sa nepodarilo obnoviť.':'';
+    }).finally(()=>{
+      pendingSync=null;
+      if(alive())timer=setTimeout(sync,latest?.attempts.some(row=>row.status==='sending')?3000:15000);
+    });
+    return pendingSync;
+  }
+  composeChat(composer,item.id,state=>{
+    db.message=state.message;
+    ownerMessages=db.message.filter(row=>row.thread===item.id);
+    paintTranscript();
+    log.scrollTop=log.scrollHeight;
+  });
+  const events=new AbortController();
+  const removed=new MutationObserver(()=>{
+    if(alive())return;
+    events.abort();clearTimeout(timer);removed.disconnect();
+  });
+  removed.observe(pane,{childList:true});
+  window.addEventListener('focus',sync,{signal:events.signal});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();},{signal:events.signal});
+  const wizard=showSetupFlow(setupPanel,{
+    migration:enabled=>providerUI.migration(enabled),
+    connect(){
+      const ready=wizard.readyProviders;
+      const next=ready.length?['claude','codex','qwen','grok'].find(name=>!ready.includes(name)):null;
+      providerUI.open(next);
+    },
+    assignment(){providerUI.openAssignment(wizard.readyProviders);},
+    project(){
+      list('project');
+      pane.querySelector('input[name=name]')?.focus();
+    }
+  });
+  const providerUI=showOnboarding(connection,{snapshot,connectionState:()=>wizard.reload(true)});
+  button(connection,'Späť k nastaveniu',()=>{
+    connection.open=false;
+    setupPanel.scrollIntoView({block:'start'});setupPanel.querySelector('h2').focus({preventScroll:true});
+  });
+  paintTranscript();
+  sync();
+}

@@ -1,0 +1,34 @@
+REDIMO Nexus
+Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+
+Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk
+
+This program is free software: you can redistribute it and/or modify it under the terms of
+the GNU Affero General Public License as published by the Free Software Foundation,
+version 3 only (AGPL-3.0-only), with the additional terms in ADDITIONAL-TERMS.md
+(section 7(b): visible attribution in the user interface, also for an online service;
+section 7(c): modified versions marked as such; section 7(e): no trademark rights).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU Affero General Public License for more details.
+
+Parts under other licenses
+--------------------------
+- Style sheets, colour tokens, scripts and theme files of the REDIMO theme
+  (console/static/theme/redimo/ except assets/ and fonts/) are code: AGPL-3.0-only with the
+  additional terms, like the rest of the program.
+- Graphics of the REDIMO theme (console/static/theme/redimo/assets/) and the REDIMO design
+  manual: CC BY 4.0, LICENSES/CC-BY-4.0.txt.
+  Attribution: "REDIMO design manual – Ing. Mgr. Milan Pleško – REDIMO".
+- Fonts Inter, Manrope and Instrument Sans (console/static/theme/redimo/fonts/):
+  SIL Open Font License 1.1, LICENSES/OFL-1.1.txt; copyright lines of the font authors in
+  REUSE.toml and next to the files.
+- The licence of every file is stated in its SPDX header or in REUSE.toml (REUSE 3.3).
+- The names REDIMO and REDIMO Nexus and the REDIMO logos are marks, not covered by the
+  licenses above. See TRADEMARKS.md.
+
+In this flat preview archive the optical background is opticke-vlakna-svetle-v3.webp
+(CC-BY-4.0.txt). The mark and wordmark are redimo-znak.webp and
+redimo-nazov-svetly.svg (TRADEMARKS.md). Instrument Sans is distributed with
+OFL-InstrumentSans.txt. The source of the brand assets is the REDIMO Nexus theme.

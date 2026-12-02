@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Re-runnable, additive storage. Existing message bodies and IDs remain in place.
+USE nexus;
+CREATE TABLE IF NOT EXISTS owner_message_upload (
+    id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+    message_id BIGINT UNSIGNED NOT NULL REFERENCES owner_message(id),
+    position TINYINT UNSIGNED NOT NULL CHECK(position<3),
+    name VARCHAR(180) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    content MEDIUMBLOB NOT NULL CHECK(OCTET_LENGTH(content) BETWEEN 1 AND 1048576),
+    body_omitted BOOLEAN NOT NULL DEFAULT FALSE CHECK(NOT body_omitted OR position=0),
+    UNIQUE(message_id,position)
+) ENGINE=InnoDB;
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_uploads AS
+    SELECT u.id,u.message_id,u.position,u.name,OCTET_LENGTH(u.content) AS size,u.body_omitted
+    FROM owner_message_upload u JOIN owner_console_messages m ON m.id=u.message_id;
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_download AS
+    SELECT u.id,u.name,u.content FROM owner_message_upload u JOIN owner_console_messages m ON m.id=u.message_id;
+
+DELIMITER //
+CREATE OR REPLACE PROCEDURE owner_post_files(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,IN files MEDIUMTEXT)
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE who,mid BIGINT UNSIGNED;
+    DECLARE target,previous_thread INT UNSIGNED;
+    DECLARE previous_body TEXT;
+    DECLARE i,n,total INT UNSIGNED DEFAULT 0;
+    DECLARE entry JSON;
+    DECLARE file_name TEXT;
+    DECLARE encoded MEDIUMTEXT;
+    DECLARE bytes MEDIUMBLOB;
+    DECLARE existed,omitted BOOLEAN DEFAULT FALSE;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+    START TRANSACTION;
+    -- Serialize request IDs across all of this owner's threads, including a
+    -- same-ID race specifying two different destinations.
+    SELECT id INTO who FROM person WHERE person_key='foundation-owner' AND is_active=1 FOR UPDATE;
+    SELECT id INTO target FROM owner_console_threads WHERE id=dest FOR UPDATE;
+    IF who IS NULL OR target IS NULL OR rid IS NULL OR BINARY rid NOT REGEXP '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+       OR content IS NULL OR CHAR_LENGTH(content)>12000 OR files IS NULL OR JSON_VALID(files)<>1 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+    END IF;
+    SET n=JSON_LENGTH(files);
+    IF JSON_TYPE(files)<>'ARRAY' OR n>3 OR (CHAR_LENGTH(TRIM(content))=0 AND (n=0 OR CHAR_LENGTH(content)>0)) THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+    END IF;
+    SELECT id,thread_id,body INTO mid,previous_thread,previous_body FROM owner_message WHERE request_id=rid FOR UPDATE;
+    SET existed=mid IS NOT NULL;
+    IF existed THEN
+        SELECT COALESCE(MAX(body_omitted),0) INTO omitted FROM owner_message_upload WHERE message_id=mid;
+        IF previous_thread<>dest OR BINARY IF(omitted,'',previous_body)<>BINARY content
+           OR n<>(SELECT COUNT(*) FROM owner_message_upload WHERE message_id=mid) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
+        END IF;
+    ELSE
+        -- U+FFFC represents the embedded object in the original nonempty text column.
+        INSERT INTO owner_message(thread_id,request_id,body) VALUES(dest,rid,IF(content='',CONVERT(0xEFBFBC USING utf8mb4),content));
+        SET mid=LAST_INSERT_ID();
+    END IF;
+    WHILE i<n DO
+        SET entry=JSON_EXTRACT(files,CONCAT('$[',i,']'));
+        IF JSON_TYPE(entry)<>'OBJECT' OR JSON_LENGTH(entry)<>2 OR
+           IFNULL(JSON_TYPE(JSON_EXTRACT(entry,'$.name')),'')<>'STRING' OR
+           IFNULL(JSON_TYPE(JSON_EXTRACT(entry,'$.data')),'')<>'STRING' THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+        END IF;
+        SET file_name=JSON_UNQUOTE(JSON_EXTRACT(entry,'$.name')), encoded=JSON_UNQUOTE(JSON_EXTRACT(entry,'$.data'));
+        IF CHAR_LENGTH(file_name) NOT BETWEEN 1 AND 180 OR OCTET_LENGTH(file_name)>240 OR
+           BINARY file_name<>BINARY TRIM(file_name) OR RIGHT(file_name,1)='.' OR
+           file_name REGEXP '[[:cntrl:]<>:"/|?*]' OR LOCATE(CHAR(92),file_name)>0 OR
+           file_name REGEXP '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|$)' OR
+           OCTET_LENGTH(encoded)>4*CEIL((1048576-total)/3) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+        END IF;
+        SET bytes=FROM_BASE64(encoded);
+        IF bytes IS NULL OR OCTET_LENGTH(bytes)=0 OR BINARY REPLACE(TO_BASE64(bytes),CHAR(10),'')<>BINARY encoded THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+        END IF;
+        SET total=total+OCTET_LENGTH(bytes);
+        IF total>1048576 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request'; END IF;
+        IF existed THEN
+            IF NOT EXISTS(SELECT 1 FROM owner_message_upload u WHERE u.message_id=mid AND u.position=i
+                          AND BINARY u.name=BINARY file_name AND BINARY u.content=BINARY bytes) THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
+            END IF;
+        ELSE
+            INSERT INTO owner_message_upload(message_id,position,name,content,body_omitted)
+                VALUES(mid,i,file_name,bytes,i=0 AND content='');
+        END IF;
+        SET i=i+1;
+    END WHILE;
+    COMMIT;
+END//
+CREATE OR REPLACE PROCEDURE owner_post(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT)
+SQL SECURITY DEFINER
+BEGIN
+    CALL owner_post_files(dest,rid,content,'[]');
+END//
+DELIMITER ;
+GRANT SELECT ON nexus.owner_console_uploads TO nexus_owner_console;
+GRANT SELECT ON nexus.owner_console_download TO nexus_owner_console;
+GRANT EXECUTE ON PROCEDURE nexus.owner_post_files TO nexus_owner_console;
+GRANT EXECUTE ON PROCEDURE nexus.owner_post TO nexus_owner_console;

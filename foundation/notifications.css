@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The button inherits the same Studio lens (both pseudo-elements), sizing,
+   hover glint and keyboard focus ring as the adjacent language control. */
+#nx-notification-bell {position:relative;overflow:visible;}
+#nx-notification-bell[hidden],.nx-notification-count[hidden] {display:none;}
+#nx-notification-bell svg {width:1.12rem;height:1.12rem;}
+/* The numeral sits in front of cool glass. Amber reaches the irregular cuts
+   from behind; the broader halo lights the bell and neighbouring lenses. */
+.nx-notification-count {
+  position:absolute;z-index:2;pointer-events:none;inset-block-start:-2px;inset-inline-end:-2px;
+  min-inline-size:1.28rem;block-size:1.28rem;padding-inline:.18rem;border-radius:48% 53% 46% 52%;
+  display:grid;place-items:center;box-sizing:border-box;isolation:isolate;
+  font:750 .72rem/1 system-ui;font-variant-numeric:tabular-nums;
+}
+@media (forced-colors:none) {
+  html:not([data-theme=hc]) #nx-notification-bell[data-lit] {
+    filter:drop-shadow(0 0 4px #ffa72b);
+    background-image:radial-gradient(ellipse at 75% 15%,#ffc24982,transparent 72%);
+  }
+  html:not([data-theme=hc]) .rd-header__toolbar:has(#nx-notification-bell[data-lit]) .rd-locale__trigger:not(#nx-notification-bell) {filter:drop-shadow(0 0 3px #ffb63899);}
+  html:not([data-theme=hc]) .rd-header__toolbar:has(#nx-notification-bell[data-lit]) .rd-theme-toggle__trigger {filter:drop-shadow(0 0 2px #ffb63855);}
+  html:not([data-theme=hc]) #nx-notification-bell[data-lit] .nx-notification-count {
+    color:#fff;background:#173248;border:1px solid #a6c4cf;
+    box-shadow:0 0 5px 2px #ffc14d,0 0 12px 4px #ffac3980;
+  }
+  html:not([data-theme=hc]) #nx-notification-bell[data-lit] .nx-notification-count::before {
+    content:"";position:absolute;inset:-1px;z-index:-1;border-radius:inherit;
+    background:radial-gradient(ellipse at 49% 55%,rgb(255 191 96 / .23),rgb(245 170 76 / .10) 36%,transparent 65%),
+      radial-gradient(ellipse at 48% 51%,#132939e8 16%,#203a478a 42%,transparent 69%),
+      url('/sosovka-mala-noc.webp') center / 100% 100% no-repeat;
+  }
+  html:not([data-theme=hc]) #nx-notification-bell[data-lit] .nx-notification-count::after {
+    content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;
+    background:conic-gradient(from 17deg at 57% 42%,transparent 0deg 37deg,#ffdfa4b8 38deg 60deg,
+      transparent 62deg 157deg,#db9a4f9e 158deg 184deg,transparent 186deg 266deg,#ffe6bcaa 267deg 282deg,transparent 284deg);
+    mask-image:radial-gradient(ellipse at 53% 49%,transparent 26%,#0009 56%,black 85%);
+  }
+}
+[data-theme=hc] #nx-notification-bell .nx-notification-count {
+  color:CanvasText;background:Canvas;border:2px solid CanvasText;box-shadow:none;
+}
+@media (forced-colors:active) {
+  #nx-notification-bell .nx-notification-count {color:ButtonText;background:ButtonFace;border:2px solid ButtonText;box-shadow:none;}
+}
+.nx-notification-row {padding:1rem 0;border-block-start:1px solid currentColor;overflow-wrap:anywhere;}
+.nx-notification-row p,.nx-notification-row h2 {margin-block:.35rem;}
+.nx-notification-row a,.nx-notification-row button {margin-inline-end:.65rem;}
+.nx-notification-filters {display:flex;gap:.5rem;flex-wrap:wrap;}
+.nx-notification-filters [aria-pressed=true] {outline:2px solid currentColor;outline-offset:1px;}
+/* Nonmodal top-layer panel. The page and its current form stay mounted. */
+.nx-notification-panel {
+  position:fixed;inset:auto;z-index:10000;box-sizing:border-box;margin:0;
+  overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;
+  padding:.8rem 1rem 1rem;max-inline-size:calc(100vw - 12px);
+  border:1px solid #879bad;border-radius:.9rem;
+  color:#182c3a;background:rgb(248 251 253 / .94);
+  box-shadow:0 .6rem 1.8rem rgb(15 26 39 / .22);backdrop-filter:blur(14px);
+  font:400 1rem/1.5 "Instrument Sans",system-ui,sans-serif;text-align:start;white-space:normal;
+}
+.nx-notification-panel[hidden] {display:none;}
+.nx-notification-panel :is(h2,h3,p) {color:inherit;line-height:1.45;letter-spacing:normal;}
+.nx-notification-panel h2 {font-size:1.05rem;margin:.5rem 0;}
+.nx-notification-panel .nx-notification-head {display:flex;align-items:center;justify-content:space-between;gap:.6rem;}
+.nx-notification-panel .nx-notification-head h2 {font-size:1.18rem;}
+.nx-notification-panel :is(button,a) {font:inherit;}
+.nx-notification-panel button {
+  min-block-size:2.4rem;padding:.3rem .6rem;border:1px solid currentColor;border-radius:.5rem;
+  color:inherit;background:transparent;cursor:pointer;line-height:1.35;
+}
+.nx-notification-panel button:disabled {opacity:.65;cursor:default;}
+.nx-notification-panel a {display:inline-block;padding:.25rem;color:inherit;text-decoration:underline;}
+.nx-notification-panel :is(button,a,article):focus-visible {outline:3px solid currentColor;outline-offset:2px;}
+.nx-notification-panel .nx-notification-head button {flex:none;min-inline-size:2.4rem;font-size:1.35rem;line-height:1;}
+.nx-notification-panel .nx-notification-status:empty {display:none;}
+.nx-notification-panel .nx-notification-filters {margin:.45rem 0 .7rem;}
+.nx-notification-panel .nx-notification-row {border-color:color-mix(in srgb,currentColor 32%,transparent);}
+[data-theme=dark] .nx-notification-panel {color:#eef5fb;background:rgb(19 31 44 / .94);border-color:#7990a4;}
+[data-theme=hc] .nx-notification-panel {
+  color:CanvasText;background:Canvas;border:2px solid CanvasText;box-shadow:none;backdrop-filter:none;
+}
+@media (forced-colors:active) {
+  .nx-notification-panel {color:CanvasText;background:Canvas;border:2px solid CanvasText;box-shadow:none;backdrop-filter:none;}
+}
+@media(max-width:360px) {
+  .nx-notification-panel {padding:.6rem .7rem .75rem;}
+}
+
+dialog.nx-notification-window {
+  inset:0;margin:auto;width:min(42rem,calc(100% - 1.5rem));max-height:85dvh;
+}
+dialog.nx-notification-window:not([open]) {display:none;}
+dialog.nx-notification-window::backdrop {background:rgb(7 20 34 / .48);}
+.nx-history-link {display:block;width:100%;margin-block-start:.6rem;}
+.nx-notification-panel article h3 {margin-block:0 .4rem;}
+
+#nx-notification-panel:not([hidden]) {display:flex;flex-direction:column;}
+#nx-notification-panel .nx-notification-agenda {display:flex;flex-direction:column;min-height:0;}
+.nx-preview-list {overflow:auto;overscroll-behavior:contain;min-height:0;}
+#nx-notification-panel .nx-history-link {flex:none;}

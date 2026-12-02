@@ -1,0 +1,92 @@
+redimo-optics {
+    --rd-day:1;--rd-hc:0;--rd-field:#edf1f8;
+    display:block;position:absolute;inset:0;overflow:hidden;
+    isolation:isolate;pointer-events:none;contain:strict;container-type:size;background:var(--rd-field);
+  }
+  html[data-theme=dark] redimo-optics {--rd-day:0;--rd-field:#02050a}
+  html[data-theme=hc] redimo-optics {--rd-day:0;--rd-hc:1;--rd-field:#000}
+  @media(prefers-color-scheme:dark) {
+    html:not([data-theme]) redimo-optics {--rd-day:0;--rd-field:#02050a}
+  }
+  /* One fit for the photograph, its gloss mask and the registered caustics. */
+  .rd-optics-plate {
+    --rd-fit:cover;--rd-pos:74% 45%;
+    position:absolute;inset:3.2% 0 0 0;transform-origin:66% 48%;   /* odstup nad horným oblúkom, aby ho náklon neorezal */
+    transform:perspective(1400px) rotateX(var(--rd-turn-x,0deg)) rotateY(var(--rd-turn-y,0deg));
+  }
+  /* Wider than the photograph: show the whole sculpture instead of cropping its upper arc. */
+  @container (min-aspect-ratio:1672/941) {
+    .rd-optics-plate {
+      --rd-fit:contain;--rd-pos:100% 100%;
+      /* The photograph is as tall as the plate and sits at its right edge; left of it is the plain field.
+         1cqh is one hundredth of the height of redimo-optics (the size container). The plate is inset 3.2 % from
+         its top, so 96.8cqh is the height of the plate and of the photograph, and × 1672/941 is the photograph's width
+         (scene 1507 × 600 px: plate 580.8 px high, photograph 1032 px wide, its left edge 475 px from the left). */
+      --rd-photo-w:calc(96.8cqh * 1.77683);
+    }
+    /* The continuation of the fibres is shown only here, where the photograph is narrower than the plate
+       (one selector more than the rule below, which hides it everywhere else). */
+    redimo-optics .rd-optics-plate > img.rd-optic-ext {display:block}
+  }
+  /* It is 1600 points wide: 1344 left of the photograph and 256 over its left band. */
+  .rd-optics-plate > img.rd-optic-ext {
+    display:none;inset:0 calc(var(--rd-photo-w,100%) * (1 - 256 / 1672)) 0 auto;width:auto;height:100%;aspect-ratio:1600/941;
+    max-width:none;object-fit:fill;
+  }
+  .rd-optic-ext-dark {opacity:calc((1 - var(--rd-show-day,var(--rd-day))) * (1 - var(--rd-show-hc,var(--rd-hc))))}
+  .rd-optic-ext-day {opacity:calc(var(--rd-show-day,var(--rd-day)) * (1 - var(--rd-show-hc,var(--rd-hc))));transition:opacity .24s ease-in-out}
+  .rd-optics-plate > img, .rd-optic-hc, .rd-optic-hc img, .rd-sheen {
+    display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:var(--rd-fit);object-position:var(--rd-pos);
+  }
+  .rd-svetlo {
+    display:block;position:absolute;left:0;top:0;width:100%;height:100%;max-width:none;pointer-events:none;
+    opacity:0;visibility:hidden;transition:opacity .5s ease-out,visibility 0s linear .5s;
+  }
+  redimo-optics[data-glass=on] .rd-svetlo {opacity:1;visibility:visible;transition:opacity .5s ease-out}
+  /* The live light draws the tilt itself (one resampling of the image); a page-level 3D turn would blur the canvas. */
+  redimo-optics[data-glass=on] .rd-optics-plate {transform:none}
+  /* A canvas whose graphics context was lost paints white: hide it at once instead of fading it. */
+  redimo-optics[data-glass-lost] .rd-svetlo {display:none}
+  /* The night photograph is an opaque base. Only the day exposure fades above it.
+     The silhouette is its own opaque field. Each sheet always shares its parent's single plane. */
+  .rd-optic-day {opacity:var(--rd-show-day,var(--rd-day));transition:opacity .24s ease-in-out}
+  .rd-optic-hc {background:#000;opacity:var(--rd-show-hc,var(--rd-hc));pointer-events:none}
+  .rd-sheen {
+    display:none;
+    --sx:calc(71% + var(--rd-light-x,0) * 12% - var(--rd-tilt-x,0) * 7%);
+    --sy:calc(31% + var(--rd-light-y,0) * 14% - var(--rd-tilt-y,0) * 6%);
+    --sw:calc(var(--rd-light-x,0) * 13% - var(--rd-tilt-x,0) * 6%);
+    background:
+      radial-gradient(ellipse 16% 23% at var(--sx) var(--sy),rgb(255 250 236 / 1),rgb(255 222 196 / .5) 40%,transparent 74%),
+      radial-gradient(ellipse 42% 52% at var(--sx) var(--sy),rgb(120 196 255 / .42),transparent 72%),
+      linear-gradient(118deg,transparent calc(35% + var(--sw)),rgb(255 255 255 / .3) calc(44% + var(--sw)),transparent calc(53% + var(--sw)));
+    mix-blend-mode:plus-lighter;
+    mask-image:url('/opticke-vlakna-lesk.webp');mask-mode:luminance;
+    mask-size:var(--rd-fit);mask-position:var(--rd-pos);mask-repeat:no-repeat;
+    opacity:var(--rd-sheen,.85);transition:opacity .3s ease-out;
+  }
+  redimo-optics[data-material=light] .rd-sheen {
+    --rd-sheen:.55;mix-blend-mode:screen;
+    mask-image:url('/opticke-vlakna-svetle-lesk.webp');
+  }
+  @media(max-aspect-ratio:1/1) {
+    .rd-optics-plate {
+      inset:3% -3% auto auto;width:147%;height:auto;aspect-ratio:1672/941;
+      mask-image:linear-gradient(to bottom,#000 86%,transparent);
+    }
+  }
+  @media(forced-colors:active) {
+    redimo-optics {forced-color-adjust:none;--rd-hc:1;--rd-day:0;background:Canvas}
+    .rd-optic-hc {background:Canvas}
+    .rd-optic-hc img {visibility:hidden}
+    .rd-optic-hc::after {content:'';position:absolute;inset:0;background:CanvasText;mask:url('/opticky-znak-kontrast.svg') var(--rd-pos) / var(--rd-fit) no-repeat}
+    .rd-svetlo {display:none}
+  }
+  @media(prefers-reduced-motion:reduce) { .rd-optics-plate {transform:none} .rd-optic-day {transition:none} .rd-svetlo {display:none} }
+  @media print {.rd-optics-plate {transform:none}.rd-optic-day {transition:none}.rd-svetlo {display:none}}
+  .rd-illumination {display:none;position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  @media screen and (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+    html[data-rd-light=on]:not([data-theme=hc]) redimo-optics[data-in-view]:not([data-glass=on]) :is(.rd-illumination,.rd-sheen) {display:block}
+    .rd-caustic {transform:translate(calc(var(--rd-light-x,0) * -70px),calc(var(--rd-light-y,0) * 14px))}
+    .rd-floor-glow {transform:translate(calc(var(--rd-light-x,0) * -46px),calc(var(--rd-light-y,0) * 8px))}
+  }

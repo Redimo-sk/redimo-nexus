@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Draft text, audio and files belong to one mounted conversation.
+const composerPaths={
+  send:'M21 3 14 21l-4-7-7-4 18-7ZM10 14 21 3',
+  clip:'m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l10-10M6 15l9-9',
+  mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8'
+};
+function composerIcon(parent,kind,label,type='button'){
+  const control=add(parent,'button');
+  control.type=type;control.className='nx-composer-icon';
+  control.title=label;control.setAttribute('aria-label',label);
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+  const path=document.createElementNS(ns,'path');path.setAttribute('d',composerPaths[kind]);
+  svg.append(path);control.append(svg);
+  return control;
+}
+function composerBase64(blob){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result.split(',')[1]);
+    reader.onerror=()=>reject(new Error('Súbor sa nepodarilo načítať.'));
+    reader.readAsDataURL(blob);
+  });
+}
+function displayChatFiles(parent,row){
+  for(const file of row.attachments || []){
+    const link=button(parent,file.name,async()=>{
+      link.disabled=true;
+      try{
+        const response=await fetch('/attachment?id='+encodeURIComponent(file.id),{headers:{'X-Nexus-Key':token}});
+        if(!response.ok)throw new Error('Prílohu sa nepodarilo stiahnuť.');
+        const url=URL.createObjectURL(await response.blob());
+        const a=document.createElement('a');a.href=url;a.download=file.name;a.click();
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
+      }catch(e){statusBox.textContent=e.message;}finally{link.disabled=false;}
+    });
+    link.className='nx-chat-file';link.dataset.userContent='';link.title=file.name;
+  }
+}
+function composeChat(form,thread,onSent){
+  form.classList.add('nx-composer');
+  const text=field(form,'Správa do tohto rozhovoru','body');
+  text.maxLength=12000;text.required=true;
+  const actions=add(form,'div');actions.className='nx-compose-actions';
+  const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
+  const clip=composerIcon(actions,'clip','Priložiť súbor');
+  const mic=composerIcon(actions,'mic','Hlasové zadávanie');
+  mic.setAttribute('aria-pressed','false');
+  const send=composerIcon(actions,'send','Odoslať správu','submit');
+  const chips=add(form,'ul');chips.className='nx-file-list';chips.hidden=true;
+  const feedback=add(form,'div');feedback.className='nx-compose-feedback';feedback.setAttribute('role','status');
+  let files=[],draftId=null,sending=false;
+  function showFiles(){
+    chips.replaceChildren();chips.hidden=!files.length;text.required=!files.length;
+    for(const file of files){
+      const li=add(chips,'li');add(li,'span',file.name).dataset.userContent='';
+      const remove=button(li,'×',()=>{files=files.filter(f=>f!==file);draftId=null;showFiles();clip.focus();});
+      remove.setAttribute('aria-label','Odstrániť prílohu');remove.title=file.name;
+    }
+  }
+  clip.onclick=()=>picker.click();
+  picker.onchange=()=>{
+    const chosen=[...files,...picker.files];picker.value='';
+    if(!chosen.length)return;
+    const err=validateChatFiles(chosen);
+    if(err){feedback.textContent=err;return;}
+    feedback.textContent='';files=chosen;draftId=null;showFiles();
+  };
+  text.addEventListener('input',()=>{draftId=null;});
+  const voice=bindComposerVoice(form,text,mic,feedback,send);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
+    const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
+    sending=true;send.disabled=mic.disabled=clip.disabled=true;
+    for(const b of chips.querySelectorAll('button'))b.disabled=true;
+    feedback.textContent='';
+    try{
+      const payload={action:'message',thread,request_id:id,body};
+      if(selected.length)payload.attachments=await Promise.all(selected.map(async file=>({name:file.name,data:await composerBase64(file)})));
+      await request('/change',payload);
+      if(!form.isConnected)return;
+      if(body===text.value)text.value='';
+      files=[];draftId=null;showFiles();
+      try{
+        const state=await request('/state');
+        if(form.isConnected)onSent(state);
+      }catch{feedback.textContent='Správa bola odoslaná. Históriu sa nepodarilo obnoviť.';}
+    }catch(e){if(form.isConnected)feedback.textContent=e.message;}
+    finally{
+      sending=false;send.disabled=mic.disabled=clip.disabled=false;
+      for(const b of chips.querySelectorAll('button'))b.disabled=false;
+    }
+  };
+}
+function validateChatFiles(files){
+  if(files.length>3 || files.reduce((total,file)=>total+file.size,0)>1048576)return 'Najviac 3 prílohy, spolu 1 MiB.';
+  if(files.some(file=>!file.size))return 'Prázdny súbor sa nedá priložiť.';
+  return '';
+}
+
+// The local recognizer accepts at most thirty seconds of mono PCM16 at 16 kHz.
+async function dictationWav(blob,seconds){
+  const rate=16000;
+  const decoder=new OfflineAudioContext(1,1,rate);
+  const buffer=await decoder.decodeAudioData(await blob.arrayBuffer());
+  const frames=Math.min(Math.floor(seconds*rate),buffer.length);
+  if(!frames)throw new Error('Empty audio');
+  const render=new OfflineAudioContext(1,frames,rate);
+  const source=render.createBufferSource();source.buffer=buffer;
+  source.connect(render.destination);source.start();
+  const audio=(await render.startRendering()).getChannelData(0);
+  const bytes=new ArrayBuffer(44+frames*2),view=new DataView(bytes);
+  const tag=(i,name)=>{for(const ch of name)view.setUint8(i++,ch.charCodeAt(0));};
+  tag(0,'RIFF');view.setUint32(4,bytes.byteLength-8,true);tag(8,'WAVE');tag(12,'fmt ');
+  view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);
+  view.setUint32(24,rate,true);view.setUint32(28,rate*2,true);
+  view.setUint16(32,2,true);view.setUint16(34,16,true);
+  tag(36,'data');view.setUint32(40,frames*2,true);
+  for(let i=0;i<frames;i++){
+    const value=Math.max(-1,Math.min(1,audio[i]));
+    view.setInt16(44+i*2,Math.round(value*(value<0?32768:32767)),true);
+  }
+  return new Blob([bytes],{type:'audio/wav'});
+}
+
+function bindComposerVoice(form,text,mic,feedback,send){
+  let active=null,stop=null,cancel=null,alive=true,timer;
+  const observer=new MutationObserver(()=>{if(!form.isConnected)dispose();});
+  observer.observe(pane,{childList:true});
+  window.addEventListener('pagehide',dispose,{once:true});
+  function dispose(){
+    alive=false;clearTimeout(timer);cancel?.();observer.disconnect();
+    window.removeEventListener('pagehide',dispose);
+  }
+  function state(mode){
+    active=mode;send.disabled=!!mode;
+    mic.disabled=mode==='checking' || mode==='transcribing';
+    const listening=mode==='listening';
+    mic.setAttribute('aria-pressed',String(listening));
+    mic.title=listening?'Zastaviť diktovanie':'Hlasové zadávanie';
+    mic.setAttribute('aria-label',mic.title);
+  }
+  function finish(msg=''){
+    clearTimeout(timer);stop=cancel=null;
+    if(!alive || !form.isConnected)return;
+    state(null);feedback.textContent=msg;
+  }
+  function insert(value){
+    const words=value.trim();if(!alive || !words || !form.isConnected)return;
+    const a=text.selectionStart,b=text.selectionEnd;
+    const gap=a>0 && !/\s/.test(text.value[a-1])?' ':'';
+    const suffix=b<text.value.length && !/\s/.test(text.value[b])?' ':'';
+    const replacement=gap+words+suffix;
+    if(text.value.length-(b-a)+replacement.length>text.maxLength){feedback.textContent='Text je príliš dlhý.';return;}
+    text.setRangeText(replacement,a,b,'end');text.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  function nativeDictation(Recognition,lang){
+    const engine=new Recognition();engine.lang=lang;engine.processLocally=true;
+    engine.continuous=true;engine.interimResults=false;
+    engine.onresult=event=>{
+      for(let i=event.resultIndex;i<event.results.length;i++)if(event.results[i].isFinal)insert(event.results[i][0].transcript);
+    };
+    let problem='';
+    engine.onerror=()=>{problem='Diktovanie sa nepodarilo. Skontroluj mikrofón.';};
+    engine.onend=()=>finish(problem);
+    stop=()=>engine.stop();cancel=()=>engine.abort();
+    engine.start();state('listening');feedback.textContent='Počúvam…';
+  }
+  async function serverDictation(service){
+    const seconds=Math.min(30,service.max_seconds);
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    const release=()=>stream.getTracks().forEach(track=>track.stop());
+    if(!alive || !form.isConnected){release();return;}
+    try{
+      const recorder=new MediaRecorder(stream);
+      const chunks=[];let discarded=false;
+      stop=()=>{if(recorder.state==='recording')recorder.stop();};
+      cancel=()=>{discarded=true;stop?.();release();};
+      recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
+      recorder.onerror=()=>{discarded=true;release();finish('Diktovanie sa nepodarilo. Skontroluj mikrofón.');};
+      recorder.onstop=async()=>{
+        release();clearTimeout(timer);if(discarded || !alive || !form.isConnected)return;
+        state('transcribing');feedback.textContent='Prepisujem…';
+        try{
+          const wav=await dictationWav(new Blob(chunks,{type:recorder.mimeType}),seconds);
+          if(!alive || !form.isConnected)return;
+          if(wav.size>service.max_bytes)throw new Error('Audio limit');
+          const response=await fetch('/transcribe',{method:'POST',headers:{'X-Nexus-Key':token,'Content-Type':'audio/wav'},body:wav});
+          if(!response.ok)throw new Error('Transcription failed');
+          const result=await response.json();
+          insert(result.text);finish(result.text.trim()?'':'Nepodarilo sa rozpoznať reč.');
+        }catch{finish('Prepis sa nepodaril. Skús to znova.');}
+      };
+      recorder.start();state('listening');feedback.textContent='Počúvam…';timer=setTimeout(stop,seconds*1000);
+    }catch(e){release();throw e;}
+  }
+  mic.onclick=async()=>{
+    if(active==='listening'){stop?.();return;}
+    if(active)return;
+    state('checking');feedback.textContent='';
+    const lang=document.documentElement.lang || 'sk';
+    try{
+      const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition;
+      const options={langs:[lang],processLocally:true};
+      let availability;
+      if(Recognition?.available && 'processLocally' in Recognition.prototype){
+        try{availability=await Recognition.available(options);}catch{}
+      }
+      if(!alive)return;
+      if(availability==='available'){nativeDictation(Recognition,lang);return;}
+      let local=null, why='';
+      if(navigator.mediaDevices?.getUserMedia && window.MediaRecorder){
+        try{
+          const service=await request('/transcribe/status');
+          why=service.state || '';
+          if(service.available===true && service.language===lang.split('-')[0] &&
+             service.format==='wav-pcm16-mono-16000' && service.max_seconds>0 && service.max_bytes>44)local=service;
+          else if(service.available===true && service.language!==lang.split('-')[0])why='unsupported_language';
+        }catch{why='unreachable';}
+      }
+      if(!alive)return;
+      if(local){await serverDictation(local);return;}
+      if(availability==='downloadable' && Recognition.install){
+        finish();
+        const install=button(feedback,'Stiahnuť jazyk pre diktovanie',async()=>{
+          install.disabled=true;
+          try{const ok=await Recognition.install(options);finish(ok?'Jazyk je pripravený. Spusti diktovanie.':'Lokálne diktovanie pre tento jazyk nie je dostupné.');}
+          catch{finish('Lokálne diktovanie pre tento jazyk nie je dostupné.');}
+        });
+        return;
+      }
+      if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder){
+        finish('Tento prehliadač nepodporuje lokálne hlasové zadávanie.');
+      }else if(why==='unreachable'){
+        finish('Služba prepisu v Nexuse nie je dostupná.');
+      }else if(why && why!=='unsupported_language'){
+        finish('Lokálny prepis v Nexuse nie je pripravený.');
+      }else{
+        finish('Lokálne diktovanie pre tento jazyk nie je dostupné.');
+      }
+    }catch(e){finish(e.name==='NotAllowedError'?'Prístup k mikrofónu nebol povolený.':'Diktovanie sa nepodarilo. Skontroluj mikrofón.');}
+  };
+  return {busy:()=>!!active};
+}

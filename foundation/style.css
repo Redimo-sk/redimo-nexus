@@ -1,0 +1,274 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+   Studio palette, typography and optical material from the REDIMO site.
+   The original mark, wordmark and optical artwork retain their brand terms. */
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/instrument-sans-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+:root {
+  --paper: #f0f5f7;
+  --sheet: #fff;
+  --raised: #e4edf1;
+  --ink: #10212c;
+  --muted: #3d5260;
+  --link: #115976;
+  --line: #afbfca;
+  --edge: #728b9a;
+  --call: #174c64;
+  --focus: #8f4514;
+  --fibre-blue: #358aba;
+  --fibre-cyan: #62daee;
+  --fibre-warm: #e5ad73;
+  --seam: linear-gradient(92deg, transparent, var(--line) 15%, var(--fibre-blue) 34%, var(--fibre-cyan) 44%, var(--edge) 57%, var(--fibre-warm) 76%, transparent 98%);
+  --glass: radial-gradient(ellipse at 100% 0, #62daee18, transparent 35%),
+    linear-gradient(153deg, var(--sheet), var(--sheet) 63%, #edf5f8);
+  --face: linear-gradient(105deg, transparent 53%, #62daee40 82%, transparent 88%) bottom right / 74% 2px no-repeat,
+    linear-gradient(159deg, white, var(--raised) 70%, white);
+  --gutter: clamp(18px, 3.2vw, 72px);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100svh; display: flex; flex-direction: column;
+  font: 1rem/1.53 "Instrument Sans", "Segoe UI", Arial, sans-serif;
+  color: var(--ink); background: var(--paper); overflow-wrap: anywhere;
+}
+.skip { position: absolute; transform: translateY(-160%); z-index: 4; background: white; padding: 8px; }
+.skip:focus { transform: none; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.node-state {padding-inline:var(--gutter);display:flex;align-items:center;gap:.75rem;}
+.node-state { flex-wrap: wrap; padding-block: 10px; color: #5e3919; background: #fff3dc; font-size: .92rem; }
+.node-state strong { display: inline-flex; gap: .5rem; align-items: center; }
+.node-state strong::before { content: ""; width: .56rem; height: .56rem; border-radius: 50%; background: #965300; }
+.node-state a { margin-inline-start: auto; }
+a { color: var(--link); text-underline-offset: .17em; }
+main { width: 100%; padding: clamp(18px, 3vw, 48px) var(--gutter); display: grid; grid-template-columns: clamp(175px, 16vw, 260px) minmax(0, 1fr); align-items: start; gap: clamp(18px, 2.8vw, 50px); flex: 1; }
+.sidebar { padding-block-start: .45rem; }
+label { display: grid; gap: .3rem; font-weight: 580; }
+main :is(input, textarea, select, button) { font: inherit; max-width: 100%; }
+main :is(input, textarea, select) { background: white; color: var(--ink); border: 1px solid var(--edge); border-radius: 8px; min-height: 44px; padding: .6rem .75rem; width: 100%; }
+textarea { min-height: 64px; resize: vertical; }
+.sidebar nav { display: grid; gap: .42rem; margin-block-start: 1.2rem; }
+main button {
+  background: var(--face); color: var(--ink); border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
+  border-radius: 8px; cursor: pointer; min-height: 44px; padding: .5rem .85rem; font-weight: 610;
+}
+main button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
+main button:disabled { cursor: default; }
+.sidebar nav button { width: 100%; text-align: start; }
+#content { min-width: 0; }
+#content > h1 {
+  margin: 0; min-height: clamp(112px, 9.5vw, 164px); display: flex; align-items: center;
+  font-size: clamp(2.2rem, 3.7vw, 4.3rem); color: #122c3d; letter-spacing: -.048em;
+  font-weight: 560; line-height: 1.045; padding: 1rem clamp(16px, 3vw, 48px);
+  background: transparent;
+  border-block-end: 1px solid var(--line);
+}
+h2, h3 { line-height: 1.2; text-wrap: balance; color: #122c3d; }
+h2 { font-size: clamp(1.35rem, 2vw, 1.9rem); letter-spacing: -.035em; font-weight: 565; margin: 1.45rem 0 .7rem; }
+h3 { font-size: 1.14rem; letter-spacing: -.021em; font-weight: 610; margin: .2rem 0 .5rem; }
+p { margin: .5rem 0; }
+#content > p { white-space: pre-wrap; color: var(--muted); }
+#content > section:has(select[name=mode]) {
+  display: grid; align-items: start; grid-template-columns: minmax(min(58%, 22rem), .9fr) minmax(0, 1.1fr);
+  column-gap: clamp(1rem, 2.5vw, 2.8rem); row-gap: .85rem;
+  margin-block: 1.2rem; padding: clamp(16px, 2vw, 32px);
+  border: 1px solid var(--line); border-radius: 12px; background: var(--glass);
+  box-shadow: inset 0 1px 0 #ffffff45, 0 5px 16px #10212c0a;
+}
+#content > section:has(select[name=mode]) > h2 { grid-column: 1 / -1; margin: 0 0 .35rem; }
+#content > section:has(select[name=mode]) > label { grid-column: 1; }
+#content > section:has(select[name=mode]) > div { min-width: 0; }
+#content > section:has(select[name=mode]) > div:first-of-type { grid-column: 1; display: grid; justify-items: start; gap: .45rem; }
+#content > section:has(select[name=mode]) > div:first-of-type label { width: 100%; }
+.nx-provider-actions {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:clamp(.3rem, 1vw, .5rem);
+  width:100%;
+  min-width:0;
+}
+#content .nx-provider-actions button {
+  font-size:1rem;
+  padding-inline:clamp(.38rem, 1.15vw, .75rem);
+  margin:0;
+  max-width:100%;
+  overflow-wrap:anywhere;
+}
+
+#content > section:has(select[name=mode]) > div:last-of-type { grid-column: 2; grid-row: 2 / span 2; border-inline-start: 1px solid var(--line); padding-inline-start: clamp(1rem, 2vw, 2rem); }
+#content > section:has(select[name=mode]) p, pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 75ch; }
+#content pre { margin: .5rem 0; padding: .8rem 1rem; border-inline-start: 3px solid var(--fibre-blue); background: #e4f0f5; font: inherit; }
+#content section button { margin: .1rem 0; }
+#content > section:has(select[name=mode]) > div:last-of-type button, form button {
+  background: radial-gradient(ellipse at right bottom, #286f8b, transparent 62%), linear-gradient(150deg,#275c78,var(--call) 58%);
+  color: white; border-color: var(--call);
+}
+form { display: grid; gap: .75rem; max-width: 58rem; }
+form button { justify-self: start; }
+#status:not(:empty) { padding: .75rem var(--gutter); background: #fff3dc; color: #74320f; }
+#status:empty { margin: 0; }
+.old-footer { justify-content: space-between; flex-wrap: wrap; background: #0b1118; color: #d7e5f0; border-top: 1px solid #344656; padding-block: .85rem; font-size: .82rem; }
+footer a { color: #b6eaff; }
+@media (max-width: 900px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { display: grid; align-items: end; grid-template-columns: minmax(140px, 230px) minmax(0, 1fr); gap: 1rem; }
+  .sidebar nav { display: flex; flex-wrap: wrap; margin: 0; } .sidebar nav button { width: auto; }
+}
+@media (max-width: 640px) {
+  
+  
+  .node-state { gap: .3rem .6rem; } .node-state a { margin-inline-start: 0; }
+  .sidebar { grid-template-columns: minmax(0,1fr); gap: .5rem; }
+  #content > h1 { min-height: 92px; }
+  #content > section:has(select[name=mode]) { grid-template-columns: minmax(0, 1fr); }
+  #content > section:has(select[name=mode]) > div:last-of-type { grid-column: 1; grid-row: auto; padding: .8rem 0 0; border-inline: 0; border-top: 1px solid var(--line); }
+}
+@media (forced-colors: active) {
+  button, #content > section:has(select[name=mode]), #content > h1, input, select, textarea { border-color: ButtonText; }
+  .node-state strong::before { background: CanvasText; }
+}
+
+html[data-theme=dark] {
+  --paper:#0b131b; --sheet:#13212c; --raised:#1c2d39; --ink:#f0f6fa; --muted:#c5d3dd; --link:#ade4fa;
+  --line:#3b4c59; --edge:#7992a2; --call:#1e5974; --focus:#ffce81;
+  --glass: radial-gradient(ellipse at 100% 0,#62daee18,transparent 35%),linear-gradient(153deg,#13212c,#152632);
+  --face:linear-gradient(159deg,#1c2d39,#13212c);
+}
+html[data-theme=hc] {
+  --paper:#000; --sheet:#000; --raised:#000; --ink:#fff; --muted:#fff; --link:#bdefff;
+  --line:#fff; --edge:#fff; --call:#000; --focus:#ffce81; --glass:#000; --face:#000;
+}
+body.redimo-studio.nexus-console { padding-top:var(--rd-header-height,65px); padding-bottom:var(--rd-footer-height,48px); background:var(--paper); color:var(--ink); }
+.nexus-console header.rd-header { position:fixed; top:0; width:100%; min-height:0; }
+.nexus-console header .rd-header__inner {display:flex;align-items:center;justify-content:flex-start;gap:.65rem;max-width:none;padding-inline:var(--gutter);}
+.nexus-console .nx-product {font-weight:610;font-size:1.26rem;margin-inline-end:auto;color:var(--studio-ink);}
+.nexus-console header .rd-header__toolbar {display:flex; margin-inline-start:auto; gap:.3rem;}
+.nexus-console header .rd-header__toolbar-item--locale, .nexus-console header .rd-header__toolbar-item--theme {display:flex;}
+.nexus-console [hidden] {display:none!important;}
+.nexus-console .console-trace {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:.4rem var(--gutter);background:var(--glass);border-block-end:1px solid var(--line);}
+.nexus-console .console-trace > span {color:var(--muted);}
+.nexus-console .console-trace .rd-trace {margin:.2rem 0;max-width: min(100%,36rem);}
+.nexus-console #content > section:has(select[name=mode]) > label:nth-of-type(2) {grid-column:1;}
+.nexus-console #content > section:has(select[name=mode]) > div:last-of-type {grid-row:2 / span 3;}
+.nexus-console footer.rd-footer {position:fixed;inset:auto 0 0;z-index:95;}
+.nexus-console footer .rd-footer__inner {width:100%;max-width:none;padding-inline:var(--gutter);display:flex;justify-content:space-between;}
+.nexus-console footer .rd-footer__copy {white-space:normal;}
+.nexus-console #content :is(h1,h2,h3) {color:var(--studio-title,var(--ink));}
+.nexus-console main :is(input,select,textarea) {color:var(--ink);background:var(--sheet);}
+.nexus-console #content pre {background:var(--raised);}
+html[data-theme=dark] .nexus-console .node-state {background:#32291e;color:#ffe4b9;}
+html[data-theme=hc] .nexus-console :is(.node-state,#content h1,button) {color:white;background:black;border:1px solid white;}
+@media (max-width: 640px) {
+  .nexus-console {--rd-footer-height:64px;}
+  .nexus-console header .rd-header__inner {padding-inline:12px;}
+  .nexus-console footer .rd-footer__inner {display:grid;align-content:center;justify-content:center;gap:1px;padding:2px 6px;}
+  .nexus-console footer .rd-footer__nav-list {display:flex;}
+  .nexus-console footer .rd-footer__copy {flex-wrap:wrap;justify-content:center;text-align:center;}
+  .nexus-console #content > section:has(select[name=mode]) > div:last-of-type {grid-row:auto;}
+}
+/* The workspace shares one optical scene. The public site's masthead also
+   targets nested sections containing h1, so suppress its artwork at both levels. */
+body.redimo-studio.nexus-console {
+  --rd-optical-photo:none;
+  --nx-text-surface:color-mix(in srgb, var(--sheet) 78%, transparent);
+  isolation:isolate;
+}
+.nexus-console main { position:relative; isolation:isolate; }
+.nexus-console main > redimo-optics {
+  position:fixed; inset:var(--rd-header-height,65px) 0 var(--rd-footer-height,48px);
+  z-index:-1; opacity:.72;
+}
+html body.nexus-console main #content,
+html body.nexus-console main #content section {
+  isolation:auto;
+  overflow:visible;
+  background:transparent;
+}
+html body.nexus-console main #content::before,
+html body.nexus-console main #content::after,
+html body.nexus-console main #content section::before,
+html body.nexus-console main #content section::after {
+  display:none;
+  content:none;
+}
+.nexus-console #content > section:has(select[name=mode]) {
+  box-shadow:none;
+  border-color:transparent;
+}
+html body.nexus-console main #content,
+.nexus-console main .sidebar {
+  padding:clamp(1rem, 2.2vw, 2rem);
+  border:1px solid var(--line);
+  border-radius:1rem;
+  background:color-mix(in srgb, var(--sheet) 88%, transparent);
+}
+.nexus-console #content > section:has(select[name=mode]) {padding-inline:0;}
+html body.nexus-console main #content h1 {
+  min-height:0;
+  display:block;
+  padding-block:.06em;
+  margin-block:0 .25em;
+  font-size:clamp(2rem,4vw,4rem);
+  border:0;
+}
+html body.nexus-console main #content .nx-notification-agenda {
+  padding:clamp(.65rem,1.1vw,1.2rem) clamp(.8rem,1.3vw,1.6rem);
+}
+@media (prefers-reduced-motion:reduce),(forced-colors:active) {
+  .nexus-console main > redimo-optics { opacity:.15; }
+}
+@media (forced-colors:active) {
+  body.nexus-console { --nx-text-surface:Canvas; }
+}
+
+
+/* The scrollport ends at the footer, including when its text wraps. */
+@media screen {
+  body.redimo-studio.nexus-console {
+    height:100vh; height:100dvh; min-height:0; overflow:hidden; padding-bottom:0;
+  }
+  .nexus-console .nx-scroll {flex:1 1 0; min-height:0; overflow:auto; scroll-padding-block:1rem;}
+  .nexus-console footer.rd-footer {
+    position:relative; inset:auto; flex:none; block-size:auto;
+    padding-bottom:env(safe-area-inset-bottom,0px);
+  }
+  .nexus-console footer .rd-footer__inner {
+    display:flex; flex-wrap:wrap; gap:.3rem 1rem; align-items:center;
+    padding-block:.25rem; justify-content:space-between;
+  }
+  .nx-stage {display:flex;flex:1 1 0;min-block-size:0;}
+  [dir=rtl] .nx-stage {flex-direction:row-reverse;}
+  .nx-stage .nx-scroll {min-inline-size:0;}
+  .nexus-console .nx-scene-rail {
+    position:relative;align-self:stretch;flex-flow:column nowrap;align-items:center;justify-content:flex-end;
+    padding:4px 3px; border:0;background:transparent;
+    inline-size:50px;flex:none;z-index:2;
+  }
+  .nexus-console .nx-scene-rail .rd-trace {
+    display:flex;flex-flow:column nowrap;align-items:center;justify-content:flex-end;
+    position:static;inset:auto;gap:6px;padding:0;margin:0;width:auto;
+  }
+  html body.redimo-studio.nexus-console .nx-scene-rail[data-rd-side-controls] .rd-trace button[aria-pressed] {
+    display:inline-flex;align-items:center;justify-content:center;
+    inline-size:44px;block-size:44px;min-width:44px;min-height:44px;margin:0;padding:0;
+    border:1px solid transparent;border-radius:50%;font-size:0;gap:0;
+    background:var(--rd-lens-compact) center/100% 100% no-repeat;color:var(--rd-lens-ink);
+  }
+  .nx-scene-rail button svg {width:19px;height:19px;}
+  .nx-scene-rail button > span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+  .nx-scene-rail button:focus-visible {outline:3px solid var(--focus);outline-offset:1px;}
+  .nx-scene-rail .tilt-status:not(:empty) {inset-inline:auto 100%;max-inline-size:min(15rem,65vw);}
+  html[data-theme=hc] body.redimo-studio.nexus-console .nx-scene-rail[data-rd-side-controls] .rd-trace button[aria-pressed] {background:Canvas;color:ButtonText;border-color:ButtonText;}
+}
+@media (forced-colors:active) {
+  html body.redimo-studio.nexus-console .nx-scene-rail[data-rd-side-controls] .rd-trace button[aria-pressed] {background:ButtonFace;color:ButtonText;border-color:ButtonText;}
+}
+@media print {.nx-scene-rail {display:none;}}
+@media (forced-colors:active) {
+  html body.nexus-console main #content,.nexus-console main .sidebar {background:Canvas;border-color:CanvasText;}
+}

@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: AGPL-3.0-only
+import socket
+import sys
+with socket.socket(socket.AF_UNIX) as channel:
+    channel.settimeout(4)
+    channel.connect("/run/redimo-nexus/owner.sock")
+    with channel.makefile("r", encoding="ascii") as stream:
+        sys.stdout.write(stream.readline(64))
+        sys.stdout.flush()
+sys.stdin.buffer.read(1)
+

@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""ChatGPT device login and a text-only, single-owner migration planning slot."""
+import atexit
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import threading
+import time
+
+BINARY = "/opt/redimo-nexus/providers/codex-0.173.0"
+ROOT = Path("/run/redimo-nexus/codex")
+VERIFY_URL = "https://auth.openai.com/codex/device"
+_lock = threading.RLock()
+_login = None
+_state = 'idle'
+LOGIN_TTL = 15 * 60
+
+
+def _context():
+    if not os.path.isfile(BINARY):
+        raise RuntimeError("Adaptér Codex nie je nainštalovaný.")
+    fs = subprocess.run(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", str(ROOT.parent)],
+                        capture_output=True, timeout=5)
+    if fs.returncode or fs.stdout.strip() != b"tmpfs":
+        raise RuntimeError("Codex potrebuje chránený dočasný priestor v pamäti.")
+    for directory in (ROOT, ROOT / "home", ROOT / "work"):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
+            raise RuntimeError("Skontroluj vlastníka a práva dočasného priestoru Codex.")
+    return {"HOME": str(ROOT / "home"), "CODEX_HOME": str(ROOT / "home"), "PATH": "/usr/bin:/bin",
+            "TMPDIR": str(ROOT), "LANG": "C.UTF-8", "RUST_LOG": "off"}
+
+
+def _stop(process):
+    if process and process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+
+
+class _LoginAttempt:
+    """One pinned app-server stream, including bytes after an RPC response."""
+
+    def __init__(self, process):
+        self.process = process
+        self.buffer = bytearray()
+        self.early_completions = []
+        self.login_id = None
+        self.challenge = None
+        self.deadline = 0
+
+    def message(self, deadline):
+        while True:
+            end = self.buffer.find(b"\n")
+            if end >= 0:
+                frame = bytes(self.buffer[:end])
+                del self.buffer[:end+1]
+                message = json.loads(frame)
+                if not isinstance(message, dict):
+                    raise ValueError("Invalid app-server frame")
+                return message
+            if len(self.buffer) >= 262144:
+                raise ValueError("Oversized app-server frame")
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([self.process.stdout], [], [], left)[0]:
+                raise TimeoutError
+            chunk = os.read(self.process.stdout.fileno(), min(8192, 262144-len(self.buffer)))
+            if not chunk:
+                raise EOFError
+            self.buffer.extend(chunk)
+
+    def send(self, method, params, rid=None):
+        msg = {"method": method, "params": params}
+        if rid is not None:
+            msg["id"] = rid
+        self.process.stdin.write(json.dumps(msg).encode()+b"\n")
+        self.process.stdin.flush()
+        if rid is None:
+            return
+        deadline = time.monotonic()+15
+        while True:
+            reply = self.message(deadline)
+            if reply.get("id") == rid:
+                if not isinstance(reply.get("result"), dict):
+                    raise ValueError("Rejected app-server request")
+                return reply["result"]
+            completion = self.completion(reply)
+            if completion is not None:
+                # The completion can precede the start reply. Keep only the
+                # correlation and a fixed enum, never the provider error text.
+                if len(self.early_completions)>=8:
+                    raise ValueError("Unexpected login completions")
+                self.early_completions.append(completion)
+
+    @staticmethod
+    def completion(message):
+        if message.get('method') != 'account/login/completed':
+            return None
+        params = message.get('params')
+        if not isinstance(params, dict) or not isinstance(params.get('loginId'), str):
+            return None
+        if params.get('success') is True and params.get('error') is None:
+            result = 'success'
+        elif isinstance(params.get('error'), str) and 'device auth timed out after 15 minutes' in params['error']:
+            result = 'expired'
+        else:
+            result = 'failed'
+        return params['loginId'], result
+
+    def wait_completion(self):
+        for login_id, result in self.early_completions:
+            if login_id == self.login_id:
+                return result
+        while time.monotonic()<self.deadline:
+            completion = self.completion(self.message(self.deadline))
+            if completion is not None and completion[0] == self.login_id:
+                return completion[1]
+        raise TimeoutError
+
+
+def _clear_login():
+    global _login
+    attempt = _login
+    _login = None
+    if attempt is not None:
+        _stop(attempt.process)
+        attempt.process.stdin.close()
+        attempt.process.stdout.close()
+        attempt.challenge = None
+
+
+def _credentials_ready():
+    credential = ROOT / "home" / "auth.json"
+    try:
+        perms = credential.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(perms.st_mode) or perms.st_uid != os.getuid() or stat.S_IMODE(perms.st_mode) != 0o600:
+        raise RuntimeError("Skontroluj vlastníka a práva dočasného prihlásenia Codex.")
+    result = subprocess.run([BINARY, "login", "status"], cwd=ROOT / "work",
+                            env=_context(), capture_output=True, timeout=10)
+    return result.returncode == 0 and b"Logged in using ChatGPT" in (result.stderr+result.stdout).splitlines()
+
+
+def _watch_login(attempt):
+    global _state
+    try:
+        outcome = attempt.wait_completion()
+    except TimeoutError:
+        outcome = 'expired'
+    except Exception:
+        outcome = 'failed'
+    with _lock:
+        if _login is not attempt:
+            return
+        if outcome == 'success':
+            try:
+                # The pinned app-server emits success after persisting auth.
+                outcome = 'ready' if _credentials_ready() else 'failed'
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                outcome = 'failed'
+        _state = outcome
+        _clear_login()
+
+
+def login_state():
+    global _state
+    with _lock:
+        if _state in ('pending','expired','failed'):
+            return _state
+        try:
+            if _credentials_ready():
+                _state = 'ready'
+            elif _state == 'ready':
+                _state = 'failed'
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            _state = 'failed'
+        return _state
+
+
+def ready():
+    return login_state() == 'ready'
+
+
+def begin():
+    global _login, _state
+    with _lock:
+        state = login_state()
+        if state == 'ready':
+            raise RuntimeError("Codex je už prihlásený.")
+        if state == 'pending' and _login is not None:
+            return dict(_login.challenge)
+        _clear_login()
+        try:
+            env = _context()
+            process = subprocess.Popen([BINARY, "-c", 'cli_auth_credentials_store="file"', "app-server"],
+                                       cwd=ROOT / "work", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0)
+            _login = _LoginAttempt(process)
+            _login.send("initialize", {"clientInfo": {"name": "redimo_nexus", "title": "REDIMO Nexus",
+                                                       "version": "1"}}, 1)
+            _login.send("initialized", {})
+            reply = _login.send("account/login/start", {"type": "chatgptDeviceCode"}, 2)
+            code, login_id = reply.get("userCode"), reply.get("loginId")
+            if (reply.get("type") != "chatgptDeviceCode" or reply.get("verificationUrl") != VERIFY_URL
+                    or not isinstance(login_id, str) or not 1<=len(login_id)<=256
+                    or not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9-]{4,24}", code)):
+                raise ValueError("Invalid device challenge")
+            challenge = {"url":VERIFY_URL,"code":code}
+            _login.login_id = login_id
+            _login.challenge = challenge
+            _login.deadline = time.monotonic()+LOGIN_TTL
+            _state = 'pending'
+            threading.Thread(target=_watch_login,args=(_login,),name="codex-device-login",daemon=True).start()
+            return dict(challenge)
+        except Exception:
+            _state = 'failed'
+            _clear_login()
+            raise RuntimeError("Prihlásenie Codex sa nepodarilo začať. Over spojenie a povolenie device login.") from None
+
+
+def disconnect():
+    global _state
+    with _lock:
+        _clear_login()
+        if ROOT.exists():
+            _context()
+            shutil.rmtree(ROOT)
+        _state = 'idle'
+
+
+def plan(prompt):
+    if not isinstance(prompt, str) or not 1 <= len(prompt) <= 12000:
+        raise ValueError("Neplatné zadanie.")
+    with _lock:
+        if not ready():
+            raise RuntimeError("Najprv prihlás Codex.")
+        config = ['approval_policy="never"', 'web_search="disabled"', 'tools.experimental_request_user_input.enabled=false', 'history.persistence="none"',
+                  'hooks.PreToolUse=[{hooks=[{type="command",command="exit 2",onFailure="block"}]}]']
+        flags = [value for setting in config for value in ("-c", setting)]
+        for feature in ("goals", "shell_tool", "unified_exec", "apply_patch_freeform", "view_image", "image_generation",
+                        "apps", "plugins", "multi_agent", "multi_agent_v2", "js_repl", "computer_use", "code_mode"):
+            flags += ["--disable", feature]
+        command = [BINARY, *flags, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+                   "--json", "-"]
+        with subprocess.Popen(command, env=_context(), cwd=ROOT / "work", stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+            try:
+                output, _ = proc.communicate(prompt.encode(), timeout=120)
+            except subprocess.TimeoutExpired:
+                _stop(proc)
+                raise RuntimeError("Codex prekročil čas na odpoveď.") from None
+        if proc.returncode:
+            raise RuntimeError("Codex nevrátil plán. Over účet, pripojenie a dostupný limit.")
+        parts = []
+        completed = False
+        for line in output.splitlines():
+            event = json.loads(line)
+            item = event.get("item", {})
+            if item and item.get("type") not in {"agent_message", "reasoning", "error"}:
+                raise RuntimeError("Codex nepoužil režim textového plánu.")
+            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                parts.append(item["text"])
+            if event.get("type") == "turn.completed":
+                completed = True
+        result = "\n".join(parts).strip()
+        if not completed or not result or len(result) > 16000:
+            raise RuntimeError("Codex neposkytol úplný textový plán.")
+        return result
+
+
+atexit.register(_clear_login)
