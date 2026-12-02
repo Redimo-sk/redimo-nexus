@@ -54,6 +54,7 @@ function renderFirstChat(item, heading, detail) {
   const handbookTitle=add(handbook,'summary','');
   const handbookContent=add(handbook,'div','');
   handbookTitle.dataset.userContent=handbookContent.dataset.userContent='';
+  renderStartGuide(chat);
   const log=block(chat,'div','first-log');
   log.tabIndex=0;
   log.setAttribute('role','region');
@@ -292,4 +293,36 @@ function renderFirstChat(item, heading, detail) {
   });
   paintTranscript();
   sync();
+}
+
+function renderStartGuide(chat){
+  const startGuide=add(chat,'details');
+  startGuide.className='first-handbook';
+  startGuide.lang='sk';
+  add(startGuide,'summary','Ako spravovať ekosystém');
+  const topics=add(startGuide,'div');
+  topics.lang='sk';
+  topics.dataset.userContent='';
+  const labels={rule:'Pravidlo',available:'V základe',partial:'Čiastočne dostupné',planned:'Plánované'};
+  let topicsState='idle';
+  startGuide.ontoggle=async()=>{
+    if(!startGuide.open || topicsState!=='idle')return;
+    topicsState='loading';
+    topics.textContent='Načítava sa…';
+    try{
+      const data=await request('/handbook');
+      if(!Array.isArray(data.topics) || !data.topics.length)throw Error('empty handbook');
+      topics.replaceChildren();
+      for(const row of data.topics){
+        const chapter=add(topics,'details');
+        add(chapter,'summary',row.title);
+        add(chapter,'small',labels[row.kind]+' · revízia '+row.topic_revision);
+        add(chapter,'p',row.guidance);
+      }
+      topicsState='loaded';
+    }catch{
+      topicsState='idle';
+      topics.textContent='Príručka sa nenačítala. Zatvor ju a znova otvor.';
+    }
+  };
 }

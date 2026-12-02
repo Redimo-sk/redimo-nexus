@@ -159,3 +159,8 @@ Vo vlákne **Koordinácia ekosystému** napíš krátku správu a klikni na **Od
 | Účet nemôže získať jednorazový vstup | Prihlás sa novým SSH spojením. Over `id`, členstvo v `nexus-owners` a stav služby. |
 | Databáza dočasne nedostupná | Správca overí `systemctl status mariadb redimo-nexus`. Po obnovení DB zopakuj pôvodnú požiadavku. |
 | Poskytovateľ odmieta prístup | Skontroluj zvolený účet, oprávnenia, model, región a kredit. Ak prihlásenie cez ChatGPT zlyhá alebo kód vyprší, zvoľ znova **Prihlásiť cez ChatGPT** a na stránke OpenAI potvrď nový kód. |
+
+
+### Pravidlá a návody v prvom rozhovore
+
+Otvor **Ako spravovať ekosystém**. Vyber tému podľa úlohy. Pri každej nájdeš stav funkcie a revíziu návodu z miestnej DB. Pravidlá zahŕňajú kvórum, schvaľovanie obnovy, evidenciu limitov a prijatie modelového projektu. Potvrdené znenie zadania pre poskytovateľa sa zobrazuje samostatne.

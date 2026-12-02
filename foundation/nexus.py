@@ -214,6 +214,13 @@ def main():
                     return self.respond(503,b'{"error":"goal_schema_unavailable"}')
                 except DatabaseUnavailable:
                     return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path == "/handbook" and onboarding and self.permitted():
+                try:
+                    return self.respond(200,json.dumps(onboarding.start_topics()).encode())
+                except InactiveOwner:
+                    return self.respond(403,b'{}')
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/onboarding" and onboarding and self.permitted():
                 try:
                     return self.respond(200,json.dumps(onboarding.status()).encode())

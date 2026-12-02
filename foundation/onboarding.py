@@ -38,6 +38,13 @@ class Onboarding:
             return 'uncertain'
         return row['status']
 
+    def start_topics(self):
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("SELECT topic_key,topic_revision,kind,title,guidance FROM owner_console_start_topics "
+                        "ORDER BY sort_order,topic_key")
+            return {"topics": list(cur.fetchall())}
+
     def status(self):
         with self.activity_lock, self.store.cursor() as cur:
             require_active_owner(cur)
