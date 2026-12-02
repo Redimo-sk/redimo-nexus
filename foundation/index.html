@@ -6,7 +6,7 @@
 <title>REDIMO Nexus · základ</title>
 <link href="/redimo-znak.webp" rel="icon" type="image/webp"/>
 
-<meta content="light dark" name="color-scheme"/><script src="/theme-init.js"></script><link href="/site-studio.css" rel="stylesheet"/><link href="/style.css" rel="stylesheet"/><link href="/opticka-scena.css" rel="stylesheet"/><script type="module" src="/opticka-scena.js"></script><link href="/notifications.css" rel="stylesheet"/><link href="/first-chat.css" rel="stylesheet"/><link rel="stylesheet" href="/composer.css"/><link rel="stylesheet" href="/odlesk-ovladania.css"/></head>
+<meta content="light dark" name="color-scheme"/><script src="/theme-init.js"></script><link href="/site-studio.css" rel="stylesheet"/><link href="/text-underlay.css" rel="stylesheet"/><link href="/style.css" rel="stylesheet"/><link href="/opticka-scena.css" rel="stylesheet"/><script type="module" src="/opticka-scena.js"></script><link href="/notifications.css" rel="stylesheet"/><link href="/first-chat.css" rel="stylesheet"/><link rel="stylesheet" href="/composer.css"/><link rel="stylesheet" href="/odlesk-ovladania.css"/></head>
 <body class="redimo-studio nexus-console" data-risk-pending>
 
 <a class="skip" href="#content">Prejsť na obsah</a>
@@ -51,9 +51,9 @@
 <!-- nexus:page -->
 <article id="risk-screen" class="nx-reading" lang="sk" translate="no" data-user-content aria-labelledby="risk-title">
 <h1 id="risk-title" tabindex="-1"><span class="rd-kristal">Pred vstupom do Nexusu</span></h1>
-<p id="risk-progress" role="status">Overuje sa prístup vlastníka…</p>
+<p role="status"><span id="risk-progress" class="rd-text-underlay">Overuje sa prístup vlastníka…</span></p>
 <div id="risk-text" data-user-content></div>
-<details id="risk-details" hidden><summary>Verzia upozornenia</summary><p id="risk-version" data-user-content></p></details>
+<details id="risk-details" hidden><summary><span class="rd-text-underlay">Verzia upozornenia</span></summary><p><span id="risk-version" class="rd-text-underlay" data-user-content></span></p></details>
 <div id="risk-actions" hidden>
 <button class="rd-btn" type="button" id="risk-accept">Odsúhlasiť riziko</button>
 <button class="rd-btn rd-btn--secondary" type="button" id="risk-decline">Odísť bez súhlasu</button>

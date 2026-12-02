@@ -1,0 +1,21 @@
+/* Inline text on a scene. Each wrapped fragment paints its own pair of edges. */
+.rd-text-underlay {
+  --rd-underlay-edge: .52em;
+  --rd-underlay-surface: var(--studio-sheet, Canvas);
+  display: inline;
+  padding-inline: calc(var(--rd-underlay-edge) + .13em);
+  padding-block: .06em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  background-image: linear-gradient(to right,
+    transparent, var(--rd-underlay-surface) var(--rd-underlay-edge),
+    var(--rd-underlay-surface) calc(100% - var(--rd-underlay-edge)), transparent);
+}
+
+@media (forced-colors: active) {
+  .rd-text-underlay { background: Canvas; color: CanvasText; }
+}
+html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas); }
+@media print {
+  .rd-text-underlay { background: none; padding: 0; }
+}

@@ -302,10 +302,6 @@ html body.nexus-console main .nx-reading h1 {
   line-height:.97; letter-spacing:-.055em; margin:0 0 .24em; padding:0;
   min-height:0; border:0; background:none;
 }
-.nx-reading-ink,#risk-text p,#risk-progress,#risk-details summary {
-  background:color-mix(in srgb,var(--paper) 82%,transparent);
-  -webkit-box-decoration-break:clone; box-decoration-break:clone;
-}
 html body.nexus-console main .nx-reading::before,
 html body.nexus-console main .nx-reading::after { content:none; display:none; }
 #risk-details { width:fit-content; max-width:100%; margin:.7rem 0; font-size:.88rem; }
@@ -329,9 +325,6 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
   .nexus-console main .nx-reading {
     --nx-lead-inset:clamp(.75rem,4vw,2rem);
     padding-block-start:1.6rem;
-  }
-  .nx-reading :is(li,pre,td,th,summary),.nx-reading h1,.nx-reading h2,.nx-reading h3 {
-    background-color:var(--nx-text-surface); width:fit-content; max-width:100%;
   }
   .nx-reading .nx-intro-actions {background:none}
 }

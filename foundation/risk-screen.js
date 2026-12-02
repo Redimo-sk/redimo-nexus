@@ -40,7 +40,9 @@ async function verifyRisk(){
     const opening=!document.body.hasAttribute('data-risk-pending') || !riskText.childElementCount;
     lockScreen('Pred otvorením pracovného priestoru si prečítaj upozornenie a vyber jednu možnosť.');
     riskText.replaceChildren();
-    for(const paragraph of state.text.split(/\n\s*\n/))add(riskText,'p',paragraph);
+    for(const paragraph of state.text.split(/\n\s*\n/)){
+      add(add(riskText,'p'),'span',paragraph).className='rd-text-underlay';
+    }
     riskVersion.textContent='SHA-256 · '+state.version;
     document.querySelector('#risk-details').hidden=false;
     riskActions.hidden=false;

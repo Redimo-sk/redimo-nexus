@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Render the offline and served guides from the same sources (markdown-it-py 4.0.0)."""
+from copy import copy
 from html import escape
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ def anchor(title):
 
 def render(files):
     from markdown_it import MarkdownIt
+    from markdown_it.token import Token
 
     md = MarkdownIt("commonmark", {"html": False}).enable("table")
     groups = []
@@ -58,11 +60,21 @@ def render(files):
                             paragraph.attrSet("class", "nx-intro-actions")
                     if href in targets:
                         child.attrSet("href", targets[href])
-        contents = md.renderer.render(tokens, md.options, {})
+        # A tight Markdown list still contains paragraph tokens, even when it omits <p>.
+        # Decorate the text run so the shared material follows the actual line breaks.
+        decorated = list(tokens)
+        for i, token in enumerate(tokens):
+            if token.type != "inline" or not i or tokens[i - 1].type != "paragraph_open":
+                continue
+            if tokens[i - 1].attrGet("class") == "nx-intro-actions":
+                continue
+            run = copy(token)
+            run.children = [Token("html_inline", "", 0, content='<span class="rd-text-underlay">'),
+                            *(token.children or []), Token("html_inline", "", 0, content="</span>")]
+            decorated[i] = run
+        contents = md.renderer.render(decorated, md.options, {})
         contents = re.sub(r'(<h[1-3]\b[^>]*>)(.*?)(</h[1-3]>)',
                           r'\1<span class="rd-kristal">\2</span>\3', contents, flags=re.S)
-        # Apply the shared contrast material only to lines of prose over the crystal.
-        contents = re.sub(r"<p>(.*?)</p>", r'<p><span class="nx-reading-ink">\1</span></p>', contents, flags=re.S)
         if home:
             lead, boundary, following = contents.partition('<h2')
             if not boundary:

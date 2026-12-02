@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Generate the guide's classic script from the release's pinned header components."""
-from html import escape
+from html import escape, unescape
+import json
+import re
 from guide_shell import shell_page
 from pathlib import Path
 from urllib.parse import quote
@@ -29,6 +31,16 @@ guideLanguage?.addEventListener('click', event => {
   guideLanguage.querySelector('details').open = false;
   guideLanguage.querySelector('summary').focus();
 });""".strip())
+    articles = {}
+    for name in ("START.html","START-PC.html","START-VM.html","KLUCE.html","VAULT.html","VECTOR.html","guide-source.html"):
+        html = (source_index(files) if name == "guide-source.html" else files[name]).decode("utf-8")
+        article = re.search(r'<article id="obsah"[^>]*>(.*?)</article>', html, re.S)
+        title = re.search(r"<title>(.*?)</title>", html, re.S)
+        if not article or not title:
+            raise ValueError(f"Guide navigation needs an article and title in {name}")
+        articles[name] = {"title":unescape(title[1]), "body":article[1]}
+    parts.append(files["guide-navigation.js"].decode("utf-8"))
+    parts.append("installGuideNavigation(" + json.dumps(articles, ensure_ascii=True,separators=(",",":")) + ");")
     parts.append("}, {once:true});")
     return ("\n".join(parts)+"\n").encode()
 
