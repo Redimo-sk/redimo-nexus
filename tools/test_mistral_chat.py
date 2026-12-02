@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -16,7 +17,16 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
 import mistral_chat as app
-from onboarding import BRIEF
+import manager_bootstrap
+
+# Exercise the exact public payload reviewed in the current first chat.
+source=Path(app.__file__).with_name("manager-bootstrap.sql").read_text(encoding="utf-8")
+values=source.split("INSERT INTO owner_public_handbook",1)[1].split("VALUES ",1)[1].split("\nON DUPLICATE KEY",1)[0]
+with sqlite3.connect(":memory:") as fixture:
+    revision,guide,task,digest=fixture.execute("VALUES "+values).fetchone()
+BRIEF=guide+"\n\n"+task
+assert revision==manager_bootstrap.REVISION and digest==manager_bootstrap.DIGEST and manager_bootstrap.is_public_brief(BRIEF)
+
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -41,6 +41,16 @@ async function test(){
       const req=r.request(),url=new URL(req.url());
       if(url.origin!==origin)return r.abort();
       const p=url.pathname;
+      if(process.env.NEXUS_CALENDAR_UI==='1' && ['/agent-readiness','/subscription-calendar'].includes(p)){
+        const res=await call({method:req.method(),path:p,body:req.postData(),headers:{
+          'content-type':'application/json','x-nexus-key':req.headers()['x-nexus-key']}});
+        return r.fulfill({status:res.status,contentType:'application/json',body:res.data});
+      }
+      if(['/START.html','/START-VM.html','/VAULT.html'].includes(p) && req.resourceType()==='fetch'){
+        assert.equal(req.headers()['x-nexus-key'],undefined);
+        assert.equal(req.headers().cookie,undefined);
+        assert.equal(req.headers().referer,undefined);
+      }
       if(p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding'].includes(p)){
         const headers={};
         for(const n of ['content-type','x-nexus-key'])if(req.headers()[n])headers[n]=req.headers()[n];
@@ -95,11 +105,94 @@ async function test(){
     console.log('PASS first restart in the original document');
     await tab.locator('#risk-accept').click();await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
     console.log('PASS effective consent and open workspace');
+    if(process.env.NEXUS_CALENDAR_UI==='1'){
+      await tab.getByRole('button',{name:'Agenti',exact:true}).click();
+      const worker=tab.locator('#content article').filter({has:tab.getByRole('heading',{name:'Fixture worker'})});
+      await worker.getByRole('button',{name:'Predplatné agenta'}).click();
+      const card=tab.locator('#content article').filter({has:tab.getByRole('heading',{name:'Fixture plan'})});
+      await card.locator('summary').click();
+      await card.getByLabel('Cena za obdobie').fill('17,95');
+      await card.getByLabel('Ďalšia očakávaná platba').fill(new Date(Date.now()+4*86400000).toISOString().slice(0,10));
+      await card.getByLabel('Obdobie',{exact:true}).selectOption('annual');
+      await card.getByLabel('Potvrdzujem uloženie platobného plánu.').check();
+      await card.getByRole('button',{name:'Uložiť plán'}).click();
+      await card.getByText('17.95 EUR',{exact:true}).waitFor();
+      await card.getByText('Posledná overená úhrada',{exact:true}).waitFor();
+      await tab.getByRole('button',{name:'Celý kalendár platieb'}).click();
+      await tab.getByRole('heading',{name:'Očakávané platby do 30 dní'}).waitFor();
+      await tab.locator('#content >section >p').filter({hasText:'17.95 EUR'}).first().waitFor();
+      console.log('PASS real Chrome+MariaDB: agent card, own seat subscription, approval, persisted price, separate historical charge and calendar totals.');
+      return;
+    }
+
+    // Read the shipped manual while a real owner grant exists only in this tab.
+    await tab.setViewportSize({width:320,height:680});
+    const draft=tab.locator('#content textarea').first();
+    await draft.fill('Synthetic unsent draft');
+    await draft.evaluate(el=>window.originalComposer=el);
+    const header=tab.locator('footer .nx-mobile-guide a');
+    await header.focus();await tab.keyboard.press('Enter');
+    const reader=tab.getByRole('dialog',{name:'Príručka Nexus'});
+    await reader.getByRole('heading',{level:1}).waitFor();
+    assert(await reader.evaluate(el=>el.getBoundingClientRect().right<=innerWidth &&
+      el.querySelector('article').scrollWidth<=el.querySelector('article').clientWidth+1));
+    await reader.locator('a[href$="START-VM.html"]').first().click();
+    await reader.locator('details.guide-toc summary').click();
+    await reader.locator('details.guide-toc a').first().click();
+    assert(await reader.evaluate(el=>el.contains(document.activeElement)));
+    const outbound=reader.locator('a[target="_blank"]').first();
+    assert((await outbound.getAttribute('rel')).includes('noreferrer'));
+    await ctx.route(await outbound.getAttribute('href'),r=>r.fulfill({contentType:'text/html',body:'Public help fixture'}));
+    const popup=tab.waitForEvent('popup');await outbound.click();
+    const external=await popup;await external.waitForLoadState('domcontentloaded');
+    assert(await external.evaluate(()=>window.opener===null));await external.close();
+    await tab.goBack();
+    await reader.getByRole('heading',{level:1}).waitFor();
+    await tab.keyboard.press('Escape');
+    await reader.waitFor({state:'hidden'});
+    assert(await header.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(await draft.evaluate(el=>[el===window.originalComposer,el.value,performance.timeOrigin]),
+      [true,'Synthetic unsent draft',stamp]);
+    assert.equal(await tab.evaluate(()=>sessionStorage.getItem('access')),null);
+    await tab.setViewportSize({width:1280,height:800});
+    await tab.locator('header a[href="/START.html"]').click();
+    await reader.locator('a[href$="START-VM.html"]').first().click();
+    await reader.locator('a[href$="VAULT.html"]').first().click();
+    await reader.getByRole('heading',{level:1}).waitFor();
+    await reader.getByRole('button',{name:'Späť do pracovného priestoru Nexus'}).click();
+    await reader.waitFor({state:'hidden'});
+    assert.equal(await draft.inputValue(),'Synthetic unsent draft');
+    const offline=await browser.newContext();
+    const standalone=await offline.newPage();
+    await standalone.goto(require('node:url').pathToFileURL(path.join(root,'START.html')).href);
+    const offlineStamp=await standalone.evaluate(()=>performance.timeOrigin);
+    await standalone.locator('article a[href="START-VM.html"]').first().click();
+    await standalone.waitForFunction(()=>location.hash.includes('START-VM.html'));
+    assert.equal(await standalone.evaluate(()=>performance.timeOrigin),offlineStamp);
+    await standalone.goBack();
+    assert.equal(await standalone.locator('dialog.nx-workspace-guide').count(),0);
+    await offline.close();
+    console.log('PASS same tab-only owner grant, 320px, Enter/Escape/history, article links, focus and unsent DOM preserved');
+
     assert.notEqual((await call({command:'restart'})).pid,pid);
     const second=tab.waitForResponse(r=>r.url().endsWith('/browser/device/claim') && r.status()===200);
     await tab.evaluate(()=>window.dispatchEvent(new Event('focus')));await second;
     await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
     assert.equal(await tab.evaluate(()=>performance.timeOrigin),stamp);assert.equal(resumes,2);
+    if(process.env.NEXUS_CHECK_REAL_LEAVE==='1'){
+      // A departing document's keepalive may outlive Playwright's page events.
+      // Observe the actual cleanup and require ordinary pairing after returning.
+      await tab.evaluate(()=>window.addEventListener('pagehide',()=>{
+        sessionStorage.setItem('fixture-departure',String(abandonedTab && !devicePair.hasGrant()));
+      },{once:true}));
+      await tab.goto(origin+'/START.html');
+      assert.notEqual(await tab.evaluate(()=>performance.timeOrigin),stamp);
+      assert.equal(await tab.evaluate(()=>sessionStorage.getItem('fixture-departure')),'true');
+      await tab.goto(origin);
+      await tab.locator('#browser-pair-form').waitFor();
+      console.log('PASS real document departure discarded the tab grant and returning requires pairing.');
+      return;
+    }
     await call({command:'rotate'});
     await tab.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await tab.locator('#browser-pair-form').waitFor();

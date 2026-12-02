@@ -19,8 +19,11 @@ function Start-NexusInstallation($Values) {
     }
     $worker=[PowerShell]::Create()
     try {
-        $entry=if ($Values.Personal) {'Start-NexusPersonalConsole.ps1'} else {'Install-NexusSsh.ps1'}
-        [void]$worker.AddCommand((Join-Path $PSScriptRoot $entry))
+        [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
+        if ($Values.Personal) {
+            [void]$worker.AddParameter('Personal',$true)
+            [void]$worker.AddParameter('Graphical',$true)
+        }
         foreach ($key in 'Archive','Sha256','Server','Admin','Owner') { [void]$worker.AddParameter($key,$Values[$key]) }
         if ($Values.HostFingerprint) {[void]$worker.AddParameter('HostFingerprint',$Values.HostFingerprint)}
         [void]$worker.AddParameter('NoBrowser',$true)
@@ -58,8 +61,13 @@ function Complete-NexusInstallation($Job) {
             'SSH_PERSONAL_AUTH' {throw 'SSH nepotvrdilo osobný účet. Over meno, povolené prihlasovanie heslom a odtlačok servera.'}
             'SSH_PERSONAL_CONSOLE|SSH_PERSONAL_CLOSED' {throw 'Osobný terminál sa zatvoril. Pred opakovaním over stav inštalácie na Ubuntu.'}
             'SSH_PERSONAL_OWNER' {throw 'Pri osobnej inštalácii sa prihlás vlastným používateľským účtom Ubuntu s právom sudo.'}
-            'SSH_PERSONAL_UPLOAD' {throw 'Prenos balíka cez SFTP zlyhal. Over prihlásenie a službu SFTP na Ubuntu.'}
+            'SSH_PERSONAL_UPLOAD' {throw 'Server nepotvrdil prijatie celého balíka cez SSH. Skontroluj spojenie a voľné miesto na serveri.'}
             'SSH_PERSONAL_INSTALL|SSH_PERSONAL_SUDO' {throw 'Ubuntu nepotvrdilo úspech kroku sudo. Over oprávnenie svojho účtu a stav inštalácie na serveri.'}
+            'SSH_PERSONAL_CANCELLED' {throw 'Potvrdenie bolo zrušené.'}
+            'SSH_PERSONAL_POLICY' {throw 'Ubuntu vyžaduje iný spôsob osobného potvrdenia. Pokračuj miestnou inštaláciou podľa návodu.'}
+            'SSH_PERSONAL_UNCERTAIN|SSH_PERSONAL_ACTION' {throw 'Server nepotvrdil dokončenie. Skontroluj stav cez Otvoriť existujúci Nexus pred ďalšou inštaláciou.'}
+            'SSH_PERSONAL_RELEASE|SSH_PERSONAL_SIZE|SSH_PROMPT_' {throw 'Overený prihlasovací komponent sa nepodarilo spustiť. Skontroluj rozbalené vydanie a súčasť Windows Klient OpenSSH.'}
+            'SSH_PERSONAL_STAGE' {throw 'Server nepotvrdil prípravu prenosu. Over prístup SSH, voľné miesto a dostupnosť Pythonu 3 na Ubuntu.'}
             'SSH_PERSONAL_RECEIPT' {throw 'Potvrdenie adresy Nexusu sa nepodarilo prevziať. Pred opakovaním over stav inštalácie na Ubuntu.'}
             'SSH_PERSONAL_CHECKSUM' {throw 'Odtlačok balíka ZIP nesúhlasí s vydaním.'}
             'SSH_CPU_UNSUPPORTED' {throw 'Server potrebuje CPU x86-64-v2. Vo vypnutej VM nastav podporovaný typ procesora s touto úrovňou alebo použi vhodný fyzický server a kontrolu zopakuj.'}
@@ -141,7 +149,7 @@ function Show-NexusInstaller([switch]$ExistingMode) {
     $confirm.Name='VerifyArchive'; $confirm.Text='Potvrdzujem SHA-256 získaný z dôveryhodného zdroja vydania.'
     $confirm.AutoSize=$true; $layout.Controls.Add($confirm,0,($row+1)); $layout.SetColumnSpan($confirm,3)
     $personal=[Windows.Forms.CheckBox]::new()
-    $personal.Name='PersonalMode'; $personal.Text='Osobná inštalácia cez SSH heslo a sudo v samostatnom termináli'
+    $personal.Name='PersonalMode'; $personal.Text='Inštalujem vlastný server pomocou mena a hesla Ubuntu'
     $personal.AutoSize=$true
     $layout.Controls.Add($personal,0,$row); $layout.SetColumnSpan($personal,3)
     $personal.Add_CheckedChanged({
@@ -149,7 +157,7 @@ function Show-NexusInstaller([switch]$ExistingMode) {
         if ($personal.Checked) {
             $state.PreviousOwner=$fields.Owner.Text
             $fields.Owner.Text=$fields.Admin.Text
-            $status.Text='Bežný priebeh má dve prihlásenia cez OpenSSH a jedno potvrdenie sudo. Heslo zadávaj v termináli až pri výzve.'
+            $status.Text='Windows si pri prenose a inštalácii vyžiada prihlásenie k Ubuntu. Skontroluj zobrazené meno a adresu. Ak Ubuntu vyžiada oprávnenie správcu, potvrď ho v samostatnom okne.'
         } else {
             $fields.Owner.Text=[string]$state.PreviousOwner
             $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'

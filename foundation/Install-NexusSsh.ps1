@@ -11,6 +11,7 @@ param(
     [string]$HostFingerprint,
     [switch]$NoBrowser,
     [switch]$Personal,
+    [switch]$Graphical,
     [Parameter(ParameterSetName='Install')][switch]$CheckOnly,
     [Parameter(Mandatory,ParameterSetName='Reopen')][switch]$Reopen,
     [Parameter(ParameterSetName='Reopen')][switch]$IssueCode,
@@ -38,6 +39,7 @@ $options=@('-4','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
     '-o','PermitLocalCommand=no','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none',
     '-o','ProxyJump=none','-o','ConnectTimeout=12')
 if ($SshConfig) {$options+=@('-F',(Get-Item -LiteralPath $SshConfig).FullName)}
+if ($Graphical -and (!$Personal -or $CheckOnly)) {throw 'SSH_PERSONAL_MODE'}
 if ($Reopen -and !$Personal) {throw 'SSH_REOPEN_OWNER'}
 if ($Personal) {
     if ($Admin -cne $Owner -or $Admin -eq 'root') {throw 'SSH_PERSONAL_OWNER'}
@@ -55,6 +57,13 @@ if ($hostname.Count -ne 1 -or !(Test-PrivateIPv4 $hostname[0])) {
     throw 'Use an RFC 1918 IPv4 address or an approved OpenSSH alias with a private IPv4 HostName.'
 }
 $address=$hostname[0]
+if ($Graphical) {
+    $ports=@($effective | Where-Object {$_ -cmatch '^port [0-9]{1,5}$'})
+    if ($ports.Count -ne 1) {throw 'SSH_PIN_PROFILE'}
+    $guiPort=[int]$ports[0].Substring(5)
+    if ($guiPort -lt 1 -or $guiPort -gt 65535) {throw 'SSH_PIN_PROFILE'}
+    $options=@('-o','NumberOfPasswordPrompts=1','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3')+$options
+}
 $options+=@('-o',('Hostname='+$address))
 if (!$Reopen) {
 $file=(Get-Item -LiteralPath $Archive).FullName
@@ -89,6 +98,12 @@ try {
         if (!$entry -or $entry.Length -gt 32768) {throw 'This release lacks the delegated SSH installer.'}
         $reader=[IO.StreamReader]::new($entry.Open(),[Text.Encoding]::UTF8)
         try {$bootstrap=$reader.ReadToEnd()} finally {$reader.Dispose()}
+        if ($Graphical) {
+            $entry=$bundle.GetEntry('personal_sudo.py')
+            if (!$entry -or $entry.Length -lt 1 -or $entry.Length -gt 16384) {throw 'SSH_PERSONAL_RELEASE'}
+            $reader=[IO.StreamReader]::new($entry.Open(),[Text.UTF8Encoding]::new($false,$true))
+            try {$sudoSource=$reader.ReadToEnd()} finally {$reader.Dispose()}
+        }
         $cpuCheck=$null
         $cpuEntry=$bundle.GetEntry('ubuntu_cpu.py')
         if ($cpuEntry) {
@@ -108,7 +123,16 @@ if ($HostFingerprint) {
 }
 if ($Personal) {
     . (Join-Path $PSScriptRoot 'NexusPersonalSsh.ps1')
+    if ($Graphical) {
+        . (Join-Path $PSScriptRoot 'NexusSshPasswordPrompt.ps1')
+        . (Join-Path $PSScriptRoot 'NexusGuiSudo.ps1')
+    }
     if ($PSBoundParameters.ContainsKey('ApproveCard')) {
+        if ($Graphical) {
+            Invoke-NexusGraphicalSudo 'approve' @($revision,$requestId,$fingerprint)
+            Write-Output 'exact-card-approved'
+            return
+        }
         if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {throw 'SSH_PERSONAL_CONSOLE'}
         $env:SSH_ASKPASS_REQUIRE='never'
         Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue

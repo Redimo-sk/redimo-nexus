@@ -52,6 +52,13 @@ class PublicDistributionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reproducible"):
             self.verify(self.build() + b"hidden extra bytes")
 
+    def test_executable_cannot_be_reviewed_as_media(self):
+        executable = b"MZ" + b"x" * 24
+        self.files["cover.webp"] = executable
+        self.inventory.write_text("SHA256SUMS\nSTART.html\ncover.webp " + hashlib.sha256(executable).hexdigest())
+        with self.assertRaisesRegex(ValueError, "executable"):
+            self.verify()
+
     def test_installed_download_has_no_runtime_files_or_timestamps(self):
         release = self.inventory.parent / "release"
         release.mkdir()

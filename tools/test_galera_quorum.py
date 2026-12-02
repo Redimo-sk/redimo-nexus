@@ -198,6 +198,38 @@ def test(root):
             a.sock, b.sock, c.sock,
         )
 
+        a.sql("""USE nexus; INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal)
+                 SELECT 1,UUID(),owner_id,'unix:65534:nobody' FROM owner_thread WHERE thread_key='first';
+                 CALL owner_change_setup_roster(UUID(),3,'managers','1',JSON_ARRAY('mistral'));
+                 CALL owner_change_setup(UUID(),4,'nodes','3');
+                 CALL owner_change_setup(UUID(),5,'path','migration');""")
+        # The synthetic owner records a provider-specific policy for an API whose
+        # exact numeric credit is unpublished. The normal fresh model-ack gate still applies.
+        a.sql("""USE nexus; CALL readiness_bind_selected_managers();
+            CALL readiness_personal_transition('mistral','api','mistral_agents_api',UUID());
+            SET @p=(SELECT id FROM provider WHERE provider_key='mistral');
+            INSERT INTO provider_rule(provider_id,product,usage_mode,decision,source_url,source_checked_at,source,created_by)
+            VALUES(@p,'mistral_agents_api','api_worker','allowed','https://fixture.invalid',UTC_TIMESTAMP(),'fixture','fixture');
+            UPDATE seat SET allowed_rule_id=LAST_INSERT_ID() WHERE provider_id=@p AND product='mistral_agents_api';
+            UPDATE readiness_personal_seat SET required_windows='',quota_policy='official_api_unpublished'
+            WHERE provider_id=@p AND access_method='mistral_agents_api'""")
+        old_writer=a.sql("""USE nexus; INSERT INTO owner_migration_attempt
+            (request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app,access_method,access_mode,handbook_revision)
+            SELECT UUID(),t.id,p.id,1,UUID(),'sending','Mistral Agents CLI','mistral_agents_api','api',1
+            FROM owner_thread t JOIN provider p ON p.provider_key='mistral' WHERE t.thread_key='first'""",False)
+        assert old_writer.returncode and "cluster_dispatch_unavailable" in old_writer.stderr
+        def plan_test(case,*peers):
+            run("runuser","-u","nobody","--","env",f"PYTHONPATH={B}/lib/python3/dist-packages",
+                sys.executable,"-B",Path(__file__).with_name("test_galera_first_plan.py"),
+                case,*(n.sock for n in peers))
+
+        for case in ("same","distinct","before","after","delayed","ack_lost","revoked"):
+            # Each scenario starts from a new synthetic first assignment in this ephemeral cluster.
+            a.sql("DELETE FROM nexus.owner_migration_attempt WHERE access_method='mistral_agents_api'")
+            for n in nodes:
+                assert n.sql("SET SESSION wsrep_sync_wait=1; SELECT COUNT(*) FROM nexus.owner_migration_attempt WHERE access_method='mistral_agents_api'").stdout.strip()=="0"
+            plan_test(case,*nodes)
+
         def post(rid, body):
             return f"USE nexus; CALL owner_post_files((SELECT id FROM owner_thread WHERE thread_key='first'),'{rid}','{body}',JSON_ARRAY(JSON_OBJECT('name','sample.txt','data',TO_BASE64('fixture bytes'))))"
 
@@ -214,6 +246,7 @@ def test(root):
         c.stop(crash=True)
         a.wait(2)
         b.wait(2)
+        plan_test("pair", a)
         print(f"3->2 surviving quorum ready after {time.monotonic() - start:.3f}s", flush=True)
         second = str(uuid.uuid4())
         before = time.monotonic()
@@ -314,12 +347,31 @@ def test(root):
             "Forced certification conflict: 1 commit, 1 error 1213; same request replayed on all 3, 1 row.",
             flush=True,
         )
-        c.stop()
-        a.wait(2)
-        b.wait(2)
-        start = time.monotonic()
-        b.stop(crash=True)
-        a.wait(1, False)
+        coordination=root/"barrier"
+        coordination.mkdir(mode=0o700)
+        os.chown(coordination,uid,-1)
+        a.sql("DELETE FROM nexus.owner_migration_attempt WHERE access_method='mistral_agents_api'")
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            delayed=pool.submit(run,"runuser","-u","nobody","--","env",f"PYTHONPATH={B}/lib/python3/dist-packages",
+                sys.executable,"-B",Path(__file__).with_name("test_galera_first_plan.py"),
+                "quorum_lost",coordination,a.sock,b.sock,c.sock)
+            try:
+                until=time.monotonic()+20
+                while not (coordination/"claimed").exists():
+                    if delayed.done():delayed.result()
+                    if time.monotonic()>=until:raise TimeoutError("committed claim")
+                    time.sleep(.05)
+                assert b.sql("SET SESSION wsrep_sync_wait=1; SELECT COUNT(*) FROM nexus.owner_migration_attempt WHERE access_method='mistral_agents_api' AND plan_claimed").stdout.strip()=="1"
+                c.stop()
+                a.wait(2)
+                b.wait(2)
+                start = time.monotonic()
+                b.stop(crash=True)
+                a.wait(1, False)
+            finally:
+                (coordination/"resume").touch()
+            delayed.result(timeout=15)
+        plan_test("minority", a)
         rejected = a.sql(post(str(uuid.uuid4()), "minority write"), False)
         assert rejected.returncode and "1047" in rejected.stderr, rejected.stderr
         print(

@@ -45,13 +45,14 @@ try {
         Copy-Item (Join-Path $PSScriptRoot ('../foundation/'+$helper)) $base
     }
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
-param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
+param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[switch]`$Graphical,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
 if (`$Reopen) {
     if (!`$Personal -or `$IssueCode -or `$Archive -or `$Sha256 -or `$Admin -ne 'owner' -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing installation only'}
     Add-Content (Join-Path `$PSScriptRoot 'reopens') 'once'
     'https://nexus.example:8443/'
     return
 }
+if ([bool]`$Graphical -ne [bool]`$Personal) {throw 'Incorrect graphical route'}
 if (`$ApproveCard) {
     if (`$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing host pin'}
     if ((`$Admin -eq 'owner') -ne [bool]`$Personal) {throw 'Incorrect approval route'}
@@ -61,7 +62,7 @@ if (`$ApproveCard) {
     return
 }
 if (!`$NoBrowser -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'invalid handoff'}
-if (`$Admin -eq 'owner' -and (!`$Personal -or [Console]::IsInputRedirected)) {throw 'Expected personal terminal'}
+if (`$Admin -eq 'owner' -and (!`$Personal -or !`$Graphical)) {throw 'Expected graphical personal route'}
 Add-Content -LiteralPath (Join-Path `$PSScriptRoot 'calls') 'started'
 Start-Sleep -Milliseconds 500
 if (`$Admin -eq 'denied') {throw 'The delegated account requires preauthorized sudo -n for this installer.'}

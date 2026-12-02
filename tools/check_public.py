@@ -22,9 +22,11 @@ Usage:
 Exit codes: 0 clean, 1 findings, 2 usage or read error.
 """
 import argparse
+import hashlib
 import ipaddress
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -155,17 +157,31 @@ def main(argv=None):
     findings = []
     checked = 0
     for rel in files:
-        if os.path.splitext(rel)[1].lower() in BINARY_EXT:
-            continue
         full = os.path.join(a.root, rel)
         if os.path.islink(full) or not os.path.isfile(full):
+            if rel.lower().endswith(".exe"):
+                findings.append({"file": rel, "line": 0, "rule": "unreviewed-executable",
+                                 "match": "Expected a regular executable file"})
             continue
         try:
             with open(full, "rb") as f:
-                data = f.read()
+                prefix = f.read(2)
+                executable = prefix == b"MZ" or rel.lower().endswith(".exe")
+                if not executable and os.path.splitext(rel)[1].lower() in BINARY_EXT:
+                    continue
+                data = prefix + f.read()
         except OSError as e:
             print("check_public: cannot read %s: %s" % (rel, e), file=sys.stderr)
             return 2
+        if executable:
+            inventory = Path(HERE, "public-foundation-files.txt").read_text(encoding="ascii").splitlines()
+            name = "NexusSshAskpass.exe"
+            if (rel != "foundation/" + name or prefix != b"MZ" or
+                    name + " " + hashlib.sha256(data).hexdigest() not in inventory):
+                findings.append({"file": rel, "line": 0, "rule": "unreviewed-executable",
+                                 "match": "Unexpected executable path or digest"})
+            checked += 1
+            continue
         if b"\0" in data[:4096]:
             continue
         text = data.decode("utf-8", "replace")

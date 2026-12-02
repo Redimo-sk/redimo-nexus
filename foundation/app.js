@@ -297,10 +297,16 @@ async function start(){
   sessionStorage.setItem('access',token);
   await verifyRisk();
 }
+async function openCalendar(agent=null){
+  try{
+    const {showCalendar}=await import('/subscription-calendar.js');
+    await showCalendar({pane,title,add,button,request},agent);
+  }catch{statusBox.textContent='Kalendár sa nepodarilo načítať.';}
+}
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request});
+    if(container.isConnected) renderReadiness(container,{add,button,request,calendar:openCalendar});
   } catch {
     if(container.isConnected) {
       container.replaceChildren();
@@ -312,6 +318,7 @@ async function showAgentReadiness(container) {
 async function openWorkspace(){
   db=await request('/state');
   for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
+  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Kalendár platieb',()=>openCalendar());
   if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Agenti',()=>{
     title('Agenti');
     showAgentReadiness(add(pane,'div'));

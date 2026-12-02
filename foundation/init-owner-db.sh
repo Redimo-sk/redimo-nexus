@@ -63,6 +63,7 @@ db < notifications.sql
 db < owner-setup.sql
 db < thread-recipients.sql
 db < agent-readiness.sql
+db < subscription-calendar.sql
 db < manager-bootstrap.sql
 db < start-knowledge.sql
 db < vector-documents.sql

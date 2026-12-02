@@ -5,7 +5,7 @@
     "codex": {
       "application": "OpenAI Codex",
       "app_status": "verified_app",
-      "note_sk": "Codex CLI sa inštaluje v základe. Každý spôsob prístupu má samostatnú reláciu.",
+      "note_sk": "Inštalátor pripraví oficiálny Codex CLI. Po dočasnom výpadku môžeš jeho stiahnutie zopakovať tu. Každý spôsob prístupu má samostatnú reláciu.",
       "sources": [
         "https://developers.openai.com/codex/auth/",
         "https://developers.openai.com/codex/app-server/"
@@ -35,7 +35,7 @@
           "console_url": "https://platform.openai.com/api-keys"
         }
       ],
-      "note_en": "Codex CLI is installed by default. Each billing mode uses a separate session.",
+      "note_en": "Setup installs the official Codex CLI. If its download is temporarily unavailable, you can retry it here. Each billing mode has its own session.",
       "console_url": "https://platform.openai.com/api-keys"
     },
     "claude": {

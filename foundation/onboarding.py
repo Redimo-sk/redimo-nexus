@@ -254,7 +254,7 @@ class Onboarding:
                         or (saved['access_method'] is not None and saved['access_method']!=method)):
                     raise ValueError('request_mode_conflict')
                 return {'request_id':rid}
-            agent_dispatch.require_single_writer_db(cur)
+            cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
             public=manager_bootstrap.read(cur)
             if data.get("brief_digest")!=public["digest"]:
                 raise SetupConflict("brief_preview_changed")
@@ -262,11 +262,13 @@ class Onboarding:
                 raise ValueError('busy')
             cur.execute("SELECT id FROM provider WHERE provider_key=%s",(name,))
             provider = cur.fetchone()['id']
-            cur.execute("""SELECT request_id,run_id,status,attempt_no,access_mode,access_method,connection_id FROM owner_migration_attempt
+            cur.execute("""SELECT request_id,run_id,status,attempt_no,access_mode,access_method,connection_id,plan_cluster_uuid FROM owner_migration_attempt
                            WHERE thread_id=%s AND provider_id=%s ORDER BY attempt_no DESC LIMIT 1""",
                         (thread,provider))
             last = cur.fetchone()
             if last:
+                if cluster or last['plan_cluster_uuid']:
+                    raise SetupConflict('cluster_dispatch_unavailable')
                 uncertain = last['status'] in ('uncertain','not_sent') or (last['status']=='sending' and
                     (last['run_id']!=self.run_id or name not in self.active))
                 if not uncertain or data.get('retry_of') != last['request_id']:
@@ -295,10 +297,12 @@ class Onboarding:
             cur.execute("CALL owner_require_migration()")
             if manager_bootstrap.read(cur)['digest'] != public['digest']:
                 raise SetupConflict('brief_preview_changed')
+            if agent_dispatch.first_plan_cluster(cur,name,mode,method) != cluster:
+                raise SetupConflict('cluster_dispatch_unavailable')
             cur.execute("""INSERT INTO owner_migration_attempt
-                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method,handbook_revision,connection_id,reviewed_previous_request_id)
-                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s,%s,%s,%s)""",
-                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method,public['revision'],cid,supersedes))
+                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method,handbook_revision,connection_id,reviewed_previous_request_id,plan_cluster_uuid)
+                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s,%s,%s,%s,%s)""",
+                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method,public['revision'],cid,supersedes,cluster))
         self.assignment_reviews.pop(name,None)
         self.active[name] = rid
         threading.Thread(target=self.deliver,args=(name,mode,method,rid,public['brief'],thread,cid),daemon=True).start()
@@ -306,10 +310,13 @@ class Onboarding:
 
     def deliver(self, name, mode, method, rid, approved_brief, thread_id, connection_id):
         status, reply = 'not_sent', None
+        may_finalize, holds_claim = True, False
         try:
             with self.store.cursor() as cur:
                 require_active_owner(cur)
-                agent_dispatch.require_single_writer_db(cur)
+                cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
+                if cluster:
+                    may_finalize = False
                 slot = next((row for row in catalogue(cur, name) if row["provider_key"] == name), None)
             if (slot is None or mode not in slot["modes"] or not any(
                     entry['id']==method and entry['nexus_mode']==mode and entry.get('app_installed', slot['app_installed'])
@@ -322,17 +329,47 @@ class Onboarding:
                 with self.store.cursor() as cur:
                     require_active_owner(cur)
                     cur.execute("CALL owner_require_migration()")
-                    cur.execute("""SELECT a.request_id FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
+                    cur.execute("""SELECT a.request_id,a.plan_cluster_uuid FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
                                    WHERE a.request_id=%s AND a.thread_id=%s AND a.run_id=%s AND a.status='sending'
                                    AND a.connection_id=%s AND p.provider_key=%s AND a.access_mode=%s
                                    AND a.access_method=%s AND a.handbook_revision=%s""",
                                 (rid,thread_id,self.run_id,connection_id,name,mode,method,manager_bootstrap.REVISION))
-                    if not cur.fetchone():
+                    attempt = cur.fetchone()
+                    if not attempt:
                         raise SetupConflict('agent_connection_changed')
+                    if attempt['plan_cluster_uuid'] != cluster:
+                        raise agent_dispatch.ClusterDispatchUnavailable('cluster_dispatch_unavailable')
                     cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s",(digest,))
                     if not cur.fetchone():
                         raise SetupConflict('owner_consent_required')
                 self.dispatch.require(thread_id,name,mode,method,self.ready,connection_id,own_request_id=rid)
+                if cluster:
+                    # Only a successfully committed, permanent CAS grants permission.
+                    # Neither a lost COMMIT response nor a crash transfers that permission.
+                    with self.store.cursor() as cur:
+                        if agent_dispatch.first_plan_cluster(cur,name,mode,method) != cluster:
+                            raise agent_dispatch.ClusterDispatchUnavailable('cluster_dispatch_unavailable')
+                        cur.execute("""UPDATE owner_migration_attempt SET plan_claimed=TRUE
+                            WHERE request_id=%s AND attempt_no=1 AND run_id=%s AND connection_id=%s
+                            AND plan_cluster_uuid=%s AND status='sending' AND plan_claimed=FALSE""",
+                            (rid,self.run_id,connection_id,cluster))
+                        if cur.rowcount != 1:
+                            raise SetupConflict('cluster_plan_already_claimed')
+                    may_finalize, holds_claim = True, True
+                    with self.store.cursor() as cur:
+                        if agent_dispatch.first_plan_cluster(cur,name,mode,method) != cluster:
+                            raise agent_dispatch.ClusterDispatchUnavailable('cluster_dispatch_unavailable')
+                        # A paused worker must observe a committed revocation on another
+                        # member before using its permit. The consumed permit stays spent.
+                        require_active_owner(cur)
+                        cur.execute("CALL owner_require_migration()")
+                        cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s",(digest,))
+                        if not cur.fetchone():
+                            raise SetupConflict('owner_consent_required')
+                        row=agent_readiness.manager_gate(cur,thread_id,name,mode,method,connection_id,
+                                                        own_request_id=rid)
+                        if not row or not row["dispatchable"]:
+                            raise SetupConflict('agent_readiness_required')
                 # From here a failed provider call may have reached its destination.
                 status = 'uncertain'
                 if name == 'kimi':
@@ -359,10 +396,13 @@ class Onboarding:
         except Exception:
             pass  # Keep application errors, account details and credentials out of the DB/log.
         try:
+            if not may_finalize:
+                return
             with self.store.cursor() as cur:
                 cur.execute("""UPDATE owner_migration_attempt SET status=%s,reply=%s
-                               WHERE request_id=%s AND run_id=%s AND connection_id=%s AND status='sending'""",
-                            (status,reply,rid,self.run_id,connection_id))
+                               WHERE request_id=%s AND run_id=%s AND connection_id=%s AND status='sending'
+                               AND (plan_claimed=FALSE OR %s)""",
+                            (status,reply,rid,self.run_id,connection_id,holds_claim))
         except Exception:
             pass  # The durable sending record becomes uncertain after the worker leaves.
         finally:

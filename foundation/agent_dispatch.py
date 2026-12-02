@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import qwen_native
 import agent_readiness
@@ -56,18 +56,43 @@ class Session:
 
 
 class ClusterDispatchUnavailable(SetupConflict):
-    """No cross-node owner for a potentially billable external call yet."""
+    """This database topology cannot authorize this external operation."""
 
 
-def require_single_writer_db(cur):
-    # wsrep_on alone can be OFF on a particular session or during recovery.
-    # A configured provider remains a cluster even when the other nodes are down.
+def first_plan_cluster(cur, provider, mode, method):
+    """Return the certified cluster identity, or None for a verified standalone DB."""
     cur.execute("SHOW GLOBAL VARIABLES WHERE Variable_name IN ('wsrep_provider','wsrep_on','wsrep_cluster_address')")
     values = {row["Variable_name"].lower(): str(row["Value"]).strip().lower() for row in cur.fetchall()}
-    if (values.get("wsrep_provider") not in ("none","")
-            or values.get("wsrep_on") not in ("off","0")
-            or values.get("wsrep_cluster_address") != ""):
+    if (values.get("wsrep_provider") in ("none", "") and values.get("wsrep_on") in ("off", "0")
+            and values.get("wsrep_cluster_address") == ""):
+        return None
+    if ((provider, mode, method) != ("mistral", "api", "mistral_agents_api")
+            or values.get("wsrep_on") != "on" or not values.get("wsrep_provider")
+            or not values.get("wsrep_cluster_address", "").startswith("gcomm://")):
         raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
+    cur.execute("""SELECT @@SESSION.wsrep_on AS replicated, @@GLOBAL.wsrep_desync AS desynced,
+                   @@GLOBAL.innodb_flush_log_at_trx_commit AS durable,
+                   @@GLOBAL.wsrep_provider_options REGEXP
+                      '(^|;)[[:space:]]*pc[.]ignore_quorum[[:space:]]*=[[:space:]]*false[[:space:]]*(;|$)' AS quorum,
+                   @@GLOBAL.wsrep_provider_options REGEXP
+                      '(^|;)[[:space:]]*pc[.]ignore_sb[[:space:]]*=[[:space:]]*false[[:space:]]*(;|$)' AS split_guard""")
+    if cur.fetchone() != {"replicated": 1, "desynced": 0, "durable": 1, "quorum": 1, "split_guard": 1}:
+        raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
+    cur.execute("""SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_cluster_status','wsrep_connected',
+                'wsrep_ready','wsrep_provider_name','wsrep_local_state_comment','wsrep_cluster_size','wsrep_cluster_state_uuid')""")
+    observed = {row["Variable_name"].lower(): row["Value"] for row in cur.fetchall()}
+    if (observed.get("wsrep_provider_name") != "Galera" or observed.get("wsrep_cluster_status") != "Primary" or observed.get("wsrep_connected") != "ON"
+            or observed.get("wsrep_ready") != "ON" or observed.get("wsrep_local_state_comment") != "Synced"
+            or observed.get("wsrep_cluster_size") != "3"):
+        raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
+    try:
+        identity = UUID(observed["wsrep_cluster_state_uuid"])
+        if identity.int:
+            cur.execute('SET SESSION wsrep_sync_wait=1')
+            return str(identity)
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
 
 
 class AgentDispatch:
@@ -177,7 +202,7 @@ class AgentDispatch:
         self.refresh(provider,ready,required=True)
         with self.store.cursor() as cur:
             require_active_owner(cur)
-            require_single_writer_db(cur)
+            first_plan_cluster(cur,provider,mode,method)
             row=agent_readiness.manager_gate(cur,thread_id,provider,mode,method,session.generation,own_request_id=own_request_id)
         if not row or row["connection_id"]!=session.generation or not row["dispatchable"]:
             raise SetupConflict("agent_readiness_required")

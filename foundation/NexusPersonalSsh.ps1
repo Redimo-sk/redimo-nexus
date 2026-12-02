@@ -5,10 +5,12 @@ function ConvertTo-NexusPythonCommand([string]$Source) {
     return "/usr/bin/python3 -I -c 'import base64,sys;exec(base64.b64decode(sys.argv.pop(1)))' $data"
 }
 function Invoke-NexusPersonalInstall {
-    if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {throw 'SSH_PERSONAL_CONSOLE'}
-    $env:SSH_ASKPASS_REQUIRE='never'
-    Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
-    Write-Host 'Pri každom spojení si OpenSSH vyžiada heslo vášho účtu Ubuntu. Sudo si ho počas inštalácie vyžiada na serveri. Pri písaní sa znaky nezobrazujú.'
+    if (!$Graphical) {
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {throw 'SSH_PERSONAL_CONSOLE'}
+        $env:SSH_ASKPASS_REQUIRE='never'
+        Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
+        Write-Host 'Pri každom spojení si OpenSSH vyžiada heslo vášho účtu Ubuntu. Sudo si ho počas inštalácie vyžiada na serveri. Pri písaní sa znaky nezobrazujú.'
+    }
     $cpuPrelude=''
     if ($cpuCheck) {
         $cpuPrelude=(ConvertTo-NexusPythonCommand $cpuCheck)+' >/dev/null || { code=$?; [ $code -eq 42 ] && exit 42; exit 43; }; '
@@ -99,10 +101,16 @@ finally:
         if ($source.Length -lt 1 -or $source.Length -gt 64MB) {throw 'SSH_PERSONAL_SIZE'}
         $sendCommand=$cpuPrelude+(ConvertTo-NexusPythonCommand $transferSource)+' '+$Sha256+' '+$source.Length
         Write-Host '1. Overenie procesora a prenos balíka cez SSH'
-        $start=New-NexusNativeProcessInfo $ssh (@($options)+@('-T',$destination,$sendCommand))
-        $start.RedirectStandardInput=$true
-        $start.RedirectStandardOutput=$true
-        $channel=[Diagnostics.Process]::Start($start)
+        $guiChannel=$null
+        if ($Graphical) {
+            $guiChannel=Start-NexusGraphicalSsh -RemoteArguments @('-T',$destination,$sendCommand)
+            $channel=$guiChannel.Process
+        } else {
+            $start=New-NexusNativeProcessInfo $ssh (@($options)+@('-T',$destination,$sendCommand))
+            $start.RedirectStandardInput=$true
+            $start.RedirectStandardOutput=$true
+            $channel=[Diagnostics.Process]::Start($start)
+        }
         try {
             $inputStream=$channel.StandardInput.BaseStream
             $outputStream=$channel.StandardOutput.BaseStream
@@ -121,8 +129,12 @@ finally:
             $inputStream.Flush()
             if ((Read-NexusTransferLine $outputStream) -cne 'STORED') {throw 'SSH_PERSONAL_UPLOAD'}
             Write-Host '2. Osobné prihlásenie SSH a potvrdenie sudo na Ubuntu'
-            Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,"/usr/bin/sudo -- $command $remote $Sha256 $Owner"))
-            if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_INSTALL'}
+            if ($Graphical) {
+                Invoke-NexusGraphicalSudo 'install' @($remote,$Sha256,$Owner,$encoded)
+            } else {
+                Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,"/usr/bin/sudo -- $command $remote $Sha256 $Owner"))
+                if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_INSTALL'}
+            }
             try {
                 $get=[Text.Encoding]::ASCII.GetBytes("RECEIPT`n")
                 $inputStream.Write($get,0,$get.Length)
@@ -132,8 +144,11 @@ finally:
                 return $profile
             } catch {throw 'SSH_PERSONAL_RECEIPT'}
         } finally {
-            $channel.StandardInput.BaseStream.Close()
-            try {if (!$channel.WaitForExit(3000)) {$channel.Kill();$channel.WaitForExit()}} finally {$channel.Dispose()}
+            if ($guiChannel) {Close-NexusGraphicalSsh $guiChannel}
+            else {
+                $channel.StandardInput.BaseStream.Close()
+                try {if (!$channel.WaitForExit(3000)) {$channel.Kill();$channel.WaitForExit()}} finally {$channel.Dispose()}
+            }
         }
     } finally {$source.Dispose()}
 }

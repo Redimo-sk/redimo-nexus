@@ -11,7 +11,7 @@ const reasons={...states,identity_unverified:states.unbound,connection_changed:'
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 const freshness={fresh:'Aktuálne',stale:'Zastarané',unknown};
 
-export function renderReadiness(container,{add,button,request}) {
+export function renderReadiness(container,{add,button,request,calendar}) {
   container.replaceChildren();
   container.classList.add('nx-agent-readiness');
   const controls=add(container,'div');
@@ -44,6 +44,7 @@ export function renderReadiness(container,{add,button,request}) {
     const article=add(parent,'article');
     const heading=add(article,'h3');
     value(heading,'span',agent.name).className='rd-kristal';
+    if(calendar && agent.id && !agent.id.startsWith('manager-slot:'))button(article,'Predplatné agenta',()=>calendar(agent.id));
     const dl=add(article,'dl');
     field(dl,'Stav',Object.hasOwn(states,agent.state) ? states[agent.state] : states.unknown,true);
     field(dl,'Dôvod',Object.hasOwn(reasons,agent.reason) ? reasons[agent.reason] : unknown,true);

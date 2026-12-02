@@ -114,7 +114,34 @@ CREATE TABLE IF NOT EXISTS readiness_personal_seat (
 ALTER TABLE owner_migration_attempt
  ADD COLUMN IF NOT EXISTS connection_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
  ADD COLUMN IF NOT EXISTS reviewed_previous_request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ ADD COLUMN IF NOT EXISTS plan_cluster_uuid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ ADD COLUMN IF NOT EXISTS plan_claimed BOOLEAN NOT NULL DEFAULT FALSE,
  ADD INDEX IF NOT EXISTS ix_readiness_sending(connection_id,status);
+
+GRANT UPDATE(plan_claimed) ON nexus.owner_migration_attempt TO nexus_owner_console;
+DELIMITER //
+-- Older multi-node applications cannot reserve the qualified route or retry a
+-- request left by an earlier executable. Their INSERT omits the cluster identity.
+CREATE OR REPLACE TRIGGER qualify_cluster_plan BEFORE INSERT ON owner_migration_attempt
+FOR EACH ROW
+BEGIN
+ IF NEW.plan_claimed OR
+    (NEW.plan_cluster_uuid IS NOT NULL AND
+       (NOT @@GLOBAL.wsrep_on OR NOT @@SESSION.wsrep_on OR NEW.attempt_no<>1
+        OR NOT (NEW.access_method <=> 'mistral_agents_api') OR NOT (NEW.access_mode <=> 'api'))) OR
+    (@@GLOBAL.wsrep_on AND NEW.access_method='mistral_agents_api' AND NEW.plan_cluster_uuid IS NULL)
+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cluster_dispatch_unavailable';
+ END IF;
+END//
+CREATE OR REPLACE TRIGGER protect_cluster_plan BEFORE UPDATE ON owner_migration_attempt FOR EACH ROW
+BEGIN
+ IF NOT (NEW.plan_cluster_uuid <=> OLD.plan_cluster_uuid) OR
+    (OLD.plan_claimed AND NOT NEW.plan_claimed) OR
+    (NEW.plan_claimed AND OLD.plan_cluster_uuid IS NULL) THEN
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='immutable_cluster_plan';
+ END IF;
+END//
+DELIMITER ;
 
 -- Appending an enum keeps previous wire values and numeric indexes. Refuse an unknown future schema.
 DELIMITER //

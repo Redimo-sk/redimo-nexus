@@ -38,8 +38,11 @@ function Show-NexusCardApproval($ParentWindow,$Installed) {
         $entry.Enabled=$false;$send.Enabled=$false
         $worker=[PowerShell]::Create()
         try {
-            $entryPoint=if ($Installed.Personal) {'Start-NexusPersonalConsole.ps1'} else {'Install-NexusSsh.ps1'}
-            [void]$worker.AddCommand((Join-Path $PSScriptRoot $entryPoint))
+            [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
+            if ($Installed.Personal) {
+                [void]$worker.AddParameter('Personal',$true)
+                [void]$worker.AddParameter('Graphical',$true)
+            }
             foreach ($key in 'Archive','Sha256','Server','Admin','Owner') { [void]$worker.AddParameter($key,$Installed[$key]) }
             if ($Installed.HostFingerprint) { [void]$worker.AddParameter('HostFingerprint',$Installed.HostFingerprint) }
             [void]$worker.AddParameter('ApproveCard',$entry.Text)

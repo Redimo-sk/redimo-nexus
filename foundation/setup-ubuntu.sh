@@ -121,7 +121,7 @@ for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qw
     [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
 done
 bash "$target/install-vault.sh"
-bash "$target/install-codex.sh"
+bash "$target/install-codex.sh" --defer-temporary-download
 if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh"; fi
 if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi
 if [[ $with_qwen = 1 ]]; then bash "$target/install-qwen.sh"; fi

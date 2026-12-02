@@ -103,17 +103,26 @@ if [[ $2 = cold-recovery ]]; then
     echo "PASS: plans 1/2/3 with zero topology evidence; DB down after source loss; cold backup restored to empty datadir, original chat/attachment/IDs and socket-role read/write; later write absent."
     exit
 fi
-if [[ $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog ]]; then
+if [[ $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = calendar || $2 = calendar-browser ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
     install -d -m 0700 /var/lib/redimo-nexus-setup
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
-    if [[ $2 = dictation ]]; then
+    if [[ $2 = calendar || $2 = calendar-browser ]]; then
+        db < tools/test_calendar_fixture.sql
+        if [[ $2 = calendar-browser ]]; then
+            PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"
+        else
+            owner tools/test_subscription_calendar.py "$D/db.sock"
+            [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM payment_event WHERE source='owner-calendar' AND event_kind='plan_change' AND verified_at IS NULL") = 2 ]]
+            [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM subscription WHERE subscription_key='fixture-plan' AND payment_status='paid' AND evidence_level='bank' AND status_checked_at='2025-01-02'") = 1 ]]
+            [[ $(db -Ns nexus -e "SELECT CONCAT(COUNT(*),CHAR(58),MAX(used_pct),CHAR(58),MAX(source)) FROM seat_limit_window") = 1:37.0:device_app ]]
+        fi
+    elif [[ $2 = dictation ]]; then
         source tools/test-dictation-prepare.sh
-    fi
-    if [[ $2 = project-import ]]; then
+    elif [[ $2 = project-import ]]; then
         db nexus <<'SQL'
 DELIMITER //
 CREATE TRIGGER reject_test_leaf BEFORE INSERT ON owner_thread FOR EACH ROW

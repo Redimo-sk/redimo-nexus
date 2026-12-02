@@ -15,7 +15,10 @@ LanBrowserRelay.cs
 NOTICE
 NexusExistingSsh.ps1
 NexusPersonalSsh.ps1
+NexusSshAskpass.cpp 088d32e3bf1d85e20c3f5c1d33a21c32d205d9981b016614b07d516f885ac0af
+NexusSshAskpass.exe fa4be92fc92943dd4563eeea1859c165ce9bbf7135612e80b650426accec4ac2
 NexusSshHostPin.ps1
+NexusSshPasswordPrompt.ps1
 OFL-InstrumentSans.txt
 Open-ExistingNexus.vbs
 Open-Nexus.ps1
@@ -40,6 +43,9 @@ VAULT.md
 VECTOR.html
 VECTOR.md
 VERSION
+subscription-calendar.js
+subscription-calendar.sql
+subscription_calendar.py
 agent-readiness.js
 agent-readiness.sql
 agent_dispatch.py
@@ -95,6 +101,7 @@ groq_chat.py
 groq_native.py
 guide-controls.js
 guide-navigation.js
+workspace-guide.js
 guide-scene-offline.js
 guide-scene.js
 guide-source.html
@@ -255,3 +262,9 @@ vector_index.py
 vlakna-pokracovanie-svetle.webp a87dae81ced04911441b2f58e389bde37bd03193a49721dff00c9c5bdd26cb12
 vlakna-pokracovanie-tmave.webp 1c040ed4ae2b434b251dcd6a33f6c3c899373a1315997dde40e5a0feb9b20e19
 ziva-hudba.js
+NexusGuiSudo.ps1
+NexusSudoDialog.cs
+Verify-UbuntuIso.ps1
+Verify-UbuntuIso.vbs
+personal_sudo.py
+ubuntu-server-iso.json

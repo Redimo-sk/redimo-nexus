@@ -63,9 +63,12 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
             data = archive.read(entry)
             files[name] = data
             actual[name] = hashlib.sha256(data).hexdigest()
-            if allowed[name]:
-                if actual[name] != allowed[name]:
-                    raise ValueError("Changed public media asset: " + name)
+            if name.lower().endswith(".exe") or data.startswith(b"MZ"):
+                if name != "NexusSshAskpass.exe" or not data.startswith(b"MZ") or not allowed[name]:
+                    raise ValueError("Unexpected executable in public distribution: " + name)
+            if allowed[name] and actual[name] != allowed[name]:
+                raise ValueError("Changed reviewed source or media asset: " + name)
+            if allowed[name] and name != "NexusSshAskpass.cpp":
                 binary_count += 1
             else:
                 if b"\0" in data:
@@ -75,6 +78,10 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
                 manifest = data
     if exact_inventory and set(files) != set(allowed):
         raise ValueError("Missing files required by this release inventory")
+    if "NexusSshAskpass.exe" in files:
+        if (not allowed.get("NexusSshAskpass.cpp") or "NexusSshAskpass.cpp" not in files or
+                actual["NexusSshAskpass.exe"].encode("ascii") not in files.get("NexusSshPasswordPrompt.ps1", b"")):
+            raise ValueError("Windows SSH dialog lacks matching reviewed source or launcher pin")
     if original != distribution_bytes(files):
         raise ValueError("ZIP differs from the reproducible public format")
     expected = {}

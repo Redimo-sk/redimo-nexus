@@ -27,6 +27,7 @@ import provider_requests
 import message_uploads
 import attachment_reader
 import vector_documents
+import subscription_calendar
 import design_catalog
 import project_import
 import risk_consent
@@ -284,6 +285,9 @@ def main():
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
             if not self.local_host():
                 return self.respond(403,b"{}")
+            if self.path == "/subscription-calendar":
+                if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                return subscription_calendar.handle(self,store,False)
             if self.path == "/agent-readiness":
                 if not access or not onboarding or not self.permitted():
                     return self.respond(403,b"{}")
@@ -392,6 +396,9 @@ def main():
                     return catalog.handle(self,True)
                 except (DatabaseUnavailable,sqlite3.Error):
                     return self.respond(503,b'{"error":"catalog_unavailable"}')
+            if self.path == "/subscription-calendar":
+                if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                return subscription_calendar.handle(self,store,True)
             if self.path == "/transcribe/prepare":
                 return dictation.handle(self, bool(access and self.permitted()), "PREPARE")
             if self.path == "/transcribe":
