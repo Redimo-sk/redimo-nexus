@@ -301,5 +301,16 @@
   "Zvolení manažéri": "Выбранные менеджеры",
   "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "Чтобы назначить задачу, выберите поставщика из своего состава менеджеров.",
   "Oficiálna aplikácia na tomto uzle nie je pripravená.": "Официальное приложение на этом узле не готово.",
-  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Бюджет Claude Code составляет 0,10 USD на проверку и 0,75 USD на план."
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Бюджет Claude Code составляет 0,10 USD на проверку и 0,75 USD на план.",
+  "Počet manažérov L0+": "Количество менеджеров L0+",
+  "Správa manažérov L0+": "Управление менеджерами L0+",
+  "Nastaviť manažérov": "Настроить менеджеров",
+  "Manažér": "Менеджер",
+  "Potvrdiť manažéra": "Подтвердить менеджера",
+  "Pripojiť neskôr a pokračovať": "Подключить позже и продолжить",
+  "Spravovať účet": "Управление учётной записью",
+  "Zmeniť počet manažérov": "Изменить количество менеджеров",
+  "Koordinácia ekosystému": "Координация экосистемы",
+  "Hlavné koordinačné vlákno CEO a manažérov L0+.": "Основная ветка координации между генеральным директором и менеджерами L0+.",
+  "Po zmene počtu znova potvrdíš jednotlivých manažérov.": "После изменения количества подтверди каждого менеджера ещё раз."
 }

@@ -301,5 +301,16 @@
   "Zvolení manažéri": "已选管理器",
   "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "要分配任务，请从已选管理器中选择一个提供商。",
   "Oficiálna aplikácia na tomto uzle nie je pripravená.": "此节点上的官方应用尚未就绪。",
-  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code 的验证预算为 0.10 美元，计划预算为 0.75 美元。"
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code 的验证预算为 0.10 美元，计划预算为 0.75 美元。",
+  "Počet manažérov L0+": "L0+ 管理者数量",
+  "Správa manažérov L0+": "管理 L0+ 管理者",
+  "Nastaviť manažérov": "设置管理者",
+  "Manažér": "管理者",
+  "Potvrdiť manažéra": "确认管理者",
+  "Pripojiť neskôr a pokračovať": "稍后连接并继续",
+  "Spravovať účet": "管理账户",
+  "Zmeniť počet manažérov": "更改管理者数量",
+  "Koordinácia ekosystému": "生态系统协调",
+  "Hlavné koordinačné vlákno CEO a manažérov L0+.": "CEO 与 L0+ 管理者协调工作的主会话。",
+  "Po zmene počtu znova potvrdíš jednotlivých manažérov.": "更改数量后，请重新确认每位管理者。"
 }

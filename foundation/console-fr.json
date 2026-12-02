@@ -301,5 +301,16 @@
   "Zvolení manažéri": "Gestionnaires sélectionnés",
   "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "Pour attribuer la tâche, choisissez un fournisseur parmi vos gestionnaires sélectionnés.",
   "Oficiálna aplikácia na tomto uzle nie je pripravená.": "L’application officielle n’est pas prête sur ce nœud.",
-  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Le budget de Claude Code est de 0,10 USD pour la vérification et de 0,75 USD pour le plan."
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Le budget de Claude Code est de 0,10 USD pour la vérification et de 0,75 USD pour le plan.",
+  "Počet manažérov L0+": "Nombre de gestionnaires L0+",
+  "Správa manažérov L0+": "Gestion des gestionnaires L0+",
+  "Nastaviť manažérov": "Configurer les gestionnaires",
+  "Manažér": "Gestionnaire",
+  "Potvrdiť manažéra": "Confirmer le gestionnaire",
+  "Pripojiť neskôr a pokračovať": "Connecter plus tard et continuer",
+  "Spravovať účet": "Gérer le compte",
+  "Zmeniť počet manažérov": "Modifier le nombre de gestionnaires",
+  "Koordinácia ekosystému": "Coordination de l’écosystème",
+  "Hlavné koordinačné vlákno CEO a manažérov L0+.": "Fil principal de coordination entre la direction générale et les gestionnaires L0+.",
+  "Po zmene počtu znova potvrdíš jednotlivých manažérov.": "Après avoir modifié le nombre, confirme à nouveau chaque responsable."
 }

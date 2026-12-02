@@ -102,11 +102,11 @@ Verejné vydanie dostane adresu HTTPS aj verejný overovací kľúč od vydavate
 
 ## 5. Vyber manažérov, uzly a spôsob štartu
 
-V **Prvom rozhovore** postupuj cez **Úvodné nastavenie**. Každú voľbu si konzola zapamätá aj po zatvorení prehliadača.
+V **Prvom rozhovore** otvor **Úvodné nastavenie**. Po návrate do konzoly sprievodca pokračuje pri najbližšom nepotvrdenom kroku.
 
-1. **Manažéri L0+.** Odporúčaná zostava je Claude, Codex a Qwen alebo Grok. Tlačidlom **Pripojiť manažéra L0+** otvor prihlásenie na NB/PC. Po prvom účte môžeš doplniť ďalšie dva alebo pokračovať s jedným či dvomi. Pri nedostatku hlasov sa rozhodnutie predloží CEO. Už pripojení poskytovatelia sa zobrazia menovite.
+1. **Manažéri L0+.** Vyber počet manažérov a pokračuj. Pre každého sa otvorí vlastný krok. Vyber poskytovateľa, skontroluj dostupnosť jeho oficiálnej aplikácie a zvoľ spôsob pripojenia. Účet môžeš pripojiť hneď alebo pripojenie odložiť. Potvrdením uložíš dané miesto v zostave. Po poslednom manažérovi nasledujú uzly. Odporúčaná zostava má tri miesta. Pri nedostatku hlasov rozhoduje CEO podľa pravidiel ekosystému.
 2. **Uzly mozgu.** Odporúčané sú tri nezávislé zariadenia. Jeden uzol stačí na štart, jeho výpadok však zastaví prácu. Pri dvoch uzloch bez nezávislého svedka treba pri nejasnom rozdelení siete zastaviť zápisy. Panel **Ako pripraviť ďalšie uzly** vysvetľuje prípravu. Zvolený počet sa uloží ako plán. Overený počet sa zmení až na základe dôkazu o stave uzlov. Automatické rozšírenie a prevzatie práce po výpadku sú vo vývoji.
-3. **Spôsob štartu.** **Začať s novým projektom** sprístupní vytvorenie prázdneho projektu. Zadaj jeho názov a potvrď vytvorenie. **Pripraviť migráciu** sprístupní kontrolu zadania pre vybraného poskytovateľa. Pripojenie ďalšieho účtu aj zmenu zostavy môžeš odložiť. Použi **Späť** počas nastavovania alebo **Zmeniť nastavenia** v prehľade. Zmena smerovania zachová existujúce projekty a rozhovory.
+3. **Spôsob štartu.** Vyber **Začať s novým projektom** alebo **Pripraviť migráciu**. Tým sa pôvodný rozhovor premenuje na **Koordinácia ekosystému**. CEO v ňom pokračuje so svojimi manažérmi L0+ a má k dispozícii celú doterajšiu históriu. Panel **Správa manažérov L0+** sa zbalí. Rozbaľ ho, keď potrebuješ pripojiť odložený účet alebo upraviť zostavu. Pri príprave migrácie si pred odoslaním skontroluj adresáta a znenie zadania.
 
 ### Diktovanie a prílohy v prvom rozhovore
 
@@ -120,7 +120,7 @@ Pri inštalácii diktovania bez internetu má správca vopred pripraviť `python
 
 ### Účet poskytovateľa
 
-Vyber poskytovateľa aj spôsob pripojenia a riaď sa pokynmi pri výbere. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k vybranému poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor. Pre Claude Code pridaj pri inštalácii voľbu `--with-claude`. Voľby môžeš spojiť, napríklad `sudo bash setup-ubuntu.sh --with-claude --with-dictation`. Stiahne sa overené vydanie priamo od Anthropic.
+Na stránke konkrétneho manažéra zvoľ spôsob pripojenia a riaď sa pokynmi pre vybranú aplikáciu. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor. Pre Claude Code pridaj pri inštalácii voľbu `--with-claude`. Voľby môžeš spojiť, napríklad `sudo bash setup-ubuntu.sh --with-claude --with-dictation`. Stiahne sa overené vydanie priamo od Anthropic.
 
 | Miesto | Čo pripraví vlastník |
 |---|---|
@@ -132,7 +132,7 @@ Pre kontrolu aplikácie Meta môžeš pridať voľbu `--with-meta`. Inštalátor
 
 Nexus zobrazuje aj poskytovateľov plánovanej zostavy. Pri položke bez podporovanej a overenej aplikácie zostáva pripojenie účtu nedostupné. Zvoľ iného manažéra alebo túto položku ponechaj na neskôr. Predplatné či API určuje spôsob prihlásenia a fakturácie v príslušnej aplikácii.
 
-Ak tvoj oficiálny poskytovateľ chýba, v časti **Pripojenie poskytovateľa** otvor **Chýba poskytovateľ?**. Zadaj názov a podľa potreby HTTPS adresu oficiálnej dokumentácie. Uložený návrh sa zobrazí ako **Nepripojený · čaká na overenie konektora**. Kľúč do návrhu nepatrí.
+Ak tvoj poskytovateľ chýba, pri výbere manažéra otvor **Chýba poskytovateľ?**. Zadaj názov a podľa potreby HTTPS adresu oficiálnej dokumentácie. Uložený návrh sa zobrazí ako **Nepripojený · čaká na overenie konektora**. Kľúč do návrhu nepatrí.
 
 1. Pri pripojení skontroluj názov aplikácie, svoj účet, fakturáciu a zvolený model. Overenie účtu a odoslanie plánu sú dva samostatné kroky.
 2. Ak si zvolil migráciu, v prehľade klikni na **Prejsť k zadaniu migrácie**. Pri pripravenom účte si prečítaj celý text. Ak si účet pripojil až v tomto kroku, použi **Zobraziť prvé zadanie**. Klikni na **Odoslať zobrazené zadanie agentovi**. Poskytovateľ dostane iba tento všeobecný text. Správy CEO, prístupové údaje a obsah zdrojových systémov zostávajú mimo zadania.
@@ -143,7 +143,7 @@ Ak tvoj oficiálny poskytovateľ chýba, v časti **Pripojenie poskytovateľa** 
 
 Cieľ sa odvodzuje zo skutočne prideleného zadania. Cez **Upraviť cieľ** môžeš uložiť smerovanie vlastníka. Pri rozpracovanej úlohe zostane viditeľné, na čom už agent pracuje. **Použiť cieľ zo zadania** obnoví automatické zobrazenie.
 
-V prvom rozhovore napíš krátku správu a klikni na **Odoslať správu**. Tým sa pridá do lokálnej histórie. Otvor **Projekty**, vytvor **Moja prvá skúška**, do jeho vlákna napíš druhú správu. Zavri spojenie a otvor ho znova. Prvá správa musí byť v osobnom chate, druhá v správnom projekte. Po dohodnutom reštarte skúšobného servera over aj automatický štart, nové prihlásenie a obidve správy. Agent zapíše výsledok každej skúšky, overenú verziu a spôsob obnovy. Táto skúška overuje vlastnícku konzolu. Plné prevzatie ekosystému bude navyše vyžadovať živých L0+, prvé zadanie migrácie, prevzatie agend, obnovu a skúšky profilov 1/2/3 podľa ARCHITEKTURA.md.
+Vo vlákne **Koordinácia ekosystému** napíš krátku správu a klikni na **Odoslať správu**. Tým sa pridá do lokálnej histórie. Otvor **Projekty**, vytvor **Moja prvá skúška**, do jeho vlákna napíš druhú správu. Zavri spojenie a otvor ho znova. Prvá správa musí byť v koordinačnom vlákne, druhá v príslušnom projekte. Po dohodnutom reštarte skúšobného servera over aj automatický štart, nové prihlásenie a obidve správy. Agent zapíše výsledok každej skúšky, overenú verziu a spôsob obnovy. Táto skúška overuje vlastnícku konzolu. Plné prevzatie ekosystému bude navyše vyžadovať živých L0+, prvé zadanie migrácie, prevzatie agend, obnovu a skúšky profilov 1/2/3 podľa ARCHITEKTURA.md.
 
 | Ak vidíš | Ako pokračovať |
 |---|---|

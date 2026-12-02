@@ -8,6 +8,11 @@ let db;
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
 }
+function addStudioHeading(parent,tag,text) {
+  const heading=add(parent,tag);
+  add(heading,'span',text).className='rd-kristal';
+  return heading;
+}
 function button(parent, text, action) {
   const node=add(parent,'button',text); node.type='button'; node.onclick=action; return node;
 }
@@ -43,7 +48,7 @@ function title(text){
   delete pane.dataset.itemId;
   pane.replaceChildren();
   queueMicrotask(()=>document.dispatchEvent(new Event('nexus:navigated')));
-  return add(pane,'h1',text);
+  return addStudioHeading(pane,'h1',text);
 }
 function itemLink(item){
   const link=button(pane,item.name,()=>openItem(item.id));
@@ -55,14 +60,14 @@ function list(kind){
   for(const item of items)itemLink(item);
   if(!items.length)add(pane,'p','Zatiaľ bez záznamov.');
   if(kind==='subscription') {
-    add(pane,'h2','Kalendár platieb');
+    addStudioHeading(pane,'h2','Kalendár platieb');
     for(const s of [...db.subscription].sort((a,b)=>a.due.localeCompare(b.due))) {
       const item=db.item.find(i=>i.id===s.item);
       button(pane,s.due+' · '+item.name+' · '+s.minor_units+' najmenších menových jednotiek '+s.currency,()=>openItem(item.id)).dataset.userContent='';
     }
   }
   if(db.mode==='owner-mariadb' && kind==='chat')return;
-  add(pane,'h2','Pridať záznam');
+  addStudioHeading(pane,'h2','Pridať záznam');
   const [form,submit]=formFor('create',{kind},'Vytvoriť');
   const name=field(form,'Názov','name'); name.required=true; name.maxLength=160;
   if(db.mode==='owner-mariadb'){submit();return;}
@@ -86,7 +91,7 @@ function openItem(id){
   if(item.kind==='chat' && db.onboarding && id===db.first){
     renderFirstChat(item,heading,detail);
   } else if(item.kind==='chat'){
-    add(pane,'h2','Rozhovor CEO');
+    addStudioHeading(pane,'h2','Rozhovor CEO');
     const history=add(pane,'div');
     function paintMessages(){
       history.replaceChildren();
@@ -99,7 +104,7 @@ function openItem(id){
     composeChat(add(pane,'form'),id,state=>{db=state;paintMessages();});
   }
   if(db.mode==='owner-mariadb')return;
-  add(pane,'h2','Prepojenia');
+  addStudioHeading(pane,'h2','Prepojenia');
   for(const target of targets)itemLink(db.item.find(x=>x.id===target));
   const options=db.item.filter(x=>x.id!==id&&!targets.has(x.id)).map(x=>[x.id,db.kind.find(k=>k.code===x.kind).label+' · '+x.name]);
   if(options.length){

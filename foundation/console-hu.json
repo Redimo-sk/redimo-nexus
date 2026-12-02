@@ -301,5 +301,16 @@
   "Zvolení manažéri": "Kiválasztott menedzserek",
   "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "A feladat kiosztásához válassz szolgáltatót a kiválasztott menedzserek közül.",
   "Oficiálna aplikácia na tomto uzle nie je pripravená.": "A hivatalos alkalmazás ezen a csomóponton még nem áll készen.",
-  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "A Claude Code költségkerete az ellenőrzésre 0,10 USD, a tervre 0,75 USD."
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "A Claude Code költségkerete az ellenőrzésre 0,10 USD, a tervre 0,75 USD.",
+  "Počet manažérov L0+": "L0+ menedzserek száma",
+  "Správa manažérov L0+": "L0+ menedzserek kezelése",
+  "Nastaviť manažérov": "Menedzserek beállítása",
+  "Manažér": "Menedzser",
+  "Potvrdiť manažéra": "Menedzser megerősítése",
+  "Pripojiť neskôr a pokračovať": "Csatlakoztatás később és folytatás",
+  "Spravovať účet": "Fiók kezelése",
+  "Zmeniť počet manažérov": "Menedzserek számának módosítása",
+  "Koordinácia ekosystému": "Az ökoszisztéma koordinálása",
+  "Hlavné koordinačné vlákno CEO a manažérov L0+.": "A vezérigazgató és az L0+ menedzserek fő egyeztetési szála.",
+  "Po zmene počtu znova potvrdíš jednotlivých manažérov.": "A létszám megváltoztatása után ismét erősíts meg minden egyes vezetőt."
 }

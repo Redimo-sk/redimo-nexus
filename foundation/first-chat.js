@@ -12,7 +12,7 @@ function renderFirstChat(item, heading, detail) {
   identity.append(heading,detail);
   const setupPanel=block(left,'div','first-setup first-glass');
   const goalPane=block(left,'div','first-goal first-glass');
-  add(goalPane,'h2','Hlavný cieľ');
+  addStudioHeading(goalPane,'h2','Hlavný cieľ');
   const goalText=block(goalPane,'p','first-goal-text','Načítava sa…');
   const goalPhase=block(goalPane,'p','first-phase');
   goalPhase.setAttribute('role','status');
@@ -35,12 +35,10 @@ function renderFirstChat(item, heading, detail) {
   const resetGoal=button(goalActions,'Použiť cieľ zo zadania',()=>writeGoal(null));
   const goalFeedback=add(goalForm,'p');
   goalFeedback.setAttribute('role','status');
-  const connection=block(left,'details','first-connection first-glass');
-  add(connection,'summary','Pripojenie poskytovateľa');
-  connection.open=false;
+
   const chat=block(workspace,'div','first-conversation first-glass');
   chat.setAttribute('role','region');
-  const chatTitle=add(chat,'h2','Rozhovor CEO');
+  const chatTitle=addStudioHeading(chat,'h2','Rozhovor CEO');
   chatTitle.id='first-chat-title';
   chatTitle.tabIndex=-1;
   const jump=block(identity,'a','first-jump','Prejsť na rozhovor');
@@ -195,12 +193,28 @@ function renderFirstChat(item, heading, detail) {
     }).finally(()=>{pendingSnapshot=null;});
     return pendingSnapshot;
   }
+  let stateRead=0,appliedState=0;
+  async function readState(){
+    const seq=++stateRead, state=await request('/state');
+    if(alive() && seq>=appliedState){
+      appliedState=seq;
+      const updated=state.item?.find(row=>row.id===item.id);
+      if(updated){
+        const cached=db.item.find(row=>row.id===item.id);
+        if(item.name!==updated.name)heading.firstElementChild.textContent=updated.name;
+        if(item.detail!==updated.detail)detail.textContent=updated.detail;
+        Object.assign(item,{name:updated.name,detail:updated.detail});
+        if(cached && cached!==item)Object.assign(cached,{name:updated.name,detail:updated.detail});
+      }
+    }
+    return state;
+  }
   async function sync() {
     if(pendingSync || !alive())return pendingSync;
     clearTimeout(timer);
     const priorRevision=goal?.revision;
     wizard.reload();
-    pendingSync=Promise.allSettled([snapshot(),request('/goal'),request('/state')]).then(([history,current,state])=>{
+    pendingSync=Promise.allSettled([snapshot(),request('/goal'),readState()]).then(([history,current,state])=>{
       if(!alive())return;
       if(current.status==='fulfilled'){
         if(!goal || current.value.revision>=goal.revision)paintGoal(current.value);
@@ -234,20 +248,30 @@ function renderFirstChat(item, heading, detail) {
   removed.observe(pane,{childList:true});
   window.addEventListener('focus',sync,{signal:events.signal});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();},{signal:events.signal});
+  const parking=add(setupPanel,'div');parking.hidden=true;
+  const accounts=new Map();
+  let active=null;
+  function park(){
+    if(!active)return;
+    const credential=active.node.querySelector('input[name=credential]');
+    if(credential)credential.value='';
+    active.ui.migration(false);parking.append(active.node);active=null;
+  }
   const wizard=showSetupFlow(setupPanel,{
-    migration:enabled=>providerUI.migration(enabled),
-    connect(key){providerUI.open(key);},
-    assignment(){providerUI.openAssignment(wizard.readyProviders);},
-    project(){
-      list('project');
-      pane.querySelector('input[name=name]')?.focus();
-    }
-  });
-  const providerUI=showOnboarding(connection,{snapshot,connectionState:()=>wizard.reload(true),
-    allowsProvider:key=>wizard.allowsProvider(key)});
-  button(connection,'Späť k nastaveniu',()=>{
-    connection.open=false;
-    setupPanel.scrollIntoView({block:'start'});setupPanel.querySelector('h2').focus({preventScroll:true});
+    park,
+    mount(parent,key,migration=false){
+      park();
+      let account=accounts.get(key);
+      if(!account){
+        const node=add(parent,'div');
+        const ui=showOnboarding(node,{snapshot,connectionState:()=>wizard.reload(true),
+          allowsProvider:provider=>wizard.allowsProvider(provider)},key);
+        account={node,ui};accounts.set(key,account);
+      }else parent.append(account.node);
+      active=account;active.ui.migration(migration);return active.ui;
+    },
+    completed:readState,
+    project(){list('project');pane.querySelector('input[name=name]')?.focus();}
   });
   paintTranscript();
   sync();

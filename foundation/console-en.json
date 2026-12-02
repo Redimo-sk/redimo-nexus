@@ -301,5 +301,16 @@
   "Zvolení manažéri": "Selected managers",
   "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "To assign the task, choose a provider from your selected managers.",
   "Oficiálna aplikácia na tomto uzle nie je pripravená.": "The official application is not ready on this node.",
-  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code has a budget of USD 0.10 for verification and USD 0.75 for the plan."
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code has a budget of USD 0.10 for verification and USD 0.75 for the plan.",
+  "Počet manažérov L0+": "Number of L0+ managers",
+  "Správa manažérov L0+": "Manage L0+ managers",
+  "Nastaviť manažérov": "Set up managers",
+  "Manažér": "Manager",
+  "Potvrdiť manažéra": "Confirm manager",
+  "Pripojiť neskôr a pokračovať": "Connect later and continue",
+  "Spravovať účet": "Manage account",
+  "Zmeniť počet manažérov": "Change the number of managers",
+  "Koordinácia ekosystému": "Ecosystem coordination",
+  "Hlavné koordinačné vlákno CEO a manažérov L0+.": "Main coordination thread for the CEO and L0+ managers.",
+  "Po zmene počtu znova potvrdíš jednotlivých manažérov.": "After changing the number, confirm each manager again."
 }

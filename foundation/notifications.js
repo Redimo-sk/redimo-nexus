@@ -60,8 +60,9 @@
       const guide=add(card,'a','Návod pre vlastníka');
       guide.href='/start';guide.target='_blank';guide.rel='noopener';
     } else if(item.href==='#first-chat') {
-      button(card,'Prvý rozhovor',()=>{
-        const first=db.first ?? 2;
+      const first=db.first ?? 2;
+      const name=db.item.find(row=>row.id===first)?.name || 'Prvý rozhovor';
+      button(card,name,()=>{
         if(pane.dataset.itemId===String(first)) {closeViews();return;}
         closeViews();openItem(first);
         const heading=pane.querySelector('h1');

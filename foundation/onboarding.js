@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-function showOnboarding(parent,chat) {
+function showOnboarding(parent,chat,providerKey) {
   const panel = add(parent,'section');
   panel.className='first-provider';
-  showProviderRequests(panel);
   const slots = new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot]));
-  if(!slots.size){
+  if(!slots.has(providerKey)){
     add(panel,'p','Zatiaľ bez záznamov.');
-    return {migration(){},open(){parent.open=true;},openAssignment(){parent.open=true;}};
+    return {migration(){},openAssignment(){}};
   }
-  const provider = field(panel,'Poskytovateľ','provider',
-    [...slots].map(([key,slot])=>[key,slot.selector_label]));
   const mode=field(panel,'Spôsob pripojenia','mode',[]);
   function setModes() {
     mode.replaceChildren();
-    const modes=slots.get(provider.value)?.modes || [];
+    const modes=slots.get(providerKey)?.modes || [];
     if(modes.includes('subscription')){
       const option=add(mode,'option','Predplatné ChatGPT');option.value='subscription';
     }
@@ -25,6 +22,7 @@ function showOnboarding(parent,chat) {
 
   }
   const controls = add(panel,'div'), results = add(panel,'div');
+  const accountStatus=add(panel,'p');accountStatus.setAttribute('role','status');
   let generation = 0;
   let taskView=false, migration=false, displayed=null;
   async function call(data) {
@@ -38,8 +36,8 @@ function showOnboarding(parent,chat) {
   function action(box,label,fn) {
     const b = button(box,label,async()=>{
       b.disabled=true;
-      try {statusBox.textContent=''; await fn();}
-      catch(e){statusBox.textContent=e.message;}
+      try {accountStatus.textContent=''; await fn();}
+      catch(e){accountStatus.textContent=e.message;}
       finally {b.disabled=false;}
     });
   }
@@ -70,7 +68,7 @@ function showOnboarding(parent,chat) {
     removed.observe(pane,{childList:true});
     stopWatching=stop;
     async function check() {
-      if(!valid() || checking)return;
+      if(!valid() || checking || (initialState!=='pending' && panel.closest('[hidden]')))return;
       clearTimeout(timer);
       checking=true;
       try {
@@ -97,8 +95,8 @@ function showOnboarding(parent,chat) {
     if(initialState==='pending')timer=setTimeout(check,delay);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
-    const rev=++generation, name=provider.value, choice=mode.value;
-    stopWatching();
+    const rev=++generation, name=providerKey, choice=mode.value;
+    stopWatching();accountStatus.textContent='';
     const slot=slots.get(name);
     if(!slot?.app_installed || !slot.modes?.length){
       controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
@@ -230,50 +228,42 @@ function showOnboarding(parent,chat) {
         try {
           const next=await chat.snapshot();
           if(rev===generation && panel.isConnected) renderAttempts(next,session,selected,rev);
-        } catch(e) {if(rev===generation && panel.isConnected) statusBox.textContent=e.message;}
+        } catch(e) {if(rev===generation && panel.isConnected) accountStatus.textContent=e.message;}
       },5000);
     }
   }
-  mode.onchange=()=>{taskView=false;refresh().catch(e=>statusBox.textContent=e.message);};
-  provider.onchange=()=>{setModes();mode.onchange();};
-  provider.onchange();
+  const modeKey='nexus.manager-mode.'+db.first+'.'+providerKey;
+  function refreshMode(){taskView=false;refresh().catch(e=>accountStatus.textContent=e.message);}
+  mode.onchange=()=>{
+    try{sessionStorage.setItem(modeKey,mode.value);}catch{}
+    refreshMode();
+  };
+  setModes();
+  try{
+    const previous=sessionStorage.getItem(modeKey);
+    if([...mode.options].some(option=>option.value===previous))mode.value=previous;
+  }catch{}
+  refreshMode();
   return {
     migration(enabled){
+      if(migration===enabled)return;
       migration=enabled;taskView=false;present();
     },
-    async openAssignment(readyProviders){
-      this.open(null);
-      if(!migration)return;
-      const hasDraft=[...controls.querySelectorAll('input')].some(input=>input.value);
-      if(hasDraft || !readyProviders.length)return;
+    async openAssignment(){
+      if(!migration || [...controls.querySelectorAll('input')].some(input=>input.value))return;
       const initial=generation;
-      const current=provider.value;
-      const target=readyProviders.includes(current)?current:readyProviders[0];
-      const modes=[...(slots.get(target)?.modes || [])];
-      if(target===current && modes.includes(mode.value)){
-        modes.splice(modes.indexOf(mode.value),1);modes.unshift(mode.value);
-      }
-      try{
+      const modes=[...new Set([mode.value,...(slots.get(providerKey)?.modes || [])])].filter(Boolean);
+      try {
         for(const candidate of modes){
-          const session=await call({action:'status',provider:target,mode:candidate});
+          const session=await call({action:'status',provider:providerKey,mode:candidate});
           if(!migration || initial!==generation || !panel.isConnected ||
              [...controls.querySelectorAll('input')].some(input=>input.value))return;
           if(!session.ready)continue;
-          provider.value=target;setModes();mode.value=candidate;
-          taskView=true;
+          mode.value=candidate;taskView=true;
           await refresh(session);
           return;
         }
-      }catch(e){if(initial===generation)statusBox.textContent=e.message;}
-    },
-    open(preferred){
-      parent.open=true;
-      const editing=[...controls.querySelectorAll('input')].some(input=>input.value);
-      if(preferred && provider.value!==preferred && !editing){
-        provider.value=preferred;provider.onchange();
-      }
-      parent.scrollIntoView({block:'start'});
-      provider.focus({preventScroll:true});
+      } catch(e){if(initial===generation)accountStatus.textContent=e.message;}
     }
   };
 }
