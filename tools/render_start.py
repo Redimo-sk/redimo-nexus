@@ -85,6 +85,9 @@ def render(files):
                 continue
             lead.extend(group)
         page(file, label, lead)
+    keys = starts("Vytvor si vlastný kľúč")
+    pair = starts("Spáruj notebook")
+    page("KLUCE.html", "Kľúče a párovanie", md.parse("# Kľúče a párovanie\n\n") + sections[keys] + sections[pair])
     for source, file in targets.items():
         page(file, source.split(".")[0], md.parse(files[source].decode("utf-8")))
     return products
