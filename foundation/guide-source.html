@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Zdroj tejto verzie · Redimo Nexus</title><link rel="icon" href="redimo-znak.webp"><meta name="color-scheme" content="light dark"><script src="theme-init.js"></script><script src="guide-controls.js"></script><link rel="stylesheet" href="guide-studio.css"><link rel="stylesheet" href="start-guide.css"></head><body class="redimo-studio nexus-console nx-guide">
+
+<a class="skip" href="#obsah">Prejsť na obsah</a>
+<header class="rd-header rd-optical-header" data-rd-menu-ready="" data-rd-studio-header="" role="banner"> <div class="rd-header__inner"> <a aria-label="REDIMO Nexus" class="rd-header__logo" href="#obsah"> <span class="rd-brand-glass-symbol"> <img alt="" class="rd-header__logo-img" decoding="async" height="40" loading="eager" src="redimo-znak.webp" width="40"/> </span> <span class="rd-brand-glass-name"> <img alt="" class="rd-header__wordmark rd-header__wordmark--day" height="88" src="redimo-nazov-svetly.svg" width="338"/> <img alt="" class="rd-header__wordmark rd-header__wordmark--night" height="88" src="redimo-nazov-tmavy.svg" width="338"/> <span aria-hidden="true" class="rd-header__wordmark-contrast">redimo</span> </span> </a><b class="nx-product">Nexus</b> <nav class="nx-guide-nav" aria-label="Príručka Nexus"><a href="START.html">Inštalácia</a><a href="KLUCE.html">Kľúče a párovanie</a></nav> <div class="rd-header__toolbar"><div class="rd-header__toolbar-item"><button id="nx-notification-bell" aria-controls="nx-notification-panel" aria-expanded="false" aria-haspopup="dialog" class="rd-locale__trigger" data-astro-cid-iu5oqlwu="" aria-describedby="nx-notification-summary" type="button" aria-label="Upozornenia" title="Upozornenia" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 20a2 2 0 0 0 4 0"/></svg><span aria-hidden="true" class="nx-notification-count" hidden></span><span class="sr-only" id="nx-notification-summary"><span>Aktívne upozornenia</span> <span data-nx-active></span> · <span>Neprečítané</span> <span data-nx-unread></span> <span data-nx-level></span></span></button></div> <div class="rd-header__toolbar-item rd-header__toolbar-item--locale"> <redimo-page-language class="rd-locale" data-astro-cid-iu5oqlwu="true" data-rd-studio-locale="true"> <details data-astro-cid-iu5oqlwu=""> <summary aria-controls="rd-locale-panel" class="rd-locale__trigger" data-astro-cid-iu5oqlwu="" data-rd-locale-trigger=""> <span class="sr-only" data-astro-cid-iu5oqlwu="">Vybrať jazyk stránky. Aktuálny jazyk:</span> <span class="sr-only" data-astro-cid-iu5oqlwu="" data-rd-locale-name="" lang="sk" translate="no">slovenčina</span> <span aria-hidden="true" class="rd-locale__code" data-astro-cid-iu5oqlwu="" data-rd-locale-code="" translate="no">SK</span> <span aria-hidden="true" class="rd-tooltip" data-astro-cid-iu5oqlwu="">Jazyk</span> </summary> <section aria-labelledby="rd-locale-title" class="rd-locale__panel" data-astro-cid-iu5oqlwu="" id="rd-locale-panel"> <h2 data-astro-cid-iu5oqlwu="" id="rd-locale-title">Jazyk stránky</h2> <p data-astro-cid-iu5oqlwu="">Aktuálny jazyk <strong data-astro-cid-iu5oqlwu="" data-rd-locale-name="" lang="sk" translate="no">slovenčina</strong></p> <ul aria-label="Dostupné jazyky tejto stránky" class="rd-locale__list--grid" data-astro-cid-iu5oqlwu=""> <li data-astro-cid-iu5oqlwu=""><a aria-current="true" data-astro-cid-iu5oqlwu="" data-astro-reload="" data-page-language="sk" dir="ltr" href="#obsah" hreflang="sk" lang="sk" translate="no">slovenčina</a></li> </ul><p lang="sk">Toto vydanie návodu je v slovenčine.</p> </section> </details> </redimo-page-language> </div> <div class="rd-header__toolbar-item rd-header__toolbar-item--theme"> <div class="rd-theme-toggle" data-astro-cid-efubawbo="" data-rd-studio-theme=""> <span class="rd-theme-toggle__sr-only" data-astro-cid-efubawbo="" id="rd-theme-toolbar-label"> Téma: </span> <button aria-controls="rd-theme-toolbar-listbox" aria-expanded="false" aria-haspopup="listbox" aria-labelledby="rd-theme-toolbar-label rd-theme-toolbar-current" class="rd-theme-toggle__trigger" data-astro-cid-efubawbo="" data-rd-current-theme="system" data-rd-theme-trigger="" type="button"> <span aria-hidden="true" class="rd-theme-toggle__trigger-icon" data-astro-cid-efubawbo="" data-rd-theme-trigger-icon=""> <span class="rd-theme-toggle__dial" data-astro-cid-efubawbo=""></span> </span> <span class="rd-theme-toggle__trigger-label sr-only" data-astro-cid-efubawbo="" data-rd-theme-trigger-label="" id="rd-theme-toolbar-current"> systémová </span> <span aria-hidden="true" class="rd-tooltip" data-astro-cid-efubawbo="" role="tooltip">Téma</span> </button> <ul aria-labelledby="rd-theme-toolbar-label" class="rd-theme-toggle__listbox" data-astro-cid-efubawbo="" data-rd-theme-listbox="" hidden="" id="rd-theme-toolbar-listbox" role="listbox" tabindex="-1"> <li aria-selected="false" class="rd-theme-toggle__option" data-astro-cid-efubawbo="" data-rd-theme-icon="lucide:sun" data-rd-theme-label="Svetlá" data-rd-theme-value="light" id="rd-theme-toolbar-option-light" role="option" tabindex="-1"> <span aria-hidden="true" class="rd-theme-toggle__option-icon" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:sun" height="1em" width="1em"> <symbol id="ai:lucide:sun" viewbox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></g></symbol><use href="#ai:lucide:sun"></use> </svg> </span> <span class="rd-theme-toggle__option-label" data-astro-cid-efubawbo="">Svetlá</span> <span aria-hidden="true" class="rd-theme-toggle__option-check" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:check" height="1em" width="1em"> <symbol id="ai:lucide:check" viewbox="0 0 24 24"><path d="M20 6L9 17l-5-5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></symbol><use href="#ai:lucide:check"></use> </svg> </span> </li><li aria-selected="false" class="rd-theme-toggle__option" data-astro-cid-efubawbo="" data-rd-theme-icon="lucide:moon" data-rd-theme-label="Tmavá" data-rd-theme-value="dark" id="rd-theme-toolbar-option-dark" role="option" tabindex="-1"> <span aria-hidden="true" class="rd-theme-toggle__option-icon" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:moon" height="1em" width="1em"> <symbol id="ai:lucide:moon" viewbox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></symbol><use href="#ai:lucide:moon"></use> </svg> </span> <span class="rd-theme-toggle__option-label" data-astro-cid-efubawbo="">Tmavá</span> <span aria-hidden="true" class="rd-theme-toggle__option-check" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:check" height="1em" viewbox="0 0 24 24" width="1em"> <use href="#ai:lucide:check"></use> </svg> </span> </li><li aria-selected="false" class="rd-theme-toggle__option" data-astro-cid-efubawbo="" data-rd-theme-icon="lucide:contrast" data-rd-theme-label="Vysoký kontrast" data-rd-theme-value="hc" id="rd-theme-toolbar-option-hc" role="option" tabindex="-1"> <span aria-hidden="true" class="rd-theme-toggle__option-icon" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:contrast" height="1em" width="1em"> <symbol id="ai:lucide:contrast" viewbox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 18a6 6 0 0 0 0-12z"></path></g></symbol><use href="#ai:lucide:contrast"></use> </svg> </span> <span class="rd-theme-toggle__option-label" data-astro-cid-efubawbo="">Vysoký kontrast</span> <span aria-hidden="true" class="rd-theme-toggle__option-check" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:check" height="1em" viewbox="0 0 24 24" width="1em"> <use href="#ai:lucide:check"></use> </svg> </span> </li><li aria-selected="false" class="rd-theme-toggle__option" data-astro-cid-efubawbo="" data-rd-theme-icon="lucide:monitor" data-rd-theme-label="Systémová" data-rd-theme-value="system" id="rd-theme-toolbar-option-system" role="option" tabindex="-1"> <span aria-hidden="true" class="rd-theme-toggle__option-icon" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:monitor" height="1em" width="1em"> <symbol id="ai:lucide:monitor" viewbox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><rect height="14" rx="2" width="20" x="2" y="3"></rect><path d="M8 21h8m-4-4v4"></path></g></symbol><use href="#ai:lucide:monitor"></use> </svg> </span> <span class="rd-theme-toggle__option-label" data-astro-cid-efubawbo="">Systémová</span> <span aria-hidden="true" class="rd-theme-toggle__option-check" data-astro-cid-efubawbo=""> <svg data-astro-cid-efubawbo="true" data-icon="lucide:check" height="1em" viewbox="0 0 24 24" width="1em"> <use href="#ai:lucide:check"></use> </svg> </span> </li> </ul> </div> </div> </div> </div> <span aria-hidden="true" class="rd-opticka-hrana"></span> </header>
+
+<div class="nx-stage"><div class="nx-scroll">
+<main>
+<redimo-optics data-phase="0" aria-hidden="true">
+  <div class="rd-optics-plate">
+    <img class="rd-optic-dark" src="opticke-vlakna-v3.webp" alt="" width="1672" height="941" decoding="async" fetchpriority="high" />
+    <img class="rd-optic-day" src="opticke-vlakna-svetle-v3.webp" alt="" width="1672" height="941" decoding="async" />
+    <!-- The fibres leaving the sculpture continue left of the photograph, across the whole width of the display, and
+         their tips inside the photograph's left band are completed. One picture with transparency per exposure,
+         as tall as the photograph and placed against its left edge; with the live light on, the canvas draws the same. -->
+    <img class="rd-optic-ext rd-optic-ext-dark" src="vlakna-pokracovanie-tmave.webp" alt="" width="1600" height="941" decoding="async" loading="lazy" fetchpriority="low" />
+    <img class="rd-optic-ext rd-optic-ext-day" src="vlakna-pokracovanie-svetle.webp" alt="" width="1600" height="941" decoding="async" loading="lazy" fetchpriority="low" />
+    <!-- Without WebGL the image keeps a simple moving gloss (masked by the glass itself). -->
+    <div class="rd-sheen"></div>
+    <!-- Live light over the same image: at rest the canvas equals the image. The pointer is a light: the side of
+         the sculpture facing it is lit, its reflections run along the real fibres, the sphere turns its glint
+         towards it and the caustics under and behind the sculpture move to the far side. -->
+    <canvas class="rd-svetlo"></canvas>
+    <div class="rd-optic-hc"><img src="opticky-znak-kontrast.svg" alt="" width="1672" height="941" /></div>
+    <svg class="rd-illumination" aria-hidden="true" focusable="false" overflow="hidden">
+      <defs>
+        <radialGradient id="rd-ice"><stop stop-color="#e1fbff" stop-opacity=".62"/><stop offset=".45" stop-color="#68d9f9" stop-opacity=".3"/><stop offset="1" stop-color="#2f9ac3" stop-opacity="0"/></radialGradient>
+        <mask id="rd-ground" maskUnits="userSpaceOnUse" x="230" y="727" width="1340" height="194">
+          <g fill="none" stroke="white" stroke-linecap="round">
+            <path d="M292 776 C602 824 673 789 849 821 S1081 880 1183 855 S1381 829 1505 868" stroke-width="5" opacity=".66"/>
+            <path d="M505 782 Q659 869 888 856 T1307 897" stroke-width="10" opacity=".3"/>
+          </g>
+        </mask>
+      </defs>
+      <g data-light-registration>
+        <!-- Light passing through the sculpture lands on the floor opposite the light direction. -->
+        <g mask="url(#rd-ground)"><ellipse class="rd-caustic" cx="912" cy="843" rx="282" ry="88" fill="url(#rd-ice)"/></g>
+        <ellipse class="rd-floor-glow" cx="1025" cy="835" rx="215" ry="16" fill="url(#rd-ice)" opacity=".24"/>
+      </g>
+    </svg>
+  </div>
+</redimo-optics>
+<article id="obsah" class="nx-guide-article nx-reading" lang="sk"><p><a href="START.html">Späť na návod</a></p><h1><span class="rd-kristal">Zdroj tejto verzie</span></h1><p>Rozbalený inštalátor obsahuje zdrojové súbory tejto verzie. Vyber súbor zo zoznamu. Odtlačky súborov sú v <a href="SHA256SUMS">kontrolnom súčte vydania</a>.</p><ul><li><a href="ADDITIONAL-TERMS.md">ADDITIONAL-TERMS.md</a></li>
+<li><a href="ARCHITEKTURA.md">ARCHITEKTURA.md</a></li>
+<li><a href="CC-BY-4.0.txt">CC-BY-4.0.txt</a></li>
+<li><a href="CC0-VCSL.txt">CC0-VCSL.txt</a></li>
+<li><a href="KLUCE.html">KLUCE.html</a></li>
+<li><a href="LICENSE">LICENSE</a></li>
+<li><a href="NOTICE">NOTICE</a></li>
+<li><a href="OFL-InstrumentSans.txt">OFL-InstrumentSans.txt</a></li>
+<li><a href="Open-Nexus.ps1">Open-Nexus.ps1</a></li>
+<li><a href="Open-Nexus.vbs">Open-Nexus.vbs</a></li>
+<li><a href="Open-NexusBrowser.ps1">Open-NexusBrowser.ps1</a></li>
+<li><a href="Open-NexusVault.vbs">Open-NexusVault.vbs</a></li>
+<li><a href="README.md">README.md</a></li>
+<li><a href="SHA256SUMS">SHA256SUMS</a></li>
+<li><a href="START-PC.html">START-PC.html</a></li>
+<li><a href="START-VM.html">START-VM.html</a></li>
+<li><a href="START.html">START.html</a></li>
+<li><a href="START.md">START.md</a></li>
+<li><a href="THEME-NOTICES.txt">THEME-NOTICES.txt</a></li>
+<li><a href="TRADEMARKS.md">TRADEMARKS.md</a></li>
+<li><a href="VAULT.html">VAULT.html</a></li>
+<li><a href="VAULT.md">VAULT.md</a></li>
+<li><a href="VECTOR.html">VECTOR.html</a></li>
+<li><a href="VECTOR.md">VECTOR.md</a></li>
+<li><a href="VERSION">VERSION</a></li>
+<li><a href="app.js">app.js</a></li>
+<li><a href="attachment-readers.sql">attachment-readers.sql</a></li>
+<li><a href="attachment_reader.py">attachment_reader.py</a></li>
+<li><a href="bind-risk-owner.sh">bind-risk-owner.sh</a></li>
+<li><a href="cerebras-sdk-lock.json">cerebras-sdk-lock.json</a></li>
+<li><a href="cerebras_sdk.py">cerebras_sdk.py</a></li>
+<li><a href="chat-goal.sql">chat-goal.sql</a></li>
+<li><a href="chat-message.js">chat-message.js</a></li>
+<li><a href="chat_goal.py">chat_goal.py</a></li>
+<li><a href="claude_native.py">claude_native.py</a></li>
+<li><a href="codex_adapter.py">codex_adapter.py</a></li>
+<li><a href="composer.css">composer.css</a></li>
+<li><a href="composer.js">composer.js</a></li>
+<li><a href="console-ar.json">console-ar.json</a></li>
+<li><a href="console-cs.json">console-cs.json</a></li>
+<li><a href="console-de.json">console-de.json</a></li>
+<li><a href="console-en.json">console-en.json</a></li>
+<li><a href="console-es.json">console-es.json</a></li>
+<li><a href="console-fr.json">console-fr.json</a></li>
+<li><a href="console-hu.json">console-hu.json</a></li>
+<li><a href="console-it.json">console-it.json</a></li>
+<li><a href="console-locale.js">console-locale.js</a></li>
+<li><a href="console-locales.json">console-locales.json</a></li>
+<li><a href="console-pl.json">console-pl.json</a></li>
+<li><a href="console-ru.json">console-ru.json</a></li>
+<li><a href="console-zh.json">console-zh.json</a></li>
+<li><a href="deepseek-package-lock.json">deepseek-package-lock.json</a></li>
+<li><a href="deepseek_native.py">deepseek_native.py</a></li>
+<li><a href="first-chat.css">first-chat.css</a></li>
+<li><a href="first-chat.js">first-chat.js</a></li>
+<li><a href="foundation-mariadb.sql">foundation-mariadb.sql</a></li>
+<li><a href="grok_account.py">grok_account.py</a></li>
+<li><a href="grok_native.py">grok_native.py</a></li>
+<li><a href="groq-chat-lock.json">groq-chat-lock.json</a></li>
+<li><a href="groq_chat.py">groq_chat.py</a></li>
+<li><a href="groq_native.py">groq_native.py</a></li>
+<li><a href="guide-controls.js">guide-controls.js</a></li>
+<li><a href="guide-scene-offline.js">guide-scene-offline.js</a></li>
+<li><a href="guide-scene.js">guide-scene.js</a></li>
+<li><a href="guide-studio.css">guide-studio.css</a></li>
+<li><a href="harfa-banka-v1.json">harfa-banka-v1.json</a></li>
+<li><a href="harfa-banka-v1.mp3">harfa-banka-v1.mp3</a></li>
+<li><a href="header-offers.js">header-offers.js</a></li>
+<li><a href="index.html">index.html</a></li>
+<li><a href="init-owner-db.sh">init-owner-db.sh</a></li>
+<li><a href="install-cerebras.sh">install-cerebras.sh</a></li>
+<li><a href="install-claude-native.sh">install-claude-native.sh</a></li>
+<li><a href="install-codex.sh">install-codex.sh</a></li>
+<li><a href="install-deepseek.sh">install-deepseek.sh</a></li>
+<li><a href="install-dictation.sh">install-dictation.sh</a></li>
+<li><a href="install-grok.sh">install-grok.sh</a></li>
+<li><a href="install-groq-chat.sh">install-groq-chat.sh</a></li>
+<li><a href="install-groq.sh">install-groq.sh</a></li>
+<li><a href="install-kimi.sh">install-kimi.sh</a></li>
+<li><a href="install-meta.sh">install-meta.sh</a></li>
+<li><a href="install-mistral-chat.sh">install-mistral-chat.sh</a></li>
+<li><a href="install-mistral.sh">install-mistral.sh</a></li>
+<li><a href="install-qwen.sh">install-qwen.sh</a></li>
+<li><a href="install-vault.sh">install-vault.sh</a></li>
+<li><a href="install-vector.sh">install-vector.sh</a></li>
+<li><a href="install.sh">install.sh</a></li>
+<li><a href="install_cerebras.py">install_cerebras.py</a></li>
+<li><a href="install_groq_chat.py">install_groq_chat.py</a></li>
+<li><a href="instrument-sans-latin-italic.woff2">instrument-sans-latin-italic.woff2</a></li>
+<li><a href="instrument-sans-latin.woff2">instrument-sans-latin.woff2</a></li>
+<li><a href="kimi_native.py">kimi_native.py</a></li>
+<li><a href="klavir-banka-v1.json">klavir-banka-v1.json</a></li>
+<li><a href="klavir-banka-v1.mp3">klavir-banka-v1.mp3</a></li>
+<li><a href="kurzor-sklo-akcia.svg">kurzor-sklo-akcia.svg</a></li>
+<li><a href="kurzor-sklo.svg">kurzor-sklo.svg</a></li>
+<li><a href="l0_catalog.py">l0_catalog.py</a></li>
+<li><a href="local_vault.py">local_vault.py</a></li>
+<li><a href="manager-bootstrap.sql">manager-bootstrap.sql</a></li>
+<li><a href="manager_bootstrap.py">manager_bootstrap.py</a></li>
+<li><a href="maria_owner.py">maria_owner.py</a></li>
+<li><a href="message-uploads.sql">message-uploads.sql</a></li>
+<li><a href="message_uploads.py">message_uploads.py</a></li>
+<li><a href="meta_api_native.py">meta_api_native.py</a></li>
+<li><a href="meta_native.py">meta_native.py</a></li>
+<li><a href="meta_subscription.py">meta_subscription.py</a></li>
+<li><a href="migration-task.sql">migration-task.sql</a></li>
+<li><a href="mistral-chat-requirements.lock">mistral-chat-requirements.lock</a></li>
+<li><a href="mistral_chat.py">mistral_chat.py</a></li>
+<li><a href="mistral_native.py">mistral_native.py</a></li>
+<li><a href="nexus.py">nexus.py</a></li>
+<li><a href="notifications.css">notifications.css</a></li>
+<li><a href="notifications.js">notifications.js</a></li>
+<li><a href="notifications.py">notifications.py</a></li>
+<li><a href="notifications.sql">notifications.sql</a></li>
+<li><a href="odlesk-ovladania.css">odlesk-ovladania.css</a></li>
+<li><a href="onboarding.js">onboarding.js</a></li>
+<li><a href="onboarding.py">onboarding.py</a></li>
+<li><a href="open-nexus.py">open-nexus.py</a></li>
+<li><a href="opticka-scena.css">opticka-scena.css</a></li>
+<li><a href="opticka-scena.js">opticka-scena.js</a></li>
+<li><a href="opticke-pasmo.svg">opticke-pasmo.svg</a></li>
+<li><a href="opticke-vlakna-lesk.webp">opticke-vlakna-lesk.webp</a></li>
+<li><a href="opticke-vlakna-svetle-lesk.webp">opticke-vlakna-svetle-lesk.webp</a></li>
+<li><a href="opticke-vlakna-svetle-v3.webp">opticke-vlakna-svetle-v3.webp</a></li>
+<li><a href="opticke-vlakna-v3.webp">opticke-vlakna-v3.webp</a></li>
+<li><a href="opticky-znak-kontrast.svg">opticky-znak-kontrast.svg</a></li>
+<li><a href="owner-chat.sql">owner-chat.sql</a></li>
+<li><a href="owner-setup.sql">owner-setup.sql</a></li>
+<li><a href="owner_access.py">owner_access.py</a></li>
+<li><a href="owner_setup.py">owner_setup.py</a></li>
+<li><a href="provider-access.json">provider-access.json</a></li>
+<li><a href="provider-catalog.sql">provider-catalog.sql</a></li>
+<li><a href="provider-mode.sql">provider-mode.sql</a></li>
+<li><a href="provider_prepare.py">provider_prepare.py</a></li>
+<li><a href="provider_requests.py">provider_requests.py</a></li>
+<li><a href="publish-release.py">publish-release.py</a></li>
+<li><a href="qwen_native.py">qwen_native.py</a></li>
+<li><a href="qwen_subscription.py">qwen_subscription.py</a></li>
+<li><a href="redimo-nazov-svetly.svg">redimo-nazov-svetly.svg</a></li>
+<li><a href="redimo-nazov-tmavy.svg">redimo-nazov-tmavy.svg</a></li>
+<li><a href="redimo-nexus-connect">redimo-nexus-connect</a></li>
+<li><a href="redimo-nexus-prepare-worker.service">redimo-nexus-prepare-worker.service</a></li>
+<li><a href="redimo-nexus-prepare.socket">redimo-nexus-prepare.socket</a></li>
+<li><a href="redimo-nexus-update.service">redimo-nexus-update.service</a></li>
+<li><a href="redimo-nexus-update.timer">redimo-nexus-update.timer</a></li>
+<li><a href="redimo-nexus-vault-health.service">redimo-nexus-vault-health.service</a></li>
+<li><a href="redimo-nexus-vault-health.socket">redimo-nexus-vault-health.socket</a></li>
+<li><a href="redimo-nexus-vault.hcl">redimo-nexus-vault.hcl</a></li>
+<li><a href="redimo-nexus-vault.service">redimo-nexus-vault.service</a></li>
+<li><a href="redimo-nexus-vector-gateway.service">redimo-nexus-vector-gateway.service</a></li>
+<li><a href="redimo-nexus-vector-gateway.socket">redimo-nexus-vector-gateway.socket</a></li>
+<li><a href="redimo-nexus-vector.service">redimo-nexus-vector.service</a></li>
+<li><a href="redimo-nexus.service">redimo-nexus.service</a></li>
+<li><a href="redimo-studio.lock.json">redimo-studio.lock.json</a></li>
+<li><a href="redimo-znak.webp">redimo-znak.webp</a></li>
+<li><a href="risk-consent.sql">risk-consent.sql</a></li>
+<li><a href="risk-screen.js">risk-screen.js</a></li>
+<li><a href="risk_consent.py">risk_consent.py</a></li>
+<li><a href="schema.sql">schema.sql</a></li>
+<li><a href="setup-flow.js">setup-flow.js</a></li>
+<li><a href="setup-ubuntu.sh">setup-ubuntu.sh</a></li>
+<li><a href="site-light.js">site-light.js</a></li>
+<li><a href="site-locale.js">site-locale.js</a></li>
+<li><a href="site-motion.js">site-motion.js</a></li>
+<li><a href="site-music.js">site-music.js</a></li>
+<li><a href="site-studio.css">site-studio.css</a></li>
+<li><a href="site-tilt.js">site-tilt.js</a></li>
+<li><a href="sklo-svetlo.js">sklo-svetlo.js</a></li>
+<li><a href="sosovka-den-tien.webp">sosovka-den-tien.webp</a></li>
+<li><a href="sosovka-den.webp">sosovka-den.webp</a></li>
+<li><a href="sosovka-mala-den-tien.webp">sosovka-mala-den-tien.webp</a></li>
+<li><a href="sosovka-mala-den.webp">sosovka-mala-den.webp</a></li>
+<li><a href="sosovka-mala-noc-tien.webp">sosovka-mala-noc-tien.webp</a></li>
+<li><a href="sosovka-mala-noc.webp">sosovka-mala-noc.webp</a></li>
+<li><a href="sosovka-noc-tien.webp">sosovka-noc-tien.webp</a></li>
+<li><a href="sosovka-noc.webp">sosovka-noc.webp</a></li>
+<li><a href="speech-model.sha256">speech-model.sha256</a></li>
+<li><a href="speech-requirements.lock">speech-requirements.lock</a></li>
+<li><a href="speech_worker.py">speech_worker.py</a></li>
+<li><a href="start-guide.css">start-guide.css</a></li>
+<li><a href="start-knowledge.sql">start-knowledge.sql</a></li>
+<li><a href="style.css">style.css</a></li>
+<li><a href="svetlo-mapy-svetly.webp">svetlo-mapy-svetly.webp</a></li>
+<li><a href="svetlo-mapy-tmavy.webp">svetlo-mapy-tmavy.webp</a></li>
+<li><a href="svetlo-pozadie-svetly.webp">svetlo-pozadie-svetly.webp</a></li>
+<li><a href="svetlo-pozadie-tmavy.webp">svetlo-pozadie-tmavy.webp</a></li>
+<li><a href="svetlo-tien-svetly.webp">svetlo-tien-svetly.webp</a></li>
+<li><a href="svetlo-tien-tmavy.webp">svetlo-tien-tmavy.webp</a></li>
+<li><a href="test-first-task.py">test-first-task.py</a></li>
+<li><a href="test-owner-http.py">test-owner-http.py</a></li>
+<li><a href="theme-init.js">theme-init.js</a></li>
+<li><a href="theme-toggle.js">theme-toggle.js</a></li>
+<li><a href="thread-recipients.sql">thread-recipients.sql</a></li>
+<li><a href="ticho-v1.wav">ticho-v1.wav</a></li>
+<li><a href="transcription.py">transcription.py</a></li>
+<li><a href="update_checker.py">update_checker.py</a></li>
+<li><a href="vault-admin.py">vault-admin.py</a></li>
+<li><a href="vault-owner.py">vault-owner.py</a></li>
+<li><a href="vault-windows.py">vault-windows.py</a></li>
+<li><a href="vault_health.py">vault_health.py</a></li>
+<li><a href="vector-documents.sql">vector-documents.sql</a></li>
+<li><a href="vector-runtime.lock">vector-runtime.lock</a></li>
+<li><a href="vector_client.py">vector_client.py</a></li>
+<li><a href="vector_documents.py">vector_documents.py</a></li>
+<li><a href="vector_index.py">vector_index.py</a></li>
+<li><a href="vlakna-pokracovanie-svetle.webp">vlakna-pokracovanie-svetle.webp</a></li>
+<li><a href="vlakna-pokracovanie-tmave.webp">vlakna-pokracovanie-tmave.webp</a></li>
+<li><a href="ziva-hudba.js">ziva-hudba.js</a></li></ul></article>
+</main>
+<p id="status" role="status"></p>
+</div>
+<div class="console-trace nx-scene-rail" data-rd-side-controls data-studio-hero=""><span class="sr-only" id="nexus-optics-controls">Ovládanie scény</span><div role="group" aria-labelledby="nexus-optics-controls" class="rd-trace" data-astro-cid-5ocftfvg="" data-rd-trace=""><redimo-naklon class="studio-tilt" data-astro-cid-iypg777z="true" data-rd-t-blocked="Prehliadač nepovolil prístup k náklonu." data-rd-t-denied="Prístup k náklonu nebol povolený." data-rd-t-hold="Podržte zariadenie pohodlne a potom ho mierne nakloňte." data-rd-t-motion-off="Pohyb je vypnutý" data-rd-t-no-data="Zariadenie neposkytlo údaje o náklone." data-rd-t-reduced="Náklon je vypnutý podľa nastavenia obmedzeného pohybu v zariadení." data-rd-t-scene-off="Ak chcete použiť náklon, najskôr zapnite pohyb scény." data-rd-t-turn-off="Vypnúť pohyb podľa náklonu" data-rd-t-turn-on="Reagovať na naklonenie zariadenia" hidden="true"> <button aria-label="Reagovať na naklonenie zariadenia" aria-pressed="false" data-astro-cid-iypg777z="" type="button"> <svg aria-hidden="true" class="tilt-icon" data-astro-cid-iypg777z="" fill="none" focusable="false" height="17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" viewbox="0 0 24 24" width="17"><rect data-astro-cid-iypg777z="" height="15" rx="2" transform="rotate(24 12 12)" width="8" x="8" y="4"></rect><path d="M4 8a9 9 0 0 0 0 7m16-6a9 9 0 0 1 0 7" data-astro-cid-iypg777z=""></path></svg> Náklon
+</button> <span aria-atomic="true" aria-live="polite" class="tilt-status" data-astro-cid-iypg777z="" role="status"></span> </redimo-naklon> <button aria-label="Pohyb" aria-pressed="true" data-astro-cid-5ocftfvg="" data-rd-t-pause="Pozastaviť pohyb" data-rd-t-play="Zapnúť pohyb" data-rd-t-reduced="Pohyb je vypnutý podľa nastavenia zariadenia" type="button"> <svg aria-hidden="true" class="studio-motion-symbol" data-astro-cid-5ocftfvg="" data-rd-motion-icon="" fill="none" focusable="false" height="17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" viewbox="0 0 24 24" width="17"><path class="symbol-pause" d="M8.5 5.5v13m7-13v13" data-astro-cid-5ocftfvg=""></path><path class="symbol-play" d="m8 5 10.5 7L8 19Z" data-astro-cid-5ocftfvg=""></path></svg><span data-astro-cid-5ocftfvg="">Pohyb</span> </button>  <redimo-hudba data-rd-t-chyba="Hudba sa nenačítala." data-rd-t-hlasitost="Hlasitosť hudby" data-rd-t-skupina="Ovládanie hudby" data-rd-t-vypnut="Hudba: vypnúť" data-rd-t-zapnut="Hudba: zapnúť"> <div aria-label="Ovládanie hudby" class="rd-hudba" role="group"> <button aria-label="Hudba: zapnúť" aria-pressed="false" class="rd-hudba__tlacidlo" data-rd-hudba-tlacidlo="" title="Hudba: zapnúť" type="button"> <svg aria-hidden="true" class="rd-hudba__ikona" fill="none" focusable="false" height="17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" viewbox="0 0 24 24" width="17"> <path d="M8 18V6l9-2v12"></path> <circle cx="5.5" cy="18" r="2.5"></circle> <circle cx="14.5" cy="16" r="2.5"></circle> <path class="rd-hudba__vlny" d="M19.6 8.6a3.6 3.6 0 0 1 0 4.8M21.9 6.4a6.6 6.6 0 0 1 0 9.2"></path> <path class="rd-hudba__preciarknutie" d="M3.5 3.5l17 17"></path> </svg> </button> <div class="rd-hudba__okno" data-rd-hudba-okno="" id="rd-hudba-okno" popover="manual"> <input aria-label="Hlasitosť hudby" class="rd-hudba__posuvnik" data-rd-hudba-posuvnik="" max="100" min="0" step="1" type="range" value="40"/> </div> <span aria-atomic="true" aria-live="polite" class="tilt-status rd-hudba__chyba" data-rd-hudba-chyba="" role="status"></span> </div> </redimo-hudba> </div></div>
+</div>
+<footer aria-label="Päta stránky" class="rd-footer" data-astro-cid-35ed7um5=""> <div class="rd-footer__inner" data-astro-cid-35ed7um5=""> <p class="rd-footer__copy" data-astro-cid-35ed7um5=""> <a aria-label="Redimo.sk – domovská stránka" class="rd-footer__copy-link" data-astro-cid-35ed7um5="" href="https://redimo.sk/" rel="noopener noreferrer" target="_blank"> <img alt="" data-astro-cid-35ed7um5="" height="22" src="redimo-znak.webp" width="22"/> <span data-astro-cid-35ed7um5="">Redimo.sk</span> </a> <small>Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk · <span>upravená vývojová verzia</span></small> </p> <nav aria-label="Doplňujúce odkazy" class="rd-footer__nav" data-astro-cid-35ed7um5=""> <ul class="rd-footer__nav-list" data-astro-cid-35ed7um5="" role="list"> <li class="rd-footer__nav-item" data-astro-cid-35ed7um5=""><a class="rd-footer__nav-link" data-astro-cid-35ed7um5="" data-guide-source href="guide-source.html">Zdroj tejto verzie</a></li> </ul> </nav> </div> </footer>
+<redimo-svetlo aria-hidden="true" data-astro-cid-qp5m7ibs="true"><span class="rd-svetielko" data-astro-cid-qp5m7ibs=""></span><svg class="rd-fazety" data-astro-cid-qp5m7ibs="" focusable="false" height="0" width="0"></svg></redimo-svetlo>
+<script defer src="guide-scene.js"></script>
+</body></html>

@@ -16,6 +16,7 @@ async function consentCall(data){
 }
 function lockScreen(message){
   document.body.setAttribute('data-risk-pending','');
+  document.querySelectorAll('body > .skip, header a.rd-header__logo').forEach(a=>a.setAttribute('href','#risk-title'));
   riskActions.hidden=true;
   riskStatus.textContent=message;
 }
@@ -29,7 +30,10 @@ async function verifyRisk(){
     if(state.accepted){
       if(!workspacePromise)workspacePromise=openWorkspace().catch(err=>{workspacePromise=null;throw err;});
       await workspacePromise;
-      if(stamp===riskCheck && !leftRisk)document.body.removeAttribute('data-risk-pending');
+      if(stamp===riskCheck && !leftRisk){
+        document.body.removeAttribute('data-risk-pending');
+        document.querySelectorAll('body > .skip, header a.rd-header__logo').forEach(a=>a.setAttribute('href','#content'));
+      }
       return;
     }
     const opening=!document.body.hasAttribute('data-risk-pending') || !riskText.childElementCount;

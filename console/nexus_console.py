@@ -25,6 +25,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+from html import escape
 import http.server
 import ipaddress
 import json
@@ -341,6 +342,17 @@ class Assets:
                 if not isinstance(v, str) or not v.strip():
                     raise ConfigError("catalogue %s: %s is empty" % (loc, k))
 
+    def theme_fragment(self, name):
+        rel = self.theme["fragments"].get(name)
+        if rel is None:
+            return ""
+        prefix = "static/theme/%s/" % self.cfg["theme"]
+        entry = self.files.get(prefix + rel)
+        if entry is None:
+            raise ConfigError("theme fragment %s is missing" % rel)
+        bp = self.cfg["base_path"]
+        return entry[0].decode("utf-8").replace("{{THEME}}", bp + prefix).replace("{{BASE}}", bp)
+
     def _render_index(self):
         """index.html of static/ with the theme and module files filled in. The template has exactly one marker each."""
         tpl = self.files.get("static/index.html")
@@ -355,18 +367,7 @@ class Assets:
             if kind == "head":
                 return "".join('<script src="%s%s"></script>' % (bp, u) for u in urls)
             return "".join('<script type="module" src="%s%s"></script>' % (bp, u) for u in urls)
-        theme_url = "%sstatic/theme/%s/" % (bp, self.cfg["theme"])
-        for m in re.finditer(r"<!--FRAGMENT:([a-z_]{1,40})-->", html):
-            rel = self.theme["fragments"].get(m.group(1))
-            if rel is not None and "static/theme/%s/%s" % (self.cfg["theme"], rel) not in self.files:
-                raise ConfigError("theme fragment %s is missing" % rel)
-        def frag(m):
-            rel = self.theme["fragments"].get(m.group(1))
-            if rel is None:
-                return ""
-            data = self.files["static/theme/%s/%s" % (self.cfg["theme"], rel)][0].decode("utf-8")
-            return data.replace("{{THEME}}", theme_url).replace("{{BASE}}", bp)
-        html = re.sub(r"<!--FRAGMENT:([a-z_]{1,40})-->", frag, html)
+        html = re.sub(r"<!--FRAGMENT:([a-z_]{1,40})-->", lambda m: self.theme_fragment(m.group(1)), html)
         mod_css = [u for m in self.modules for u in m["styles"]]
         mod_js = [u for m in self.modules for u in m["scripts"]]
         for marker, value in (("<!--THEME_HEAD_SCRIPTS-->", tags("head", self.theme["head_scripts"])),
@@ -880,14 +881,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         cat = a.assets.catalog[a.cfg["default_locale"]]
         text = cat.get(key, key)
         back = cat.get("login.back", "")
-        esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-        css = "".join('<link rel="stylesheet" href="%s%s">' % (a.bp, u) for u in a.assets.theme["styles"])
-        meta = '<meta http-equiv="refresh" content="0;url=%s">' % esc(refresh) if refresh else ""
-        html = ('<!doctype html><html lang="%s"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                '%s<title>REDIMO Nexus</title>%s<link rel="stylesheet" href="%sstatic/console.css"></head>'
-                '<body class="nx-page"><main class="nx-message"><h1>REDIMO Nexus</h1><p>%s</p><p><a class="nx-btn" href="%s">%s</a></p></main>'
-                '<footer class="nx-attribution"><p class="nx-attribution__text">%s</p></footer></body></html>') % (
-                    esc(a.cfg["default_locale"]), meta, css, a.bp, esc(text), esc(refresh or a.bp), esc(back), esc(ATTRIBUTION))
+        bp = escape(a.bp)
+        css = "".join(f'<link rel="stylesheet" href="{bp}{escape(u)}">' for u in a.assets.theme["styles"])
+        theme_head = "".join(f'<script src="{bp}{escape(u)}"></script>' for u in a.assets.theme["head_scripts"])
+        meta = f'<meta http-equiv="refresh" content="0;url={escape(refresh)}">' if refresh else ""
+        source = a.cfg.get("source_url", "")
+        source_link = ""
+        if isinstance(source, str) and source.startswith("https://"):
+            source_link = (f'<a class="rd-footer__nav-link" data-astro-cid-35ed7um5 href="{escape(source)}" '
+                           f'rel="noreferrer">{escape(cat["about.source"])}</a>')
+        html = (f'<!doctype html><html lang="{escape(a.cfg["default_locale"])}"><head><meta charset="utf-8">'
+                '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">'
+                f'{meta}<title>REDIMO Nexus</title>{theme_head}{css}<link rel="stylesheet" href="{bp}static/console.css"></head>'
+                '<body class="nx-page"><header class="rd-header rd-optical-header nx-header" data-rd-studio-header>'
+                f'<div class="rd-header__inner">{a.assets.theme_fragment("brand")}<span class="nx-product">Nexus</span></div></header>'
+                f'<main class="nx-signin"><h1>REDIMO Nexus</h1><p>{escape(text)}</p><p><a class="nx-btn nx-btn--primary" '
+                f'href="{escape(refresh or a.bp)}">{escape(back)}</a></p></main>'
+                '<footer class="rd-footer nx-attribution" data-astro-cid-35ed7um5><div class="rd-footer__inner" data-astro-cid-35ed7um5>'
+                f'<p class="rd-footer__copy nx-attribution__text" data-astro-cid-35ed7um5>{escape(ATTRIBUTION)}</p>'
+                f'{source_link}</div></footer></body></html>')
         self.send_body(status, html.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
 
     def session_info(self):

@@ -164,7 +164,7 @@ def main():
                 self.respond(403,b'{}')
                 return True
             path=self.path.partition("?")[0]
-            if method=="GET" and (path in files or self.path=="/source"):
+            if method=="GET" and (path in files or self.path in ("/source", "/guide-source.html")):
                 return False
             if method=="POST" and self.path=="/pair":
                 return False
@@ -231,7 +231,7 @@ def main():
                     return self.respond(200,row["content"],"application/octet-stream",row["name"])
                 except DatabaseUnavailable:
                     return self.respond(503,b'{"error":"database_unavailable"}')
-            if self.path == "/source":
+            if self.path in ("/source", "/guide-source.html"):
                 output = io.BytesIO()
                 with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
                     manifest=(SOURCE/"SHA256SUMS").read_text(encoding="ascii")

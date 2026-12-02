@@ -121,8 +121,8 @@ footer a { color: #b6eaff; }
   .sidebar nav { display: flex; flex-wrap: wrap; margin: 0; } .sidebar nav button { width: auto; }
 }
 @media (max-width: 640px) {
-  
-  
+
+
   .node-state { gap: .3rem .6rem; } .node-state a { margin-inline-start: 0; }
   .sidebar { grid-template-columns: minmax(0,1fr); gap: .5rem; }
   #content > h1 { min-height: 92px; }
@@ -146,8 +146,8 @@ html[data-theme=hc] {
 }
 body.redimo-studio.nexus-console { padding-top:var(--rd-header-height,65px); padding-bottom:var(--rd-footer-height,48px); background:var(--paper); color:var(--ink); }
 .nexus-console header.rd-header { position:fixed; top:0; width:100%; min-height:0; }
-.nexus-console header .rd-header__inner {display:flex;align-items:center;justify-content:flex-start;gap:.65rem;max-width:none;padding-inline:var(--gutter);}
-.nexus-console .nx-product {font-weight:610;font-size:1.26rem;margin-inline-end:auto;color:var(--studio-ink);}
+.nexus-console header .rd-header__inner {display:flex;align-items:center;justify-content:flex-start;gap:.65rem;}
+.nexus-console .nx-product {font-weight:610;font-size:1.26rem;color:var(--studio-ink);}
 .nexus-console header .rd-header__toolbar {display:flex; margin-inline-start:auto; gap:.3rem;}
 .nexus-console header .rd-header__toolbar-item--locale, .nexus-console header .rd-header__toolbar-item--theme {display:flex;}
 .nexus-console [hidden] {display:none!important;}
@@ -157,7 +157,7 @@ body.redimo-studio.nexus-console { padding-top:var(--rd-header-height,65px); pad
 .nexus-console #content > section:has(select[name=mode]) > label:nth-of-type(2) {grid-column:1;}
 .nexus-console #content > section:has(select[name=mode]) > div:last-of-type {grid-row:2 / span 3;}
 .nexus-console footer.rd-footer {position:fixed;inset:auto 0 0;z-index:95;}
-.nexus-console footer .rd-footer__inner {width:100%;max-width:none;padding-inline:var(--gutter);display:flex;justify-content:space-between;}
+.nexus-console footer .rd-footer__inner {width:100%;display:flex;justify-content:space-between;}
 .nexus-console footer .rd-footer__copy {white-space:normal;}
 .nexus-console #content :is(h1,h2,h3) {color:var(--studio-title,var(--ink));}
 .nexus-console main :is(input,select,textarea) {color:var(--ink);background:var(--sheet);}
@@ -274,18 +274,63 @@ html body.nexus-console main #content .nx-notification-agenda {
   html body.nexus-console main #content,.nexus-console main .sidebar {background:Canvas;border-color:CanvasText;}
 }
 
-body[data-risk-pending] > :not(#risk-screen){display:none!important}
-body:not([data-risk-pending]) > #risk-screen{display:none}
-#risk-screen{max-width:44rem;margin:clamp(1rem,6vh,5rem) auto;padding:clamp(1rem,4vw,2.4rem);line-height:1.55;overflow-wrap:anywhere}
-#risk-screen h1{font-size:clamp(1.7rem,5vw,2.6rem)}
-#risk-screen button{min-height:44px;margin:.3rem .6rem .3rem 0}
-#risk-screen :focus-visible{outline:3px solid currentColor;outline-offset:3px}
-#risk-version{font-size:.875rem}
-
-body.redimo-studio.nexus-console[data-risk-pending]{display:block;overflow:auto;height:auto;min-height:100vh;padding:1px clamp(.65rem,3vw,2rem)}
-#risk-screen{position:relative;isolation:isolate;background:var(--sheet);color:var(--ink);border:1px solid var(--edge);border-radius:1rem}
-#risk-screen::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;border-radius:inherit;background:url('/opticke-vlakna-v3.webp') center/cover;opacity:.055}
-#risk-version{font-size:.875rem}
-@media(forced-colors:active){#risk-screen::before{display:none}#risk-screen .rd-kristal{background:none;color:CanvasText;-webkit-text-fill-color:CanvasText}}
-html[data-theme=light] #risk-screen::before{background-image:url('/opticke-vlakna-svetle-v3.webp')}
-html[data-theme=hc] #risk-screen::before{display:none}
+body[data-risk-pending] :is(main > .sidebar, main > #content, #status, #nx-notification-bell, #nx-notification-panel){display:none!important}
+body:not([data-risk-pending]) #risk-screen{display:none}
+/* The handbook and first consent use one reading frame around the live Studio scene. */
+body:is(.nx-guide,[data-risk-pending]) main {
+  display:block;
+  padding:0;
+}
+.nx-guide-nav { display:flex; align-items:center; gap:1.3rem; margin-inline-start:clamp(.65rem,3vw,3rem); }
+.nx-guide-nav a { color:inherit; font-size:.86rem; font-weight:600; text-decoration:none; }
+.nx-guide-nav a:is(:hover,:focus-visible) { text-decoration:underline; }
+.nexus-console main .nx-reading {
+  --nx-lead-inset:max(clamp(1rem,9vw,13rem), calc((100vw - 83rem) / 2));
+  position:relative;
+  margin:0;
+  padding:clamp(2rem,7vh,5rem) 1rem 2rem var(--nx-lead-inset);
+  max-inline-size:calc(var(--nx-lead-inset) + 40rem);
+  line-height:1.55;
+  overflow-wrap:anywhere;
+  color:var(--ink);
+  background:none;
+  border:0;
+}
+body:is(.nx-guide,[data-risk-pending]) main > redimo-optics {opacity:1}
+html body.nexus-console main .nx-reading h1 {
+  font-size:clamp(2.45rem,min(6.7vw,10.7vh),6.8rem);
+  line-height:.97; letter-spacing:-.055em; margin:0 0 .24em; padding:0;
+  min-height:0; border:0; background:none;
+}
+.nx-reading-ink,#risk-text p {
+  background:color-mix(in srgb,var(--paper) 82%,transparent);
+  -webkit-box-decoration-break:clone; box-decoration-break:clone;
+}
+.nx-reading h1 em { font-style:italic; font-weight:inherit; }
+.nx-reading .nx-intro-lead { max-width:35rem; padding-block:clamp(1rem,3vh,2.4rem); }
+.nx-reading .nx-intro-actions,#risk-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.45rem .7rem}
+.nx-reading #risk-actions button { min-height:44px; margin:0; }
+#risk-screen :focus-visible {outline:3px solid currentColor;outline-offset:3px}
+#risk-version {font-size:.84rem;overflow-wrap:anywhere}
+@media(min-width:55rem){
+  .nx-guide-article:has(.nx-intro-lead) .nx-intro-lead {
+    display:flex; flex-direction:column; justify-content:center;
+    min-block-size:clamp(28rem,72svh,48rem);
+  }
+  .nx-guide-article .nx-intro-lead h1{max-width:14ch}
+}
+@media(max-width:54.99rem){
+  .nexus-console main .nx-reading {
+    --nx-lead-inset:clamp(.75rem,4vw,2rem);
+    padding-block-start:1.6rem;
+  }
+  .nx-reading :is(li,pre,td,th,summary),.nx-reading h1,.nx-reading h2,.nx-reading h3 {
+    background-color:var(--nx-text-surface); width:fit-content; max-width:100%;
+  }
+  .nx-reading .nx-intro-actions {background:none}
+}
+@media(max-width:40rem){ .nx-guide-nav{display:none} }
+@media(prefers-reduced-motion:reduce),(forced-colors:active){
+  body:is(.nx-guide,[data-risk-pending]) main > redimo-optics {opacity:.15}
+}
+@media(forced-colors:active){.nx-reading {color:CanvasText}}

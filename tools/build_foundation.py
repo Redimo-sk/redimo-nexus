@@ -46,6 +46,14 @@ def build(revision):
         from render_start import render
         if any(files.get(name) != page for name, page in render(files).items()):
             raise ValueError("Offline guides differ from their source. Run tools/render_start.py.")
+    if "guide-controls.js" in files:
+        from render_guide_controls import render_controls, source_index
+        if files["guide-controls.js"] != render_controls(files) or files["guide-source.html"] != source_index(files):
+            raise ValueError("Shared header controls or source guide are stale")
+    if "guide-scene-offline.js" in files:
+        from build_guide_scene import build as build_scene
+        if files["guide-scene-offline.js"] != build_scene(files):
+            raise ValueError("Offline scene differs from its Studio assets")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         for name in sorted(files):

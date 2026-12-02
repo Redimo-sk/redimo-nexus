@@ -24,6 +24,7 @@ import vault_health
 class TestHTTP(unittest.TestCase):
     def exercise(self,owner_socket):
         active=True
+        accepted=False
         key=secrets.token_urlsafe(32)
         started=queue.Queue()
         class Server(ThreadingHTTPServer):
@@ -33,6 +34,7 @@ class TestHTTP(unittest.TestCase):
         class Access:
             def __init__(self,*_):pass
             def valid(self,token):return token==key
+            def uid(self,token):return 1001 if self.valid(token) else None
             def close(self):pass
         class Store:
             def __init__(self,*_):pass
@@ -52,12 +54,18 @@ class TestHTTP(unittest.TestCase):
         args=['nexus','--no-browser','--mariadb-socket','fixture']
         if owner_socket:args+=['--owner-socket','fixture']
         out=io.StringIO()
-        with patch.object(nexus,'ThreadingHTTPServer',Server), patch.object(nexus,'HTTPServer',Server),patch.object(nexus,'OwnerAccess',Access),patch.object(nexus,'OwnerStore',Store),patch.object(onboarding,'Onboarding',Mock()),patch.object(sys,'argv',args),contextlib.redirect_stdout(out),patch.object(vault_health,'snapshot',return_value={'state':'ready'}) as health:
+        with patch.object(nexus.risk_consent,'unix_actor',return_value='unix:1001:fixture'), patch.object(
+                nexus.risk_consent.Consent,'snapshot',side_effect=lambda actor:{'accepted':accepted}), patch.object(nexus,'ThreadingHTTPServer',Server), patch.object(nexus,'HTTPServer',Server),patch.object(nexus,'OwnerAccess',Access),patch.object(nexus,'OwnerStore',Store),patch.object(onboarding,'Onboarding',Mock()),patch.object(sys,'argv',args),contextlib.redirect_stdout(out),patch.object(vault_health,'snapshot',return_value={'state':'ready'}) as health:
             t=threading.Thread(target=nexus.main,daemon=True);t.start()
             srv=started.get(timeout=5)
             try:
                 self.assertEqual(get(srv,'/vault/status')[0],403)
+                self.assertEqual(get(srv,'/state')[0],403)
                 if owner_socket:
+                    status,body=get(srv,'/vault/status',key)
+                    self.assertEqual((status,json.loads(body)),(403,{'error':'risk_consent_required'}))
+                    health.assert_not_called()
+                    accepted=True
                     for state in sorted(vault_health.STATES):
                         health.return_value={'state':state}
                         status,body=get(srv,'/vault/status',key)

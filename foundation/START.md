@@ -1,13 +1,20 @@
 # Začíname s REDIMO Nexus
 
-> **Prvý štart urob v oddelenom prostredí.** Nexus môže obsahovať chyby. Ak má prístup na zápis k tvojim existujúcim dátam, chyba systému alebo agenta ich môže prepísať či vymazať. Strata môže byť nevratná.
+> **Prvý štart urob v oddelenom prostredí.** Chyba Nexusu alebo agenta môže prepísať či vymazať tvoje údaje. Strata môže byť nevratná.
 >
-> Pri VM vytvor nový virtuálny disk. Pri inštalácii na PC alebo notebook použi prázdny disk, ktorý môžeš celý prepísať. Ostatné disky a sieťové priečinky ponechaj odpojené. Pred prácou so skutočnými údajmi si vytvor samostatnú zálohu mimo dosahu Nexusu a over, že z nej dokážeš obnoviť súbor. Prvú skúšku urob s vymyslenými údajmi.
+> Pre VM vytvor nový virtuálny disk. Na PC použi prázdny disk, ktorý môžeš prepísať. Ostatné disky a sieťové priečinky odpoj. Začni s vymyslenými údajmi. Pred pripojením skutočných dát over obnovu súboru zo zálohy mimo dosahu Nexusu.
 
-Najprv rozhodni, kde bude Nexus uložený a kde bude bežať aj po zatvorení prehliadača. Zo ZIP-u vyber **Extrahovať všetko**, otvor rozbalený priečinok a dvojklikom otvor **START.html**. Návod si môžeš otvoriť aj na druhom počítači alebo telefóne, aby si ho videl počas reštartovania servera.
+Vyber, kde bude Nexus bežať. Oboma cestami ho potom budeš ovládať v prehliadači zo svojho počítača.
 
-- **[Inštalovať na PC alebo notebook](START-PC.html)** vyber, ak máš zariadenie, ktoré môžeš venovať Nexusu. Ubuntu obsadí vybraný disk. Na prípravu USB a čítanie návodu si priprav druhý počítač. Ak chceš ponechať súčasný Windows aj súbory na tom istom disku, túto voľbu nepotvrdzuj.
-- **[Vytvoriť VM na serveri](START-VM.html)** vyber, ak máš prístup k serveru s Proxmox VE alebo ti na ňom správca vytvorí miesto. VM je samostatný počítač vytvorený na serveri, s vlastným virtuálnym diskom. Používateľský notebook slúži na ovládanie cez prehliadač.
+[Inštalovať na PC alebo notebook](START-PC.html) · [Vytvoriť VM na serveri](START-VM.html)
+
+## Pred inštaláciou
+
+**Vyhradený PC alebo notebook.** Ubuntu obsadí vybraný disk. Na prípravu USB použi druhý počítač. Ak chceš ponechať Windows aj svoje súbory na tom istom disku, vyber si pre Nexus iný disk alebo VM.
+
+**Virtuálny počítač na serveri.** Ak máš prístup k serveru s Proxmox VE alebo ti na ňom správca vytvorí miesto, Nexus dostane vlastný virtuálny disk. Tvoj notebook môže ostať tak, ako ho používaš dnes.
+
+**Ako otvoriť návod.** Pri stiahnutom ZIP-e vyber **Extrahovať všetko**, otvor rozbalený priečinok a dvojklikom otvor **START.html**. Návod si môžeš otvoriť aj na druhom počítači alebo telefóne, aby si ho videl počas reštartovania servera.
 
 **Čo si priprav.** Potrebuješ server alebo vyhradený počítač s procesorom Intel alebo AMD x86-64, napájanie, sieťový kábel alebo funkčnú spravovanú sieť, internet na stiahnutie programov a dôveryhodný ZIP Nexusu. Pre prvú malú inštaláciu môžeš vychádzať zo zostavy so 4 procesorovými jadrami, 4 GiB pamäte a 128 GiB disku. Je to východisko pre skúšku jedného uzla. Veľkosť dát, indexovanie a lokálne diktovanie ovplyvňujú potrebnú kapacitu.
 

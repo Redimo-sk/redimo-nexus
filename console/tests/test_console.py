@@ -276,8 +276,16 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(r.status, 400)
 
     def test_callback_without_state_cookie(self):
-        r, _ = self.req("GET", "/nexus/callback?state=x&code=y")
+        r, body = self.req("GET", "/nexus/callback?state=x&code=y")
         self.assertEqual(r.status, 400)
+        self.assertIn(b'rd-optical-header', body)
+        self.assertIn(b'/nexus/static/theme/redimo/assets/redimo-znak.webp', body)
+        self.assertIn(b'rd-footer__copy', body)
+        self.assertIn(nc.ATTRIBUTION.encode(), body)
+        self.assertIn(b'content="no-referrer"', body)
+        self.assertNotIn(b'state=x', body)
+        self.assertNotIn(b'static/app.js', body)
+        self.assertNotIn(b'http-equiv="refresh"', body)
 
     def test_login_without_role_is_refused(self):
         r, body, sid = self.login(roles=["someone-else"])

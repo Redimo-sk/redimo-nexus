@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import unicodedata
 
+from guide_shell import shell_page, shell_styles
+
 
 def anchor(title):
     normalized = unicodedata.normalize("NFKD", title)
@@ -31,6 +33,7 @@ def render(files):
     intro = starts("Začíname")
     physical = starts("1B.")
     virtual = starts("1A.")
+    preparation = starts("Pred inštaláciou")
     delegate = starts("Ak tým")
     targets = {"VAULT.md": "VAULT.html", "VECTOR.md": "VECTOR.html"}
     products = {}
@@ -48,30 +51,34 @@ def render(files):
                     href = child.attrGet("href")
                     if href in ("START-PC.html", "START-VM.html"):
                         child.attrSet("class", "rd-btn guide-route")
+                        if home:
+                            paragraph = tokens[i - 1]
+                            if paragraph.type != "paragraph_open":
+                                raise ValueError("Installation choices must share a paragraph")
+                            paragraph.attrSet("class", "nx-intro-actions")
                     if href in targets:
                         child.attrSet("href", targets[href])
         contents = md.renderer.render(tokens, md.options, {})
         contents = re.sub(r'(<h[1-3]\b[^>]*>)(.*?)(</h[1-3]>)',
                           r'\1<span class="rd-kristal">\2</span>\3', contents, flags=re.S)
+        # Apply the shared contrast material only to lines of prose over the crystal.
+        contents = re.sub(r"<p>(.*?)</p>", r'<p><span class="nx-reading-ink">\1</span></p>', contents, flags=re.S)
+        if home:
+            lead, boundary, following = contents.partition('<h2')
+            if not boundary:
+                raise ValueError("The introduction must lead into the preparation guide")
+            lead = lead.replace("Začíname s REDIMO Nexus</span>", "Začíname s <br><em>Redimo Nexus</em></span>", 1)
+            lead = lead.replace("</a> · <a ", "</a> <a ")
+            contents = '<div class="nx-intro-lead">' + lead + '</div>' + boundary + following
         nav = ""
         if links and not home:
             items = "".join(f'<li><a href="#{ref}">{escape(label)}</a></li>' for ref, label in links)
             nav = f'<details class="guide-toc"><summary>Obsah tejto cesty</summary><ol>{items}</ol></details>'
         back = '' if home else '<a href="START.html">Vybrať inú cestu</a>'
-        html = (f'<!doctype html>\n<html lang="sk"><head><meta charset="utf-8">'
-                f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-                f'<title>{escape(title)} · Redimo Nexus</title><link rel="stylesheet" href="site-studio.css"><link rel="stylesheet" href="start-guide.css"></head>'
-                f'<body class="redimo-studio nx-guide"><a class="skip" href="#obsah">Preskočiť na návod</a>'
-                f'<header><a class="guide-brand" href="START.html" aria-label="Redimo Nexus">'
-                '<img width="34" height="34" src="redimo-znak.webp" alt=""><picture>'
-                '<source media="(prefers-color-scheme:dark)" srcset="redimo-nazov-tmavy.svg">'
-                '<img width="94" height="28" src="redimo-nazov-svetly.svg" alt="Redimo"></picture>'
-                f'<b>Nexus</b></a>{back}</header><main id="obsah">'
-                f'{nav}{contents}</main><footer><a href="#obsah">Na začiatok stránky</a>'
-                '<p>Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk</p></footer></body></html>\n')
-        products[file] = html.encode("utf-8")
+        contents = back + nav + contents + '<p><a href="#obsah">Na začiatok stránky</a></p>'
+        products[file] = shell_page(files, title, contents)
 
-    page("START.html", "Začíname", sections[intro] + sections[delegate], home=True)
+    page("START.html", "Začíname", sections[intro] + sections[preparation] + sections[delegate], home=True)
     warning_start = next(i for i, t in enumerate(sections[intro]) if t.type == "blockquote_open")
     warning_end = next(i for i, t in enumerate(sections[intro]) if t.type == "blockquote_close")
     for selected, label, file in [
@@ -81,7 +88,7 @@ def render(files):
         lead = md.parse("# " + label + "\n\n")
         lead.extend(sections[intro][warning_start:warning_end + 1])
         for heading, group in sections.items():
-            if heading in (intro, delegate) or heading in (virtual, physical) and heading != selected:
+            if heading in (intro, preparation, delegate) or heading in (virtual, physical) and heading != selected:
                 continue
             lead.extend(group)
         page(file, label, lead)
@@ -90,11 +97,12 @@ def render(files):
     page("KLUCE.html", "Kľúče a párovanie", md.parse("# Kľúče a párovanie\n\n") + sections[keys] + sections[pair])
     for source, file in targets.items():
         page(file, source.split(".")[0], md.parse(files[source].decode("utf-8")))
+    products["guide-studio.css"] = shell_styles(files)
     return products
 
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1] / "foundation"
-    sources = {name: (root / name).read_bytes() for name in ("START.md", "VAULT.md", "VECTOR.md")}
+    sources = {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}
     for name, body in render(sources).items():
         (root / name).write_bytes(body)

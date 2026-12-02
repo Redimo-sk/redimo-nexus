@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 
@@ -105,16 +106,40 @@ def enroll(home, target):
     env=remote(target,'enroll',{'fingerprint':fp,'public_key':key})
     if env.get('fingerprint')!=fp:
         raise ValueError('Recovery recipient mismatch.')
-    dest=home/'nexus-envelope.json'
-    if dest.exists():
-        if json.loads(dest.read_bytes())!=env:
-            raise ValueError('Existing recovery kit belongs to a different initialization.')
-    else:
-        with dest.open('x',encoding='utf-8') as out:
-            json.dump(env,out)
-            out.flush()
-            os.fsync(out.fileno())
+    save_envelope(home,env)
     print('Owner-encrypted recovery envelope saved. Back up the private recovery key and envelope offline.')
+
+
+def save_envelope(home, envelope):
+    dest = home / 'nexus-envelope.json'
+    if not dest.exists():
+        # Write and sync the complete ciphertext before publishing its final name.
+        # Both mechanisms refuse to overwrite a concurrently published recovery kit.
+        pending = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=home, prefix='.nexus-envelope-', delete=False)
+        stage = Path(pending.name)
+        try:
+            with pending as out:
+                json.dump(envelope, out)
+                out.flush()
+                os.fsync(out.fileno())
+            try:
+                if os.name == 'nt':
+                    os.rename(stage, dest)
+                else:
+                    os.link(stage, dest)
+            except FileExistsError:
+                pass
+        finally:
+            stage.unlink(missing_ok=True)
+    if json.loads(dest.read_bytes()) != envelope:
+        raise ValueError('Existing recovery kit belongs to a different initialization.')
+    if os.name != 'nt':
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
 
 
 def unlock(home,target,configure=False):

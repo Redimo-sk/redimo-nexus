@@ -1,26 +1,20 @@
 /* SPDX-License-Identifier: AGPL-3.0-only
- * Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
-:root{color-scheme:light dark;--paper:#f6fafb;--panel:#fff;--ink:#122c38;--line:#b7c8ce;--accent:#07567b;--warn:#794b00}
-@media(prefers-color-scheme:dark){:root{--paper:#0e1920;--panel:#192832;--ink:#e7f2f6;--line:#4e6976;--accent:#92d8fb;--warn:#f6c37c}}
-*{box-sizing:border-box}
-body{margin:0;color:var(--ink);background:var(--paper);font:1.04rem/1.65 system-ui,sans-serif;overflow-wrap:anywhere}
-header,main,footer{max-width:54rem;margin:auto;padding:1.2rem clamp(1rem,4vw,2.7rem)}
-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-bottom:1px solid var(--line);font-weight:650}
-h1,h2,h3{line-height:1.18;letter-spacing:-.025em;scroll-margin-top:1rem}
-h1{font-size:clamp(2rem,4vw,3.2rem)}h2{margin-top:2.5rem;font-size:1.55rem}
-a{color:var(--accent);text-underline-offset:.18em}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-li{margin-block:.65rem}ol,ul{padding-inline-start:1.55rem}blockquote,.guide-toc{background:var(--panel);margin-inline:0;padding:.65rem 1rem;border:1px solid var(--line);border-radius:.5rem}blockquote{border-inline-start:4px solid var(--warn)}blockquote p:first-child{margin-top:.25rem}blockquote p:last-child{margin-bottom:.25rem}
-summary{cursor:pointer;font-weight:650}pre,code{font: .94em/1.55 ui-monospace,monospace}pre{white-space:pre-wrap;background:var(--panel);border:1px solid var(--line);border-radius:.35rem;padding:.8rem}table{border-collapse:collapse;width:100%;margin-block:1.2rem}th,td{text-align:start;vertical-align:top;padding:.45rem;border:1px solid var(--line)}th{background:var(--panel)}
-.skip{position:absolute;left:1rem;top:-8rem}.skip:focus{top:.5rem;background:var(--panel);padding:.5rem}footer{border-top:1px solid var(--line)}
-@media(max-width:32rem){body{font-size:1rem}th,td{padding:.32rem}}
-@media print{header,.guide-toc,.skip{display:none}body{background:white;color:black}blockquote{break-inside:avoid}}
-
-@font-face{font-family:"Instrument Sans";src:url(instrument-sans-latin.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-display:swap}
-html body.redimo-studio.nx-guide{font-family:"Instrument Sans",system-ui,sans-serif;--rd-lens-image:url(sosovka-den.webp);--rd-lens-compact:url(sosovka-mala-den.webp);--rd-lens-shade:url(sosovka-den-tien.webp);--rd-lens-compact-shade:url(sosovka-mala-den-tien.webp);--rd-pointer:auto;--rd-action-pointer:pointer}
-@media(prefers-color-scheme:dark){html:not([data-theme]) body.redimo-studio.nx-guide{--rd-lens-image:url(sosovka-noc.webp);--rd-lens-compact:url(sosovka-mala-noc.webp);--rd-lens-shade:url(sosovka-noc-tien.webp);--rd-lens-compact-shade:url(sosovka-mala-noc-tien.webp)}}
-.guide-brand{display:inline-flex;align-items:center;gap:.45rem;color:var(--ink);text-decoration:none}.guide-brand img{display:block;object-fit:contain}
-body.nx-guide .guide-route{position:relative;display:inline-flex;align-items:center;min-height:44px;padding:.3em 1.25em;margin:.2rem .35rem .2rem .1rem;text-align:center;text-decoration:none}
-@media(forced-colors:active){.guide-route{border:1px solid ButtonText}}
-
-@font-face{font-family:"Instrument Sans";src:url(instrument-sans-latin-italic.woff2) format("woff2");font-weight:400 700;font-stretch:75% 100%;font-style:italic;font-display:swap}
-body.nx-guide main h1{font-size:clamp(2rem,4vw,3.2rem);margin-block:1.75rem 1rem}body.nx-guide main h2{font-size:1.6rem;margin-block:2.5rem .75rem}body.nx-guide main h3{margin-block:1.6rem .5rem}.guide-toc{display:block;position:relative}
+ * Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+ * Page content only. The shared Nexus shell controls all navigation, optics and disclosure panels. */
+.nx-guide .nx-guide-article :is(h1,h2,h3){scroll-margin-block-start:1rem}
+.nx-guide .nx-guide-article h2{font-size:clamp(1.4rem,3vw,1.8rem);margin-block:2.1rem .75rem}
+.nx-guide .nx-guide-article h3{margin-block:1.4rem .5rem}
+.nx-guide-article :is(p,ol,ul,table,pre){margin-block:.65rem}
+.nx-guide-article :is(ol,ul){padding-inline-start:1.55rem}
+.nx-guide-article li{margin-block:.55rem}
+.guide-toc{background:var(--nx-text-surface);margin:.8rem 0;padding:.6rem 1rem;border:1px solid var(--edge);border-radius:.5rem}
+.nx-guide-article blockquote{margin:.75rem 0;padding:.1rem 0 .1rem .85rem;border-inline-start:3px solid var(--focus);background:none}
+.nx-guide-article blockquote p{margin-block:.35rem}
+.nx-guide-article .nx-intro-lead > :is(blockquote,p){font-size:1rem}
+.guide-toc{display:block}.guide-toc summary{cursor:pointer;font-weight:650}
+.nx-guide-article pre,.nx-guide-article code{font:.94em/1.55 ui-monospace,monospace}
+.nx-guide-article pre{white-space:pre-wrap;background:var(--sheet);border:1px solid var(--edge);border-radius:.35rem;padding:.8rem}
+.nx-guide-article table{border-collapse:collapse;width:100%}.nx-guide-article :is(th,td){text-align:start;vertical-align:top;padding:.45rem;border:1px solid var(--edge)}
+.nx-guide-article a.guide-route{position:relative;display:inline-flex;align-items:center;min-height:44px;padding:.3em 1.25em;margin:0;text-align:center;text-decoration:none}
+@media(max-width:500px){.nx-guide-article :is(th,td){padding:.23rem}}
+@media print{body.nx-guide .nx-scroll{overflow:visible}.nx-guide .nx-guide-article{max-width:none;padding:0;border:0;background:white;color:black}.guide-toc{display:none}}
