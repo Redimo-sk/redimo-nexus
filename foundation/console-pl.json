@@ -336,5 +336,15 @@
   "Pripojiť členský kľúč a overiť model": "Połącz klucz członkowski i zweryfikuj model",
   "Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.": "Poproś o odnośnik i jednorazowy kod, a następnie potwierdź logowanie na stronie dostawcy.",
   "Pripojenie zatiaľ nie je dostupné.": "Połączenie nie jest jeszcze dostępne.",
-  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "Nexus korzysta z oficjalnego SDK Cerebras dla Pythona z osobnym rozliczaniem API. Subskrypcje Cerebras Code mają odrębną procedurę."
+  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "Nexus korzysta z oficjalnego SDK Cerebras dla Pythona z osobnym rozliczaniem API. Subskrypcje Cerebras Code mają odrębną procedurę.",
+  "Vybrať adresátov": "Wybierz adresatów",
+  "Správa bez priameho adresáta": "Wiadomość bez bezpośredniego adresata",
+  "Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.": "Wybór adresatów uległ zmianie. Sprawdź go przed wysłaniem.",
+  "Použiť dostupný výber": "Użyj dostępnego wyboru",
+  "Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.": "W tym wątku nie ma dostępnych adresatów. Wiadomość zostanie zapisana w wątku.",
+  "Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.": "Zapisano w wątku. Agenci nie potwierdzili jeszcze odbioru.",
+  "Tento rozhovor": "Ta rozmowa",
+  "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Nie udało się potwierdzić zapisania wiadomości dla wybranych adresatów.",
+  "Zoznam adresátov sa nepodarilo overiť.": "Nie udało się sprawdzić listy adresatów.",
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Wiadomość została zapisana. Nie udało się odświeżyć historii."
 }

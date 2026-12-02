@@ -336,5 +336,15 @@
   "Pripojiť členský kľúč a overiť model": "Connect membership key and verify model",
   "Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.": "Get a sign-in link and a one-time code, then confirm sign-in on the provider’s page.",
   "Pripojenie zatiaľ nie je dostupné.": "The connection is not available yet.",
-  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "Nexus uses the official Cerebras Python SDK with separate API billing. Cerebras Code subscriptions follow a separate process."
+  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "Nexus uses the official Cerebras Python SDK with separate API billing. Cerebras Code subscriptions follow a separate process.",
+  "Vybrať adresátov": "Choose recipients",
+  "Správa bez priameho adresáta": "Message with no direct recipient",
+  "Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.": "The recipient selection has changed. Review it before sending.",
+  "Použiť dostupný výber": "Use the available selection",
+  "Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.": "This thread has no available recipients. The message will be saved in the thread.",
+  "Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.": "Saved in this thread. The agents have not confirmed receipt.",
+  "Tento rozhovor": "This conversation",
+  "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Could not confirm that the message was saved for the selected recipients.",
+  "Zoznam adresátov sa nepodarilo overiť.": "Could not verify the recipient list.",
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "The message was saved. The history could not be refreshed."
 }

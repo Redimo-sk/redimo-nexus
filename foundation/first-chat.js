@@ -169,7 +169,8 @@ function renderFirstChat(item, heading, detail) {
         const ownerEntry=entry(content,'CEO',event.at);
         ownerEntry.dataset.eventId=event.key;
         block(ownerEntry,'p','first-owner-text',event.kind==='brief'?latest.brief:row.body).dataset.userContent='';
-        if(row.draft_for){
+        if(row.recipients?.length)displayLocalRecipients(ownerEntry,row);
+        else if(row.draft_for){
           add(ownerEntry,'strong',names[row.draft_for] || row.draft_for);
           add(ownerEntry,'p','Koncept je uložený v tomto Nexuse. Agent ho zatiaľ nedostal.');
         }
@@ -200,6 +201,7 @@ function renderFirstChat(item, heading, detail) {
     const seq=++stateRead, state=await request('/state');
     if(alive() && seq>=appliedState){
       appliedState=seq;
+      messageComposer.updateMembers(state);
       const updated=state.item?.find(row=>row.id===item.id);
       if(updated){
         const cached=db.item.find(row=>row.id===item.id);
@@ -236,7 +238,7 @@ function renderFirstChat(item, heading, detail) {
     });
     return pendingSync;
   }
-  composeChat(composer,item.id,state=>{
+  const messageComposer=composeChat(composer,item.id,state=>{
     db.message=state.message;
     ownerMessages=db.message.filter(row=>row.thread===item.id);
     paintTranscript();

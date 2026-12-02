@@ -2,7 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
-from maria_owner import DatabaseUnavailable, OwnerStore, RequestConflict
+from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict
 from owner_access import OwnerAccess
 from notifications import Notifications
 from chat_goal import ChatGoal, GoalSchemaUnavailable
@@ -221,7 +221,7 @@ def main():
                     return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path=="/state" and self.permitted():
                 try:
-                    snapshot = store.state() if store else state(db)
+                    snapshot = store.state(participants=bool(access and onboarding)) if store else state(db)
                     if onboarding:
                         snapshot['onboarding'] = True
                 except DatabaseUnavailable:
@@ -285,6 +285,14 @@ def main():
                     except (RuntimeError, OSError):
                         return self.respond(502,b'{"error":"provider_unavailable"}')
                     return self.respond(200,json.dumps(result).encode())
+                if "recipients" in payload and (payload.get("recipients")!=[] or store):
+                    if not access or not onboarding:
+                        return self.respond(403,b"{}")
+                    # Disconnect and local delivery share the lifecycle lock. A retry of
+                    # an already stored UUID compares its receipt without dispatching.
+                    with onboarding.lock:
+                        saved=store.post_addressed(payload)
+                    return self.respond(200,json.dumps(saved).encode())
                 item=store.change(payload) if store else change(db,payload)
             except SetupSchemaUnavailable:
                 return self.respond(503,b'{"error":"setup_schema_unavailable"}')
@@ -298,6 +306,10 @@ def main():
                 return self.respond(503,b'{"error":"goal_schema_unavailable"}')
             except DatabaseUnavailable:
                 return self.respond(503,b'{"error":"database_unavailable"}')
+            except InactiveOwner:
+                return self.respond(403,b'{}')
+            except RecipientUnavailable:
+                return self.respond(409,b'{"error":"recipient_unavailable"}')
             except RequestConflict:
                 return self.respond(409,b'{"error":"request_conflict"}')
             except (ValueError,TypeError,KeyError,AttributeError,sqlite3.IntegrityError,OverflowError):

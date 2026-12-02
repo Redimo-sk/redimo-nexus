@@ -336,5 +336,15 @@
   "Pripojiť členský kľúč a overiť model": "连接会员密钥并验证模型",
   "Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.": "获取登录链接和一次性代码，然后在提供商页面确认登录。",
   "Pripojenie zatiaľ nie je dostupné.": "暂时无法连接。",
-  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "Nexus 使用 Cerebras 官方 Python SDK，API 单独计费。Cerebras Code 订阅使用独立流程。"
+  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "Nexus 使用 Cerebras 官方 Python SDK，API 单独计费。Cerebras Code 订阅使用独立流程。",
+  "Vybrať adresátov": "选择收件人",
+  "Správa bez priameho adresáta": "未指定直接收件人的消息",
+  "Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.": "收件人选项已更改。请在发送前确认。",
+  "Použiť dostupný výber": "使用当前可用的选择",
+  "Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.": "此会话中没有可用的收件人。消息将保存在会话中。",
+  "Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.": "已保存在会话中。智能体尚未确认接收。",
+  "Tento rozhovor": "此会话",
+  "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "无法确认是否已为所选收件人保存消息。",
+  "Zoznam adresátov sa nepodarilo overiť.": "无法验证收件人列表。",
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "消息已保存。无法刷新历史记录。"
 }

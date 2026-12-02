@@ -336,5 +336,15 @@
   "Pripojiť členský kľúč a overiť model": "Tagsági kulcs csatlakoztatása és a modell ellenőrzése",
   "Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.": "Kérjen bejelentkezési hivatkozást és egyszer használható kódot, majd erősítse meg a bejelentkezést a szolgáltató oldalán.",
   "Pripojenie zatiaľ nie je dostupné.": "A kapcsolat még nem érhető el.",
-  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "A Nexus a hivatalos Cerebras Python SDK-t használja, külön API-számlázással. A Cerebras Code előfizetésekhez külön eljárás tartozik."
+  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "A Nexus a hivatalos Cerebras Python SDK-t használja, külön API-számlázással. A Cerebras Code előfizetésekhez külön eljárás tartozik.",
+  "Vybrať adresátov": "Címzettek kiválasztása",
+  "Správa bez priameho adresáta": "Üzenet közvetlen címzett nélkül",
+  "Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.": "A címzettek listája megváltozott. Küldés előtt ellenőrizze a kiválasztást.",
+  "Použiť dostupný výber": "Elérhető kiválasztás alkalmazása",
+  "Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.": "Ebben a beszélgetésben nincs elérhető címzett. Az üzenetet a beszélgetésbe mentjük.",
+  "Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.": "Mentve a beszélgetésbe. Az ügynökök még nem igazolták vissza az átvételt.",
+  "Tento rozhovor": "Ez a beszélgetés",
+  "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Nem sikerült megerősíteni, hogy az üzenetet elmentettük a kiválasztott címzetteknek.",
+  "Zoznam adresátov sa nepodarilo overiť.": "A címzettek listáját nem sikerült ellenőrizni.",
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Az üzenet mentve. Az előzményeket nem sikerült frissíteni."
 }

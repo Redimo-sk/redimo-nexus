@@ -27,7 +27,10 @@ function field(form, label, name, options) {
 async function request(path,data) {
   const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
   if(response.status===503) throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
-  if(response.status===409) throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409});
+  if(response.status===409){
+    const code=(await response.json().catch(()=>({}))).error;
+    throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409,code});
+  }
   if(!response.ok) throw Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.');
   return response.json();
 }
@@ -97,7 +100,7 @@ function openItem(id){
       history.replaceChildren();
       for(const msg of db.message.filter(m=>m.thread===id)){
         add(history,'p',msg.at+' UTC · CEO\n'+msg.body).dataset.userContent='';
-        displayChatFiles(history,msg);
+        displayLocalRecipients(history,msg);displayChatFiles(history,msg);
       }
     }
     paintMessages();

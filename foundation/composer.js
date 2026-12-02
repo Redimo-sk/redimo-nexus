@@ -111,19 +111,43 @@ function displayChatFiles(parent,row){
     displayReader(parent,file);
   }
 }
+function displayLocalRecipients(parent,row){
+  const keys=Array.isArray(row.recipients)?row.recipients:[];
+  if(!keys.length)return;
+  const line=add(parent,'p');line.className='nx-message-address';
+  add(line,'span','Adresát');line.append(' · ');
+  const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
+  add(line,'strong',keys.map(key=>names.get(key) || key).join(', ')).dataset.userContent='';
+  add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
+}
 function composeChat(form,thread,onSent){
   form.classList.add('nx-composer');
-  let recipient=null;
-  if(thread===db.first && db.onboarding){
-    const label=add(form,'label','Adresát');
-    recipient=add(label,'select');
-    const destinations=(db.l0_providers || []).map(slot=>[slot.provider_key,slot.selector_label]);
-    for(const [key,name] of [['','Tento rozhovor'],...destinations]){
-      const option=add(recipient,'option',name);option.value=key;
-    }
-  }
+  const head=add(form,'div');head.className='nx-compose-head';
+  const uid=crypto.randomUUID();
+  const label=add(head,'label','Správa');label.htmlFor='message-'+uid;
+  const holder=add(head,'div');holder.className='nx-address';
+  const addressLabel=add(holder,'span','Adresát');addressLabel.id='address-'+uid;
+  const toggle=button(holder,'',()=>setOpen(panel.hidden,true));
+  toggle.className='nx-address-toggle';toggle.setAttribute('aria-expanded','false');
+  const value=add(toggle,'span');value.id='address-value-'+uid;
+  const count=add(toggle,'strong');
+  toggle.setAttribute('aria-labelledby',addressLabel.id+' '+value.id);
+  const panel=add(form,'fieldset');panel.className='nx-address-panel';panel.hidden=true;
+  panel.id='recipients-'+uid;toggle.setAttribute('aria-controls',panel.id);
+  add(panel,'legend','Adresát');
+  const options=add(panel,'div');
+  const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
+  const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
+  unavailable.hidden=true;unavailable.setAttribute('role','status');
+  const reload=button(panel,'Obnoviť stav',()=>refreshMembers());reload.hidden=true;
+  const staleNotice=add(panel,'p','Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.');
+  staleNotice.hidden=true;staleNotice.setAttribute('role','status');
+  const reset=button(panel,'Použiť dostupný výber',()=>{
+    for(const key of chosen)if(!members.has(key))chosen.delete(key);
+    mustReview=false;draftId=null;paintSelection();toggle.focus();
+  });
   const row=add(form,'div');row.className='nx-compose-row';
-  const text=field(row,'Správa do tohto rozhovoru','body');
+  const text=add(row,'textarea');text.id=label.htmlFor;text.name='body';
   text.maxLength=12000;text.required=true;
   const actions=add(row,'div');actions.className='nx-compose-actions';
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
@@ -133,7 +157,7 @@ function composeChat(form,thread,onSent){
   const send=composerIcon(actions,'send','Odoslať správu','submit');
   const chips=add(form,'ul');chips.className='nx-file-list';chips.hidden=true;
   const feedback=add(form,'div');feedback.className='nx-compose-feedback';feedback.setAttribute('role','status');
-  let files=[],draftId=null,sending=false;
+  let files=[],draftId=null,pendingId=null,sending=false;
   function showFiles(){
     chips.replaceChildren();chips.hidden=!files.length;text.required=!files.length;
     for(const file of files){
@@ -142,14 +166,66 @@ function composeChat(form,thread,onSent){
       remove.setAttribute('aria-label','Odstrániť prílohu');remove.title=file.name;
     }
   }
-  function destination(){
-    const isDraft=!!recipient?.value;
-    const label=isDraft?'Uložiť koncept pre agenta':'Odoslať správu';
-    send.title=label;send.setAttribute('aria-label',label);
-    feedback.textContent=isDraft?'Koncept zostane v tomto Nexuse. Odoslanie agentovi čaká na schválené pravidlá ochrany údajov.':'';
-    draftId=null;
+  let members=new Map(), mustReview=false, lastRoster=null, refreshId=0, rosterUnknown=false;
+  const chosen=new Set();
+  function setOpen(value,opening=false){
+    panel.hidden=!value;toggle.setAttribute('aria-expanded',String(value));
+    if(value && opening)refreshMembers();
   }
-  if(recipient)recipient.onchange=destination;
+  function paintSelection(){
+    const names=[...chosen].map(key=>members.get(key) || key).join(', ');
+    toggle.classList.toggle('has-selection',chosen.size>0);
+    if(chosen.size){value.dataset.userContent='';value.textContent=names;}
+    else {delete value.dataset.userContent;value.textContent='Tento rozhovor';}
+    count.textContent=chosen.size?chosen.size+' / '+members.size:'';
+    count.setAttribute('aria-hidden','true');
+    toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
+    for(const box of options.querySelectorAll('input'))box.checked=chosen.has(box.value);
+    const stale=[...chosen].some(key=>!members.has(key));
+    unavailable.hidden=reload.hidden=!rosterUnknown;
+    options.hidden=rosterUnknown;
+    staleNotice.hidden=reset.hidden=rosterUnknown || !(mustReview || stale);
+    empty.hidden=rosterUnknown || members.size>0 || chosen.size>0 || mustReview;
+  }
+  function updateMembers(state){
+    const chat=state.item?.find(i=>i.kind==='chat' && i.id===thread);
+    const roster=Array.isArray(chat?.recipients)?chat.recipients:[];
+    const next=new Map(roster.filter(m=>m && typeof m.provider_key==='string' && typeof m.display_name==='string')
+      .map(m=>[m.provider_key,m.display_name]));
+    const key=JSON.stringify([...next]);
+    rosterUnknown=false;
+    if(key===lastRoster){paintSelection();return;}
+    const focused=options.contains(document.activeElement)?document.activeElement.value:null;
+    members=next;lastRoster=key;
+    if([...chosen].some(k=>!members.has(k)))mustReview=true;
+    options.replaceChildren();
+    for(const [key,name] of members){
+      const option=add(options,'label'), box=add(option,'input');box.type='checkbox';box.value=key;
+      add(option,'span',name).dataset.userContent='';
+      box.onchange=()=>{
+        if(box.checked)chosen.add(key);else chosen.delete(key);
+        draftId=null;paintSelection();
+      };
+    }
+    paintSelection();
+    if(focused) ([...options.querySelectorAll('input')].find(n=>n.value===focused) || toggle).focus({preventScroll:true});
+  }
+  async function refreshMembers(){
+    const seq=++refreshId;
+    try{
+      const state=await request('/state');
+      if(form.isConnected && seq===refreshId)updateMembers(state);
+    }catch{if(form.isConnected && seq===refreshId){rosterUnknown=true;paintSelection();}}
+  }
+  form.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && !panel.hidden){
+      e.preventDefault();e.stopPropagation();setOpen(false);toggle.focus();
+    }
+  });
+  form.addEventListener('focusout',e=>{
+    if(e.relatedTarget && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
+  });
+  updateMembers(db);
   clip.onclick=()=>picker.click();
   picker.onchange=()=>{
     const chosen=[...files,...picker.files];picker.value='';
@@ -163,31 +239,49 @@ function composeChat(form,thread,onSent){
   form.onsubmit=async event=>{
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
-    const target=recipient?.value;
+    const checkingPrior=pendingId!==null && pendingId===draftId;
+    if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || [...chosen].some(key=>!members.has(key)))){
+      setOpen(true);(rosterUnknown?reload:reset).focus();return;
+    }
+    const targets=[...chosen].sort();
     const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
-    if(recipient)recipient.disabled=true;
+    toggle.disabled=panel.disabled=true;
     sending=true;send.disabled=mic.disabled=clip.disabled=true;
     for(const b of chips.querySelectorAll('button'))b.disabled=true;
     feedback.textContent='';
     try{
-      const payload={thread,request_id:id,body};
-      if(target)payload.provider=target;else payload.action='message';
+      const payload={action:'message',thread,request_id:id,body,recipients:targets};
       if(selected.length)payload.attachments=await Promise.all(selected.map(async file=>({name:file.name,data:await composerBase64(file)})));
-      await request(target?'/agent-draft':'/change',payload);
+      pendingId=id;
+      const receipt=await request('/change',payload);
+      if(targets.length && (!receipt.message_id || receipt.id!==thread ||
+          receipt.delivery_state!=='local_receipt' || receipt.agent_received!==false ||
+          !Array.isArray(receipt.recipients) || JSON.stringify([...receipt.recipients].sort())!==JSON.stringify(targets))){
+        throw new Error('Zápis pre vybraných adresátov sa nepodarilo potvrdiť.');
+      }
       if(!form.isConnected)return;
       if(body===text.value)text.value='';
-      files=[];draftId=null;showFiles();
+      files=[];draftId=pendingId=null;showFiles();
       try{
         const state=await request('/state');
-        if(form.isConnected)onSent(state);
-      }catch{feedback.textContent=target?'Koncept sa uložil. Históriu sa nepodarilo obnoviť.':'Správa bola odoslaná. Históriu sa nepodarilo obnoviť.';}
-    }catch(e){if(form.isConnected)feedback.textContent=e.message;}
+        if(form.isConnected){updateMembers(state);onSent(state);
+          if(targets.length)feedback.textContent='Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.';
+        }
+      }catch{feedback.textContent='Správa je uložená. Históriu sa nepodarilo obnoviť.';}
+    }catch(e){
+      if(e.status===409)pendingId=null;
+      if(form.isConnected && e.code==='recipient_unavailable'){
+        mustReview=true;setOpen(true);await refreshMembers();paintSelection();
+        feedback.textContent='Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.';
+      }else if(form.isConnected)feedback.textContent=e.message;
+    }
     finally{
       sending=false;send.disabled=mic.disabled=clip.disabled=false;
-      if(recipient)recipient.disabled=false;
+      toggle.disabled=panel.disabled=false;
       for(const b of chips.querySelectorAll('button'))b.disabled=false;
     }
   };
+  return {updateMembers(state){++refreshId;updateMembers(state);}};
 }
 function validateChatFiles(files){
   if(files.length>3 || files.reduce((total,file)=>total+file.size,0)>1048576)return 'Najviac 3 prílohy, spolu 1 MiB.';

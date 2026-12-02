@@ -5,6 +5,7 @@ from l0_catalog import catalogue
 import json
 import os
 import pwd
+import subprocess
 import uuid
 from contextlib import contextmanager
 from message_uploads import attach_metadata, message_input
@@ -21,7 +22,29 @@ def require_active_owner(cur):
         raise InactiveOwner()
 
 
+def connected_recipients(slots):
+    # Read the same account/method predicate that gates the approved first task.
+    from onboarding import Onboarding
+    connected = set()
+    for slot in slots:
+        key = slot["provider_key"]
+        for method in slot["access"].get("methods", ()):
+            mode = method.get("nexus_mode")
+            if mode not in slot["modes"]:
+                continue
+            try:
+                if Onboarding.ready(key, mode, method["id"]):
+                    connected.add(key)
+                    break
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                continue
+    return connected
+
+
 class DatabaseUnavailable(Exception):
+    pass
+
+class RecipientUnavailable(Exception):
     pass
 
 class RequestConflict(Exception):
@@ -58,12 +81,14 @@ class OwnerStore:
             if err.args and err.args[0] == 1644:
                 if err.args[1] in ('setup_step_required','setup_migration_required','provider_not_selected'):
                     raise SetupConflict(err.args[1]) from None
+                if err.args[1] == "recipient_unavailable":
+                    raise RecipientUnavailable from None
                 if err.args[1] == "request_conflict":
                     raise RequestConflict from None
                 raise ValueError("Neplatná požiadavka") from None
             raise DatabaseUnavailable from None
 
-    def state(self):
+    def state(self, participants=False):
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")
             rows = cur.fetchall()
@@ -80,12 +105,27 @@ class OwnerStore:
             cur.execute("SELECT id,message_id,name,size,body_omitted FROM owner_console_uploads ORDER BY message_id,position")
             attach_metadata(messages,cur.fetchall())
             slots = catalogue(cur)
+            members = {}
+            receipts = {}
+            if participants:
+                cur.execute("SELECT thread_id,provider_key,display_name FROM owner_console_thread_members ORDER BY thread_id,provider_key")
+                rows_by_thread = cur.fetchall()
+                eligible = {entry["provider_key"] for entry in rows_by_thread}
+                connected = connected_recipients([slot for slot in slots if slot["provider_key"] in eligible])
+                for entry in rows_by_thread:
+                    if entry["provider_key"] in connected:
+                        members.setdefault(entry["thread_id"], []).append(
+                            {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
+                cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
+                for row in cur.fetchall():
+                    receipts.setdefault(row["message_id"], []).append(row["provider_key"])
         for msg in messages:
+            msg["recipients"] = receipts.get(msg["id"], [])
             msg["at"] = msg["at"].isoformat(sep=" ")
         return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
-                         "project":r["project_name"] is not None} for r in rows],
+                         "recipients":members.get(r["id"],[]),"project":r["project_name"] is not None} for r in rows],
                 "message":messages,"link":[],"subscription":[]}
 
     def attachment(self, ident):
@@ -108,6 +148,28 @@ class OwnerStore:
             cur.execute("CALL owner_save_local_agent_draft(%s,%s,%s,%s,%s)",(dest,rid,body,files,provider))
             mid = cur.fetchone()["message_id"]
         return {"message_id":mid,"provider":provider,"delivery_state":"local_draft","agent_received":False}
+
+    def post_addressed(self, data):
+        if set(data)-{"action","request_id","thread","body","attachments","recipients"} or data.get("action")!="message":
+            raise ValueError("invalid_message")
+        targets = data["recipients"]
+        dest = data["thread"]
+        if (type(dest) is not int or not 1<=dest<=4294967295 or not isinstance(targets,list) or len(targets)>3
+                or any(not isinstance(key,str) or not key.isascii() or not key.isalnum() or len(key)>16 for key in targets)
+                or len(set(targets))!=len(targets)):
+            raise ValueError("invalid_recipients")
+        rid = str(uuid.UUID(data["request_id"]))
+        body, _ = message_input(data)
+        files = json.dumps(data.get("attachments",[]),ensure_ascii=False,separators=(",",":"))
+        with self.cursor() as cur:
+            require_active_owner(cur)
+            slots = [slot for slot in catalogue(cur) if slot["provider_key"] in targets] if targets else []
+            online = sorted(connected_recipients(slots))
+            cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
+                        (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))
+            mid = cur.fetchone()["message_id"]
+        return {"id":dest,"message_id":mid,"recipients":sorted(targets),
+                "delivery_state":"local_receipt" if targets else "thread_local","agent_received":False}
 
     def change(self, data):
         rid = str(uuid.UUID(data["request_id"]))

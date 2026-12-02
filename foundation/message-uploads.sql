@@ -8,6 +8,11 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_messages AS
     SELECT m.id,m.thread_id,m.body,m.submitted_at,p.provider_key AS draft_for
     FROM owner_message m JOIN owner_console_threads t ON t.id=m.thread_id
     LEFT JOIN provider p ON p.id=m.draft_provider_id;
+CREATE TABLE IF NOT EXISTS owner_message_recipient (
+    message_id BIGINT UNSIGNED NOT NULL REFERENCES owner_message(id),
+    provider_id BIGINT UNSIGNED NOT NULL REFERENCES provider(id),
+    PRIMARY KEY (message_id,provider_id)
+) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS owner_message_upload (
     id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
     message_id BIGINT UNSIGNED NOT NULL REFERENCES owner_message(id),
@@ -25,11 +30,14 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_download AS
 
 DELIMITER //
 CREATE OR REPLACE PROCEDURE owner_store_message(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,IN files MEDIUMTEXT,
-                                               IN draft_slot VARCHAR(16),OUT stored_id BIGINT UNSIGNED)
+                                               IN draft_slot VARCHAR(16),IN targets TEXT,IN online_slots TEXT,OUT stored_id BIGINT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
     DECLARE who,mid,recipient,previous_recipient BIGINT UNSIGNED;
     DECLARE target,previous_thread INT UNSIGNED;
+    DECLARE project_scope BIGINT UNSIGNED;
+    DECLARE k,locked,valid_count INT DEFAULT 0;
+    DECLARE slot_name VARCHAR(40);
     DECLARE previous_body TEXT;
     DECLARE i,n,total INT UNSIGNED DEFAULT 0;
     DECLARE entry JSON;
@@ -41,6 +49,13 @@ BEGIN
     START TRANSACTION;
     -- Serialize request IDs across all of this owner's threads, including a
     -- same-ID race specifying two different destinations.
+    IF JSON_VALID(targets)<>1 OR targets IS NULL OR JSON_TYPE(targets)<>'ARRAY' OR JSON_LENGTH(targets)>3
+       OR JSON_VALID(online_slots)<>1 OR online_slots IS NULL OR JSON_TYPE(online_slots)<>'ARRAY' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+    END IF;
+    IF JSON_LENGTH(targets)>0 THEN
+        SELECT singleton INTO locked FROM owner_setup_lock WHERE singleton=1 FOR UPDATE;
+    END IF;
     SELECT id INTO who FROM person WHERE person_key='foundation-owner' AND is_active=1 FOR UPDATE;
     SELECT id INTO target FROM owner_console_threads WHERE id=dest FOR UPDATE;
     IF who IS NULL OR target IS NULL OR rid IS NULL OR BINARY rid NOT REGEXP '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
@@ -62,7 +77,7 @@ BEGIN
     SET existed=mid IS NOT NULL;
     IF existed THEN
         SELECT COALESCE(MAX(body_omitted),0) INTO omitted FROM owner_message_upload WHERE message_id=mid;
-        IF NOT (previous_recipient <=> recipient) OR previous_thread<>dest OR BINARY IF(omitted,'',previous_body)<>BINARY content
+        IF JSON_LENGTH(targets)<>(SELECT COUNT(*) FROM owner_message_recipient WHERE message_id=mid) OR NOT (previous_recipient <=> recipient) OR previous_thread<>dest OR BINARY IF(omitted,'',previous_body)<>BINARY content
            OR n<>(SELECT COUNT(*) FROM owner_message_upload WHERE message_id=mid) THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
         END IF;
@@ -72,6 +87,43 @@ BEGIN
             VALUES(dest,rid,IF(content='',CONVERT(0xEFBFBC USING utf8mb4),content),recipient);
         SET mid=LAST_INSERT_ID();
     END IF;
+    WHILE k<JSON_LENGTH(targets) DO
+        IF JSON_TYPE(JSON_EXTRACT(targets,CONCAT('$[',k,']')))<>'STRING' THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+        END IF;
+        SET slot_name=JSON_UNQUOTE(JSON_EXTRACT(targets,CONCAT('$[',k,']')));
+        IF NOT (BINARY slot_name REGEXP '^[a-z][a-z0-9_]{0,15}$') THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+        END IF;
+        IF k>0 AND
+          (BINARY slot_name=BINARY JSON_UNQUOTE(JSON_EXTRACT(targets,'$[0]')) OR
+           (k=2 AND BINARY slot_name=BINARY JSON_UNQUOTE(JSON_EXTRACT(targets,'$[1]')))) THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
+        END IF;
+        IF existed THEN
+            IF NOT EXISTS (SELECT 1 FROM owner_message_recipient r JOIN provider p ON p.id=r.provider_id
+                           WHERE r.message_id=mid AND BINARY p.provider_key=BINARY slot_name) THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
+            END IF;
+        ELSE
+            SELECT project_id INTO project_scope FROM owner_thread WHERE id=dest LOCK IN SHARE MODE;
+            IF project_scope IS NOT NULL THEN
+                -- Lock the actual membership, identity and seat until this receipt commits.
+                SELECT COUNT(*) INTO valid_count FROM owner_project_manager_members pm
+                  JOIN provider p ON p.id=pm.provider_id AND BINARY p.provider_key=BINARY slot_name
+                  WHERE pm.thread_id=dest LOCK IN SHARE MODE;
+                IF valid_count=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='recipient_unavailable'; END IF;
+            END IF;
+            SELECT COUNT(*) INTO valid_count FROM owner_console_thread_members
+              WHERE thread_id=dest AND BINARY provider_key=BINARY slot_name LOCK IN SHARE MODE;
+            IF valid_count<>1 OR JSON_CONTAINS(online_slots,JSON_QUOTE(slot_name))<>1 THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='recipient_unavailable';
+            END IF;
+            INSERT INTO owner_message_recipient(message_id,provider_id)
+            SELECT mid,p.id FROM provider p WHERE BINARY p.provider_key=BINARY slot_name;
+        END IF;
+        SET k=k+1;
+    END WHILE;
     WHILE i<n DO
         SET entry=JSON_EXTRACT(files,CONCAT('$[',i,']'));
         IF JSON_TYPE(entry)<>'OBJECT' OR JSON_LENGTH(entry)<>2 OR
@@ -111,7 +163,7 @@ CREATE OR REPLACE PROCEDURE owner_post_files(IN dest INT UNSIGNED,IN rid CHAR(36
 SQL SECURITY DEFINER
 BEGIN
     DECLARE mid BIGINT UNSIGNED;
-    CALL owner_store_message(dest,rid,content,files,NULL,mid);
+    CALL owner_store_message(dest,rid,content,files,NULL,'[]','[]',mid);
 END//
 CREATE OR REPLACE PROCEDURE owner_save_local_agent_draft(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,
                                                         IN files MEDIUMTEXT,IN draft_slot VARCHAR(16))
@@ -119,7 +171,15 @@ SQL SECURITY DEFINER
 BEGIN
     DECLARE mid BIGINT UNSIGNED;
     IF draft_slot IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request'; END IF;
-    CALL owner_store_message(dest,rid,content,files,draft_slot,mid);
+    CALL owner_store_message(dest,rid,content,files,draft_slot,'[]','[]',mid);
+    SELECT mid AS message_id;
+END//
+CREATE OR REPLACE PROCEDURE owner_post_addressed(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,IN files MEDIUMTEXT,
+                                               IN targets TEXT,IN online_slots TEXT)
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE mid BIGINT UNSIGNED;
+    CALL owner_store_message(dest,rid,content,files,NULL,targets,online_slots,mid);
     SELECT mid AS message_id;
 END//
 CREATE OR REPLACE PROCEDURE owner_post(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT)
@@ -133,3 +193,4 @@ GRANT SELECT ON nexus.owner_console_download TO nexus_owner_console;
 GRANT EXECUTE ON PROCEDURE nexus.owner_save_local_agent_draft TO nexus_owner_console;
 GRANT EXECUTE ON PROCEDURE nexus.owner_post_files TO nexus_owner_console;
 GRANT EXECUTE ON PROCEDURE nexus.owner_post TO nexus_owner_console;
+GRANT EXECUTE ON PROCEDURE nexus.owner_post_addressed TO nexus_owner_console;

@@ -336,5 +336,15 @@
   "Pripojiť členský kľúč a overiť model": "ربط مفتاح العضوية والتحقق من النموذج",
   "Vyžiadaj si odkaz a jednorazový kód. Prihlásenie potom potvrď na stránke poskytovateľa.": "اطلب رابط تسجيل الدخول ورمزًا يُستخدم مرة واحدة، ثم أكّد تسجيل الدخول على صفحة مقدّم الخدمة.",
   "Pripojenie zatiaľ nie je dostupné.": "الاتصال غير متاح بعد.",
-  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "يستخدم Nexus حزمة تطوير Cerebras الرسمية للغة Python مع فوترة منفصلة لاستخدام واجهة API. لاشتراكات Cerebras Code إجراءات مستقلة."
+  "Nexus používa oficiálne Python SDK Cerebras s vlastnou API fakturáciou. Predplatné Cerebras Code má samostatný postup.": "يستخدم Nexus حزمة تطوير Cerebras الرسمية للغة Python مع فوترة منفصلة لاستخدام واجهة API. لاشتراكات Cerebras Code إجراءات مستقلة.",
+  "Vybrať adresátov": "اختيار المستلمين",
+  "Správa bez priameho adresáta": "رسالة بلا مستلم مباشر",
+  "Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.": "تغيّر اختيار المستلمين. راجعه قبل الإرسال.",
+  "Použiť dostupný výber": "استخدام التحديد المتاح",
+  "Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.": "لا يوجد مستلمون متاحون في هذه المحادثة. ستُحفظ الرسالة فيها.",
+  "Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.": "حُفظت الرسالة في المحادثة. لم يؤكد الوكلاء استلامها بعد.",
+  "Tento rozhovor": "هذه المحادثة",
+  "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "تعذّر تأكيد حفظ الرسالة للمستلمين المحددين.",
+  "Zoznam adresátov sa nepodarilo overiť.": "تعذّر التحقق من قائمة المستلمين.",
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "حُفظت الرسالة. تعذّر تحديث السجل."
 }

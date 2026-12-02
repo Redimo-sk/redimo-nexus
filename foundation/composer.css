@@ -7,13 +7,29 @@
 .nx-compose-row {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
 }
-.nx-compose-row > label {
-  display:grid;grid-template-rows:subgrid;grid-row:1 / span 2;grid-column:1;min-width:0;
-}
-[dir=rtl] .nx-compose-row {grid-template-columns:auto minmax(0,1fr);}
-[dir=rtl] .nx-compose-row > label {grid-column:2;}
-[dir=rtl] .nx-compose-actions {grid-column:1;}
-.nx-compose-actions {grid-row:2;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
+.nx-compose-head {display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-inline-size:0;}
+#content .nx-compose-head > label {margin:0;min-inline-size:0;font-weight:600;}
+.nx-compose-head .nx-address {margin-inline-start:auto;min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
+.nx-address-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0;}
+.nx-address-toggle > strong {display:none;white-space:nowrap;}
+.nx-address-toggle::after {flex:none;}
+#content .nx-compose-head .nx-address-toggle {display:inline-flex;align-items:center;gap:.35rem;min-height:44px;
+  max-inline-size:100%;margin:0;padding:.3rem .6rem;font:inherit;}
+.nx-address-toggle::after {content:"";width:.42em;height:.42em;border:solid currentColor;
+  border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-inline:.2em;align-self:center;}
+.nx-address-toggle[aria-expanded=true]::after {transform:rotate(225deg);}
+.nx-address-toggle strong:empty {display:none;}
+#content .nx-address-panel {box-sizing:border-box;min-inline-size:0;max-inline-size:100%;margin:0;padding:.3rem .5rem;
+  border:1px solid var(--line);border-radius:.5rem;}
+#content .nx-composer [hidden] {display:none!important;}
+#content .nx-address-panel legend {padding:0 .25rem;}
+.nx-address-panel > div {display:flex;gap:.15rem .65rem;flex-wrap:wrap;}
+#content .nx-address-panel label {display:inline-flex;gap:.4rem;align-items:center;min-height:44px;
+  max-inline-size:100%;margin:0;overflow-wrap:anywhere;cursor:pointer;}
+#content .nx-address-panel input[type=checkbox] {width:1.05rem;height:1.05rem;min-height:0;margin:0;}
+#content .nx-address-panel button {max-width:100%;white-space:normal;}
+.nx-compose-row > textarea {grid-column:1;grid-row:1;min-inline-size:0;width:100%;box-sizing:border-box;}
+.nx-compose-actions {grid-row:1;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
 html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {
   display:grid;place-items:center;flex:none;margin:0;padding:0;
   width:44px;height:44px;min-height:44px;border:1px solid transparent;border-radius:50%;
@@ -32,9 +48,11 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
 /* Keep space for a readable 18-character draft beside three touch targets. */
 @container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-compose-row > label,[dir=rtl] .nx-compose-row > label {grid-column:1/-1;}
-  .nx-compose-actions,[dir=rtl] .nx-compose-actions {
-    grid-column:1/-1;grid-row:3;justify-content:center;
+  .nx-address-toggle.has-selection > span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+  .nx-address-toggle.has-selection > strong {display:inline;}
+  .nx-compose-row > textarea {grid-column:1/-1;}
+  .nx-compose-actions {
+    grid-column:1/-1;grid-row:2;justify-content:center;
   }
 }
 @media (forced-colors:active) {
