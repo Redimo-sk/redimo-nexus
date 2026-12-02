@@ -333,11 +333,11 @@
     this.vstupy = []; this.E = 0; this.Evyhl = 0;
     this.x = 0.5; this.y = 0.5; this.draha = 0; this.dx = 0; this.dy = 0; this.rol = 0; this.okno = 0; this.rychlost = 0;
     this.idx = 6; this.poslMel = -999; this.poslHlas = -999; this.fraza = []; this.motiv = v.motiv || null; this.zvoniace = [];
-    this.kliky = []; this.poslRozklad = -999; this.plan = {}; this.ozvenaId = 0; this.ozvenaDo = -999; this.rad = 0; this.opak = 0;
+    this.akcenty = Object.create(null); this.poslednyUkon = Object.create(null); this.plan = {}; this.ozvenaId = 0; this.ozvenaDo = -999; this.rad = 0; this.opak = 0;
     this.akordNazov = 'D'; this.akord = AKORDY.D; this.cyklus = K ? CYKLY[0][((K / 128) | 0) % 2] : CYKLY[0][0];
     this.dalsiVtak = tZ + 5 + 6 * this.rnd();
     this.pocet = { pohyb: 0, rol: 0, klik: 0, ozvena: 0, pokoj: 0, klaves: 0, navigacia: 0 };
-    this.akcentPrvku = null; this.cakaKlaves = false; this.cakaNavigacia = false; this.poslKlaves = -8;
+    this.cakaNavigacia = false;
     void self;
   }
 
@@ -559,15 +559,10 @@
         this.E = Math.min(1, this.E + 0.9 * e.d);
       } else if (e.k === 'r') {
         this.rol += e.d; this.okno += Math.abs(e.d) * 0.5; this.E = Math.min(1, this.E + 0.45 * Math.abs(e.d));
-      } else if (e.k === 'k') {
-        this.kliky.push(e); this.x = e.x; this.y = e.y; this.E = Math.min(1, this.E + 0.12);
-      } else if (e.k === 'h' || e.k === 'o') {
-        if (this.akcentPrvku !== 'o') this.akcentPrvku = e.k;
       } else if (e.k === 'n') {
         this.cakaNavigacia = true;
-      } else {
-        this.cakaKlaves = true;
-        this.E = Math.min(1, this.E + 0.025);
+      } else if (e.k === 'k' || e.k === 'z' || e.k === 'h' || e.k === 'o') {
+        this._pridajAkcent(e);
       }
     }
     if (i) q.splice(0, i);
@@ -609,25 +604,63 @@
     }
   };
 
-  // kliknutie alebo ťuknutie: tri tóny akordu na gitare, jeden po druhom
-  Stroj.prototype._kliky = function (s, t) {
-    var q = this.kliky; if (!q.length) return;
-    if (s - this.poslRozklad < 8) { if (q.length > 1) this.kliky = [q[q.length - 1]]; return; }
-    var k = q[q.length - 1]; this.kliky = [];
-    var g = this.akord.gitara, zac = medzi(Math.round((1 - k.y) * (g.length - 3)), 0, g.length - 3);
-    var pan = medzi((k.x - 0.5) * 1.0, -0.6, 0.6), sily = [0.44, 0.33, 0.35];
-    for (var i = 0; i < 3; i++) this._naplanuj(s + i, { n: 'gitara', gpoz: zac + i, sila: sily[i], pan: pan, dozvuk: 0.3, zdroj: i === 0 ? 'klik' : 'rozklad' }, s, t);
-    this.poslRozklad = s;
+  // Within 55 ms the same instrument blends attacks into a single accent.
+  // Normal typing keeps its timing. Bursts contribute pitch and articulation
+  // without leaving a queue of notes after the user's hands have stopped.
+  var OKNO_AKCENTU = .055;
+  Stroj.prototype._pridajAkcent = function (e) {
+    var k = e.k, a = this.akcenty[k];
+    if (a && e.t - a.t >= OKNO_AKCENTU) this._zahrajAkcent(k);
+    a = this.akcenty[k];
+    if (!a) a = this.akcenty[k] = {t:e.t, pocet:0, farba:0, x:0, y:0};
+    a.pocet++;
+    a.farba = (a.farba + (e.farba || 0)) % 997;
+    a.x += Number.isFinite(e.x) ? e.x : .5;
+    a.y += Number.isFinite(e.y) ? e.y : .5;
+    this.E = Math.min(1, this.E + (k === 'k' ? .12 : .035));
+  };
+  Stroj.prototype._zahrajAkcent = function (k) {
+    var a = this.akcenty[k], pred = this.poslednyUkon[k];
+    delete this.akcenty[k];
+    if (!this.offline && this.ctx.currentTime - a.t > .45) return; // After suspension, never replay a burst of old attacks.
+    this.poslednyUkon[k] = a.t;
+    var tempo = pred == null ? 0 : medzi(1 - (a.t - pred) / .55, 0, 1);
+    var t = Math.max(a.t + OKNO_AKCENTU, this.ctx.currentTime);
+    var pan = (a.x / a.pocet - .5) * .85;
+    var zhluk = Math.min(1, (a.pocet - 1) / 4);
+    var sila = (1 - .18 * tempo) * (1 + .12 * zhluk);
+    if (k === 'z') {
+      var idx = 2 + (a.farba % 8) + Math.round(2 * tempo);
+      this._zPlanu({n:'klavir', mel:true, idx:idx, sila:(.29 + .012 * (a.farba % 5)) * sila,
+        pan:((a.farba % 11) - 5) * .045, dozvuk:.27 - .13 * tempo, zdroj:'klaves'}, this.s, t);
+    } else {
+      var g = this.akord.gitara;
+      var poz = k === 'k' ? Math.round((1 - a.y / a.pocet) * (g.length - 3)) : 1;
+      poz = (poz + a.farba % 3 + Math.round(tempo)) % g.length;
+      var zdroj = k === 'k' ? 'klik' : k === 'h' ? 'prvok' : 'ponuka';
+      this._zPlanu({n:'gitara', gpoz:poz, sila:(k === 'h' ? .20 : .39) * sila,
+        pan:pan, dozvuk:.23 - .09 * tempo, zdroj:zdroj}, this.s, t);
+      if (k === 'k' && tempo < .32) {
+        this._zPlanu({n:'gitara', gpoz:(poz+1) % g.length, sila:.24, pan:pan, dozvuk:.25,
+          zdroj:'rozklad'}, this.s, t + S16 / 2);
+      }
+    }
+    this.poslHlas = this.s;
+  };
+  Stroj.prototype._dokoncAkcenty = function (t) {
+    for (var k in this.akcenty) {
+      if (t - this.akcenty[k].t >= OKNO_AKCENTU) this._zahrajAkcent(k);
+    }
   };
 
   // pohyb a skrolovanie: melódia klavíra
   Stroj.prototype._melodia = function (s, t) {
     var od = s - this.poslMel, rychlo = this.rychlost > 0.45, zdroj = null;
-    if (Math.abs(this.rol) >= 0.07) zdroj = 'rol'; else if (this.draha >= 0.035) zdroj = 'pohyb';
+    if (Math.abs(this.rol) >= 0.012) zdroj = 'rol'; else if (this.draha >= 0.007) zdroj = 'pohyb';
     if (!zdroj) return false;
     if (od < 16) {                                  // uprostred frázy: pomalý pohyb hrá na doby, rýchly aj na osminy
-      if (od < (rychlo ? 2 : 4)) return false;
-      if (!rychlo && s % 4 !== 0) return false;
+      if (od < (rychlo ? 1 : 2)) return false;
+      if (!rychlo && s % 2 !== 0) return false;
       if (this.rad >= 6 && od === 2) { this.rad = 0; return false; }      // nádych po šiestich osminách za sebou
     }
     var krok;
@@ -713,30 +746,18 @@
       }
     }
     this._priroda(s, t);
-    this._kliky(s, t);
-    // A view change has a two-note harp answer. Typing adds a gentle piano accent
-    // at most once per beat. Only the fact of input reaches the score.
-    if (this.akcentPrvku && !this.cakaNavigacia && !this.kliky.length) {
-      var otvorenie = this.akcentPrvku === 'o';
-      this._naplanuj(s, {n:'gitara', gpoz:otvorenie ? 3 : 2, sila:otvorenie ? .32 : .19,
-        pan:0, dozvuk:.22, zdroj:otvorenie ? 'ponuka' : 'prvok'}, s, t);
-    }
-    this.akcentPrvku = null;
+    this._dokoncAkcenty(t);
     if (this.cakaNavigacia) {
       this.cakaNavigacia = false;
       this._naplanuj(s, {n:'gitara', gpoz:1, sila:.38, pan:-.15, dozvuk:.3, zdroj:'navigacia'}, s, t);
       this._naplanuj(s+2, {n:'gitara', gpoz:3, sila:.30, pan:.15, dozvuk:.3, zdroj:'navigacia'}, s, t);
     }
-    if (this.cakaKlaves && s-this.poslKlaves>=4) {
-      this.cakaKlaves = false; this.poslKlaves = s;
-      this._naplanuj(s, {n:'klavir', mel:true, idx:this.idx, stabil:true, sila:.26, pan:0, dozvuk:.3, zdroj:'klaves'}, s, t);
-    }
     var p = this.plan[s];
     if (p) { delete this.plan[s]; for (var i = 0; i < p.length; i++) this._zPlanu(p[i], s, t); }
     if (s % 2 === 0) {
       this.rychlost = 0.5 * this.rychlost + 0.5 * (this.okno / (2 * S16)); this.okno = 0;
-      if (!this._melodia(s, t)) { this._koniecFrazy(s, t); this._pokoj(s, t); }
     }
+    if (!this._melodia(s, t)) { this._koniecFrazy(s, t); this._pokoj(s, t); }
   };
   // Veľký sklz času (dlhé uspatie, prerušenie, zaseknutá karta): zmeškané kroky sa nedobiehajú po jednom (stovky tisíc priechodov a tisíce zmien akordu
   // s tvorbou uzlov). Skočí sa priamo na aktuálny krok zarovnaný na hranicu akordu (násobok 32), starý plán a kliky sa zahodia a postaví sa len aktuálny akord.
@@ -746,7 +767,7 @@
     if (!(s > this.s)) return;
     n = s - this.s;
     this._spracujVstupy(this.t0 + s * S16);
-    this.plan = {}; this.kliky = []; this.draha = 0; this.rol = 0; this.dx = 0; this.dy = 0; this.okno = 0;
+    this.plan = {}; this.akcenty = Object.create(null); this.draha = 0; this.rol = 0; this.dx = 0; this.dy = 0; this.okno = 0;
     this.E *= Math.pow(UBYTOK, n); this.Evyhl *= Math.pow(0.94, n);        // činnosť návštevníka za ten čas vyprchala
     this.s = s; this.potrebujeAkord = true;
   };
@@ -757,7 +778,7 @@
       var s = this.s, tS = this.t0 + s * S16;
       if (!this.offline && tS < cas - 0.3) {          // zmeškané kroky (uspatá karta) sa nedobiehajú zvukom
         this._spracujVstupy(tS); if (s % 32 === 0 || this.potrebujeAkord) { this.potrebujeAkord = false; this._novyAkord(s, cas); } delete this.plan[s];
-        this.draha = 0; this.rol = 0; this.kliky = [];
+        this.draha = 0; this.rol = 0; this.akcenty = Object.create(null);
       } else this._krok(s, tS);
       this.s++;
     }
@@ -861,7 +882,7 @@
         krok: stroj ? stroj.s : 0, semienko: semienkoHry, kontext: ctx ? ctx.state : null };      // krok a semienko slúžia na nadviazanie po obnove stránky (pozri start)
     }
     function oznam() { var p = posluchaci.slice(); for (var i = 0; i < p.length; i++) { try { p[i](stav()); } catch (e) {} } }      // kópia: poslucháč sa smie počas oznámenia odhlásiť
-    function tik() { if (!stroj || !hra) return; stroj.pripravKrok(5); if (stroj.cakaBanku) return; stroj.posun(ctx.currentTime, document.hidden); }
+    function tik() { if (!stroj || !hra) return; stroj.pripravKrok(5); if (stroj.cakaBanku) return; stroj._spracujVstupy(ctx.currentTime); stroj._dokoncAkcenty(ctx.currentTime); stroj.posun(ctx.currentTime, document.hidden); }
     function cas() { return ctx ? ctx.currentTime : 0; }
     // Obnoví kontext (resume) a sleduje výsledok; rozhoduje len posledné volanie. Zamietnutie alebo zatvorený kontext = nehrá (hra = false, chce = false).
     // Prerušený kontext (iOS: hovor, Siri) = nehrá, ale návštevník hudbu stále chce, takže sa pri návrate na kartu (visibilitychange) skúsi obnoviť znova.
@@ -912,7 +933,7 @@
     function stop() {
       chce = false;
       if (!ctx || !hra) return;
-      hra = false; var t = ctx.currentTime;
+      hra = false; stroj.akcenty = Object.create(null); stroj.vstupy.length = 0; var t = ctx.currentTime;
       stroj.vystup.gain.cancelScheduledValues(t); stroj.vystup.gain.setTargetAtTime(0, t, 0.12);
       setTimeout(function () { if (!hra && ctx && !znicene) { try { nechaj(ctx.suspend()); } catch (e) {} } }, 700);
       oznam();
@@ -931,31 +952,43 @@
       if (!p) return;
       if (px != null) {
         var d = Math.sqrt((e.clientX - px) * (e.clientX - px) + (e.clientY - py) * (e.clientY - py)) / Math.sqrt(p.w * p.w + p.h * p.h);
-        if (d > 0 && d < 0.5) stroj.pohyb(p.x, p.y, d, cas());
+        if (d > 0) stroj.pohyb(p.x, p.y, Math.min(d, .5), cas());
       }
       px = e.clientX; py = e.clientY;
     }
     var cielPrvku = 'a[href],button,summary,select,[role="button"],[role="tab"],[role="menuitem"],[aria-expanded]';
     var tichePrvky = 'redimo-hudba,audio,[data-ziva-ticho],:disabled,[aria-disabled="true"]';
-    var poslednyPrvok = -Infinity, poslednaPonuka = -Infinity;
+    // Only a musical bucket reaches the score. No typed strings are retained.
+    function farbaZnaku(text) {
+      var h = 0;
+      for (var znak of text) h = (h * 31 + znak.codePointAt(0)) % 997;
+      return h;
+    }
+    function farbaPrvku(el) {
+      if (!el) return 0;
+      var ix = 0, pred = el;
+      while (ix < 12 && (pred = pred.previousElementSibling)) ix++;
+      return farbaZnaku(el.localName + (el.getAttribute('role') || '')) + ix;
+    }
     function naPrvok(e) {
       if (!stroj || !hra || e.pointerType === 'touch' || e.buttons) return;
       var prvok = e.target.closest && e.target.closest(cielPrvku);
       if (!prvok || prvok.closest(tichePrvky) || (e.relatedTarget instanceof Node && prvok.contains(e.relatedTarget))) return;
       var t = cas();
-      if (t - poslednyPrvok < .9) return;
-      poslednyPrvok = t;
-      stroj._vstup({t:t,k:'h'});
+      stroj._vstup({t:t,k:'h',farba:farbaPrvku(prvok)});
     }
     function naPonuku(e) {
       if (!stroj || !hra || !e.target.matches || e.target.closest(tichePrvky)) return;
-      if (e.type === 'toggle' && !e.target.matches('details[open]')) return;
+      if (e.type === 'toggle' && !e.target.matches('details')) return;
       if (e.type === 'change' && !e.target.matches('select')) return;
-      if (e.type === 'click' && !e.target.closest('[aria-expanded]')) return;
+      if (e.type === 'click' && !e.target.closest('[aria-expanded]')) {
+        // Keyboard/assistive activation has no pointerdown.
+        if (e.detail === 0 && e.target.closest(cielPrvku) && !e.target.closest('summary,select'))
+          stroj._vstup({t:cas(),k:'k',farba:farbaPrvku(e.target.closest(cielPrvku))});
+        return;
+      }
       var t = cas();
-      if (t - poslednaPonuka < .55) return;
-      poslednaPonuka = poslednyPrvok = t;
-      stroj._vstup({t:t,k:'o'});
+      stroj._vstup({t:t,k:'o',farba:farbaPrvku(e.target.closest(cielPrvku)) + (e.target.selectedIndex || 0) + (e.target.open ? 2 : 0)});
     }
     function naDole(e) {
       if (!stroj || !hra) return;
@@ -963,15 +996,17 @@
       var p = poloha(e);
       if (!p) return;
       px = e.clientX; py = e.clientY;
-      stroj.klik(p.x, p.y, cas());
+      stroj._vstup({k:'k', t:cas(), x:p.x, y:p.y, farba:farbaPrvku(e.target.closest && e.target.closest(cielPrvku))});
     }
     function naRol(e) {
       var element = e.target === document || e.target === G ? document.scrollingElement : e.target;
       if (!element || !Number.isFinite(element.scrollTop)) return;
-      var y = element.scrollTop, posledne = pozicieRolovania.get(element);
-      pozicieRolovania.set(element, y);
+      var y = element.scrollTop, x = element.scrollLeft || 0, posledne = pozicieRolovania.get(element);
+      pozicieRolovania.set(element, {x:x, y:y});
       if (stroj && hra) {
-        var d = (y - (posledne == null ? 0 : posledne)) / Math.max(1, element.clientHeight);
+        var dy = (y - (posledne ? posledne.y : 0)) / Math.max(1, element.clientHeight);
+        var dx = (x - (posledne ? posledne.x : 0)) / Math.max(1, element.clientWidth);
+        var d = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
         if (d) stroj.rolovanie(medzi(d, -1, 1), cas());
       }
     }
@@ -986,8 +1021,45 @@
       var d = e.deltaY * (e.deltaMode===1 ? 16 : e.deltaMode===2 ? vyska : 1) / vyska;
       if (d) stroj.rolovanie(medzi(d, -.5, .5), cas());
     }
+    var editory = 'input,textarea,[contenteditable]:not([contenteditable="false"])';
+    var sukromne = 'input[type=password],[autocomplete*="one-time-code"],[autocomplete*="cc-"],[data-ziva-sukromne]';
+    function klavesovyAkcent(e, znak) {
+      if (!stroj || !hra || e.target.closest && e.target.closest(tichePrvky)) return;
+      var farba = e.target.closest && e.target.closest(sukromne) ? 4 : farbaZnaku(znak);
+      stroj._vstup({t:cas(), k:'z', farba:farba});
+    }
+    var poslednyPrikaz = null;
     function naKlaves(e) {
-      if (stroj && hra && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) stroj.klaves(cas());
+      if (!stroj || !hra || e.isComposing || e.key === 'Process' || e.key === 'Dead') return;
+      var editor = e.target.matches && (e.target.matches(editory) || e.target.isContentEditable);
+      // Editable characters arrive through input, including virtual keyboards.
+      if (editor && e.key.length === 1 && ((!e.metaKey && !e.ctrlKey) || e.getModifierState('AltGraph'))) return;
+      if (editor && ['Backspace','Delete','Enter'].includes(e.key)) {
+        poslednyPrikaz = {el:e.target, t:e.timeStamp, key:e.key};
+      }
+      klavesovyAkcent(e, e.key);
+    }
+    function naVstup(e) {
+      if (!stroj || !hra || e.isComposing) return;
+      if (e.inputType === 'insertCompositionText' || e.inputType === 'insertFromComposition') return;
+      if (!e.inputType && e.target.type === 'range') {
+        klavesovyAkcent(e, 'range');
+        return;
+      }
+      if (!e.inputType) return;
+      var prikaz = /^delete.*Backward$/i.test(e.inputType) ? 'Backspace' :
+        /^delete.*Forward$/i.test(e.inputType) ? 'Delete' :
+        ['insertLineBreak','insertParagraph'].includes(e.inputType) ? 'Enter' : null;
+      var pred = poslednyPrikaz;
+      poslednyPrikaz = null;
+      if (prikaz && pred && pred.el === e.target && pred.key === prikaz && Math.abs(e.timeStamp - pred.t) < 70) return;
+      if (e.target.closest && e.target.closest(sukromne)) { klavesovyAkcent(e, ''); return; }
+      if (prikaz) { klavesovyAkcent(e, prikaz); return; }
+      var znak = e.inputType === 'insertText' && e.data && e.data.length <= 8 ? e.data : e.inputType;
+      klavesovyAkcent(e, znak);
+    }
+    function naKompoziciu(e) {
+      if (e.data) klavesovyAkcent(e, e.data.length <= 8 ? e.data : 'composition');
     }
     function naPrechod() {
       if (!stroj || !hra) return;
@@ -1001,7 +1073,7 @@
       if (document.hidden) { if (hra && ctx.state==='running') tik(); }
       else if (ctx.state!=='running') obnov();
     }
-    var obsluhy = [['pointerover', naPrvok], ['click', naPonuku], ['change', naPonuku], ['pointermove', naPohyb], ['pointerdown', naDole], ['wheel', naKoliesko], ['keydown', naKlaves]];
+    var obsluhy = [['pointerover', naPrvok], ['click', naPonuku], ['change', naPonuku], ['pointermove', naPohyb], ['pointerdown', naDole], ['wheel', naKoliesko], ['keydown', naKlaves], ['input', naVstup], ['compositionend', naKompoziciu]];
     function pripojVstupy() {
       if (pripojene || znicene) return; pripojene = true;
       for (var i = 0; i < obsluhy.length; i++) G.addEventListener(obsluhy[i][0], obsluhy[i][1], {passive:true});

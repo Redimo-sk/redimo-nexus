@@ -18,17 +18,32 @@ from unittest.mock import patch
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
 import codex_adapter as cli
+import provider_observations
 
 
 def test():
     assert [line.split(':',1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines() if ':' in line]==['lo']
     assert cli.available()
     requests=[]
+    usage_reads=[]
     rejected_seen=set()
     synthetic="fixture-not-a-provider-credential"
     jwt=""
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self,*args): pass
+        def do_GET(self):
+            if self.path != "/backend-api/wham/usage":
+                self.send_error(404)
+                return
+            usage_reads.append(self.headers.get("authorization") == "Bearer " + jwt)
+            payload = {"plan_type":"plus", "user_id":"private-fixture",
+                       "rate_limit":{"allowed":True, "limit_reached":False,
+                                     "primary_window":{"used_percent":47, "limit_window_seconds":18000,
+                                                       "reset_after_seconds":600, "reset_at":1900000000}}}
+            self.send_response(200)
+            self.send_header("Content-Type","application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
         def do_POST(self):
             data=self.rfile.read(int(self.headers['content-length']))
             if self.headers.get("content-encoding")=="gzip": data=gzip.decompress(data)
@@ -122,6 +137,12 @@ def test():
                     'last_refresh':datetime.now(timezone.utc).isoformat()}))
                 credential.chmod(0o600)
                 assert cli.ready('subscription') and cli.ready('api')
+                with patch.object(cli, "_CHATGPT_BASE", f"http://127.0.0.1:{server.server_port}/backend-api"):
+                    measured = provider_observations.collect("codex", "subscription")
+                    assert measured["status"] == "observed", (measured, usage_reads)
+                    assert measured["windows"] == [{"window_key":"primary", "used_percent":47,
+                                                    "window_minutes":300, "resets_at":1900000000}], measured
+                    assert usage_reads == [True] and len(requests) == 3
                 assert cli.plan('Return this second public plan.',mode='subscription')=='Local plan.'
                 assert len(requests)==4
                 sub_path,using_api,using_subscription,sub_request=requests[3]

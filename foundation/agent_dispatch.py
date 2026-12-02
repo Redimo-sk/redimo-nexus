@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Provenance and last-minute admission for the owner's selected native app."""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+import time
+from uuid import uuid4
+
+import agent_readiness
+from maria_owner import require_active_owner
+from owner_setup import SetupConflict
+from provider_observations import collect
+
+DURATIONS = {300: "five_hour", 1440: "daily", 10080: "weekly"}
+# Each listed native connect/finish requires a model reply to the authorized test prompt.
+# A login, API model list or an unknown future billing route gives no inference evidence.
+PROBED_API_METHODS = {
+    "codex":"openai_api", "claude":"anthropic_api", "meta":"meta_api", "kimi":"moonshot_api",
+    "deepseek":"deepseek_headless_api", "mistral":"mistral_agents_api", "groq":"groq_mcp_api",
+    "cerebras":"cerebras_sdk_api", "qwen":"qwen_cloud_intl_standard", "grok":"xai_api"
+}
+
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def convert_windows(windows):
+    mapped = {}
+    for item in windows:
+        kind = DURATIONS.get(item.get("window_minutes"))
+        used = item.get("used_percent")
+        if not kind or type(used) is not int or not 0 <= used <= 100:
+            continue
+        if kind in mapped:
+            # Distinct native windows with the same length cannot safely be combined.
+            mapped[kind] = {"kind":kind,"error":"ambiguous_duration","source":"device_app"}
+            continue
+        reset = item.get("resets_at")
+        mapped[kind] = {"kind":kind, "used_pct":used, "source":"device_app",
+                        "resets_at":datetime.fromtimestamp(reset,timezone.utc).replace(tzinfo=None) if reset else None}
+    return list(mapped.values())
+
+
+@dataclass
+class Session:
+    mode: str
+    method: str
+    generation: str
+    bound: bool
+    confirmed_action: bool = False
+    last_reply: datetime = None
+    checked: float = 0
+
+
+class AgentDispatch:
+    def __init__(self,store):
+        self.store = store
+        self.sessions = {}
+
+    def restart(self):
+        # A previous process may have left fresh-looking reports and a durable
+        # selection after losing its in-memory native credential binding.
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            registered = agent_readiness.roster(cur)["agents"]
+        for row in registered:
+            if row.get("local_manager") and row["connection_id"]:
+                provider,mode,method=row["provider"],row["access_mode"],row["access_method"]
+                with self.store.provider_lock(provider), self.store.cursor() as cur:
+                    require_active_owner(cur)
+                    agent_readiness.transition(cur,provider,mode,method,None)
+
+    def transition(self,provider,mode,method):
+        # Called before any credential can be presented, removed or replaced.
+        self.sessions.pop(provider,None)
+        cid = str(uuid4())
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            bound = agent_readiness.transition(cur,provider,mode,method,cid)
+        session = Session(mode,method,cid,bound)
+        self.sessions[provider] = session
+        return session
+
+    def begin_action(self,provider,mode,method,action):
+        if action in ("login","connect","disconnect"):
+            if action == "disconnect":
+                self.sessions.pop(provider,None)
+                with self.store.cursor() as cur:
+                    require_active_owner(cur)
+                    agent_readiness.transition(cur,provider,mode,method,None)
+                return None
+            return self.transition(provider,mode,method)
+        return None
+
+    @staticmethod
+    def confirm(provider,session,action):
+        if session is None or action == "disconnect":
+            return
+        session.confirmed_action = True
+        if action == "connect" and session.bound and session.mode == "api" and PROBED_API_METHODS.get(provider)==session.method:
+            session.last_reply = utcnow()
+
+    def ensure_bound(self,provider,session):
+        if not session.bound:
+            # The owner may have connected a provider inside a still-incomplete slot.
+            # transition cannot create any seat; only an explicit manager choice does.
+            with self.store.cursor() as cur:
+                require_active_owner(cur)
+                session.bound = agent_readiness.transition(cur,provider,session.mode,session.method,session.generation)
+
+    def refresh(self,provider,ready,*,required=False):
+        session = self.sessions.get(provider)
+        if not session or not session.confirmed_action:
+            return
+        if not required and time.monotonic()-session.checked < 15:
+            return
+        self.ensure_bound(provider,session)
+        if not session.bound:
+            return
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'")
+            row = agent_readiness.manager_gate(cur,cur.fetchone()["id"],provider,session.mode,session.method,session.generation)
+        if not row or row.get("connection_id") != session.generation:
+            return
+        authenticated = ready(provider,session.mode,session.method)
+        observed = utcnow()
+        windows = []
+        if session.mode == "subscription" and provider in ("codex","meta") and authenticated:
+            observation = collect(provider,session.mode,seat_id=row["seat_id"],connection_generation=session.generation)
+            expected = {"seat_id":row["seat_id"],"connection_generation":session.generation,"provider_key":provider,"mode":session.mode}
+            if observation["binding"] != expected:
+                raise SetupConflict("agent_connection_changed")
+            # Codex timestamps the actual synchronous read in whole seconds; keep
+            # the higher-resolution local sampling time only for a matching read.
+            stamp=observation.get("observed_at")
+            sampled=observed.replace(tzinfo=timezone.utc).timestamp()
+            if observation["status"]=="observed" and type(stamp) is int and sampled-1 <= stamp <= time.time()+1:
+                windows = convert_windows(observation["windows"])
+            # Missing/failed windows remain unknown. The native session alone proves no quota.
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            agent_readiness.report_local(cur,provider,session.mode,session.method,session.generation,observed,
+                authenticated=authenticated,availability="ready" if authenticated else "offline",
+                evidence="official_api" if session.mode=="api" else "official_app",
+                windows=windows,last_reply_at=session.last_reply)
+        session.checked = time.monotonic()
+
+    def require(self,thread_id,provider,mode,method,ready,expected=None,*,own_request_id=None):
+        session = self.sessions.get(provider)
+        if not session or not session.confirmed_action or (session.mode,session.method)!=(mode,method):
+            raise SetupConflict("agent_readiness_required")
+        if expected is not None and expected!=session.generation:
+            raise SetupConflict("agent_connection_changed")
+        if not ready(provider,mode,method):
+            raise SetupConflict("agent_readiness_required")
+        self.refresh(provider,ready,required=True)
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            row=agent_readiness.manager_gate(cur,thread_id,provider,mode,method,session.generation,own_request_id=own_request_id)
+        if not row or row["connection_id"]!=session.generation or not row["dispatchable"]:
+            raise SetupConflict("agent_readiness_required")
+        return session.generation
+
+
+def public_roster(raw,busy,sessions):
+    managers={s["agent"] for s in raw["manager_slots"] if s["identity_bound"]}
+    agents=[]
+    for row in raw["agents"]:
+        reasons=set(row["reasons"])
+        local=sessions.get(row["provider"]) if row.get("local_manager") else None
+        if row.get("local_manager") and (row["agent"] not in managers or not local or
+                not local.confirmed_action or local.generation!=row["connection_id"]):
+            state="unbound"
+            reasons.add("identity_unverified")
+        elif row["provider"] in busy and row["agent"] in managers: state="busy"
+        elif "identity_unverified" in reasons or "connection_changed" in reasons: state="unbound"
+        elif "offline" in reasons: state="offline"
+        elif "busy" in reasons: state="busy"
+        elif "stale" in reasons or "quota_stale" in reasons: state="stale"
+        elif "quota_exhausted" in reasons: state="quota_exhausted"
+        else: state="ready" if row["dispatchable"] else "unknown"
+        limits=[]
+        for w in row["windows"]:
+            limits.append(dict(window=w["kind"],used_percent=float(Decimal(w["used_pct"])) if w["used_pct"] is not None else None,
+                    remaining=w["remaining"],reset_at=w["resets_at"],source=w["source"],observed_at=w["measured_at"],
+                    freshness={"positive":"fresh","exhausted":"fresh","not_applicable":"fresh","stale":"stale"}.get(w["state"],"unknown")))
+        agents.append(dict(id=row["agent"],name=row["name"],provider=row["provider"],device=row.get("device"),
+                    role="L0+" if row["agent"] in managers else None,eligible=state=="ready" and row["dispatchable"],
+                    state=state,reason=("identity_unverified" if state=="unbound" else row["reasons"][0] if row["reasons"] else None),observed_at=row["measured_at"],limits=limits))
+    for slot in raw["manager_slots"]:
+        if not slot["identity_bound"]:
+            agents.append(dict(id="manager-slot:"+slot["provider"],name=slot["provider"],provider=slot["provider"],
+                    role="L0+",device=None,eligible=False,state="unbound",reason="identity_unverified",observed_at=None,limits=[]))
+    return {"agents":agents}

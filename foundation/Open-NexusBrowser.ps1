@@ -8,6 +8,23 @@ function Test-OwnerTunnel([int]$TunnelPort,[Diagnostics.Process]$TunnelProcess) 
     return $listeners.Count -eq 1 -and $listeners[0].OwningProcess -eq $TunnelProcess.Id -and !$TunnelProcess.HasExited
 }
 
+function Open-NexusPage([string]$Url) {
+    Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    if ([Environment]::GetEnvironmentVariable('REDIMO_NEXUS_BROWSER','User') -eq 'chrome') {
+        $chrome = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) |
+            Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Google/Chrome/Application/chrome.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if (!$chrome) { throw 'Google Chrome sa nenasiel. Nainstaluj ho alebo zmen prehliadac pre Nexus.' }
+        $signature = Get-AuthenticodeSignature -LiteralPath $chrome
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?Google LLC"?(,|$)') {
+            throw 'Podpis Google Chrome sa nepodarilo overit.'
+        }
+        Start-Process -FilePath $chrome -ArgumentList $Url
+    } else {
+        Start-Process $url
+    }
+}
+
 function Open-OwnerBrowser([string]$Ticket,[int]$TunnelPort,[Diagnostics.Process]$TunnelProcess) {
     Import-Module (Join-Path $PSHOME "Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1") -ErrorAction Stop
     $landing = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -15,19 +32,7 @@ function Open-OwnerBrowser([string]$Ticket,[int]$TunnelPort,[Diagnostics.Process
     try {
         $landingPort = $landing.LocalEndpoint.Port
         $url = "http://127.0.0.1:$landingPort/open"
-        if ([Environment]::GetEnvironmentVariable('REDIMO_NEXUS_BROWSER','User') -eq 'chrome') {
-            $chrome = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) |
-                Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Google/Chrome/Application/chrome.exe' } |
-                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-            if (!$chrome) { throw 'Google Chrome sa nenasiel. Nainstaluj ho alebo zmen prehliadac pre Nexus.' }
-            $signature = Get-AuthenticodeSignature -LiteralPath $chrome
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?Google LLC"?(,|$)') {
-                throw 'Podpis Google Chrome sa nepodarilo overit.'
-            }
-            Start-Process -FilePath $chrome -ArgumentList $url
-        } else {
-            Start-Process $url
-        }
+        Open-NexusPage $url
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while ($clock.Elapsed.TotalSeconds -lt 35) {
             if (!$landing.Pending()) { Start-Sleep -Milliseconds 40; continue }

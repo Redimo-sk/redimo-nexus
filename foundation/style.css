@@ -338,3 +338,15 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
   body:is(.nx-guide,[data-risk-pending]) main > redimo-optics {opacity:.15}
 }
 @media(forced-colors:active){.nx-reading {color:CanvasText}}
+
+.nx-readiness-disclosure {min-width:0;}
+.nx-readiness-disclosure > summary {cursor:pointer;font-weight:650;}
+.nx-agent-readiness {container-type:inline-size;min-width:0;}
+.nx-readiness-controls {display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;}
+.nx-readiness-controls p:empty {display:none;}
+.nx-agent-readiness article {margin-block:1rem;padding:clamp(.65rem,2cqi,1.15rem);border:1px solid var(--line);border-radius:.8rem;background:var(--sheet);overflow-wrap:anywhere;}
+.nx-agent-readiness :is(h3,h4,p) {margin-block:.45rem;}
+.nx-agent-readiness dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.5rem .85rem;margin:.5rem 0;}
+.nx-agent-readiness dt {font-size:.875em;}
+.nx-agent-readiness dd {margin:0;font-weight:600;}
+.nx-agent-window {border-inline-start:2px solid var(--line);padding-inline-start:.85rem;margin-block:.6rem;}

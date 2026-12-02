@@ -24,6 +24,11 @@ def server(db_socket, ticket_socket, port, calls, slow):
     from manager_bootstrap import is_public_brief
 
     connected = False
+    device = False
+    def login():
+        nonlocal device
+        device=True
+        return {'ready':True}
     def connect(key, model, *, api_consent=False):
         assert api_consent is True
         nonlocal connected
@@ -35,7 +40,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
         connected = False
 
     def plan(prompt):
-        assert connected and is_public_brief(prompt)
+        assert device and is_public_brief(prompt)
         assert not any(token in prompt for token in ("SYNTHETIC_PRIVATE_MESSAGE","SYNTHETIC_PRIVATE_FILENAME",
                                                       "SYNTHETIC_PRIVATE_BYTES","SYNTHETIC_PRIVATE_HOST"))
         with calls.open("a") as out:
@@ -50,7 +55,15 @@ def server(db_socket, ticket_socket, port, calls, slow):
         for name, value in {"available":lambda:True, "ready":lambda:connected,
                             "finish":connect, "disconnect":disconnect, "plan":plan}.items():
             stack.enter_context(patch.object(claude_native, name, value))
-        stack.enter_context(patch.object(codex_adapter, "available", return_value=False))
+        for name,value in {
+                "available":lambda:True,"ready":lambda mode:device and mode=='subscription',
+                "login_state":lambda:'ready' if device else 'idle',"begin":login,
+                "plan":lambda prompt,mode:plan(prompt),
+                "read_subscription_windows":lambda:[{'window_key':key,'window_minutes':minutes,'used_percent':10,
+                                                       'resets_at':int(time.time())+7200}
+                                                      for key,minutes in [('primary',300),('secondary',10080)]]
+        }.items():
+            stack.enter_context(patch.object(codex_adapter,name,value))
         nexus.main()
 
 
@@ -109,14 +122,15 @@ def test(db_socket, work):
         connect = {"provider": "claude", "action": "connect", "credential": "synthetic-local-fixture",
                    "model": "claude-fixture", "api_consent": True}
         rid, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
-        assignment = {"provider": "claude", "action": "assign", "request_id": rid, "send_brief": True}
+        login={"action":"login","provider":"codex","mode":"subscription","access_method":"chatgpt_device"}
+        assignment = {"provider": "codex", "action": "assign", "request_id": rid, "send_brief": True}
         preview=api("/onboarding")
         assignment["brief_digest"]=preview["brief_digest"]
         assert preview["guide"] in preview["brief"]
         assert "SYNTHETIC_PRIVATE_" not in preview["brief"]
         assert "Priprav plán migrácie" in preview["brief"]
-        def choice(revision,step,value,expected=200):
-            body = dict(request_id=str(uuid.uuid4()),expected_revision=revision,step=step,value=value)
+        def choice(revision,step,value,expected=200,**fields):
+            body = dict(request_id=str(uuid.uuid4()),expected_revision=revision,step=step,value=value,**fields)
             result = api("/setup",body,expected=expected)
             return body,result
 
@@ -124,7 +138,7 @@ def test(db_socket, work):
         fresh = api("/setup")
         assert fresh["revision"]==0 and fresh["ready_providers"]==[] and fresh["verified_nodes"] is None
         assert all(fresh[key] is None for key in ("managers_target","nodes_target","path"))
-        assert fresh["provider_states"]["claude"]=="disconnected" and fresh["provider_states"]["codex"]=="unavailable"
+        assert fresh["provider_states"]["claude"]=="disconnected" and fresh["provider_states"]["codex"]=="disconnected"
         choice(0,"path","migration",409)
         choice(0,"nodes",1,409)
         choice(0,"managers",True,400)
@@ -139,13 +153,14 @@ def test(db_socket, work):
         assert api("/setup")["verified_nodes"] is None
         api("/onboarding", key="wrong", expected=403)
         api("/provider", connect, "wrong", 403)
-        api("/provider", assignment, expected=400)
+        assert api("/provider", assignment, expected=409)["error"]=="setup_migration_required"
         api("/provider", dict(connect, api_consent=False), expected=400)
         assert api("/provider", connect)["ready"]
         assert api("/setup")["ready_providers"]==["claude"]
         api("/provider", assignment, expected=409)
         assert not calls.exists() and not api("/onboarding")["attempts"]
-        choice(3,"managers",1)
+        choice(3,"managers",1,manager_providers=["codex"])
+        assert api("/provider",login)["ready"]
         choice(4,"nodes",1)
         choice(5,"path","migration")
         api("/provider", dict(assignment, send_brief=False), expected=400)
@@ -172,19 +187,40 @@ def test(db_socket, work):
         choice(6,"path","new")
         assert api("/provider", assignment)["request_id"] == rid
         assert api("/provider", connect)["ready"]
+        assert api("/provider",login)["ready"]
         retry = dict(assignment, request_id=retry_id)
         api("/provider", retry, expected=400)
         retry["retry_of"] = rid
         api("/provider", retry, expected=409)
         choice(7,"path","migration")
-        api("/provider", retry)
+        proposal=api("/provider",retry,expected=409)
+        assert proposal["error"]=="agent_connection_changed" and proposal["review_id"]
+        assert calls.read_text().splitlines()==["delivered"]
+        assert len(api("/onboarding")["attempts"])==1
+        declined=dict(retry,review_id=proposal["review_id"],approve_new_assignment=False)
+        assert api("/provider",declined,expected=409)["error"]=="agent_connection_changed"
+        # A fresh login invalidates a previous review even with an unchanged public brief.
+        assert api("/provider",login)["ready"]
+        approval=dict(retry,review_id=proposal["review_id"],approve_new_assignment=True)
+        changed=api("/provider",approval,expected=409)
+        assert changed["review_id"]!=proposal["review_id"]
+        assert calls.read_text().splitlines()==["delivered"]
+        retry=dict(approval,review_id=changed["review_id"])
+        api("/provider",retry)
         for _ in range(100):
             results = api("/onboarding")["attempts"]
             if results[-1]["status"] == "answered":
                 break
             time.sleep(.05)
         assert [(a["attempt_no"], a["status"]) for a in results] == [(1, "uncertain"), (2, "answered")]
-        assert results[-1]["runtime_app"] == "Claude Code" and results[-1]["provider"] == "claude" and results[-1]["reply"].startswith("Testovací plán.")
+        assert results[-1]["runtime_app"] == "OpenAI Codex" and results[-1]["provider"] == "codex" and results[-1]["reply"].startswith("Testovací plán.")
+        from maria_owner import OwnerStore
+        with OwnerStore(db_socket).cursor() as cur:
+            cur.execute("SELECT request_id,reviewed_previous_request_id,connection_id FROM owner_migration_attempt ORDER BY attempt_no")
+            original,reviewed=cur.fetchall()
+        assert original['request_id']==rid and original['reviewed_previous_request_id'] is None
+        assert reviewed['request_id']==retry_id and reviewed['reviewed_previous_request_id']==rid
+        assert reviewed['connection_id']!=original['connection_id']
         api("/provider", retry)
         choice(8,"path","new")
         assert api("/provider",assignment)["request_id"]==rid

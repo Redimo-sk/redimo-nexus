@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Owner-initiated first assignment. Only this public brief can leave the console."""
+from pathlib import Path
 import manager_bootstrap
+import risk_consent
 from owner_setup import SetupConflict
 import uuid
 import threading
+import time
 
 import claude_native
 import codex_adapter
@@ -13,6 +16,8 @@ import meta_api_native
 import provider_prepare
 from l0_catalog import API_APPS, METHOD_APPS, SUBSCRIPTION_APPS, application, catalogue
 from maria_owner import require_active_owner
+import agent_dispatch
+import agent_readiness
 
 MIGRATION_SCOPE = "plán migrácie existujúceho ekosystému do Redimo Nexus"
 BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
@@ -29,8 +34,28 @@ class Onboarding:
         self.store = store
         self.run_id = str(uuid.uuid4())
         self.active = {}
+        self.assignment_reviews = {}  # One bounded, short-lived review per provider.
         self.lock = threading.Lock()
         self.activity_lock = threading.Lock()
+        self.dispatch = agent_dispatch.AgentDispatch(store)
+
+    def roster(self):
+        # Keep other observations responsive while a provider is processing a request.
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+        if self.lock.acquire(blocking=False):
+            try:
+                for provider in list(self.dispatch.sessions):
+                    if provider not in self.active:
+                        with self.store.provider_lock(provider,optional=True) as acquired:
+                            if acquired:
+                                self.dispatch.refresh(provider,self.ready)
+            finally:
+                self.lock.release()
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            raw = agent_readiness.roster(cur)
+        return agent_dispatch.public_roster(raw,set(self.active),self.dispatch.sessions)
 
     def effective_attempt_status(self, row):
         # Caller holds the lock shared with worker registration/removal.
@@ -145,7 +170,7 @@ class Onboarding:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
             raise ValueError('official_application_unavailable')
-        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of','brief_digest'}:
+        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of','brief_digest','review_id','approve_new_assignment'}:
             raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
             if name == 'kimi':
@@ -156,12 +181,17 @@ class Onboarding:
             if mode == 'subscription' and name in SUBSCRIPTION_APPS:
                 return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}
             return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
-        with self.lock:
+        with self.lock, self.store.provider_lock(name):
             if action == 'assign' and data.get('send_brief') is True:
                 with self.activity_lock:
                     return self.assign(name, mode, method, data)
             if name in self.active:
                 raise ValueError('busy')
+            allowed = action=='disconnect' or (action=='login' and selected['flow']!='api_key') or (
+                action=='connect' and selected['flow']=='api_key' and data.get('api_consent') is True)
+            if not allowed:
+                raise ValueError('unsupported_connection_action')
+            session=self.dispatch.begin_action(name,mode,method,action)
             if action == 'disconnect':
                 if name == 'kimi':
                     kimi_native.disconnect(method)
@@ -174,11 +204,11 @@ class Onboarding:
                 elif name in API_APPS:
                     API_APPS[name].disconnect()
             elif action == 'login' and name == 'kimi' and method == 'kimi_device':
-                return kimi_native.begin()
+                result = kimi_native.begin()
             elif action == 'login' and name == 'codex' and mode == 'subscription':
-                return codex_adapter.begin()
+                result = codex_adapter.begin()
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
-                return SUBSCRIPTION_APPS[name].begin()
+                result = SUBSCRIPTION_APPS[name].begin()
             elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:
                 if name == 'kimi':
                     kimi_native.connect(data['credential'], data['model'], method)
@@ -193,12 +223,15 @@ class Onboarding:
                     raise ValueError('official_application_unavailable')
             else:
                 raise ValueError()
+            self.dispatch.confirm(name,session,action)
+            if action == 'login':
+                return result
         return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
 
     def assign(self, name, mode, method, data):
         rid = str(uuid.UUID(data['request_id']))
         with self.store.cursor() as cur:
-            cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' FOR UPDATE")
+            cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' LOCK IN SHARE MODE")
             thread = cur.fetchone()['id']
             cur.execute("""SELECT p.provider_key,a.access_mode,a.access_method FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
                            WHERE a.thread_id=%s AND a.request_id=%s""",(thread,rid))
@@ -215,30 +248,50 @@ class Onboarding:
                 raise ValueError('busy')
             cur.execute("SELECT id FROM provider WHERE provider_key=%s",(name,))
             provider = cur.fetchone()['id']
-            cur.execute("""SELECT request_id,run_id,status,attempt_no,access_mode,access_method FROM owner_migration_attempt
+            cur.execute("""SELECT request_id,run_id,status,attempt_no,access_mode,access_method,connection_id FROM owner_migration_attempt
                            WHERE thread_id=%s AND provider_id=%s ORDER BY attempt_no DESC LIMIT 1""",
                         (thread,provider))
             last = cur.fetchone()
             if last:
-                uncertain = last['status']=='uncertain' or (last['status']=='sending' and
+                uncertain = last['status'] in ('uncertain','not_sent') or (last['status']=='sending' and
                     (last['run_id']!=self.run_id or name not in self.active))
-                if (not uncertain or data.get('retry_of') != last['request_id']
-                        or (last['access_mode'] or self.default_mode(name))!=mode
-                        or (last['access_method'] is not None and last['access_method']!=method)):
-                    raise ValueError()
-            if not self.ready(name, mode, method):
-                raise ValueError()
+                if not uncertain or data.get('retry_of') != last['request_id']:
+                    raise ValueError('review_previous_attempt')
             cur.execute("CALL owner_require_migration()")
+        # No SQL row lock is held during the native evidence read. The caller
+        # still has the cross-process provider lock; recheck setup before recording.
+        cid=self.dispatch.require(thread,name,mode,method,self.ready)
+        supersedes=None
+        if last and (last['connection_id']!=cid or (last['access_mode'] or self.default_mode(name))!=mode or
+                     (last['access_method'] is not None and last['access_method']!=method)):
+            context=(rid,last['request_id'],cid,mode,method,public['digest'])
+            review=self.assignment_reviews.get(name)
+            if not review or review[0]!=context or review[1]<=time.monotonic():
+                review=(context,time.monotonic()+300,str(uuid.uuid4()))
+                self.assignment_reviews[name]=review
+            if data.get('approve_new_assignment') is not True or data.get('review_id')!=review[2]:
+                conflict=SetupConflict('agent_connection_changed')
+                conflict.review_id=review[2]
+                raise conflict
+            supersedes=last['request_id']
+        elif 'review_id' in data or 'approve_new_assignment' in data:
+            raise SetupConflict('assignment_review_changed')
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("CALL owner_require_migration()")
+            if manager_bootstrap.read(cur)['digest'] != public['digest']:
+                raise SetupConflict('brief_preview_changed')
             cur.execute("""INSERT INTO owner_migration_attempt
-                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method,handbook_revision)
-                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s,%s)""",
-                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method,public['revision']))
+                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method,handbook_revision,connection_id,reviewed_previous_request_id)
+                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s,%s,%s,%s)""",
+                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method,public['revision'],cid,supersedes))
+        self.assignment_reviews.pop(name,None)
         self.active[name] = rid
-        threading.Thread(target=self.deliver,args=(name,mode,method,rid,public['brief']),daemon=True).start()
+        threading.Thread(target=self.deliver,args=(name,mode,method,rid,public['brief'],thread,cid),daemon=True).start()
         return {'request_id':rid}
 
-    def deliver(self, name, mode, method, rid, approved_brief):
-        status, reply = 'uncertain', None
+    def deliver(self, name, mode, method, rid, approved_brief, thread_id, connection_id):
+        status, reply = 'not_sent', None
         try:
             with self.store.cursor() as cur:
                 require_active_owner(cur)
@@ -247,29 +300,52 @@ class Onboarding:
                     entry['id']==method and entry['nexus_mode']==mode and entry.get('app_installed', slot['app_installed'])
                     for entry in slot['access']['methods'])):
                 raise RuntimeError('official_application_unavailable')
-            if name == 'kimi':
-                answer = kimi_native.plan(approved_brief, method)
-            elif name == 'codex':
-                answer = codex_adapter.plan(approved_brief, mode)
-            elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
-                answer = SUBSCRIPTION_APPS[name].plan(approved_brief)
-            elif name in ('claude','meta') and mode == 'api':
-                answer = (claude_native if name == 'claude' else meta_api_native).plan(approved_brief)
-            elif name in API_APPS and mode == 'api':
-                answer = API_APPS[name].plan(approved_brief)
-            else:
-                raise RuntimeError('official_application_unavailable')
-            if isinstance(answer,str) and 0 < len(answer.strip()) <= 12000:
-                status, reply = 'answered', answer.strip()
+            with self.store.provider_lock(name):
+                if not manager_bootstrap.is_public_brief(approved_brief):
+                    raise SetupConflict('public_handbook_unverified')
+                _,digest=risk_consent.terms(Path(__file__).with_name('START.md'))
+                with self.store.cursor() as cur:
+                    require_active_owner(cur)
+                    cur.execute("CALL owner_require_migration()")
+                    cur.execute("""SELECT a.request_id FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
+                                   WHERE a.request_id=%s AND a.thread_id=%s AND a.run_id=%s AND a.status='sending'
+                                   AND a.connection_id=%s AND p.provider_key=%s AND a.access_mode=%s
+                                   AND a.access_method=%s AND a.handbook_revision=%s""",
+                                (rid,thread_id,self.run_id,connection_id,name,mode,method,manager_bootstrap.REVISION))
+                    if not cur.fetchone():
+                        raise SetupConflict('agent_connection_changed')
+                    cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s",(digest,))
+                    if not cur.fetchone():
+                        raise SetupConflict('owner_consent_required')
+                self.dispatch.require(thread_id,name,mode,method,self.ready,connection_id,own_request_id=rid)
+                # From here a failed provider call may have reached its destination.
+                status = 'uncertain'
+                if name == 'kimi':
+                    answer = kimi_native.plan(approved_brief, method)
+                elif name == 'codex':
+                    answer = codex_adapter.plan(approved_brief, mode)
+                elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
+                    answer = SUBSCRIPTION_APPS[name].plan(approved_brief)
+                elif name in ('claude','meta') and mode == 'api':
+                    answer = (claude_native if name == 'claude' else meta_api_native).plan(approved_brief)
+                elif name in API_APPS and mode == 'api':
+                    answer = API_APPS[name].plan(approved_brief)
+                else:
+                    status = 'not_sent'
+                    raise RuntimeError('official_application_unavailable')
+                if isinstance(answer,str) and 0 < len(answer.strip()) <= 12000:
+                    status, reply = 'answered', answer.strip()
+                    self.dispatch.sessions[name].last_reply = agent_dispatch.utcnow()
         except Exception:
             pass  # Keep application errors, account details and credentials out of the DB/log.
         try:
             with self.store.cursor() as cur:
                 cur.execute("""UPDATE owner_migration_attempt SET status=%s,reply=%s
-                               WHERE request_id=%s AND run_id=%s AND status='sending'""",
-                            (status,reply,rid,self.run_id))
+                               WHERE request_id=%s AND run_id=%s AND connection_id=%s AND status='sending'""",
+                            (status,reply,rid,self.run_id,connection_id))
         except Exception:
             pass  # The durable sending record becomes uncertain after the worker leaves.
         finally:
             with self.lock, self.activity_lock:
-                self.active.pop(name, None)
+                if self.active.get(name)==rid:
+                    self.active.pop(name)

@@ -58,7 +58,7 @@
 ssh-keygen.exe -lf &quot;$pubKeyPath&quot; -E sha256
 if ($LASTEXITCODE -ne 0) { throw 'Skontroluj cestu a formát verejného kľúča.' }
 </code></pre>
-<p><span class="rd-text-underlay">Porovnaj celý vypísaný odtlačok s <strong>odtlačkom osobného kľúča</strong> od správcu. Pri zhode spusti skúšku podpisu. Ak trezor zobrazí výzvu, over názov kľúča a potvrď túto konkrétnu skúšku osobne.</span></p>
+<p><span class="rd-text-underlay">Porovnaj celý vypísaný odtlačok s <strong>odtlačkom osobného kľúča</strong> od správcu. Ak správca obmedzil kľúč na konkrétny účet a server, preskoč nasledujúci príkaz. Taký kľúč sa overuje skutočným prihlásením v časti <strong>Spáruj notebook so svojím Ubuntu</strong>. Pri ostatných kľúčoch môžeš po zhode odtlačku spustiť skúšku podpisu. Ak trezor zobrazí výzvu, over názov kľúča a potvrď túto konkrétnu skúšku osobne.</span></p>
 <pre><code class="language-powershell">ssh-add.exe -T &quot;$pubKeyPath&quot;
 if ($LASTEXITCODE -ne 0) { throw 'Podpis sa nepotvrdil. Over podpisovacie právo, odomknutie a adresu agenta.' }
 </code></pre>

@@ -117,6 +117,12 @@ def main():
     if store and args.owner_socket:
         from onboarding import Onboarding
         onboarding = Onboarding(store)
+        try:
+            onboarding.dispatch.restart()
+        except (DatabaseUnavailable,InactiveOwner,SetupConflict):
+            # Legacy or temporarily unavailable schema: local notes remain usable.
+            # No retained generation is permitted by a fresh dispatch object.
+            pass
     db = None if store else open_db(args.data)
     goal = ChatGoal(onboarding) if onboarding else None
     setup = OwnerSetup(store) if onboarding else None
@@ -214,6 +220,15 @@ def main():
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
             if not self.local_host():
                 return self.respond(403,b"{}")
+            if self.path == "/agent-readiness":
+                if not access or not onboarding or not self.permitted():
+                    return self.respond(403,b"{}")
+                try:
+                    return self.respond(200,json.dumps(onboarding.roster()).encode())
+                except InactiveOwner:
+                    return self.respond(403,b"{}")
+                except (DatabaseUnavailable,SetupConflict):
+                    return self.respond(503,b'{"error":"readiness_unavailable"}')
             if self.path == "/vault/status":
                 if not access or not store or not self.permitted():
                     return self.respond(403,b"{}")
@@ -399,7 +414,10 @@ def main():
             except attachment_reader.Conflict:
                 return self.respond(409,b'{"error":"reader_request_conflict"}')
             except SetupConflict as err:
-                return self.respond(409,json.dumps({'error':str(err)}).encode())
+                detail={'error':str(err)}
+                if getattr(err,'review_id',None):
+                    detail['review_id']=err.review_id
+                return self.respond(409,json.dumps(detail).encode())
             except GoalSchemaUnavailable:
                 return self.respond(503,b'{"error":"goal_schema_unavailable"}')
             except DatabaseUnavailable:

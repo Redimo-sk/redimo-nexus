@@ -98,7 +98,7 @@ class ChatGoal:
                     'mode':row['mode'] or self.onboarding.default_mode(row['provider']),
                     'status':row['status'],'submitted_at':utc(row['submitted_at']),'answered_at':utc(row['answered_at'])})
             statuses = {row['status'] for row in rows}
-            goal['work_phase'] = 'sending' if 'sending' in statuses else 'uncertain' if 'uncertain' in statuses else 'answered'
+            goal['work_phase'] = 'sending' if 'sending' in statuses else 'uncertain' if 'uncertain' in statuses else 'not_sent' if 'not_sent' in statuses else 'answered'
             answered = [row for row in rows if row['status']=='answered']
             if answered:
                 newest = max((row['answered_at'] for row in answered if row['answered_at']),default=None)

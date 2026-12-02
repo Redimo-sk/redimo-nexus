@@ -101,7 +101,7 @@ ssh-keygen.exe -lf "$pubKeyPath" -E sha256
 if ($LASTEXITCODE -ne 0) { throw 'Skontroluj cestu a formát verejného kľúča.' }
 ```
 
-Porovnaj celý vypísaný odtlačok s **odtlačkom osobného kľúča** od správcu. Pri zhode spusti skúšku podpisu. Ak trezor zobrazí výzvu, over názov kľúča a potvrď túto konkrétnu skúšku osobne.
+Porovnaj celý vypísaný odtlačok s **odtlačkom osobného kľúča** od správcu. Ak správca obmedzil kľúč na konkrétny účet a server, preskoč nasledujúci príkaz. Taký kľúč sa overuje skutočným prihlásením v časti **Spáruj notebook so svojím Ubuntu**. Pri ostatných kľúčoch môžeš po zhode odtlačku spustiť skúšku podpisu. Ak trezor zobrazí výzvu, over názov kľúča a potvrď túto konkrétnu skúšku osobne.
 
 ```powershell
 ssh-add.exe -T "$pubKeyPath"
@@ -153,7 +153,9 @@ Pri automatizovanom štarte z čistej serverovej konzoly môže správca použi�
 
 ## 4. Otvor Nexus na NB/PC
 
-**Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Otvorí sa predvolený prehliadač. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Pri dvojkliku sa port vyberie automaticky. Ak chceš pevný port v rozsahu 1024–65535, spusti napríklad `wscript.exe .\Open-Nexus.vbs jana@nexus 49160`. Rovnaký alias a port znovu otvoria príslušný tunel. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
+**Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Prehliadač najprv ukáže stav pripojenia. Ak podpisovací agent žiada potvrdenie, over kľúč a povoľ ho osobne. Pri chybe otvor odkaz na návod k párovaniu a po oprave použi možnosť skúsiť znova v okne spúšťača. Po overení sa konzola otvorí v samostatnej karte. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Pri dvojkliku sa port vyberie automaticky. Ak chceš pevný port v rozsahu 1024–65535, spusti napríklad `wscript.exe .\Open-Nexus.vbs jana@nexus 49160`. Rovnaký alias a port znovu otvoria príslušný tunel. Pre spravované párovanie môže správca pripraviť samostatný profil napríklad v `%LOCALAPPDATA%\REDIMO\Nexus\ssh-config\nexus.conf`. Pre `nexus` aj `jana@nexus` ho spúšťač odovzdá OpenSSH cez `-F`. Nastavenie pre ostatné SSH spojenia ostáva samostatné. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
+
+**Ak karta Pripojenie oznámi, že server prijal verejný kľúč a podpis zlyhal**, notebook sa už dostal k správnemu účtu na serveri. Pri tímovom trezore oznám správcovi výsledok a verejný odtlačok kľúča. Správca overí, či Windows dokáže použiť ten istý kľúč na podpis. Keď podpis funguje, v okne spúšťača klikni na **Skúsiť znova**. Prehliadač otvorí súkromnú konzolu, v ktorej si môžeš prečítať a potvrdiť prvý súhlas.
 
 Súčasťou serverovej inštalácie je lokálny Qdrant a viacjazyčný model na vyhľadávanie v schválenom textovom obsahu. Čistý index je prázdny. Overenie, príklady, oprávnenia a podporovaný rozsah uvádza [návod pre vektorovú databázu](VECTOR.md).
 
@@ -213,6 +215,12 @@ Sponkou pripojíš najviac tri neprázdne súbory ľubovoľného formátu, spolu
 Pri koncepte pre konkrétneho agenta sa zobrazí stav doručenia. Pre prvú živú úlohu je v tomto vydaní pripravené všeobecné zadanie migračného plánu. Na odovzdanie súkromného textu a obsahu príloh externému poskytovateľovi potrebuje inštalácia schválené pravidlá ochrany údajov a projektové oprávnenie na export.
 
 Pri inštalácii diktovania bez internetu má správca vopred pripraviť `python3-venv` so závislosťami pre Ubuntu 24.04, `libseccomp2`, adresár s overenými balíkmi Python a adresár modelu. Použije `sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable --offline /cesta/wheels /cesta/model`. Inštalátor porovná bajty s odtlačkami v balíku Nexus a overí spustenie modelu pod účtom služby.
+
+### Kto môže prevziať úlohu
+
+V pracovnom priestore otvor **Agenti**. Pri manažérovi alebo pracovníkovi si pozri stav, čas posledného overenia a limity pripojeného účtu. Hodnota **0 % využitia** má zmysel iba s platným meraním. Ak údaj chýba, Nexus zobrazí **Bez údaja**. Pri rôznych časových oknách môže mať účet kapacitu na nasledujúcich päť hodín a súčasne vyčerpaný týždenný limit.
+
+Pred zadaním práce skontroluj aj príslušnosť k rozhovoru. Pri chýbajúcom overení nechaj úlohu čakať, prípadne zvoľ iného oprávneného pracovníka so známou kapacitou. Pri zadaní viacerým manažérom zachovaj požadovaný počet rozhodnutí. Text si môžeš uložiť do miestneho rozhovoru aj počas výpadku. Skutočné prevzatie práce potvrdzuje až odpoveď alebo potvrdenie konkrétneho agenta.
 
 ### Účet poskytovateľa
 

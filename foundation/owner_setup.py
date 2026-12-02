@@ -103,6 +103,9 @@ class OwnerSetup:
             cur.execute("CALL owner_change_setup_roster(%s,%s,%s,%s,%s)",
                         (rid,expected,step,str(value),json.dumps(roster) if roster else None))
             saved = cur.fetchone()['saved_revision']
+            if step in ('manager_slot','managers') and roster:
+                import agent_readiness
+                agent_readiness.bind_selected_managers(cur)
         result = self.snapshot()
         result['saved_revision'] = saved
         return result

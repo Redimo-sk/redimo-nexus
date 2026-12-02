@@ -29,6 +29,11 @@ INSERT INTO owner_handbook_topic(topic_key,topic_revision,handbook_revision,sort
 ('knowledge',1,1,130,'planned','Znalosti, schopnosti a dostupné nástroje','Pravidlá, systémové návody a zdokumentované schopnosti majú mať vlastníka, verziu, pôvod a dátum posledného overenia. K projektu priraď len potrebné nástroje a oprávnenia. Zmenené SDK a návody najprv prever mimo produkcie. Pre miestne vyhľadávanie obsahu over príslušnosť k projektu, práva čitateľa a odstránenie výsledku po odobratí prístupu. Univerzálna synchronizácia znalostí a index všetkých médií sú plánované.')
 ON DUPLICATE KEY UPDATE topic_key=topic_key;
 
+-- Shared operating rule for a newly installed ecosystem. It contains no local identities.
+INSERT INTO owner_handbook_topic(topic_key,topic_revision,handbook_revision,sort_order,kind,title,guidance) VALUES
+('assignment-readiness',1,1,55,'rule','Komu prideliť prácu','Pred pridelením over aktuálny stav pracovníka, členstvo vo vlákne, oprávnenie na požadovaný úkon a limity účtu, cez ktorý má pracovať. Pri každom meraní skontroluj čas a zdroj. Samotný zápis v registri, zapnuté zariadenie ani prihlásenie nepotvrdzujú prevzatie práce. Ak je agent mimo prevádzky, zaneprázdnený, má vyčerpaný limit alebo chýba čerstvé overenie, nechaj úlohu čakať. Iného pracovníka vyber len v schválenom rozsahu. Zachovaj zvolených adresátov a počet potrebných hlasov. Osobitne eviduj odoslanie, prevzatie agentom a výsledok.')
+ON DUPLICATE KEY UPDATE topic_key=topic_key;
+
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_start_topics AS
 SELECT t.topic_key,t.topic_revision,t.kind,t.sort_order,t.title,t.guidance FROM owner_handbook_topic t
 WHERE t.handbook_revision=1 AND NOT EXISTS (

@@ -41,7 +41,7 @@ async function request(path,data) {
       lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
     }
   }
-  if(!response.ok) throw Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.');
+  if(!response.ok) throw Object.assign(Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.'),{status:response.status});
   return response.json();
 }
 function formFor(action,extra,label) {
@@ -183,9 +183,25 @@ async function start(){
   sessionStorage.setItem('access',token);
   await verifyRisk();
 }
+async function showAgentReadiness(container) {
+  try {
+    const {renderReadiness}=await import('/agent-readiness.js');
+    if(container.isConnected) renderReadiness(container,{add,button,request});
+  } catch {
+    if(container.isConnected) {
+      container.replaceChildren();
+      add(container,'p','Prehľad agentov sa nepodarilo načítať.');
+      button(container,'Obnoviť stav',()=>showAgentReadiness(container));
+    }
+  }
+}
 async function openWorkspace(){
   db=await request('/state');
   for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
+  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Agenti',()=>{
+    title('Agenti');
+    showAgentReadiness(add(pane,'div'));
+  });
   button(document.querySelector('#nav'),'Dizajnový katalóg',async()=>{
     try {
       const {showCatalog}=await import('/design-catalog.js');

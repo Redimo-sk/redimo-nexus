@@ -94,6 +94,22 @@ class OwnerStore:
                 raise ValueError("Neplatná požiadavka") from None
             raise DatabaseUnavailable from None
 
+    @contextmanager
+    def provider_lock(self, name, *, optional=False):
+        # One MariaDB session owns the lock until the native call finishes.
+        # All local login, disconnect, assign and retry paths share it.
+        lock_name = 'nexus.owner.provider.' + name
+        with self.cursor() as cur:
+            cur.execute("SELECT GET_LOCK(%s,0) AS acquired",(lock_name,))
+            acquired = cur.fetchone()["acquired"] == 1
+            if not acquired and not optional:
+                raise SetupConflict("agent_busy")
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    cur.execute("SELECT RELEASE_LOCK(%s)",(lock_name,))
+
     def state(self, participants=False):
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")

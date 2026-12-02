@@ -7,7 +7,7 @@ $path = Join-Path $root 'Open-Nexus.ps1'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw 'Launcher parse failed' }
-foreach ($name in 'Initialize-OwnerSshDiagnostics','Get-OwnerSshIssue','Read-OwnerTicket') {
+foreach ($name in 'Initialize-OwnerSshDiagnostics','Get-OwnerSshIssue','Read-OwnerTicket','New-OwnerIssue') {
     $def = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     . ([ScriptBlock]::Create($def.Extent.Text))
 }
@@ -32,6 +32,30 @@ Check-Category 'no such identity: synthetic-sensitive-marker: No such file or di
 Check-Category 'synthetic-sensitive-marker: Permission denied (publickey).' 30
 Check-Category ('a' * 32768 + 'REMOTE HOST IDENTIFICATION HAS CHANGED!') 0
 Check-Category 'synthetic-sensitive-marker' 0
+$offer = 'debug1: Server accepts key: synthetic-sensitive-marker'
+$denied = 'fixture@example.invalid: Permission denied (publickey).'
+$signFailure = 'sign_and_send_pubkey: signing failed for ED25519 "synthetic-sensitive-marker" from agent: agent refused operation'
+Check-Category "$offer`n$denied" 42
+Check-Category "$offer`n$signFailure`n$denied" 46
+Check-Category ($offer + "`n" + 'Load key "synthetic-sensitive-marker": invalid format') 47
+Check-Category "$offer`nsign_and_send_pubkey: signing failed: test failure" 43
+Check-Category "$offer`n$signFailure`nHost key verification failed." 60
+Check-Category "$offer`n$signFailure`nAuthenticated to localhost using `"publickey`"." 48
+Check-Category "$offer`ndebug1: Offering public key: other`n$signFailure" 45
+Check-Category "debug1: Offering public key: synthetic-sensitive-marker`n$denied" 30
+# A signer can keep stderr open. The browser still receives the last safe observation.
+$pipe = [IO.Pipes.AnonymousPipeServerStream]::new([IO.Pipes.PipeDirection]::Out)
+$inputPipe = [IO.Pipes.AnonymousPipeClientStream]::new([IO.Pipes.PipeDirection]::In,$pipe.GetClientHandleAsString())
+$reader = [IO.StreamReader]::new($inputPipe)
+try {
+    $sink = [NexusOwnerSshDiagnostic]::Drain($reader)
+    $line = [Text.Encoding]::UTF8.GetBytes("$offer`n")
+    $pipe.Write($line,0,$line.Length)
+    $pipe.Flush()
+    $until = [DateTime]::UtcNow.AddSeconds(3)
+    while (!$sink.Result -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 20 }
+    if ($sink.Result -ne 42 -or $sink.Wait(25)) { throw 'Pending signature evidence missing' }
+} finally { $pipe.Dispose(); $reader.Dispose() }
 $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $probe.Start()
 try { $port = $probe.LocalEndpoint.Port } finally { $probe.Stop() }
@@ -51,4 +75,4 @@ try {
     if (!$p.WaitForExit(3000) -or $p.ExitCode -ne 255) { throw 'Unexpected SSH exit' }
 } finally { if (!$p.HasExited) { $p.Kill() }; $p.Dispose() }
 if (!(Test-Path -LiteralPath (Join-Path $root 'KLUCE.html') -PathType Leaf)) { throw 'Offline guide missing' }
-'Windows launcher checks passed: 10 bounded classifications, real OpenSSH loopback failure, offline guide.'
+'Windows launcher checks passed: bounded classifications, live pending-signature evidence, real OpenSSH loopback failure, offline guide.'

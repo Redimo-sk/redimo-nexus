@@ -115,6 +115,11 @@ def render(files):
     page("KLUCE.html", "Kľúče a párovanie", md.parse("# Kľúče a párovanie\n\n") + sections[keys] + sections[pair])
     for source, file in targets.items():
         page(file, source.split(".")[0], md.parse(files[source].decode("utf-8")))
+    status = ('<h1><span class="rd-kristal">Pripojenie k Nexusu</span></h1>'
+              '<section aria-live="polite"><h2 data-connect-heading>Spustenie pripojenia</h2>'
+              '<p data-connect-detail>Otvor Open-Nexus.vbs v rozbalenom priečinku.</p></section>'
+              '<p><a href="KLUCE.html" target="_blank" rel="noopener">Kľúče a párovanie notebooku</a></p>')
+    products["PRIPOJENIE.html"] = shell_page(files, "Pripojenie", status)
     products["guide-studio.css"] = shell_styles(files)
     return products
 

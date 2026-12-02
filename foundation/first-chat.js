@@ -11,6 +11,14 @@ function renderFirstChat(item, heading, detail) {
   const identity=block(left,'div','first-identity');
   identity.append(heading,detail);
   const setupPanel=block(left,'div','first-setup first-glass');
+  if(db.mode==='owner-mariadb') {
+    const readiness=block(left,'details','first-glass nx-readiness-disclosure');
+    add(readiness,'summary','Dostupnosť a limity agentov');
+    const readinessBody=add(readiness,'div');
+    readiness.addEventListener('toggle',()=>{
+      if(readiness.open && !readinessBody.hasChildNodes()) showAgentReadiness(readinessBody);
+    });
+  }
   const goalPane=block(left,'div','first-goal first-glass');
   addStudioHeading(goalPane,'h2','Hlavný cieľ');
   const goalText=block(goalPane,'p','first-goal-text','Načítava sa…');
@@ -63,8 +71,8 @@ function renderFirstChat(item, heading, detail) {
   feedStatus.setAttribute('role','status');
   const composer=block(chat,'form','first-composer');
   const names=Object.fromEntries((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
-  const taskLabels={sending:'Odosielanie · čaká sa na odpoveď',answered:'Agent odpovedal',uncertain:'Výsledok nepotvrdený'};
-  const phaseLabels={direction:'Smerovanie vlastníka čaká na pridelenie.',sending:'Čaká sa na odpoveď agenta.',uncertain:'Výsledok nepotvrdený',answered:'Agent odpovedal',awaiting_owner:'Agent čaká na odpoveď vlastníka.'};
+  const taskLabels={sending:'Odosielanie · čaká sa na odpoveď',answered:'Agent odpovedal',uncertain:'Výsledok nepotvrdený',not_sent:'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.'};
+  const phaseLabels={direction:'Smerovanie vlastníka čaká na pridelenie.',sending:'Čaká sa na odpoveď agenta.',uncertain:'Výsledok nepotvrdený',not_sent:'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.',answered:'Agent odpovedal',awaiting_owner:'Agent čaká na odpoveď vlastníka.'};
   let goal=null, editRevision=0, pendingGoal=null, busyGoal=false;
   let latest=null, rowsKey='', pendingSnapshot=null, pendingSync=null, timer;
   let ownerMessages=db.message.filter(row=>row.thread===item.id);
@@ -175,7 +183,7 @@ function renderFirstChat(item, heading, detail) {
       if(event.kind==='answer'){
         const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
-        const answer=entry(content,(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at);
+        const answer=entry(content,row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at);
         answer.dataset.eventId=event.key;
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');

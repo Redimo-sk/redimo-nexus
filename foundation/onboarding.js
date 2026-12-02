@@ -46,10 +46,15 @@ function showOnboarding(parent,chat,providerKey) {
   async function call(data) {
     const response = await fetch('/provider',{method:'POST',
       headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:JSON.stringify(data)});
-    if(response.status===409 && (await response.clone().json().catch(()=>({}))).error==='brief_preview_changed'){
-      taskView=false;
-      await refresh();
-      throw Error('Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.');
+    if(response.status===409){
+      const {error:code,review_id:reviewId}=await response.json().catch(()=>({}));
+      if(code==='brief_preview_changed'){
+        taskView=false;
+        await refresh();
+        throw Error('Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.');
+      }
+      if(code==='agent_readiness_required' || code==='agent_busy') throw Error('Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
+      if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{reviewId});
     }
     if (!response.ok) throw Error(response.status===403?'Otvor konzolu novým tunelom.':
       response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
@@ -63,6 +68,7 @@ function showOnboarding(parent,chat,providerKey) {
       catch(e){accountStatus.textContent=e.message;}
       finally {b.disabled=false;}
     });
+    return b;
   }
   const names = Object.fromEntries([...slots].map(([key,slot])=>[key,slot.display_name]));
   let stopWatching=()=>{};
@@ -311,12 +317,44 @@ function showOnboarding(parent,chat,providerKey) {
       const link=add(results,'a','Prejsť na rozhovor');
       link.href='#first-chat-title';
     }
-    if(session.ready && (!previous || previous.status==='uncertain')) {
+    if(previous?.status==='not_sent') add(results,'p','Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
+    if(session.ready && (!previous || ['uncertain','not_sent'].includes(previous.status))) {
       add(results,'h3','Zadanie migrácie');
       for(const paragraph of snapshot.brief.split('\n\n'))add(results,'p',paragraph).dataset.userContent='';
       const rid=crypto.randomUUID();
-      action(results,previous?'Odoslať znova (môže spotrebovať ďalší kredit)':'Odoslať zobrazené zadanie agentovi '+names[name],async()=>{
-        await call({action:'assign',...selected,send_brief:true,brief_digest:snapshot.brief_digest,request_id:rid,retry_of:previous?.request_id});
+      const payload={action:'assign',...selected,send_brief:true,brief_digest:snapshot.brief_digest,request_id:rid,retry_of:previous?.request_id};
+      const controls=add(results,'div');
+      action(controls,previous?'Odoslať znova (môže spotrebovať ďalší kredit)':'Odoslať zobrazené zadanie agentovi '+names[name],async()=>{
+        try { await call(payload); }
+        catch(error) {
+          if(!error.reviewId || !previous || rev!==generation || !controls.isConnected)throw error;
+          controls.replaceChildren();
+          add(controls,'h3','Posúdiť nové zadanie');
+          add(controls,'p',previous.status==='not_sent'?'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.':
+            'Predchádzajúci pokus mohol byť doručený. Pred ďalším odoslaním over jeho výsledok.');
+          const summary=add(controls,'dl');
+          add(summary,'dt','Aktuálne pripojenie');
+          const method=slots.get(name)?.access?.methods.find(entry=>entry.id===selected.access_method);
+          add(summary,'dd',names[name]+' · '+(method?.label_sk || selected.access_method)).dataset.userContent='';
+          add(summary,'dt','Pôvodný pokus');
+          add(summary,'dd',previous.request_id).dataset.userContent='';
+          const label=add(controls,'label');
+          const approval=add(label,'input');approval.type='checkbox';
+          add(label,'span','Skontroloval som pôvodný pokus a schvaľujem nové zadanie cez aktuálne pripojenie. Môže spotrebovať ďalší kredit.');
+          const send=action(controls,'Odoslať ako nové zadanie',async()=>{
+            if(!approval.checked || rev!==generation)return;
+            try { await call({...payload,approve_new_assignment:true,review_id:error.reviewId}); }
+            catch(failure) {
+              if(failure.reviewId) await refresh();
+              throw failure;
+            }
+            await refresh();
+          });
+          send.disabled=true;
+          approval.onchange=()=>{send.disabled=!approval.checked;};
+          approval.focus();
+          return;
+        }
         await refresh();
       });
     }

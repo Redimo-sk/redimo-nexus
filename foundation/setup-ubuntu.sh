@@ -161,4 +161,16 @@ systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
 bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
-echo "Pripravené. Na NB/PC otvor Open-Nexus.vbs s SSH adresou vlastníka. Použi nové SSH spojenie."
+# Verify the actual first page before announcing the installation to the owner.
+console_url=http://127.0.0.1:18745
+for asset in index.html risk-screen.js; do
+    route="/$asset"
+    if [[ $asset = index.html ]]; then route=/; fi
+    if ! curl --noproxy '*' --fail --silent --show-error --max-time 8 "$console_url$route" | cmp -s - "$target/$asset"; then
+        echo "Úvodná obrazovka nezodpovedá nainštalovanému vydaniu. Skontroluj službu redimo-nexus." >&2
+        exit 1
+    fi
+done
+status=$(curl --noproxy '*' --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' "$console_url/consent")
+[[ $status = 403 ]] || { echo "Súkromný vstup vlastníka neprešiel kontrolou." >&2; exit 1; }
+echo "Webrozhranie je pripravené na serveri. Na svojom notebooku otvor Open-Nexus.vbs z rozbaleného balíka a vyber účet vlastníka. Prvé rozhodnutie potvrdíš v prehliadači."

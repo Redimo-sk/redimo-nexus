@@ -35,15 +35,35 @@ def paid_allowance(report):
             and type(observed) is int and -30 <= time.time() - observed / 1000 <= 300)
 
 
-def evidence(home, env):
+def _allowance_time(home, env):
     if not muse._isolated_config(env, home):
-        return False
+        return None
     result = subprocess.run([str(muse.meta_native.BINARY), "usage", "--json"], cwd=home, env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=10)
     if result.returncode or len(result.stdout) > 16000:
-        return False
-    return paid_allowance(json.loads(result.stdout))
+        return None
+    report = json.loads(result.stdout)
+    if paid_allowance(report):
+        return report["allowance"]["asOfMs"] // 1000
+    return None
+
+
+def evidence(home, env):
+    return _allowance_time(home, env) is not None
+
+
+def read_subscription_allowance():
+    """Provider-reported observation time of a verified active paid tier."""
+    if not _slot.lock.acquire(blocking=False):
+        return None
+    try:
+        if not _account or not muse.available():
+            return None
+        home = _home.name
+        return _allowance_time(home, muse.environment(home, home))
+    finally:
+        _slot.lock.release()
 
 
 def _clear(state):

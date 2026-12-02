@@ -331,6 +331,44 @@ def ready(mode='subscription'):
             return False
 
 
+def read_subscription_windows():
+    """Only read account usage. Do not start a model turn or initiate login."""
+    if not _lock.acquire(blocking=False):
+        return None
+    try:
+        if _login is not None or not _auth_file(ROOT):
+            return None
+        rpc = _start_server(ROOT, "chatgpt")
+        try:
+            result = rpc.send("account/rateLimits/read", {}, 2)
+        finally:
+            _close_server(rpc)
+        # Discard model-specific/other buckets and all account and billing metadata.
+        buckets = result.get("rateLimitsByLimitId")
+        if isinstance(buckets, dict) and buckets:
+            snapshot = buckets.get("codex")
+        else:
+            snapshot = result.get("rateLimits")
+        if not isinstance(snapshot, dict) or snapshot.get("limitId") not in (None, "codex"):
+            return None
+        windows = []
+        for name in ("primary", "secondary"):
+            window = snapshot.get(name)
+            if not isinstance(window, dict):
+                continue
+            used = window.get("usedPercent")
+            if type(used) is not int or not 0 <= used <= 100:
+                continue
+            minutes = window.get("windowDurationMins")
+            reset = window.get("resetsAt")
+            windows.append({"window_key": name, "used_percent": used,
+                            "window_minutes": minutes if type(minutes) is int and 0 < minutes <= 2147483647 else None,
+                            "resets_at": reset if type(reset) is int and 0 < reset < 253402300800 else None})
+        return windows or None
+    finally:
+        _lock.release()
+
+
 def begin():
     global _login, _state
     with _lock:
