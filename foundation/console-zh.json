@@ -299,5 +299,7 @@
   "Vyber rôznych poskytovateľov pre všetky zvolené miesta.": "请为每个位置选择不同的提供商。",
   "Zostava ešte nebola vybraná.": "尚未选择管理器。",
   "Zvolení manažéri": "已选管理器",
-  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "要分配任务，请从已选管理器中选择一个提供商。"
+  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "要分配任务，请从已选管理器中选择一个提供商。",
+  "Oficiálna aplikácia na tomto uzle nie je pripravená.": "此节点上的官方应用尚未就绪。",
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code 的验证预算为 0.10 美元，计划预算为 0.75 美元。"
 }

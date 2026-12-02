@@ -10,6 +10,7 @@ function showSetupFlow(host, actions) {
   host.id='first-setup';
   title.tabIndex=-1;
   const names=Object.fromEntries((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
+  const installed=new Set((db.l0_providers || []).filter(slot=>slot.app_installed).map(slot=>slot.provider_key));
   const preferred=['claude','codex','qwen','grok'].filter(key=>Object.hasOwn(names,key));
   const candidates=[...new Set([...preferred,...Object.keys(names)])];
   let picks=[];
@@ -121,6 +122,10 @@ function showSetupFlow(host, actions) {
         for(let i=0;i<Number(options.value);i++){
           const control=field(rosterHost,'Manažér '+(i+1),'manager_'+i,keys.map(key=>[key,names[key]]));
           control.value=active[i] || '';
+          if(!installed.has(control.value)){
+            const hint=add(rosterHost,'small','Oficiálna aplikácia na tomto uzle nie je pripravená.');
+            hint.id='manager-unavailable-'+i;control.setAttribute('aria-describedby',hint.id);
+          }
           for(const opt of control.options)opt.disabled=active.includes(opt.value) && opt.value!==active[i];
           control.onchange=()=>{
             const other=picks.indexOf(control.value);
@@ -141,8 +146,9 @@ function showSetupFlow(host, actions) {
         currentRisk.textContent=currentRisk.hidden?'':risks[step][actual];
         if(step==='managers'){
           const remaining=Number(options.value)-actual;
-          if(connectControl)connectControl.disabled=remaining<=0 || !selected().some(key=>!saved.ready_providers.includes(key));
-          invite.textContent=actual===0?'Chceš teraz pripojiť prvého manažéra?':
+          const connectable=selected().some(key=>installed.has(key) && !saved.ready_providers.includes(key));
+          if(connectControl)connectControl.disabled=remaining<=0 || !connectable;
+          invite.textContent=remaining>0 && !connectable?'Oficiálna aplikácia na tomto uzle nie je pripravená.':actual===0?'Chceš teraz pripojiť prvého manažéra?':
             remaining===2?'Chceš teraz pripojiť ďalších dvoch manažérov?':
             remaining===1?'Chceš teraz pripojiť ďalšieho manažéra?':'Zvolený počet pripojení je dosiahnutý.';
         } else invite.hidden=true;
@@ -157,7 +163,7 @@ function showSetupFlow(host, actions) {
       const buttons=group();
       if(step==='managers'){
         connectControl=button(buttons,'Pripojiť manažéra L0+',()=>{
-          const key=selected().find(key=>!saved.ready_providers.includes(key));
+          const key=selected().find(key=>installed.has(key) && !saved.ready_providers.includes(key));
           if(key)actions.connect(key);
         });
         if(saved.ready_providers.length===1){

@@ -4,10 +4,10 @@
 import uuid
 import threading
 
-import api_adapter
-import claude_adapter
+import claude_native
 import codex_adapter
-from l0_catalog import catalogue
+from l0_catalog import application, catalogue
+from maria_owner import require_active_owner
 
 MIGRATION_SCOPE = "plán migrácie existujúceho ekosystému do Redimo Nexus"
 BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
@@ -36,17 +36,21 @@ class Onboarding:
     def status(self):
         with self.activity_lock, self.store.cursor() as cur:
             query = """SELECT a.request_id, p.provider_key AS provider, a.attempt_no,
-                a.access_mode AS mode, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
+                a.access_mode AS mode, a.runtime_app, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
                 FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
                 JOIN owner_console_threads t ON t.id=a.thread_id AND t.thread_key='first'
                 ORDER BY a.submitted_at,a.request_id"""
-            try:
-                cur.execute(query)
-            except self.store.driver.OperationalError as err:
-                if err.args[0] != 1054 or 'a.answered_at' not in err.args[1]:
-                    raise
-                # Preserve the earlier console projection during an additive rollout.
-                cur.execute(query.replace('a.answered_at','NULL AS answered_at'))
+            # Old deployments can show their original history during an additive upgrade.
+            for field in range(3):
+                try:
+                    cur.execute(query)
+                    break
+                except self.store.driver.OperationalError as err:
+                    missing = next((name for name in ('runtime_app', 'answered_at')
+                                    if "a."+name in str(err.args[1]) and "a."+name in query), None)
+                    if err.args[0] != 1054 or not missing or field == 2:
+                        raise
+                    query = query.replace("a."+missing, "NULL AS "+missing)
 
             attempts = list(cur.fetchall())
             for row in attempts:
@@ -63,23 +67,29 @@ class Onboarding:
 
     @staticmethod
     def ready(name, mode):
+        _, installed, modes = application(name)
+        if not installed or mode not in modes:
+            return False
         if name == 'codex':
-            return codex_adapter.ready() if mode == 'subscription' else api_adapter.ready('openai')
-        if name == 'claude':
-            return claude_adapter.ready()
-        return api_adapter.ready(name)
+            return codex_adapter.ready(mode)
+        return name == 'claude' and claude_native.ready()
 
     def invoke(self, data):
         name = data['provider']
         with self.store.cursor() as cur:
+            require_active_owner(cur)
             slot = next((row for row in catalogue(cur) if row["provider_key"] == name), None)
         if slot is None:
             raise ValueError("unsupported_provider")
         # Older clients omit mode and retain their original billing route.
         mode = data.get('mode', self.default_mode(name))
-        if mode not in ('api', 'subscription') or (mode == 'subscription' and (name != 'codex' or not slot['subscription_mode'])):
-            raise ValueError('unsupported_mode')
         action = data['action']
+        if not slot["app_installed"] or not slot["modes"]:
+            if action == 'status':
+                return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
+            raise ValueError('official_application_unavailable')
+        if mode not in slot["modes"]:
+            raise ValueError('unsupported_mode')
         if action == 'assign' and set(data)-{'action','request_id','provider','mode','send_brief','retry_of'}:
             raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
@@ -94,20 +104,19 @@ class Onboarding:
             if name in self.active:
                 raise ValueError('busy')
             if action == 'disconnect':
-                if name == 'codex' and mode == 'subscription':
-                    codex_adapter.disconnect()
+                if name == 'codex':
+                    codex_adapter.disconnect(mode)
                 elif name == 'claude':
-                    claude_adapter.disconnect()
-                else:
-                    api_adapter.disconnect('openai' if name == 'codex' else name)
+                    claude_native.disconnect()
             elif action == 'login' and name == 'codex' and mode == 'subscription':
                 return codex_adapter.begin()
             elif action == 'connect' and mode == 'api' and data.get('api_consent') is True:
-                if name == 'claude':
-                    claude_adapter.finish(data['credential'], data['model'])
+                if name == 'codex':
+                    codex_adapter.connect_api(data['credential'], data['model'], api_consent=True)
+                elif name == 'claude':
+                    claude_native.finish(data['credential'], data['model'])
                 else:
-                    api_name = 'openai' if name == 'codex' else name
-                    api_adapter.connect(api_name, data['credential'], data['model'], data.get('workspace',''))
+                    raise ValueError('official_application_unavailable')
             else:
                 raise ValueError()
         return {'ready': self.ready(name, mode), 'provider': name, 'mode': mode}
@@ -141,9 +150,9 @@ class Onboarding:
                 raise ValueError()
             cur.execute("CALL owner_require_migration()")
             cur.execute("""INSERT INTO owner_migration_attempt
-                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode)
-                VALUES (%s,%s,%s,%s,%s,'sending',%s)""",
-                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode))
+                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app)
+                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s)""",
+                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name)[0]))
         self.active[name] = rid
         threading.Thread(target=self.deliver,args=(name,mode,rid),daemon=True).start()
         return {'request_id':rid}
@@ -151,16 +160,21 @@ class Onboarding:
     def deliver(self, name, mode, rid):
         status, reply = 'uncertain', None
         try:
-            if name == 'codex' and mode == 'subscription':
-                answer = codex_adapter.plan(BRIEF)
-            elif name == 'claude':
-                answer = claude_adapter.plan(BRIEF)
+            with self.store.cursor() as cur:
+                require_active_owner(cur)
+                slot = next((row for row in catalogue(cur) if row["provider_key"] == name), None)
+            if slot is None or mode not in slot["modes"]:
+                raise RuntimeError('official_application_unavailable')
+            if name == 'codex':
+                answer = codex_adapter.plan(BRIEF, mode)
+            elif name == 'claude' and mode == 'api':
+                answer = claude_native.plan(BRIEF)
             else:
-                answer = api_adapter.plan('openai' if name == 'codex' else name, BRIEF)
+                raise RuntimeError('official_application_unavailable')
             if isinstance(answer,str) and 0 < len(answer.strip()) <= 12000:
                 status, reply = 'answered', answer.strip()
         except Exception:
-            pass  # Keep SDK errors, account details and credentials out of the DB/log.
+            pass  # Keep application errors, account details and credentials out of the DB/log.
         try:
             with self.store.cursor() as cur:
                 cur.execute("""UPDATE owner_migration_attempt SET status=%s,reply=%s

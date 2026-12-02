@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""ChatGPT device login and a text-only, single-owner migration planning slot."""
+"""Official Codex authentication and text-only planning, with a separate home per billing route."""
 import atexit
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,31 +13,76 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 
 BINARY = "/opt/redimo-nexus/providers/codex-0.173.0"
+BINARY_SHA256 = "fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63"
+_hash_lock = threading.Lock()
+_binary_cache = None
 ROOT = Path("/run/redimo-nexus/codex")
+# Fixed routes for the pinned official client. Never read an endpoint from owner input or environment.
+_API_BASE = "https://api.openai.com/v1"
+_CHATGPT_BASE = "https://chatgpt.com/backend-api"
 VERIFY_URL = "https://auth.openai.com/codex/device"
 _lock = threading.RLock()
 _login = None
+_api_session = None
 _state = 'idle'
 LOGIN_TTL = 15 * 60
 
 
-def _context():
-    if not os.path.isfile(BINARY):
-        raise RuntimeError("Adaptér Codex nie je nainštalovaný.")
-    fs = subprocess.run(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", str(ROOT.parent)],
+def available():
+    """Verify ownership and the official installer digest, hashing once per inode change."""
+    global _binary_cache
+    executable = Path(BINARY)
+    try:
+        for directory in executable.parents:
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_mode & 0o022:
+                return False
+        fd=os.open(executable,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            info=os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode & 0o022
+                    or not os.access(executable,os.X_OK)):
+                return False
+            fingerprint=(info.st_dev,info.st_ino,info.st_size,info.st_ctime_ns,info.st_mtime_ns)
+            with _hash_lock:
+                if _binary_cache and _binary_cache[0]==fingerprint:
+                    return _binary_cache[1]
+                digest=hashlib.sha256()
+                while chunk:=stream.read(1<<20):
+                    digest.update(chunk)
+                after=os.fstat(fd)
+                if (after.st_ctime_ns,after.st_mtime_ns,after.st_size)!=(info.st_ctime_ns,info.st_mtime_ns,info.st_size):
+                    return False
+                correct=digest.hexdigest()==BINARY_SHA256
+                _binary_cache=(fingerprint,correct)
+                return correct
+    except OSError:
+        return False
+
+
+def _check_runtime(parent):
+    if not available():
+        raise RuntimeError("Skontroluj inštaláciu a vlastníka oficiálnej aplikácie Codex.")
+    fs = subprocess.run(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", str(parent)],
                         capture_output=True, timeout=5)
     if fs.returncode or fs.stdout.strip() != b"tmpfs":
         raise RuntimeError("Codex potrebuje chránený dočasný priestor v pamäti.")
-    for directory in (ROOT, ROOT / "home", ROOT / "work"):
+
+
+def _context(root=None):
+    root = ROOT if root is None else root
+    _check_runtime(root.parent)
+    for directory in (root, root / "home", root / "work"):
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
             raise RuntimeError("Skontroluj vlastníka a práva dočasného priestoru Codex.")
-    return {"HOME": str(ROOT / "home"), "CODEX_HOME": str(ROOT / "home"), "PATH": "/usr/bin:/bin",
-            "TMPDIR": str(ROOT), "LANG": "C.UTF-8", "RUST_LOG": "off"}
+    return {"HOME": str(root / "home"), "CODEX_HOME": str(root / "home"), "PATH": "/usr/bin:/bin",
+            "TMPDIR": str(root), "LANG": "C.UTF-8", "RUST_LOG": "off"}
 
 
 def _stop(process):
@@ -127,25 +174,74 @@ class _LoginAttempt:
         raise TimeoutError
 
 
+def _route_settings(method):
+    endpoint = _API_BASE if method=="api" else _CHATGPT_BASE+"/codex"
+    return ['model_provider="openai"',f'forced_login_method="{method}"',
+            f'openai_base_url="{endpoint}"',f'chatgpt_base_url="{_CHATGPT_BASE}"',
+            'cli_auth_credentials_store="file"','analytics.enabled=false']
+
+
+def _start_server(root,method):
+    configs=[flag for setting in _route_settings(method) for flag in ("-c",setting)]
+    command=[BINARY,*configs,"app-server","--stdio"]
+    env=_context(root)
+    process=subprocess.Popen(command,cwd=root/"work",env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL,start_new_session=True,bufsize=0)
+    rpc=_LoginAttempt(process)
+    try:
+        rpc.send("initialize", {"clientInfo":{"name":"redimo_nexus","title":"REDIMO Nexus","version":"1"}},1)
+        rpc.send("initialized",{})
+        return rpc
+    except BaseException:
+        _close_server(rpc)
+        raise
+
+
+def _close_server(rpc):
+    try:
+        _stop(rpc.process)
+    finally:
+        rpc.process.stdin.close()
+        rpc.process.stdout.close()
+
+
+@contextmanager
+def _api_server(root):
+    rpc=_start_server(root,"api")
+    try:
+        yield rpc
+    finally:
+        _close_server(rpc)
+
+
+def _check_mode(mode):
+    if mode not in ('api','subscription'):
+        raise ValueError("Neznámy režim prihlásenia Codex.")
+
+
 def _clear_login():
     global _login
     attempt = _login
     _login = None
     if attempt is not None:
-        _stop(attempt.process)
-        attempt.process.stdin.close()
-        attempt.process.stdout.close()
+        _close_server(attempt)
         attempt.challenge = None
 
 
-def _credentials_ready():
-    credential = ROOT / "home" / "auth.json"
+def _auth_file(root):
+    credential = root / "home" / "auth.json"
     try:
         perms = credential.lstat()
     except FileNotFoundError:
         return False
     if not stat.S_ISREG(perms.st_mode) or perms.st_uid != os.getuid() or stat.S_IMODE(perms.st_mode) != 0o600:
         raise RuntimeError("Skontroluj vlastníka a práva dočasného prihlásenia Codex.")
+    return True
+
+
+def _credentials_ready():
+    if not _auth_file(ROOT):
+        return False
     result = subprocess.run([BINARY, "login", "status"], cwd=ROOT / "work",
                             env=_context(), capture_output=True, timeout=10)
     return result.returncode == 0 and b"Logged in using ChatGPT" in (result.stderr+result.stdout).splitlines()
@@ -187,8 +283,52 @@ def login_state():
         return _state
 
 
-def ready():
-    return login_state() == 'ready'
+def connect_api(credential,model,*,api_consent=False):
+    """Confirm account and model with one explicitly authorized, potentially billed public probe."""
+    global _api_session
+    if api_consent is not True:
+        raise ValueError("Pripojenie vyžaduje súhlas s overením modelu cez platené API.")
+    if not isinstance(credential,str) or not re.fullmatch(r"[!-~]{1,2048}",credential):
+        raise ValueError("Neplatný API kľúč.")
+    if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,127}",model):
+        raise ValueError("Zadaj identifikátor textového modelu OpenAI.")
+    with _lock:
+        if _api_session:
+            previous,_api_session=_api_session,None
+            previous[0].cleanup()
+        _check_runtime(ROOT.parent)
+        private=tempfile.TemporaryDirectory(prefix="codex-api-",dir=ROOT.parent)
+        root=Path(private.name)
+        try:
+            with _api_server(root) as rpc:
+                accepted=rpc.send("account/login/start",{"type":"apiKey","apiKey":credential},2)
+                account=rpc.send("account/read",{"refreshToken":False},3).get("account")
+                if accepted.get("type")!="apiKey" or not isinstance(account,dict) or account.get("type")!="apiKey" or not _auth_file(root):
+                    raise ValueError()
+            if _run_plan("Connection check. Respond with the word OK.","api",root,model)!="OK":
+                raise ValueError()
+        except Exception:
+            private.cleanup()
+            raise RuntimeError("Codex nepotvrdil spojenie so zvoleným modelom. Skontroluj kľúč, prístup a kredit API.") from None
+        _api_session=private,model
+
+
+def ready(mode='subscription'):
+    _check_mode(mode)
+    if mode=='subscription':
+        return login_state()=='ready'
+    with _lock:
+        if not _api_session:
+            return False
+        root=Path(_api_session[0].name)
+        try:
+            if not _auth_file(root):
+                return False
+            with _api_server(root) as rpc:
+                account=rpc.send("account/read",{"refreshToken":False},2).get("account")
+                return isinstance(account,dict) and account.get("type")=="apiKey"
+        except (OSError,ValueError,RuntimeError,EOFError,subprocess.SubprocessError):
+            return False
 
 
 def begin():
@@ -201,14 +341,7 @@ def begin():
             return dict(_login.challenge)
         _clear_login()
         try:
-            env = _context()
-            process = subprocess.Popen([BINARY, "-c", 'cli_auth_credentials_store="file"', "app-server"],
-                                       cwd=ROOT / "work", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0)
-            _login = _LoginAttempt(process)
-            _login.send("initialize", {"clientInfo": {"name": "redimo_nexus", "title": "REDIMO Nexus",
-                                                       "version": "1"}}, 1)
-            _login.send("initialized", {})
+            _login = _start_server(ROOT,"chatgpt")
             reply = _login.send("account/login/start", {"type": "chatgptDeviceCode"}, 2)
             code, login_id = reply.get("userCode"), reply.get("loginId")
             if (reply.get("type") != "chatgptDeviceCode" or reply.get("verificationUrl") != VERIFY_URL
@@ -228,9 +361,20 @@ def begin():
             raise RuntimeError("Prihlásenie Codex sa nepodarilo začať. Over spojenie a povolenie device login.") from None
 
 
-def disconnect():
-    global _state
+def disconnect(mode='subscription'):
+    global _state, _api_session
+    _check_mode(mode)
     with _lock:
+        if mode=='api':
+            if _api_session:
+                private,_model=_api_session
+                _api_session=None
+                try:
+                    with _api_server(Path(private.name)) as rpc:
+                        rpc.send('account/logout',{},2)
+                finally:
+                    private.cleanup()
+            return
         _clear_login()
         if ROOT.exists():
             _context()
@@ -238,44 +382,53 @@ def disconnect():
         _state = 'idle'
 
 
-def plan(prompt):
+def plan(prompt,mode='subscription'):
+    _check_mode(mode)
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 12000:
         raise ValueError("Neplatné zadanie.")
     with _lock:
-        if not ready():
+        if not ready(mode):
             raise RuntimeError("Najprv prihlás Codex.")
-        config = ['approval_policy="never"', 'web_search="disabled"', 'tools.experimental_request_user_input.enabled=false', 'history.persistence="none"',
-                  'hooks.PreToolUse=[{hooks=[{type="command",command="exit 2",onFailure="block"}]}]']
-        flags = [value for setting in config for value in ("-c", setting)]
-        for feature in ("goals", "shell_tool", "unified_exec", "apply_patch_freeform", "view_image", "image_generation",
-                        "apps", "plugins", "multi_agent", "multi_agent_v2", "js_repl", "computer_use", "code_mode"):
-            flags += ["--disable", feature]
-        command = [BINARY, *flags, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-                   "--json", "-"]
-        with subprocess.Popen(command, env=_context(), cwd=ROOT / "work", stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
-            try:
-                output, _ = proc.communicate(prompt.encode(), timeout=120)
-            except subprocess.TimeoutExpired:
-                _stop(proc)
-                raise RuntimeError("Codex prekročil čas na odpoveď.") from None
-        if proc.returncode:
-            raise RuntimeError("Codex nevrátil plán. Over účet, pripojenie a dostupný limit.")
-        parts = []
-        completed = False
-        for line in output.splitlines():
-            event = json.loads(line)
-            item = event.get("item", {})
-            if item and item.get("type") not in {"agent_message", "reasoning", "error"}:
-                raise RuntimeError("Codex nepoužil režim textového plánu.")
-            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
-                parts.append(item["text"])
-            if event.get("type") == "turn.completed":
-                completed = True
-        result = "\n".join(parts).strip()
-        if not completed or not result or len(result) > 16000:
-            raise RuntimeError("Codex neposkytol úplný textový plán.")
-        return result
+        root = ROOT if mode=='subscription' else Path(_api_session[0].name)
+        model = None if mode=='subscription' else _api_session[1]
+        return _run_plan(prompt,mode,root,model)
+
+
+def _run_plan(prompt,mode,root,model):
+    auth_method = "chatgpt" if mode=='subscription' else "api"
+    config = [*_route_settings(auth_method),'mcp_servers={}', 'approval_policy="never"', 'web_search="disabled"', 'tools.experimental_request_user_input.enabled=false', 'history.persistence="none"',
+              'hooks.PreToolUse=[{hooks=[{type="command",command="exit 2",onFailure="block"}]}]']
+    flags = [value for setting in config for value in ("-c", setting)]
+    for feature in ("goals", "shell_tool", "unified_exec", "apply_patch_freeform", "view_image", "image_generation",
+                    "apps", "plugins", "multi_agent", "multi_agent_v2", "js_repl", "computer_use", "code_mode"):
+        flags += ["--disable", feature]
+    model_flags = [] if mode=='subscription' else ["--model",model]
+    command = [BINARY, *flags, "exec", *model_flags,"--ignore-user-config","--ignore-rules","--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+               "--json", "-"]
+    with subprocess.Popen(command, env=_context(root), cwd=root / "work", stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            output, _ = proc.communicate(prompt.encode(), timeout=120)
+        except subprocess.TimeoutExpired:
+            _stop(proc)
+            raise RuntimeError("Codex prekročil čas na odpoveď.") from None
+    if proc.returncode:
+        raise RuntimeError("Codex nevrátil plán. Over účet, pripojenie a dostupný limit.")
+    parts = []
+    completed = False
+    for line in output.splitlines():
+        event = json.loads(line)
+        item = event.get("item", {})
+        if item and item.get("type") not in {"agent_message", "reasoning", "error"}:
+            raise RuntimeError("Codex nepoužil režim textového plánu.")
+        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            parts.append(item["text"])
+        if event.get("type") == "turn.completed":
+            completed = True
+    result = "\n".join(parts).strip()
+    if not completed or not result or len(result) > 16000:
+        raise RuntimeError("Codex neposkytol úplný textový plán.")
+    return result
 
 
 atexit.register(_clear_login)

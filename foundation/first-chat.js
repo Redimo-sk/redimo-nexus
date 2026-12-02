@@ -161,7 +161,7 @@ function renderFirstChat(item, heading, detail) {
     for(const event of events) {
       const row=event.row;
       if(event.kind==='answer'){
-        const answer=entry(content,(names[row.provider] || row.provider)+' · '+(row.mode==='subscription'?'ChatGPT':'API'),row.answered_at);
+        const answer=entry(content,(row.runtime_app || names[row.provider] || row.provider)+' · '+(row.mode==='subscription'?'ChatGPT':'API'),row.answered_at);
         answer.dataset.eventId=event.key;
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');

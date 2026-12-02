@@ -299,5 +299,7 @@
   "Vyber rôznych poskytovateľov pre všetky zvolené miesta.": "Minden helyhez másik szolgáltatót válassz.",
   "Zostava ešte nebola vybraná.": "Még nincs kiválasztott menedzser.",
   "Zvolení manažéri": "Kiválasztott menedzserek",
-  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "A feladat kiosztásához válassz szolgáltatót a kiválasztott menedzserek közül."
+  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "A feladat kiosztásához válassz szolgáltatót a kiválasztott menedzserek közül.",
+  "Oficiálna aplikácia na tomto uzle nie je pripravená.": "A hivatalos alkalmazás ezen a csomóponton még nem áll készen.",
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "A Claude Code költségkerete az ellenőrzésre 0,10 USD, a tervre 0,75 USD."
 }

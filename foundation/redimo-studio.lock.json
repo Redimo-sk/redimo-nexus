@@ -1,9 +1,10 @@
 {
   "schema": 1,
   "library": "redimo-studio",
-  "version": "1.0.0-rc.1",
-  "revision": "8aa7447684686b3afb2b755eedefb83dff95e3e8",
+  "version": "1.0.0-rc.2",
+  "revision": "391fef03e52afa0860115e639e74496394c495e7",
   "files": {
+    "header-offers.js": "e0e7616e286a7cbdfa17d2011fce197e0b5faad91eacc7428dda02f59db2f02f",
     "odlesk-ovladania.css": "ea4a2904094207f625cd0833f10c0e6ccfcd16303a7217f11091ac22fd1b13b4",
     "site-light.js": "22cda2dc41458deb235ae0f321b9796e97745b4eabd37162b94b8ce3e2b4e299",
     "site-tilt.js": "d7a6c990dc70f6d01676e4cb236818941d7e3d936966692d44de4f116985f12e",

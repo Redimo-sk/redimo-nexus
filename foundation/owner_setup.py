@@ -6,8 +6,7 @@ import subprocess
 import uuid
 
 from l0_catalog import catalogue
-import api_adapter
-import claude_adapter
+import claude_native
 import codex_adapter
 
 
@@ -19,26 +18,24 @@ class SetupConflict(Exception):
     pass
 
 
-def provider_states(names):
+def provider_states(slots):
     states = {}
-    checks = {
-        'codex': (lambda: api_adapter.ready('openai'), lambda: codex_adapter.login_state()),
-        'claude': (claude_adapter.ready,),
-
-    }
-    for name in names:
-        routes = checks.get(name, (lambda: api_adapter.ready(name),))
-        state = 'disconnected'
-        for check in routes:
+    for slot in slots:
+        name = slot["provider_key"]
+        state = "unavailable"
+        if slot["app_installed"]:
+            state = "disconnected"
             try:
-                result = check()
+                if name == "codex":
+                    login = codex_adapter.login_state()
+                    if login == "ready" or codex_adapter.ready("api"):
+                        state = "ready"
+                    elif login in ("pending", "failed", "unknown"):
+                        state = "unknown"
+                elif name == "claude" and claude_native.ready():
+                    state = "ready"
             except (OSError, RuntimeError, subprocess.SubprocessError):
-                result = 'unknown'
-            if result is True or result == 'ready':
-                state = 'ready'
-                break
-            if result in ('pending','failed','unknown'):
-                state = 'unknown'
+                state = "unknown"
         states[name] = state
     return states
 
@@ -55,7 +52,7 @@ class OwnerSetup:
         settings['revision'] = int(settings['revision'])
         roster = settings['manager_providers']
         settings['manager_providers'] = json.loads(roster) if roster is not None else None
-        states = provider_states(row["provider_key"] for row in slots)
+        states = provider_states(slots)
         settings.update(provider_states=states,ready_providers=[key for key,state in states.items() if state=='ready'])
         return settings
 

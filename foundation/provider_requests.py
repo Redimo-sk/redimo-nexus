@@ -7,6 +7,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from l0_catalog import catalogue
+from maria_owner import InactiveOwner, require_active_owner
 
 
 class InvalidProposal(ValueError):
@@ -48,17 +49,6 @@ def validate(payload):
     return name,url,slug
 
 
-class InactiveOwner(PermissionError):
-    pass
-
-
-def require_active_owner(cur):
-    # This first-thread view is scoped to the currently active foundation owner.
-    cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' LOCK IN SHARE MODE")
-    if cur.fetchone() is None:
-        raise InactiveOwner()
-
-
 def proposals(store, payload=None):
     if payload is not None:
         with store.cursor() as cur:
@@ -68,6 +58,9 @@ def proposals(store, payload=None):
             for slot in slots:
                 aliases=[slot["provider_key"],slot["display_name"],slot["selector_label"],
                          *slot["selector_label"].split(" / ")]
+                previous_labels = {"meta":"Meta Model API", "qwen":"Qwen (Singapur)", "kimi":"Kimi / Moonshot AI"}
+                if slot["provider_key"] in previous_labels:
+                    aliases.append(previous_labels[slot["provider_key"]])
                 if slug in map(folded,aliases):
                     raise InvalidProposal("supported")
             key=hashlib.sha256(slug.encode()).hexdigest()

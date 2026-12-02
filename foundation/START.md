@@ -120,27 +120,21 @@ Pri inštalácii diktovania bez internetu má správca vopred pripraviť `python
 
 ### Účet poskytovateľa
 
-Vyber poskytovateľa aj spôsob pripojenia a riaď sa pokynmi pri výbere. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k vybranému poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor.
+Vyber poskytovateľa aj spôsob pripojenia a riaď sa pokynmi pri výbere. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k vybranému poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor. Pre Claude Code pridaj pri inštalácii voľbu `--with-claude`. Voľby môžeš spojiť, napríklad `sudo bash setup-ubuntu.sh --with-claude --with-dictation`. Stiahne sa overené vydanie priamo od Anthropic.
 
 | Miesto | Čo pripraví vlastník |
 |---|---|
 | Codex · predplatné ChatGPT | Vyber **Prihlásiť cez ChatGPT**. Otvor ponúknutú stránku OpenAI na notebooku a potvrď kód pre túto inštaláciu. Over účet a prípadnú požiadavku MFA. Vráť sa do pôvodnej karty. Konzola automaticky skontroluje potvrdenie a zobrazí stav pripojenia. Po dočasnom výpadku spojenia v kontrole pokračuje. Ak účet alebo pracovný priestor nepovoľuje prihlásenie zariadenia, skontroluj jeho nastavenia u poskytovateľa. |
-| Codex · OpenAI API | Vyber prístup cez API. Zadaj kľúč svojho API projektu a presné ID podporovaného modelu. Požiadavky sa účtujú podľa API projektu. Prepnutie režimu vykonáva vlastník. |
-| Claude | V konzole Anthropic vytvor kľúč pre svoj pracovný priestor s API fakturáciou a vyber dostupný model. Jeho presné ID a kľúč zadaj do polí pripojenia. Predplatné Claude.ai a fakturácia API sa spravujú osobitne. |
-| Grok | Priprav kľúč xAI s kreditom a presné ID dostupného textového modelu. |
-| Qwen | Priprav API kľúč Alibaba Cloud Model Studio, príslušné ID pracovného priestoru v Singapure a ID textového modelu v tomto regióne. |
-| Meta Model API | Otvor vývojársku konzolu Meta. Priprav kľúč tímu pre Model API a presné ID modelu z katalógu účtu. Dostupnosť účtu a fakturácie závisí od regiónu. Lokálne váhy Llama majú vlastný spôsob nasadenia. |
-| Mistral AI | Priprav kľúč projektu v Mistral Studio a ID modelu s podporou textového chatu. |
-| DeepSeek | V platforme DeepSeek vytvor API kľúč a vyber presné ID dostupného modelu. |
-| Kimi / Moonshot AI | Použi API kľúč z medzinárodnej platformy Kimi. Kľúče z čínskej platformy a predplatné Kimi Code používajú samostatné služby. |
-| GroqCloud | Priprav kľúč GroqCloud a ID textového modelu, ktorý Groq sprístupnil tvojmu účtu. Účet, prístup aj fakturácia patria Groq. |
-| Cerebras Inference | Použi API kľúč organizácie Cerebras a ID podporovaného textového modelu. Účet a fakturáciu spravuje Cerebras aj pri modeli iného autora. |
+| Codex · OpenAI API | Vyber prístup cez API. Zadaj kľúč svojho API projektu a presné ID podporovaného modelu. Po potvrdení pripojenia Codex odošle krátku spoplatniteľnú skúšku zvolenému modelu. Požiadavky sa účtujú podľa API projektu. Prepnutie režimu vykonáva vlastník. |
+| Claude Code · API | Pri nainštalovanej oficiálnej aplikácii Anthropic vyber Claude, jej presný model a vlastný API kľúč. Pripojenie overuje krátka platená skúška cez Claude Code. Rozpočet aplikácie na overenie je 0,10 USD a na plán 0,75 USD. Konečné vyúčtovanie určuje Anthropic. |
+
+Pre kontrolu aplikácie Meta môžeš pridať voľbu `--with-meta`. Inštalátor stiahne Muse Code z oficiálneho kanála Meta a overí odtlačok. Prihlásenie Meta a zadávanie úloh čakajú na overenie celej integrácie.
+
+Nexus zobrazuje aj poskytovateľov plánovanej zostavy. Pri položke bez podporovanej a overenej aplikácie zostáva pripojenie účtu nedostupné. Zvoľ iného manažéra alebo túto položku ponechaj na neskôr. Predplatné či API určuje spôsob prihlásenia a fakturácie v príslušnej aplikácii.
 
 Ak tvoj oficiálny poskytovateľ chýba, v časti **Pripojenie poskytovateľa** otvor **Chýba poskytovateľ?**. Zadaj názov a podľa potreby HTTPS adresu oficiálnej dokumentácie. Uložený návrh sa zobrazí ako **Nepripojený · čaká na overenie konektora**. Kľúč do návrhu nepatrí.
 
-Pri týchto šiestich službách Nexus pri pripojení načíta katalóg modelov cez autentifikované HTTPS bez odoslania zadania. Potvrdením textového zadania povolíš samostatnú požiadavku na generovanie, ktorá môže čerpať kredit. Prístup ku katalógu sám osebe neoveruje zostatok, rozpočet, produkčnú kvótu ani schopnosť konkrétneho modelu odpovedať.
-
-1. Pri použití API skontroluj účet a fakturáciu a potvrď pripojenie. Kľúč zadávaj iba do poľa **API kľúč**. Overenie pri Grok a Qwen vykoná malú platenú skúšobnú požiadavku. Pri Claude overí dostupnosť modelu.
+1. Pri pripojení skontroluj názov aplikácie, svoj účet, fakturáciu a zvolený model. Overenie účtu a odoslanie plánu sú dva samostatné kroky.
 2. Ak si zvolil migráciu, v prehľade klikni na **Prejsť k zadaniu migrácie**. Pri pripravenom účte si prečítaj celý text. Ak si účet pripojil až v tomto kroku, použi **Zobraziť prvé zadanie**. Klikni na **Odoslať zobrazené zadanie agentovi**. Poskytovateľ dostane iba tento všeobecný text. Správy CEO, prístupové údaje a obsah zdrojových systémov zostávajú mimo zadania.
 3. Sleduj **Hlavný cieľ**. Po doručení odpovede si plán prečítaj v časti **Rozhovor CEO** vpravo. Históriu môžeš posúvať pri stále dostupnom poli na správu. Na telefóne ťa k nemu presunie **Prejsť na rozhovor**. Ak agent na konci výslovne položí otázku vlastníkovi, nájdeš ju aj pri cieli. Pri potrebe ďalšieho názoru vyber iného poskytovateľa. Pokus a odpoveď zostávajú v MariaDB po zatvorení notebooku. Stav **Výsledok nepotvrdený** môže znamenať aj prerušenie po prijatí požiadavky poskytovateľom. Opätovné odoslanie sa vykoná až po tvojom kliknutí a môže opätovne spotrebovať kredit.
 4. Odpojenie ukončí miestny prístup Nexus. Úplné odvolanie oprávnenia vykonáva vlastník aj u poskytovateľa. Stav pripojenia poskytovateľa po reštarte over priamo v prvom rozhovore. Prístup do konzoly a platnosť prihlásenia u poskytovateľa sa overujú samostatne. Pred ostrým prevzatím treba pre každú agendu overiť zdrojové oprávnenia, mapovanie, skúšobný import, obnovu a samostatne schváliť prechod zápisov.

@@ -299,5 +299,7 @@
   "Vyber rôznych poskytovateľov pre všetky zvolené miesta.": "Choose a different provider for each selected slot.",
   "Zostava ešte nebola vybraná.": "No managers have been selected yet.",
   "Zvolení manažéri": "Selected managers",
-  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "To assign the task, choose a provider from your selected managers."
+  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "To assign the task, choose a provider from your selected managers.",
+  "Oficiálna aplikácia na tomto uzle nie je pripravená.": "The official application is not ready on this node.",
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code has a budget of USD 0.10 for verification and USD 0.75 for the plan."
 }

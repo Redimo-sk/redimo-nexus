@@ -299,5 +299,7 @@
   "Vyber rôznych poskytovateľov pre všetky zvolené miesta.": "Выберите разных поставщиков для всех выбранных мест.",
   "Zostava ešte nebola vybraná.": "Состав менеджеров ещё не выбран.",
   "Zvolení manažéri": "Выбранные менеджеры",
-  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "Чтобы назначить задачу, выберите поставщика из своего состава менеджеров."
+  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "Чтобы назначить задачу, выберите поставщика из своего состава менеджеров.",
+  "Oficiálna aplikácia na tomto uzle nie je pripravená.": "Официальное приложение на этом узле не готово.",
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Бюджет Claude Code составляет 0,10 USD на проверку и 0,75 USD на план."
 }

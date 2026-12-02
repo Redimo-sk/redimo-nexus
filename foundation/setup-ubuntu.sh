@@ -15,8 +15,17 @@ if [[ ${1:-} = --check ]]; then
     exit 0
 fi
 dictation=0
-if [[ $# = 1 && $1 = --with-dictation ]]; then dictation=1; shift; fi
-[[ $# = 0 && $EUID = 0 && -n $owner && $(id -u "$owner") -gt 0 ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
+with_claude=0
+with_meta=0
+for option in "$@"; do
+    case "$option" in
+        --with-dictation) dictation=1 ;;
+        --with-claude) with_claude=1 ;;
+        --with-meta) with_meta=1 ;;
+        *) echo "Možnosti: --check, --with-claude, --with-meta, --with-dictation."; exit 2 ;;
+    esac
+done
+[[ $EUID = 0 && -n $owner && $(id -u "$owner") -gt 0 ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
 base=/opt/redimo-nexus
 state=/var/lib/redimo-nexus-setup
 unit=/etc/systemd/system/redimo-nexus.service
@@ -68,6 +77,11 @@ cmp SHA256SUMS "$target/SHA256SUMS"
 if [[ ! -L $base/current ]]; then ln -s "$target" "$base/current"; fi
 [[ $(readlink -e "$base/current") = "$target" ]] || exit 1
 bash "$target/install-codex.sh"
+if [[ $with_claude = 1 ]]; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends gpg gpg-agent
+    bash "$target/install-claude-native.sh"
+fi
+if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi
 echo "3/4  Databáza vlastníka"
 socket=/run/mysqld/mysqld.sock
 if [[ ! -f $state/db-ready ]]; then

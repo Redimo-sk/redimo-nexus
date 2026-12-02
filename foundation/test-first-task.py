@@ -17,28 +17,37 @@ from unittest.mock import patch
 
 
 def server(db_socket, ticket_socket, port, calls, slow):
-    import claude_adapter
+    from contextlib import ExitStack
+    import claude_native
     import codex_adapter
     import nexus
     from onboarding import BRIEF
 
-    def synthetic_api(path, key, payload=None):
-        assert key == "synthetic-local-fixture"
-        if path.startswith("/v1/models/"):
-            return {"type": "model", "id": "claude-fixture"}
-        assert path == "/v1/messages" and payload["messages"] == [{"role": "user", "content": BRIEF}]
-        assert "tools" not in payload
+    connected = False
+    def connect(key, model):
+        nonlocal connected
+        assert key == "synthetic-local-fixture" and model == "claude-fixture"
+        connected = True
+
+    def disconnect():
+        nonlocal connected
+        connected = False
+
+    def plan(prompt):
+        assert connected and prompt == BRIEF
         with calls.open("a") as out:
             out.write("delivered\n")
         if slow:
             time.sleep(60)
-        return {"type": "message", "stop_reason": "end_turn", "content": [
-            {"type": "text", "text": "Testovací plán. Ktorú agendu pripravíme ako prvú?"}
-        ]}
+        return "Testovací plán. Ktorú agendu pripravíme ako prvú?"
 
     sys.argv = ["nexus", "--mariadb-socket", db_socket, "--owner-socket", str(ticket_socket),
                 "--port", str(port)]
-    with patch.object(claude_adapter, "_api", synthetic_api), patch.object(codex_adapter, "login_state", return_value="idle"):
+    with ExitStack() as stack:
+        for name, value in {"available":lambda:True, "ready":lambda:connected,
+                            "finish":connect, "disconnect":disconnect, "plan":plan}.items():
+            stack.enter_context(patch.object(claude_native, name, value))
+        stack.enter_context(patch.object(codex_adapter, "available", return_value=False))
         nexus.main()
 
 
@@ -100,7 +109,7 @@ def test(db_socket, work):
         fresh = api("/setup")
         assert fresh["revision"]==0 and fresh["ready_providers"]==[] and fresh["verified_nodes"] is None
         assert all(fresh[key] is None for key in ("managers_target","nodes_target","path"))
-        assert set(fresh["provider_states"].values())=={"disconnected"}
+        assert fresh["provider_states"]["claude"]=="disconnected" and fresh["provider_states"]["codex"]=="unavailable"
         choice(0,"path","migration",409)
         choice(0,"nodes",1,409)
         choice(0,"managers",True,400)
@@ -155,7 +164,7 @@ def test(db_socket, work):
                 break
             time.sleep(.05)
         assert [(a["attempt_no"], a["status"]) for a in results] == [(1, "uncertain"), (2, "answered")]
-        assert results[-1]["provider"] == "claude" and results[-1]["reply"].startswith("Testovací plán.")
+        assert results[-1]["runtime_app"] == "Claude Code" and results[-1]["provider"] == "claude" and results[-1]["reply"].startswith("Testovací plán.")
         api("/provider", retry)
         choice(8,"path","new")
         assert api("/provider",assignment)["request_id"]==rid

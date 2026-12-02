@@ -299,5 +299,7 @@
   "Vyber rôznych poskytovateľov pre všetky zvolené miesta.": "Wähle für jeden Platz einen anderen Anbieter.",
   "Zostava ešte nebola vybraná.": "Es wurden noch keine Manager ausgewählt.",
   "Zvolení manažéri": "Ausgewählte Manager",
-  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "Wähle für den Auftrag einen Anbieter aus deinen ausgewählten Managern."
+  "Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.": "Wähle für den Auftrag einen Anbieter aus deinen ausgewählten Managern.",
+  "Oficiálna aplikácia na tomto uzle nie je pripravená.": "Die offizielle Anwendung ist auf diesem Knoten noch nicht bereit.",
+  "Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.": "Claude Code hat ein Budget von 0,10 USD für die Prüfung und 0,75 USD für den Plan."
 }

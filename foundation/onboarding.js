@@ -14,11 +14,15 @@ function showOnboarding(parent,chat) {
   const mode=field(panel,'Spôsob pripojenia','mode',[]);
   function setModes() {
     mode.replaceChildren();
-    if (slots.get(provider.value)?.subscription_mode) {
-      const subscription=add(mode,'option','Predplatné ChatGPT'); subscription.value='subscription';
+    const modes=slots.get(provider.value)?.modes || [];
+    if(modes.includes('subscription')){
+      const option=add(mode,'option','Predplatné ChatGPT');option.value='subscription';
     }
-    const api=add(mode,'option','API s vlastnou fakturáciou'); api.value='api';
-    mode.disabled=mode.options.length===1;
+    if(modes.includes('api')){
+      const option=add(mode,'option','API s vlastnou fakturáciou');option.value='api';
+    }
+    mode.disabled=modes.length<=1;
+
   }
   const controls = add(panel,'div'), results = add(panel,'div');
   let generation = 0;
@@ -95,6 +99,12 @@ function showOnboarding(parent,chat) {
   async function refresh(knownSession=null,knownSnapshot=null) {
     const rev=++generation, name=provider.value, choice=mode.value;
     stopWatching();
+    const slot=slots.get(name);
+    if(!slot?.app_installed || !slot.modes?.length){
+      controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
+      add(controls,'p','Oficiálna aplikácia na tomto uzle nie je pripravená.');
+      return;
+    }
     const selected={provider:name,mode:choice};
     const sameChoice=shownChoice===name+'/'+choice;
     if(!sameChoice){controls.replaceChildren();results.replaceChildren();}
@@ -114,6 +124,7 @@ function showOnboarding(parent,chat) {
     const challenge=sameChoice && state==='pending' ? controls.querySelector('[data-challenge]') : null;
     shownChoice=name+'/'+choice;
     controls.replaceChildren();results.replaceChildren();
+    add(controls,'p',slot.application).dataset.userContent='';
 
     chat.connectionState(session.ready);
     if(!session.ready)taskView=false;
@@ -152,16 +163,16 @@ function showOnboarding(parent,chat) {
       link.href=slots.get(name).console_url;link.target='_blank';link.rel='noopener noreferrer';
       const key=field(controls,'API kľúč','credential');key.type='password';key.autocomplete='off';
       const model=field(controls,'Presné ID modelu dostupného v účte','model');
-      const workspace=name==='qwen'?field(controls,'ID pracovného priestoru v Singapure','workspace'):null;
       add(controls,'p','API má vlastnú fakturáciu. Overenie modelu a vypracovanie plánu môžu spotrebovať kredit. Po reštarte služby treba účet znovu pripojiť.');
+      if(name==='claude')add(controls,'p','Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.');
       action(actions,'Súhlasím s použitím API a pripájam účet',async()=>{
         const credential=key.value; key.value='';
-        await call({action:'connect',api_consent:true,...selected,credential,model:model.value.trim(),workspace:workspace?.value.trim()||''});
+        await call({action:'connect',api_consent:true,...selected,credential,model:model.value.trim()});
         await refresh();
       });
     }
     controls.append(actions);
-    action(actions,'Obnoviť stav',refresh);
+    action(actions,'Obnoviť stav',()=>refresh());
     if(challenge)controls.append(challenge);
     if(choice==='subscription')watchLogin(rev,selected,state,message);
     displayed={snapshot,session,selected,rev,state,choice};
@@ -238,7 +249,7 @@ function showOnboarding(parent,chat) {
       const initial=generation;
       const current=provider.value;
       const target=readyProviders.includes(current)?current:readyProviders[0];
-      const modes=slots.get(target)?.subscription_mode?['subscription','api']:['api'];
+      const modes=[...(slots.get(target)?.modes || [])];
       if(target===current && modes.includes(mode.value)){
         modes.splice(modes.indexOf(mode.value),1);modes.unshift(mode.value);
       }

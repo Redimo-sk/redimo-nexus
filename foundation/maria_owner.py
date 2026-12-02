@@ -10,6 +10,17 @@ from contextlib import contextmanager
 from message_uploads import attach_metadata, message_input
 from owner_setup import SetupConflict, SetupSchemaUnavailable
 
+class InactiveOwner(PermissionError):
+    pass
+
+
+def require_active_owner(cur):
+    # This first-thread view is scoped to the currently active foundation owner.
+    cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' LOCK IN SHARE MODE")
+    if cur.fetchone() is None:
+        raise InactiveOwner()
+
+
 class DatabaseUnavailable(Exception):
     pass
 

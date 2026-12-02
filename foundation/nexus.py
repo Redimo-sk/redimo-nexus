@@ -280,6 +280,8 @@ def main():
                         return self.respond(403,b"{}")
                     try:
                         result = onboarding.invoke(payload)
+                    except provider_requests.InactiveOwner:
+                        return self.respond(403,b'{}')
                     except (RuntimeError, OSError):
                         return self.respond(502,b'{"error":"provider_unavailable"}')
                     return self.respond(200,json.dumps(result).encode())
