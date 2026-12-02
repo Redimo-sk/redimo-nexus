@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Prepare metadata for a release signer and verify its response before publication."""
 import argparse
 import base64

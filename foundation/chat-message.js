@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Provider replies are untrusted text. Only these locally created elements can be rendered.
 function renderAgentMessage(parent, text) {
   const doc = parent.ownerDocument;

@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Initialise a dedicated, empty, local MariaDB installation.
 set -eu
 [ "$#" = 2 ] || { echo "Usage: init-owner-db.sh SOCKET SERVICE_OS_USER | --grant-updates SOCKET" >&2; exit 2; }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Translate interface labels locally. Owner records and provider text stay as entered.
 const root = document.documentElement;
 const picker = document.querySelector('redimo-page-language');

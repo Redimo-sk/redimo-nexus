@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 const pane = document.querySelector('#content'), statusBox = document.querySelector('#status');
 const fragment=location.hash.slice(1);
 let token=sessionStorage.getItem('access') || '';

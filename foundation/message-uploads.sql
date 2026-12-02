@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Re-runnable, additive storage. Existing message bodies and IDs remain in place.
 USE nexus;
 CREATE TABLE IF NOT EXISTS owner_message_upload (

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
 /* The button inherits the same Studio lens (both pseudo-elements), sizing,
    hover glint and keyboard focus ring as the adjacent language control. */
 #nx-notification-bell {position:relative;overflow:visible;}

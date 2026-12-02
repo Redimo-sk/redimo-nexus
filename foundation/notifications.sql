@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Local single-owner notification agenda and scoped module ingress.
 -- Integration contract for an installed module (e.g. Redimo ID):
 -- DBA provisions its dedicated local OS + MariaDB unix_socket account and

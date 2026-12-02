@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
 .nexus-console main:has(.first-workspace) {
   --first-gap: clamp(.85rem, 1.4vw, 1.65rem);
   --first-pad: clamp(.85rem, 1.6vw, 1.75rem);

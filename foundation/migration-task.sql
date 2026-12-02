@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 USE nexus;
 CREATE TABLE owner_migration_attempt (
     request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,

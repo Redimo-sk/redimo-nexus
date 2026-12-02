@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Console binding for the Redimo.sk homepage motion control. The optical scene
 // and tilt controller consume the same redimo:motion event as the public site.
 const motion = document.querySelector('.console-trace [data-rd-t-pause]');

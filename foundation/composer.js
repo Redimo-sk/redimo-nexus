@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Draft text, audio and files belong to one mounted conversation.
 const composerPaths={
   send:'M21 3 14 21l-4-7-7-4 18-7ZM10 14 21 3',

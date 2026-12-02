@@ -1,5 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 set -euo pipefail
 version=0.173.0
 archive_hash=9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619

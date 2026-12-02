@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Store each owner decision separately. A target count never establishes membership.
 function showSetupFlow(host, actions) {
   const title=add(host,'h2','Úvodné nastavenie');

@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Additive, replayable upgrade after owner-chat.sql, migration-task.sql and provider-mode.sql.
 USE nexus;
 CREATE TABLE IF NOT EXISTS owner_goal_revision (
