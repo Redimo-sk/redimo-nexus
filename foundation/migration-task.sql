@@ -12,8 +12,5 @@ CREATE TABLE owner_migration_attempt (
     submitted_at DATETIME(6) NOT NULL DEFAULT UTC_TIMESTAMP(6),
     UNIQUE KEY ordered_attempt (thread_id,provider_id,attempt_no)
 ) ENGINE=InnoDB;
-INSERT INTO provider(provider_key,display_name,source,created_by) VALUES
-('codex','Codex','foundation','installer'),('claude','Claude','foundation','installer'),
-('grok','Grok','foundation','installer'),('qwen','Qwen','foundation','installer');
 GRANT SELECT(id,provider_key,display_name) ON nexus.provider TO nexus_owner_console;
 GRANT SELECT, INSERT, UPDATE(status,reply) ON nexus.owner_migration_attempt TO nexus_owner_console;

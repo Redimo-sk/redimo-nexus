@@ -3,12 +3,18 @@
 function showOnboarding(parent,chat) {
   const panel = add(parent,'section');
   panel.className='first-provider';
-  const provider = field(panel,'Poskytovateľ','provider',[
-    ['codex','Codex / OpenAI'],['claude','Claude'],['grok','Grok'],['qwen','Qwen (Singapur)']]);
+  showProviderRequests(panel);
+  const slots = new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot]));
+  if(!slots.size){
+    add(panel,'p','Zatiaľ bez záznamov.');
+    return {migration(){},open(){parent.open=true;},openAssignment(){parent.open=true;}};
+  }
+  const provider = field(panel,'Poskytovateľ','provider',
+    [...slots].map(([key,slot])=>[key,slot.selector_label]));
   const mode=field(panel,'Spôsob pripojenia','mode',[]);
   function setModes() {
     mode.replaceChildren();
-    if (provider.value==='codex') {
+    if (slots.get(provider.value)?.subscription_mode) {
       const subscription=add(mode,'option','Predplatné ChatGPT'); subscription.value='subscription';
     }
     const api=add(mode,'option','API s vlastnou fakturáciou'); api.value='api';
@@ -33,7 +39,7 @@ function showOnboarding(parent,chat) {
       finally {b.disabled=false;}
     });
   }
-  const names={codex:'Codex',claude:'Claude',grok:'Grok',qwen:'Qwen'};
+  const names = Object.fromEntries([...slots].map(([key,slot])=>[key,slot.display_name]));
   let stopWatching=()=>{};
   let shownChoice='';
   const loginText={
@@ -142,9 +148,8 @@ function showOnboarding(parent,chat) {
         watchLogin(rev,selected,'pending',message);
       });
     } else {
-      const urls={codex:'https://platform.openai.com/api-keys',claude:'https://platform.claude.com/settings/keys',grok:'https://console.x.ai/',qwen:'https://modelstudio.console.alibabacloud.com/'};
       const link=add(controls,'a','Otvoriť konzolu poskytovateľa');
-      link.href=urls[name];link.target='_blank';link.rel='noopener noreferrer';
+      link.href=slots.get(name).console_url;link.target='_blank';link.rel='noopener noreferrer';
       const key=field(controls,'API kľúč','credential');key.type='password';key.autocomplete='off';
       const model=field(controls,'Presné ID modelu dostupného v účte','model');
       const workspace=name==='qwen'?field(controls,'ID pracovného priestoru v Singapure','workspace'):null;
@@ -189,6 +194,10 @@ function showOnboarding(parent,chat) {
     if(!migration || rev!==generation || !panel.isConnected)return;
     const name=selected.provider;
     results.replaceChildren();
+    if(!chat.allowsProvider(name)){
+      add(results,'p','Pre zadanie vyber poskytovateľa zo svojej zostavy manažérov.');
+      return;
+    }
     const previous=snapshot.attempts.filter(x=>x.provider===name).at(-1);
     if(previous?.status==='answered'){
       add(results,'p','Agent odpovedal');
@@ -229,7 +238,7 @@ function showOnboarding(parent,chat) {
       const initial=generation;
       const current=provider.value;
       const target=readyProviders.includes(current)?current:readyProviders[0];
-      const modes=target==='codex'?['subscription','api']:['api'];
+      const modes=slots.get(target)?.subscription_mode?['subscription','api']:['api'];
       if(target===current && modes.includes(mode.value)){
         modes.splice(modes.indexOf(mode.value),1);modes.unshift(mode.value);
       }
@@ -255,5 +264,53 @@ function showOnboarding(parent,chat) {
       parent.scrollIntoView({block:'start'});
       provider.focus({preventScroll:true});
     }
+  };
+}
+
+function showProviderRequests(parent){
+  const details=add(parent,'details');
+  add(details,'summary','Chýba poskytovateľ?');
+  const form=add(details,'form');
+  const name=field(form,'Názov poskytovateľa','suggested_provider');
+  name.required=true;name.maxLength=100;
+  const url=field(form,'Oficiálna dokumentácia (nepovinné)','documentation_url');
+  url.type='url';url.maxLength=512;url.placeholder='https://';
+  const send=add(form,'button','Navrhnúť poskytovateľa');
+  const status=add(details,'p');
+  status.setAttribute('role','status');
+  const list=add(details,'ul');
+  let generation=0;
+  function paint(result){
+    list.replaceChildren();
+    for(const entry of result.proposals){
+      const li=add(list,'li');
+      add(li,'strong',entry.name).dataset.userContent='';
+      add(li,'p','Nepripojený · čaká na overenie konektora');
+      if(entry.documentation_url)add(li,'small',entry.documentation_url).dataset.userContent='';
+    }
+  }
+  details.addEventListener('toggle',async()=>{
+    if(!details.open || send.disabled)return;
+    const run=++generation;
+    try{const result=await request('/provider-requests');if(run===generation)paint(result);}
+    catch(e){if(run===generation)status.textContent=e.message;}
+  });
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(send.disabled)return;
+    ++generation;send.disabled=true;
+    try{
+      const payload={name:name.value.trim(),documentation_url:url.value.trim()};
+      const response=await fetch('/provider-requests',{method:'POST',
+        headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(response.status===422){
+        const errors={excluded:'Tohto poskytovateľa nemožno zaradiť do L0+.',supported:'Poskytovateľ už je v zozname.',
+          invalid:'Skontroluj názov a odkaz HTTPS bez prihlasovacích údajov alebo parametrov.'};
+        status.textContent=errors[(await response.json()).error] || errors.invalid;return;
+      }
+      if(!response.ok)throw Error(response.status===403?'Otvor konzolu novým tunelom.':'Návrh sa nepodarilo uložiť.');
+      paint(await response.json());form.reset();status.textContent='Návrh je zaevidovaný.';
+    }catch(e){status.textContent=e.message;}
+    finally{send.disabled=false;}
   };
 }

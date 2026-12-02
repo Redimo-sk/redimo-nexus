@@ -54,7 +54,9 @@ existing=$(db -e "SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE
 db < foundation-mariadb.sql
 db < owner-chat.sql
 db < message-uploads.sql
+db < attachment-readers.sql
 db < migration-task.sql
+db < provider-catalog.sql
 db < provider-mode.sql
 db < chat-goal.sql
 db < notifications.sql

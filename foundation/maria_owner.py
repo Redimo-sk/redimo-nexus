@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Single-owner console transport over a local MariaDB Unix socket."""
+from l0_catalog import catalogue
 import json
 import os
 import pwd
@@ -44,7 +45,7 @@ class OwnerStore:
                     any(name in str(err.args[1]) for name in ('owner_console_setup','owner_change_setup','owner_require_migration'))):
                 raise SetupSchemaUnavailable from None
             if err.args and err.args[0] == 1644:
-                if err.args[1] in ('setup_step_required','setup_migration_required'):
+                if err.args[1] in ('setup_step_required','setup_migration_required','provider_not_selected'):
                     raise SetupConflict(err.args[1]) from None
                 if err.args[1] == "request_conflict":
                     raise RequestConflict from None
@@ -58,13 +59,19 @@ class OwnerStore:
             first = next((r["id"] for r in rows if r["thread_key"] == "first"), None)
             if first is None:
                 raise DatabaseUnavailable
-            cur.execute("SELECT id,thread_id AS thread,body,submitted_at AS at FROM owner_console_messages ORDER BY id")
+            view = "SELECT id,thread_id AS thread,body,submitted_at AS at,draft_for FROM owner_console_messages ORDER BY id"
+            try:
+                cur.execute(view)
+            except self.driver.OperationalError as err:
+                if err.args[0]!=1054 or 'draft_for' not in err.args[1]: raise
+                cur.execute(view.replace('draft_for','NULL AS draft_for'))
             messages = list(cur.fetchall())
             cur.execute("SELECT id,message_id,name,size,body_omitted FROM owner_console_uploads ORDER BY message_id,position")
             attach_metadata(messages,cur.fetchall())
+            slots = catalogue(cur)
         for msg in messages:
             msg["at"] = msg["at"].isoformat(sep=" ")
-        return {"mode":"owner-mariadb","first":first,"kind":[{"code":"chat","label":"Rozhovory"},
+        return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","name":r["title"],"detail":r["project_name"] or "Osobný rozhovor CEO",
                          "project":r["project_name"] is not None} for r in rows],
@@ -74,6 +81,22 @@ class OwnerStore:
         with self.cursor() as cur:
             cur.execute("SELECT name,content FROM owner_console_download WHERE id=%s",(ident,))
             return cur.fetchone()
+
+    def save_agent_draft(self, data):
+        if set(data)-{"request_id","thread","provider","body","attachments"}:
+            raise ValueError("invalid_draft")
+        rid = str(uuid.UUID(data["request_id"]))
+        dest, provider = data["thread"], data["provider"]
+        body, _ = message_input(data)
+        if type(dest) is not int or not 1<=dest<=4294967295 or not isinstance(provider,str):
+            raise ValueError("invalid_draft")
+        with self.cursor() as cur:
+            if provider not in {slot["provider_key"] for slot in catalogue(cur)}:
+                raise ValueError("invalid_draft_provider")
+            files = json.dumps(data.get("attachments",[]),ensure_ascii=False,separators=(",",":"))
+            cur.execute("CALL owner_save_local_agent_draft(%s,%s,%s,%s,%s)",(dest,rid,body,files,provider))
+            mid = cur.fetchone()["message_id"]
+        return {"message_id":mid,"provider":provider,"delivery_state":"local_draft","agent_received":False}
 
     def change(self, data):
         rid = str(uuid.UUID(data["request_id"]))

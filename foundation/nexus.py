@@ -21,7 +21,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
+import provider_requests
 import message_uploads
+import attachment_reader
 
 SOURCE = Path(__file__).resolve().parent
 
@@ -43,6 +45,7 @@ def open_db(folder):
         elif version != 1:
             raise ValueError("Nepodporovaná verzia databázy")
         message_uploads.sqlite_schema(db)
+        attachment_reader.sqlite_schema(db)
         db.commit()
     except Exception:
         db.rollback()
@@ -190,6 +193,13 @@ def main():
                     return self.respond(400,b"{}")
                 except DatabaseUnavailable:
                     return self.respond(503,b'{"error":"database_unavailable"}')
+            if self.path == "/provider-requests" and access and store and self.permitted():
+                try:
+                    return self.respond(200,json.dumps(provider_requests.proposals(store)).encode())
+                except provider_requests.InactiveOwner:
+                    return self.respond(403,b"{}")
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/setup" and setup and self.permitted():
                 try:
                     return self.respond(200,json.dumps(setup.snapshot()).encode())
@@ -226,18 +236,35 @@ def main():
                 if not session:
                     return self.respond(403,b"{}")
                 return self.respond(200,json.dumps({"session":session}).encode())
-            if self.path not in ("/change","/provider","/notifications/read","/goal","/setup") or not self.permitted():
+            if self.path not in ("/change","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
                 return self.respond(403,b"{}")
             try:
                 size=int(self.headers.get("Content-Length","0"))
-                limit=message_uploads.MAX_REQUEST if self.path=="/change" else 32000
+                limit=message_uploads.MAX_REQUEST if self.path in ("/change","/agent-draft") else 32000
                 if not 0<size<=limit:
                     return self.respond(413,b"{}")
                 payload=json.loads(self.rfile.read(size))
                 if not isinstance(payload,dict):
                     raise ValueError("Neplatná požiadavka")
-                if size>32000 and (self.path!="/change" or payload.get("action")!="message"):
+                if size>32000 and self.path!="/agent-draft" and (self.path!="/change" or payload.get("action")!="message"):
                     return self.respond(413,b"{}")
+                if self.path in ("/attachment/inspect","/attachment/decision"):
+                    inspection=attachment_reader.route(store,db,self.path,payload)
+                    return self.respond(200,json.dumps(inspection).encode())
+                if self.path == "/agent-draft":
+                    if not access or not store:
+                        return self.respond(403,b"{}")
+                    return self.respond(200,json.dumps(store.save_agent_draft(payload)).encode())
+                if self.path == "/provider-requests":
+                    if not access or not store:
+                        return self.respond(403,b"{}")
+                    try:
+                        result=provider_requests.proposals(store,payload)
+                    except provider_requests.InactiveOwner:
+                        return self.respond(403,b"{}")
+                    except provider_requests.InvalidProposal as exc:
+                        return self.respond(422,json.dumps({"error":str(exc)}).encode())
+                    return self.respond(200,json.dumps(result).encode())
                 if self.path == "/setup":
                     if not setup:
                         return self.respond(403,b"{}")
@@ -259,6 +286,10 @@ def main():
                 item=store.change(payload) if store else change(db,payload)
             except SetupSchemaUnavailable:
                 return self.respond(503,b'{"error":"setup_schema_unavailable"}')
+            except attachment_reader.MissingAttachment:
+                return self.respond(404,b'{}')
+            except attachment_reader.Conflict:
+                return self.respond(409,b'{"error":"reader_request_conflict"}')
             except SetupConflict as err:
                 return self.respond(409,json.dumps({'error':str(err)}).encode())
             except GoalSchemaUnavailable:

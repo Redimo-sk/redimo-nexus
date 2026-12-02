@@ -157,7 +157,7 @@ SQL SECURITY DEFINER
 BEGIN
     DECLARE slot_name VARCHAR(40);
     SELECT provider_key INTO slot_name FROM provider WHERE id=provider_ref;
-    IF slot_name IN ('codex','claude','grok','qwen') THEN
+    IF EXISTS (SELECT 1 FROM l0_provider_slot WHERE provider_id=provider_ref) THEN
         IF delivery_state='uncertain' AND NOT EXISTS (
             SELECT 1 FROM owner_migration_attempt WHERE provider_id=provider_ref
             AND attempt_no>attempt_num AND status='answered'

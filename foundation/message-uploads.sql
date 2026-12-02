@@ -2,6 +2,12 @@
 -- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Re-runnable, additive storage. Existing message bodies and IDs remain in place.
 USE nexus;
+ALTER TABLE owner_message ADD COLUMN IF NOT EXISTS draft_provider_id BIGINT UNSIGNED
+    NULL REFERENCES provider(id);
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_messages AS
+    SELECT m.id,m.thread_id,m.body,m.submitted_at,p.provider_key AS draft_for
+    FROM owner_message m JOIN owner_console_threads t ON t.id=m.thread_id
+    LEFT JOIN provider p ON p.id=m.draft_provider_id;
 CREATE TABLE IF NOT EXISTS owner_message_upload (
     id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
     message_id BIGINT UNSIGNED NOT NULL REFERENCES owner_message(id),
@@ -18,10 +24,11 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_download AS
     SELECT u.id,u.name,u.content FROM owner_message_upload u JOIN owner_console_messages m ON m.id=u.message_id;
 
 DELIMITER //
-CREATE OR REPLACE PROCEDURE owner_post_files(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,IN files MEDIUMTEXT)
+CREATE OR REPLACE PROCEDURE owner_store_message(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,IN files MEDIUMTEXT,
+                                               IN draft_slot VARCHAR(16),OUT stored_id BIGINT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
-    DECLARE who,mid BIGINT UNSIGNED;
+    DECLARE who,mid,recipient,previous_recipient BIGINT UNSIGNED;
     DECLARE target,previous_thread INT UNSIGNED;
     DECLARE previous_body TEXT;
     DECLARE i,n,total INT UNSIGNED DEFAULT 0;
@@ -40,21 +47,29 @@ BEGIN
        OR content IS NULL OR CHAR_LENGTH(content)>12000 OR files IS NULL OR JSON_VALID(files)<>1 THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
     END IF;
+    IF draft_slot IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM owner_console_l0_catalog WHERE BINARY provider_key=BINARY draft_slot) OR NOT EXISTS (
+            SELECT 1 FROM owner_console_threads WHERE id=dest AND thread_key='first'
+        ) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request'; END IF;
+        SELECT id INTO recipient FROM provider WHERE provider_key=draft_slot;
+        IF recipient IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request'; END IF;
+    END IF;
     SET n=JSON_LENGTH(files);
     IF JSON_TYPE(files)<>'ARRAY' OR n>3 OR (CHAR_LENGTH(TRIM(content))=0 AND (n=0 OR CHAR_LENGTH(content)>0)) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
     END IF;
-    SELECT id,thread_id,body INTO mid,previous_thread,previous_body FROM owner_message WHERE request_id=rid FOR UPDATE;
+    SELECT id,thread_id,body,draft_provider_id INTO mid,previous_thread,previous_body,previous_recipient FROM owner_message WHERE request_id=rid FOR UPDATE;
     SET existed=mid IS NOT NULL;
     IF existed THEN
         SELECT COALESCE(MAX(body_omitted),0) INTO omitted FROM owner_message_upload WHERE message_id=mid;
-        IF previous_thread<>dest OR BINARY IF(omitted,'',previous_body)<>BINARY content
+        IF NOT (previous_recipient <=> recipient) OR previous_thread<>dest OR BINARY IF(omitted,'',previous_body)<>BINARY content
            OR n<>(SELECT COUNT(*) FROM owner_message_upload WHERE message_id=mid) THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
         END IF;
     ELSE
         -- U+FFFC represents the embedded object in the original nonempty text column.
-        INSERT INTO owner_message(thread_id,request_id,body) VALUES(dest,rid,IF(content='',CONVERT(0xEFBFBC USING utf8mb4),content));
+        INSERT INTO owner_message(thread_id,request_id,body,draft_provider_id)
+            VALUES(dest,rid,IF(content='',CONVERT(0xEFBFBC USING utf8mb4),content),recipient);
         SET mid=LAST_INSERT_ID();
     END IF;
     WHILE i<n DO
@@ -89,7 +104,23 @@ BEGIN
         END IF;
         SET i=i+1;
     END WHILE;
+    SET stored_id=mid;
     COMMIT;
+END//
+CREATE OR REPLACE PROCEDURE owner_post_files(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,IN files MEDIUMTEXT)
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE mid BIGINT UNSIGNED;
+    CALL owner_store_message(dest,rid,content,files,NULL,mid);
+END//
+CREATE OR REPLACE PROCEDURE owner_save_local_agent_draft(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT,
+                                                        IN files MEDIUMTEXT,IN draft_slot VARCHAR(16))
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE mid BIGINT UNSIGNED;
+    IF draft_slot IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request'; END IF;
+    CALL owner_store_message(dest,rid,content,files,draft_slot,mid);
+    SELECT mid AS message_id;
 END//
 CREATE OR REPLACE PROCEDURE owner_post(IN dest INT UNSIGNED,IN rid CHAR(36),IN content TEXT)
 SQL SECURITY DEFINER
@@ -99,5 +130,6 @@ END//
 DELIMITER ;
 GRANT SELECT ON nexus.owner_console_uploads TO nexus_owner_console;
 GRANT SELECT ON nexus.owner_console_download TO nexus_owner_console;
+GRANT EXECUTE ON PROCEDURE nexus.owner_save_local_agent_draft TO nexus_owner_console;
 GRANT EXECUTE ON PROCEDURE nexus.owner_post_files TO nexus_owner_console;
 GRANT EXECUTE ON PROCEDURE nexus.owner_post TO nexus_owner_console;

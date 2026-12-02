@@ -58,7 +58,7 @@ function renderFirstChat(item, heading, detail) {
   const feedStatus=block(chat,'p','first-feed-status');
   feedStatus.setAttribute('role','status');
   const composer=block(chat,'form','first-composer');
-  const names={codex:'Codex',claude:'Claude',grok:'Grok',qwen:'Qwen'};
+  const names=Object.fromEntries((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   const taskLabels={sending:'Odosielanie · čaká sa na odpoveď',answered:'Agent odpovedal',uncertain:'Výsledok nepotvrdený'};
   const phaseLabels={direction:'Smerovanie vlastníka čaká na pridelenie.',sending:'Čaká sa na odpoveď agenta.',uncertain:'Výsledok nepotvrdený',answered:'Agent odpovedal',awaiting_owner:'Agent čaká na odpoveď vlastníka.'};
   let goal=null, editRevision=0, pendingGoal=null, busyGoal=false;
@@ -169,6 +169,10 @@ function renderFirstChat(item, heading, detail) {
         const ownerEntry=entry(content,'CEO',event.at);
         ownerEntry.dataset.eventId=event.key;
         block(ownerEntry,'p','first-owner-text',event.kind==='brief'?latest.brief:row.body).dataset.userContent='';
+        if(row.draft_for){
+          add(ownerEntry,'strong',names[row.draft_for] || row.draft_for);
+          add(ownerEntry,'p','Koncept je uložený v tomto Nexuse. Agent ho zatiaľ nedostal.');
+        }
         if(event.kind==='note')displayChatFiles(ownerEntry,row);
       }
     }
@@ -232,18 +236,15 @@ function renderFirstChat(item, heading, detail) {
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync();},{signal:events.signal});
   const wizard=showSetupFlow(setupPanel,{
     migration:enabled=>providerUI.migration(enabled),
-    connect(){
-      const ready=wizard.readyProviders;
-      const next=ready.length?['claude','codex','qwen','grok'].find(name=>!ready.includes(name)):null;
-      providerUI.open(next);
-    },
+    connect(key){providerUI.open(key);},
     assignment(){providerUI.openAssignment(wizard.readyProviders);},
     project(){
       list('project');
       pane.querySelector('input[name=name]')?.focus();
     }
   });
-  const providerUI=showOnboarding(connection,{snapshot,connectionState:()=>wizard.reload(true)});
+  const providerUI=showOnboarding(connection,{snapshot,connectionState:()=>wizard.reload(true),
+    allowsProvider:key=>wizard.allowsProvider(key)});
   button(connection,'Späť k nastaveniu',()=>{
     connection.open=false;
     setupPanel.scrollIntoView({block:'start'});setupPanel.querySelector('h2').focus({preventScroll:true});

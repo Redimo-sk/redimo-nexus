@@ -1,13 +1,27 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Pair browsers through this already-authenticated SSH owner process."""
+import re
 import socket
 import sys
-with socket.socket(socket.AF_UNIX) as channel:
-    channel.settimeout(4)
-    channel.connect("/run/redimo-nexus/owner.sock")
-    with channel.makefile("r", encoding="ascii") as stream:
-        sys.stdout.write(stream.readline(64))
-        sys.stdout.flush()
-sys.stdin.buffer.read(1)
 
+def issue():
+    try:
+        with socket.socket(socket.AF_UNIX) as channel:
+            channel.settimeout(4)
+            channel.connect("/run/redimo-nexus/owner.sock")
+            channel.sendall(b"SESSION\n")
+            with channel.makefile("rb") as stream:
+                line=stream.readline(65)
+            if re.fullmatch(rb"[A-Za-z0-9_-]{43}\n",line):
+                return line
+    except OSError:
+        pass
+    return b"UNAVAILABLE\n"
+
+while True:
+    sys.stdout.buffer.write(issue())
+    sys.stdout.buffer.flush()
+    if sys.stdin.buffer.readline(16)!=b"PAIR\n":
+        break

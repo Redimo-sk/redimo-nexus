@@ -7,6 +7,7 @@ import threading
 import api_adapter
 import claude_adapter
 import codex_adapter
+from l0_catalog import catalogue
 
 MIGRATION_SCOPE = "plán migrácie existujúceho ekosystému do Redimo Nexus"
 BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
@@ -14,7 +15,6 @@ BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
          "skúšobný import, kontrolu počtov, väzieb a duplicít, overenie obnovy "
          "a podmienky schválenia živých zápisov vlastníkom pre každú agendu. "
          "Na konci uveď prvú otázku pre vlastníka. Máš iba toto zadanie, bez údajov zdroja.")
-PROVIDERS = ('codex', 'claude', 'grok', 'qwen')
 
 
 class Onboarding:
@@ -71,13 +71,17 @@ class Onboarding:
 
     def invoke(self, data):
         name = data['provider']
-        if name not in PROVIDERS:
-            raise ValueError()
+        with self.store.cursor() as cur:
+            slot = next((row for row in catalogue(cur) if row["provider_key"] == name), None)
+        if slot is None:
+            raise ValueError("unsupported_provider")
         # Older clients omit mode and retain their original billing route.
         mode = data.get('mode', self.default_mode(name))
-        if mode not in ('api', 'subscription') or (mode == 'subscription' and name != 'codex'):
+        if mode not in ('api', 'subscription') or (mode == 'subscription' and (name != 'codex' or not slot['subscription_mode'])):
             raise ValueError('unsupported_mode')
         action = data['action']
+        if action == 'assign' and set(data)-{'action','request_id','provider','mode','send_brief','retry_of'}:
+            raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
             if name == 'codex' and mode == 'subscription':
                 lifecycle = codex_adapter.login_state()

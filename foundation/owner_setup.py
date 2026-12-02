@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Installation choices and separately measured local connections."""
+import json
 import subprocess
 import uuid
 
+from l0_catalog import catalogue
 import api_adapter
 import claude_adapter
 import codex_adapter
@@ -17,15 +19,15 @@ class SetupConflict(Exception):
     pass
 
 
-def provider_states():
+def provider_states(names):
     states = {}
     checks = {
         'codex': (lambda: api_adapter.ready('openai'), lambda: codex_adapter.login_state()),
         'claude': (claude_adapter.ready,),
-        'grok': (lambda: api_adapter.ready('grok'),),
-        'qwen': (lambda: api_adapter.ready('qwen'),),
+
     }
-    for name, routes in checks.items():
+    for name in names:
+        routes = checks.get(name, (lambda: api_adapter.ready(name),))
         state = 'disconnected'
         for check in routes:
             try:
@@ -47,15 +49,18 @@ class OwnerSetup:
 
     def snapshot(self):
         with self.store.cursor() as cur:
-            cur.execute("SELECT revision,managers_target,nodes_target,path,verified_nodes FROM owner_console_setup")
+            cur.execute("SELECT revision,managers_target,manager_providers,nodes_target,path,verified_nodes FROM owner_console_setup")
             settings = cur.fetchone()
+            slots = catalogue(cur)
         settings['revision'] = int(settings['revision'])
-        states = provider_states()
+        roster = settings['manager_providers']
+        settings['manager_providers'] = json.loads(roster) if roster is not None else None
+        states = provider_states(row["provider_key"] for row in slots)
         settings.update(provider_states=states,ready_providers=[key for key,state in states.items() if state=='ready'])
         return settings
 
     def change(self, data):
-        if not isinstance(data,dict) or set(data)!={'request_id','expected_revision','step','value'}:
+        if not isinstance(data,dict) or set(data)-{'request_id','expected_revision','step','value','manager_providers'}:
             raise ValueError('invalid_setup_request')
         rid = str(uuid.UUID(data['request_id']))
         expected, step, value = data['expected_revision'], data['step'], data['value']
@@ -66,8 +71,15 @@ class OwnerSetup:
                 raise ValueError('invalid_setup_target')
         elif step!='path' or value not in ('new','migration'):
             raise ValueError('invalid_setup_path')
+        roster = data.get('manager_providers')
+        if 'manager_providers' in data:
+            if (step!='managers' or not isinstance(roster,list) or len(roster)!=value
+                    or any(not isinstance(key,str) or not 1<=len(key)<=40 for key in roster)
+                    or len(set(roster))!=value):
+                raise ValueError('invalid_manager_providers')
         with self.store.cursor() as cur:
-            cur.execute("CALL owner_change_setup(%s,%s,%s,%s)",(rid,expected,step,str(value)))
+            cur.execute("CALL owner_change_setup_roster(%s,%s,%s,%s,%s)",
+                        (rid,expected,step,str(value),json.dumps(roster) if roster else None))
             saved = cur.fetchone()['saved_revision']
         result = self.snapshot()
         result['saved_revision'] = saved

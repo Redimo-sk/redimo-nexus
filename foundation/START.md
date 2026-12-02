@@ -82,6 +82,8 @@ Na čistej podporovanej inštalácii tento posledný príkaz zabezpečuje potreb
 
 **Windows:** odomkni schválený SSH kľúč vo svojom správcovi kľúčov. V rozbalenom priečinku dvakrát klikni na **Open-Nexus.vbs**, zadaj používateľa a adresu mozgu (napríklad `jana@nexus`) a potvrď. Otvorí sa predvolený prehliadač. Súkromné spojenie beží na pozadí. Pri hodinách, prípadne medzi skrytými ikonami, nájdeš **REDIMO Nexus**. Pravým tlačidlom otvor ponuku **Otvoriť konzolu** alebo **Odpojiť Nexus**. Opakované otvorenie tej istej adresy využije existujúce spojenie. Zavretie karty ponechá tunel dostupný pre ďalšie otvorenie.
 
+Nový spúšťač žiada ďalšie otvorenie konzoly cez pôvodné overené SSH spojenie. Po bežnom reštarte služby obnov otvorenú kartu. Pokiaľ jej platí pôvodná osemhodinová relácia a pôvodné SSH spojenie stále beží, môžeš pokračovať. Po výpadku siete spúšťač obnovuje tunel na rovnakom lokálnom porte. Ak potrebuje nový podpis, odomkni schválený kľúč vo svojom správcovi a klikni na **Skúsiť znova**. Pri explicitnom odpojení zanikne prístup kariet patriacich k tomuto spojeniu. Pri zastavení služby alebo vypnutí servera sa odstráni aj súkromná dočasná evidencia relácií.
+
 Ak Windows Script Host alebo firemná politika spustenie obmedzuje, použi schválený spôsob spúšťania alebo Python variant. Diagnostický režim spustíš v PowerShelli príkazom `.\Open-Nexus.ps1 jana@nexus`. V tomto režime Enter ukončí spojenie.
 
 **Linux, macOS alebo PC s Pythonom 3:** v rozbalenom priečinku spusti `python3 open-nexus.py jana@nexus` (vo Windows aj `py -3 open-nexus.py jana@nexus`).
@@ -106,7 +108,17 @@ V **Prvom rozhovore** postupuj cez **Úvodné nastavenie**. Každú voľbu si ko
 2. **Uzly mozgu.** Odporúčané sú tri nezávislé zariadenia. Jeden uzol stačí na štart, jeho výpadok však zastaví prácu. Pri dvoch uzloch bez nezávislého svedka treba pri nejasnom rozdelení siete zastaviť zápisy. Panel **Ako pripraviť ďalšie uzly** vysvetľuje prípravu. Zvolený počet sa uloží ako plán. Overený počet sa zmení až na základe dôkazu o stave uzlov. Automatické rozšírenie a prevzatie práce po výpadku sú vo vývoji.
 3. **Spôsob štartu.** **Začať s novým projektom** sprístupní vytvorenie prázdneho projektu. Zadaj jeho názov a potvrď vytvorenie. **Pripraviť migráciu** sprístupní kontrolu zadania pre vybraného poskytovateľa. Pripojenie ďalšieho účtu aj zmenu zostavy môžeš odložiť. Použi **Späť** počas nastavovania alebo **Zmeniť nastavenia** v prehľade. Zmena smerovania zachová existujúce projekty a rozhovory.
 
-### Pripojenie účtu
+### Diktovanie a prílohy v prvom rozhovore
+
+Ak chceš aj miestny slovenský prepis na serveri, pri prvej inštalácii použi `sudo bash setup-ubuntu.sh --with-dictation`. Po inštalácii ho môžeš doplniť cez `sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable`. Tým povolíš stiahnutie asi 2 GB pre lokálny model a jeho knižnice. Na rozpoznávanie Nexus používa lokálny faster-whisper a overenú konverziu modelu Whisper. Nahrávka sa spracuje v pamäti. V prehliadači klikni na mikrofón, povoľ ho pre danú stránku a nadiktuj najviac 30 sekúnd. Prepis môžeš upraviť pred odoslaním.
+
+Sponkou pripojíš najviac tri neprázdne súbory ľubovoľného formátu, spolu do 1 MiB. Pri chýbajúcej čítačke preskúmaj požiadavku v rozhovore. Pri známom balíku uvidíš konkrétnu verziu a zdroj. Po schválení môže správca prevziať plán zmeny, vykonať ho cez bránu a tlačidlom **Overiť znovu** otestovať pôvodnú prílohu. Pri neznámom formáte môžeš samostatne povoliť zistenie vhodnej čítačky.
+
+Pri koncepte pre konkrétneho agenta sa zobrazí stav doručenia. Pre prvú živú úlohu je v tomto vydaní pripravené všeobecné zadanie migračného plánu. Na odovzdanie súkromného textu a obsahu príloh externému poskytovateľovi potrebuje inštalácia schválené pravidlá ochrany údajov a projektové oprávnenie na export.
+
+Pri inštalácii diktovania bez internetu má správca vopred pripraviť `python3-venv` so závislosťami pre Ubuntu 24.04, `libseccomp2`, adresár s overenými balíkmi Python a adresár modelu. Použije `sudo bash /opt/redimo-nexus/current/install-dictation.sh --enable --offline /cesta/wheels /cesta/model`. Inštalátor porovná bajty s odtlačkami v balíku Nexus a overí spustenie modelu pod účtom služby.
+
+### Účet poskytovateľa
 
 Vyber poskytovateľa aj spôsob pripojenia a riaď sa pokynmi pri výbere. Na pripojenie potrebuje server odchádzajúce HTTPS spojenie k vybranému poskytovateľovi. Inštalátor stiahne overovaný Linux klient Codex, na čo potrebuje aj prístup k distribučnému serveru. Pri chybe spojenia zopakuj rovnaký inštalátor.
 
@@ -117,11 +129,21 @@ Vyber poskytovateľa aj spôsob pripojenia a riaď sa pokynmi pri výbere. Na pr
 | Claude | V konzole Anthropic vytvor kľúč pre svoj pracovný priestor s API fakturáciou a vyber dostupný model. Jeho presné ID a kľúč zadaj do polí pripojenia. Predplatné Claude.ai a fakturácia API sa spravujú osobitne. |
 | Grok | Priprav kľúč xAI s kreditom a presné ID dostupného textového modelu. |
 | Qwen | Priprav API kľúč Alibaba Cloud Model Studio, príslušné ID pracovného priestoru v Singapure a ID textového modelu v tomto regióne. |
+| Meta Model API | Otvor vývojársku konzolu Meta. Priprav kľúč tímu pre Model API a presné ID modelu z katalógu účtu. Dostupnosť účtu a fakturácie závisí od regiónu. Lokálne váhy Llama majú vlastný spôsob nasadenia. |
+| Mistral AI | Priprav kľúč projektu v Mistral Studio a ID modelu s podporou textového chatu. |
+| DeepSeek | V platforme DeepSeek vytvor API kľúč a vyber presné ID dostupného modelu. |
+| Kimi / Moonshot AI | Použi API kľúč z medzinárodnej platformy Kimi. Kľúče z čínskej platformy a predplatné Kimi Code používajú samostatné služby. |
+| GroqCloud | Priprav kľúč GroqCloud a ID textového modelu, ktorý Groq sprístupnil tvojmu účtu. Účet, prístup aj fakturácia patria Groq. |
+| Cerebras Inference | Použi API kľúč organizácie Cerebras a ID podporovaného textového modelu. Účet a fakturáciu spravuje Cerebras aj pri modeli iného autora. |
+
+Ak tvoj oficiálny poskytovateľ chýba, v časti **Pripojenie poskytovateľa** otvor **Chýba poskytovateľ?**. Zadaj názov a podľa potreby HTTPS adresu oficiálnej dokumentácie. Uložený návrh sa zobrazí ako **Nepripojený · čaká na overenie konektora**. Kľúč do návrhu nepatrí.
+
+Pri týchto šiestich službách Nexus pri pripojení načíta katalóg modelov cez autentifikované HTTPS bez odoslania zadania. Potvrdením textového zadania povolíš samostatnú požiadavku na generovanie, ktorá môže čerpať kredit. Prístup ku katalógu sám osebe neoveruje zostatok, rozpočet, produkčnú kvótu ani schopnosť konkrétneho modelu odpovedať.
 
 1. Pri použití API skontroluj účet a fakturáciu a potvrď pripojenie. Kľúč zadávaj iba do poľa **API kľúč**. Overenie pri Grok a Qwen vykoná malú platenú skúšobnú požiadavku. Pri Claude overí dostupnosť modelu.
 2. Ak si zvolil migráciu, v prehľade klikni na **Prejsť k zadaniu migrácie**. Pri pripravenom účte si prečítaj celý text. Ak si účet pripojil až v tomto kroku, použi **Zobraziť prvé zadanie**. Klikni na **Odoslať zobrazené zadanie agentovi**. Poskytovateľ dostane iba tento všeobecný text. Správy CEO, prístupové údaje a obsah zdrojových systémov zostávajú mimo zadania.
 3. Sleduj **Hlavný cieľ**. Po doručení odpovede si plán prečítaj v časti **Rozhovor CEO** vpravo. Históriu môžeš posúvať pri stále dostupnom poli na správu. Na telefóne ťa k nemu presunie **Prejsť na rozhovor**. Ak agent na konci výslovne položí otázku vlastníkovi, nájdeš ju aj pri cieli. Pri potrebe ďalšieho názoru vyber iného poskytovateľa. Pokus a odpoveď zostávajú v MariaDB po zatvorení notebooku. Stav **Výsledok nepotvrdený** môže znamenať aj prerušenie po prijatí požiadavky poskytovateľom. Opätovné odoslanie sa vykoná až po tvojom kliknutí a môže opätovne spotrebovať kredit.
-4. Odpojenie ukončí miestny prístup Nexus. Úplné odvolanie oprávnenia vykonáva vlastník aj u poskytovateľa. Táto skúšobná verzia používa dočasné relácie a po reštarte služby vyžaduje nové prihlásenie. Pred ostrým prevzatím treba pre každú agendu overiť zdrojové oprávnenia, mapovanie, skúšobný import, obnovu a samostatne schváliť prechod zápisov.
+4. Odpojenie ukončí miestny prístup Nexus. Úplné odvolanie oprávnenia vykonáva vlastník aj u poskytovateľa. Stav pripojenia poskytovateľa po reštarte over priamo v prvom rozhovore. Prístup do konzoly a platnosť prihlásenia u poskytovateľa sa overujú samostatne. Pred ostrým prevzatím treba pre každú agendu overiť zdrojové oprávnenia, mapovanie, skúšobný import, obnovu a samostatne schváliť prechod zápisov.
 
 ## 6. Over výsledok a odovzdaj ho
 

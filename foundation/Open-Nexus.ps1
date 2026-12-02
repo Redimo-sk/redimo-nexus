@@ -3,6 +3,8 @@
 param([string]$Server, [switch]$Desktop, [switch]$Disconnect)
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
+
 function Start-OwnerSsh([int]$ForwardPort) {
     $ssh = [Diagnostics.ProcessStartInfo]::new()
     $ssh.FileName = (Get-Command ssh.exe -CommandType Application | Select-Object -First 1).Source
@@ -15,27 +17,40 @@ function Start-OwnerSsh([int]$ForwardPort) {
     $ssh.RedirectStandardInput = $true
     $ssh.RedirectStandardOutput = $true
     $ssh.RedirectStandardError = $Desktop.IsPresent
-    return [Diagnostics.Process]::Start($ssh)
+    $proc = [Diagnostics.Process]::Start($ssh)
+    $proc.StandardInput.NewLine = [string][char]10
+    if ($Desktop) { $proc.BeginErrorReadLine() }
+    return $proc
 }
 
 function Close-OwnerSsh($Process) {
     if (!$Process) { return }
     try {
-        $Process.StandardInput.Close()
-        if (!$Process.WaitForExit(1500)) { $Process.Kill(); $Process.WaitForExit() }
+        if (!$Process.HasExited) { try { $Process.StandardInput.Close() } catch [IO.IOException] {} }
+        if (!$Process.WaitForExit(1500)) { $Process.Kill(); [void]$Process.WaitForExit(2500) }
     } finally { $Process.Dispose() }
 }
 
-function Open-OwnerPage($Process, [int]$LocalPort) {
+function Read-OwnerTicket($Process) {
     $read = $Process.StandardOutput.ReadLineAsync()
-    if ($Desktop -and !$read.Wait(15000)) { throw 'Server včas neodpovedal. Skontroluj adresu a dostupnosť súkromnej siete.' }
+    if ($Desktop -and !$read.Wait(12000)) { throw [TimeoutException]::new('SSH včas nepotvrdilo tvoje oprávnenie. Odomkni schválený kľúč tohto počítača a klikni na Skúsiť znova.') }
     $ticket = $read.GetAwaiter().GetResult()
-    if ($ticket -cnotmatch '^[A-Za-z0-9_-]{43}$') {
-        throw 'Spojenie zlyhalo. Over SSH adresu, schválený odtlačok servera, odomknutý SSH kľúč a stav Nexus.'
-    }
-    try { Start-Process "http://127.0.0.1:$LocalPort/#ticket=$ticket" } catch { throw 'Predvolený prehliadač sa nepodarilo otvoriť. Skontroluj predvolenú aplikáciu pre webové odkazy.' }
+    if ($ticket -eq 'UNAVAILABLE') { throw 'Služba Nexus ešte nie je pripravená. Klikni na Skúsiť znova.' }
+    if ($ticket -cnotmatch '^[A-Za-z0-9_-]{43}$') { throw 'SSH nepotvrdilo prístup. Odomkni svoj schválený kľúč a klikni na Skúsiť znova.' }
+    return $ticket
 }
 
+function Connect-Owner([int]$Port) {
+    $proc = Start-OwnerSsh $Port
+    try {
+        $ticket = Read-OwnerTicket $proc
+        return @{Process=$proc; Ticket=$ticket}
+    } catch { Close-OwnerSsh $proc; throw }
+}
+
+function Confirm-Retry([string]$Issue) {
+    return [Windows.Forms.MessageBox]::Show($Issue,'Pripojiť REDIMO Nexus','RetryCancel','Warning') -eq 'Retry'
+}
 function Show-Failure([string]$Message) {
     [void][Windows.Forms.MessageBox]::Show($Message,'REDIMO Nexus','OK','Error')
 }
@@ -84,8 +99,19 @@ try {
     $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $probe.Start()
     try { $port = $probe.LocalEndpoint.Port } finally { $probe.Stop() }
-    $connection = Start-OwnerSsh $port
-    Open-OwnerPage $connection $port
+    do {
+        try {
+            $active = Connect-Owner $port
+            $connection = $active.Process
+            Open-OwnerBrowser $active.Ticket $port
+            $active.Remove('Ticket')
+            break
+        } catch {
+            if ($connection) { Close-OwnerSsh $connection; $connection=$null }
+            if (!$Desktop) { throw }
+            if (!(Confirm-Retry $_.Exception.Message)) { return }
+        }
+    } while ($true)
     if (!$Desktop) {
         [void](Read-Host 'Nexus je otvorený v prehliadači. Enter ukončí spojenie')
         return
@@ -108,20 +134,42 @@ try {
     $timer.Interval = 500
     $timer.add_Tick({
         if ($closeRequest.WaitOne(0)) { $context.ExitThread(); return }
-        if ($connection.HasExited) {
-            $timer.Stop()
-            Show-Failure 'Spojenie so serverom sa ukončilo. Nexus môžeš znovu otvoriť dvojklikom.'
-            $context.ExitThread()
-            return
-        }
-        if ($reopen.WaitOne(0)) {
-            $issuer = $null
-            try {
-                $issuer = Start-OwnerSsh 0
-                Open-OwnerPage $issuer $port
-            } catch { Show-Failure $_.Exception.Message }
-            finally { Close-OwnerSsh $issuer }
-        }
+        $lost = !$active.Process -or $active.Process.HasExited
+        $requested = $reopen.WaitOne(0)
+        if (!$lost -and !$requested) { return }
+        $timer.Stop()
+        try {
+            if ($lost) {
+                if ($active.Process) { Close-OwnerSsh $active.Process; $active.Process=$null }
+                do {
+                    try {
+                        $replacement=Connect-Owner $port
+                        $active.Process=$replacement.Process
+                        Open-OwnerBrowser $replacement.Ticket $port
+                        $replacement.Remove('Ticket')
+                        break
+                    } catch {
+                        if ($active.Process) {Close-OwnerSsh $active.Process; $active.Process=$null}
+                        if (!(Confirm-Retry $_.Exception.Message)) {$context.ExitThread();return}
+                    }
+                } while ($true)
+            } else {
+                # The signed SSH session itself asks the owner socket for another ticket.
+                # This also works when the user's signing agent is temporarily unavailable.
+                $active.Process.StandardInput.WriteLine('PAIR')
+                $active.Process.StandardInput.Flush()
+                $ticket=Read-OwnerTicket $active.Process
+                Open-OwnerBrowser $ticket $port
+            }
+        } catch {
+            $issue=$_.Exception
+            if ($issue -is [TimeoutException] -and $active.Process) {
+                Close-OwnerSsh $active.Process
+                $active.Process=$null
+            }
+            if (Confirm-Retry $issue.Message) { [void]$reopen.Set() }
+            elseif (!$active.Process) { $context.ExitThread(); return }
+        } finally { $timer.Start() }
     })
     $timer.Start()
     [Windows.Forms.Application]::Run($context)
@@ -132,7 +180,7 @@ try {
     if ($tray) { $tray.Visible = $false; $tray.Dispose() }
     if ($menu) { $menu.Dispose() }
     if ($context) { $context.Dispose() }
-    Close-OwnerSsh $connection
+    if ($active -and $active.Process) { Close-OwnerSsh $active.Process } elseif ($connection) { Close-OwnerSsh $connection }
     if ($ownsMutex) { $mutex.ReleaseMutex() }
     if ($mutex) { $mutex.Dispose() }
     if ($closeRequest) { $closeRequest.Dispose() }

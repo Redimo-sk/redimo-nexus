@@ -9,7 +9,12 @@ function showSetupFlow(host, actions) {
   notice.setAttribute('role','status');
   host.id='first-setup';
   title.tabIndex=-1;
-  const names={claude:'Claude',codex:'Codex',qwen:'Qwen',grok:'Grok'};
+  const names=Object.fromEntries((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
+  const preferred=['claude','codex','qwen','grok'].filter(key=>Object.hasOwn(names,key));
+  const candidates=[...new Set([...preferred,...Object.keys(names)])];
+  let picks=[];
+  function selected(){return picks.slice(0,Number(options?.value || 0));}
+  function readyIn(members){return saved.ready_providers.filter(key=>members.includes(key));}
   const labels={managers:'Manažéri L0+',nodes:'Uzly mozgu',path:'Spôsob štartu'};
   const choices={
     managers:[[3,'Traja manažéri (odporúčané)'],[2,'Dvaja manažéri'],[1,'Jeden manažér']],
@@ -73,10 +78,11 @@ function showSetupFlow(host, actions) {
   }
   function summary() {
     row(body,'Plánovaný počet manažérov',saved.managers_target);
+    row(body,'Zvolení manažéri',saved.manager_providers?.map(key=>names[key] || key).join(', ') || 'Zostava ešte nebola vybraná.');
     row(body,'Plánovaný počet uzlov',saved.nodes_target);
     const live=add(body,'div');paintLive=()=>liveCounts(live);paintLive();
     if(saved.nodes_target>1 && (saved.verified_nodes || 0)<saved.nodes_target)nodeGuide(body);
-    const count=saved.ready_providers.length;
+    const count=saved.manager_providers?readyIn(saved.manager_providers).length:0;
     if(count===1 || count===2)add(body,'p',risks.managers[count]).className='setup-risk';
     if(saved.verified_nodes===1 || saved.verified_nodes===2)
       add(body,'p',risks.nodes[saved.verified_nodes]).className='setup-risk';
@@ -104,32 +110,63 @@ function showSetupFlow(host, actions) {
     } else {
       options=field(body,step==='managers'?'Koľko manažérov L0+ chceš zapojiť?':'Na koľkých uzloch má mozog bežať?',step,choices[step]);
       options.value=String(saved[step+'_target'] || 3);
+      const rosterHost=step==='managers'?add(body,'div'):null;
+      let connectControl=null;
+      picks=[...new Set([...(saved.manager_providers || []),...candidates])];
+      function refreshRoster(){
+        if(!rosterHost)return;
+        rosterHost.replaceChildren();
+        const keys=Object.keys(names);
+        const active=selected();
+        for(let i=0;i<Number(options.value);i++){
+          const control=field(rosterHost,'Manažér '+(i+1),'manager_'+i,keys.map(key=>[key,names[key]]));
+          control.value=active[i] || '';
+          for(const opt of control.options)opt.disabled=active.includes(opt.value) && opt.value!==active[i];
+          control.onchange=()=>{
+            const other=picks.indexOf(control.value);
+            if(other!==-1)[picks[i],picks[other]]=[picks[other],picks[i]];
+            else picks[i]=control.value;
+            refreshRoster();rosterHost.querySelectorAll('select')[i].focus();paintLive();
+          };
+        }
+      }
       const live=add(body,'div');
       const risk=add(body,'p');risk.className='setup-risk';
       const currentRisk=add(body,'p');currentRisk.className='setup-risk';
       const invite=add(body,'p');
       paintLive=()=>{
         liveCounts(live);
-        const actual=step==='managers'?saved.ready_providers.length:saved.verified_nodes;
+        const actual=step==='managers'?readyIn(selected()).length:saved.verified_nodes;
         currentRisk.hidden=!(actual>0 && actual<Number(options.value));
         currentRisk.textContent=currentRisk.hidden?'':risks[step][actual];
         if(step==='managers'){
-          const remaining=Number(options.value)-saved.ready_providers.length;
-          invite.textContent=saved.ready_providers.length===0?'Chceš teraz pripojiť prvého manažéra?':
+          const remaining=Number(options.value)-actual;
+          if(connectControl)connectControl.disabled=remaining<=0 || !selected().some(key=>!saved.ready_providers.includes(key));
+          invite.textContent=actual===0?'Chceš teraz pripojiť prvého manažéra?':
             remaining===2?'Chceš teraz pripojiť ďalších dvoch manažérov?':
             remaining===1?'Chceš teraz pripojiť ďalšieho manažéra?':'Zvolený počet pripojení je dosiahnutý.';
         } else invite.hidden=true;
       };
       const guideHost=add(body,'div');
       function describe(){
-        paintLive();risk.textContent=risks[step][options.value];
+        refreshRoster();paintLive();risk.textContent=risks[step][options.value];
         guideHost.replaceChildren();
         if(step==='nodes' && +options.value>1)nodeGuide(guideHost);
       }
       options.onchange=describe;describe();
       const buttons=group();
       if(step==='managers'){
-        button(buttons,'Pripojiť manažéra L0+',actions.connect);
+        connectControl=button(buttons,'Pripojiť manažéra L0+',()=>{
+          const key=selected().find(key=>!saved.ready_providers.includes(key));
+          if(key)actions.connect(key);
+        });
+        if(saved.ready_providers.length===1){
+          button(buttons,'Použiť jediného pripojeného manažéra',()=>{
+            const key=saved.ready_providers[0];picks=[key,...candidates.filter(k=>k!==key)];
+            options.value='1';describe();
+          });
+        }
+        paintLive();
         button(buttons,'Pokračovať k uzlom',()=>save(+options.value));
         add(body,'small','Ďalšie účty môžeš pripojiť aj neskôr.');
       } else button(buttons,'Pokračovať k výberu štartu',()=>save(+options.value));
@@ -175,13 +212,20 @@ function showSetupFlow(host, actions) {
   async function save(value) {
     if(busy || !saved)return;
     const from=step, revision=editRevision;
+    const roster=from==='managers'?selected():null;
+    if(roster && (roster.length!==value || new Set(roster).size!==value)){
+      notice.textContent='Vyber rôznych poskytovateľov pre všetky zvolené miesta.';return;
+    }
     const dest=from==='managers'?'nodes':from==='nodes'?'path':'summary';
     busy=true;
     const controls=[...body.querySelectorAll('button,select')];
     controls.forEach(node=>node.disabled=true);
     try {
-      if(!retry || retry.expected_revision!==revision || retry.step!==from || retry.value!==value)
+      if(!retry || retry.expected_revision!==revision || retry.step!==from || retry.value!==value ||
+          JSON.stringify(retry.manager_providers || null)!==JSON.stringify(roster)){
         retry={request_id:crypto.randomUUID(),expected_revision:revision,step:from,value};
+        if(roster)retry.manager_providers=roster;
+      }
       const next=await request('/setup',retry);
       if(!host.isConnected)return;
       saved=next;retry=null;
@@ -199,5 +243,8 @@ function showSetupFlow(host, actions) {
       } else notice.textContent=e.message;
     } finally {busy=false;controls.forEach(node=>node.disabled=false);}
   }
-  return {reload, get readyProviders(){return saved?.ready_providers || [];}};
+  return {reload,
+    allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);},
+    get readyProviders(){return saved?.manager_providers?readyIn(saved.manager_providers):(saved?.ready_providers || []);}
+  };
 }

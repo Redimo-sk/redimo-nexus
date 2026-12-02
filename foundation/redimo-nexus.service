@@ -8,6 +8,7 @@ User=nexus-console
 Group=nexus-owners
 RuntimeDirectory=redimo-nexus
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
 ExecStart=/usr/bin/python3 -B /opt/redimo-nexus/current/nexus.py --mariadb-socket /run/mysqld/mysqld.sock --owner-socket /run/redimo-nexus/owner.sock --port 18745
 Restart=on-failure
 RestartSec=3

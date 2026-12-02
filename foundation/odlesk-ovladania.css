@@ -1,0 +1,21 @@
+/* Direction and distance come from Osvetlenie, including scroll inside panels. */
+@media screen and (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  html[data-rd-light=on]:not([data-theme=hc]) :is([data-rd-side-controls], .nexus-console main, .nx-notification-panel, .nexus-console dialog) button {
+    position:relative;
+    isolation:isolate;
+  }
+  html[data-rd-light=on]:not([data-theme=hc]) :is([data-rd-side-controls], .nexus-console main, .nx-notification-panel, .nexus-console dialog) button::after {
+    content:""; position:absolute; display:block; inset:0; border-radius:inherit;
+    pointer-events:none; z-index:-1;
+    background:radial-gradient(ellipse at calc(50% + 50% * var(--rd-lx,.3)) calc(50% + 50% * var(--rd-ly,-.5)),rgb(193 235 255 / .47),transparent 65%);
+    opacity:var(--rd-pi,0);
+  }
+  html[data-rd-light=on]:not([data-theme=hc]) body.redimo-studio :is([data-rd-side-controls] button,.nx-compose-actions .nx-composer-icon)::after {
+    background:var(--rd-lens-compact) center / 100% 100% no-repeat;
+    mask-image:radial-gradient(ellipse 66% 110% at calc(50% + 60% * var(--rd-lx,.3)) calc(50% + 85% * var(--rd-ly,-.5)),black 12%, transparent);
+    filter:brightness(1.48) contrast(1.08);
+  }
+  html[data-rd-light=on]:not([data-theme=hc]) .nexus-console :is(.sidebar,.first-glass,.first-identity,.nx-notification-panel) {
+    box-shadow:inset calc(-1px * var(--rd-lx,0)) calc(-1px * var(--rd-ly,0)) 1px rgb(143 215 249 / calc(.8 * var(--rd-pi,0)));
+  }
+}

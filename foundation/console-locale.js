@@ -13,9 +13,10 @@ let dictionary = {};
 let language = 'sk';
 let sequence = 0;
 const templates = [
+  [/^Manažér ([1-3])$/, 'Manažér {number}', ['number']],
   [/^Na stránke poskytovateľa potvrď kód ([A-Za-z0-9-]+)\.$/,
     'Na stránke poskytovateľa potvrď kód {code}.', ['code']],
-  [/^Odoslať zobrazené zadanie agentovi (Codex|Claude|Grok|Qwen)$/,
+  [/^Odoslať zobrazené zadanie agentovi ([A-Za-z0-9][A-Za-z0-9 .+_-]{0,80})$/,
     'Odoslať zobrazené zadanie agentovi {provider}', ['provider']],
   [/^([0-9T: .-]+) UTC · pokus (\d+)$/, '{time} UTC · pokus {number}', ['time','number']]
 ];
@@ -34,7 +35,7 @@ function translate(text) {
     }
   }
   if(typeof label!=='string') {
-    const status=/^((?:Codex|Claude|Grok|Qwen) · (?:ChatGPT|API) · )(.+)$/.exec(key);
+    const status=/^((?:[A-Za-z0-9][A-Za-z0-9 .+_-]{0,80}) · (?:ChatGPT|API) · )(.+)$/.exec(key);
     if(status && typeof dictionary[status[2]]==='string') label=status[1]+dictionary[status[2]];
   }
   return typeof label==='string'?text.replace(key,()=>label):text;

@@ -24,6 +24,77 @@ function composerBase64(blob){
     reader.readAsDataURL(blob);
   });
 }
+const ongoingFileInspections=new Map();
+function inspectChatFile(id){
+  if(!ongoingFileInspections.has(id)){
+    const pending=request('/attachment/inspect',{id}).finally(()=>ongoingFileInspections.delete(id));
+    ongoingFileInspections.set(id,pending);
+  }
+  return ongoingFileInspections.get(id);
+}
+function displayReader(parent,file){
+  const area=add(parent,'section');
+  area.className='nx-reader-result';
+  const state=add(area,'p','Kontrolujem prílohu…');
+  state.setAttribute('role','status');
+  const detail=add(area,'div');
+  const refresh=button(area,'Overiť znovu',()=>load());
+  function present(result){
+    const labels={
+      readable:'Príloha je čitateľná.',reader_required:'Na čítanie treba doplniť čítačku.',
+      identification_required:'Treba zistiť vhodnú čítačku.',isolation_unavailable:'Izolované čítanie je nedostupné.',
+      unreadable:'Prílohu sa nepodarilo prečítať.',busy:'Čítačka je zaneprázdnená.',no_text:'Čítačka v spracovanej časti nenašla text.'
+    };
+    state.textContent=labels[result.status] || 'Stav čítačky sa nepodarilo určiť.';
+    detail.replaceChildren();
+    if(result.format)add(detail,'span',result.format).dataset.userContent='';
+    if(typeof result.preview==='string'){
+      const preview=add(detail,'details');
+      add(preview,'summary','Náhľad obsahu');
+      add(preview,'pre',result.preview).dataset.userContent='';
+      if(result.truncated)add(preview,'p','Náhľad je skrátený.');
+      if(result.page_limit)add(preview,'p','Limit strán náhľadu: '+result.page_limit);
+    }
+    const req=result.request;
+    if(!req)return;
+    const install=req.action==='install';
+    add(detail,'p',install?'Žiadosť o inštaláciu čítačky':'Žiadosť o identifikáciu čítačky');
+    const list=add(detail,'dl');
+    for(const [key,label] of [['component','Komponent'],['source','Zdroj'],['version','Verzia'],['scope','Rozsah']]){
+      if(req[key]){add(list,'dt',label);add(list,'dd',req[key]).dataset.userContent='';}
+    }
+    if(req.decision==='pending' && (install || req.action==='identify')){
+      const actions=add(detail,'div');
+      for(const [value,title] of [['approved',install?'Schváliť inštaláciu':'Schváliť identifikáciu'],['declined','Odmietnuť']]){
+        const control=button(actions,title,async()=>{
+          for(const node of actions.children)node.disabled=true;
+          refresh.disabled=true;
+          try{
+            present(await request('/attachment/decision',{id:file.id,request_id:req.id,decision:value}));
+            refresh.focus({preventScroll:true});
+          }catch(error){
+            if(error.status===409){await load();refresh.focus({preventScroll:true});}
+            else {state.textContent=error.message;for(const node of actions.children)node.disabled=false;control.focus({preventScroll:true});}
+          }finally{refresh.disabled=false;}
+        });
+        if(install && value==='approved')control.append(' '+req.component+' '+req.version);
+      }
+    }else if(req.decision==='declined')add(detail,'p','Vlastník žiadosť odmietol.');
+    else if(req.decision==='approved')add(detail,'p',install?'Schválené, čaká na inštaláciu cez bránu.':'Schválené, čaká na identifikáciu dôveryhodnej čítačky.');
+    if(result.change_plan)button(detail,'Stiahnuť plán zmeny',()=>{
+      const url=URL.createObjectURL(new Blob([JSON.stringify(result.change_plan,null,2)],{type:'application/json'}));
+      const link=document.createElement('a');link.href=url;link.download='nexus-reader-plan.json';link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+    });
+  }
+  async function load(){
+    refresh.disabled=true;
+    try{present(await inspectChatFile(file.id));}
+    catch(error){state.textContent=error.message;detail.replaceChildren();}
+    finally{refresh.disabled=false;}
+  }
+  load();
+}
 function displayChatFiles(parent,row){
   for(const file of row.attachments || []){
     const link=button(parent,file.name,async()=>{
@@ -37,6 +108,7 @@ function displayChatFiles(parent,row){
       }catch(e){statusBox.textContent=e.message;}finally{link.disabled=false;}
     });
     link.className='nx-chat-file';link.dataset.userContent='';link.title=file.name;
+    displayReader(parent,file);
   }
 }
 function composeChat(form,thread,onSent){
@@ -44,6 +116,15 @@ function composeChat(form,thread,onSent){
   const text=field(form,'Správa do tohto rozhovoru','body');
   text.maxLength=12000;text.required=true;
   const actions=add(form,'div');actions.className='nx-compose-actions';
+  let recipient=null;
+  if(thread===db.first && db.onboarding){
+    const label=add(form,'label','Adresát');
+    recipient=add(label,'select');
+    const destinations=(db.l0_providers || []).map(slot=>[slot.provider_key,slot.selector_label]);
+    for(const [key,name] of [['','Tento rozhovor'],...destinations]){
+      const option=add(recipient,'option',name);option.value=key;
+    }
+  }
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
   const clip=composerIcon(actions,'clip','Priložiť súbor');
   const mic=composerIcon(actions,'mic','Hlasové zadávanie');
@@ -60,6 +141,14 @@ function composeChat(form,thread,onSent){
       remove.setAttribute('aria-label','Odstrániť prílohu');remove.title=file.name;
     }
   }
+  function destination(){
+    const isDraft=!!recipient?.value;
+    const label=isDraft?'Uložiť koncept pre agenta':'Odoslať správu';
+    send.title=label;send.setAttribute('aria-label',label);
+    feedback.textContent=isDraft?'Koncept zostane v tomto Nexuse. Odoslanie agentovi čaká na schválené pravidlá ochrany údajov.':'';
+    draftId=null;
+  }
+  if(recipient)recipient.onchange=destination;
   clip.onclick=()=>picker.click();
   picker.onchange=()=>{
     const chosen=[...files,...picker.files];picker.value='';
@@ -73,24 +162,28 @@ function composeChat(form,thread,onSent){
   form.onsubmit=async event=>{
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
+    const target=recipient?.value;
     const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
+    if(recipient)recipient.disabled=true;
     sending=true;send.disabled=mic.disabled=clip.disabled=true;
     for(const b of chips.querySelectorAll('button'))b.disabled=true;
     feedback.textContent='';
     try{
-      const payload={action:'message',thread,request_id:id,body};
+      const payload={thread,request_id:id,body};
+      if(target)payload.provider=target;else payload.action='message';
       if(selected.length)payload.attachments=await Promise.all(selected.map(async file=>({name:file.name,data:await composerBase64(file)})));
-      await request('/change',payload);
+      await request(target?'/agent-draft':'/change',payload);
       if(!form.isConnected)return;
       if(body===text.value)text.value='';
       files=[];draftId=null;showFiles();
       try{
         const state=await request('/state');
         if(form.isConnected)onSent(state);
-      }catch{feedback.textContent='Správa bola odoslaná. Históriu sa nepodarilo obnoviť.';}
+      }catch{feedback.textContent=target?'Koncept sa uložil. Históriu sa nepodarilo obnoviť.':'Správa bola odoslaná. Históriu sa nepodarilo obnoviť.';}
     }catch(e){if(form.isConnected)feedback.textContent=e.message;}
     finally{
       sending=false;send.disabled=mic.disabled=clip.disabled=false;
+      if(recipient)recipient.disabled=false;
       for(const b of chips.querySelectorAll('button'))b.disabled=false;
     }
   };

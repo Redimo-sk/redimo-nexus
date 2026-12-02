@@ -2,10 +2,15 @@
 /* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
 #content form.nx-composer {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;
-  container-type:inline-size;
+  container:message-composer / inline-size;
 }
-.nx-composer > label {min-width:0;}
-.nx-compose-actions {display:flex;align-items:center;justify-content:flex-end;gap:4px;}
+.nx-composer > label {
+  display:grid;grid-template-rows:subgrid;grid-row:1 / span 2;grid-column:1;min-width:0;
+}
+[dir=rtl] #content form.nx-composer {grid-template-columns:auto minmax(0,1fr);}
+[dir=rtl] .nx-composer > label {grid-column:2;}
+[dir=rtl] .nx-compose-actions {grid-column:1;}
+.nx-compose-actions {grid-row:2;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
 html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {
   display:grid;place-items:center;flex:none;margin:0;padding:0;
   width:44px;height:44px;min-height:44px;border:1px solid transparent;border-radius:50%;
@@ -22,10 +27,19 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 .nx-file-list span,.nx-chat-file {overflow-wrap:anywhere;word-break:break-word;}
 .nx-file-list button {flex:none;}
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
-@container (max-width:420px) {
-  .nx-composer > label,.nx-compose-actions {grid-column:1/-1;}
+/* Keep space for a readable 18-character draft beside three touch targets. */
+@container message-composer (max-width:calc(18ch + 140px + .45rem)) {
+  .nx-composer > label,[dir=rtl] .nx-composer > label {grid-column:1/-1;}
+  .nx-compose-actions,[dir=rtl] .nx-compose-actions {
+    grid-column:1/-1;grid-row:3;justify-content:center;
+  }
 }
 @media (forced-colors:active) {
   html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {color:ButtonText;background:ButtonFace;border:1px solid ButtonText;}
 }
 html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {color:var(--ink);background:var(--paper);border-color:currentColor;}
+
+.nx-reader-result {min-inline-size:0;overflow-wrap:anywhere}
+.nx-reader-result pre {white-space:pre-wrap;max-block-size:12rem;overflow:auto}
+.nx-reader-result dd {margin-inline-start:1rem}
+.nx-reader-result button {margin:.2rem}

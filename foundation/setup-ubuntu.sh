@@ -14,6 +14,8 @@ if [[ ${1:-} = --check ]]; then
     systemctl show --property=Version --value >/dev/null
     exit 0
 fi
+dictation=0
+if [[ $# = 1 && $1 = --with-dictation ]]; then dictation=1; shift; fi
 [[ $# = 0 && $EUID = 0 && -n $owner && $(id -u "$owner") -gt 0 ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
 base=/opt/redimo-nexus
 state=/var/lib/redimo-nexus-setup
@@ -95,4 +97,5 @@ systemctl enable --now redimo-nexus.service redimo-nexus-update.timer
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
+if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
 echo "Pripravené. Na NB/PC otvor Open-Nexus.vbs s SSH adresou vlastníka. Použi nové SSH spojenie."
