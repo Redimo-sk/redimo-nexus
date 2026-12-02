@@ -8,6 +8,8 @@ Vyber, kde bude Nexus bežať. Oboma cestami ho potom budeš ovládať v prehlia
 
 [Inštalovať na PC alebo notebook](START-PC.html) · [Vytvoriť VM na serveri](START-VM.html)
 
+Odkazy na ďalšie časti návodu a Nexusu zostanú v tejto karte. Web výrobcu alebo poskytovateľa sa otvorí v novej karte. Po jeho zatvorení môžeš pokračovať tam, kde si prestal.
+
 ## Pred inštaláciou
 
 **Vyhradený PC alebo notebook.** Ubuntu obsadí vybraný disk. Na prípravu USB použi druhý počítač. Ak chceš ponechať Windows aj svoje súbory na tom istom disku, vyber si pre Nexus iný disk alebo VM.

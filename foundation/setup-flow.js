@@ -110,7 +110,7 @@ function showSetupFlow(host, actions) {
     add(details,'p','Vyber nové zariadenie alebo existujúci uzol a over jeho samostatné napájanie, úložisko a súkromné spojenie. Každý uzol potrebuje vlastnú identitu a overenie obnovy.');
     add(details,'p','Táto verzia uloží požadovanú zostavu. Automatické pripojenie a prevzatie práce po výpadku sú vo vývoji.');
     const guide=add(details,'a','Návod pre vlastníka');
-    guide.href='/start';guide.target='_blank';guide.rel='noopener';
+    guide.href='/start';
   }
   function summary() {
     const details=add(body,'details');details.className='manager-settings';

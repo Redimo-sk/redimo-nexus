@@ -58,7 +58,7 @@
   function addAction(card,item) {
     if(item.href==='/start') {
       const guide=add(card,'a','Návod pre vlastníka');
-      guide.href='/start';guide.target='_blank';guide.rel='noopener';
+      guide.href='/start';
     } else if(item.href==='#first-chat') {
       const first=db.first ?? 2;
       const name=db.item.find(row=>row.id===first)?.name || 'Prvý rozhovor';

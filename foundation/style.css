@@ -230,6 +230,7 @@ html body.nexus-console main #content .nx-notification-agenda {
 
 /* The scrollport ends at the footer, including when its text wraps. */
 @media screen {
+  html:has(> body.nexus-console) {scrollbar-gutter:auto;}
   body.redimo-studio.nexus-console {
     height:100vh; height:100dvh; min-height:0; overflow:hidden; padding-bottom:0;
   }

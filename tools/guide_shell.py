@@ -55,7 +55,6 @@ def shell_page(files, title, content):
     body = replace_slot(body, "page", '<article id="obsah" class="nx-guide-article nx-reading" lang="sk">' + content + '</article>')
     body = replace_slot(body, "scripts", '<script defer src="guide-scene.js"></script>')
     body = body.replace('class="redimo-studio nexus-console" data-risk-pending', 'class="redimo-studio nexus-console nx-guide"')
-    body = re.sub(r'(<nav class="nx-guide-nav".*?</nav>)', lambda m: m[0].replace(' target="_blank" rel="noopener"', ''), body, flags=re.S)
     body = body.replace('href="#content"', 'href="#obsah"')
     body = body.replace('href="/source"', 'data-guide-source href="guide-source.html"')
     body = re.sub(r'(src|href)="/(?!/)', r'\1="', body)
@@ -69,6 +68,6 @@ def shell_page(files, title, content):
                         '</ul><p lang="sk">Toto vydanie návodu je v slovenčine.</p> </section> </details> </redimo-page-language>', 1)
     head = (f'<!doctype html>\n<html lang="sk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{escape(title)} · Redimo Nexus</title><link rel="icon" href="redimo-znak.webp">'
-            '<meta name="color-scheme" content="light dark"><script src="theme-init.js"></script><script src="guide-controls.js"></script>'
+            '<meta name="color-scheme" content="light dark"><script src="theme-init.js"></script><script src="guide-controls.js"></script><script defer src="link-navigation.js"></script>'
             '<link rel="stylesheet" href="guide-studio.css"><link rel="stylesheet" href="start-guide.css"></head>')
     return (head + body + '</html>\n').encode()

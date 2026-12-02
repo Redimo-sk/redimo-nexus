@@ -7,6 +7,7 @@ from html import escape
 from pathlib import Path
 import re
 import unicodedata
+from urllib.parse import urlsplit
 
 from guide_shell import shell_page, shell_styles
 
@@ -51,6 +52,11 @@ def render(files):
             for child in token.children or []:
                 if child.type == "link_open":
                     href = child.attrGet("href")
+                    # Guides run from disk as well as a private origin. Absolute web references point outside the bundle.
+                    url = urlsplit(href)
+                    if url.netloc and url.scheme.lower() in ("", "http", "https"):
+                        child.attrSet("target", "_blank")
+                        child.attrSet("rel", "noopener noreferrer")
                     if href in ("START-PC.html", "START-VM.html"):
                         child.attrSet("class", "rd-btn guide-route")
                         if home:

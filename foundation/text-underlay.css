@@ -1,21 +1,30 @@
-/* Inline text on a scene. Each wrapped fragment paints its own pair of edges. */
+/* Each line is a separate tile. Only its background fades. */
 .rd-text-underlay {
-  --rd-underlay-edge: .52em;
   --rd-underlay-surface: var(--studio-sheet, Canvas);
+  --rd-x: .52em;
+  --rd-y: .22em;
+  --rd-middle: calc(100% - 2 * var(--rd-x));
+  --rd-body: calc(100% - 2 * var(--rd-y) + 2px);
+  --rd-stop: var(--rd-underlay-surface), transparent;
   display: inline;
-  padding-inline: calc(var(--rd-underlay-edge) + .13em);
-  padding-block: .06em;
+  padding-inline: calc(var(--rd-x) + .13em);
+  padding-block: var(--rd-y);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
-  background-image: linear-gradient(to right,
-    transparent, var(--rd-underlay-surface) var(--rd-underlay-edge),
-    var(--rd-underlay-surface) calc(100% - var(--rd-underlay-edge)), transparent);
+  background:
+    linear-gradient(to right, transparent, var(--rd-underlay-surface) var(--rd-x), var(--rd-underlay-surface) calc(100% - var(--rd-x)), transparent) center / 100% var(--rd-body),
+    linear-gradient(to top, var(--rd-stop)) top / var(--rd-middle) var(--rd-y),
+    linear-gradient(to bottom, var(--rd-stop)) bottom / var(--rd-middle) var(--rd-y),
+    radial-gradient(ellipse var(--rd-x) var(--rd-y) at bottom right, var(--rd-stop) 100%) top left / var(--rd-x) var(--rd-y),
+    radial-gradient(ellipse var(--rd-x) var(--rd-y) at bottom left, var(--rd-stop) 100%) top right / var(--rd-x) var(--rd-y),
+    radial-gradient(ellipse var(--rd-x) var(--rd-y) at top right, var(--rd-stop) 100%) bottom left / var(--rd-x) var(--rd-y),
+    radial-gradient(ellipse var(--rd-x) var(--rd-y) at top left, var(--rd-stop) 100%) bottom right / var(--rd-x) var(--rd-y);
+  background-repeat: no-repeat;
 }
-
 @media (forced-colors: active) {
   .rd-text-underlay { background: Canvas; color: CanvasText; }
 }
 html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas); }
 @media print {
-  .rd-text-underlay { background: none; padding: 0; }
+  html .rd-text-underlay, html[data-theme=hc] .rd-text-underlay { background: none; padding: 0; }
 }

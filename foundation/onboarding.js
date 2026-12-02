@@ -248,7 +248,7 @@ function showOnboarding(parent,chat,providerKey) {
         controls.querySelector('[data-challenge]')?.remove();
         const challenge=add(controls,'div');challenge.dataset.challenge='';
         const link=add(challenge,'a','Otvoriť prihlásenie');
-        link.href=auth.url;link.target='_blank';link.rel='noopener noreferrer';
+        link.dataset.rdNavigation='managed';link.href=auth.url;link.target='_blank';link.rel='noopener noreferrer';
         add(challenge,'p','Na stránke poskytovateľa potvrď kód '+auth.code+'.');
         watchLogin(rev,selected,'pending',message);
       });
