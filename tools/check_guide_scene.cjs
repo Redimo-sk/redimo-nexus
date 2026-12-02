@@ -125,6 +125,27 @@ const server=http.createServer((req,res)=>{
         music:document.querySelector('[data-rd-hudba-tlacidlo]').getAttribute('aria-pressed')}));
       assert.equal(evidence.lighting,true);assert.equal(evidence.music,'true');assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
       assert.deepEqual(evidence.decoded.map(x=>x[0]).sort((a,b)=>a-b),[751431,935437]);
+      if (mode === 'file' || mode === 'http') {
+        await page.getByRole('link', {name:'Kľúče a párovanie', exact:true}).click();
+        assert.equal(ctx.pages().length, 1);
+        await page.locator('a.rd-header__logo').focus();
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator('article h1').evaluate(h => document.activeElement === h), true);
+        await page.locator('article p').first().click();
+        assert.equal(await page.locator('article').evaluate(a => getComputedStyle(a).outlineStyle), 'none');
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement.matches(':focus-visible') &&
+          getComputedStyle(document.activeElement).outlineStyle !== 'none'), true);
+        const original = page.url();
+        const external = page.getByRole('link', {name:'Oficiálny postup pre 1Password', exact:true});
+        const destination = await external.getAttribute('href');
+        await ctx.route(destination, route => route.fulfill({contentType:'text/html', body:'<title>Reference</title>'}));
+        const [opened] = await Promise.all([ctx.waitForEvent('page'), external.click()]);
+        await opened.waitForURL(destination);
+        assert.equal(await opened.evaluate(() => window.opener), null);
+        assert.equal(page.url(), original);
+        await opened.close();
+      }
       console.log(JSON.stringify({mode,musicBox,stageBox,footer,scroll,evidence}));
       await ctx.close();
     }
