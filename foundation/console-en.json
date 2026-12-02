@@ -346,5 +346,6 @@
   "Tento rozhovor": "This conversation",
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Could not confirm that the message was saved for the selected recipients.",
   "Zoznam adresátov sa nepodarilo overiť.": "Could not verify the recipient list.",
-  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "The message was saved. The history could not be refreshed."
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "The message was saved. The history could not be refreshed.",
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "The assignment has changed. Open the new preview and review it before sending."
 }

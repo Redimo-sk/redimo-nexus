@@ -106,7 +106,8 @@ def disconnect():
 
 def plan(prompt):
     from onboarding import BRIEF
-    if prompt!=BRIEF:
+    from manager_bootstrap import is_public_brief
+    if prompt!=BRIEF and not is_public_brief(prompt):
         raise ValueError('unsupported_cerebras_task')
     with _guard:
         if _account is None:

@@ -232,7 +232,8 @@ def connect(key, model):
 
 def plan(prompt):
     from onboarding import BRIEF
-    if prompt != BRIEF:
+    from manager_bootstrap import is_public_brief
+    if prompt != BRIEF and not is_public_brief(prompt):
         raise ValueError('unsupported_groq_task')
     if not _busy.acquire(blocking=False):
         raise RuntimeError('groq_chat_busy')

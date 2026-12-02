@@ -224,7 +224,8 @@ def disconnect():
 
 def plan(prompt):
     from onboarding import BRIEF
-    if prompt!=BRIEF:
+    from manager_bootstrap import is_public_brief
+    if prompt != BRIEF and not is_public_brief(prompt):
         raise ValueError("unsupported_mistral_task")
     with _lock:
         if _account is None:

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Owner-initiated first assignment. Only this public brief can leave the console."""
+import manager_bootstrap
+from owner_setup import SetupConflict
 import uuid
 import threading
 
@@ -38,9 +40,12 @@ class Onboarding:
 
     def status(self):
         with self.activity_lock, self.store.cursor() as cur:
+            require_active_owner(cur)
+            public = manager_bootstrap.read(cur)
             query = """SELECT a.request_id, p.provider_key AS provider, a.attempt_no,
-                a.access_mode AS mode, a.access_method, a.runtime_app, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
+                a.handbook_revision, h.guide, h.migration_task, h.brief_sha256, a.access_mode AS mode, a.access_method, a.runtime_app, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
                 FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
+                LEFT JOIN owner_public_handbook h ON h.revision=a.handbook_revision
                 JOIN owner_console_threads t ON t.id=a.thread_id AND t.thread_key='first'
                 ORDER BY a.submitted_at,a.request_id"""
             # Old deployments can show their original history during an additive upgrade.
@@ -57,12 +62,18 @@ class Onboarding:
 
             attempts = list(cur.fetchall())
             for row in attempts:
+                revision=row.pop("handbook_revision")
+                guide,task,saved_hash=(row.pop(k) for k in ("guide","migration_task","brief_sha256"))
+                original=BRIEF if revision is None else guide+"\n\n"+task
+                if revision is not None and manager_bootstrap.digest(original)!=saved_hash:
+                    raise SetupConflict("public_handbook_unverified")
+                row["brief"]=original
                 row['mode'] = row['mode'] or self.default_mode(row['provider'])
                 row['status'] = self.effective_attempt_status(row)
                 del row['run_id']
                 row['submitted_at'] = row['submitted_at'].isoformat(sep=' ')
                 row['answered_at'] = row['answered_at'].isoformat(sep=' ') if row['answered_at'] else None
-        return {'brief': BRIEF, 'attempts': attempts}
+        return {'brief':public['brief'],'brief_digest':public['digest'],'guide':public['guide'],'guide_revision':public['revision'],'attempts':attempts}
 
     @staticmethod
     def default_mode(name):
@@ -127,7 +138,7 @@ class Onboarding:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
             raise ValueError('official_application_unavailable')
-        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of'}:
+        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of','brief_digest'}:
             raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
             if name == 'kimi':
@@ -190,6 +201,9 @@ class Onboarding:
                         or (saved['access_method'] is not None and saved['access_method']!=method)):
                     raise ValueError('request_mode_conflict')
                 return {'request_id':rid}
+            public=manager_bootstrap.read(cur)
+            if data.get("brief_digest")!=public["digest"]:
+                raise SetupConflict("brief_preview_changed")
             if name in self.active:
                 raise ValueError('busy')
             cur.execute("SELECT id FROM provider WHERE provider_key=%s",(name,))
@@ -209,32 +223,33 @@ class Onboarding:
                 raise ValueError()
             cur.execute("CALL owner_require_migration()")
             cur.execute("""INSERT INTO owner_migration_attempt
-                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method)
-                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s)""",
-                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method))
+                (request_id,thread_id,provider_id,attempt_no,run_id,status,access_mode,runtime_app,access_method,handbook_revision)
+                VALUES (%s,%s,%s,%s,%s,'sending',%s,%s,%s,%s)""",
+                (rid,thread,provider,last['attempt_no']+1 if last else 1,self.run_id,mode,application(name,method)[0],method,public['revision']))
         self.active[name] = rid
-        threading.Thread(target=self.deliver,args=(name,mode,method,rid),daemon=True).start()
+        threading.Thread(target=self.deliver,args=(name,mode,method,rid,public['brief']),daemon=True).start()
         return {'request_id':rid}
 
-    def deliver(self, name, mode, method, rid):
+    def deliver(self, name, mode, method, rid, approved_brief):
         status, reply = 'uncertain', None
         try:
             with self.store.cursor() as cur:
                 require_active_owner(cur)
                 slot = next((row for row in catalogue(cur, name) if row["provider_key"] == name), None)
             if (slot is None or mode not in slot["modes"] or not any(
-                    entry['id']==method and entry['nexus_mode']==mode for entry in slot['access']['methods'])):
+                    entry['id']==method and entry['nexus_mode']==mode and entry.get('app_installed', slot['app_installed'])
+                    for entry in slot['access']['methods'])):
                 raise RuntimeError('official_application_unavailable')
             if name == 'kimi':
-                answer = kimi_native.plan(BRIEF, method)
+                answer = kimi_native.plan(approved_brief, method)
             elif name == 'codex':
-                answer = codex_adapter.plan(BRIEF, mode)
+                answer = codex_adapter.plan(approved_brief, mode)
             elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
-                answer = SUBSCRIPTION_APPS[name].plan(BRIEF)
+                answer = SUBSCRIPTION_APPS[name].plan(approved_brief)
             elif name in ('claude','meta') and mode == 'api':
-                answer = (claude_native if name == 'claude' else meta_api_native).plan(BRIEF)
+                answer = (claude_native if name == 'claude' else meta_api_native).plan(approved_brief)
             elif name in API_APPS and mode == 'api':
-                answer = API_APPS[name].plan(BRIEF)
+                answer = API_APPS[name].plan(approved_brief)
             else:
                 raise RuntimeError('official_application_unavailable')
             if isinstance(answer,str) and 0 < len(answer.strip()) <= 12000:

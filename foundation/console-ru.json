@@ -346,5 +346,6 @@
   "Tento rozhovor": "Эта беседа",
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Не удалось подтвердить сохранение сообщения для выбранных адресатов.",
   "Zoznam adresátov sa nepodarilo overiť.": "Не удалось проверить список адресатов.",
-  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Сообщение сохранено. Не удалось обновить историю."
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Сообщение сохранено. Не удалось обновить историю.",
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "Задание изменилось. Откройте новый предварительный просмотр и проверьте текст перед отправкой."
 }

@@ -230,7 +230,8 @@ def connect(key,model):
 
 def plan(prompt):
     from onboarding import BRIEF
-    if prompt!=BRIEF:
+    from manager_bootstrap import is_public_brief
+    if prompt!=BRIEF and not is_public_brief(prompt):
         raise ProviderError("DeepSeek prijíma iba schválené prvé zadanie migrácie.")
     with _lock:
         if _session is None:

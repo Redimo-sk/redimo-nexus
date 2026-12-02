@@ -21,7 +21,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
     import claude_native
     import codex_adapter
     import nexus
-    from onboarding import BRIEF
+    from manager_bootstrap import is_public_brief
 
     connected = False
     def connect(key, model, *, api_consent=False):
@@ -35,7 +35,9 @@ def server(db_socket, ticket_socket, port, calls, slow):
         connected = False
 
     def plan(prompt):
-        assert connected and prompt == BRIEF
+        assert connected and is_public_brief(prompt)
+        assert not any(token in prompt for token in ("SYNTHETIC_PRIVATE_MESSAGE","SYNTHETIC_PRIVATE_FILENAME",
+                                                      "SYNTHETIC_PRIVATE_BYTES","SYNTHETIC_PRIVATE_HOST"))
         with calls.open("a") as out:
             out.write("delivered\n")
         if slow:
@@ -101,6 +103,11 @@ def test(db_socket, work):
                    "model": "claude-fixture", "api_consent": True}
         rid, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
         assignment = {"provider": "claude", "action": "assign", "request_id": rid, "send_brief": True}
+        preview=api("/onboarding")
+        assignment["brief_digest"]=preview["brief_digest"]
+        assert preview["guide"] in preview["brief"]
+        assert "SYNTHETIC_PRIVATE_" not in preview["brief"]
+        assert "Priprav plán migrácie" in preview["brief"]
         def choice(revision,step,value,expected=200):
             body = dict(request_id=str(uuid.uuid4()),expected_revision=revision,step=step,value=value)
             result = api("/setup",body,expected=expected)
@@ -135,6 +142,11 @@ def test(db_socket, work):
         choice(4,"nodes",1)
         choice(5,"path","migration")
         api("/provider", dict(assignment, send_brief=False), expected=400)
+        stale=dict(assignment)
+        stale.pop("brief_digest")
+        api("/provider",stale,expected=409)
+        api("/provider",dict(assignment,brief_digest="0"*64),expected=409)
+        assert not calls.exists() and not api("/onboarding")["attempts"]
         assert api("/provider", assignment)["request_id"] == rid
         for _ in range(100):
             if calls.exists() and calls.read_text().splitlines() == ['delivered']:

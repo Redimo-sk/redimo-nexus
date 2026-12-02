@@ -217,6 +217,10 @@ def main():
             if self.path == "/onboarding" and onboarding and self.permitted():
                 try:
                     return self.respond(200,json.dumps(onboarding.status()).encode())
+                except InactiveOwner:
+                    return self.respond(403,b'{}')
+                except SetupConflict as err:
+                    return self.respond(409,json.dumps({"error":str(err)}).encode())
                 except DatabaseUnavailable:
                     return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path=="/state" and self.permitted():

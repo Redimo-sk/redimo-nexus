@@ -46,6 +46,11 @@ function showOnboarding(parent,chat,providerKey) {
   async function call(data) {
     const response = await fetch('/provider',{method:'POST',
       headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(response.status===409 && (await response.clone().json().catch(()=>({}))).error==='brief_preview_changed'){
+      taskView=false;
+      await refresh();
+      throw Error('Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.');
+    }
     if (!response.ok) throw Error(response.status===403?'Otvor konzolu novým tunelom.':
       response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
       'Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.');
@@ -308,10 +313,10 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(session.ready && (!previous || previous.status==='uncertain')) {
       add(results,'h3','Zadanie migrácie');
-      add(results,'p',snapshot.brief).dataset.userContent='';
+      for(const paragraph of snapshot.brief.split('\n\n'))add(results,'p',paragraph).dataset.userContent='';
       const rid=crypto.randomUUID();
       action(results,previous?'Odoslať znova (môže spotrebovať ďalší kredit)':'Odoslať zobrazené zadanie agentovi '+names[name],async()=>{
-        await call({action:'assign',...selected,send_brief:true,request_id:rid,retry_of:previous?.request_id});
+        await call({action:'assign',...selected,send_brief:true,brief_digest:snapshot.brief_digest,request_id:rid,retry_of:previous?.request_id});
         await refresh();
       });
     }

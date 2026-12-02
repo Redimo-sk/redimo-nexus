@@ -140,6 +140,8 @@ Ak tvoj poskytovateľ chýba, pri výbere manažéra otvor **Chýba poskytovate�
 3. Sleduj **Hlavný cieľ**. Po doručení odpovede si plán prečítaj v časti **Rozhovor CEO** vpravo. Históriu môžeš posúvať pri stále dostupnom poli na správu. Na telefóne ťa k nemu presunie **Prejsť na rozhovor**. Ak agent na konci výslovne položí otázku vlastníkovi, nájdeš ju aj pri cieli. Pri potrebe ďalšieho názoru vyber iného poskytovateľa. Pokus a odpoveď zostávajú v MariaDB po zatvorení notebooku. Stav **Výsledok nepotvrdený** môže znamenať aj prerušenie po prijatí požiadavky poskytovateľom. Opätovné odoslanie sa vykoná až po tvojom kliknutí a môže opätovne spotrebovať kredit.
 4. Odpojenie ukončí miestny prístup Nexus. Úplné odvolanie oprávnenia vykonáva vlastník aj u poskytovateľa. Stav pripojenia poskytovateľa po reštarte over priamo v prvom rozhovore. Prístup do konzoly a platnosť prihlásenia u poskytovateľa sa overujú samostatne. Pred ostrým prevzatím treba pre každú agendu overiť zdrojové oprávnenia, mapovanie, skúšobný import, obnovu a samostatne schváliť prechod zápisov.
 
+V prvom rozhovore môžeš otvoriť príručku manažéra aj pri založení nového projektu. Prečítanie príručky neodošle zadanie. Pri migrácii zobrazí náhľad celú verejnú príručku aj presnú otázku pre poskytovateľa. Až potvrdením náhľadu povolíš toto odoslanie. Po aktualizácii, ktorá zmení zadanie, otvor náhľad znova. Pôvodný text už uložených pokusov zostáva v rozhovore.
+
 ## 6. Over výsledok a odovzdaj ho
 
 Cieľ sa odvodzuje zo skutočne prideleného zadania. Cez **Upraviť cieľ** môžeš uložiť smerovanie vlastníka. Pri rozpracovanej úlohe zostane viditeľné, na čom už agent pracuje. **Použiť cieľ zo zadania** obnoví automatické zobrazenie.

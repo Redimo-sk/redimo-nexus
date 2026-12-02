@@ -274,7 +274,8 @@ def connect(key,model,method):
 
 def plan(prompt,mode):
     from onboarding import BRIEF
-    if prompt!=BRIEF:raise ProviderError('Kimi Code prijíma iba schválené prvé zadanie migrácie.')
+    from manager_bootstrap import is_public_brief
+    if prompt!=BRIEF and not is_public_brief(prompt):raise ProviderError('Kimi Code prijíma iba schválené prvé zadanie migrácie.')
     with _lock:
         if not ready(mode):raise ProviderError('Pripoj účet v aplikácii Kimi Code.')
         account=_accounts[mode]

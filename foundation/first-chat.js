@@ -49,6 +49,11 @@ function renderFirstChat(item, heading, detail) {
     chat.scrollIntoView({block:'start'});
   };
   chat.setAttribute('aria-labelledby',chatTitle.id);
+  const handbook=block(chat,'details','first-handbook');
+  handbook.hidden=true;
+  const handbookTitle=add(handbook,'summary','');
+  const handbookContent=add(handbook,'div','');
+  handbookTitle.dataset.userContent=handbookContent.dataset.userContent='';
   const log=block(chat,'div','first-log');
   log.tabIndex=0;
   log.setAttribute('role','region');
@@ -141,6 +146,14 @@ function renderFirstChat(item, heading, detail) {
     return box;
   }
   function paintTranscript() {
+    if(typeof latest?.guide==='string' && handbook.dataset.revision!==String(latest.guide_revision)){
+      const [heading,...paragraphs]=latest.guide.split('\n\n');
+      handbookTitle.textContent=heading;
+      handbookContent.replaceChildren();
+      for(const paragraph of paragraphs)add(handbookContent,'p',paragraph);
+      handbook.dataset.revision=String(latest.guide_revision);
+      handbook.hidden=false;
+    }
     const attempts=latest?.attempts || [];
     const key=JSON.stringify([latest?.brief,attempts,ownerMessages]);
     if(key===rowsKey)return;
@@ -168,7 +181,7 @@ function renderFirstChat(item, heading, detail) {
       } else {
         const ownerEntry=entry(content,'CEO',event.at);
         ownerEntry.dataset.eventId=event.key;
-        block(ownerEntry,'p','first-owner-text',event.kind==='brief'?latest.brief:row.body).dataset.userContent='';
+        block(ownerEntry,'p','first-owner-text',event.kind==='brief'?row.brief:row.body).dataset.userContent='';
         if(row.recipients?.length)displayLocalRecipients(ownerEntry,row);
         else if(row.draft_for){
           add(ownerEntry,'strong',names[row.draft_for] || row.draft_for);

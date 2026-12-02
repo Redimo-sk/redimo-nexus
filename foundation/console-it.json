@@ -346,5 +346,6 @@
   "Tento rozhovor": "Questa conversazione",
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "Impossibile confermare il salvataggio del messaggio per i destinatari selezionati.",
   "Zoznam adresátov sa nepodarilo overiť.": "Impossibile verificare l’elenco dei destinatari.",
-  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Il messaggio è stato salvato. Impossibile aggiornare la cronologia."
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "Il messaggio è stato salvato. Impossibile aggiornare la cronologia.",
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "L’incarico è cambiato. Apri la nuova anteprima e controllala prima dell’invio."
 }

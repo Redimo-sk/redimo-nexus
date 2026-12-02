@@ -346,5 +346,6 @@
   "Tento rozhovor": "此会话",
   "Zápis pre vybraných adresátov sa nepodarilo potvrdiť.": "无法确认是否已为所选收件人保存消息。",
   "Zoznam adresátov sa nepodarilo overiť.": "无法验证收件人列表。",
-  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "消息已保存。无法刷新历史记录。"
+  "Správa je uložená. Históriu sa nepodarilo obnoviť.": "消息已保存。无法刷新历史记录。",
+  "Zadanie sa zmenilo. Otvor nový náhľad a skontroluj ho pred odoslaním.": "任务已更改。请打开新的预览，核对内容后再发送。"
 }
