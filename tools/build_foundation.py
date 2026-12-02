@@ -12,6 +12,8 @@ import subprocess
 import tarfile
 import zipfile
 
+from studio_library import verify_studio_library
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,6 +41,7 @@ def build(revision):
         expected[name] = digest
     if expected != actual:
         raise ValueError("Committed installer manifest does not match the files")
+    verify_studio_library(files)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         for name in sorted(files):

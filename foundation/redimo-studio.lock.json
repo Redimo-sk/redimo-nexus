@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "library": "redimo-studio",
+  "version": "1.0.0-rc.1",
+  "revision": "8aa7447684686b3afb2b755eedefb83dff95e3e8",
+  "files": {
+    "odlesk-ovladania.css": "ea4a2904094207f625cd0833f10c0e6ccfcd16303a7217f11091ac22fd1b13b4",
+    "site-light.js": "22cda2dc41458deb235ae0f321b9796e97745b4eabd37162b94b8ce3e2b4e299",
+    "site-tilt.js": "d7a6c990dc70f6d01676e4cb236818941d7e3d936966692d44de4f116985f12e",
+    "sosovka-den-tien.webp": "ba136389b4ddf59a9068180ffedf7ead76498664b3f997b968c299755887e2db",
+    "sosovka-den.webp": "5034f7e96a3bcfa2472af55d6d502084d29272a98aa8da0eb6ea33fa98fe20f1",
+    "sosovka-mala-den-tien.webp": "fae5242282ed536f4ca567b5e8689c6bc75faf90a8d6d00ed4e5181c098c839d",
+    "sosovka-mala-den.webp": "38ffa1406d0d94bf38092c392a101687cb9b8264672ab16d04eba87419942b9b",
+    "sosovka-mala-noc-tien.webp": "938719ec529e2c1584dcdcc17f6767a4c246bd57d1705852c2f57c4eca0a96a6",
+    "sosovka-mala-noc.webp": "1df0203233a64a22f3a5d81b7f906b99f9b9d94ac1eb3ca3ef3c286cc53f065f",
+    "sosovka-noc-tien.webp": "2ebccdd510cd487d798e650fec47dc925f5d0705d14684c256e65714f135bdca",
+    "sosovka-noc.webp": "cb8acf41863ca2e6c823cec302e85bea46743819ce4808301ebd2b2f6a344b53",
+    "ziva-hudba.js": "60cf82c45549de5527a194b3939d1c2a7dde33f2429254a972f64d516452cbe0"
+  }
+}
