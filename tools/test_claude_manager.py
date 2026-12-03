@@ -371,6 +371,13 @@ class ClaudeManager(unittest.TestCase):
         self.assertFalse((self.app / "launch.json").exists())
         self.assertFalse(self.profile.exists())
 
+    def test_owner_facing_text_is_readable_utf8(self):
+        # A mis-encoded copy once replaced this message; keep the exact text and no double-encoded UTF-8.
+        text = (FOUNDATION / "claude_manager.py").read_bytes().decode("utf-8")
+        self.assertIn("raise claude_native.ProviderError('Overená aplikácia Claude Code nie je dostupná.')", text)
+        for broken in ("Ă", "Ä‚", "â€", "Ĺ", "Ã"):
+            self.assertNotIn(broken, text)
+
     def test_shell_launcher_guards_before_any_profile_work(self):
         script = FOUNDATION / "claude-manager.sh"
         self.assertEqual(subprocess.run(["bash", "-n", str(script)], timeout=20).returncode, 0)
