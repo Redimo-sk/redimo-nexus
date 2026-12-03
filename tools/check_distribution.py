@@ -10,7 +10,7 @@ import stat
 import sys
 import zipfile
 
-from check_public import check_binary, check_text, load_deny
+from check_public import check_binary, check_text, load_deny, load_exact
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
 from distribution_archive import distribution_bytes
 
@@ -34,8 +34,17 @@ def public_inventory(contents):
     return allowed
 
 
-def verify_archive(source, deny=(), inventory=INVENTORY, allow=None):
-    """allow: reviewed lines of tools/check-public-allow.txt ({sha256: path}); None reads the file next to this one."""
+def archive_exact(exact):
+    """Exact exceptions of the tree ({(path, line, rule): sha256}) under the flat names of the public ZIP."""
+    return {(path[len("foundation/"):], no, rule): sha for (path, no, rule), sha in exact.items()
+            if path.startswith("foundation/")}
+
+
+def verify_archive(source, deny=(), inventory=INVENTORY, allow=None, exact=None):
+    """allow: reviewed lines of tools/check-public-allow.txt ({sha256: path}); None reads the file next to this one.
+    exact: its exact exceptions under ZIP names ({(name, line, rule): sha256}); None reads the same file."""
+    if exact is None:
+        exact = archive_exact(load_exact())
     if isinstance(inventory, Path):
         inventory = inventory.read_text(encoding="ascii")
     allowed = public_inventory(inventory)
@@ -44,7 +53,7 @@ def verify_archive(source, deny=(), inventory=INVENTORY, allow=None):
     binary_count = 0
     if isinstance(source, Path):
         with source.open("rb") as stream:
-            return verify_archive(stream, deny, inventory, allow)
+            return verify_archive(stream, deny, inventory, allow, exact)
     source.seek(0)
     original = source.read(LIMIT + 1)
     if len(original) > LIMIT:
@@ -76,7 +85,8 @@ def verify_archive(source, deny=(), inventory=INVENTORY, allow=None):
             else:
                 if b"\0" in data:
                     raise ValueError("Binary data in a public text entry: " + name)
-                check_text(name, data.decode("utf-8-sig"), deny, findings, allow=allow)
+                check_text(name, data.decode("utf-8-sig"), deny, findings, allow=allow, exact=exact,
+                           file_sha=actual[name])
             if name == "SHA256SUMS":
                 manifest = data
     if set(files) != set(allowed):

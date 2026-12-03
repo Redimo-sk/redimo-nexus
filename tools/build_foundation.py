@@ -13,8 +13,8 @@ import subprocess
 import tarfile
 
 from studio_library import verify_studio_library
-from check_distribution import distribution_bytes, verify_archive
-from check_public import PIN_FILES, load_deny, read_pin
+from check_distribution import archive_exact, distribution_bytes, verify_archive
+from check_public import PIN_FILES, load_deny, parse_exact, read_pin
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,10 +82,11 @@ def build(revision, deny, pin):
             raise ValueError(f"{rel} differs from the release pin")
     allow = {}
     for line in reviewed["allow"].decode("utf-8").splitlines():
-        if line.strip() and not line.startswith("#"):
+        if line.strip() and not line.startswith("#") and not line.startswith("file "):
             digest, _, where = line.strip().partition(" ")
             allow[digest] = where
-    verify_archive(io.BytesIO(result), deny, reviewed["inventory"].decode("ascii"), allow=allow)
+    exact = archive_exact(parse_exact(reviewed["allow"].decode("utf-8")))
+    verify_archive(io.BytesIO(result), deny, reviewed["inventory"].decode("ascii"), allow=allow, exact=exact)
     return commit, result
 
 

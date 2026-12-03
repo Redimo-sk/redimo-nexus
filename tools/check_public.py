@@ -147,23 +147,27 @@ def load_allow(path=ALLOW_FILE):
     return allow
 
 
-def load_exact(path=ALLOW_FILE):
-    """Exact exceptions: {(path, line, rule): sha256 of the whole file}. Only rules in EXACT_RULES."""
+def parse_exact(text, where="tools/check-public-allow.txt"):
+    """Exact exceptions of an allow list: {(path, line, rule): sha256 of the whole file}. Only rules in EXACT_RULES."""
     exact = {}
-    if not os.path.exists(path):
-        return exact
-    with open(path, encoding="utf-8") as f:
-        for i, line in enumerate(f, 1):
-            line = line.strip()
-            if not line.startswith("file "):
-                continue
-            m = EXACT_LINE.fullmatch(line)
-            key = m and (m.group(2), int(m.group(3)), m.group(4))
-            if not m or m.group(4) not in EXACT_RULES or key in exact:
-                raise ValueError("allow list %s line %d: expected 'file <sha256> <path>:<line> deny-list (reason)' "
-                                 "once per line" % (path, i))
-            exact[key] = m.group(1)
+    for i, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line.startswith("file "):
+            continue
+        m = EXACT_LINE.fullmatch(line)
+        key = m and (m.group(2), int(m.group(3)), m.group(4))
+        if not m or m.group(4) not in EXACT_RULES or key in exact:
+            raise ValueError("allow list %s line %d: expected 'file <sha256> <path>:<line> deny-list (reason)' "
+                             "once per line" % (where, i))
+        exact[key] = m.group(1)
     return exact
+
+
+def load_exact(path=ALLOW_FILE):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return parse_exact(f.read(), path)
 
 
 ALLOW = None
