@@ -88,6 +88,7 @@ console-locales.json
 console-pl.json
 console-ru.json
 console-zh.json
+data-class.sql
 deepseek-package-lock.json
 deepseek_native.py
 design-catalog.js

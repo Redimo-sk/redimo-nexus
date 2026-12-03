@@ -190,6 +190,14 @@
    "sha256": "86096ab7f85b96366b4ee0f16503b030d0282afbe09b201b4423654b0c07e7ae",
    "rollback": "an older release keeps writing; its writes are audited too. Removing: drop the audit_* triggers",
    "rerunnable": true
+  },
+  {
+   "id": "0030",
+   "file": "data-class.sql",
+   "kind": "expand",
+   "sha256": "c6b8553ebf18275454abec347819e310f45274699b1527ae8787c3649b2023bd",
+   "rollback": "an older release ignores data_class rows; nothing reads them at run time",
+   "rerunnable": true
   }
  ]
 }

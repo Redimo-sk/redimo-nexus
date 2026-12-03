@@ -428,6 +428,20 @@ def fingerprint(db):
     return {"sha256": total, "parts": parts}
 
 
+def unclassified(db):
+    """Columns of base tables that have neither their own data class nor a table default (data-class.sql)."""
+    if not db.value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' "
+                    "AND TABLE_NAME='data_class'" % SCHEMA).strip() == "1":
+        return ["data_class register missing"]
+    rows = db.rows("SELECT c.TABLE_NAME, c.COLUMN_NAME FROM information_schema.COLUMNS c "
+                   "JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME "
+                   "LEFT JOIN {s}.data_class d1 ON d1.table_name = c.TABLE_NAME AND d1.column_name = c.COLUMN_NAME "
+                   "LEFT JOIN {s}.data_class d0 ON d0.table_name = c.TABLE_NAME AND d0.column_name = '' "
+                   "WHERE c.TABLE_SCHEMA = '{s}' AND t.TABLE_TYPE = 'BASE TABLE' AND d1.class IS NULL "
+                   "AND d0.class IS NULL ORDER BY 1, 2".format(s=SCHEMA))
+    return ["%s.%s" % (r[0], r[1]) for r in rows]
+
+
 def take_lock():
     os.makedirs(os.path.dirname(LOCK), mode=0o755, exist_ok=True)
     fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
@@ -437,7 +451,7 @@ def take_lock():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint"))
+    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes"))
     parser.add_argument("--socket")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--release")
@@ -465,6 +479,12 @@ def main(argv=None):
         if args.command == "status":
             print(json.dumps(schema_state(db), sort_keys=True))
             return 0
+        if args.command == "classes":
+            missing = unclassified(db)
+            for name in missing:
+                print("UNCLASSIFIED " + name)
+            print("OK" if not missing else "REFUSED %d" % len(missing))
+            return 0 if not missing else 1
         lock = take_lock()
         try:
             if args.command == "apply":
