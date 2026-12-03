@@ -56,6 +56,12 @@ def sqlite_schema(db):
         CHECK((state='reverted')=(reverted_at IS NOT NULL)))""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS owner_project_import_run_active
         ON owner_project_import_run(input_sha256) WHERE state='accepted'""")
+    # What the import wrote, per item of a run; a revert compares the current item with it (see revert()).
+    db.execute("""CREATE TABLE IF NOT EXISTS owner_project_import_item(
+        run_id INTEGER NOT NULL REFERENCES owner_project_import_run(id),
+        item_id INTEGER NOT NULL UNIQUE REFERENCES item(id) ON DELETE CASCADE,
+        source_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, parent INTEGER, detail TEXT NOT NULL,
+        PRIMARY KEY(run_id,item_id))""")
     accept_run(db.execute, False, None)
 
 
@@ -73,10 +79,16 @@ def accept_run(q, maria, fingerprint):
     if maria:
         q("CALL owner_accept_project_import_run(?)", (fingerprint,))
     else:
-        q("""INSERT INTO owner_project_import_run(input_sha256) SELECT DISTINCT m.accepted_digest
+        cur = q("""INSERT INTO owner_project_import_run(input_sha256) SELECT DISTINCT m.accepted_digest
              FROM owner_imported_project m WHERE (? IS NULL OR m.accepted_digest=?) AND NOT EXISTS
              (SELECT 1 FROM owner_project_import_run r WHERE r.input_sha256=m.accepted_digest AND r.state='accepted')""",
           (fingerprint, fingerprint))
+        # Only a run accepted with its import records what it wrote; backfilled runs (fingerprint None) cannot.
+        if fingerprint is not None and cur.rowcount == 1:
+            q("""INSERT INTO owner_project_import_item(run_id,item_id,source_id,kind,name,parent,detail)
+                 SELECT ?,i.id,m.source_id,i.kind,i.name,i.parent,i.detail
+                 FROM owner_imported_project m JOIN item i ON i.id=m.item_id WHERE m.accepted_digest=?""",
+              (cur.lastrowid, fingerprint))
 
 
 def run_row(q, maria, run_id=None, fingerprint=None):
@@ -107,6 +119,68 @@ def check_target(doc, fingerprint, existing):
     return None
 
 
+MAX_LISTED = 20
+
+
+def conflict(reason, changed=(), total=None):
+    # The 409 body names what blocks the revert: at most MAX_LISTED projects with their current name and original id.
+    return RequestConflict({"reason": reason, "changed": len(changed) if total is None else total,
+                            "projects": list(changed[:MAX_LISTED])})
+
+
+def sqlite_changes(q, run_id, fingerprint):
+    # One BEGIN IMMEDIATE transaction holds the write lock, so nothing changes between this comparison and the delete.
+    saved = [dict(r) for r in q("""SELECT item_id,source_id,kind,name,parent,detail FROM owner_project_import_item
+                                   WHERE run_id=? ORDER BY item_id""", (run_id,)).fetchall()]
+    imported = {r["item_id"] for r in q("SELECT item_id FROM owner_imported_project WHERE accepted_digest=?",
+                                        (fingerprint,)).fetchall()}
+    if not saved or {r["item_id"] for r in saved} != imported:
+        raise conflict("no_import_state")
+    own = ",".join("?" * len(imported))
+    changed = []
+    for old in saved:
+        item = q("SELECT kind,name,parent,detail FROM item WHERE id=?", (old["item_id"],)).fetchone()
+        reasons = []
+        if item is None:
+            reasons.append("missing")
+        else:
+            if item["name"] != old["name"]:
+                reasons.append("renamed")
+            if item["parent"] != old["parent"]:
+                reasons.append("moved")
+            if (item["kind"], item["detail"]) != (old["kind"], old["detail"]):
+                reasons.append("changed")
+        args = (old["item_id"], *imported)
+        if q("SELECT 1 FROM item WHERE parent=? AND id NOT IN (%s)" % own, args).fetchone():
+            reasons.append("new_subprojects")
+        if q("SELECT 1 FROM message WHERE thread=?", (old["item_id"],)).fetchone():
+            reasons.append("new_messages")
+        if q("SELECT 1 FROM link WHERE a=? OR b=?", (old["item_id"], old["item_id"])).fetchone():
+            reasons.append("new_links")
+        if reasons:
+            changed.append({"id": old["source_id"], "name": item["name"] if item else old["name"], "reasons": reasons})
+    if changed:
+        raise conflict("changed_after_import", changed)
+
+
+def maria_revert(q, run_id, fingerprint):
+    # The procedure compares under row locks and refuses the whole run; it leaves the reason in a session variable.
+    try:
+        q("CALL owner_revert_project_import(?,?)", (run_id, fingerprint))
+    except Exception as err:
+        if tuple(getattr(err, "args", ())[:2]) != (1644, "request_conflict"):
+            raise
+        found = q("SELECT @owner_project_import_revert_conflict AS c").fetchone()["c"]
+        if not found:
+            raise RequestConflict() from None
+        try:
+            found = json.loads(found)
+            listed = [dict(p, reasons=p["reasons"].split(",")) for p in found["projects"]]
+            refusal = conflict(found["reason"], listed, int(found["changed"]))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            refusal = RequestConflict()
+        raise refusal from None
+
 def revert(tx, maria, data):
     # Undo exactly one accepted import run while none of its projects is in use.
     # The run id keeps a replayed old request from removing a later run with the same content.
@@ -126,12 +200,18 @@ def revert(tx, maria, data):
             return dict(result, reverted=0, already_absent=True, current_run_id=current and current["run_id"])
         present = [r for r in records(q, maria) if r["digest"] == fingerprint]
         if maria:
-            q("CALL owner_revert_project_import(?,?)", (run_id, fingerprint))
+            maria_revert(q, run_id, fingerprint)
         else:
+            # All or nothing: any project of the run changed after the import refuses the whole run, nothing deleted.
+            sqlite_changes(q, run_id, fingerprint)
             items = [r["item_id"] for r in q("SELECT item_id FROM owner_imported_project WHERE accepted_digest=?",
                                              (fingerprint,)).fetchall()]
-            q("DELETE FROM owner_imported_project WHERE accepted_digest=?", (fingerprint,))
-            q("DELETE FROM item WHERE kind='project' AND id IN (%s)" % ",".join("?"*len(items)), items)
+            try:
+                q("DELETE FROM owner_imported_project WHERE accepted_digest=?", (fingerprint,))
+                q("DELETE FROM owner_project_import_item WHERE run_id=?", (run_id,))
+                q("DELETE FROM item WHERE kind='project' AND id IN (%s)" % ",".join("?"*len(items)), items)
+            except sqlite3.IntegrityError:
+                raise conflict("in_use") from None
             q("UPDATE owner_project_import_run SET state='reverted',reverted_at=CURRENT_TIMESTAMP WHERE id=?", (run_id,))
         if any(r["digest"] == fingerprint for r in records(q, maria)) or run_row(q, maria, run_id=run_id)["state"] != "reverted":
             raise RequestConflict()
@@ -191,8 +271,9 @@ def handle(handler, tx):
                 and 0 < int(sizes[0]) <= 393728 and handler.headers.get_content_type()=="application/json")
         data = json.loads(handler.rfile.read(int(sizes[0])).decode("utf-8"), object_pairs_hook=unique_keys)
         result = execute(tx, bool(tx.store), data)
-    except (RequestConflict, sqlite3.IntegrityError):
-        return handler.respond(409,b'{"error":"project_import_conflict"}')
+    except (RequestConflict, sqlite3.IntegrityError) as err:
+        detail = err.args[0] if isinstance(err, RequestConflict) and err.args and isinstance(err.args[0], dict) else {}
+        return handler.respond(409,json.dumps(dict(detail, error="project_import_conflict")).encode())
     except (ValueError,TypeError,KeyError,RecursionError):
         return handler.respond(400,b'{"error":"invalid_project_tree"}')
     except (sqlite3.Error,DatabaseUnavailable):

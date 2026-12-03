@@ -168,15 +168,15 @@
    "id": "0027",
    "file": "project-import-run.sql",
    "kind": "expand",
-   "sha256": "68eb18d1ef696e160b3b268b3ee3c194d513d5c0c6af0326c2deb4868b0ee2a1",
-   "rollback": "Earlier applications ignore the run table, its view and procedure; keep them. A revert from the earlier application is impossible because it never had one.",
+   "sha256": "129aeb8fec95b45bbff4d5197a60b0c01a62b511255f1b810902680060815829",
+   "rollback": "Earlier applications ignore the run and import-state tables, the view and the procedure; keep them. A revert from the earlier application is impossible because it never had one. The import-state rows follow their project (ON DELETE CASCADE), so a project deleted by any path takes its recorded state with it.",
    "rerunnable": true
   },
   {
    "id": "0028",
    "file": "project-import-revert.sql",
    "kind": "expand",
-   "sha256": "dff37a5c85b4bf7e19dbc0af6a39fec75bab7f2261c9e58124f3e6d03ce195c6",
+   "sha256": "6463264def1f5914ced63effd0c4e0d92d2efd44fbf000a9a7ad173d679577d2",
    "rollback": "Earlier applications never call the revert procedure; keep it. Allowed data removal: the unit only defines owner_revert_project_import, which deletes the rows of one named, unused import run when the owner confirms it, inside the caller transaction; installing the unit deletes nothing.",
    "rerunnable": true,
    "allow": [

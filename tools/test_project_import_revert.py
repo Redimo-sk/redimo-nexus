@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 import os
 import pwd
+import sqlite3
+import time
 import uuid
 
 from test_design_catalog import main
@@ -60,7 +62,7 @@ def scenario(req, key, work, maria):
     assert req('/state',key)[1]['item']==after
     if maria:
         assert direct_call(run,digest,True)==(1644,'invalid_request')
-        assert direct_call(run,digest,False) is None
+        got=direct_call(run,digest,False); assert got is None,got
         assert direct_call(run+1000,digest,False)==(1644,'request_conflict')
         assert req('/state',key)[1]['item']==after
     start=threading.Barrier(2)
@@ -84,6 +86,44 @@ def scenario(req, key, work, maria):
                                         current_run_id=run))
     assert req('/state',key)[1]['item']==second
     revert=dict(old,run_id=run)
+    def blocked(name,source,*reasons):
+        return (409,dict(error='project_import_conflict',reason='changed_after_import',changed=1,
+                         projects=[dict(id=source,name=name,reasons=list(reasons))]))
+    if not maria:
+        # K5a v5: a project changed after the import blocks the whole revert; nothing is deleted, the run stays.
+        # MariaDB runs the same cases with root edits in test_project_import_revert_transactions.sh.
+        local=work/'db'/'nexus.sqlite3'
+        def edit(sql,*args):
+            with sqlite3.connect(local) as db:
+                db.execute(sql,args)
+        child="SELECT id FROM item WHERE kind='project' AND name='Fictional undo child'"
+        edit("UPDATE item SET name='Fictional renamed child' WHERE kind='project' AND name='Fictional undo child'")
+        renamed=req('/state',key)[1]['item']
+        assert req(path,key,revert)==blocked('Fictional renamed child','undo-child','renamed')
+        assert req('/state',key)[1]['item']==renamed
+        edit("UPDATE item SET name='Fictional undo child' WHERE kind='project' AND name='Fictional renamed child'")
+        edit("UPDATE item SET parent=NULL WHERE kind='project' AND name='Fictional undo leaf'")
+        assert req(path,key,revert)==blocked('Fictional undo leaf','undo-leaf','moved')
+        edit("UPDATE item SET parent=(%s) WHERE kind='project' AND name='Fictional undo leaf'"%child)
+        assert req('/state',key)[1]['item']==second
+        # Concurrent rename: it holds the write lock first, the revert waits and then sees the new name.
+        with sqlite3.connect(local) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("UPDATE item SET name='Fictional late child' WHERE kind='project' AND name='Fictional undo child'")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                late=pool.submit(req,path,key,revert)
+                time.sleep(0.5)
+                db.commit()
+                assert late.result(timeout=15)==blocked('Fictional late child','undo-child','renamed')
+        edit("UPDATE item SET name='Fictional undo child' WHERE kind='project' AND name='Fictional late child'")
+        # A run without recorded import state (legacy backfill) is refused with its own reason.
+        with sqlite3.connect(local) as db:
+            saved=db.execute('SELECT * FROM owner_project_import_item WHERE run_id=?',(run,)).fetchall()
+            db.execute('DELETE FROM owner_project_import_item WHERE run_id=?',(run,))
+        assert req(path,key,revert)==(409,dict(error='project_import_conflict',reason='no_import_state',changed=0,projects=[]))
+        with sqlite3.connect(local) as db:
+            db.executemany('INSERT INTO owner_project_import_item VALUES(%s)'%','.join('?'*len(saved[0])),saved)
+        assert req('/state',key)[1]['item']==second
     used=next(i['id'] for i in req('/state',key)[1]['item'] if i['name']=='Fictional undo leaf')
     if maria:
         activity=dict(action='message',request_id=str(uuid.uuid4()),thread=used,body='Fictional note after import')
@@ -91,11 +131,12 @@ def scenario(req, key, work, maria):
         activity=dict(action='link',id=used,target=2)
     assert req('/change',key,activity)[0]==200
     kept=req('/state',key)[1]['item']
-    assert req(path,key,revert)[0]==409
+    got=req(path,key,revert); assert got==blocked("Fictional undo leaf","undo-leaf","new_messages" if maria else "new_links"),got
     assert req('/state',key)[1]['item']==kept
     assert req(path,key,dict(op='preview',document=doc))[1]['already_present']
     print('PASS project import revert', 'MariaDB' if maria else 'SQLite',
-          'owner-only confirmed undo of one named import run, no undo outside a transaction, exact state restored, repeat is a no-op, re-import works, a replayed old request keeps the second run, used projects stay.')
+          'owner-only confirmed undo of one named import run, no undo outside a transaction, exact state restored, repeat is a no-op, re-import works, a replayed old request keeps the second run, used projects stay'
+          +('.' if maria else ', renamed, moved, concurrently renamed and legacy runs are refused with the projects named.'))
 
 
 if __name__=='__main__':
