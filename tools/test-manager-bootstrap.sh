@@ -252,6 +252,10 @@ if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || 
             exit 1
         fi
         wait "$nomination"
+        actual_titles=$(db --default-character-set=utf8mb4 -Nse "SELECT title FROM nexus.task WHERE id IN (SELECT task_id FROM nexus.task_event WHERE event_type='team_goal_prepared') OR parent_task_id IN (SELECT task_id FROM nexus.task_event WHERE event_type='team_goal_prepared') ORDER BY id")
+        expected_titles=$(printf '%s\n' 'Pripraviť spoločný plán migrácie' 'Krok 1 · codex' 'Krok 2 · claude' 'Krok 3 · grok' 'Spoločný výsledok plánu migrácie')
+        [[ "$actual_titles" = "$expected_titles" ]]
+        printf '%s\n' "$actual_titles"
     elif [[ $2 = calendar || $2 = calendar-browser ]]; then
         db < tools/test_calendar_fixture.sql
         if [[ $2 = calendar-browser ]]; then

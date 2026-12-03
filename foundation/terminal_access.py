@@ -88,7 +88,7 @@ def pam_is_active(pam):
 # Both files are read-only members of the same installed release. The service
 # never executes the application; the authenticated Cockpit user starts it.
 MANAGER_FILES={
-    "nexus_mcp.py":"050b6390bdb29aef4f02fa66ca82946f36f58a96fcc2e57885d90d7857829674",
+    "nexus_mcp.py":"89918f6d28f7fa36fe70f955e24ee0c4f78bbec5f5c18b3337045b5774dbd6a8",
     "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
     "claude_manager_scope.py":"e5a938ff03f8f61438d40216b1e4b8c721d1bcae35a1d85452ee208228ecf68a",
     "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",

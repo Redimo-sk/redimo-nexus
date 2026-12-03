@@ -422,7 +422,7 @@
    "id": "0052",
    "file": "first-terminal-address.sql",
    "kind": "contract",
-   "sha256": "67da1d06c617c3015872a5a7c50c47dced914496e01b7ac7c252a2ce7381662f",
+   "sha256": "31f329fda3152846c53c115dca5d80554b7388fc8f9e1c6c1b94c6695abddab4",
    "rerunnable": true,
    "rollback": "Retain owner nominations, addressed messages and task identifiers. Restore the consistent snapshot before readmitting previous writers.",
    "requires_fenced_upgrade": true
