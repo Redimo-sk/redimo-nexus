@@ -70,6 +70,17 @@
           "guide_en": "On Windows, open Open-ClaudeCode.vbs from the verified, extracted release. On Linux or macOS, sign in to the server over SSH and run the command shown. In Claude Code, choose your Pro or Max account. For Team or Enterprise, accept your organization’s invitation and use SSO if required. Enter the task in the terminal. If Remote Control is enabled, enter /remote-control in the current session and keep the terminal open. Exiting clears the temporary profile."
         },
         {
+          "id": "claude_manager_terminal",
+          "billing": "subscription",
+          "flow": "official_terminal",
+          "nexus_mode": null,
+          "label_sk": "Osobné alebo firemné predplatné v termináli manažéra",
+          "label_en": "Personal or work subscription in the manager terminal",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "guide_sk": "Prihlás sa osobne v aplikácii Claude Code. Prvýkrát môže terminál vyžiadať prihlásenie do Ubuntu.",
+          "guide_en": "Sign in personally in Claude Code. The terminal may first ask you to sign in to Ubuntu."
+        },
+        {
           "id": "anthropic_api",
           "billing": "api",
           "flow": "api_key",

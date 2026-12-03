@@ -257,18 +257,49 @@ function showOnboarding(parent,chat,providerKey) {
     const binaryState=installed===true?'Claude Code je pripravený.':
       installed===false?'Claude Code zatiaľ nie je pripravený.':'Príprava Claude Code zatiaľ nie je overená.';
     add(controls,'p',binaryState);
-    add(controls,'p','Osobné prihlásenie v Claude Code zatiaľ nie je overené.');
+    const notice=add(controls,'p','Osobné prihlásenie v Claude Code zatiaľ nie je overené.');
+    notice.setAttribute('role','status');
     add(controls,'p','Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.');
     if(installed!==true){
       if(method.prepare_allowed!==false)showPreparation(add(controls,'div'),method);
       return;
     }
     add(controls,'p','Prihlás sa v oficiálnej aplikácii Claude Code. Ak si vyžiada kód, vlož ho priamo do aplikácie.');
-    if(chat.openClaudeManagerTerminal){
-      const open=button(controls,'Otvoriť terminál Ubuntu',()=>{
-        if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
-      });
-    }
+    if(!chat.openClaudeManagerTerminal)return;
+    const open=button(controls,'Otvoriť terminál Ubuntu',()=>{
+      if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
+    });
+    open.disabled=true;
+    const rev=generation;
+    let timer,checking=false;
+    const active=()=>rev===generation && notice.isConnected;
+    const check=async()=>{
+      if(checking || !active())return;
+      clearTimeout(timer);checking=true;
+      try{
+        const state=await request('/terminal/status');
+        if(!active())return;
+        open.disabled=state.available!==true || !state.purposes?.includes('claude_manager');
+        const report=state.claude_personal;
+        notice.textContent=report?.reported_at && report.login_state==='ready'?
+          'Osobný profil Ubuntu hlási prihlásenie v Claude Code.':
+          report?.reported_at && report.login_state==='expired'?'Platnosť prihlásenia vypršala. Môžeš ho začať znova.':
+          'Osobné prihlásenie v Claude Code zatiaľ nie je overené.';
+        if(open.disabled)accountStatus.textContent='Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.';
+        else accountStatus.textContent='';
+      }catch{
+        if(active()){
+          open.disabled=true;notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
+        }
+      }finally{
+        checking=false;
+        if(active())timer=setTimeout(check,15000);
+      }
+    };
+    stopWatching=()=>clearTimeout(timer);
+    action(controls,'Obnoviť stav',check);
+    void check();
+
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
     const rev=++generation, name=providerKey, choice=mode.value;

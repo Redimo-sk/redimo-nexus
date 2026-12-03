@@ -85,31 +85,34 @@ def pam_is_active(pam):
                 raise OSError("Cannot check local PAM session")
             return response.status==200
 
-# Only an independently reviewed release can populate this (canonical path, SHA256).
-# No path or command is discovered from the network, user environment or request.
-CLAUDE_MANAGER_LAUNCHER = None
-
+# Both files are read-only members of the same installed release. The service
+# never executes the application; the authenticated Cockpit user starts it.
+MANAGER_FILES={
+    "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
+    "claude_manager.py":"f72207e3b62dbdad83b8aa612aa27cde1cf5aed4124bc1c9b313de6a3bc1f10b",
+}
 def manager_launcher():
-    if CLAUDE_MANAGER_LAUNCHER is None:
-        return None
-    path,expected=CLAUDE_MANAGER_LAUNCHER
-    path=Path(path)
+    releases=Path("/opt/redimo-nexus/releases")
     try:
-        if not path.is_absolute() or path.resolve(strict=True)!=path:
+        if RELEASE.parent!=releases or not re.fullmatch(r"[a-f0-9]{64}",RELEASE.name):
             return None
-        for directory in path.parents:
-            meta=directory.stat()
-            if meta.st_uid!=0 or meta.st_mode&0o022:
+        if (releases.parent/"current").resolve(strict=True)!=RELEASE:
+            return None
+        for directory in (RELEASE,*RELEASE.parents):
+            meta=directory.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid or meta.st_mode&0o022:
                 return None
-        with path.open("rb") as stream:
-            meta=os.fstat(stream.fileno())
-            if not stat.S_ISREG(meta.st_mode) or meta.st_uid or stat.S_IMODE(meta.st_mode)!=0o755:
-                return None
-            if hashlib.file_digest(stream,"sha256").hexdigest()!=expected:
-                return None
+        for name,expected in MANAGER_FILES.items():
+            path=RELEASE/name
+            with os.fdopen(os.open(path,os.O_NOFOLLOW|os.O_NONBLOCK|os.O_RDONLY),"rb") as stream:
+                meta=os.fstat(stream.fileno())
+                if (not stat.S_ISREG(meta.st_mode) or meta.st_uid or meta.st_mode&0o022
+                        or hashlib.file_digest(stream,"sha256").hexdigest()!=expected):
+                    return None
+        import claude_native
+        return str(RELEASE/"claude-manager.sh") if claude_native.installed() else None
     except (OSError,RuntimeError):
         return None
-    return str(path)
 
 
 class Window:
@@ -234,7 +237,15 @@ class Terminal:
             value={"available":available}
             if available:
                 value["origin"]=origin
-                value["purposes"]=["claude_manager"] if manager_launcher() else []
+                launcher=manager_launcher()
+                value["purposes"]=["claude_manager"] if launcher else []
+                if launcher:
+                    import claude_manager
+                    uid=h.owner_uid()
+                    if type(uid) is int and uid>0:
+                        report=claude_manager.status(uid)
+                        value["claude_personal"]={"login_state":report["login_state"],
+                            "reported_at":report["reported_at"],"automatic_calls":False}
             else:
                 value["reason"]="terminal_origin_unavailable" if not origin else "cockpit_unavailable"
             return h.respond(200,json.dumps(value).encode())
@@ -519,7 +530,7 @@ class LocalControls:
                 if not self.window.program_claim.acquire(blocking=False):
                     raise ValueError("Application already launched in this window")
                 geometry=op.get("window")
-                op={"command":"open","channel":channel,"payload":"stream","spawn":[program,"open"],"pty":True,
+                op={"command":"open","channel":channel,"payload":"stream","spawn":["/usr/bin/bash",program,"open"],"pty":True,
                     "environ":["TERM=xterm-256color"]}
                 if isinstance(geometry,dict):
                     op["window"]={k:geometry.get(k) for k in ("cols","rows")}

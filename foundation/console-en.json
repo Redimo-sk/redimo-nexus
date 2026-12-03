@@ -626,5 +626,6 @@
   "Čiastkové úlohy sú pripravené v Nexuse.": "The subtasks are ready in Nexus.",
   "Spoločný výsledok": "Shared result",
   "Pripraviť čiastkové úlohy v Nexuse": "Prepare subtasks in Nexus",
-  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "Task preparation could not be confirmed. Refresh the assignment status."
+  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "Task preparation could not be confirmed. Refresh the assignment status.",
+  "Osobný profil Ubuntu hlási prihlásenie v Claude Code.": "The personal Ubuntu profile reports that Claude Code is signed in."
 }
