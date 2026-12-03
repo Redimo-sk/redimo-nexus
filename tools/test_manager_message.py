@@ -18,6 +18,11 @@ def exercise(sock, thread, cid, ids):
     import manager_message
     from owner_setup import SetupConflict
     store = OwnerStore(sock)
+    # The readiness fixture applies its DDL without the runner, so the schema gate stays closed here.
+    # This test covers the manager message logic; the gate is covered by the historical mode and
+    # tools/test_manager_bootstrap.py. Open it for this store only, after checking that it is closed.
+    assert store.schema_status()["state"] != "ok"
+    store.require_schema = lambda: None
     calls = []
     entered, release = threading.Event(), threading.Event()
     def wire(prompt,mode,home,model,*,single_attempt):
