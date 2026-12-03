@@ -37,6 +37,51 @@ systemctl restart "$unit"
 health
 [[ $(stat -c %i "$rt/manager-status") == "$inode" ]]
 cd "$stage/app"
+# Real abrupt exit in the helper directly after its authorized mkdir, before child open/chmod.
+rmdir "$rt/manager-status"
+rc=0
+setpriv --reuid=nobody --regid=nogroup --clear-groups python3 -B - "$rt" <<'PY' || rc=$?
+import os,sys
+from pathlib import Path
+import nexus
+mkdir = os.mkdir
+def exit_after_mkdir(*args, **kw):
+    mkdir(*args, **kw)
+    os._exit(79)
+os.mkdir = exit_after_mkdir
+nexus.prepare_manager_reports(Path(sys.argv[1]))
+PY
+[[ $rc = 79 && $(stat -c '%U:%G:%a' "$rt/manager-status") == nobody:nogroup:700 ]]
+before=$(stat -c %i "$rt/manager-status")
+systemctl restart "$unit"
+health
+[[ $(stat -c '%i:%a' "$rt/manager-status") == "$before:1730" ]]
+# A nonempty 0700 directory and an empty directory belonging to someone else stay untouched.
+chmod 0700 "$rt/manager-status"
+touch "$rt/manager-status/marker"
+refuse() {
+  setpriv --reuid=nobody --regid=nogroup --clear-groups python3 -B - "$rt" <<'PY'
+import os,sys
+from pathlib import Path
+import nexus
+try:
+    nexus.prepare_manager_reports(Path(sys.argv[1]))
+except PermissionError:
+    pass
+else:
+    raise AssertionError('unsafe runtime accepted')
+PY
+}
+refuse
+[[ -f $rt/manager-status/marker && $(stat -c %a "$rt/manager-status") == 700 ]]
+rm -- "$rt/manager-status/marker"
+chown daemon:nogroup "$rt/manager-status"
+refuse
+[[ $(stat -c '%U:%a' "$rt/manager-status") == daemon:700 ]]
+chown nobody:nogroup "$rt/manager-status"
+
+systemctl restart "$unit"
+health
 # Use another OS identity in the shared group; no provider credentials or real owner.
 setpriv --reuid=daemon --regid=nogroup --clear-groups python3 -B - "$rt" <<'PY'
 import os, sys
@@ -60,4 +105,4 @@ chmod 0600 "$rt/manager-status"
 systemctl restart "$unit" || :
 for i in {1..100}; do systemctl is-failed --quiet "$unit" && break; sleep .1; done
 systemctl is-failed --quiet "$unit"
-echo 'PASS real systemd unprivileged application boot without an owner/DB, restart same directory, real second-UID final status, wrong file denied.'
+echo 'PASS real systemd unprivileged application boot without an owner/DB, recovered interrupted mkdir on same inode, unsafe directory states denied, real second-UID final status, wrong file denied.'

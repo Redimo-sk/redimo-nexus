@@ -128,17 +128,22 @@ def prepare_manager_reports(directory):
             raise PermissionError("unsafe manager status runtime")
         try:
             os.mkdir('manager-status', 0o700, dir_fd=root)
-            created = True
         except FileExistsError:
-            created = False
+            pass
         child = os.open('manager-status', flags, dir_fd=root)
         try:
             info = os.fstat(child)
-            if info.st_dev != parent.st_dev or (info.st_uid, info.st_gid) != (uid, gid):
+            def mount_id(fd):
+                fields = Path(f'/proc/self/fdinfo/{fd}').read_text(encoding='ascii').splitlines()
+                return next(int(line.split()[1]) for line in fields if line.startswith('mnt_id:'))
+            if (info.st_dev != parent.st_dev or mount_id(child) != mount_id(root)
+                    or (info.st_uid, info.st_gid) != (uid, gid)):
                 raise PermissionError("unexpected manager status directory owner or device")
-            if created:
+            mode = stat.S_IMODE(info.st_mode)
+            if mode == 0o700 and not os.listdir(child):
+                # mkdir and fchmod are separate. A previous service process may have died here.
                 os.fchmod(child, 0o1730)
-            elif stat.S_IMODE(info.st_mode) != 0o1730:
+            elif mode != 0o1730:
                 raise PermissionError("unexpected manager status directory permissions")
         finally:
             os.close(child)
