@@ -300,6 +300,7 @@ vault-admin.py
 vault-owner.py
 vault-windows.py
 vault_health.py
+vault_tls.py
 vector-documents.sql
 vector-runtime.lock
 vector_client.py

@@ -145,6 +145,77 @@ else:raise AssertionError()
     admin.dispatch('revoke-reader',{'accessor':result['accessor'],'token':root,'ref':a})
     assert not lease.exists()
     denied(lambda:vault.read(a,expired),403)
+    # Real CSR/CA, native Ubuntu privilege boundary, and OpenBao's server-side policy.
+    import hashlib, ssl
+    import vault_tls
+    from datetime import datetime,timedelta,timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes,serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    names=['nexus.example.invalid','10.20.30.40']  # check-public: allow private-ip (synthetic isolated address)
+    request=lambda:admin.dispatch('tls-request',{'token':root,'names':names})
+    issued=request()
+    ref=issued['ref']
+    csr=x509.load_pem_x509_csr(issued['csr'].encode())
+    assert csr.is_signature_valid and x509.load_pem_x509_csr(request()['csr'].encode()).public_key().public_numbers()==csr.public_key().public_numbers()
+    now=datetime.now(timezone.utc)
+    ca=ec.generate_private_key(ec.SECP256R1())
+    def certify(public):
+        return (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Fixture CA')]))
+                .public_key(public).serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=1))
+                .not_valid_after(now+timedelta(days=1)).add_extension(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value,True)
+                .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),False)
+                .sign(ca,hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+    directory=scratch/'tls'
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    vault_tls.lan.CONFIG=directory/'lan.json'
+    def configure(cert):
+        chain='lan-'+hashlib.sha256(cert).hexdigest()+'.pem'
+        public=directory/chain;public.write_bytes(cert);public.chmod(0o644)
+        cfg=dict(mode='vault',hostname=names[0],terminal_host=names[1],address=names[1],clients=names[1]+'/32',chain=chain,key_ref=ref)
+        vault_tls.lan.CONFIG.write_text(json.dumps(cfg));vault_tls.lan.CONFIG.chmod(0o644)
+        return cfg,vault_tls.lan.fingerprint(cert)
+    def grant(pin):
+        return admin.dispatch('tls-grant',{'token':root,'fingerprint':pin})
+    _,bad=configure(certify(ca.public_key()))
+    try: grant(bad)
+    except ValueError: pass
+    else: raise AssertionError('foreign key accepted')
+    cfg,pin=configure(certify(csr.public_key()))
+    try: grant('0'*64)
+    except ValueError: pass
+    else: raise AssertionError('wrong pin accepted')
+    for extra in ({'uid':60972},{'ref':a}):
+        try: admin.dispatch('tls-grant',{'token':root,'fingerprint':pin,**extra})
+        except ValueError: pass
+        else: raise AssertionError('consumer or reference override accepted')
+    tls_grant=grant(pin)
+    tls_file=lease.parent/vault.lease_name(ref)
+    assert tls_grant['ref']==ref and 0<tls_grant['ttl']<=900 and tls_file.stat().st_uid==987
+    secret=tls_file.read_text()
+    denied(lambda:vault.read(a,secret),403)
+    denied(lambda:vault.store(ref,'denied',secret,1),403)
+    denied(lambda:vault.call('LIST','nexus/metadata/',token=secret),403)
+    as_console="""import json,pathlib,ssl,sys,tempfile
+sys.path.insert(0,sys.argv[1]);import local_vault as v,lan_tls as lan
+v.SOCKET=pathlib.Path(sys.argv[2]);lan.CONFIG=pathlib.Path(sys.argv[3])
+with tempfile.TemporaryDirectory() as root:
+ lan.RUN=pathlib.Path(root)
+ with lan.credentials(json.loads(lan.CONFIG.read_bytes())) as (cert,key,pin):
+  assert pin==sys.argv[4]
+  ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert,key)
+"""
+    exec_checked(['setpriv','--reuid=987','--regid=65534','--clear-groups','--bounding-set=-all',
+                  '/usr/bin/python3','-IB','-c',as_console,str(src),str(vault.SOCKET),str(vault_tls.lan.CONFIG),pin])
+    assert subprocess.run(['setpriv','--reuid=60972','--regid=65534','--clear-groups','test','-r',str(tls_file)]).returncode
+    grant(pin)
+    denied(lambda:vault.read(ref,secret),403)
+    secret=tls_file.read_text()
+    admin.dispatch('tls-revoke',{'token':root})
+    denied(lambda:vault.read(ref,secret),403)
+    assert not tls_file.exists()
+    print('PASS personal TLS CSR, SAN, wrong key and pin rejected, real console SSLContext, isolated exact-path read, no list/write, rotation and revocation')
     assert Path(vault.AUDIT).is_file() and a_value.encode() not in Path(vault.AUDIT).read_bytes()
     snapshot('save',root)
     assert a_value.encode() not in (scratch/'restore.snap').read_bytes()
@@ -153,6 +224,14 @@ with server('one'):
     assert vault.call('GET','sys/seal-status')['sealed'] and vault_health.measure()=='sealed'
     owner.unlock(scratch/'owner1','local-fixture')
     wait_for(lambda:vault.call('GET','sys/leader')['is_self'])
+    persisted=json.loads(vault_tls.lan.CONFIG.read_bytes())
+    assert persisted==cfg and not tls_file.exists()
+    assert vault_tls.approved_reader(root,pin)==(ref,987)
+    grant(pin)
+    exec_checked(['setpriv','--reuid=987','--regid=65534','--clear-groups','--bounding-set=-all',
+                  '/usr/bin/python3','-IB','-c',as_console,str(src),str(vault.SOCKET),str(vault_tls.lan.CONFIG),pin])
+    admin.dispatch('tls-revoke',{'token':root})
+    print('PASS same TLS configuration, key and certificate after actual sealed OpenBao restart and personal regrant')
     assert vault.read(a,root)==a_value
 
 with server('two'):

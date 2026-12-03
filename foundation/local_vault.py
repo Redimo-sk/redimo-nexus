@@ -55,6 +55,11 @@ def reference(cluster, principal, provider, method, account):
     return 'bao:' + ':'.join((str(uuid.UUID(cluster)),principal,provider,method,str(uuid.UUID(account))))
 
 
+def server_tls_reference(cluster):
+    instance=uuid.UUID(cluster)
+    return reference(str(instance),'nexus-console','tls','server',str(uuid.uuid5(instance,'redimo-nexus/server-tls')))
+
+
 def location(ref):
     fields = ref.split(':')
     if len(fields) != 6 or fields[0] != 'bao' or reference(*fields[1:]) != ref:
@@ -77,6 +82,8 @@ def read_lease(ref):
     fields = ref.split(':')
     if len(fields)!=6 or fields[2]!=pwd.getpwuid(os.getuid()).pw_name:
         raise VaultError('wrong worker identity')
+    if fields[2]=='nexus-console' and ref!=server_tls_reference(fields[1]):
+        raise VaultError('wrong TLS reference')
     lease_dir=Path('/run/redimo-nexus-vault-leases')
     meta=lease_dir.lstat()
     if not stat.S_ISDIR(meta.st_mode) or meta.st_uid or meta.st_mode & 0o022:

@@ -142,7 +142,7 @@ def save_envelope(home, envelope):
 
 
 
-def unlock(home,target,configure=False):
+def unlock(home,target,configure=False,operation=None,payload=None):
     env=json.loads((home/'nexus-envelope.json').read_bytes())
     if env['fingerprint']!=fingerprint(home):
         raise ValueError('Recovery identity mismatch.')
@@ -160,14 +160,19 @@ def unlock(home,target,configure=False):
         state=remote(target,'unseal',{'key':clear('unseal')})
     if configure:
         remote(target,'provision',{'token':clear('root')})
+    if operation:
+        return remote(target,operation,dict(payload or {},token=clear('root')))
     print('Vault unlocked. Installation ID:',state['cluster_id'])
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['start','new-key','enroll','unlock','configure'])
+    parser.add_argument('action',choices=['start','new-key','enroll','unlock','configure','tls-request','tls-grant','tls-revoke'])
     parser.add_argument('--key-dir',required=True,type=Path)
     parser.add_argument('--ssh-host')
+    parser.add_argument('--names',nargs=2,metavar=('NEXUS','TERMINAL'))
+    parser.add_argument('--csr-out',type=Path)
+    parser.add_argument('--fingerprint',help='Approved leaf certificate SHA-256, lowercase hex.')
     args=parser.parse_args()
     os.umask(0o077)
     try:
@@ -181,6 +186,21 @@ if __name__=='__main__':
                     create(args.key_dir)
                 enroll(args.key_dir,args.ssh_host)
                 unlock(args.key_dir,args.ssh_host,configure=True)
+            elif args.action=='tls-request':
+                if not args.names or not args.csr_out:
+                    parser.error('tls-request requires --names and --csr-out')
+                result=unlock(args.key_dir,args.ssh_host,operation=args.action,payload={'names':args.names})
+                with args.csr_out.open('x',encoding='ascii') as out:
+                    out.write(result['csr'])
+                print('Public CSR saved. Server key reference:',result['ref'])
+            elif args.action=='tls-grant':
+                if not args.fingerprint or not re.fullmatch('[0-9a-f]{64}',args.fingerprint):
+                    parser.error('tls-grant requires the approved certificate fingerprint')
+                grant=unlock(args.key_dir,args.ssh_host,operation=args.action,payload={'fingerprint':args.fingerprint})
+                print('TLS reader grant lifetime (seconds):',grant['ttl'])
+            elif args.action=='tls-revoke':
+                unlock(args.key_dir,args.ssh_host,operation=args.action)
+                print('Server TLS reader grant revoked.')
             elif args.action=='configure':
                 unlock(args.key_dir,args.ssh_host,configure=True)
             else:

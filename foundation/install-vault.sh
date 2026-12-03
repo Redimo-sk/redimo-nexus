@@ -29,6 +29,7 @@ owner=$(cat "$owner_file")
 [[ $owner =~ ^[a-z_][a-z0-9_-]{0,30}$ && $(id -u "$owner") -gt 0 ]]
 marker=$setup/vault-bootstrap-owner
 rule=/etc/sudoers.d/redimo-nexus-vault-owner
+tls_rule=/etc/sudoers.d/redimo-nexus-vault-tls-owner
 if [[ -e $marker || -L $marker ]]; then
  [[ -f $marker && ! -L $marker && $(stat -c %u "$marker") = 0 && $(stat -c %a "$marker") = 600 ]]
  [[ $(cat "$marker") = "$owner $(id -u "$owner")" ]]
@@ -91,6 +92,16 @@ if [[ -e $rule || -L $rule ]]; then
  [[ -f $rule && ! -L $rule && $(stat -c %u "$rule") = 0 && $(stat -c %a "$rule") = 440 ]] && cmp -s "$sudo_stage" "$rule" || exit 1
 else
  install -m 0440 "$sudo_stage" "$rule"
+fi
+# An independent rule keeps the original four-operation owner policy byte-identical.
+for operation in tls-request tls-grant tls-revoke; do
+ printf '%s ALL=(root) NOPASSWD: NOLOG_INPUT: NOLOG_OUTPUT: /usr/bin/python3 -IB /opt/redimo-nexus/current/vault-admin.py %s\n' "$owner" "$operation"
+done > "$sudo_stage"
+/usr/sbin/visudo -cf "$sudo_stage" >/dev/null
+if [[ -e $tls_rule || -L $tls_rule ]]; then
+ [[ -f $tls_rule && ! -L $tls_rule && $(stat -c %u "$tls_rule") = 0 && $(stat -c %a "$tls_rule") = 440 ]] && cmp -s "$sudo_stage" "$tls_rule" || exit 1
+else
+ install -m 0440 "$sudo_stage" "$tls_rule"
 fi
 for suffix in service socket; do
  health=/etc/systemd/system/redimo-nexus-vault-health.$suffix

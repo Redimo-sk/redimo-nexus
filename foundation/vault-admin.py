@@ -80,21 +80,29 @@ def enroll(payload):
         return envelope
 
 
-def ensure_api_socket_acl(uid):
+def ensure_api_socket_acl(uid,*,tls=False):
     import pwd
     if type(uid)!=int or uid<=0:
         raise ValueError('dedicated worker uid required')
-    # Never authorize the shared console or a human login account.
+    # The dedicated TLS branch is callable only after checking the fixed ref and certificate.
     entry=pwd.getpwuid(uid)
-    if not re.fullmatch(r'nxv-[a-z][a-z0-9-]{0,24}',entry.pw_name) or entry.pw_shell!='/usr/sbin/nologin':
+    if tls:
+        import vault_tls
+        if entry!=vault_tls.console_account():
+            raise ValueError('wrong TLS service account')
+    elif not re.fullmatch(r'nxv-[a-z][a-z0-9-]{0,24}',entry.pw_name) or entry.pw_shell!='/usr/sbin/nologin':
         raise ValueError('dedicated nxv-* service account with nologin is required')
     subprocess.run([SETFACL,'-m',f'u:{uid}:rw',str(vault.SOCKET)],check=True,
                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
     return entry.pw_name
 
 
-def manage_lease(command,payload):
+def manage_lease(command,payload,*,tls=False):
     import pwd
+    if tls:
+        import vault_tls
+        if payload['ref']!=vault_tls.key_reference():
+            raise ValueError('unexpected TLS reference')
     path=vault.location(payload['ref'])
     target=Path('/run/redimo-nexus-vault-leases')
     try:
@@ -115,12 +123,14 @@ def manage_lease(command,payload):
         if command=='revoke-reader':
             if not prior:
                 return {'revoked':True}
-            if prior['accessor']!=payload['accessor']:
+            if not tls and prior['accessor']!=payload['accessor']:
                 raise ValueError('grant revision changed')
         if command=='grant-reader':
             uid=payload['uid']
             if type(uid)!=int or uid<=0 or pwd.getpwuid(uid).pw_name!=path.split('/')[2]:
                 raise ValueError('credential reference does not belong to this uid')
+            if not tls and not re.fullmatch(r'nxv-[a-z][a-z0-9-]{0,24}',pwd.getpwuid(uid).pw_name):
+                raise ValueError('generic grant requires dedicated service account')
             metadata=vault.call('GET',path.replace('nexus/data/','nexus/metadata/',1),token=payload['token'])['data']
             version=metadata['versions'][str(metadata['current_version'])]
             if version['destroyed'] or version['deletion_time']:
@@ -131,7 +141,7 @@ def manage_lease(command,payload):
         marker.unlink(missing_ok=True)
         if command=='revoke-reader':
             return {'revoked':True}
-        ensure_api_socket_acl(uid)
+        ensure_api_socket_acl(uid,tls=tls)
         auth=vault.issue_reader(payload['ref'],payload['token'])
         try:
             # Store the nonsecret revocation handle before exposing the new token to the worker.
@@ -167,6 +177,18 @@ def dispatch(command,payload):
     if command=='provision':
         vault.provision(payload['token'])
         return {'configured':True}
+    if command in ('tls-request','tls-grant','tls-revoke'):
+        import vault_tls
+        fields={'tls-request':{'names','token'},'tls-grant':{'fingerprint','token'},'tls-revoke':{'token'}}
+        if set(payload)!=fields[command]:
+            raise ValueError('invalid TLS owner operation')
+        if command=='tls-request':
+            return vault_tls.request_certificate(payload['names'],payload['token'])
+        if command=='tls-grant':
+            ref,uid=vault_tls.approved_reader(payload['token'],payload['fingerprint'])
+            grant=manage_lease('grant-reader',dict(ref=ref,uid=uid,token=payload['token']),tls=True)
+            return {'ref':ref,'ttl':grant['ttl']}
+        return manage_lease('revoke-reader',dict(ref=vault_tls.key_reference(),token=payload['token']),tls=True)
     if command in ('grant-reader','revoke-reader'):
         return manage_lease(command,payload)
     raise ValueError('unknown operation')
