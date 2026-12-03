@@ -110,7 +110,17 @@ async function run(browser,origin,width,available=true,personal=false){
     const storage=await tab.evaluate(()=>[JSON.stringify(localStorage),JSON.stringify(sessionStorage)]);
     assert(!storage.join('').includes(code));assert(!storage[0].includes(token));
     await tab.locator('#risk-accept').click();await tab.locator('#content h1').waitFor();assert.equal(stateReads,1);
-    await tab.getByRole('button',{name:'Odpojiť prehliadač'}).click();await tab.locator('#public-risk-next').click();await form.waitFor();
+    // Sign out is the last header control; the side panel no longer carries a disconnect button.
+    assert.equal(await tab.locator('.sidebar').getByRole('button',{name:/Odpojiť prehliadač|Odhlásiť/}).count(),0);
+    assert.equal(await tab.getByRole('button',{name:'Odpojiť prehliadač'}).count(),0);
+    const signOut=tab.locator('header.rd-header').getByRole('button',{name:'Odhlásiť',exact:true});
+    await signOut.waitFor();
+    assert.equal(await signOut.getAttribute('title'),'Odhlásiť');
+    assert(await signOut.evaluate(b=>b.closest('.rd-header__toolbar')?.lastElementChild?.contains(b)));
+    const signOutBox=await signOut.boundingBox();
+    assert(signOutBox && signOutBox.x+signOutBox.width<=width && signOutBox.width>=24 && signOutBox.height>=24);
+    await signOut.click();await tab.locator('#public-risk-next').click();await form.waitFor();
+    assert.equal(await tab.locator('#nx-logout').isVisible(),false);
     await tab.goto(origin+'/#ticket=fixture');await tab.reload();await tab.locator('#public-risk-next').click();await tab.locator('#content h1').waitFor();await tab.reload();await tab.locator('#content h1').waitFor();
     assert.equal(tickets,1);assert.equal(pairs,5);
     authorized=false;await tab.reload();await tab.locator('#public-risk-next').click();await form.waitFor();assert.equal(await tab.evaluate(()=>sessionStorage.getItem('access')),null);
@@ -124,6 +134,6 @@ async function run(browser,origin,width,available=true,personal=false){
     await run(browser,'http://127.0.0.1:48231',360);
     await run(browser,'http://nexus.invalid',360);
     await run(browser,'http://127.0.0.1:48231',360,false);
-    console.log('PASS RAM-only tab key with IndexedDB unavailable, same-document signed return and fresh authentication after reload; desktop HTTPS, mobile verified loopback, insecure origin refusal, expiry, consent, refresh, session, logout and SSH ticket');
+    console.log('PASS RAM-only tab key with IndexedDB unavailable, same-document signed return and fresh authentication after reload; desktop HTTPS, mobile verified loopback, insecure origin refusal, expiry, consent, refresh, session, header sign-out and SSH ticket');
   } finally {await browser.close();}
 })().catch(err=>{console.error(err.message);process.exitCode=1;});

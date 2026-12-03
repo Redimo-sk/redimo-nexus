@@ -71,6 +71,18 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const ctx=await browser.newContext({viewport:{width,height},hasTouch:width===390,reducedMotion:'reduce',serviceWorkers:'block'});
   try{
     const page=await ctx.newPage(),mutations=[],errors=[];
+    // Below 900 px the workspace shows one box at a time. These flows drive the provider
+    // setup, so each navigation opens the context box once the workspace is rendered.
+    const showBox=async box=>{
+      try{await page.locator('.first-conversation').waitFor({state:'attached',timeout:5000});}catch{return;}
+      const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');
+      if(await choice.isVisible())await choice.click();
+    };
+    const revealContext=()=>showBox('context');
+    for(const name of ['goto','reload']){
+      const original=page[name].bind(page);
+      page[name]=async(...args)=>{const result=await original(...args);await revealContext();return result;};
+    }
     let loginState=deviceFlow?'reconnect_required':'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     const opened=[];
@@ -159,7 +171,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await provider.selectOption('grok');
       await page.reload();await step(3).waitFor();
       assert.equal(await provider.inputValue(),'grok');
+      await showBox('chat');
       const draft=page.locator('.first-composer textarea');await draft.fill('Rozpísaná skúšobná správa');
+      await showBox('context');
       const manage=b('Spravovať účet · claude');
       assert.equal(await manage.isVisible(),true,'Saved second manager must be reachable from the third slot');
       await manage.press('Enter');
@@ -223,6 +237,12 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(data['/setup'].nodes_target,1);assert.equal(data['/state'].message.length,80);
       assert.deepEqual(errors,[]);console.log(width,legacy?'previous wizard':'append manager',mutations.join(','),'PASS');return;
     }
+    // Below 900 px one workspace box is visible at a time: the provider setup lives in the context box.
+    const show=async box=>{
+      await page.locator('.first-conversation').waitFor({state:'attached'});
+      const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');
+      if(await choice.isVisible())await choice.click();
+    };
     const provider=page.locator('select[name=manager_provider]');
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
@@ -317,7 +337,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.deepEqual(errors,[]);return;
     }
     if(deviceFlow){
-      await page.locator('#risk-accept').click();
+      await page.locator('#risk-accept').click();await revealContext();
       await provider.selectOption('codex');
       await mode.selectOption({label:'Účet ChatGPT'});
       const login=account.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
@@ -389,6 +409,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const tab=page.getByRole('button',{name:'Terminál Ubuntu',exact:true});
       const panel=page.locator('#nx-terminal');
       await tab.waitFor();
+      await showBox('chat');
       const draft=page.locator('.first-composer textarea').first();
       await draft.fill('Draft 123');
       const log=page.locator('.first-log');
@@ -628,6 +649,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       console.log(width,'terminal PASS',hits);
       return;
     }
+    await show('context');
     await provider.waitFor();
     const keys=await provider.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));
     assert.deepEqual(new Set(keys),new Set(Object.keys(catalogue)));
