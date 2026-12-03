@@ -27,7 +27,8 @@ async function check(browser,width){
   const page=await browser.newPage({viewport:{width,height:width===320?640:900},reducedMotion:'reduce'});
   page.setDefaultTimeout(7500);
   try{
-    const solo=process.argv.includes('--single-claude');
+    const ceo=process.argv.includes('--ceo-pickup');
+    const solo=ceo || process.argv.includes('--single-claude');
     const members=solo?['claude']:['codex','claude','grok'];
     const slots=members.map(key=>({provider_key:key,display_name:key[0].toUpperCase()+key.slice(1),modes:[]}));
     const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
@@ -36,7 +37,9 @@ async function check(browser,width){
     const otherReply='Reply to message 30 only.';
     const persistedReply='Jeden riadok.\n<em>Doslovný text</em>   '+('a'.repeat(160));
     if(solo)initial.message.push({...initial.message[0],id:30,body:'Second public brief.'});
-    const states={codex:'review',claude:'pickup'};
+    const states={codex:'review',claude:ceo?'ceo_review':'pickup'};
+    const ceoRef={...scope,task_id:53,provider:'claude',connection_id:claude,project:7,policy_revision:'owner-1'};
+    let previewPatch={},receiptPatch={},targetPatch={},ambiguous=false;
     const calls=[],writes=[],errors=[];
     let grokTarget=null,grokReason='unknown',assignment=81,previewOverride={},grokEffects=0;
     const leaseCheck=process.argv.includes('--blocked-lease');
@@ -58,12 +61,22 @@ async function check(browser,width){
             assert.equal(q.thread,scope.thread);assert.ok([scope.message,30].includes(q.message));
             const first=q.message===scope.message;
             const state=first?states.claude:'answered';
-            return ok({thread:q.thread,message:first && wrongMessage?30:q.message,targets:[{...target,
-              task_id:first?53:54,state,...(state==='answered'?{reply:first?singleReply:otherReply}:{})}]});
+            const item={...target,task_id:first?53:54,state,...(state==='answered'?{reply:first?singleReply:otherReply}:{})};
+            if(ceo && first)Object.assign(item,targetPatch);
+            return ok({thread:q.thread,message:first && wrongMessage?30:q.message,targets:ceo && first && ambiguous?[item,{...item,task_id:55}]:[item]});
           }
           return ok({...scope,targets:[{provider:'codex',connection_id:codex,state:states.codex,assignment_id:46},
             ...(missingLease?[]:[{...target,state:states.claude}]),...(grokTarget?[grokTarget]:[])],
             ...(missingLease?{blocked:[{...target,reason:blockedReason}]}:{})});
+        }
+        if(ceo && q.action==='preview_ceo_pickup'){
+          assert.deepEqual(q,{action:'preview_ceo_pickup',task:53,target_connection_id:claude});
+          return ok({...ceoRef,state:'needs_ceo_approval',preview:text,approval,...previewPatch});
+        }
+        if(ceo && q.action==='approve_ceo_pickup'){
+          assert.deepEqual(q,{action:'approve_ceo_pickup',task:53,target_connection_id:claude,confirm:true,digest:approval});
+          if(!Object.keys(receiptPatch).length)states.claude='ceo_approved';
+          return ok({...ceoRef,state:'ceo_approved',...receiptPatch});
         }
         if(q.target_connection_id===grok){
           if(q.action==='preview')return ok({...scope,provider:'grok',state:'needs_approval',mode:'subscription',
@@ -118,6 +131,57 @@ async function check(browser,width){
       async function reopen(){
         await heading.press('Enter');await first.locator('li').waitFor({state:'detached'});
         await heading.press('Enter');
+      }
+      if(ceo){
+        const preview=first.getByRole('button',{name:'Skontrolovať text pre Claude',exact:true});
+        const confirm=first.getByRole('button',{name:'Sprístupniť tento text pre Claude',exact:true});
+        const problem=first.getByText('Náhľad sa nepodarilo overiť.',{exact:true});
+        const approved=first.getByText('Text je schválený na prevzatie.',{exact:true});
+        const received=first.getByText('Claude prevzal schválený text.',{exact:true});
+        const approvals=()=>calls.filter(q=>q.action==='approve_ceo_pickup').length;
+        await preview.waitFor();
+        assert.ok(calls.every(q=>q.action==='team_targets'));
+        for(const patch of [{connection_id:'invalid'},{task_id:0}]){
+          targetPatch=patch;await reopen();await first.getByText('Platné pridelenie pre túto úlohu sa nepodarilo overiť.').waitFor();
+          assert.equal(await preview.count(),0);
+        }
+        targetPatch={};ambiguous=true;await reopen();
+        await first.getByText('Platné pridelenie pre túto úlohu sa nepodarilo overiť.').first().waitFor();
+        assert.equal(await preview.count(),0);ambiguous=false;await reopen();
+        for(const patch of [{thread:18},{message:30},{task_id:54},{provider:'codex'},{connection_id:codex},{project:0},
+          {policy_revision:' '},{policy_revision:'a'.repeat(97)},{preview:'a'.repeat(12001)},{approval:[approval]},{state:'needs_pickup_approval'}]){
+          previewPatch=patch;
+          await preview.press('Enter');await problem.waitFor();
+          assert.equal(await confirm.count(),0);assert.equal(await first.locator('pre').count(),0);
+        }
+        previewPatch={};
+        await preview.press('Enter');await confirm.waitFor();
+        assert.equal(await first.locator('pre').textContent(),text);
+        assert.equal(await first.locator('pre *').count(),0);
+        assert.equal(await first.locator('h4').evaluate(el=>el===document.activeElement),true);
+        assert.equal(await first.getByText(claude,{exact:true}).isVisible(),true);
+        assert.equal(await first.getByText('owner-1',{exact:true}).isVisible(),true);
+        assert.ok(await first.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await first.getByRole('button',{name:'Zrušiť'}).press('Enter');
+        assert.equal(await preview.evaluate(el=>el===document.activeElement),true);assert.equal(approvals(),0);
+        for(const patch of [{policy_revision:'owner-2'},{project:8},{task_id:54},{state:'ceo_picked_up'}]){
+          receiptPatch=patch;
+          await preview.press('Enter');await confirm.press('Enter');
+          await first.getByText('Stav povolenia treba overiť.').waitFor();
+          assert.equal(await approved.count(),0);assert.equal(await received.count(),0);
+          const count=approvals();await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
+          await preview.waitFor();assert.equal(approvals(),count);
+        }
+        receiptPatch={};await preview.press('Enter');await confirm.press('Enter');await approved.waitFor();
+        const count=approvals();assert.equal(await received.count(),0);
+        assert.equal(await editor.inputValue(),expectedDraft);
+        await page.reload();await approved.waitFor();assert.equal(approvals(),count);
+        states.claude='ceo_picked_up';await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
+        await received.waitFor();assert.equal(await approved.count(),0);assert.equal(approvals(),count);
+        await second.getByText(otherReply,{exact:true}).waitFor();assert.equal(await second.getByText(text).count(),0);
+        assert.ok(calls.every(q=>['team_targets','preview_ceo_pickup','approve_ceo_pickup'].includes(q.action)));
+        assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+        console.log('PASS',width,'scoped Claude export, mismatches, literal text, keyboard, separate approval, pickup and reload');return;
       }
       const refresh=first.getByRole('button',{name:'Obnoviť stav'});
       const preview=first.getByRole('button',{name:'Náhľad prevzatia podkladu'});
