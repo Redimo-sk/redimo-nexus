@@ -14,6 +14,11 @@ first-plan processor, the outbox dispatcher and the lease sweep. Nothing else ca
 - The service refuses to run as UID 0. The unit has no `EnvironmentFile`.
 - `foundation/install-task-core.sh SOCKET` creates the account, the login and the unit and starts
   it; it is idempotent and refuses an existing login with any other grant or authentication.
+  An account that already exists must have a non-zero UID, only its own group (never `sudo`,
+  `adm` or `wheel`), the shell `/usr/sbin/nologin` or `/bin/false`, a locked password
+  (`passwd -S` reports `L`) and a home that does not exist or is a root directory it cannot
+  write to. The grants of an existing login are read completely first; if that read fails or is
+  empty, the step stops before any `GRANT`. On every refusal nothing is changed.
   `setup-ubuntu.sh` calls it once the database and schema are ready.
 
 ## Cycle

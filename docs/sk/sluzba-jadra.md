@@ -13,7 +13,12 @@ prvého plánu, vykonávateľa výstupného radu a kontrolu prenájmov. Nikto in
   `nexus_task_core` ako jediným právom a predvolenou rolou. Heslo, kľúč ani token neexistuje.
 - Služba odmietne beh pod UID 0. Jednotka nemá `EnvironmentFile`.
 - `foundation/install-task-core.sh SOCKET` založí účet, login a jednotku a spustí ju. Je
-  idempotentný a odmietne existujúci login s iným právom alebo spôsobom prihlásenia.
+  idempotentný a odmietne existujúci login s iným právom alebo spôsobom prihlásenia. Už
+  existujúci účet musí mať nenulové UID, len vlastnú skupinu (nikdy `sudo`, `adm` ani `wheel`),
+  shell `/usr/sbin/nologin` alebo `/bin/false`, zamknuté heslo (`passwd -S` hlási `L`)
+  a domovský priečinok, ktorý neexistuje alebo patrí rootovi a účet doň nemôže zapisovať. Práva
+  existujúceho loginu sa najprv prečítajú celé; ak čítanie zlyhá alebo je prázdne, krok skončí
+  pred akýmkoľvek `GRANT`. Pri každom odmietnutí sa nič nezmení.
   `setup-ubuntu.sh` ho volá, keď je databáza a schéma hotová.
 
 ## Takt

@@ -18,9 +18,29 @@ fi
 account=nexus-task-core
 getent group "$account" >/dev/null || groupadd --system "$account"
 getent passwd "$account" >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid "$account" "$account"
-# Its own account and group only: no console, owner or update group.
-[[ $(id -u "$account") -gt 0 && $(id -gn "$account") = "$account" && $(id -Gn "$account") = "$account" ]] || {
-    echo "The task core account must be a separate unprivileged account in its own group only." >&2; exit 1; }
+refuse() { echo "$1" >&2; exit 1; }
+# An account that already existed is checked in full before any role is granted to it; on any
+# mismatch nothing is changed. Its own account and group only: no console, owner, update or
+# administrator group, no login shell, a locked password and no home it could write to.
+entry=$(getent passwd "$account") || refuse "The task core account cannot be read."
+IFS=: read -r _ _ uid _ _ home shell <<< "$entry"
+[[ $uid =~ ^[0-9]+$ && $uid -gt 0 && $(id -gn "$account") = "$account" && $(id -Gn "$account") = "$account" ]] ||
+    refuse "The task core account must be a separate unprivileged account in its own group only."
+for group in sudo adm wheel; do
+    [[ " $(id -Gn "$account") " != *" $group "* ]] || refuse "The task core account must not be in the $group group."
+done
+[[ $shell = /usr/sbin/nologin || $shell = /bin/false ]] ||
+    refuse "The task core account must not have a login shell."
+status=$(passwd -S "$account") || refuse "The password state of the task core account cannot be read."
+read -r _ state _ <<< "$status"
+[[ $state = L ]] || refuse "The task core account must have a locked password."
+if [[ -e $home || -L $home ]]; then
+    [[ $home = /* && -d $home && ! -L $home && $(stat -c '%u' -- "$home") = 0 ]] &&
+        (( ($(stat -c '0%a' -- "$home") & 8#022) == 0 )) ||
+        refuse "The home directory of the task core account must not exist or be a root directory it cannot write to."
+else
+    [[ $home = /* ]] || refuse "The home directory of the task core account must be an absolute path."
+fi
 db() { mariadb --no-defaults --protocol=socket --socket="$socket" --batch --skip-column-names "$@"; }
 [[ $(db -e "SELECT COUNT(*) FROM mysql.user WHERE User='nexus_task_core' AND is_role='Y'") = 1 ]] || {
     echo "Install the task book schema first." >&2; exit 1; }
@@ -30,7 +50,11 @@ if [[ $count = 0 ]]; then
 else
     local_socket=$(db -e "SELECT COUNT(*) FROM mysql.user WHERE User='$account' AND Host='localhost' AND plugin='unix_socket'")
     [[ $count:$local_socket = 1:1 ]] || { echo "Task core login collision." >&2; exit 1; }
-    # An existing login may hold only this role. Anything else needs an administrator.
+    # An existing login may hold only this role. Anything else needs an administrator. The grants
+    # are read completely before any GRANT; a failed or empty read stops here.
+    grants=$(db -e "SHOW GRANTS FOR '$account'@'localhost'") ||
+        refuse "The grants of the existing task core login cannot be read."
+    [[ -n $grants ]] || refuse "The grants of the existing task core login cannot be read."
     while IFS= read -r line; do
         case "$line" in
             'GRANT USAGE ON *.* TO `nexus-task-core`@`localhost` IDENTIFIED VIA unix_socket') ;;
@@ -38,7 +62,7 @@ else
             'SET DEFAULT ROLE `nexus_task_core` FOR `nexus-task-core`@`localhost`') ;;
             *) echo "Unexpected existing task core grant or authentication method." >&2; exit 1 ;;
         esac
-    done < <(db -e "SHOW GRANTS FOR '$account'@'localhost'")
+    done <<< "$grants"
 fi
 db -e "GRANT nexus_task_core TO '$account'@'localhost';
 SET DEFAULT ROLE nexus_task_core FOR '$account'@'localhost';"
