@@ -1,0 +1,112 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+# Schema runner test on real MariaDB. Run as root in a throwaway Ubuntu 24.04 with mariadb-server,
+# python3-pymysql and no network (tools/test-schema-migrations-docker.sh prepares one).
+# Usage: test-schema-migrations.sh OLD_FOUNDATION_DIR NEW_FOUNDATION_DIR
+#   OLD = the installer tree of the previous release (before the runner), NEW = the candidate.
+# Checks: (1) the old and the new clean installation give the same schema fingerprint; (2) a second
+# apply changes nothing; (3) a changed unit file and a changed register row stop the runner;
+# (4) adopt records an older installation without changing it; (5) an appended expand unit is applied
+# once and the previous release still reads and writes over the new schema; (6) a failed unit blocks
+# further runs until the backup is restored.
+set -uo pipefail
+[[ $EUID = 0 && $# = 2 && -f $1/init-owner-db.sh && -f $2/nexus_migrate.py ]] || { echo "usage: $0 OLD NEW (as root)"; exit 2; }
+OLD=$(realpath "$1"); NEW=$(realpath "$2")
+W=$(mktemp -d /tmp/nexus-migrate-test.XXXXXX); chmod 0755 "$W"
+fail=0; pids=()
+ok()  { echo "OK   $*"; }
+bad() { echo "FAIL $*"; fail=1; }
+cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; rm -rf -- "$W"; }
+trap cleanup EXIT
+getent passwd nexus-console >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin nexus-console
+start_db() {  # $1 name -> socket path on stdout
+    local d=$W/$1; mkdir -m 0755 "$d"
+    mariadb-install-db --no-defaults --user=mysql --datadir="$d/data" >"$d/install.log" 2>&1 || { tail -5 "$d/install.log" >&2; return 1; }
+    mariadbd --no-defaults --user=mysql --datadir="$d/data" --socket="$d/db.sock" --pid-file="$d/db.pid" \
+        --skip-networking --log-bin="$d/binlog" --binlog-format=ROW --server-id=1 --log-error="$d/error.log" &
+    pids+=($!)
+    for _ in $(seq 1 100); do mariadb --no-defaults --socket="$d/db.sock" -N -e 'SELECT 1' >/dev/null 2>&1 && break; sleep .2; done
+    chmod 0777 "$d/db.sock"
+    echo "$d/db.sock"
+}
+mig() { python3 -I -B "$NEW/nexus_migrate.py" "$@"; }
+pkg() {  # copy an installer tree so that its SHA256SUMS stays valid after edits
+    rm -rf "$2"; cp -a "$1" "$2"
+}
+resum() { (cd "$1" && sha256sum $(ls | grep -v '^SHA256SUMS$' | LC_ALL=C sort) > SHA256SUMS); }
+owner_state() {  # $1 foundation dir, $2 socket: the application of that release reads the owner state
+    runuser -u nexus-console -- python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;s=OwnerStore(sys.argv[2]).state();assert isinstance(s,dict) and s, s' "$1" "$2"
+}
+fp_equal() {  # $1 $2 fingerprint JSON
+    python3 -c 'import json,sys;a,b=json.loads(sys.argv[1]),json.loads(sys.argv[2]);d=[k for k in sorted(set(a["parts"])|set(b["parts"])) if a["parts"].get(k)!=b["parts"].get(k)];print(" ".join(d) or "same");sys.exit(1 if d else 0)' "$1" "$2"
+}
+echo "utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) server=$(mariadbd --version | cut -d' ' -f4)"
+mig check >/dev/null && ok "offline check of the candidate manifest" || bad "offline check: $(mig check | grep FAIL | head -3)"
+
+SA=$(start_db old) || exit 1
+SB=$(start_db new) || exit 1
+(cd "$OLD" && sh ./init-owner-db.sh "$SA" nexus-console >/dev/null) && ok "clean installation, previous release" || bad "previous release install"
+(cd "$NEW" && sh ./init-owner-db.sh "$SB" nexus-console >/dev/null) && ok "clean installation through the runner" || bad "runner install"
+FA=$(mig fingerprint --socket "$SA"); FB=$(mig fingerprint --socket "$SB")
+diff=$(fp_equal "$FA" "$FB") && ok "same schema fingerprint: tables, columns, keys, checks, routines, triggers, views, roles, grants, row counts" || bad "fingerprints differ in: $diff"
+n=$(mariadb --no-defaults --socket="$SB" -N -e "SELECT CONCAT(COUNT(*),' ',SUM(state='applied'),' ',COUNT(DISTINCT release_rev)) FROM nexus.schema_migration")
+units=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["units"]))' "$NEW/schema-migrations.json")
+[[ $n = "$units $units 1" ]] && ok "register: $units units applied under one release" || bad "register rows: $n (manifest $units)"
+
+out=$(mig apply --socket "$SB" 2>&1) && [[ $out = "applied 0 units" ]] && ok "second apply changes nothing" || bad "second apply: $out"
+[[ $(mig status --socket "$SB") = '{"reasons": [], "state": "ok"}' ]] && ok "status ok" || bad "status: $(mig status --socket "$SB")"
+[[ $(fp_equal "$FB" "$(mig fingerprint --socket "$SB")") = same ]] && ok "fingerprint unchanged after the second apply" || bad "second apply changed the schema"
+
+T=$W/tampered; pkg "$NEW" "$T"; printf '\n-- edited\n' >> "$T/owner-chat.sql"
+out=$(python3 -I -B "$T/nexus_migrate.py" apply --socket "$SB" 2>&1); [[ $? = 1 && $out = *"SHA-256 differs"* ]] && ok "a changed unit file stops the runner" || bad "changed file: $out"
+mariadb --no-defaults --socket="$SB" -e "UPDATE nexus.schema_migration SET sha256=REPEAT('0',64) WHERE unit_id='0002'"
+out=$(mig apply --socket "$SB" 2>&1); [[ $? = 1 && $out = *"differs from the recorded one"* ]] && ok "a register row that differs from the manifest stops the runner" || bad "register drift: $out"
+[[ $(mig status --socket "$SB") = *incompatible* ]] && ok "status reports incompatible" || bad "status after drift"
+mariadb --no-defaults --socket="$SB" -e "UPDATE nexus.schema_migration SET sha256='$(sha256sum "$NEW/owner-chat.sql" | cut -c1-64)' WHERE unit_id='0002'"
+
+out=$(mig adopt --socket "$SA" --installed "$OLD" 2>&1) && ok "adopt of the previous installation: $(echo "$out" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(", ".join("%s %d" % (k, len(v)) for k, v in sorted(d.items())))')" || bad "adopt: $out"
+diff=$(fp_equal "$FA" "$(mig fingerprint --socket "$SA")") && ok "adopt leaves the schema unchanged" || bad "adopt changed: $diff"
+[[ $(mig status --socket "$SA") = *'"ok"'* ]] && ok "adopted installation reports ok" || bad "adopted status: $(mig status --socket "$SA")"
+out=$(mig adopt --socket "$SA" --installed "$OLD" 2>&1); [[ $? = 1 ]] && ok "adopt runs once" || bad "second adopt: $out"
+
+N2=$W/next; pkg "$NEW" "$N2"
+cat > "$N2/probe-expand.sql" <<'SQL'
+USE nexus;
+CREATE TABLE IF NOT EXISTS migrate_probe (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, note VARCHAR(40) NULL) ENGINE=InnoDB;
+ALTER TABLE owner_thread ADD COLUMN IF NOT EXISTS migrate_probe_flag TINYINT(1) NOT NULL DEFAULT 0;
+SQL
+python3 - "$N2" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+d = Path(sys.argv[1]); m = json.loads((d / "schema-migrations.json").read_text())
+m["units"].append({"id": "%04d" % (max(int(u["id"]) for u in m["units"]) + 1), "file": "probe-expand.sql", "kind": "expand",
+                   "sha256": hashlib.sha256((d / "probe-expand.sql").read_bytes()).hexdigest(),
+                   "rollback": "the previous release does not use the new table or column"})
+(d / "schema-migrations.json").write_text(json.dumps(m, indent=1) + "\n")
+PY
+resum "$N2"
+out=$(python3 -I -B "$N2/nexus_migrate.py" check --previous "$NEW/schema-migrations.json" 2>&1) && ok "next release is compatible with the candidate" || bad "compatibility: $out"
+out=$(python3 -I -B "$N2/nexus_migrate.py" apply --socket "$SB" --release "$(sha256sum "$N2/SHA256SUMS" | cut -c1-64)" 2>&1) && [[ $out = "applied 1 units: "* ]] && ok "upgrade applies only the new expand unit" || bad "upgrade: $out"
+[[ $(mig status --socket "$SB") = '{"reasons": [], "state": "ok"}' ]] && ok "previous release sees a compatible newer schema" || bad "older status: $(mig status --socket "$SB")"
+owner_state "$NEW" "$SB" && ok "previous release reads the owner state over the newer schema" || bad "previous release over newer schema"
+owner_state "$OLD" "$SB" && ok "release before the runner reads the owner state over the newer schema" || bad "oldest release over newer schema"
+
+F=$W/broken; pkg "$N2" "$F"
+printf 'USE nexus;\nCREATE TABLE IF NOT EXISTS migrate_probe_two (id INT PRIMARY KEY) ENGINE=InnoDB;\nTHIS IS NOT SQL;\n' > "$F/probe-broken.sql"
+python3 - "$F" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+d = Path(sys.argv[1]); m = json.loads((d / "schema-migrations.json").read_text())
+m["units"].append({"id": "%04d" % (max(int(u["id"]) for u in m["units"]) + 1), "file": "probe-broken.sql", "kind": "expand",
+                   "sha256": hashlib.sha256((d / "probe-broken.sql").read_bytes()).hexdigest(), "rollback": "restore"})
+(d / "schema-migrations.json").write_text(json.dumps(m, indent=1) + "\n")
+PY
+resum "$F"
+out=$(python3 -I -B "$F/nexus_migrate.py" apply --socket "$SB" 2>&1); [[ $? = 1 ]] && ok "a failing unit stops the upgrade" || bad "broken unit applied: $out"
+st=$(mariadb --no-defaults --socket="$SB" -N -e "SELECT state FROM nexus.schema_migration WHERE file_name='probe-broken.sql'")
+[[ $st = failed ]] && ok "the failed unit is recorded as failed" || bad "failed unit state: $st"
+out=$(python3 -I -B "$N2/nexus_migrate.py" apply --socket "$SB" 2>&1); [[ $? = 1 && $out = *"restore the backup"* ]] && ok "a failed unit blocks further runs until restore" || bad "after failure: $out"
+[ "$fail" = 0 ] && echo "RESULT SCHEMA MIGRATIONS PASS" || echo "RESULT SCHEMA MIGRATIONS FAIL"
+exit "$fail"

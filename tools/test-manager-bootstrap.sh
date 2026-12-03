@@ -41,13 +41,13 @@ start_private_db() {
 }
 start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
-cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$D/pkg/"
-(cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
+cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
+(cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = historical ]]; then
     # The topic catalogue references the handbook, which did not yet exist.
-    sed -i -e '/^db < manager-bootstrap[.]sql$/d' -e '/^db < start-knowledge[.]sql$/d' "$D/pkg/init-owner-db.sh"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));m["units"]=[u for u in m["units"] if u["file"] not in ("manager-bootstrap.sql","start-knowledge.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
-(cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
+(cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
 ip link set lo up
