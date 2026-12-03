@@ -23,9 +23,9 @@ NexusSshHostPin.ps1
 NexusSshPasswordPrompt.ps1
 NexusSudoDialog.cs
 OFL-InstrumentSans.txt
-Open-ExistingNexus.vbs
 Open-ClaudeCode.ps1
 Open-ClaudeCode.vbs
+Open-ExistingNexus.vbs
 Open-Nexus.ps1
 Open-Nexus.vbs
 Open-NexusBrowser.ps1
@@ -142,8 +142,8 @@ klavir-banka-v1.mp3 092153b603144cc4e3ee54053d73c2552c01dae90ec2dce78f88f09d9632
 kurzor-sklo-akcia.svg
 kurzor-sklo.svg
 l0_catalog.py
-lan-tls.conf
 lan-entry.template
+lan-tls.conf
 lan_tls.py
 lan_tls_setup.py
 lan_vpn_peer.py
@@ -152,6 +152,7 @@ local_vault.py
 m3-task-ledger.sql
 m3-task-recipient-scope.sql
 manager-bootstrap.sql
+manager-threads.sql
 manager_bootstrap.py
 maria_owner.py
 message-uploads.sql

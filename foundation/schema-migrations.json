@@ -163,6 +163,14 @@
    "sha256": "78965eec05337321c9be8017d130bc9623c20e76376e16deafd9fed932fc22c2",
    "rollback": "Keep the recipient guard on a clean installation. Upgrading older workers requires a separately approved and verified fenced transition.",
    "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0027",
+   "file": "manager-threads.sql",
+   "kind": "contract",
+   "sha256": "6c029beadc70a143492c94be504c3d65ba54f2522d9078ac5fd283ac45a27a01",
+   "rollback": "Keep conversation epochs and messages. A return to older application code requires a fenced transition; archives remain write protected.",
+   "requires_fenced_upgrade": true
   }
  ]
 }

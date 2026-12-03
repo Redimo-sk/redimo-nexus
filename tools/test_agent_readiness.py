@@ -44,7 +44,7 @@ def run(prefix, rotation_delay=0):
                     return subprocess.run(args,input=clock_sql()+";\n"+query,text=True,env=env,capture_output=True,check=check)
                 def prepare_python_session():
                     sql("SET GLOBAL init_connect='"+clock_sql()+"'")
-                for name in (*DDL,"agent-readiness.sql"):
+                for name in (*DDL,"agent-readiness.sql","manager-threads.sql"):
                     d=sql((FOUNDATION/name).read_text(),check=False)
                     assert d.returncode==0,(name,d.stderr)
                 cid=str(uuid.uuid4());other=str(uuid.uuid4())
@@ -127,7 +127,7 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                     CALL readiness_bind_selected_managers(); CALL readiness_bind_selected_managers();""")
                 assert sql("SELECT COUNT(*) FROM nexus.readiness_personal_slot").stdout.strip()=="1"
                 def local(user,statement,check=True):
-                    return sql("USE nexus;"+statement,user,check)
+                    return sql("USE nexus;START TRANSACTION;"+statement+";COMMIT;",user,check)
                 # Switch the independent fixture manager to Codex for its real native limit windows.
                 local("root","DELETE FROM owner_manager_identity WHERE provider_id=(SELECT id FROM provider WHERE provider_key='codex'); CALL readiness_bind_selected_managers()")
                 local_id=str(uuid.uuid4())
@@ -143,8 +143,33 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                 assert local("nobody","CALL readiness_meta_window('"+local_id+
                              "',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),'weekly',20,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)",False).returncode!=0
                 state=local("nobody","SELECT identity_ok,local_manager,authenticated,availability FROM owner_readiness_scope WHERE connection_id='"+local_id+"'").stdout.strip()
-                assert state=="1\t1\t1\tready",state
+                state_rows=state.splitlines()
+                assert "1\t1\t1\tready" in state_rows,state
+                bind="CALL owner_manager_thread('codex','subscription','chatgpt','"+local_id+"',"
+                first=local("nobody",bind+"NULL,NULL)").stdout.strip()
+                assert local("nobody",bind+"NULL,NULL)").stdout.strip()==first
+                assert local("bin",bind+"NULL,NULL)",False).returncode
+                local("nobody","CALL owner_post("+first+",UUID(),'synthetic')")
+                reset=str(uuid.uuid4())
+                new=local("nobody",bind+first+",'"+reset+"')").stdout.strip()
+                assert new!=first and local("nobody",bind+first+",'"+reset+"')").stdout.strip()==new
+                assert local("nobody",bind+first+",UUID())",False).returncode
+                assert local("nobody","CALL owner_post("+first+",UUID(),'too late')",False).returncode
+                assert local("nobody","SELECT COUNT(*) FROM owner_console_messages WHERE thread_id="+first).stdout.strip()=="1"
+                assert local("nobody","SELECT provider_key FROM owner_console_thread_members WHERE thread_id="+new).stdout.strip()=="codex"
+                # Two independent MariaDB connections request the same next epoch.
+                from concurrent.futures import ThreadPoolExecutor
+                replay=str(uuid.uuid4())
+                def simultaneous(_):
+                    r=local("nobody",bind+new+",'"+replay+"')",False)
+                    assert r.returncode==0,r.stderr
+                    return r.stdout.strip()
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    left,right=pool.map(simultaneous,range(2))
+                assert left==right and left!=new
                 assert local("nobody","CALL readiness_personal_transition('codex',NULL,NULL,NULL)").stdout.strip()=="0"
+                assert not local("nobody","SELECT thread_id FROM owner_manager_thread_live").stdout.strip()
+                assert local("nobody","CALL owner_post("+left+",UUID(),'after logout')",False).returncode
                 assert local("nobody",packet,False).returncode!=0
                 assert local("root","SELECT COUNT(*) FROM readiness_report WHERE connection_id='"+local_id+"'").stdout.strip()=="1"
                 assert local("root","SHOW COLUMNS FROM owner_migration_attempt LIKE 'connection_id'").stdout
