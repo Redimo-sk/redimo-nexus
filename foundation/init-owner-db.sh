@@ -76,6 +76,7 @@ db -e "INSERT INTO nexus.browser_password_setup(singleton) VALUES(1)"
 db -e "INSERT INTO nexus.browser_first_install(singleton) VALUES(1)"
 db < design-catalog.sql
 db < project-import.sql
+db < project-import-revert.sql
 db < organization-register.sql
 db < m3-task-ledger.sql
 db -e "CREATE USER '$service_user'@'localhost' IDENTIFIED VIA unix_socket;

@@ -149,6 +149,7 @@ END//
 DELIMITER ;
 SQL
         owner tools/test_project_import.py --mariadb-socket "$D/db.sock"
+        owner tools/test_project_import_revert.py --mariadb-socket "$D/db.sock"
     elif [[ $2 = design-catalog ]]; then
         owner tools/test_design_catalog.py --mariadb-socket "$D/db.sock"
     elif [[ $2 = provider-catalog ]]; then
