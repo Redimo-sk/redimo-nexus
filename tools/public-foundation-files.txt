@@ -74,6 +74,7 @@ chat-message.js
 chat_goal.py
 claude-manager.sh
 claude-personal.sh
+claude-public-reply.sql
 claude-terminal-account.sql
 claude-terminal-resume.sql
 claude_manager.py
@@ -305,6 +306,7 @@ task-book.sql
 task-k1-message-protection.sql
 task_book.py
 task_dispatcher.py
+team-data-class.sql
 team-pilot-control.sql
 terminal-appearance.css
 terminal-appearance.js
@@ -314,6 +316,7 @@ test-owner-http.py
 text-underlay.css
 theme-init.js
 theme-toggle.js
+thread-primary.sql
 thread-recipients.sql
 ticho-v1.wav 55006117b5f1c40e8a7f00497ea6bfb14a433eb19c32cb74fd09d853c1aa81ee
 transcription.py

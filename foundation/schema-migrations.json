@@ -426,6 +426,37 @@
    "rerunnable": true,
    "rollback": "Retain owner nominations, addressed messages and task identifiers. Restore the consistent snapshot before readmitting previous writers.",
    "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0053",
+   "file": "claude-public-reply.sql",
+   "kind": "expand",
+   "sha256": "fd9614a6011bbd71b9ef81642aa6859bd543455eae8bce154145ae9f6e2b3049",
+   "rerunnable": true,
+   "rollback": "Retain public pickup proofs and replies. Restore the consistent snapshot before readmitting previous writers."
+  },
+  {
+   "id": "0054",
+   "file": "thread-primary.sql",
+   "kind": "contract",
+   "sha256": "b097a98aae5ac995f2d6178a58578797f83ffa08ae158e48dee646b73eab4249",
+   "rerunnable": true,
+   "rollback": "Retain primary choices and message receipts. Fence old writers before installing or restoring this contract.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0055",
+   "file": "team-data-class.sql",
+   "kind": "expand",
+   "sha256": "5f2cf7a644a5a3e438031daa063573e45b4c415f3d8faefe75bb0a9d28642a85",
+   "rerunnable": true,
+   "rollback": "Preserve stricter classifications. Restore the consistent snapshot before admitting earlier writers.",
+   "allow": [
+    {
+     "rule": "CREATE TABLE without IF NOT EXISTS",
+     "reason": "k3_team_class_delta is a connection-local temporary table; the block drops it after use. Each migration attempt opens a new connection."
+    }
+   ]
   }
  ]
 }
