@@ -137,7 +137,6 @@
   // Icon names (WCAG 1.4.13). Delegated, so hosts added later (level 2) need no setup.
   // A host dismissed with Escape stays hidden until both the pointer and focus have left it.
   const hostOf = node => node instanceof Element ? node.closest('[data-nx-tip]') : null;
-  const restore = host => { if (host) delete host.dataset.tipDismissed; };
   // Places a caption, measured while it is laid out: a header name starts just below the header
   // (not below its own icon, which may end higher than the logo), and every name stays in the window.
   function fit(host) {
@@ -158,27 +157,63 @@
     void getComputedStyle(tip).translate;
     tip.style.removeProperty('transition');
   }
-  // The dismissal ends only once neither focus nor the pointer is on the host (in either order):
-  // a pointer leaving (also a stray pointerout raised by hiding the name) while the host keeps focus,
-  // or focus leaving while the pointer is on the host, keeps it. Arriving never ends it.
+  // The dismissal ends only once neither focus is in the host nor the pointer over its area (in either
+  // order). The area is the host, the name and the bridge between them, read when checked, so a scroll
+  // or a new layout after Escape counts. The hidden name takes no pointer, so the pointer is followed by
+  // position (pointermove on the document); a pointerout with no relatedTarget means it left the window.
+  // pointerleave and pointerout inside the page (also stray ones raised by hiding the name) never end it,
+  // nor does arriving. Checked on pointermove, on leaving the window and on focus leaving the host.
+  const dismissed = new Map();
+  let pointer = null;
+  const inside = (zone, x, y) => zone.some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  function area(host) {
+    const h = host.getBoundingClientRect(), tip = host.querySelector('.nx-tip')?.getBoundingClientRect();
+    const zone = [h];
+    if (tip && tip.width && tip.height) {
+      zone.push(tip);
+      const top = tip.top >= h.bottom ? h.bottom : tip.bottom <= h.top ? tip.bottom : null;
+      const bottom = tip.top >= h.bottom ? tip.top : tip.bottom <= h.top ? h.top : null;
+      if (top !== null) zone.push({left: tip.left - 1, right: tip.right + 1, top, bottom});
+    }
+    return zone;
+  }
+  // Before the first pointermove the position is unknown; then :hover at Escape stands for it.
+  const over = (host, state) => pointer ? inside(area(host), pointer.x, pointer.y) : state.over;
+  function restore(host, focusLeft) {
+    const state = dismissed.get(host);
+    if (!state || over(host, state) || (!focusLeft && host.contains(document.activeElement))) return;
+    dismissed.delete(host);
+    delete host.dataset.tipDismissed;
+  }
+  const review = () => { for (const host of [...dismissed.keys()]) restore(host, false); };
+  function dismiss(host) {
+    if (!dismissed.has(host)) dismissed.set(host, {over: host.matches(':hover')});
+    host.dataset.tipDismissed = '';
+  }
+  document.addEventListener('pointermove', event => {
+    pointer = {x: event.clientX, y: event.clientY};
+    if (dismissed.size) review();
+  }, {passive: true});
+  document.addEventListener('pointerout', event => {
+    if (event.relatedTarget) return;
+    pointer = null;
+    for (const state of dismissed.values()) state.over = false;
+    review();
+  }, {passive: true});
   document.addEventListener('pointerover', event => {
     const host = hostOf(event.target);
     if (host && !host.contains(event.relatedTarget)) fit(host);
   });
-  document.addEventListener('pointerout', event => {
-    const host = hostOf(event.target);
-    if (host && !host.contains(event.relatedTarget) && !host.contains(document.activeElement)) restore(host);
-  });
   document.addEventListener('focusin', event => fit(hostOf(event.target)));
   document.addEventListener('focusout', event => {
     const host = hostOf(event.target);
-    if (host && !host.contains(event.relatedTarget) && !host.matches(':hover')) restore(host);
+    if (host && !host.contains(event.relatedTarget)) restore(host, true);
   });
   // Capture phase: an open composer panel stops Escape from bubbling; the name must still close.
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     for (const host of document.querySelectorAll('[data-nx-tip]'))
-      if (host.matches(':hover, :focus-visible, :has(:focus-visible)')) host.dataset.tipDismissed = '';
+      if (host.matches(':hover, :focus-visible, :has(:focus-visible)')) dismiss(host);
   }, true);
 
   window.NexusMenu = Object.freeze({icons: Object.freeze({...icons}), level2: Object.freeze(level2.map(Object.freeze)),

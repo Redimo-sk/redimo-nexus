@@ -22,8 +22,9 @@
   translate: var(--nx-tip-dx, 0px) var(--nx-tip-dy, 0px); pointer-events: none; opacity: 0;
 }
 [data-nx-tip]:is(:hover, :focus-visible, :has(:focus-visible)):not([data-tip-dismissed]) .nx-tip { opacity: 1; pointer-events: auto; }
-/* A dismissed name keeps its hit area while pointed at, so Escape does not move the pointer off the host. */
-[data-nx-tip][data-tip-dismissed]:hover .nx-tip { pointer-events: auto; }
+/* A name dismissed with Escape and its bridge take no pointer (pointer-events stays none; the bridge,
+   ::before, inherits it), so a click there reaches what lies under it; nexus-menu.js follows the
+   pointer by position until it leaves the area or the window. */
 .nx-tip::before { content: ""; position: absolute; inset-inline: -1px; block-size: calc(var(--nx-tip-gap) + var(--nx-tip-dy, 0px) + 2px); }
 header .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
 header .nx-tip::before { inset-block-end: 100%; }

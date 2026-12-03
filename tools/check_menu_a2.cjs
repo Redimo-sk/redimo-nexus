@@ -241,6 +241,19 @@ async function run(browser,theme,width,failures){
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
 }
+// Windows high contrast (forced colors) at 1440 and 390 px: the icon names, Escape and the dismissed area.
+async function forced(browser,failures){
+  for(const width of [1440,390]){
+    const check=(ok,what)=>{if(!ok)failures.push(`svetly ${width} forced-colors: ${what}`);};
+    const ctx=await context(browser,themes[0],width,{forcedColors:'active'});
+    try{
+      const page=await ctx.newPage();
+      const errors=[];page.on('pageerror',err=>errors.push(err.message));
+      await iconNames(page,'svetly-fc',width,check);
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+}
 // A touch screen at full width: the open item still shows its name.
 async function touch(browser,failures){
   const theme=themes[0];
@@ -390,6 +403,61 @@ function tipState(selector){
   return {shown:s.opacity==='1' && s.display!=='none' && s.visibility!=='hidden',left:r.left,right:r.right,top:r.top,bottom:r.bottom,
     onTop:Boolean(top && tip.contains(top)),covered,focus:document.activeElement===host || host.contains(document.activeElement)};
 }
+// A name dismissed with Escape while pointed at (R7 V2c): it takes no pointer, so elementFromPoint and
+// a click in the middle of its area reach what lies under it (a synthetic target if nothing does); it
+// stays hidden while the pointer stays in the area, also with focus elsewhere, and once the pointer
+// leaves with focus elsewhere the dismissal ends and pointing at the icon shows the name again.
+// t is the name's place measured while it was shown.
+async function dismissedArea(page,sel,t,width,height,check,name){
+  const hidden=()=>page.evaluate(sel=>{const h=document.querySelector(sel);
+    return getComputedStyle(h.querySelector('.nx-tip')).opacity==='0' && h.hasAttribute('data-tip-dismissed');},sel);
+  const settle=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const x=(t.left+t.right)/2,y=(t.top+t.bottom)/2;
+  const under=await page.evaluate(([sel,x,y])=>{
+    const tip=document.querySelector(sel).querySelector('.nx-tip');
+    let el=document.elementFromPoint(x,y),synthetic=false;
+    if(!el){el=document.createElement('div');el.id='nx-synthetic-target';synthetic=true;
+      el.style.cssText=`position:fixed;left:${x-4}px;top:${y-4}px;width:8px;height:8px;z-index:1`;document.body.append(el);
+      el=document.elementFromPoint(x,y)||el;}
+    window.__nxUnder=el;window.__nxClicked=null;
+    // The click is only recorded; a link under the name must not navigate during the check.
+    addEventListener('click',e=>{window.__nxClicked=e.target;e.preventDefault();e.stopPropagation();},{capture:true,once:true});
+    return {inTip:tip.contains(el),synthetic,what:el?el.tagName+(el.id?'#'+el.id:'')+(el.className&&typeof el.className==='string'?'.'+el.className.split(' ')[0]:''):'none'};
+  },[sel,x,y]);
+  check(!under.inTip,`${name} dismissed: elementFromPoint in the name area returns the name (${under.what})`);
+  await page.mouse.click(x,y);
+  const got=await page.evaluate(()=>{const c=window.__nxClicked,u=window.__nxUnder;document.querySelector('#nx-synthetic-target')?.remove();
+    return {ok:Boolean(c && u && (c===u || u.contains(c))),what:c?c.tagName+(c.id?'#'+c.id:''):'none'};});
+  check(got.ok,`${name} dismissed: click in the name area did not reach ${under.what} (got ${got.what})`);
+  await settle();
+  check(await hidden(),`${name} dismissed: name came back after a click in its area`);
+  // Pointer stays in the area, focus outside the host: still hidden.
+  await page.evaluate(sel=>{const h=document.querySelector(sel);if(h.contains(document.activeElement))document.activeElement.blur();},sel);
+  await page.mouse.move(x+2,y+1);
+  await settle();await page.waitForTimeout(60);
+  check(await hidden(),`${name} dismissed: name came back with the pointer still in its area and focus outside`);
+  // Pointer leaves the area, focus outside: the dismissal ends; pointing again shows the name.
+  await page.mouse.move(width/2,height-120,{steps:4});
+  await page.waitForFunction(sel=>!document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel,{timeout:5000})
+    .catch(()=>check(false,`${name} dismissed: dismissal not cleared after the pointer left with focus outside`));
+  const icon=await page.locator(sel).boundingBox();
+  await page.mouse.move(icon.x+icon.width/2,icon.y+icon.height/2);
+  await page.waitForFunction(sel=>getComputedStyle(document.querySelector(sel).querySelector('.nx-tip')).opacity==='1',sel,{timeout:5000})
+    .catch(()=>check(false,`${name} dismissed: name not shown when pointed at again`));
+  // Leaving the window (pointerout with no relatedTarget) forgets the pointer position, so with focus
+  // elsewhere the dismissal ends; a pointerout inside the page (a relatedTarget) does not end it.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(sel=>{const h=document.querySelector(sel);
+    return h.hasAttribute('data-tip-dismissed') && getComputedStyle(h.querySelector('.nx-tip')).opacity==='0';},sel,{timeout:5000})
+    .catch(()=>check(false,`${name} window exit: Escape does not hide the name`));
+  const leave=related=>page.evaluate(([sel,related])=>document.querySelector(sel).dispatchEvent(
+    new PointerEvent('pointerout',{bubbles:true,composed:true,pointerType:'mouse',relatedTarget:related?document.body:null})),[sel,related]);
+  await leave(true);await settle();
+  check(await page.evaluate(sel=>document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel),`${name} window exit: a pointerout inside the page ended the dismissal`);
+  await leave(false);
+  await page.waitForFunction(sel=>!document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel,{timeout:5000})
+    .catch(()=>check(false,`${name} window exit: dismissal not cleared after the pointer left the window with focus outside`));
+}
 async function iconNames(page,themeName,width,check){
   await open(page,'#/nexus/rozhovory/37');
   const narrow=width<900;
@@ -417,6 +485,7 @@ async function iconNames(page,themeName,width,check){
     await page.keyboard.press('Escape');
     await opacity(sel,'0',`${name}: Escape does not hide the name under the pointer`);
     check(await page.evaluate(()=>document.activeElement?.outerHTML.slice(0,80))===before,`${name}: Escape moved focus`);
+    if(name==='Domov' || name==='Zariadenia')await dismissedArea(page,sel,t,width,height,check,name);
     await page.mouse.move(width/2,height-120);
     await opacity(sel,'0',`${name}: name stays after the pointer left`);
   }
@@ -484,8 +553,9 @@ async function iconNames(page,themeName,width,check){
   const failures=[];
   try{
     for(const theme of themes)for(const width of widths){await run(browser,theme,width,failures);console.log('checked',theme[0],width);}
+    await forced(browser,failures);console.log('checked forced-colors 1440/390');
     await touch(browser,failures);
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} menu checks`);process.exitCode=1;}
-  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px and touch, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

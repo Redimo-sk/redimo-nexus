@@ -231,25 +231,70 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       await shot(page,`a1-${themeName}-${width}${level2?'-l2':''}${forced?'-fc':''}-odhlasit.png`);
       await page.keyboard.press('Escape');
       await tipOpacity('0','Escape does not hide the hovered sign-out label');
-      // R7 (V2c round 1): the hidden label takes no pointer input. A click where it was reaches the
-      // element under it, and the label stays hidden. Default actions are stopped so the fixture stays put.
-      const ux=(t.left+t.right)/2,uy=(t.top+t.bottom)/2;
-      const under=await page.evaluate(([x,y])=>{
-        const item=document.querySelector('.rd-header__toolbar-item--logout'),hit=document.elementFromPoint(x,y);
+      // R7 V2c (Stavba acd232d and 0bee3d1, one test): the dismissed label and its bridge take no pointer.
+      // elementFromPoint in the middle of the label is not the sign-out item (a synthetic target if nothing
+      // lies there), nor is it the label at its bridge; a click there reaches exactly that element, not the
+      // item. Default actions are stopped so the fixture stays put. The label stays hidden after the click
+      // and while the pointer stays in its area with focus elsewhere; the pointer leaving ends the dismissal.
+      const host='.rd-header__toolbar-item--logout';
+      const hidden=()=>page.evaluate(h=>getComputedStyle(document.querySelector('.nx-logout-tip')).opacity==='0' &&
+        document.querySelector(h).hasAttribute('data-tip-dismissed'),host);
+      const dismissedNow=()=>page.evaluate(h=>document.querySelector(h).hasAttribute('data-tip-dismissed'),host);
+      const x=(t.left+t.right)/2,y=(t.top+t.bottom)/2;
+      const under=await page.evaluate(([h,x,y,by])=>{
+        const item=document.querySelector(h),tip=item.querySelector('.nx-logout-tip');
+        const name=el=>el?el.tagName+(el.id?'#'+el.id:'')+(typeof el.className==='string'&&el.className?'.'+el.className.split(' ')[0]:''):'none';
+        const bridge=document.elementFromPoint(x,by);
+        let el=document.elementFromPoint(x,y),synthetic=false;
+        if(!el){el=document.createElement('div');el.id='nx-synthetic-target';synthetic=true;
+          el.style.cssText=`position:fixed;left:${x-4}px;top:${y-4}px;width:8px;height:8px;z-index:1`;document.body.append(el);
+          el=document.elementFromPoint(x,y)||el;}
         const stop=ev=>{ev.preventDefault();ev.stopImmediatePropagation();};
-        window.__nxUnder={hit,got:null};
-        for(const type of ['pointerdown','mousedown','pointerup','mouseup'])window.addEventListener(type,stop,{capture:true,once:true});
-        window.addEventListener('click',ev=>{window.__nxUnder.got=ev.target;stop(ev);},{capture:true,once:true});
-        return {inItem:!!hit && item.contains(hit),hit:hit?hit.tagName+(hit.className?'.'+String(hit.className).split(' ')[0]:''):null};
-      },[ux,uy]);
-      check(!under.inItem,`Escape: the hidden sign-out label still catches the pointer (${under.hit})`);
-      await page.mouse.click(ux,uy);
+        window.__nxUnder={hit:el,got:null};
+        for(const type of ['pointerdown','mousedown','pointerup','mouseup'])addEventListener(type,stop,{capture:true,once:true});
+        addEventListener('click',ev=>{window.__nxUnder.got=ev.target;stop(ev);},{capture:true,once:true});
+        return {inItem:item.contains(el),inTip:tip.contains(el),bridgeInTip:!!bridge && tip.contains(bridge),synthetic,what:name(el),bridge:name(bridge)};
+      },[host,x,y,t.top-1]);
+      check(!under.inItem && !under.inTip,`Escape: the hidden sign-out label still catches the pointer (${under.what})`);
+      check(!under.bridgeInTip,`Escape: the bridge of the hidden sign-out label still catches the pointer (${under.bridge})`);
+      await page.mouse.click(x,y);
       await frames();
-      const reached=await page.evaluate(()=>{const u=window.__nxUnder,item=document.querySelector('.rd-header__toolbar-item--logout');
-        delete window.__nxUnder;return !!u.got && u.got===u.hit && !item.contains(u.got);});
-      check(reached,`Escape: a click on the hidden sign-out label did not reach the element under it (${under.hit})`);
+      const reached=await page.evaluate(h=>{const u=window.__nxUnder,item=document.querySelector(h);
+        document.querySelector('#nx-synthetic-target')?.remove();delete window.__nxUnder;
+        return {ok:!!u.got && u.got===u.hit && !item.contains(u.got),what:u.got?u.got.tagName+(u.got.id?'#'+u.got.id:''):'none'};},host);
+      check(reached.ok,`Escape: a click on the hidden sign-out label did not reach the element under it (${under.what}, got ${reached.what})`);
       await frames();await page.waitForTimeout(80);
-      check(!(await tip()).shown,'Escape: the sign-out label came back after the click under it');
+      check(!(await tip()).shown && await hidden(),'Escape: the sign-out label came back after the click under it');
+      await page.evaluate(h=>{if(document.querySelector(h).contains(document.activeElement))document.activeElement.blur();},host);
+      await page.mouse.move(x+2,y+1);
+      await frames();await page.waitForTimeout(60);
+      check(await hidden(),'dismissed: sign-out label came back with the pointer in its area and focus outside');
+      await page.mouse.move(width/2,height/2,{steps:4});
+      await until(page,h=>!document.querySelector(h).hasAttribute('data-tip-dismissed'),host,
+        'dismissed: dismissal not cleared after the pointer left with focus outside');
+      // Leaving the window (pointerout with no relatedTarget) forgets the pointer position: with focus
+      // elsewhere it ends the dismissal; with focus on sign out it waits for focus to leave. A pointerout
+      // inside the page (a relatedTarget) does not end it.
+      const leaveWindow=related=>page.evaluate(([h,related])=>document.querySelector(h).querySelector('#nx-logout').dispatchEvent(
+        new PointerEvent('pointerout',{bubbles:true,composed:true,pointerType:'mouse',relatedTarget:related?document.body:null})),[host,related]);
+      for(const focused of [false,true]){
+        await page.mouse.move(iconBox.x+iconBox.width/2,iconBox.y+iconBox.height/2);
+        await tipOpacity('1',`window exit${focused?' with focus':''}: sign-out label not shown on hover`);
+        if(focused)await signOut.focus();
+        await page.keyboard.press('Escape');
+        await tipOpacity('0',`window exit${focused?' with focus':''}: Escape does not hide the sign-out label`);
+        await leaveWindow(true);
+        await frames();
+        check(await dismissedNow(),`window exit${focused?' with focus':''}: a pointerout inside the page ended the dismissal`);
+        await leaveWindow(false);
+        await frames();
+        if(focused){
+          check(await dismissedNow(),'window exit with focus: leaving the window ended the dismissal while sign out has focus');
+          await signOut.evaluate(b=>b.blur());
+        }
+        await until(page,h=>!document.querySelector(h).hasAttribute('data-tip-dismissed'),host,
+          `window exit${focused?' with focus':''}: dismissal not cleared after the pointer left the window${focused?' and focus left':''}`);
+      }
       await page.mouse.move(width/2,height/2);
       await tipOpacity('0','label stays after the pointer left');
       await page.mouse.move(iconBox.x+iconBox.width/2,iconBox.y+iconBox.height/2);
