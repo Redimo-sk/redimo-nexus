@@ -582,5 +582,6 @@
   "Nové okno terminálu": "新建终端窗口",
   "Ukončiť vybrané okno terminálu": "关闭所选终端窗口",
   "Počet otvorených terminálov dosiahol limit.": "已达到打开终端的数量上限。",
-  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "无法确认窗口是否已关闭。请重试。"
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "无法确认窗口是否已关闭。请重试。",
+  "Premenovať okno terminálu": "重命名终端窗口"
 }

@@ -23,6 +23,7 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
 import lan_tls
+import nexus
 import terminal_access as term
 from test_direct_browser_pam import Marionette
 
@@ -95,7 +96,10 @@ def test(args, tmp):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a):pass
         def respond(self,status,body,mime="application/json"):
-            self.send_response(status);self.send_header("Content-Length",str(len(body)));self.send_header("Content-Type",mime);self.end_headers();self.wfile.write(body)
+            self.send_response(status);self.send_header("Content-Length",str(len(body)));self.send_header("Content-Type",mime)
+            if workspace and self.path=="/" and self.local_host():
+                self.send_header("Content-Security-Policy",nexus.console_csp(self.server.terminal_origin))
+            self.end_headers();self.wfile.write(body)
         def terminal_request(self,parent,origin):
             # Paths and HTTP results only, no query, cookie, proof, password or bytes.
             if self.path==term.WS:
@@ -188,10 +192,13 @@ class ChromeDriver(Marionette):
             return value
         routes={"Navigate":("POST","/url"),"FindElement":("POST","/element"),"ExecuteScript":("POST","/execute/sync"),
                 "SwitchToFrame":("POST","/frame"),"GetWindowHandle":("GET","/window"),"NewWindow":("POST","/window/new"),
-                "SwitchToWindow":("POST","/window"),"TakeScreenshot":("GET","/screenshot")}
+            "SwitchToWindow":("POST","/window"),"TakeScreenshot":("GET","/screenshot")}
+        if command=="Click":
+            return self.request("POST","/element/"+params["id"]+"/click",{})
         if command=="ElementSendKeys":
-            method,path="POST","/element/"+params["id"]+"/value"
-            params={"text":params["text"]}
+            method,path="POST","/actions"
+            keys=[{"type":kind,"value":char} for char in params["text"] for kind in ("keyDown","keyUp")]
+            params={"actions":[{"type":"key","id":"fixture-keyboard","actions":keys}]}
         else:method,path=routes[command]
         result=self.request(method,path,params if method=="POST" else None)
         return result if command=="NewWindow" else {"value":result}
@@ -224,11 +231,11 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
         else:raise TimeoutError("Firefox control")
         with sock:
             sock.settimeout(35)
-            m=ChromeDriver(args.chrome/"chrome-headless-shell-linux64/chrome-headless-shell",profile) if args.chrome else Marionette(sock)
+            m=ChromeDriver(args.chrome/"chrome-linux64/chrome",profile) if args.chrome else Marionette(sock)
             m.call("WebDriver:NewSession",{"capabilities":{"alwaysMatch":{"acceptInsecureCerts":False}}})
             if args.workspace:
                 m.call("WebDriver:Navigate",{"url":BASE+"/qa-blank"})
-                m.js("sessionStorage.access=arguments[0];sessionStorage.setItem('nx-browser-session','1')",owner)
+                m.js("localStorage.setItem('redimo-theme','dark');sessionStorage.access=arguments[0];sessionStorage.setItem('nx-browser-session','1')",owner)
                 m.call("WebDriver:Navigate",{"url":BASE+"/"})
                 try:
                     m.wait("document.querySelector('#nx-term-pane-1 iframe')")
@@ -255,6 +262,9 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
                 time.sleep(.1)
             assert "WS accepted" in (tmp/"counts").read_text(),"no WS upgrade"
             def type_shell(text):
+                if args.chrome:
+                    screen=m.call("WebDriver:FindElement",{"using":"css selector","value":".xterm"})["value"]
+                    m.call("WebDriver:Click",{"id":next(iter(screen.values()))})
                 elem=m.call("WebDriver:FindElement",{"using":"css selector","value":"textarea.xterm-helper-textarea"})["value"]
                 ident=next(iter(elem.values()))
                 m.js("document.querySelector('textarea.xterm-helper-textarea').focus()")
@@ -262,6 +272,14 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             marker="nexus-qa-"+secrets.token_hex(6)
             result=guest/"home"/USER/marker
             time.sleep(2)
+            if args.workspace:
+                m.call("WebDriver:SwitchToFrame",{"id":None})
+                shown=m.js("return !document.querySelector('#nx-terminal').hidden")
+                if not shown:
+                    print("fixture opening shell after workspace initialization",flush=True)
+                    m.js("document.querySelector('.nx-terminal-tab').click()")
+                m.wait("!document.querySelector('#nx-terminal').hidden")
+                m.call("WebDriver:SwitchToFrame",{"id":0})
             type_shell(f"cd /tmp; QA_NEXUS=retained; echo $$ > ~/{marker}; whoami; hostname")
             for attempt in range(50):
                 if result.exists():break
@@ -279,8 +297,12 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             print("PASS actual",("Chrome" if args.chrome else "Firefox"),"isolated TLS origins, partitioned cookie, independent Ubuntu PAM denied wrong password, accepted owner, visible Cockpit PTY.",flush=True)
             m.call("WebDriver:SwitchToFrame",{"id":None})
             assert m.js("return sessionStorage.access===arguments[0]",owner)
-            m.js("document.querySelector('.nx-terminal-head button').click()" if args.workspace else "document.querySelector('iframe').hidden=true")
-            assert m.js("return document.querySelector('iframe').getClientRects().length===0")
+            m.js("document.querySelector('.nx-terminal-tab').click()" if args.workspace else "document.querySelector('iframe').hidden=true")
+            m.wait("document.querySelector('iframe').getClientRects().length===0")
+            if args.screenshot and args.workspace:
+                time.sleep(.4)
+                data=m.call("WebDriver:TakeScreenshot",{})["value"]
+                args.screenshot.with_name(args.screenshot.stem+"-hidden.png").write_bytes(base64.b64decode(data,validate=True))
             time.sleep(2.5)
             assert result.read_text().splitlines()==[str(pid),"done"]
             m.js("document.querySelector('.nx-terminal-tab').click()" if args.workspace else "document.querySelector('iframe').hidden=false")
@@ -302,7 +324,7 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             m.call("WebDriver:SwitchToFrame",{"id":1})
             m.wait("document.querySelector('textarea.xterm-helper-textarea')")
             time.sleep(2)
-            type_shell(f"echo $$:$PWD > ~/{marker}; whoami; hostname")
+            type_shell(f"echo $$:$PWD > ~/{marker}; clear; pwd; whoami")
             for attempt in range(60):
                 if result.exists():break
                 time.sleep(.1)
@@ -315,15 +337,39 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             result.unlink()
             m.call("WebDriver:SwitchToFrame",{"id":None})
             if args.workspace:
-                m.js("document.querySelector('#nx-terminal [role=tab]').click();document.querySelector('.nx-terminal-toolbar button[aria-label=\"Ukončiť vybrané okno terminálu\"]').click()")
+                m.wait("Array.from(document.querySelectorAll('#nx-terminal [role=tab]')).every(t=>t.title.length>0)")
+                # Rename the active second tab through the normal owner control.
+                m.js("""document.querySelector('.nx-terminal-toolbar button[aria-label="Premenovať okno terminálu"]').click();
+                    const edit=document.querySelector('.nx-terminal-name');edit.value='Kontrola servera';
+                    edit.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));""")
+                assert m.js("return document.querySelector('#nx-terminal [aria-selected=true]').title")== "Kontrola servera"
+            if args.screenshot:
+                data=m.call("WebDriver:TakeScreenshot",{"full":False})["value"]
+                tabs=args.screenshot.with_name(args.screenshot.stem+"-tabs.png")
+                tabs.write_bytes(base64.b64decode(data,validate=True))
+                if args.chrome and args.workspace:
+                    old_bounds=m.request("GET","/window/rect")
+                    m.request("POST","/window/rect",{"width":320,"height":800})
+                    time.sleep(.5)
+                    m.call("WebDriver:SwitchToFrame",{"id":1})
+                    print("Narrow terminal content width and toolbar count",m.js("return [innerWidth,document.querySelector('.terminal-group')?.getClientRects().length]"),flush=True)
+                    m.call("WebDriver:SwitchToFrame",{"id":None})
+                    image=m.call("WebDriver:TakeScreenshot",{})["value"]
+                    args.screenshot.with_name(args.screenshot.stem+"-mobile.png").write_bytes(base64.b64decode(image,validate=True))
+                    m.request("POST","/window/rect",old_bounds)
+            if args.workspace:
+                m.js("document.querySelector('#nx-term-tab-1').click()")
+                assert m.js("return document.querySelector('#nx-term-tab-1').getAttribute('aria-selected')==='true' && document.querySelector('#nx-term-tab-2').getAttribute('aria-selected')==='false'")
+                m.js("document.querySelector('.nx-terminal-toolbar button[aria-label=\"Ukončiť vybrané okno terminálu\"]').click()")
             else:
                 m.js("document.getElementById('close').click()")
             m.wait("document.querySelectorAll('iframe').length===1")
+            if args.workspace: assert m.js("return !document.querySelector('#nx-term-pane-1') && !!document.querySelector('#nx-term-pane-2')")
             for attempt in range(220):
                 if not procpath.exists():break
                 time.sleep(.1)
             if procpath.exists():
-                print("post-close PTY metadata",pid,(procpath/"comm").read_text().strip(),(procpath/"stat").read_text().split(") ",1)[1][:20],flush=True)
+                print("post-close PTY metadata; second PID alive",proc2.exists(),pid,(procpath/"comm").read_text().strip(),(procpath/"stat").read_text().split(") ",1)[1][:20],flush=True)
             assert not procpath.exists(),"first window shell survived close"
             assert proc2.exists()
             m.call("WebDriver:SwitchToFrame",{"id":0})
@@ -350,6 +396,7 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             assert pid3!=pid2 and (guest/"proc"/pid3).exists()
             m.call("WebDriver:SwitchToWindow",{"handle":previous})
             m.js("fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':sessionStorage.access}})")
+            if args.workspace: assert m.js("return !document.querySelector('#nx-term-pane-1') && !!document.querySelector('#nx-term-pane-2')")
             for attempt in range(220):
                 if not proc2.exists():break
                 time.sleep(.1)

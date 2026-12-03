@@ -357,27 +357,28 @@ function endOwnerTerminal(){
 }
 function createOwnerTerminal(session){
   const host=document.body;
-  const trigger=button(host,'',()=>open(trigger));
-  trigger.className='nx-terminal-tab';
-  add(trigger,'span','Terminál Ubuntu').className='rd-kristal';
+  function icon(parent,glyph,label,fn){
+    const b=button(parent,'',fn);
+    b.className='nx-terminal-icon';b.setAttribute('aria-label',label);b.title=label;
+    add(b,'span',glyph).setAttribute('aria-hidden','true');
+    return b;
+  }
+  const trigger=icon(host,'❯','Terminál Ubuntu',()=>panel.hidden?open(trigger):hide(true));
+  trigger.classList.add('nx-terminal-tab');
   trigger.setAttribute('aria-expanded','false');
   trigger.setAttribute('aria-controls','nx-terminal');
   const panel=add(host,'div');
   panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;
-  panel.setAttribute('role','region');panel.setAttribute('aria-labelledby','nx-terminal-title');
-  const row=add(panel,'div');row.className='nx-terminal-head';
-  addStudioHeading(row,'h3','Terminál Ubuntu').id='nx-terminal-title';
-  const dismiss=button(row,'Skryť terminál',()=>hide(true));
+  panel.setAttribute('role','region');panel.setAttribute('aria-label','Terminál Ubuntu');
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
   const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
   tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Terminál Ubuntu');
-  const plus=button(toolbar,'+',()=>createWindow(true));
-  plus.setAttribute('aria-label','Nové okno terminálu');plus.title='Nové okno terminálu';
-  const minus=button(toolbar,'×',()=>closeWindow(selected));
-  minus.setAttribute('aria-label','Ukončiť vybrané okno terminálu');minus.title='Ukončiť vybrané okno terminálu';
+  const plus=icon(toolbar,'+','Nové okno terminálu',()=>createWindow(true));
+  const rename=icon(toolbar,'✎','Premenovať okno terminálu',()=>editName(selected));
+  const minus=icon(toolbar,'×','Ukončiť vybrané okno terminálu',()=>closeWindow(selected));
   const life=new AbortController();
   const events={signal:life.signal};
-  let chat,threadId,opener,loginHint,visited=false,scrollBefore,selected,number=0,issued=false;
+  let chat,threadId,opener,editing,scrollBefore,selected,number=0,issued=false;
   const windows=[];
   const valid=()=>!life.signal.aborted && token===session;
   const unlocked=()=>valid() && !host.hasAttribute('data-risk-pending');
@@ -386,15 +387,58 @@ function createOwnerTerminal(session){
       redirect:'error',headers:{'X-Nexus-Key':session,'Content-Type':'application/json'},
       body:JSON.stringify(windowId?{window:windowId}:{})}));
   }
+  function safeTitle(value){
+    return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'').trim()].slice(0,80).join('');
+  }
+  function revealTab(node){
+    if(panel.hidden || node.hidden)return;
+    const strip=tabs.getBoundingClientRect(), rect=node.getBoundingClientRect();
+    const delta=rect.left<strip.left?rect.left-strip.left:Math.max(0,rect.right-strip.right);
+    if(delta)tabs.scrollBy({left:delta,behavior:'instant'});
+  }
+  function paintName(w){
+    const title=w.manual || w.osTitle;
+    w.label.textContent=title || '';
+    w.tab.setAttribute('aria-labelledby',title?w.label.id:w.fallback.id);
+    w.tab.title=title || '';
+    if(w===selected)revealTab(w.tab);
+  }
+  function finishName(save){
+    if(!editing)return;
+    const {w,input}=editing;editing=null;
+    if(save)w.manual=safeTitle(input.value);
+    input.remove();w.tab.hidden=false;paintName(w);
+  }
+  function editName(w){
+    if(!w)return;
+    finishName(false);
+    const input=document.createElement('input');input.type='text';input.maxLength=160;
+    input.enterKeyHint='done';input.className='nx-terminal-name';input.setAttribute('aria-label','Premenovať okno terminálu');
+    input.value=w.manual || w.osTitle || '';
+    w.tab.before(input);w.tab.hidden=true;editing={w,input};
+    input.onkeydown=e=>{
+      if(e.key==='Enter'||e.key==='Escape'){
+        e.preventDefault();e.stopPropagation();finishName(e.key==='Enter');w.tab.focus();
+      }
+    };
+    input.onblur=()=>{if(editing?.input===input)finishName(true);};
+    input.focus({preventScroll:true});input.select();revealTab(input);
+  }
+  window.addEventListener('message',event=>{
+    if(!valid() || event.data?.type!=='nexus-terminal-title' || typeof event.data.title!=='string')return;
+    const w=windows.find(item=>item.origin===event.origin && item.frame && item.frame.contentWindow===event.source);
+    if(w){w.osTitle=safeTitle(event.data.title.slice(0,1024));paintName(w);}
+  },events);
   function selectWindow(window,focus=false){
-    selected=window;
+    finishName(false);selected=window;
     for(const entry of windows){
       const on=entry===selected;
       entry.view.hidden=!on;entry.tab.tabIndex=on?0:-1;
       entry.tab.setAttribute('aria-selected',String(on));
     }
-    plus.disabled=windows.length>=6;minus.disabled=!window;
-    if(focus)(window?.tab || plus).focus();
+    plus.disabled=windows.length>=6;minus.disabled=rename.disabled=!window;
+    if(focus)(window?.tab || plus).focus({preventScroll:true});
+    if(window)revealTab(window.tab);
   }
   async function closeWindow(window){
     if(!window || window.closing)return;
@@ -421,18 +465,23 @@ function createOwnerTerminal(session){
     if(windows.length>=6 || !unlocked())return;
     const seq=++number;
     const tab=button(tabs,'',()=>selectWindow(window,true));
-    add(tab,'span','Terminál');tab.append(document.createTextNode(' '+seq));
+    const glyph=add(tab,'span','❯_');glyph.setAttribute('aria-hidden','true');
+    const label=add(tab,'span');label.id='nx-term-label-'+seq;label.dataset.userContent='';
+    const fallback=add(tab,'span');fallback.className='sr-only';fallback.id='nx-term-a11y-'+seq;
+    add(fallback,'span','Terminál');fallback.append(document.createTextNode(' '+seq));
     tab.id='nx-term-tab-'+seq;tab.setAttribute('role','tab');
     const view=add(panel,'div');view.className='nx-terminal-view';
     view.id='nx-term-pane-'+seq;view.setAttribute('role','tabpanel');view.setAttribute('aria-labelledby',tab.id);
     tab.setAttribute('aria-controls',view.id);
     const status=add(view,'p');status.setAttribute('role','status');
-    const window={tab,view,status,frame:null,id:null,pending:false};
+    const window={tab,view,status,frame:null,id:null,pending:false,label,fallback,manual:'',osTitle:''};
+    paintName(window);
     windows.push(window);selectWindow(window,focus);
     tab.onkeydown=event=>{
       const i=windows.indexOf(window),n=windows.length;
       const next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
       if(next!==undefined){event.preventDefault();selectWindow(windows[next],true);}
+      if(event.key==='F2'){event.preventDefault();editName(window);}
       if(event.key==='Delete'){event.preventDefault();closeWindow(window);}
     };
     prepare(window);
@@ -487,7 +536,7 @@ function createOwnerTerminal(session){
       proof.type='hidden';proof.name='proof';proof.value=result.proof;
       handoff.append(proof);panel.append(handoff);
       try{handoff.submit();}finally{handoff.remove();}
-      status.textContent='Ak si Cockpit vyžiada prihlásenie, použi svoj osobný účet Ubuntu.';
+      status.textContent='';
     }catch(error){
       if(live()){
         window.frame?.remove();window.frame=null;
@@ -498,36 +547,58 @@ function createOwnerTerminal(session){
     }finally{window.pending=false;if(valid())sync();}
   }
   function position(){
-    if(panel.hidden || !chat?.isConnected)return;
-    const rect=chat.getBoundingClientRect();
+    if(!chat?.isConnected)return;
+    const mobile=innerWidth<=720;
     const view=chat.closest('.nx-scroll').getBoundingClientRect();
-    const top=Math.max(rect.top,view.top), bottom=Math.min(rect.bottom,view.bottom);
-    if(bottom<=top){hide(false);return;}
-    Object.assign(panel.style,{top:top+'px',left:rect.left+'px',width:rect.width+'px',height:(bottom-top)+'px'});
+    const top=view.top,bottom=view.bottom;
+    if(!panel.hidden){
+      const left=mobile?0:chat.getBoundingClientRect().left;
+      Object.assign(panel.style,{top:top+'px',left:left+'px',right:'0px',height:(bottom-top)+'px'});
+      if(!mobile){
+        trigger.style.left=Math.max(0,left-44)+'px';
+        trigger.style.top=((top+bottom)/2)+'px';
+        return;
+      }
+    }
+    trigger.style.removeProperty('left');trigger.style.removeProperty('top');
+    if(trigger.hidden)return;
+    const edge=trigger.getBoundingClientRect();
+    const occupied=[...document.querySelectorAll('.nx-scene-rail button[aria-pressed]')]
+      .map(node=>node.getBoundingClientRect())
+      .filter(box=>box.width && box.height && box.right>edge.left && box.left<edge.right);
+    if(occupied.some(box=>box.top<edge.bottom+3 && box.bottom>edge.top-3)){
+      const firstTop=Math.min(...occupied.map(box=>box.top));
+      trigger.style.top=Math.max(top+edge.height/2,firstTop-4-edge.height/2)+'px';
+    }
   }
   function hide(restore){
+    finishName(false);
     trigger.hidden=!chat?.isConnected || !unlocked();
+    trigger.style.removeProperty('left');trigger.style.removeProperty('top');
     if(!panel.hidden){
-      panel.hidden=true;
+      panel.hidden=true;panel.inert=true;
       if(chat)chat.inert=false;
-      if(restore && opener?.isConnected){
-        opener.focus({preventScroll:true});
+      if(restore && chat?.isConnected){
+        (opener?.isConnected?opener:trigger).focus({preventScroll:true});
         if(scrollBefore!==undefined)chat.closest('.nx-scroll').scrollTop=scrollBefore;
       }
     }
     trigger.setAttribute('aria-expanded','false');
+    trigger.setAttribute('aria-label','Terminál Ubuntu');trigger.title='Terminál Ubuntu';
+    position();
   }
   function open(source){
     if(!chat?.isConnected || !unlocked())return;
-    if(!panel.hidden){dismiss.focus();return;}
+    if(!panel.hidden){trigger.focus();return;}
     opener=source || trigger;
-    if(selected?.frame){visited=true;if(loginHint)loginHint.hidden=true;}
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
     chat.scrollIntoView({block:'nearest'});
-    panel.hidden=false;trigger.hidden=true;trigger.setAttribute('aria-expanded','true');
+    panel.hidden=false;panel.inert=false;trigger.hidden=false;trigger.setAttribute('aria-expanded','true');
     position();
     if(panel.hidden)return;
-    chat.inert=true;dismiss.focus({preventScroll:true});
+    chat.inert=true;trigger.setAttribute('aria-label','Skryť terminál');trigger.title='Skryť terminál';
+    (selected?.tab || plus).focus({preventScroll:true});
+    if(selected)revealTab(selected.tab);
     prepare(selected);
   }
   const size=new ResizeObserver(position);
@@ -537,17 +608,16 @@ function createOwnerTerminal(session){
     const isChat=db.item.some(item=>item.id===id && item.kind==='chat');
     const current=isChat?(pane.querySelector('.first-conversation') || pane):null;
     if(current!==chat || threadId!==id){
-      hide(false);size.disconnect();loginHint?.remove();loginHint=null;chat=current;threadId=id;
-      if(chat){size.observe(chat);size.observe(chat.closest('.nx-scroll'));}
+      const reopen=!panel.hidden && !!current && threadId===id;
+      if(!reopen)hide(false);
+      if(chat)chat.inert=false;
+      size.disconnect();chat=current;threadId=id;
+      if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));}
     }
-    if(loginHint && !windows.length){loginHint.remove();loginHint=null;}
-    if(chat && selected?.frame && !visited && !loginHint){
-      loginHint=button(chat,'Overiť prihlásenie v termináli Ubuntu',()=>open(trigger));
-      chat.querySelector('h2')?.after(loginHint);
-    }
-    trigger.hidden=!chat || !panel.hidden;
+    trigger.hidden=!chat;
     position();
   }
+  trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)hide(true);});
   panel.addEventListener('keydown',event=>{
     if(event.key==='Escape'){event.preventDefault();hide(true);}
   });

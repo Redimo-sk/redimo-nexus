@@ -582,5 +582,6 @@
   "Nové okno terminálu": "نافذة طرفية جديدة",
   "Ukončiť vybrané okno terminálu": "إنهاء نافذة الطرفية المحددة",
   "Počet otvorených terminálov dosiahol limit.": "تم بلوغ الحد الأقصى لنوافذ الطرفية المفتوحة.",
-  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "تعذّر تأكيد إنهاء النافذة. حاول مجددًا."
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "تعذّر تأكيد إنهاء النافذة. حاول مجددًا.",
+  "Premenovať okno terminálu": "إعادة تسمية نافذة الطرفية"
 }

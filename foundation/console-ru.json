@@ -582,5 +582,6 @@
   "Nové okno terminálu": "Новое окно терминала",
   "Ukončiť vybrané okno terminálu": "Завершить выбранное окно терминала",
   "Počet otvorených terminálov dosiahol limit.": "Достигнут предел открытых терминалов.",
-  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Не удалось подтвердить закрытие окна. Попробуйте снова."
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Не удалось подтвердить закрытие окна. Попробуйте снова.",
+  "Premenovať okno terminálu": "Переименовать окно терминала"
 }

@@ -70,6 +70,21 @@ def cookies(headers):
             result[key]=value
     return result
 
+
+def pam_is_active(pam):
+    """Check the official session before mounting a new terminal on an old cookie."""
+    with socket.socket(socket.AF_UNIX) as upstream:
+        upstream.settimeout(3)
+        upstream.connect(str(SOCKET))
+        conn=http.client.HTTPConnection("localhost")
+        conn.sock=upstream
+        conn.request("GET",LOGIN,headers={"Host":"localhost","Origin":"http://localhost",
+                     "Cookie":COCKPIT_COOKIE+"="+pam})
+        with conn.getresponse() as response:
+            if response.status not in (200,401,403):
+                raise OSError("Cannot check local PAM session")
+            return response.status==200
+
 class Window:
     def __init__(self,proof,now):
         self.id=secrets.token_hex(8)
@@ -263,7 +278,7 @@ class Terminal:
                     return h.respond(403,b"{}")
             path=PREFIX+route[2]
         if path==LOGIN:
-            return self.login(h,lease,pam if approved else "")
+            return self.login(h,lease,w,pam if approved else "")
         if path==WS and approved:
             return self.websocket(h,lease,w,pam,origin)
         try:
@@ -272,6 +287,11 @@ class Terminal:
                 return self.asset(h,secure_file(name,RELEASE),
                                   "text/css" if name.endswith(".css") else "text/javascript",parent,origin)
             if path==FRAME:
+                if approved and not pam_is_active(pam):
+                    with self.lock:
+                        if lease.pam==sha(pam):
+                            lease.pam=None
+                    approved=False
                 name="systemd/terminal.html" if approved else "static/login.html"
                 body=secure_file(name)
                 if not approved:
@@ -293,7 +313,7 @@ class Terminal:
             match=re.fullmatch(r"/cockpit(?:\+nexus)?/static/fonts/(RedHat(?:Text|Mono|Display)-(?:Bold|Black|Medium|Regular|Italic|BoldItalic|BlackItalic|MediumItalic)\.woff2)",path)
             if match:
                 return self.asset(h,secure_file("static/fonts/"+match[1]),"font/woff2",parent,origin)
-        except (OSError,ValueError):
+        except (OSError,ValueError,http.client.HTTPException):
             return h.respond(503,b"{}")
         return h.respond(404,b"{}")
 
@@ -310,7 +330,7 @@ class Terminal:
         h.end_headers()
         h.wfile.write(body)
 
-    def login(self,h,lease,pam):
+    def login(self,h,lease,w,pam):
         auth=one(h.headers,"Authorization")
         if len(auth)>4096 or (auth and not auth.startswith(("Basic ","X-Conversation "))):
             return h.respond(403,b"{}")
@@ -339,8 +359,10 @@ class Terminal:
                         issued=first.split("=",1)[1]
                 if issued and not re.fullmatch(r"[a-zA-Z0-9_+=/.-]{1,2048}",issued):
                     return h.respond(502,b"{}")
+                if not self.validate(lease):
+                    return h.respond(403,b"{}")
                 with self.lock:
-                    if self.leases.get(lease.owner) is not lease:
+                    if self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w:
                         return h.respond(403,b"{}")
                     if issued and response.status==200:
                         lease.pam=sha(issued)
@@ -410,6 +432,63 @@ class Terminal:
                 h.close_connection=True
 
 
+class LocalControls:
+    """Check only Cockpit channel-zero metadata; terminal input/output bypasses JSON."""
+    def __init__(self):
+        self.inside=False
+        self.text=None
+
+    def event(self,event):
+        from wsproto.events import BytesMessage, TextMessage
+        if not isinstance(event,(BytesMessage,TextMessage)):
+            return event
+        if not self.inside:
+            if not event.data and not event.message_finished:
+                return None
+            if isinstance(event,BytesMessage) and event.data.startswith(b"\n"):
+                raise ValueError("Binary control")
+            self.text="" if isinstance(event,TextMessage) and event.data.startswith("\n") else None
+        self.inside=not event.message_finished
+        if self.text is None:
+            return event
+        self.text+=event.data
+        if len(self.text)>32768:
+            raise ValueError("Oversized control")
+        if self.inside:
+            return None
+        def unique(pairs):
+            obj=dict(pairs)
+            if len(obj)!=len(pairs):
+                raise ValueError("Ambiguous control")
+            return obj
+        op=json.loads(self.text[1:],object_pairs_hook=unique)
+        if not isinstance(op,dict) or not isinstance(op.get("command"),str):
+            raise ValueError("Invalid control")
+        if op.get("host","localhost")!="localhost":
+            raise ValueError("Nonlocal destination")
+        if op["command"]=="open":
+            payload=op.get("payload")
+            if payload=="stream":
+                if not isinstance(op.get("spawn"),list) or not op["spawn"]:
+                    raise ValueError("Only a local program stream is supported")
+            elif payload!="dbus-json3":
+                raise ValueError("Unsupported terminal channel")
+            if any(k in op for k in ("address","port","unix","user","host-key")):
+                raise ValueError("Alternative transport is unavailable")
+        if op["command"] in ("options","open") and "window" in op:
+            # An offscreen xterm can report a negative geometry while resizing.
+            # Ubuntu Cockpit 314 packs it as unsigned short; an exception there
+            # prevents subsequent channel controls, including close, from running.
+            size=op["window"]
+            if not isinstance(size,dict) or not all(type(size.get(k)) is int and
+                    1<=size[k]<=65535 for k in ("rows","cols")):
+                del op["window"]
+                self.text="\n"+json.dumps(op,separators=(",",":"))
+        result=TextMessage(data=self.text)
+        self.text=None
+        return result
+
+
 def pump(h,remote,window,authorized,logout,initial):
     """Bridge only the negotiated cockpit1 socket and emit an RFC 6455 close on revocation."""
     from wsproto.connection import Connection, ConnectionType, ConnectionState
@@ -418,6 +497,7 @@ def pump(h,remote,window,authorized,logout,initial):
     client=h.connection
     client.settimeout(3)
     protocol={client:Connection(ConnectionType.SERVER),remote:Connection(ConnectionType.CLIENT)}
+    local=LocalControls()
     def transfer(sock,buf):
         other=remote if sock is client else client
         protocol[sock].receive_data(buf)
@@ -426,6 +506,13 @@ def pump(h,remote,window,authorized,logout,initial):
                 return False
             if window.stopped.is_set():
                 return False
+            if sock is client:
+                try:
+                    event=local.event(event)
+                except (ValueError,TypeError,RecursionError):
+                    return False
+                if event is None:
+                    continue
             other.sendall(protocol[other].send(event))
         return True
     try:

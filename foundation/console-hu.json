@@ -582,5 +582,6 @@
   "Nové okno terminálu": "Új terminálablak",
   "Ukončiť vybrané okno terminálu": "A kiválasztott terminálablak bezárása",
   "Počet otvorených terminálov dosiahol limit.": "Elérted a megnyitható terminálok számának korlátját.",
-  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Nem sikerült megerősíteni az ablak bezárását. Próbáld újra."
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Nem sikerült megerősíteni az ablak bezárását. Próbáld újra.",
+  "Premenovať okno terminálu": "Terminálablak átnevezése"
 }

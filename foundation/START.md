@@ -345,19 +345,19 @@ Ak počas prihlasovania vypadne spojenie, nechaj pôvodnú kartu otvorenú. Po n
 
 ### Terminál Ubuntu nad rozhovorom
 
-Po prihlásení do Nexusu a odsúhlasení rizika sa pripraví terminál tvojho servera. Ak Ubuntu vyžiada osobné overenie, dokonči ho v prihlasovacom okne terminálu. Po úspešnom overení zostane tvoj shell otvorený na pozadí. Kliknutím na kryštálovú záložku **Terminál Ubuntu** ho zobrazíš nad chatom. Príkazy `whoami` a `hostname` zobrazia tvoje používateľské meno a názov servera.
+Po prihlásení do Nexusu a odsúhlasení rizika sa pripraví prvé okno. Klikni na kryštálovú ikonu terminálu na pravom okraji rozhovoru. Ak si Ubuntu vyžiada prihlásenie, použi svoj osobný účet. Po prihlásení môžeš overiť meno svojho účtu príkazom `whoami` a meno servera príkazom `hostname`.
 
-V hornej lište panela klikni na **+** pre ďalšie terminálové okno. Každé má vlastný príkazový riadok a pracovný adresár na tom istom serveri. Kliknutím na názov okna sa medzi nimi prepínaš. Môžeš napríklad v jednom okne nechať pracovať Claude Code a v druhom sledovať priebeh inštalácie.
+**+** otvorí ďalšie okno na tom istom serveri. Kliknutím na kartu sa doň prepneš. Každé okno má vlastný pracovný adresár a bežiace príkazy. Jeho názov preberá Nexus z Ubuntu. **Ceruzka** umožňuje zadať vlastný názov. Potvrď ho klávesom Enter. Ak pole vyprázdniš a potvrdíš, karta bude znova používať názov z Ubuntu.
 
-Krížik **×** v lište terminálu ukončí jeho shell. Pred kliknutím ulož rozpracovanú prácu v tomto okne. Ostatné terminály môžu pokračovať. Ak ukončíš aj posledné okno, ďalšie otvoríš tlačidlom **+**.
+**Šípka na okraji panela** zasunie terminál a vráti ťa k rozpísanej správe. Pri ďalšom otvorení nájdeš tie isté okná aj rozbehnuté príkazy. **×** ukončí vybrané okno. Pred jeho ukončením ulož svoju prácu. Keď zavrieš posledné okno, ďalšie môžeš otvoriť cez **+**.
 
-Tlačidlom **Skryť terminál** sa vrátiš k rozpísanej správe. Pri ďalšom otvorení nájdeš ten istý adresár, obsah obrazovky aj bežiaci príkaz. Príkazy majú práva tvojho účtu Ubuntu a môžu meniť súbory na serveri. Pred odhlásením z Nexusu ulož rozpracovanú prácu. Odhlásenie alebo vypršanie prístupu ukončí spojenie s terminálom. Skrytie panela alebo prechod do inej agendy v tej istej karte zachová otvorené okná. Obnovenie celej stránky klávesom F5 alebo zatvorenie karty ich môže ukončiť.
+Odhlásenie z Nexusu alebo vypršanie prihlásenia ukončí terminály. Obnovenie celej stránky klávesom F5 alebo zatvorenie karty prehliadača môže tiež ukončiť bežiaci príkaz.
 
 Ak sa zobrazí hlásenie o nedostupnosti, môžeš v rozhovore ďalej pracovať. Na osobnú konzolu sa dostaneš aj priamo pri počítači, cez konzolu svojej VM alebo cez už nastavené SSH. Vo Windows môžeš zo svojho inštalačného balíka otvoriť **Open-ClaudeCode.vbs**, ak chceš pracovať s Claude Code cez svoje SSH pripojenie.
 
 **Jednorazová príprava servera.** Vo Windows pri inštalácii môžeš začiarknuť **Pripraviť terminál Ubuntu pre Nexus**. Ak ho ešte len inštaluješ z konzoly Ubuntu, zvoľ `bash instalovat.sh --with-terminal`. Na už nainštalovanom vydaní s touto funkciou môže správca spustiť `sudo bash /opt/redimo-nexus/current/install-cockpit-terminal.sh`. Tým pripraví Cockpit z balíkov Ubuntu pre vlastníka Nexusu. Príkazový riadok sa otvorí až pri prihlásení v paneli.
 
-Správca pripraví dve súkromné webové adresy smerujúce na ten istý server, jednu pre Nexus a druhú pre terminál. Certifikát musí obsahovať obe presné adresy a prehliadač mu musí dôverovať. K nastaveniu [vlastného HTTPS certifikátu](#prvy-vstup-cez-sukromnu-lan) doplní voľbu `--terminal-host MENO-TERMINALU`. Zástupný názov nahradí skutočným súkromným menom. Obe adresy používajú existujúci port 8443. Po aktivácii otvor Nexus cez jeho vlastnú HTTPS adresu a vyskúšaj záložku.
+Správca pripraví dve súkromné webové adresy na tom istom serveri, jednu pre Nexus a druhú pre terminál. Jednou z nich môže byť už používaná IP adresa. Certifikát musí platiť pre obe adresy a prehliadač mu musí dôverovať. K nastaveniu [vlastného HTTPS certifikátu](#prvy-vstup-cez-sukromnu-lan) doplní voľbu `--terminal-host MENO-TERMINALU`. Zástupný názov nahradí skutočným súkromným menom. Obe adresy používajú existujúci port 8443. Po aktivácii otvor Nexus cez jeho vlastnú HTTPS adresu a vyskúšaj záložku.
 
 ### Diktovanie a prílohy v prvom rozhovore
 

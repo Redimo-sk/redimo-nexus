@@ -582,5 +582,6 @@
   "Nové okno terminálu": "Nueva ventana de terminal",
   "Ukončiť vybrané okno terminálu": "Finalizar la ventana de terminal seleccionada",
   "Počet otvorených terminálov dosiahol limit.": "Se ha alcanzado el límite de terminales abiertos.",
-  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "No se pudo confirmar el cierre de la ventana. Vuelve a intentarlo."
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "No se pudo confirmar el cierre de la ventana. Vuelve a intentarlo.",
+  "Premenovať okno terminálu": "Cambiar el nombre de la ventana del terminal"
 }

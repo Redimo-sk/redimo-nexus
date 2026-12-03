@@ -227,13 +227,13 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await page.reload();
       await tab.waitFor();
       await tab.click();
-      const hide=panel.getByRole('button',{name:'Skryť terminál'});
+      const hide=page.getByRole('button',{name:'Skryť terminál'});
       await hide.click();
       resume();holdOpen=null;
       const frame=panel.locator('iframe');
       await frame.waitFor({state:'attached'});
       assert(!await panel.isVisible());
-      await page.getByRole('button',{name:'Overiť prihlásenie v termináli Ubuntu'}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Overiť prihlásenie v termináli Ubuntu'}).count(),0);
       await draft.fill('Draft 123');
       const logBefore=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       const initial=await frame.elementHandle();
@@ -243,19 +243,53 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const fixture=page.frameLocator('#nx-terminal iframe').getByRole('button');
       await fixture.waitFor();
       await fixture.evaluate(n=>{window.qaSession='same';window.qaTicks=0;setInterval(()=>window.qaTicks++,50);});
+      async function rail(label){
+        if(!process.argv.includes('--scene-rail'))return;
+        const measurement=await page.evaluate(()=>{
+          const stage=document.querySelector('.nx-stage').getBoundingClientRect();
+          const scroller=document.querySelector('.nx-scroll').getBoundingClientRect();
+          const controls=Array.from(document.querySelectorAll('.nx-scene-rail button[aria-pressed]')).map(b=>{
+            const r=b.getBoundingClientRect(), hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+            return {name:b.getAttribute('aria-label')||b.title,w:r.width,h:r.height,hit:b===hit||b.contains(hit)};
+          });
+          return {stage:stage.width,scroll:scroller.width,controls};
+        });
+        console.log(width,height,label,JSON.stringify(measurement));
+        assert(Math.abs(measurement.stage-measurement.scroll)<1);
+        assert(measurement.controls.length>=2 && measurement.controls.every(c=>c.hit && c.w>=44 && c.h>=44));
+      }
+      await rail('open');
       const content=await page.locator('.first-conversation').boundingBox(),box=await panel.boundingBox();
-      assert(box.x>=content.x-1 && box.x+box.width<=content.x+content.width+1);
+      assert.equal(Math.round(box.x+box.width),width);
+      if(width<=720){
+        const glass=await frame.boundingBox(),handle=await hide.boundingBox();
+        assert.equal(box.x,0);assert.equal(box.width,width);
+        assert(glass.width>=width-2);assert.equal(Math.round(handle.x+handle.width),width);
+        assert(await hide.evaluate(n=>{
+          const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+          return hit===n || n.contains(hit);
+        }));
+        console.log('Mobile drawer/iframe/handle pixels',box.width,glass.width,handle.width);
+      }
+      const middle=await page.locator('.nx-scroll').boundingBox();
+      assert.equal(Math.round(box.y+box.height),Math.round(middle.y+middle.height));
+      assert.equal(await panel.locator('h3:visible,p:visible').count(),0);
+      assert((await panel.evaluate(n=>parseFloat(getComputedStyle(n).transitionDuration)))<.001);
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      assert((await panel.evaluate(n=>parseFloat(getComputedStyle(n).transitionDuration)))>=.1);
+      await page.emulateMedia({reducedMotion:'reduce'});
       assert(box.width>250 && box.height>120);
       await fixture.press('Escape');
       assert(await frame.isVisible());
       await hide.click();
+      await rail('hidden');
       assert(await opener.evaluate(n=>n===document.activeElement));
       assert.equal(await draft.inputValue(),'Draft 123');
       assert.equal(await log.evaluate(n=>n.scrollTop),logBefore);
       const tabBox=await tab.boundingBox();
       assert(tabBox.width>=44 && tabBox.height>=44);
-      assert.equal(Math.round(tabBox.y+tabBox.height/2),Math.round(height/2));
-      assert.equal(Math.round(tabBox.x+tabBox.width),height<=580?width-50:width);
+      assert(Math.round(tabBox.y+tabBox.height/2)<=Math.round(height/2));
+      assert.equal(Math.round(tabBox.x+tabBox.width),width);
       const overlaps=await tab.evaluate(n=>{
         const a=n.getBoundingClientRect();
         return Array.from(document.querySelectorAll('.nx-scene-rail button')).some(button=>{
@@ -265,13 +299,17 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       });
       assert.equal(overlaps,false);
       await page.locator('.nx-scroll').evaluate(n=>{n.scrollTop=n.scrollHeight;});
-      assert.equal((await tab.boundingBox()).y,tabBox.y);
+      const afterScroll=await tab.boundingBox();
+      assert.equal(Math.round(afterScroll.x+afterScroll.width),width);
+      if(height>580)assert.equal(afterScroll.y,tabBox.y);
       if(width===390)await tab.tap();else await tab.click();
+      await page.evaluate(()=>openItem(17));
+      assert(await panel.isVisible());assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
       await page.evaluate(()=>list('chat'));
       await panel.waitFor({state:'hidden'});assert.equal(await tab.isVisible(),false);
       await page.evaluate(()=>openItem(18));await tab.click();
       assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
-      await panel.getByRole('button',{name:'Skryť terminál'}).click();
+      await page.getByRole('button',{name:'Skryť terminál'}).click();
       await page.evaluate(()=>openItem(17));
       await tab.click();
       assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
@@ -289,6 +327,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const colors=await page.evaluate(()=>Object.fromEntries(['paper','ink','muted','line','link','focus'].map(
         k=>[k,getComputedStyle(document.documentElement).getPropertyValue('--studio-'+k).trim()])));
       assert.deepEqual(await second.evaluate(()=>window.qaTheme),{type:'nexus-terminal-theme',theme:'high-contrast',colors});
+      assert.equal(colors.focus, '#ffffff', 'The embedded terminal must receive the high-contrast focus palette');
       await second.evaluate(()=>{window.qaSession='second';});
       const one=panel.getByRole('tab',{name:'Terminál 1'}),two=panel.getByRole('tab',{name:'Terminál 2'});
       for(const theme of ['light','hc']){
@@ -297,10 +336,32 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           const css=await target.evaluate(n=>{const s=getComputedStyle(n);return [s.borderTopStyle,s.borderTopWidth,s.color,s.backgroundColor];});
           assert.equal(css[0],'solid');assert(parseFloat(css[1])>=1);
           if(theme==='hc')assert.notEqual(css[2],css[3]);
+          if(target!==two)assert.equal(await target.evaluate(n=>getComputedStyle(n).borderTopLeftRadius),'50%');
         }
-        assert.equal(await two.evaluate(n=>getComputedStyle(n).textDecorationLine),'underline');
-        assert.notEqual(await one.evaluate(n=>getComputedStyle(n).textDecorationLine),'underline');
+        assert.notEqual(await two.evaluate(n=>getComputedStyle(n).boxShadow),await one.evaluate(n=>getComputedStyle(n).boxShadow));
       }
+      const window2=page.locator('#nx-term-tab-2'), rename=panel.getByRole('button',{name:'Premenovať okno terminálu'});
+      const editor=panel.getByRole('textbox',{name:'Premenovať okno terminálu'});
+      const sendTitle=text=>second.evaluate((node,v)=>parent.postMessage({type:'nexus-terminal-title',title:v},'*'),text);
+      await sendTitle('ubuntu\u202e\u0000: shell');
+      await panel.getByRole('tab',{name:'ubuntu: shell',exact:true}).waitFor();
+      await page.evaluate(peer=>{
+        for(const [origin,source] of [[peer,window],['https://other.invalid',document.querySelector('#nx-term-pane-2 iframe').contentWindow]]){
+          dispatchEvent(new MessageEvent('message',{origin,source,data:{type:'nexus-terminal-title',title:'spoof'}}));
+        }
+      },terminalFixture.peer);
+      assert.equal(await panel.getByRole('tab',{name:'spoof',exact:true}).count(),0);
+      await rename.click();await editor.fill('My shell');
+      await sendTitle('new-title');
+      if(width===390){assert.equal(await editor.getAttribute('enterkeyhint'),'done');await one.tap();await window2.tap();}
+      else await editor.press('Enter');
+      await panel.getByRole('tab',{name:'My shell',exact:true}).waitFor();
+      await window2.press('F2');await editor.fill('discard');await editor.press('Escape');
+      assert(await panel.getByRole('tab',{name:'My shell',exact:true}).isVisible());
+      await rename.click();await editor.fill('');await editor.press('Enter');
+      await panel.getByRole('tab',{name:'new-title',exact:true}).waitFor();
+      await sendTitle('x'.repeat(120));await panel.getByRole('tab',{name:'x'.repeat(80),exact:true}).waitFor();
+      await sendTitle('');await two.waitFor();
       await two.press('ArrowLeft');assert.equal(await one.getAttribute('aria-selected'),'true');
       assert.equal(await page.frameLocator('#nx-term-pane-1 iframe').getByRole('button').evaluate(()=>window.qaSession),'same');
       await one.press('ArrowRight');assert.equal(await two.getAttribute('aria-selected'),'true');
@@ -318,12 +379,36 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const lastWindowEnd=closed.slice(-2);
       assert(lastWindowEnd.every(body=>/^[a-f0-9]{16}$/.test(body.window)));
       assert.notEqual(lastWindowEnd[0].window,lastWindowEnd[1].window);
+      for(let n=4;n<=8;n++){
+        await addWindow.click();
+        await page.frameLocator('#nx-term-pane-'+n+' iframe').getByRole('button').waitFor();
+      }
+      assert.equal(await panel.locator('[role=tab]').count(),6);
+      assert(await addWindow.isDisabled());
+      const lastTab=panel.getByRole('tab',{name:'Terminál 8',exact:true});
+      const scroll=await page.locator('.nx-scroll').evaluate(n=>n.scrollTop);
+      const isExposed=target=>target.evaluate(n=>{
+        const tab=n.getBoundingClientRect(),strip=n.parentElement.getBoundingClientRect();
+        return tab.left>=strip.left-1 && tab.right<=strip.right+1;
+      });
+      assert(await isExposed(lastTab));
+      await lastTab.press('Home');
+      const first=panel.getByRole('tab',{name:'Terminál 3',exact:true});
+      assert.equal(await first.getAttribute('aria-selected'),'true');
+      assert(await isExposed(first));
+      await first.press('End');
+      assert.equal(await lastTab.getAttribute('aria-selected'),'true');
+      await lastTab.press('F2');await editor.fill('A long terminal tab name to verify on a narrow phone');await editor.press('Enter');
+      assert(await isExposed(page.locator('#nx-term-tab-8')));
+      assert.equal(await page.locator('.nx-scroll').evaluate(n=>n.scrollTop),scroll);
+      const endBox=await endWindow.boundingBox();
+      assert(endBox.x>=0 && endBox.x+endBox.width<=width);
       revoked=true;await page.evaluate(()=>verifyRisk());
       await frame.waitFor({state:'detached'});
       await page.waitForTimeout(100);
       assert.equal(hits.filter(h=>h.endsWith('/close')).length,3);
       assert.deepEqual(closed.at(-1),{});
-      assert.deepEqual(terminalFixture.receipts.slice(before),[true,true,true]);
+      assert.deepEqual(terminalFixture.receipts.slice(before),Array(8).fill(true));
       assert.deepEqual(errors,[]);
       console.log(width,'terminal PASS',hits);
       return;
@@ -431,6 +516,6 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
   if(process.argv.includes('--terminal'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
-  try{if(process.argv.includes('--terminal')){for(const [width,height] of [[390,480],[390,900],[1440,900]])await check(browser,width,true,catalogue,false,height);return;}if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
+  try{if(process.argv.includes('--terminal')){for(const [width,height] of [[320,700],[390,480],[390,900],[1440,900]])await check(browser,width,true,catalogue,false,height);return;}if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
   finally{await browser.close();terminalFixture?.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

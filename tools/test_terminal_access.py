@@ -6,6 +6,7 @@ import ipaddress
 from pathlib import Path
 import socket
 import sys
+import json
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +72,29 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(term.cookies(msg),{key:"token"})
         msg.replace_header("Cookie",key+"=one; "+key+"=two")
         self.assertEqual(term.cookies(msg),{})
+
+    def test_scoped_vendor_control_metadata(self):
+        from wsproto.events import TextMessage,BytesMessage
+        local=term.LocalControls()
+        fragment=TextMessage(data='\n{"command":"open","host":',message_finished=False)
+        self.assertIsNone(local.event(fragment))
+        with self.assertRaises(ValueError):
+            local.event(TextMessage(data='"other.invalid","payload":"stream"}'))
+        for data in ('\n{"command":"open","host":"localhost","host":"elsewhere.invalid"}',
+                     '\n{"command":"open","payload":"http-stream2"}',
+                     '\n{"command":"open","payload":"stream","port":443}'):
+            with self.assertRaises(ValueError):term.LocalControls().event(TextMessage(data=data))
+        valid='\n{"command":"open","host":"localhost","payload":"stream","spawn":["/bin/sh"]}'
+        self.assertEqual(term.LocalControls().event(TextMessage(data=valid)).data,valid)
+        for rows in (-1,0,65536,False,"25"):
+            for command in ("options","open"):
+                msg={"command":command,"payload":"stream","spawn":["/bin/sh"],"window":{"rows":rows,"cols":80}}
+                checked=local.event(TextMessage(data="\n"+json.dumps(msg)))
+                self.assertNotIn("window",json.loads(checked.data))
+        resize='\n{"command":"options","channel":"1:4","window":{"rows":24,"cols":80}}'
+        self.assertEqual(local.event(TextMessage(data=resize)).data,resize)
+        ordinary=BytesMessage(data=b"1:2\nlocal terminal data")
+        self.assertIs(term.LocalControls().event(ordinary),ordinary)
 
     def test_expired_actual_browser_session(self):
         sessions=browser_owner.BrowserSessions(lambda uid:True)
