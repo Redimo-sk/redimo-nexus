@@ -42,7 +42,9 @@ def snapshot(cur):
             currency=row['currency'],cadence=row['cadence'],due=due.isoformat() if due else None,
             basis='renewal' if row['renews_at'] else 'period_end' if due else None,upcoming=upcoming,
             revision=row['revision'],agents=agents[row['id']],last_charge=charges.get(row['id']),
-            manual=row['manual_event'] is not None,source=row['source']))
+            manual=row['manual_event'] is not None,source=row['source'],
+            plan_verified=bool(row['source'] and row['manual_event'] is None and row['status_checked_at']
+                               and row['evidence_level'] in ('provider_live','document'))))
     return dict(plans=plans,providers=providers,totals={k:str(v) for k,v in sorted(amounts.items())},
                 today=today.isoformat(),until=until.isoformat())
 

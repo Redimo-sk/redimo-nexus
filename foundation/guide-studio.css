@@ -898,6 +898,21 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
 .nx-compose-head {display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-inline-size:0;}
 #content .nx-compose-head > label {margin:0;min-inline-size:0;font-weight:600;}
 .nx-compose-head .nx-address {margin-inline-start:auto;min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
+.nx-editor-name {position:absolute!important;width:1px;height:1px;padding:0!important;margin:-1px!important;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
+.nx-chip-head .nx-address {margin-inline-start:0;flex-wrap:wrap;}
+.nx-chip-head .nx-address > span::after {content:":";}
+.nx-manager-chips {display:contents;}
+.nx-manager-chip {display:inline-flex;align-items:center;max-inline-size:100%;border:1px solid var(--line);border-radius:1.5rem;background:var(--paper);}
+#content .nx-manager-chip label {display:flex;gap:.32rem;align-items:center;min-height:44px;margin:0;padding-inline:.6rem .15rem;cursor:pointer;}
+#content .nx-manager-chip input {width:1rem;height:1rem;min-height:0;margin:0;accent-color:var(--link);}
+#content .nx-manager-chip button {margin:0;padding:0;min-width:44px;min-height:44px;border-radius:50%;background:var(--rd-lens-compact) center / contain no-repeat;color:var(--rd-lens-ink);}
+#content .nx-manager-chip button span[aria-hidden] {display:inline-block;width:.4rem;height:.4rem;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);vertical-align:.15em;}
+.nx-manager-context {grid-column:1/-1;min-width:0;max-block-size:45vh;overflow:auto;overflow-wrap:anywhere;padding:.5rem;}
+.nx-manager-context .first-actions {flex-wrap:wrap;}
+.nx-manager-context dl {margin-block:.4rem;}
+.nx-manager-context dt {font-weight:600;}
+.nx-manager-context dd {margin-inline-start:0;}
+@media(forced-colors:active){#content .nx-manager-chip button {color:ButtonText;background:ButtonFace;border:1px solid ButtonText;}}
 .nx-address-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0;}
 .nx-address-toggle > strong {display:none;white-space:nowrap;}
 .nx-address-toggle::after {flex:none;}

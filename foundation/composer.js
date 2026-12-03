@@ -185,11 +185,14 @@ function managerMessageAction(parent,item,row,onRefresh){
     button(status,'Obnoviť stav',()=>refresh().catch(()=>{}));
   }
 }
-function composeChat(form,thread,onSent){
+function composeChat(form,thread,onSent,openManager=null){
+  // Chips replace the recipient list once at least one manager is nominated; until then the list stays.
+  const chipCapable=typeof openManager==='function';let chipMode=false;
   form.classList.add('nx-composer');
   const head=add(form,'div');head.className='nx-compose-head';
   const uid=crypto.randomUUID();
   const label=add(head,'label','Správa');label.htmlFor='message-'+uid;
+  if(chipCapable){label.className='nx-editor-name';head.classList.add('nx-chip-head');}
   const holder=add(head,'div');holder.className='nx-address';
   const addressLabel=add(holder,'span','Adresát');addressLabel.id='address-'+uid;
   const toggle=button(holder,'',()=>setOpen(panel.hidden,true));
@@ -201,6 +204,19 @@ function composeChat(form,thread,onSent){
   panel.id='recipients-'+uid;toggle.setAttribute('aria-controls',panel.id);
   add(panel,'legend','Adresát');
   const options=add(panel,'div');
+  let nominated=[],lastMembers=null,activeChip=null,nominationsReady=false;
+  const context=chipCapable?add(form,'section'):null;
+  if(chipCapable){context.className='nx-manager-context';context.id='manager-actions-'+uid;context.hidden=true;}
+  function placeOptions(){
+    toggle.classList.toggle('rd-btn',chipMode);
+    if(chipMode){
+      options.className='nx-manager-chips';options.setAttribute('role','group');options.setAttribute('aria-labelledby',addressLabel.id);
+      holder.insertBefore(options,toggle);toggle.setAttribute('aria-labelledby',value.id);
+    }else{
+      options.removeAttribute('class');options.removeAttribute('role');options.removeAttribute('aria-labelledby');
+      panel.insertBefore(options,empty);toggle.setAttribute('aria-labelledby',addressLabel.id+' '+value.id);
+    }
+  }
   const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
   const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
   unavailable.hidden=true;unavailable.setAttribute('role','status');
@@ -208,7 +224,7 @@ function composeChat(form,thread,onSent){
   const staleNotice=add(panel,'p','Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.');
   staleNotice.hidden=true;staleNotice.setAttribute('role','status');
   const reset=button(panel,'Použiť dostupný výber',()=>{
-    for(const key of chosen)if(!members.has(key))chosen.delete(key);
+    for(const key of chosen)if(!canAddress(key))chosen.delete(key);
     mustReview=false;draftId=null;paintSelection();toggle.focus();
   });
   const row=add(form,'div');row.className='nx-compose-row';
@@ -235,48 +251,99 @@ function composeChat(form,thread,onSent){
   let members=new Map(), mustReview=false, lastRoster=null, refreshId=0, rosterUnknown=false;
   const chosen=new Set();
   function setOpen(value,opening=false){
+    if(value && chipMode)closeChip(false);
     panel.hidden=!value;toggle.setAttribute('aria-expanded',String(value));
     if(value && opening)refreshMembers();
   }
   function paintSelection(){
     const names=[...chosen].map(key=>members.get(key) || key).join(', ');
-    toggle.classList.toggle('has-selection',chosen.size>0);
-    if(chosen.size){value.dataset.userContent='';value.textContent=names;}
+    toggle.classList.toggle('has-selection',!chipMode && chosen.size>0);
+    if(chosen.size && !chipMode){value.dataset.userContent='';value.textContent=names;}
     else {delete value.dataset.userContent;value.textContent='Tento rozhovor';}
     count.textContent=chosen.size?chosen.size+' / '+members.size:'';
     count.setAttribute('aria-hidden','true');
-    toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
-    for(const box of options.querySelectorAll('input'))box.checked=chosen.has(box.value);
-    const stale=[...chosen].some(key=>!members.has(key));
+    toggle.title=chipMode?'Nastavenia odosielania':chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
+    for(const box of options.querySelectorAll('input')){
+      box.checked=chosen.has(box.value);
+      if(chipMode)box.disabled=sending || rosterUnknown || !members.has(box.value);
+    }
+    const stale=[...chosen].some(key=>!canAddress(key));
     unavailable.hidden=reload.hidden=!rosterUnknown;
-    options.hidden=rosterUnknown;
+    options.hidden=!chipMode && rosterUnknown;
     staleNotice.hidden=reset.hidden=rosterUnknown || !(mustReview || stale);
     empty.hidden=rosterUnknown || members.size>0 || chosen.size>0 || mustReview;
   }
-  function updateMembers(state){
+  function canAddress(key){return members.has(key) && (!chipMode || nominated.includes(key));}
+  function closeChip(focus){
+    if(!activeChip)return;
+    const source=activeChip;activeChip=null;source.setAttribute('aria-expanded','false');
+    context.hidden=true;context.replaceChildren();if(focus)source.focus();
+  }
+  function openChip(source,key){
+    if(activeChip===source){closeChip(true);return;}
+    closeChip(false);setOpen(false);activeChip=source;source.setAttribute('aria-expanded','true');
+    context.hidden=false;context.setAttribute('aria-labelledby',source.id);
+    const actions=add(context,'div');actions.className='first-actions';
+    const facts=add(context,'div');
+    const limits=button(actions,'Limity',async()=>{
+      const output=add(document.createDocumentFragment(),'div');facts.replaceChildren(output);
+      add(output,'p','Načítava sa…');
+      try{
+        const {renderManagerFacts}=await import('/agent-readiness.js');
+        await renderManagerFacts(output,key,{add,request});
+      }catch{if(output.isConnected)output.textContent='Údaj zatiaľ nie je napojený.';}
+    });
+    button(actions,'Nastavenia manažéra',()=>{
+      if(openManager(key))closeChip(false);
+      else facts.textContent='Stav nastavenia sa nepodarilo načítať.';
+    });
+    button(actions,'Obnoviť stav',()=>{refreshMembers();limits.click();});
+    button(actions,'Zavrieť',()=>closeChip(true));
+    limits.focus();
+  }
+  function updateMembers(state,fromServer=true){
     const chat=state.item?.find(i=>i.kind==='chat' && i.id===thread);
     const roster=Array.isArray(chat?.recipients)?chat.recipients:[];
     const next=new Map(roster.filter(m=>m && typeof m.provider_key==='string' && typeof m.display_name==='string')
       .map(m=>[m.provider_key,m.display_name]));
-    const key=JSON.stringify([...next]);
-    rosterUnknown=false;
+    lastMembers=state;
+    const key=JSON.stringify([Array.from(next),nominated]);
+    if(fromServer)rosterUnknown=false;
     if(key===lastRoster){paintSelection();return;}
-    const focused=options.contains(document.activeElement)?document.activeElement.value:null;
+    const focused=options.contains(document.activeElement)?document.activeElement:null;
+    const focusedKey=focused?.value || focused?.dataset.manager;
+    const hadContextFocus=chipCapable && context.contains(document.activeElement);
+    const openKey=activeChip?.dataset.manager;
+    closeChip(false);
     if(lastRoster===null && chat?.archived===false && roster.length===1 && next.size===1)
       chosen.add(next.keys().next().value);
     members=next;lastRoster=key;
-    if([...chosen].some(k=>!members.has(k)))mustReview=true;
+    if((!chipCapable || nominationsReady) && [...chosen].some(k=>!canAddress(k)))mustReview=true;
     options.replaceChildren();
-    for(const [key,name] of members){
-      const option=add(options,'label'), box=add(option,'input');box.type='checkbox';box.value=key;
+    if(chipMode!==(chipCapable && nominated.length>0)){chipMode=!chipMode;placeOptions();}
+    for(const key of chipMode?nominated:members.keys()){
+      const name=members.get(key) || db.l0_providers?.find(slot=>slot.provider_key===key)?.display_name || key;
+      const chip=chipMode?add(options,'span'):options;
+      const option=add(chip,'label'), box=add(option,'input');box.type='checkbox';box.value=key;
       add(option,'span',name).dataset.userContent='';
+      if(chipMode){
+        chip.className='nx-manager-chip';
+        const more=button(chip,'',()=>openChip(more,key));more.dataset.manager=key;
+        const title=add(more,'span','Možnosti manažéra');title.className='nx-editor-name';
+        more.append(' ');add(more,'span',name).className='nx-editor-name';more.lastChild.dataset.userContent='';
+        add(more,'span').setAttribute('aria-hidden','true');
+        more.id='actions-'+uid+'-'+key;more.setAttribute('aria-controls',context.id);more.setAttribute('aria-expanded','false');
+      }
       box.onchange=()=>{
         if(box.checked)chosen.add(key);else chosen.delete(key);
         draftId=null;paintSelection();
       };
     }
     paintSelection();
-    if(focused) ([...options.querySelectorAll('input')].find(n=>n.value===focused) || toggle).focus({preventScroll:true});
+    if(focused || hadContextFocus){
+      const list=options.querySelectorAll(focused?.tagName==='INPUT'?'input':'button');
+      ([...list].find(n=>!n.disabled && (n.dataset.manager || n.value)===(focusedKey || openKey)) || toggle).focus({preventScroll:true});
+    }
   }
   async function refreshMembers(){
     const seq=++refreshId;
@@ -286,11 +353,15 @@ function composeChat(form,thread,onSent){
     }catch{if(form.isConnected && seq===refreshId){rosterUnknown=true;paintSelection();}}
   }
   form.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && activeChip){
+      e.preventDefault();e.stopPropagation();closeChip(true);return;
+    }
     if(e.key==='Escape' && !panel.hidden){
       e.preventDefault();e.stopPropagation();setOpen(false);toggle.focus();
     }
   });
   form.addEventListener('focusout',e=>{
+    if(activeChip && e.relatedTarget && !context.contains(e.relatedTarget) && e.relatedTarget!==activeChip)closeChip(false);
     if(e.relatedTarget && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
   });
   updateMembers(db);
@@ -308,13 +379,14 @@ function composeChat(form,thread,onSent){
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
     const checkingPrior=pendingId!==null && pendingId===draftId;
-    if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || [...chosen].some(key=>!members.has(key)))){
+    if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || [...chosen].some(key=>!canAddress(key)))){
       setOpen(true);(rosterUnknown?reload:reset).focus();return;
     }
     const targets=[...chosen].sort();
     const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
     toggle.disabled=panel.disabled=true;
     sending=true;send.disabled=mic.disabled=clip.disabled=true;
+    if(chipMode){closeChip(false);options.inert=true;paintSelection();}
     for(const b of chips.querySelectorAll('button'))b.disabled=true;
     feedback.textContent='';
     try{
@@ -346,10 +418,15 @@ function composeChat(form,thread,onSent){
     finally{
       sending=false;send.disabled=mic.disabled=clip.disabled=false;
       toggle.disabled=panel.disabled=false;
+      if(chipMode){options.inert=false;paintSelection();}
       for(const b of chips.querySelectorAll('button'))b.disabled=false;
     }
   };
-  return {updateMembers(state){++refreshId;updateMembers(state);}};
+  return {updateMembers(state){++refreshId;updateMembers(state);},nominations(keys){
+    if(!chipCapable || !Array.isArray(keys) || keys.length>3 || new Set(keys).size!==keys.length ||
+      !keys.every(key=>typeof key==='string' && key))return;
+    nominationsReady=true;nominated=keys.slice();if(lastMembers)updateMembers(lastMembers,false);
+  }};
 }
 function validateChatFiles(files){
   if(files.length>3 || files.reduce((total,file)=>total+file.size,0)>1048576)return 'Najviac 3 prílohy, spolu 1 MiB.';
