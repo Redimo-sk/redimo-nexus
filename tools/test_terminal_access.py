@@ -103,7 +103,7 @@ class TerminalTests(unittest.TestCase):
             h=SimpleNamespace(path="/terminal/status" if data is None else "/terminal/open",
                               command="GET" if data is None else "POST",
                               server=SimpleNamespace(terminal_origin="https://terminal.fixture.test"),
-                              headers=Message(),respond=lambda code,result:(code,json.loads(result)))
+                              headers=Message(),owner_uid=lambda:None,respond=lambda code,result:(code,json.loads(result)))
             h.headers["Host"]="main.fixture.test"
             h.headers["Origin"]="https://main.fixture.test"
             h.headers["X-Nexus-Key"]="fixture"
@@ -137,7 +137,7 @@ class TerminalTests(unittest.TestCase):
             term.LocalControls(w).event(event)
         with patch.object(term,"manager_launcher",return_value="/fixture/fixed-app"):
             result=json.loads(term.LocalControls(w).event(event).data)
-            self.assertEqual(result,{"command":"open","channel":"1:4","payload":"stream","spawn":["/fixture/fixed-app","open"],
+            self.assertEqual(result,{"command":"open","channel":"1:4","payload":"stream","spawn":["/usr/bin/bash","/fixture/fixed-app","open"],
                                      "pty":True,"environ":["TERM=xterm-256color"],"window":{"rows":24,"cols":80}})
             with self.assertRaises(ValueError):
                 term.LocalControls(w).event(event)

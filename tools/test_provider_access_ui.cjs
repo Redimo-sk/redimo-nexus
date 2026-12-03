@@ -42,12 +42,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       app_installed:installed,prepare_state:'available'}))}
   }));
   const official=process.argv.includes('--official-terminal');
+  let reported=false;
   if(official){
-    const claude=slots.find(slot=>slot.provider_key==='claude');
-    claude.modes.push('subscription');
-    claude.access.methods.push({id:'claude_lab_terminal',nexus_mode:'subscription',flow:'official_terminal',
-      label_sk:'Claude Code v termináli',label_en:'Claude Code in the terminal',app_installed:installed,
-      command:'untrusted-fixture-command',url:'https://example.invalid/never',code:'never-use-fixture-code'});
+    const method=slots.find(slot=>slot.provider_key==='claude').access.methods.find(m=>m.id==='claude_manager_terminal');
+    assert.equal(method.flow,'official_terminal');assert.equal(method.nexus_mode,null);
+    Object.assign(method,{command:'untrusted-fixture-command',url:'https://example.invalid/never',code:'never-use-fixture-code'});
   }
   const data={
     '/consent':{accepted:!deviceFlow,version:'a'.repeat(64),sequence:1,text:'Fixture'},
@@ -78,7 +77,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(terminalFixture && ((u.origin===origin && u.pathname==='/') ||
         (u.origin===terminalFixture.peer && u.pathname==='/terminal/enter')))return r.continue();
       if(u.origin!==origin)return r.abort();
-      if(u.pathname==='/terminal/status'){await r.fulfill({json:{available:false}});initialTerminal();return;}
+      if(u.pathname==='/terminal/status'){await r.fulfill({json:official?{available:true,origin:'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
       if(deviceFlow && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
@@ -178,7 +177,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       });
       await provider.selectOption('claude');
       assert.equal(await mode.inputValue(),'claude_personal');
-      await mode.selectOption('claude_lab_terminal');
+      await mode.selectOption('claude_manager_terminal');
       const info=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
       await info.waitFor();
       assert.equal(await account.locator('input,[data-challenge]').count(),0);
@@ -193,7 +192,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await account.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).click();
       await page.locator('#nx-terminal:visible').waitFor();
       await page.locator('body > .nx-terminal-tab').click();
-      assert.equal(await mode.inputValue(),'claude_lab_terminal');
+      assert.equal(await mode.inputValue(),'claude_manager_terminal');
+      reported=true;
+      await account.getByRole('button',{name:'Obnoviť stav',exact:true}).click();
+      await account.getByText('Osobný profil Ubuntu hlási prihlásenie v Claude Code.',{exact:true}).waitFor();
+      assert.equal(await account.getByRole('button',{name:/zadanie agentovi/}).count(),0);
       await page.locator('[data-page-language=en]').evaluate(a=>a.click());
       await account.getByText('The manager connection is awaiting a confirmed task in its conversation.',{exact:true}).waitFor();
       await account.getByText('Claude Code is installed.',{exact:true}).waitFor();
@@ -595,7 +598,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           assert.equal(await account.getByRole('button',{name:/Prihlásiť/}).count(),0);
           await account.getByText('bash /opt/redimo-nexus/current/claude-personal.sh',{exact:true}).waitFor();
         }
-        if(!m.nexus_mode){
+        if(m.flow==='official_terminal'){
+          await account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true}).waitFor();
+          assert.equal(await account.locator('input[name=credential],[data-challenge]').count(),0);
+        }else if(!m.nexus_mode){
           await account.getByText('Tento spôsob nepripojí manažéra k úlohám v Nexuse.').waitFor();
           assert.equal(await account.locator('input[name=credential]').count(),0);
           if(['hosted_app','hosted_service'].includes(m.flow))
