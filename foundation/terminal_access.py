@@ -89,7 +89,7 @@ def pam_is_active(pam):
 # never executes the application; the authenticated Cockpit user starts it.
 MANAGER_FILES={
     "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
-    "claude_manager.py":"f72207e3b62dbdad83b8aa612aa27cde1cf5aed4124bc1c9b313de6a3bc1f10b",
+    "claude_manager.py":"c3be374fbac957c9c1c8c6b095c3fe12cb9b082fd2db5e2074c5c48a59235b3a",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")
