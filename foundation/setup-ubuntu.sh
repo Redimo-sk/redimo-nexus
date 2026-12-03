@@ -200,7 +200,8 @@ status=$(curl --noproxy '*' --silent --show-error --max-time 8 --output /dev/nul
 [[ $status = 403 ]] || { echo "Súkromný vstup vlastníka neprešiel kontrolou." >&2; exit 1; }
 if [[ $lan_mode != off ]]; then
     python3 -B "$target/lan_tls_setup.py" status
-    echo "Na Windows otvor Open-Nexus.vbs z rozbaleného inštalátora. Pri osobnom prihlásení na konzole Ubuntu sa kód ponúkne používateľovi $owner. Ak vyprší, nový vyžiadaš príkazom nexus-pripojit."
+    echo "Na notebooku otvor Nexus. Inštalátor pre Windows ho otvorí automaticky. Pri inštalácii z konzoly vlož spojovací údaj uvedený vyššie do Open-Nexus.vbs."
+    echo "Na čerstvej inštalácii zadaj v prehliadači meno $owner a svoje heslo Ubuntu. Ak tento účet používa iba kľúč, zvoľ v Nexuse možnosť párovania."
 else
     echo "Lokálny vstup je pripravený. Na notebooku použi správcovský postup SSH z návodu."
 fi
