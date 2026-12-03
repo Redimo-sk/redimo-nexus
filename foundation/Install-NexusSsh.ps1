@@ -10,6 +10,7 @@ param(
     [string]$SshConfig,
     [string]$HostFingerprint,
     [switch]$NoBrowser,
+    [Parameter(ParameterSetName='Install')][switch]$WithoutClaude,
     [switch]$CheckRoute,
     [switch]$Personal,
     [switch]$Graphical,
@@ -40,6 +41,7 @@ $options=@('-4','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
     '-o','PermitLocalCommand=no','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none',
     '-o','ProxyJump=none','-o','ConnectTimeout=12')
 if ($SshConfig) {$options+=@('-F',(Get-Item -LiteralPath $SshConfig).FullName)}
+$componentArg=if ($WithoutClaude) {' --without-claude'} else {''}
 if ($Graphical -and (!$Personal -or $CheckOnly)) {throw 'SSH_PERSONAL_MODE'}
 if ($Reopen -and !$Personal) {throw 'SSH_REOPEN_OWNER'}
 if ($Personal) {
@@ -211,7 +213,7 @@ try {
     & $scp @options -B $file ("${destination}:$remote/bundle.zip")
     if ($LASTEXITCODE -ne 0) {throw 'Upload failed; check the authorized SSH/SFTP route.'}
     Write-Host 'Installing the verified release on Ubuntu. This may take several minutes.'
-    $receipt=@($bootstrap | & $ssh @options -T $destination ($elevate+"/usr/bin/python3 -I - $remote $Sha256 $Owner"))
+    $receipt=@($bootstrap | & $ssh @options -T $destination ($elevate+"/usr/bin/python3 -I - $remote $Sha256 $Owner$componentArg"))
     if ($LASTEXITCODE -ne 0 -or $receipt.Count -ne 1) {
         throw 'Remote installation or verification failed. Check the local Ubuntu console before continuing.'
     }

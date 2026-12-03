@@ -202,6 +202,21 @@ function showOnboarding(parent,chat,providerKey) {
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
     if(!method.nexus_mode && method.personal_app_url)guideLink(controls,method.personal_app_url,'Otvoriť osobnú aplikáciu');
     if(method.command)add(controls,'code',method.command);
+    if(providerKey==='claude' && method.id==='claude_personal'){
+      const manager=[...methods].find(([,candidate])=>candidate.id==='anthropic_api' && candidate.nexus_mode==='api');
+      if(manager){
+        const [choice,api]=manager;
+        const switchMode=button(controls,'',()=>{
+          mode.value=choice;
+          mode.dispatchEvent(new Event('change',{bubbles:true}));
+          mode.focus();
+        });
+        add(switchMode,'span','Pripojenie manažéra k Nexusu');
+        switchMode.append(document.createTextNode(' · '));
+        vendorText(switchMode,'span',api,'label');
+      }
+    }
+
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {

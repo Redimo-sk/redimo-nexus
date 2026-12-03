@@ -363,6 +363,12 @@ Pred zadaním práce skontroluj aj príslušnosť k rozhovoru. Pri chýbajúcom 
 
 ### Účet poskytovateľa
 
+Pri bežnej inštalácii s internetom Nexus stiahne oficiálny Claude Code priamo od Anthropic a overí podpis vydania aj kontrolný súčet programu. Vo Windows je voľba **Stiahnuť a nainštalovať Claude Code od Anthropic** vopred začiarknutá. Ak si ju vypol alebo počas sťahovania vypadla sieť, voľbou **Nainštalovať oficiálnu aplikáciu** v prvom rozhovore prípravu zopakuješ.
+
+**Chcem, aby Claude odpovedal na úlohy v Nexuse.** Pri manažérovi vyber **Claude → Anthropic Console API**. Otvor Anthropic Console, vyber projekt s povolenou fakturáciou a vytvor kľúč. Kľúč vlož do poľa **API kľúč** v Nexuse a doplň **Presné ID modelu dostupného v účte**. Keď zvolíš **Súhlasím s použitím API a pripájam účet**, Nexus cez Claude Code odošle krátku skúšobnú požiadavku. Úspešná odpoveď potvrdí pripojenie. Použitie API sa účtuje samostatne od osobného predplatného. [Anthropic Console](https://platform.claude.com/settings/keys)
+
+**Chcem použiť svoje osobné predplatné Claude.** Vyber **Účet Claude v osobnej aplikácii**. Ukázaný príkaz spusti na serveri v termináli svojho bežného účtu Ubuntu. Claude Code otvorí vlastné prihlásenie a poskytne pokyny. Počas tejto relácie zadávaš úlohy v Claude Code. Po ukončení sa dočasný profil odstráni. Ak chceš pokračovať v pripojení manažéra z tej istej obrazovky, klikni na **Pripojenie manažéra k Nexusu · Anthropic Console API**. [Pravidlá Claude Code](https://code.claude.com/docs/en/legal-and-compliance)
+
 Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle chýba podporovaná aplikácia, použi **Nainštalovať oficiálnu aplikáciu**. Príprava prebehne na serveri a stav sa obnoví v tej istej karte. Server potrebuje odchádzajúce HTTPS spojenie na stiahnutie aplikácie a na spojenie s poskytovateľom.
 
 | Zvolený prístup | Čo urobíš na notebooku |
@@ -370,7 +376,6 @@ Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle ch�
 | Účet alebo predplatné s kódom zariadenia | Otvor odkaz z Nexusu, skontroluj účet a jednorazový kód a potvrď ho u poskytovateľa. Po návrate do Nexusu skontroluj výsledok. Pri Meta sa samostatne overí aj nárok na predplatné. |
 | API kľúč | Otvor konzolu poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť. |
 | Členský kľúč Kimi | Vyber metódu pre členstvo Kimi Code. Pred potvrdením skontroluj členský plán. Samostatnú fakturáciu Moonshot Open Platform vyber iba pri použití jeho API kľúča. |
-| Osobné predplatné Claude | Sprievodca uvedie postup priameho prihlásenia do nezmenenej aplikácie Claude Code. Na automatické vypracovanie zadania v Nexuse slúži vlastný kľúč Claude Console. |
 | Cerebras – oficiálne SDK | Použi **Nainštalovať oficiálne SDK Cerebras**, potom zadaj svoj kľúč a model Cerebras. Jedno potvrdenie povoľuje overenie modelu. Plán odošleš osobitne. |
 | Priame použitie u poskytovateľa | Sprievodca zobrazí oficiálny návod a stav podpory úloh v Nexuse. Ak konkrétny spôsob nespracuje zadanie z pracovného priestoru, môžeš účet odložiť alebo zvoliť iného manažéra. |
 

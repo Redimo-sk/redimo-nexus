@@ -278,6 +278,9 @@ $sha = Read-Host 'Očakávaný SHA-256 od vydavateľa'
 <p><span class="rd-text-underlay">V pracovnom priestore otvor <strong>Agenti</strong>. Pri manažérovi alebo pracovníkovi si pozri stav, čas posledného overenia a limity pripojeného účtu. Hodnota <strong>0 % využitia</strong> má zmysel iba s platným meraním. Ak údaj chýba, Nexus zobrazí <strong>Bez údaja</strong>. Pri rôznych časových oknách môže mať účet kapacitu na nasledujúcich päť hodín a súčasne vyčerpaný týždenný limit.</span></p>
 <p><span class="rd-text-underlay">Pred zadaním práce skontroluj aj príslušnosť k rozhovoru. Pri chýbajúcom overení nechaj úlohu čakať, prípadne zvoľ iného oprávneného pracovníka so známou kapacitou. Pri zadaní viacerým manažérom zachovaj požadovaný počet rozhodnutí. Text si môžeš uložiť do miestneho rozhovoru aj počas výpadku. Skutočné prevzatie práce potvrdzuje až odpoveď alebo potvrdenie konkrétneho agenta.</span></p>
 <h3 id="ucet-poskytovatela"><span class="rd-kristal">Účet poskytovateľa</span></h3>
+<p><span class="rd-text-underlay">Pri bežnej inštalácii s internetom Nexus stiahne oficiálny Claude Code priamo od Anthropic a overí podpis vydania aj kontrolný súčet programu. Vo Windows je voľba <strong>Stiahnuť a nainštalovať Claude Code od Anthropic</strong> vopred začiarknutá. Ak si ju vypol alebo počas sťahovania vypadla sieť, voľbou <strong>Nainštalovať oficiálnu aplikáciu</strong> v prvom rozhovore prípravu zopakuješ.</span></p>
+<p><span class="rd-text-underlay"><strong>Chcem, aby Claude odpovedal na úlohy v Nexuse.</strong> Pri manažérovi vyber <strong>Claude → Anthropic Console API</strong>. Otvor Anthropic Console, vyber projekt s povolenou fakturáciou a vytvor kľúč. Kľúč vlož do poľa <strong>API kľúč</strong> v Nexuse a doplň <strong>Presné ID modelu dostupného v účte</strong>. Keď zvolíš <strong>Súhlasím s použitím API a pripájam účet</strong>, Nexus cez Claude Code odošle krátku skúšobnú požiadavku. Úspešná odpoveď potvrdí pripojenie. Použitie API sa účtuje samostatne od osobného predplatného. <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Anthropic Console</a></span></p>
+<p><span class="rd-text-underlay"><strong>Chcem použiť svoje osobné predplatné Claude.</strong> Vyber <strong>Účet Claude v osobnej aplikácii</strong>. Ukázaný príkaz spusti na serveri v termináli svojho bežného účtu Ubuntu. Claude Code otvorí vlastné prihlásenie a poskytne pokyny. Počas tejto relácie zadávaš úlohy v Claude Code. Po ukončení sa dočasný profil odstráni. Ak chceš pokračovať v pripojení manažéra z tej istej obrazovky, klikni na <strong>Pripojenie manažéra k Nexusu · Anthropic Console API</strong>. <a href="https://code.claude.com/docs/en/legal-and-compliance" target="_blank" rel="noopener noreferrer">Pravidlá Claude Code</a></span></p>
 <p><span class="rd-text-underlay">Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle chýba podporovaná aplikácia, použi <strong>Nainštalovať oficiálnu aplikáciu</strong>. Príprava prebehne na serveri a stav sa obnoví v tej istej karte. Server potrebuje odchádzajúce HTTPS spojenie na stiahnutie aplikácie a na spojenie s poskytovateľom.</span></p>
 <table>
 <thead>
@@ -298,10 +301,6 @@ $sha = Read-Host 'Očakávaný SHA-256 od vydavateľa'
 <tr>
 <td>Členský kľúč Kimi</td>
 <td>Vyber metódu pre členstvo Kimi Code. Pred potvrdením skontroluj členský plán. Samostatnú fakturáciu Moonshot Open Platform vyber iba pri použití jeho API kľúča.</td>
-</tr>
-<tr>
-<td>Osobné predplatné Claude</td>
-<td>Sprievodca uvedie postup priameho prihlásenia do nezmenenej aplikácie Claude Code. Na automatické vypracovanie zadania v Nexuse slúži vlastný kľúč Claude Console.</td>
 </tr>
 <tr>
 <td>Cerebras – oficiálne SDK</td>

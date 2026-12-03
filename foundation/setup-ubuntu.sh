@@ -25,7 +25,8 @@ fi
 lan_mode=auto
 lan_interface=
 dictation=0
-with_claude=0
+with_claude=1
+claude_flags=(--defer-temporary-download)
 with_meta=0
 with_qwen=0
 with_mistral=0
@@ -40,7 +41,8 @@ for option in "$@"; do
         --local-only) [[ $lan_mode = auto ]] || exit 2; lan_mode=off ;;
         --lan=*) [[ $lan_mode = auto && -n ${option#*=} ]] || exit 2; lan_mode=explicit; lan_interface=${option#*=} ;;
         --with-dictation) dictation=1 ;;
-        --with-claude) with_claude=1 ;;
+        --with-claude) with_claude=1; claude_flags=() ;;
+        --without-claude) with_claude=0 ;;
         --with-meta) with_meta=1 ;;
         --with-qwen) with_qwen=1 ;;
         --with-mistral) with_mistral=1 ;;
@@ -53,7 +55,7 @@ for option in "$@"; do
             chat=${option#--with-}
             [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."
+        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
@@ -123,7 +125,7 @@ for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qw
 done
 bash "$target/install-vault.sh"
 bash "$target/install-codex.sh" --defer-temporary-download
-if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh"; fi
+if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh" "${claude_flags[@]}"; fi
 if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi
 if [[ $with_qwen = 1 ]]; then bash "$target/install-qwen.sh"; fi
 if [[ $with_mistral = 1 ]]; then bash "$target/install-mistral.sh"; fi

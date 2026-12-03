@@ -50,7 +50,8 @@ def verified_unpack(source, expected, target):
     return hashlib.sha256(manifest).hexdigest()
 
 
-def install(upload, expected, owner):
+def install(upload, expected, owner, *options):
+    require(options in ((), ('--without-claude',)), "invalid component option")
     import pwd
     require(os.geteuid() == 0, "root or passwordless sudo required")
     require(re.fullmatch(r"/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10}", upload)
@@ -78,7 +79,7 @@ def install(upload, expected, owner):
                 tree = base / "release"
                 tree.mkdir(mode=0o700)
                 revision = verified_unpack(frozen, expected, tree)
-            subprocess.run(["/usr/bin/bash", str(tree / "setup-ubuntu.sh"), "--owner", owner],
+            subprocess.run(["/usr/bin/bash", str(tree / "setup-ubuntu.sh"), "--owner", owner, *options],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
             active = Path("/opt/redimo-nexus/current")
             require(active.is_symlink() and active.resolve(strict=True) == Path("/opt/redimo-nexus/releases") / revision,
@@ -96,7 +97,7 @@ def install(upload, expected, owner):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 4:
+        if len(sys.argv) not in (4, 5):
             raise ValueError("invalid invocation")
         print(install(*sys.argv[1:]))
     except (OSError, KeyError, ValueError, UnicodeError, zipfile.BadZipFile, subprocess.SubprocessError) as err:

@@ -45,7 +45,7 @@ try {
         Copy-Item (Join-Path $PSScriptRoot ('../foundation/'+$helper)) $base
     }
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
-param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$CheckRoute,[switch]`$Personal,[switch]`$Graphical,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
+param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$WithoutClaude,[switch]`$CheckRoute,[switch]`$Personal,[switch]`$Graphical,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
 if (`$Reopen) {
     if (!`$Graphical -or !`$Personal -or `$IssueCode -or `$Archive -or `$Sha256 -or `$Admin -ne 'owner' -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing installation only'}
     if (!(Test-Path (Join-Path `$PSScriptRoot 'route-try'))) {
@@ -65,6 +65,7 @@ if (`$ApproveCard) {
     'exact-card-approved'
     return
 }
+if ([bool]`$WithoutClaude -ne [bool]`$Personal) {throw 'Component selection not propagated'}
 if (!`$NoBrowser -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'invalid handoff'}
 if (`$Admin -eq 'owner' -and (!`$Personal -or !`$Graphical)) {throw 'Expected graphical personal route'}
 Add-Content -LiteralPath (Join-Path `$PSScriptRoot 'calls') 'started'
@@ -95,6 +96,7 @@ function Open-NexusPage([string]`$Url) {
             $action=$table.Controls['InstallAction']
             $status=$table.Controls['InstallStatus']
             if ($test.Phase -eq 0) {
+                if (!$table.Controls['InstallClaudeCode'].Checked) {throw 'Expected Claude Code selected by default'}
                 if (!$table.Controls['PersonalMode'].Checked) {throw 'Expected personal installation by default'}
                 $table.Controls['PersonalMode'].Checked=$false
                 $values=@($zip,('a'*64),'fixture',('SHA256:'+('A'*43)),'denied','owner')
@@ -108,6 +110,7 @@ function Open-NexusPage([string]`$Url) {
             } elseif (!$action.Enabled) {$test.Mid++}
             elseif ($test.Phase -eq 1) {
                 if ($status.Text -notmatch 'sudo' -or (Test-Path (Join-Path $base 'opened'))) {throw 'Failure handling'}
+                $table.Controls['InstallClaudeCode'].Checked=$false
                 $table.Controls['PersonalMode'].Checked=$true
                 $table.Controls['Admin'].Text='owner'
                 if ($table.Controls['Owner'].Text -ne 'owner' -or $table.Controls['Owner'].Enabled) {throw 'Personal owner binding'}
@@ -130,7 +133,7 @@ function Open-NexusPage([string]`$Url) {
         try {
             $table=$window.Controls.Find('RedimoStudioContent',$true)[0]
             if ($returnTest.Phase -eq 0) {
-                if ($table.Controls['InstallAction'].Visible -or $table.Controls['Archive'].Visible) {throw 'Unexpected installer controls'}
+                if ($table.Controls['InstallClaudeCode'].Visible -or $table.Controls['InstallAction'].Visible -or $table.Controls['Archive'].Visible) {throw 'Unexpected installer controls'}
                 $table.Controls['Server'].Text='fixture';$table.Controls['Admin'].Text='owner'
                 $table.Controls['HostFingerprint'].Text='SHA256:'+('A'*43)
                 $returnTest.Phase=1;$table.Controls['ReopenExisting'].PerformClick()

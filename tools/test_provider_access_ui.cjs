@@ -185,6 +185,21 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
           assert(!/API má vlastnú fakturáciu/.test(await account.innerText()));
         }
         await checkHelp(m);
+        if(key==='claude' && m.id==='claude_personal'){
+          const before=mutations.length;
+          await account.getByRole('button',{name:'Pripojenie manažéra k Nexusu · Anthropic Console API'}).click();
+          assert.equal(await mode.evaluate(el=>el.selectedOptions[0].textContent),'Anthropic Console API');
+          if(installed){
+            await account.locator('input[name=credential]').waitFor();
+            await account.getByRole('button',{name:'Súhlasím s použitím API a pripájam účet'}).waitFor();
+          }else{
+            await account.getByRole('button',{name:/Nainštalovať/}).waitFor();
+          }
+          assert.equal(mutations.length,before);
+          await mode.selectOption('claude_personal');
+          await account.getByRole('link',{name:'Otvoriť osobnú aplikáciu'}).waitFor();
+          await mode.focus();
+        }
       }
       assert(await mode.evaluate(el=>{const box=el.getBoundingClientRect();return box.left>=0 && box.right<=innerWidth+1;}));
     }
@@ -203,6 +218,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
       const docName=lang==='sk'?docLabel:JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'))[docLabel];
       await account.getByRole('link',{name:docName,exact:true}).waitFor();
       if(lang==='ar')assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
+      await provider.selectOption('claude');
+      await mode.selectOption('claude_personal');
+      await account.getByRole('button',{name:expected+' · Anthropic Console API',exact:true}).waitFor();
+      await provider.selectOption('qwen');
+      await mode.selectOption(docMethod);
     }
     assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
     console.log(width,installed?'installed':'available for install',keys.length,'providers /',Object.values(catalogue).reduce((n,p)=>n+p.methods.length,0),'methods, keyboard PASS');
@@ -210,7 +230,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
 }
 (async()=>{
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
-  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking']});
+  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking']});
   try{if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
   finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
