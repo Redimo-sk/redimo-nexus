@@ -114,6 +114,8 @@ def _decision(row, records, expected, *, own_request_id=None):
     return dict(agent=row["agent_key"],name=row["display_name"],seat=row["seat_key"],seat_id=row["seat_id"],local_manager=bool(row["local_manager"]),device=row["device"],provider=row["provider_key"],
                 connection_id=cid,access_method=row["access_method"],access_mode=row["access_mode"],quota=quota,
                 state=reasons[0] if reasons else "ready",dispatchable=not reasons,reasons=reasons,windows=windows,
+                worker_recent=any(stamp and row["bound_at"] and row["bound_at"]<=stamp<=measured and _fresh(_age(now,stamp),limit)
+                                  for stamp in (row["last_reply_at"],row["last_ack_at"])) if measured else False,
                 authenticated=bool(row["authenticated"]),availability=availability,source=row["evidence"],
                 measured_at=_time(measured),age_seconds=age,last_ack_at=_time(row["last_ack_at"]),last_reply_at=_time(row["last_reply_at"]))
 
@@ -227,15 +229,68 @@ def roster_l0(cur,thread_id):
     return {"agents":result}
 
 
-def manager_gate(cur,thread_id,provider_key,mode,access_method,connection_id,*,own_request_id=None):
+def route_gate(cur,thread_id,agent_key,provider,mode,method,generation,*,own_request_id=None):
+    """Check one already authorized ecosystem route. Its identity comes from the task grant."""
+    status=gate(cur,thread_id,agent_key,generation,own_request_id=own_request_id)
+    if not status or (status["provider"],status["access_mode"],status["access_method"])!=(provider,mode,method):
+        return None
+    return status
+
+
+def select_ecosystem_route(cur,thread_id,authorized_routes,*,own_request_id=None):
+    """Find a ready route in the recorded task preference order. Never broaden recipients.
+
+    Each tuple comes from an immutable task authorization: agent, provider, mode, method
+    and connection generation. Selection is advisory until rechecked under its lease.
+    No provider application in the installed text-only planner offers delegated execution.
+    """
+    for route in authorized_routes:
+        status=route_gate(cur,thread_id,*route,own_request_id=own_request_id)
+        if status and status["dispatchable"]:
+            return status
+    return None
+
+
+def manager_gate(cur,thread_id,provider_key,mode,access_method,connection_id,*,own_request_id=None,ready_only=False):
     cur.execute("SELECT agent_key FROM owner_readiness_managers WHERE thread_id=%s AND BINARY provider_key=BINARY %s",(thread_id,provider_key))
     manager=cur.fetchone()
     if not manager or not manager["agent_key"]:
         return None
-    status=gate(cur,thread_id,manager["agent_key"],connection_id,own_request_id=own_request_id)
-    if not status or status["access_mode"]!=mode or status["access_method"]!=access_method:
-        return None
-    return status
+    route=(manager["agent_key"],provider_key,mode,access_method,connection_id)
+    if ready_only:
+        return select_ecosystem_route(cur,thread_id,[route],own_request_id=own_request_id)
+    return route_gate(cur,thread_id,*route,own_request_id=own_request_id)
+
+
+def _recover_l0():
+    """Run as the separately granted L0 Unix account, optionally polling one thread."""
+    import argparse
+    import os
+    import pwd
+    import time
+    import pymysql
+    parser=argparse.ArgumentParser(description="Maintain expired shadow leases for one authorized thread.")
+    parser.add_argument("--recover-thread",type=int,required=True)
+    parser.add_argument("--watch",action="store_true",help="Check once per 30 seconds until stopped.")
+    parser.add_argument("--socket",default="/run/mysqld/mysqld.sock")
+    args=parser.parse_args()
+    if args.recover_thread<1 or os.getuid()==0:
+        raise ValueError("use the manager's own login and a valid thread")
+    while True:
+        with pymysql.connect(unix_socket=args.socket,user=pwd.getpwuid(os.getuid()).pw_name,database="nexus",
+                             autocommit=True,connect_timeout=3,read_timeout=8,write_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE nexus_m3_recovery")
+                cur.execute("SET SESSION innodb_lock_wait_timeout=3")
+                try:
+                    cur.execute("CALL m3_recover_peer(%s)",(args.recover_thread,))
+                    print(cur.fetchone()[0],flush=True)
+                except pymysql.MySQLError as err:
+                    if not args.watch or err.args not in ((1644,"recovery_not_ready"),(1205,"Lock wait timeout exceeded; try restarting transaction")):
+                        raise
+        if not args.watch:
+            break
+        time.sleep(30)
 
 
 def _view_l0():
@@ -303,7 +358,9 @@ def _import():
 if __name__=="__main__":
     try:
         import sys
-        if "--view-thread" in sys.argv:
+        if "--recover-thread" in sys.argv:
+            _recover_l0()
+        elif "--view-thread" in sys.argv:
             _view_l0()
         else:
             _import()

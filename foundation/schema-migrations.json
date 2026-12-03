@@ -171,6 +171,14 @@
    "sha256": "6c029beadc70a143492c94be504c3d65ba54f2522d9078ac5fd283ac45a27a01",
    "rollback": "Keep conversation epochs and messages. A return to older application code requires a fenced transition; archives remain write protected.",
    "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0028",
+   "file": "m3-peer-recovery.sql",
+   "kind": "expand",
+   "sha256": "0c2934070354e6301bb3c7856cba8c7a889894a31510929b93cba75b1c176563",
+   "rollback": "Stop the optional local peer worker and revoke its recovery role. Existing lease epochs and uncertain outcomes remain fenced.",
+   "rerunnable": true
   }
  ]
 }

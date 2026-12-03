@@ -588,7 +588,12 @@ def main():
             print("Otvor lokálne v prehliadači:",url,flush=True)
         try:
             import lan_tls
-            with lan_tls.listener(Handler, enabled=bool(access)):
+            from contextlib import nullcontext
+            observer = nullcontext()
+            if onboarding is not None:
+                from agent_dispatch import maintenance
+                observer = maintenance(onboarding)
+            with lan_tls.listener(Handler, enabled=bool(access)), observer:
                 server.serve_forever()
         except KeyboardInterrupt:
             pass

@@ -142,6 +142,17 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                 # A known UUID from the owner's different provider cannot submit a Muse measurement.
                 assert local("nobody","CALL readiness_meta_window('"+local_id+
                              "',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),'weekly',20,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)",False).returncode!=0
+                from test_peer_recovery import exercise_recovery
+                def autocommit_local(user,statement,check=True):
+                    return sql("USE nexus;"+statement,user,check)
+                exercise_recovery(autocommit_local,sql,FOUNDATION,local_id,packet,env,sock)
+                sql((FOUNDATION/"risk-consent.sql").read_text())
+                local('root',"INSERT INTO risk_owner_install SELECT 1,UUID(),id,'unix:65534:nobody' FROM person WHERE person_key='foundation-owner'")
+                sql("SET GLOBAL init_connect=''")
+                subprocess.run(["runuser","-u","nobody","--","env","PYTHONPATH="+env["PYTHONPATH"],
+                                "python3","-B",Path(__file__).with_name("test_runtime_maintenance.py"),sock,local_id],
+                               env=env,check=True)
+
                 state=local("nobody","SELECT identity_ok,local_manager,authenticated,availability FROM owner_readiness_scope WHERE connection_id='"+local_id+"'").stdout.strip()
                 state_rows=state.splitlines()
                 assert "1\t1\t1\tready" in state_rows,state

@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Provenance and last-minute admission for the owner's selected native app."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
+import risk_consent
 import time
+import threading
+import logging
 from uuid import UUID, uuid4
 
 import qwen_native
 import agent_readiness
+import manager_bootstrap
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
 from provider_observations import collect
@@ -53,6 +59,7 @@ class Session:
     confirmed_action: bool = False
     last_reply: datetime = None
     checked: float = 0
+    previously_authenticated: bool = False
 
 
 class ClusterDispatchUnavailable(SetupConflict):
@@ -214,7 +221,61 @@ class AgentDispatch:
                 authenticated=authenticated,availability="ready" if authenticated else "offline",
                 evidence="official_api" if session.mode=="api" else "official_app",
                 windows=windows,last_reply_at=session.last_reply)
+            if authenticated:
+                manager_bootstrap.bind_authenticated(cur,provider,session.mode,session.method,session.generation)
+        session.previously_authenticated |= authenticated
         session.checked = time.monotonic()
+
+    def maintain(self,onboarding):
+        """Recheck a previously authenticated peer's SAME local CLI. Never run a model turn."""
+        # Snapshot under the normal owner-action lock, but do not block access to the
+        # UI during the native check. The per-provider DB lease serializes it with
+        # login, disconnect, assignments and another service running maintenance.
+        if not onboarding.lock.acquire(blocking=False):
+            return
+        try:
+            sessions={p:s for p,s in self.sessions.items() if s.bound and s.previously_authenticated
+                      and s.confirmed_action and p not in onboarding.active}
+        finally:
+            onboarding.lock.release()
+        if len(sessions)<2:
+            return
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            # GET_LOCK here is host-local. Only operate in an explicitly standalone DB.
+            if first_plan_cluster(cur,"","",None) is not None:
+                return
+            cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'")
+            thread=cur.fetchone()["id"]
+            roster=agent_readiness.roster(cur,thread)
+        # A recent CLI login/limit read is not proof of agent activity.
+        healthy=[r for r in roster["agents"] if r["local_manager"] and r["dispatchable"] and r["quota"]=="positive" and r["worker_recent"]
+                 and sessions.get(r["provider"]) and sessions[r["provider"]].generation==r["connection_id"]]
+        for target in sorted(roster["agents"],key=lambda r:sessions[r["provider"]].checked if r["provider"] in sessions else 0):
+            provider=target["provider"]
+            session=sessions.get(provider)
+            if (not session or not target["local_manager"] or target["connection_id"]!=session.generation
+                    or target["availability"]=="busy" or not {"stale","offline"} & set(target["reasons"])
+                    or time.monotonic()-session.checked<30):
+                continue
+            peer=next((r for r in healthy if r["provider"]!=provider),None)
+            if not peer:
+                continue
+            with self.store.provider_lock(provider,optional=True) as acquired:
+                if not acquired or self.sessions.get(provider) is not session or provider in onboarding.active:
+                    continue
+                with self.store.cursor() as cur:
+                    require_active_owner(cur)
+                    _,digest=risk_consent.terms(Path(__file__).with_name("START.md"))
+                    cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s",(digest,))
+                    if cur.fetchone() is None:
+                        return
+                    witness=agent_readiness.manager_gate(cur,thread,peer["provider"],peer["access_mode"],
+                                                        peer["access_method"],peer["connection_id"])
+                if not witness or not witness["worker_recent"] or not witness["dispatchable"] or witness["quota"]!="positive":
+                    continue
+                self.refresh(provider,onboarding.ready,required=True)
+                return  # At most one bounded native observation per tick.
 
     def require(self,thread_id,provider,mode,method,ready,expected=None,*,own_request_id=None):
         session = self.sessions.get(provider)
@@ -228,10 +289,34 @@ class AgentDispatch:
         with self.store.cursor() as cur:
             require_active_owner(cur)
             first_plan_cluster(cur,provider,mode,method)
-            row=agent_readiness.manager_gate(cur,thread_id,provider,mode,method,session.generation,own_request_id=own_request_id)
+            row=agent_readiness.manager_gate(cur,thread_id,provider,mode,method,session.generation,own_request_id=own_request_id,ready_only=True)
         if not row or row["connection_id"]!=session.generation or not row["dispatchable"]:
             raise SetupConflict("agent_readiness_required")
         return session.generation
+
+
+@contextmanager
+def maintenance(onboarding,interval=30):
+    """The owner service starts and stops its local observer with its HTTP listeners."""
+    if onboarding is None:
+        yield
+        return
+    stop=threading.Event()
+    def observe():
+        while not stop.wait(interval):
+            try:
+                onboarding.dispatch.maintain(onboarding)
+            except Exception:
+                # The next tick rereads permissions, bindings, quota and DB topology.
+                # Never include native output, credentials or application exception details.
+                logging.getLogger(__name__).debug("Manager observation deferred")
+    worker=threading.Thread(target=observe,name="nexus-manager-observer",daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
 
 
 def public_roster(raw,busy,sessions):
@@ -258,6 +343,7 @@ def public_roster(raw,busy,sessions):
                     freshness={"positive":"fresh","exhausted":"fresh","not_applicable":"fresh","stale":"stale"}.get(w["state"],"unknown")))
         agents.append(dict(id=row["agent"],name=row["name"],provider=row["provider"],device=row.get("device"),
                     role="L0+" if row["agent"] in managers else None,eligible=state=="ready" and row["dispatchable"],
+                    last_agent_ack_at=row["last_ack_at"],last_agent_reply_at=row["last_reply_at"],
                     state=state,reason=("identity_unverified" if state=="unbound" else row["reasons"][0] if row["reasons"] else None),observed_at=row["measured_at"],limits=limits))
     for slot in raw["manager_slots"]:
         if not slot["identity_bound"]:
