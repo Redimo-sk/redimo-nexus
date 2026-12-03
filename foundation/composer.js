@@ -302,7 +302,7 @@ function teamMessageActions(parent,scope,recipients){
       }
       const ceo=['ceo_review','ceo_approved','ceo_picked_up'].includes(target.state);
       if(ceo){
-        if(!singleClaude || entries.length!==1 || !validCeoAssignment(scope,target)){
+        if(entries.length!==1 || !validCeoAssignment(scope,target)){
           add(box,'p','Platné pridelenie pre túto úlohu sa nepodarilo overiť.');return;
         }
         if(target.state!=='ceo_review'){

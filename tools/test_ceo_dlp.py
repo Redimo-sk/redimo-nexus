@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Run by the disposable manager pickup scenario, using separate local socket identities."""
 import hashlib
+import os
 import subprocess
 import sys
 import uuid
@@ -58,9 +59,15 @@ def verify(local, scalar, project, cid, lease, thread, mid, tid, socket, env, co
     grant()
     assert attempt(call)
     assert report().stdout.strip()=="eligible"
-    authorize()
     assert attempt(call,"bin")
-    collect(safe)
+    if os.environ.get("NEXUS_TEST_CHROME"):
+        from test_ceo_dlp_browser import verify_browser
+        verify_browser(env,mid,thread,tid,cid,project,safe,collect)
+        assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={mid}")=="0"
+        assert scalar(f"SELECT COUNT(*) FROM manager_public_pickup WHERE message_id={mid}")=="0"
+    else:
+        authorize()
+        collect(safe)
     assert report().returncode
     assert scalar(f"SELECT COUNT(*) FROM ceo_text_assessment WHERE task_id={tid} AND collected_at IS NOT NULL")=="1"
     assert attempt("SELECT safe_text FROM ceo_text_assessment")

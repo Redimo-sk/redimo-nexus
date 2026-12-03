@@ -29,7 +29,8 @@ async function check(browser,width){
   try{
     const ceo=process.argv.includes('--ceo-pickup');
     const solo=ceo || process.argv.includes('--single-claude');
-    const members=solo?['claude']:['codex','claude','grok'];
+    const ceoTeam=ceo && process.argv.includes('--team');
+    const members=solo && !ceoTeam?['claude']:['codex','claude','grok'];
     const slots=members.map(key=>({provider_key:key,display_name:key[0].toUpperCase()+key.slice(1),modes:[]}));
     const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
       item:[{id:17,name:'Team fixture',detail:'',kind:'chat',recipients:slots}],link:[],subscription:[],
@@ -129,7 +130,7 @@ async function check(browser,width){
       const second=page.locator('[data-event-id="m30"] .nx-team-review');
       const heading=first.locator('summary'),reply=first.locator('.nx-manager-reply');
       async function reopen(){
-        await heading.press('Enter');await first.locator('li').waitFor({state:'detached'});
+        await heading.press('Enter');await first.locator('li').first().waitFor({state:'detached'});
         await heading.press('Enter');
       }
       if(ceo){
@@ -139,13 +140,17 @@ async function check(browser,width){
         const approved=first.getByText('Text je schválený na prevzatie.',{exact:true});
         const received=first.getByText('Claude prevzal schválený text.',{exact:true});
         const approvals=()=>calls.filter(q=>q.action==='approve_ceo_pickup').length;
+        async function openReview(box){
+          if(!await box.evaluate(el=>el.open))await box.locator('summary').press('Enter');
+        }
+        await openReview(first);
         await preview.waitFor();
         assert.ok(calls.every(q=>q.action==='team_targets'));
         for(const patch of [{connection_id:'invalid'},{task_id:0}]){
           targetPatch=patch;await reopen();await first.getByText('Platné pridelenie pre túto úlohu sa nepodarilo overiť.').waitFor();
           assert.equal(await preview.count(),0);
         }
-        targetPatch={};ambiguous=true;await reopen();
+        targetPatch={};ambiguous=true;await page.reload();await openReview(first);
         await first.getByText('Platné pridelenie pre túto úlohu sa nepodarilo overiť.').first().waitFor();
         assert.equal(await preview.count(),0);ambiguous=false;await reopen();
         for(const patch of [{thread:18},{message:30},{task_id:54},{provider:'codex'},{connection_id:codex},{project:0},
@@ -154,6 +159,8 @@ async function check(browser,width){
           await preview.press('Enter');await problem.waitFor();
           assert.equal(await confirm.count(),0);assert.equal(await first.locator('pre').count(),0);
         }
+        previewPatch={connection_id:codex};await page.reload();await openReview(first);await editor.fill(expectedDraft);
+        await preview.press('Enter');await problem.waitFor();assert.equal(await confirm.count(),0);
         previewPatch={};
         await preview.press('Enter');await confirm.waitFor();
         assert.equal(await first.locator('pre').textContent(),text);
@@ -175,10 +182,10 @@ async function check(browser,width){
         receiptPatch={};await preview.press('Enter');await confirm.press('Enter');await approved.waitFor();
         const count=approvals();assert.equal(await received.count(),0);
         assert.equal(await editor.inputValue(),expectedDraft);
-        await page.reload();await approved.waitFor();assert.equal(approvals(),count);
+        await page.reload();await openReview(first);await approved.waitFor();assert.equal(approvals(),count);
         states.claude='ceo_picked_up';await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
         await received.waitFor();assert.equal(await approved.count(),0);assert.equal(approvals(),count);
-        await second.getByText(otherReply,{exact:true}).waitFor();assert.equal(await second.getByText(text).count(),0);
+        await openReview(second);await second.getByText(otherReply,{exact:true}).waitFor();assert.equal(await second.getByText(text).count(),0);
         assert.ok(calls.every(q=>['team_targets','preview_ceo_pickup','approve_ceo_pickup'].includes(q.action)));
         assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
         console.log('PASS',width,'scoped Claude export, mismatches, literal text, keyboard, separate approval, pickup and reload');return;
