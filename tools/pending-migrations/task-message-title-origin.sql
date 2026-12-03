@@ -24,6 +24,7 @@ BEGIN
  DECLARE aid BIGINT UNSIGNED;
  DECLARE prior_task BIGINT UNSIGNED;
  DECLARE rkey VARCHAR(160);
+ DECLARE msg_rid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
  IF NOT task_valid_uuid(rid) OR review IS NULL OR effects IS NULL OR (msg IS NULL AND title_in IS NULL) THEN
@@ -33,7 +34,7 @@ BEGIN
  -- snapshot that already holds the earlier request. Without a message the thread row is that
  -- lock: concurrent inserts of one unique task key could otherwise deadlock.
  IF msg IS NOT NULL THEN
-   SELECT m.id INTO found_msg FROM owner_message m WHERE m.id=msg AND m.thread_id=scope_id FOR UPDATE;
+   SELECT m.id,m.request_id INTO found_msg,msg_rid FROM owner_message m WHERE m.id=msg AND m.thread_id=scope_id FOR UPDATE;
  ELSE
    SELECT COUNT(*) INTO found_thread FROM owner_thread WHERE id=scope_id FOR UPDATE;
  END IF;
@@ -41,6 +42,10 @@ BEGIN
  SET found_thread=(SELECT t.id FROM owner_console_threads t WHERE t.id=scope_id);
  IF found_thread IS NULL OR (msg IS NOT NULL AND found_msg IS NULL) THEN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
+ END IF;
+ -- The request id of another owner message is never accepted, with or without a title.
+ IF EXISTS (SELECT 1 FROM owner_message m WHERE m.request_id=rid AND NOT (m.id<=>msg)) THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
  END IF;
  SET heading=COALESCE(NULLIF(TRIM(title_in),''),CONCAT('Task for message ',msg));
  SET rkey=CONCAT('owner:',rid);
@@ -59,6 +64,10 @@ BEGIN
      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
    END IF;
    CALL task_replay(rkey,'create',prior_task,'owner',existed);
+ -- A new automatic task set for a message is keyed by that message's own request id: another
+ -- id would found a second set. A task with the owner's own title may use a new id.
+ ELSEIF msg IS NOT NULL AND NULLIF(TRIM(title_in),'') IS NULL AND NOT (BINARY msg_rid=BINARY rid) THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
  ELSEIF task_message_addressed(msg) THEN
    CALL task_create_addressed(rkey,scope_id,msg,heading,assignee,review,effects);
  ELSE

@@ -18,7 +18,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "foundation"))
-from task_book import AgentTasks, CoreTasks, OwnerTasks, TaskBookError, grant_statements  # noqa: E402
+from task_book import AGENT_PROCEDURES, AgentTasks, CoreTasks, OwnerTasks, TaskBookError, grant_statements  # noqa: E402
 from task_dispatcher import Dispatcher, Receipt, WakeAdapter, WakeTimeout  # noqa: E402
 
 prefix, socket, mode = sys.argv[1:4]
@@ -124,6 +124,10 @@ def expire(tid):
 
 def uid():
     return str(uuid.uuid4())
+
+
+def message_rid(mid):
+    return db(f"SELECT request_id FROM owner_message WHERE id={mid}")
 
 
 thread = int(db("SELECT id FROM owner_thread WHERE thread_key='first'"))
@@ -648,7 +652,8 @@ manual = owner.create(uid(), thread, msg, "Synthetic owner request: prepare the 
 assert db(f"SELECT title FROM owner_console_task_book WHERE task_id={manual}", "nobody") == "Synthetic owner request: prepare the inventory"
 assert db(f"SELECT title_source FROM task WHERE id={manual}") == "explicit"
 expect("request_conflict", owner.create, post, thread, msg, f"Task for message {msg}")
-assert owner.create(uid(), thread, msg, "  ")["task_id"] != tid
+# A blank title is an automatic task: a new request id would found a second set for the message.
+expect("request_conflict", owner.create, uid(), thread, msg, "  ")
 fake.seen.clear(); fake.script[tid] = ["delivered"]
 dispatcher.run_once()
 wake = [w for w in fake.seen if w.task_id == tid][0]
@@ -740,9 +745,9 @@ def finish(agent, tid):
 for kind in ("named_recipient", "legacy_draft"):
     mid = addressed(kind, ["codex"])
     # Not a recipient: the owner cannot create it for, or assign it to, a thread-only worker.
-    expect("scope_unavailable", owner.create, uid(), thread, mid, None, "agent-openai", False, False)
-    expect("scope_unavailable", owner.create, uid(), thread, mid, None, "agent-claude", False, False)
-    made = owner.create(uid(), thread, mid, None, None, False, False)
+    expect("scope_unavailable", owner.create, message_rid(mid), thread, mid, None, "agent-openai", False, False)
+    expect("scope_unavailable", owner.create, message_rid(mid), thread, mid, None, "agent-claude", False, False)
+    made = owner.create(message_rid(mid), thread, mid, None, None, False, False)
     tid = made["task_id"]
     assert made["state"] == "ready" and db(f"SELECT recipient_provider_id FROM task WHERE id={tid}") == str(PID["codex"])
     expect("scope_unavailable", owner.assign, tid, ver(tid), uid(), "agent-openai")
@@ -770,7 +775,7 @@ for kind in ("named_recipient", "legacy_draft"):
 
 # Two named recipients: one task each, nobody skipped, a repeat creates nothing more.
 mid = addressed("named_recipient", ["codex", "claude"])
-rid = uid()
+rid = message_rid(mid)
 expect("scope_unavailable", owner.create_tasks, rid, thread, mid, None, "agent-openai", True, False)
 made = owner.create_tasks(rid, thread, mid, None, "agent-claude", True, False)
 assert len(made) == 2, made
@@ -784,9 +789,10 @@ expect("unexpected_result", owner.create, rid, thread, mid, None, "agent-claude"
 expect("request_conflict", owner.create_tasks, rid, thread, mid, "Synthetic other title", None, True, False)
 expect("request_conflict", owner.create_tasks, rid, thread, None, "Synthetic other title", None, True, False)
 expect("idempotency_conflict", owner.assign, per[PID["codex"]], ver(per[PID["codex"]]), rid, "agent-codex")
-prid = uid()
+pmid = addressed("named_recipient", ["codex", "claude"])
+prid = message_rid(pmid)
 with ThreadPoolExecutor(max_workers=2) as pool:
-    same = list(pool.map(lambda _: owner.create_tasks(prid, thread, mid, None, None, False, False), range(2)))
+    same = list(pool.map(lambda _: owner.create_tasks(prid, thread, pmid, None, None, False, False), range(2)))
 assert same[0] == same[1] and len(same[0]) == 2
 assert db(f"SELECT COUNT(*) FROM task WHERE idempotency_key LIKE 'owner:{prid}:%'") == "2"
 # Review stays among the named recipients: another family that is not a recipient cannot see it.
@@ -802,6 +808,135 @@ CLAUDE.review(ctid, ver(ctid), "approve")
 assert row(ctid)["state"] == "done"
 assert finish(CLAUDE, per[PID["claude"]])["state"] == "in_review"
 note("recipients: a message for 2 providers gives 2 tasks, repeats (also parallel) add nothing, review stays among recipients")
+
+# ------------------------------------------------------------------ the request id of the message
+def note_message(body):
+    post = uid()
+    db(f"CALL owner_post_files({thread},'{post}',{literal(body)},JSON_ARRAY())", "nobody")
+    return int(db(f"SELECT id FROM owner_message WHERE request_id='{post}'")), post
+
+
+def message_tasks(mid):
+    return db(f"SELECT COUNT(*) FROM task WHERE message_id={mid}")
+
+
+x_msg, x_rid = note_message("Synthetic request id note X")
+y_msg, y_rid = note_message("Synthetic request id note Y")
+# A1: an automatic task for a message takes that message's request id; a new id creates nothing.
+expect("request_conflict", owner.create, uid(), thread, x_msg)
+x_task = owner.create(x_rid, thread, x_msg)["task_id"]
+expect("request_conflict", owner.create, uid(), thread, x_msg)
+expect("request_conflict", owner.create, uid(), thread, x_msg, None, "agent-openai", True, True)
+expect("request_conflict", owner.create, uid(), thread, x_msg, "")
+assert owner.create(x_rid, thread, x_msg)["task_id"] == x_task and message_tasks(x_msg) == "1"
+# A2: a task with the owner's own title for the same message may use a new request id.
+x_named = owner.create(uid(), thread, x_msg, "Synthetic owner label for X")["task_id"]
+assert x_named != x_task and db(f"SELECT title_source FROM task WHERE id={x_named}") == "explicit"
+# B1: the request id of message X is never accepted for message Y, automatic or titled.
+expect("request_conflict", owner.create, x_rid, thread, y_msg)
+expect("request_conflict", owner.create, x_rid, thread, y_msg, "Synthetic title for Y")
+expect("request_conflict", owner.create, y_rid, thread, x_msg)
+expect("request_conflict", owner.create, y_rid, thread, x_msg, "Synthetic title for X")
+# B2: nor for a task without a message, whether or not that message has tasks.
+expect("request_conflict", owner.create, x_rid, thread, None, "Synthetic standalone")
+expect("request_conflict", owner.create, y_rid, thread, None, "Synthetic standalone")
+assert message_tasks(y_msg) == "0"
+assert owner.create(y_rid, thread, y_msg)["task_id"] != x_task and message_tasks(y_msg) == "1"
+# Requests made with a random id before the addendum repeat to the same task.
+assert owner.create(legacy_key, thread, legacy_msg)["task_id"] == legacy_tid
+assert owner.create(long_key, thread, long_msg)["task_id"] == long_tid
+assert owner.create(named_key, thread, legacy_msg, "Separate manual label")["task_id"] == named_tid
+note("request id: automatic task only under its message's id (A1), owner-titled task free (A2), "
+     "another message's id refused (B1, B2), earlier random-id requests replay")
+
+# A1 and B1 for a message addressed to two providers (task_create_addressed).
+am, bm = addressed("named_recipient", ["codex", "claude"]), addressed("named_recipient", ["codex", "claude"])
+expect("request_conflict", owner.create_tasks, uid(), thread, am, None, None, False, False)
+assert len(owner.create_tasks(message_rid(am), thread, am, None, None, False, False)) == 2
+expect("request_conflict", owner.create_tasks, uid(), thread, am, None, None, False, False)
+expect("request_conflict", owner.create_tasks, uid(), thread, am, " ", "agent-codex", True, False)
+expect("request_conflict", owner.create_tasks, message_rid(am), thread, bm, None, None, False, False)
+expect("request_conflict", owner.create_tasks, message_rid(am), thread, bm, "Synthetic title for B", None, False, False)
+expect("request_conflict", owner.create_tasks, message_rid(bm), thread, am, None, None, False, False)
+assert message_tasks(am) == "2" and message_tasks(bm) == "0"
+note("request id (addressed, 2 recipients): new id refused, another message's id refused, one set of 2 tasks")
+
+# Concurrency: the message's id and a new id race for one message; one set, the other refused.
+for _ in range(3):
+    c_msg, c_rid = note_message("Synthetic concurrent note")
+
+    def race(request_id, mid=c_msg):
+        try:
+            return owner.create(request_id, thread, mid)["task_id"]
+        except TaskBookError as err:
+            return err.code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        raced = list(pool.map(race, [c_rid, uid()]))
+    assert isinstance(raced[0], int) and raced[1] == "request_conflict", raced
+    assert message_tasks(c_msg) == "1"
+note("request id: parallel automatic calls with the message's id and a new id give exactly one set")
+
+# A request id differing from the message's only in letter case creates nothing.
+raw_owner = executor("nobody")
+u_msg, u_rid = note_message("Synthetic case note")
+expect("invalid_request", raw_owner, "owner_task_create", [u_rid.upper(), thread, u_msg, None, None, 0, 0])
+expect("invalid_request", raw_owner, "owner_task_create", [u_rid.upper(), thread, u_msg, "Synthetic title", None, 0, 0])
+upper = str(uuid.uuid4()).upper()
+db(f"INSERT INTO owner_message(thread_id,request_id,body) VALUES({thread},'{upper}','Synthetic upper-case note')")
+v_msg = int(db(f"SELECT id FROM owner_message WHERE request_id='{upper}'"))
+expect("request_conflict", owner.create, upper.lower(), thread, v_msg)
+expect("request_conflict", owner.create, upper.lower(), thread, None, "Synthetic standalone")
+expect("request_conflict", owner.create, upper.lower(), thread, u_msg, "Synthetic title")
+assert message_tasks(u_msg) == "0" and message_tasks(v_msg) == "0"
+note("request id: a letter-case variant of a message's id creates no task (invalid_request or request_conflict)")
+
+# Marker: neither the message body nor the owner's title of a message-linked task reaches any agent output.
+marker = f"SYNTHETIC_MARKER_{uuid.uuid4()}"
+m_msg, m_rid = note_message(f"Synthetic marked note {marker}")
+outputs = []
+
+
+def recording(user):
+    inner = executor(user)
+
+    def call(procedure, args):
+        rows = inner(procedure, args)
+        outputs.append((procedure, rows))
+        return rows
+    return call
+
+
+RA, RB = AgentTasks(recording("www-data")), AgentTasks(recording("backup"))
+auto = owner.create(m_rid, thread, m_msg, None, "agent-openai", True, False)["task_id"]
+labelled = owner.create(uid(), thread, m_msg, f"Synthetic label {marker}", "agent-openai", True, False)["task_id"]
+spare = owner.create(uid(), thread, m_msg, f"Synthetic spare {marker}", "agent-openai")["task_id"]
+asked = owner.create(uid(), thread, m_msg, f"Synthetic ask {marker}", "agent-openai")["task_id"]
+RA.inbox(); RB.inbox()                                                  # after creation
+for t in (auto, labelled):
+    RA.read(t)
+    got = RA.claim(t, ver(t))
+    RA.read(t); RA.inbox()                                              # after claim
+    got = RA.heartbeat(t, got["row_version"], got["lease_epoch"])
+    assert RA.submit(t, got["row_version"], got["lease_epoch"], f"test:marker-{t}")["state"] == "in_review"
+    RA.read(t); RA.inbox(); RB.inbox(); RB.read(t)                      # after submit
+    assert RB.review(t, ver(t), "approve")["state"] == "done"
+    RA.read(t); RA.inbox(); RB.inbox()                                  # after review
+for t, act in ((spare, "release"), (asked, "ask")):
+    got = RA.claim(t, ver(t))
+    got = RA.heartbeat(t, got["row_version"], got["lease_epoch"])
+    if act == "release":
+        RA.release(t, got["row_version"], got["lease_epoch"], "handoff")
+    else:
+        RA.ask_human(t, got["row_version"], got["lease_epoch"])
+    RA.read(t); RA.inbox()
+own_task = RA.create(thread, "Synthetic agent task", assignee="agent-openai")["task_id"]
+RA.cancel(own_task, ver(own_task))
+RA.inbox()
+assert {procedure for procedure, _ in outputs} == set(AGENT_PROCEDURES), {p for p, _ in outputs}
+assert all(rows for procedure, rows in outputs if procedure != "agent_task_inbox")
+assert any(r["task_id"] == labelled for p, rows in outputs if p == "agent_task_inbox" for r in rows)
+assert marker not in repr(outputs)
+note(f"marker: no output row of the {len(AGENT_PROCEDURES)} agent procedures ({len(outputs)} calls) carries the message body or owner title")
 
 # ------------------------------------------------------------------ first plan from onboarding is a regular task
 for key, val in (("managers", 1), ("nodes", 1), ("path", "'migration'")):
