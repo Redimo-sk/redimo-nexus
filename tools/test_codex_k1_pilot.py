@@ -60,10 +60,13 @@ def execute(sock, thread, message, cid, task, second):
     print("PASS B1 exact preview, mismatched and missing task attempt refused, confirmed single recipient, one execution and stable reply")
 
 
-def test(prefix,sock,worker_root,provider="codex"):
+def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
     assert provider in ("codex","grok")
     is_grok = provider == "grok"
     method = "grok_device" if is_grok else "chatgpt_device"
+    mode = "api" if previous_sql else "subscription"
+    if previous_sql:
+        method = "openai_api"
     selected = json.dumps(["codex","claude","grok"] if is_grok else [provider,"claude"])
     size = 3 if is_grok else 2
     for ns in ("mnt","net"): assert Path("/proc/self/ns",ns).stat().st_ino!=Path("/proc/1/ns",ns).stat().st_ino
@@ -80,7 +83,11 @@ def test(prefix,sock,worker_root,provider="codex"):
         sql(content.decode())
     sql((ROOT/"foundation/task-book-mcp.sql").read_text())
     for name in ("task-agent-message-metadata","manager-pair-export","manager-public-pickup","codex-k1-pilot","codex-k1-pilot","grok-k1-pilot","grok-k1-pilot"):
-        sql((ROOT/"tools/pending-migrations"/(name+".sql")).read_text())
+        unit = ROOT/"tools/pending-migrations"/(name+".sql")
+        if previous_sql and name=="codex-k1-pilot":
+            unit=Path(previous_sql)
+            assert hashlib.sha256(unit.read_bytes()).hexdigest()=="9c0dc5165c8cc82e3cbf09ae73d7097fe5ff1b14d20e591943dd96468b0171ca"
+        sql(unit.read_text())
     sql((ROOT/"tools/pending-migrations/team-pilot-control.sql").read_text())
     assert sql("SELECT SUM(enabled) FROM team_pilot_setting")=="0"
     if not is_grok:
@@ -98,13 +105,14 @@ def test(prefix,sock,worker_root,provider="codex"):
     own(f"CALL owner_prepare_first_team(UUID(),1,'{manager_bootstrap.DIGEST}')")
     thread=int(own("SELECT id FROM owner_console_threads WHERE thread_key='first'"))
     cid=str(uuid.uuid4()); proj=int(sql("SELECT id FROM project WHERE project_key='pilot'"))
-    own(f"CALL readiness_personal_transition('{provider}','subscription','{method}','{cid}')")
-    windows = "" if is_grok else ";".join(
+    own(f"CALL readiness_personal_transition('{provider}','{mode}','{method}','{cid}')")
+    windows = "" if is_grok or previous_sql else ";".join(
         f"CALL readiness_local_window('codex','subscription','chatgpt_device','{cid}',@t,'{kind}',10,NULL,@t+INTERVAL 1 HOUR,'device_app',0,NULL)"
         for kind in ("five_hour","weekly"))
+    evidence = "official_api" if previous_sql else "official_app"
     own(f"""SET @t=UTC_TIMESTAMP(3);{windows};
-        CALL readiness_local_report('{provider}','subscription','{method}','{cid}',@t,1,'ready','official_app',NULL,NULL);
-        START TRANSACTION;CALL owner_manager_thread('{provider}','subscription','{method}','{cid}',NULL,NULL);COMMIT;""".replace(";;",";"))
+        CALL readiness_local_report('{provider}','{mode}','{method}','{cid}',@t,1,'ready','{evidence}',NULL,NULL);
+        START TRANSACTION;CALL owner_manager_thread('{provider}','{mode}','{method}','{cid}',NULL,NULL);COMMIT;""".replace(";;",";"))
     aid=int(sql(f"SELECT agent_id FROM readiness_connection WHERE connection_id='{cid}'"))
     sql(f"""INSERT INTO project_member(project_id,agent_id,member_role,source,created_by) VALUES({proj},{aid},'lead','fixture','fixture');
         INSERT INTO manager_export_policy VALUES({proj},'pilot',UTC_TIMESTAMP()+INTERVAL 2 HOUR);
@@ -151,6 +159,25 @@ def test(prefix,sock,worker_root,provider="codex"):
     tid,ver,_=sql("CALL agent_first_team_next()","www-data").split()
     sid=str(uuid.uuid4());sql(f"CALL agent_task_claim({tid},{ver},'{sid}','claim:{sid}')","www-data")
     assert own(query)=="1"
+    if previous_sql:
+        # The predecessor really admitted the active API account and stored its receipt.
+        assignment = own(f"SELECT assignment_id FROM {view} WHERE message={mid}")
+        own(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({mid},'{cid}',REPEAT('a',64),{assignment})")
+        own(f"UPDATE manager_pair_effect SET reply='Historical fixture reply' WHERE message_id={mid} AND connection_id='{cid}'")
+        unit_dir=ROOT/"tools/pending-migrations"
+        for name in ("codex-k1-pilot","grok-k1-pilot"):
+            sql((unit_dir/(name+".sql")).read_text())
+        assert own(query)=="0"
+        assert own(f"SELECT COUNT(*) FROM {view} WHERE message={second}")=="0"
+        sql(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({second},'{cid}',REPEAT('b',64),NULL)",
+            "nobody","codex_pilot_assignment_changed")
+        assert own(f"SELECT state FROM owner_pair_dispatch_status WHERE message={mid} AND connection_id='{cid}'")=="sent"
+        assert own(f"SELECT COUNT(*) FROM owner_pair_dispatch_status WHERE message={second} AND connection_id='{cid}'")=="0"
+        subprocess.run(["runuser","-u","nobody","--",sys.executable,"-B",__file__,"legacy-reader",sock,str(thread),str(mid),cid,str(second)],check=True)
+        sql("CALL team_pilot_set('codex',0)")
+        subprocess.run(["runuser","-u","nobody","--",sys.executable,"-B",__file__,"legacy-reader",sock,str(thread),str(mid),cid,str(second)],check=True)
+        assert sql("SELECT COUNT(*) FROM manager_pair_effect")=="1"
+        return
     if is_grok:
         # Initially the native account has no independently supplied credits observation.
         common=[sys.executable,"-B",str(ROOT/"tools/test_grok_k1_send.py"),sock,str(thread),str(mid),cid,tid,str(second)]
@@ -192,12 +219,12 @@ def test(prefix,sock,worker_root,provider="codex"):
       CREATE TABLE manager_pair_target(message_id INT,connection_id CHAR(1),provider_id INT);
       CREATE TABLE provider(id INT,provider_key CHAR(5));
       CREATE TABLE owner_console_messages(id INT,thread_id INT);
-      CREATE TABLE owner_manager_pair_candidate(thread INT,message INT,connection_id CHAR(1),provider CHAR(5),export_sha256 CHAR(64));
+      CREATE TABLE owner_manager_pair_candidate(thread INT,message INT,connection_id CHAR(1),provider CHAR(5),export_sha256 CHAR(64),mode VARCHAR(16),method VARCHAR(24));
       CREATE TABLE owner_codex_k1_pilot(thread INT,message INT,connection_id CHAR(1),assignment_id INT);
       INSERT INTO provider VALUES(1,'codex'); INSERT INTO owner_console_messages VALUES(1,11);
       INSERT INTO manager_pair_target VALUES(1,'a',1),(1,'b',1);
       INSERT INTO manager_pair_effect VALUES(1,'a',12,'fixture');
-      INSERT INTO owner_manager_pair_candidate VALUES(11,1,'a','codex','x'),(11,1,'b','codex','y');""")
+      INSERT INTO owner_manager_pair_candidate VALUES(11,1,'a','codex','x','api','openai_api'),(11,1,'b','codex','y','subscription','chatgpt_device');""")
     ddl=(ROOT/"tools/pending-migrations/codex-k1-pilot.sql").read_text().split("VIEW owner_pair_dispatch_status AS",1)[1].split(";",1)[0]
     sql("USE account_projection_fixture; CREATE VIEW owner_pair_dispatch_status AS "+ddl)
     assert sql("SELECT CONCAT(connection_id,':',state) FROM account_projection_fixture.owner_pair_dispatch_status ORDER BY 1").splitlines()==["a:sent","b:review"]
@@ -209,4 +236,20 @@ if __name__=="__main__":
     if sys.argv[1]=="client":
         _,_,sock,t,m,c,task,second=sys.argv
         execute(sock,int(t),int(m),c,int(task),int(second))
+    elif sys.argv[1]=="legacy-reader":
+        from onboarding import Onboarding
+        _,_,sock,thread,mid,cid,second=sys.argv
+        service=Onboarding(OwnerStore(sock))
+        def preview(message):
+            return manager_message.handle(service,dict(action="preview",thread=int(thread),message=int(message),target_connection_id=cid))
+        assert preview(mid)["reply"]=="Historical fixture reply" and preview(mid)["state"]=="sent"
+        if service.pair_export_enabled:
+            assert preview(second)["state"]=="saved_local"
+        else:
+            listed=manager_message.handle(service,dict(action="team_targets",thread=int(thread),message=int(mid)))
+            assert any(row["state"]=="sent" and row["connection_id"]==cid for row in listed["targets"])
+            try: preview(second)
+            except SetupConflict as exc: assert str(exc)=="manager_pair_export_unavailable"
+            else: raise AssertionError("disabled pilot offered fresh work")
+        print("PASS retired healthy API seat: historical reply retained, second reviewed export blocked, zero new effects")
     else:test(*sys.argv[1:])

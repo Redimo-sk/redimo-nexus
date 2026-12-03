@@ -12,6 +12,7 @@ import codex_adapter
 import grok_account
 import manager_bootstrap
 import risk_consent
+from l0_catalog import retired_api
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
 
@@ -34,7 +35,7 @@ def _review(cur, thread, message, target=None, *, grok_pilot=False):
         cur.execute("SELECT * FROM owner_grok_k1_candidate WHERE thread=%s AND message=%s AND connection_id=%s FOR UPDATE",
                     (thread, message, target))
         row = cur.fetchone()
-    if not row:
+    if not row or retired_api(row["provider"], row["mode"], row["method"]):
         return None
     reviewed = dict(row, deadline=row["deadline"].isoformat())
     if target is not None and row["provider"] == "codex" and manager_bootstrap.is_public_brief(reviewed["preview"]):
@@ -131,6 +132,20 @@ def _pickup(onboarding, payload):
         return {"task":payload["task"], "connection_id":cid, "state":"approved_for_pickup"}
 
 
+def _codex_receipts(cur, thread, message, target=None):
+    cur.execute("""SELECT 1 FROM information_schema.TABLES
+                   WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_pair_dispatch_status'""")
+    if not cur.fetchone():
+        return []
+    query = """SELECT assignment_id,connection_id,state FROM owner_pair_dispatch_status
+               WHERE thread=%s AND message=%s AND state IN ('uncertain','sent')"""
+    if target is None:
+        cur.execute(query + " ORDER BY connection_id", (thread, message))
+    else:
+        cur.execute(query + " AND connection_id=%s", (thread, message, target))
+    return cur.fetchall()
+
+
 def _grok_receipts(cur, thread, message, target=None):
     """Look up already committed effects independently of the optional activation unit."""
     cur.execute("""SELECT 1 FROM information_schema.TABLES
@@ -175,6 +190,8 @@ def _team_targets(onboarding, payload):
                     if row["assignment_id"] is None:
                         del row["assignment_id"]
                     targets.append(dict(row, provider="codex"))
+            elif "codex" in addressed:
+                targets.extend(dict(row, provider="codex") for row in _codex_receipts(cur, thread, message))
             if "grok" in addressed:
                 targets.extend(dict(row, provider="grok") for row in _grok_receipts(cur, thread, message))
             if "grok" in addressed and getattr(onboarding, "grok_pilot_enabled", False) is True:
@@ -235,6 +252,10 @@ def handle(onboarding, payload):
     thread, message = payload["thread"], payload["message"]
     store = onboarding.store
     with store.cursor() as cur:
+        if action == "preview" and target is not None and not codex_pilot:
+            require_active_owner(cur)
+            if _codex_receipts(cur, thread, message, target):
+                return _read(cur, thread, message, target)
         if action == "preview" and target is not None and not grok_pilot:
             require_active_owner(cur)
             if _grok_receipts(cur, thread, message, target):

@@ -88,8 +88,11 @@ def pam_is_active(pam):
 # Both files are read-only members of the same installed release. The service
 # never executes the application; the authenticated Cockpit user starts it.
 MANAGER_FILES={
+    "nexus_mcp.py":"c53ecec9f7c74a68bdaa00a26a312f0b89827cc279e6a0feda23d74fd06594ba",
+    "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
+    "claude_manager_scope.py":"e5a938ff03f8f61438d40216b1e4b8c721d1bcae35a1d85452ee208228ecf68a",
     "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
-    "claude_manager.py":"f72207e3b62dbdad83b8aa612aa27cde1cf5aed4124bc1c9b313de6a3bc1f10b",
+    "claude_manager.py":"97e229a4eb119f5d4debda2a775abf9072ddcf3f5a220c2e8c31b1593d1d22ed",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")

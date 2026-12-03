@@ -227,6 +227,56 @@ class ClaudeManager(unittest.TestCase):
         self.assertEqual(manager.thread()["resets"], 1)
         self.assertEqual(json.loads((self.profile / "thread.json").read_text())["key"], "connection-1:2")
 
+    def test_resume_existing_conversation_only_after_verified_scope(self):
+        import claude_manager_scope as bridge
+        with patch.object(manager, 'RUNTIME_ROOT', self.runtime), patch.object(manager,'_memory_backed',return_value=True):
+            profile = manager.Profile().prepare()
+            scope=(8,str(uuid.uuid4()),1,str(uuid.uuid4()))
+            first=manager._launch_args(profile,scope,None,False)
+            session=first[first.index('--session-id')+1]
+            transcripts=profile.config/'projects'/'synthetic'
+            transcripts.mkdir(parents=True)
+            (transcripts/(session+'.jsonl')).touch()
+            # A new launcher instance sees the same vendor work and memory-backed state.
+            reopened=manager._launch_args(manager.Profile().prepare(),scope,None,False)
+            self.assertEqual(reopened[1:3],['--resume',session])
+            self.assertEqual(manager._launch_args(manager.Profile().prepare(),None,None,False),[str(manager.claude_native.BINARY)])
+            replacement=(8,str(uuid.uuid4()),1,str(uuid.uuid4()))
+            changed=manager._launch_args(manager.Profile().prepare(),replacement,None,False)
+            self.assertIn('--session-id',changed)
+            self.assertNotIn(session,changed)
+
+    def test_owner_confirms_offer_without_copying_identifiers(self):
+        import claude_manager_scope as bridge
+        offer=(str(uuid.uuid4()),8,1,7,'Skúšobný projekt')
+        scope=(8,offer[0],1,str(uuid.uuid4()))
+        pin='a'*64
+        with patch.object(bridge,'nominated_project',return_value=offer), patch.object(bridge,'accept_nomination',return_value=True) as accept:
+            with patch.object(manager,'_sign_in',return_value=(pin,None)), patch.object(bridge,'read_scope',side_effect=[None,scope]), patch('builtins.input',return_value='A'):
+                self.assertEqual(manager._authorized_scope(object()),scope)
+            accept.assert_called_once_with(offer,pin)
+            accept.reset_mock()
+            with patch.object(bridge,'read_scope',return_value=None), patch('builtins.input',return_value=''), patch.object(manager,'_sign_in',return_value=(pin,None)):
+                self.assertIsNone(manager._authorized_scope(object()))
+            with patch.object(bridge,'read_scope',return_value=None), patch('builtins.input',return_value='A'), patch.object(manager,'_sign_in',side_effect=[(pin,None),('b'*64,None)]):
+                self.assertIsNone(manager._authorized_scope(object()))
+            accept.assert_not_called()
+
+    def test_subject_binding(self):
+        from claude_manager_scope import account_pin
+        report = dict(loggedIn=True, authMethod='claude.ai', apiProvider='firstParty',
+                      email='User@example.org', subscriptionType='max', orgId=None)
+        original = account_pin(report)
+        self.assertRegex(original,r'^[0-9a-f]{64}$')
+        self.assertNotEqual(original,account_pin(dict(report,email='user@example.org')))
+        group = dict(report,subscriptionType='team',orgId='82fa2059-c3e0-4889-a75a-9b07db4c864a')
+        self.assertNotEqual(original,account_pin(group))
+        for changed in (dict(loggedIn=False),dict(authMethod='api_key'),dict(apiProvider='gateway'),
+                        dict(subscriptionType='team'),dict(subscriptionType='free'),
+                        dict(orgId='bad'),dict(email=''),dict(loginExpiresAt='yesterday'),
+                        dict(loginExpiresAt='2000-01-01T00:00:00Z')):
+            self.assertIsNone(account_pin(dict(report,**changed)))
+
     def test_owner_measurement_keeps_the_marks_apart_and_carries_no_account_data(self):
         nothing = {"application": True, "login_state": "idle", "login_expires_at": None,
                    "automatic_calls": False, "profile": "memory", "thread": {"exists": False}}

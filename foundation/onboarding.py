@@ -11,7 +11,7 @@ import uuid
 import threading
 import time
 
-import claude_native
+from l0_catalog import retired_api
 import codex_adapter
 import kimi_native
 import meta_api_native
@@ -99,11 +99,16 @@ class Onboarding:
         for provider in providers:
             session = self.dispatch.sessions.get(provider)
             state = "unbound"
+            addressable = False
             if session and session.bound and session.confirmed_action:
                 row = agent_readiness.manager_gate(cur, thread, provider, session.mode,
                                                   session.method, session.generation)
                 if row and row["connection_id"] == session.generation:
                     reasons = set(row["reasons"])
+                    # A local receipt costs no tokens. Preserve all dispatch/quota checks
+                    # for the later, personally approved provider operation.
+                    addressable = bool(row.get("authenticated") and row["availability"] in ("ready","busy")
+                                       and not (reasons & {"identity_unverified","connection_changed","stale","not_measured"}))
                     if row["dispatchable"]:
                         state = "ready"
                     elif "stale" in reasons or "quota_stale" in reasons:
@@ -116,7 +121,7 @@ class Onboarding:
                         state = "quota_exhausted"
                     else:
                         state = "unknown"
-            members.append({"provider":provider, "state":state, "eligible":state=="ready"})
+            members.append({"provider":provider, "state":state, "eligible":state=="ready","addressable":addressable})
         missing = [m["provider"] for m in members if not m["eligible"]]
         if not config.get("managers_target"):
             state = "setup_required"
@@ -130,32 +135,46 @@ class Onboarding:
                 "can_prepare_local":False,"prepared_local":None,"roster_revision":config.get("roster_revision")}
 
     def prepare_first_team(self, data):
-        if not isinstance(data, dict) or set(data) != {"request_id","expected_roster_revision","brief_digest"}:
+        if not isinstance(data, dict) or set(data)-{"address_selected"} != {"request_id","expected_roster_revision","brief_digest"} or ("address_selected" in data and data["address_selected"] is not True):
             raise ValueError("invalid_first_team_request")
         rid = str(uuid.UUID(data["request_id"])) if isinstance(data["request_id"],str) else None
         revision, digest = data["expected_roster_revision"], data["brief_digest"]
         if (rid is None or rid != data["request_id"] or type(revision) is not int or not 1<=revision<2**63
                 or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest)):
             raise ValueError("invalid_first_team_request")
-        with self.store.cursor() as cur:
+        with self.lock, self.store.cursor() as cur:
             require_active_owner(cur)
             if digest != manager_bootstrap.read(cur)["digest"]:
                 raise SetupConflict("brief_preview_changed")
-            _, plan = self.local_team_plan(cur, rid, revision, digest)
+            generations = None
+            if data.get("address_selected"):
+                cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'")
+                flight = self.first_assignment(cur, cur.fetchone()["id"])
+                generations = {}
+                if flight["roster_revision"] == revision:
+                    for member in flight["members"]:
+                        provider = member["provider"]
+                        session = self.dispatch.sessions.get(provider)
+                        if member["addressable"] and session and self.ready(provider,session.mode,session.method):
+                            generations[provider] = session.generation
+            _, plan = self.local_team_plan(cur, rid, revision, digest, generations)
             if plan is None:
                 raise SetupConflict("first_team_prepare_unavailable")
             return plan
 
-    def local_team_plan(self, cur, rid, revision, digest):
+    def local_team_plan(self, cur, rid, revision, digest, generations=None):
         try:
-            cur.execute("CALL owner_prepare_first_team(%s,%s,%s)", (rid,revision,digest))
+            if generations is None:
+                cur.execute("CALL owner_prepare_first_team(%s,%s,%s)", (rid,revision,digest))
+            else:
+                cur.execute("CALL owner_prepare_addressed_team(%s,%s,%s,%s)", (rid,revision,digest,json.dumps(generations)))
             capable = bool(cur.fetchone()["can_prepare_local"])
             cur.nextset()
             rows = list(cur.fetchall())
             while cur.nextset():
                 pass
         except self.store.driver.MySQLError as err:
-            if err.args[0] in (1305,1370,1142) and "owner_prepare_first_team" in str(err.args[1]):
+            if err.args[0] in (1305,1370,1142) and any(proc in str(err.args[1]) for proc in ("owner_prepare_first_team","owner_prepare_addressed_team")):
                 if rid is None:
                     return False, None
                 raise SetupConflict("first_team_prepare_unavailable") from None
@@ -166,6 +185,7 @@ class Onboarding:
             return capable, None
         result = next(row for row in rows if row["kind"]=="result")
         return capable, {"state":"prepared_local","coordinated":False,"request_id":rid,"roster_revision":revision,
+                "addressed_message_id":result.get("addressed_message_id"),
                 "goal_task_id":result["goal_task_id"],"goal_state":result["goal_state"],
                 "ordered_steps":[row for row in rows if row["kind"]=="step"],
                 "result_task_id":result["task_id"],"result_state":result["task_state"],
@@ -210,6 +230,12 @@ class Onboarding:
                 if preflight["roster_revision"]:
                     preflight["can_prepare_local"],preflight["prepared_local"] = self.local_team_plan(
                         cur,None,preflight["roster_revision"],public["digest"])
+                    cur.execute("""SELECT 1 AS available FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE()
+                                AND ROUTINE_NAME='owner_prepare_addressed_team' AND ROUTINE_TYPE='PROCEDURE'""")
+                    prepared = preflight["prepared_local"]
+                    untouched = not prepared or all(step["task_state"] in ("new","ready") for step in prepared["ordered_steps"])
+                    preflight["can_address_local"] = (bool(cur.fetchone()) and preflight["can_prepare_local"]
+                                                       and untouched and all(m["addressable"] for m in preflight["members"]))
             except self.store.driver.MySQLError as err:
                 # A partially upgraded installation can still display its original attempts.
                 if err.args[0] not in (1054, 1146):
@@ -281,8 +307,8 @@ class Onboarding:
             return codex_adapter.ready(mode)
         if mode == 'subscription' and name in SUBSCRIPTION_APPS:
             return SUBSCRIPTION_APPS[name].ready()
-        if name in ('claude','meta'):
-            return (claude_native if name == 'claude' else meta_api_native).ready()
+        if name == 'meta':
+            return meta_api_native.ready()
         return name in API_APPS and API_APPS[name].ready()
 
     def invoke(self, data):
@@ -295,6 +321,17 @@ class Onboarding:
         # Older clients omit mode and retain their original billing route.
         mode = data.get('mode', self.default_mode(name))
         action = data['action']
+        if retired_api(name, data.get('mode'), data.get('access_method')) or (
+                name == 'claude' and action in ('connect', 'login') and 'mode' not in data):
+            if action == 'status':
+                return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
+            if action == 'disconnect' and set(data) == {'action','provider','mode','access_method','connection_id'}:
+                if not isinstance(data['connection_id'], str):
+                    raise ValueError('invalid_connection_id')
+                generation = str(uuid.UUID(data['connection_id']))
+                removed = self.dispatch.revoke_local(name, mode, data['access_method'], generation)
+                return {'provider': name, 'ready': False, 'removed': removed}
+            raise ValueError('unsupported_mode')
         if action == 'access' and set(data) == {'action', 'provider'}:
             return slot
         if action == 'prepare':
@@ -376,8 +413,8 @@ class Onboarding:
                     codex_adapter.disconnect(mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
                     SUBSCRIPTION_APPS[name].disconnect()
-                elif name in ('claude','meta'):
-                    (claude_native if name == 'claude' else meta_api_native).disconnect()
+                elif name == 'meta':
+                    meta_api_native.disconnect()
                 elif name in API_APPS:
                     API_APPS[name].disconnect()
             elif action == 'login' and name == 'kimi' and method == 'kimi_device':
@@ -391,11 +428,8 @@ class Onboarding:
                     kimi_native.connect(data['credential'], data['model'], method)
                 elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
                     qwen_native.connect(data['credential'], data['model'], method)
-                elif name == 'codex':
-                    codex_adapter.connect_api(data['credential'], data['model'], api_consent=True)
-                elif name in ('claude','meta'):
-                    app = claude_native if name == 'claude' else meta_api_native
-                    app.finish(data['credential'], data['model'], api_consent=True)
+                elif name == 'meta':
+                    meta_api_native.finish(data['credential'], data['model'], api_consent=True)
                 elif name in API_APPS:
                     API_APPS[name].connect(data['credential'], data['model'])
                 else:
@@ -556,8 +590,8 @@ class Onboarding:
                     answer = codex_adapter.plan(approved_brief, mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
                     answer = SUBSCRIPTION_APPS[name].plan(approved_brief)
-                elif name in ('claude','meta') and mode == 'api':
-                    answer = (claude_native if name == 'claude' else meta_api_native).plan(approved_brief)
+                elif name == 'meta' and mode == 'api':
+                    answer = meta_api_native.plan(approved_brief)
                 elif name in API_APPS and mode == 'api':
                     answer = API_APPS[name].plan(approved_brief)
                 else:

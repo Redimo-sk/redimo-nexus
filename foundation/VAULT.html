@@ -92,7 +92,7 @@
 </li>
 <li>
 <p><span class="rd-text-underlay">Spusť nasledujúci príkaz. Názov hostiteľa a umiestnenie priečinka nahraď svojimi hodnotami. V dialógu GnuPG zadaj silné heslo pre svoj nový obnovovací kľúč.</span></p>
-<pre><code class="language-text">python vault-owner.py start --key-dir C:\MojeSukromneKlucenky\nexus-obnova --ssh-host moj-nexus
+<pre><code class="language-text">python vault-owner.py start --key-dir &quot;CESTA_K_SUKROMNEMU_PRIECINKU&quot; --ssh-host moj-nexus
 </code></pre>
 <p><span class="rd-text-underlay">OpenBao vygeneruje kľúče na novom serveri. Obnovovací diel aj počiatočný správcovský token zašifruje pre tento verejný kľúč vlastníka. Notebook uloží šifrovanú obálku <code>nexus-envelope.json</code>. Úvodný profil vyžaduje jeden diel z jedného. Strata súkromného kľúča aj jeho zálohy znemožní odomknutie. Viacčlenná úschova vyžaduje samostatný návrh nositeľov dielov.</span></p>
 </li>

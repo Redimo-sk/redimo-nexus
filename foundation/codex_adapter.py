@@ -423,7 +423,7 @@ def disconnect(mode='subscription'):
 def execute_public_pilot(prompt, mode, method):
     """The B1 sender calls this only after committing its owner-approved recipient effect."""
     from manager_bootstrap import is_public_brief
-    if (mode, method) not in {("subscription", "chatgpt_device"), ("api", "openai_api")}:
+    if (mode, method) != ("subscription", "chatgpt_device"):
         raise ValueError("invalid_codex_pilot_method")
     if not is_public_brief(prompt):
         raise ValueError("invalid_codex_pilot_digest")

@@ -92,10 +92,17 @@ if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
         python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
         exit 0
     fi
+    for unit in manager-pair-export codex-k1-pilot grok-k1-pilot first-team-addressed; do
+        db < "tools/pending-migrations/$unit.sql"
+    done
 fi
 if [[ $2 = grok-k1-pilot ]]; then
     bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker review checkout}"
     exit 0
+fi
+if [[ $2 = codex-k1-retired ]]; then
+    python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker source}" codex "${K1_PREVIOUS_CODEX_SQL:?exact 6ae9bbd codex-k1-pilot.sql}"
+    exit
 fi
 if [[ $2 = codex-k1-pilot ]]; then
     : "${K1_CODEX_BINARY:?expected pinned official Linux Codex executable}"
@@ -219,6 +226,9 @@ SQL
         owner tools/test_design_catalog.py --mariadb-socket "$D/db.sock"
     elif [[ $2 = provider-catalog ]]; then
         owner tools/test_provider_catalog.py "$D/db.sock"
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_connection WHERE access_method IN ('openai_api','anthropic_api')") = 3 ]]
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_selected s JOIN readiness_connection c USING(connection_id) WHERE c.access_method='chatgpt_device'") = 1 ]]
+        echo "PASS: three historical API generations retained; only the new subscription stays selected."
     elif [[ $2 = tab ]]; then
         PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"
     elif [[ $2 = device ]]; then

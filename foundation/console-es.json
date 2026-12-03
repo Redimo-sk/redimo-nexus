@@ -644,5 +644,6 @@
   "Súhlasím s čerpaním kvóty tohto predplatného pre obe požiadavky.": "Acepto que ambas solicitudes consuman cuota de esta suscripción.",
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "La asignación ha cambiado. Actualiza el estado y revisa la nueva tarea.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "Comprueba la disponibilidad de Grok y la cuota actual de su cuenta.",
-  "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude está esperando una sesión de trabajo en el proyecto asignado. Cuando esté lista, actualiza el estado."
+  "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude está esperando una sesión de trabajo en el proyecto asignado. Cuando esté lista, actualiza el estado.",
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Preparar las tareas y guardar un mensaje para los gestores seleccionados"
 }

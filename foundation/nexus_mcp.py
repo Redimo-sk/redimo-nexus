@@ -324,6 +324,7 @@ class Tools:
         self.db, self.session, self.shutdown = db, session, shutdown
         self.lock = threading.Lock()
         self.last_beat = None   # monotonic time of the last presence beat of this process
+        self.account_check = None
         self.cursor = Cursor()
         self.seen = {}      # task_id -> (row_version, lease_epoch) last seen in this process
 
@@ -359,7 +360,9 @@ class Tools:
             conn.close()
 
     def touch(self, name):
-        """G3: a presence beat at most every BEAT_SECONDS on any tool call; next_event beats itself."""
+        """Check the account and refresh presence; next_event maintains its own heartbeat."""
+        if self.account_check is not None and not self.account_check():
+            raise ToolError('scope_revoked')
         if name == "next_event":
             return
         with self.lock:
@@ -743,6 +746,7 @@ def attach(db, lease, expected):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Local MCP server nexus (stdio).")
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock")
+    parser.add_argument("--terminal-account", action="store_true")
     parser.add_argument("--expect-thread", type=int)
     parser.add_argument("--expect-generation")
     parser.add_argument("--expect-epoch", type=int)
@@ -760,12 +764,37 @@ def main(argv=None):
         sys.stderr.write("scope_required\n")
         return 2
     database = Database(args.socket, user)
+    check = None
+    if args.terminal_account:
+        # -I excludes the sibling package; load only from this installed program's directory.
+        sys.path.insert(0,HERE)
+        import claude_manager
+        def check():
+            if not claude_manager.claude_native.installed():
+                return False
+            pin, _ = claude_manager._sign_in(claude_manager.Profile(), binding=True)
+            if not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin):
+                return False
+            try:
+                conn = database.connect()
+                try:
+                    row = _one(database.call(conn,"mcp_terminal_binding_matches",(expected[1],pin)))
+                    return row.get("matches_account") == 1
+                finally:
+                    conn.close()
+            except ToolError:
+                return False
+        if not check():
+            sys.stderr.write("account_not_bound\n")
+            return 3
     problem = attach(database, lease, expected)
     if problem is not None:
         sys.stderr.write("scope_refused:%s\n" % problem)
         return 3
     shutdown = threading.Event()
-    server = Server(Tools(database, lease, shutdown))
+    tools = Tools(database, lease, shutdown)
+    tools.account_check = check
+    server = Server(tools)
 
     def on_signal(signum, frame):
         raise SystemExit(0)

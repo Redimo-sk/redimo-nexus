@@ -21,7 +21,8 @@ SELECT b.message,b.connection_id,b.thread,t.id AS task_id,a.id AS assignment_id,
  JOIN task_agent_binding w ON w.agent_id=a.agent_id AND w.valid_from<=TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00') AND (w.valid_to IS NULL OR w.valid_to>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00'))
  JOIN task_agent_scope sc ON sc.agent_id=w.agent_id AND sc.thread_id=t.thread_id
  JOIN provider p ON p.provider_key=b.provider AND p.id=t.recipient_provider_id
- WHERE b.provider='codex' AND ((b.mode='api' AND b.method='openai_api') OR (b.mode='subscription' AND b.method='chatgpt_device')) AND t.state IN ('claimed','in_progress') AND t.lease_expires_at>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00')
+ WHERE b.provider='codex' AND b.mode='subscription' AND BINARY b.method=BINARY 'chatgpt_device'
+ AND c.access_mode='subscription' AND BINARY c.access_method=BINARY 'chatgpt_device' AND t.state IN ('claimed','in_progress') AND t.lease_expires_at>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00')
  AND a.lease_epoch=t.lease_epoch AND a.session_id=t.lease_session AND a.login_name=t.lease_login
  AND BINARY a.login_name=BINARY CONCAT(w.login_name,'@localhost')
  AND BINARY JSON_VALUE(a.reason_json,'$.worker_login')=BINARY w.login_name
@@ -58,7 +59,8 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_pair_dispatch_status AS
  SELECT c.thread,c.message,c.connection_id,k.assignment_id,'review'
  FROM owner_manager_pair_candidate c LEFT JOIN owner_codex_k1_pilot k
    ON k.thread=c.thread AND k.message=c.message AND k.connection_id=c.connection_id
- WHERE c.provider='codex' AND (c.export_sha256<>'0fede21970b822506b9a72aecf000abd7141dfbb903f7e60c2bdccdd370122fa'
+ WHERE c.provider='codex' AND c.mode='subscription' AND BINARY c.method=BINARY 'chatgpt_device'
+ AND (c.export_sha256<>'0fede21970b822506b9a72aecf000abd7141dfbb903f7e60c2bdccdd370122fa'
    OR (k.assignment_id IS NOT NULL AND NOT EXISTS (
      SELECT 1 FROM manager_pair_effect used WHERE used.task_assignment_id=k.assignment_id)))
  AND NOT EXISTS (SELECT 1 FROM manager_pair_effect x

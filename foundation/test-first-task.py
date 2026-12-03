@@ -18,10 +18,17 @@ from unittest.mock import patch
 
 def server(db_socket, ticket_socket, port, calls, slow):
     from contextlib import ExitStack
-    import claude_native
+    import meta_api_native
     import codex_adapter
+    import grok_native
     import nexus
     from manager_bootstrap import is_public_brief
+
+    grok_connected = False
+    def grok_connect(key, model):
+        nonlocal grok_connected
+        assert key=="fixture-local" and model=="grok-fixture"
+        grok_connected=True
 
     connected = False
     device = False
@@ -32,7 +39,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
     def connect(key, model, *, api_consent=False):
         assert api_consent is True
         nonlocal connected
-        assert key == "synthetic-local-fixture" and model == "claude-fixture"
+        assert key == "synthetic-local-fixture" and model == "meta-fixture"
         connected = True
 
     def disconnect():
@@ -54,7 +61,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
     with ExitStack() as stack:
         for name, value in {"available":lambda:True, "ready":lambda:connected,
                             "finish":connect, "disconnect":disconnect, "plan":plan}.items():
-            stack.enter_context(patch.object(claude_native, name, value))
+            stack.enter_context(patch.object(meta_api_native, name, value))
         for name,value in {
                 "available":lambda:True,"ready":lambda mode:device and mode=='subscription',
                 "login_state":lambda:'ready' if device else 'idle',"begin":login,
@@ -64,6 +71,8 @@ def server(db_socket, ticket_socket, port, calls, slow):
                                                       for key,minutes in [('primary',300),('secondary',10080)]]
         }.items():
             stack.enter_context(patch.object(codex_adapter,name,value))
+        for name,value in {"available":lambda:True,"ready":lambda:grok_connected,"connect":grok_connect}.items():
+            stack.enter_context(patch.object(grok_native,name,value))
         nexus.main()
 
 
@@ -119,8 +128,8 @@ def test(db_socket, work):
         decision = api("/consent", {"version": notice["version"], "sequence": notice["sequence"],
                                     "decision": "accept"})
         assert decision["accepted"] is True and decision["sequence"] == 1
-        connect = {"provider": "claude", "action": "connect", "credential": "synthetic-local-fixture",
-                   "model": "claude-fixture", "api_consent": True}
+        connect = {"provider": "meta", "action": "connect", "credential": "synthetic-local-fixture",
+                   "model": "meta-fixture", "api_consent": True}
         rid, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
         login={"action":"login","provider":"codex","mode":"subscription","access_method":"chatgpt_device"}
         assignment = {"provider": "codex", "action": "assign", "request_id": rid, "send_brief": True}
@@ -138,7 +147,7 @@ def test(db_socket, work):
         fresh = api("/setup")
         assert fresh["revision"]==0 and fresh["ready_providers"]==[] and fresh["verified_nodes"] is None
         assert all(fresh[key] is None for key in ("managers_target","nodes_target","path"))
-        assert fresh["provider_states"]["claude"]=="disconnected" and fresh["provider_states"]["codex"]=="disconnected"
+        assert fresh["provider_states"]["meta"]=="disconnected" and fresh["provider_states"]["codex"]=="disconnected"
         choice(0,"path","migration",409)
         choice(0,"nodes",1,409)
         choice(0,"managers",True,400)
@@ -156,7 +165,7 @@ def test(db_socket, work):
         assert api("/provider", assignment, expected=409)["error"]=="setup_migration_required"
         api("/provider", dict(connect, api_consent=False), expected=400)
         assert api("/provider", connect)["ready"]
-        assert api("/setup")["ready_providers"]==["claude"]
+        assert api("/setup")["ready_providers"]==["meta"]
         api("/provider", assignment, expected=409)
         assert not calls.exists() and not api("/onboarding")["attempts"]
         choice(3,"managers",1,manager_providers=["codex"])
@@ -183,7 +192,7 @@ def test(db_socket, work):
         api("/onboarding", key=previous, expected=403)
         assert api("/state")["onboarding"]
         assert api("/onboarding")["attempts"][0]["status"] == "uncertain"
-        assert not api("/provider", {"action": "status", "provider": "claude"})["ready"]
+        assert not api("/provider", {"action": "status", "provider": "meta"})["ready"]
         choice(6,"path","new")
         assert api("/provider", assignment)["request_id"] == rid
         assert api("/provider", connect)["ready"]
@@ -226,7 +235,7 @@ def test(db_socket, work):
         assert api("/provider",assignment)["request_id"]==rid
         api("/provider", dict(retry, request_id=str(uuid.uuid4())), expected=400)
         assert calls.read_text().splitlines() == ["delivered", "delivered"]
-        assert not api("/provider", {"action": "disconnect", "provider": "claude"})["ready"]
+        assert not api("/provider", {"action": "disconnect", "provider": "meta"})["ready"]
         with ThreadPoolExecutor(max_workers=2) as workers:
             # Both browser tabs submit revision 9. Exactly one appends revision 10.
             def competing_choice(nodes):
@@ -267,6 +276,39 @@ def test(db_socket, work):
             stored = api("/onboarding")["first_assignment"]["prepared_local"]
             assert stored == dict(receipt,request_id=None) and not stored["coordinated"]
             assert api("/onboarding")["attempts"] == before and calls.read_text().splitlines() == ["delivered"]*2
+            api("/provider",login)
+            api("/provider",connect)
+            api("/provider",{"action":"connect","provider":"grok","mode":"api","access_method":"xai_api",
+                             "credential":"fixture-local","model":"grok-fixture","api_consent":True})
+            until=time.monotonic()+8
+            while True:
+                readiness=api("/agent-readiness")
+                flight=api("/onboarding")["first_assignment"]
+                if flight["can_address_local"] or time.monotonic()>=until:break
+                time.sleep(.25)
+            assert flight["can_address_local"],(flight["members"],readiness["agents"])
+            addressed={**request,"request_id":str(uuid.uuid4()),"address_selected":True}
+            api("/first-assignment/prepare",addressed,key="invalid",expected=403)
+            with ThreadPoolExecutor(2) as pool:
+                one,two=pool.map(lambda _:api("/first-assignment/prepare",addressed),range(2))
+            assert one==two and one["goal_task_id"]==receipt["goal_task_id"]
+            mid=one["addressed_message_id"]
+            rows=[m for m in api("/state")["message"] if m["id"]==mid]
+            assert len(rows)==1 and rows[0]["body"]==api("/onboarding")["brief"] and sorted(rows[0]["recipients"])==sorted(team),rows
+            targets=api("/manager-message",{"action":"team_targets","thread":rows[0]["thread"],"message":mid})
+            assert targets["targets"]==[]  # no reviewed export, no activated pilot
+            assert calls.read_text().splitlines()==["delivered"]*2
+            current=api("/setup")["revision"]
+            choice(current,"managers",3,manager_providers=list(reversed(team)))
+            newflight=api("/onboarding")["first_assignment"]
+            assert newflight["can_address_local"] and newflight["prepared_local"] is None,newflight
+            one_click=api("/first-assignment/prepare",{**addressed,"expected_roster_revision":newflight["roster_revision"],"request_id":str(uuid.uuid4())})
+            assert one_click["addressed_message_id"]!=mid and one_click["goal_task_id"]!=one["goal_task_id"]
+            assert [step["provider"] for step in one_click["ordered_steps"]]==list(reversed(team))
+            newmsg=next(m for m in api("/state")["message"] if m["id"]==one_click["addressed_message_id"])
+            assert sorted(newmsg["recipients"])==sorted(team) and newmsg["body"]==rows[0]["body"]
+            assert calls.read_text().splitlines()==["delivered"]*2
+            print("PASS HTTP explicit local addressing, three stored recipients, same graph and receipt under concurrency, zero unapproved previews or sends")
             print("PASS personal HTTP owner, local team plan, idempotent POST, durable read after relaunch, zero additional sends")
         print("PASS group roster in saved order, missing Grok, historical replay, two concurrent same-ID claims, zero new calls")
         print("PASS owner pairing, pre-consent 403, personal consent, persisted ordered setup, topology and provider targets, "

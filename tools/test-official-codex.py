@@ -178,17 +178,17 @@ def test(approved_pilot=None):
                 pilot=guide+"\n\n"+task
                 assert manager_bootstrap.is_public_brief(pilot)
                 count=len(requests)
-                for mode,method in (("api","openai_api"),("subscription","chatgpt_device")):
-                    assert cli.execute_public_pilot(pilot,mode,method)=="Local plan."
-                    sent=requests[-1][3]
-                    assert any(part.get("text")==pilot for entry in sent["input"] for part in entry.get("content",[]) if isinstance(part,dict))
-                    assert not sent.get("tools")
-                for text,mode,method in ((pilot+" ","api","openai_api"),(pilot,"api","chatgpt_device")):
+                assert cli.execute_public_pilot(pilot,"subscription","chatgpt_device")=="Local plan."
+                sent=requests[-1][3]
+                assert any(part.get("text")==pilot for entry in sent["input"] for part in entry.get("content",[]) if isinstance(part,dict))
+                assert not sent.get("tools")
+                for text,mode,method in ((pilot+" ","subscription","chatgpt_device"),(pilot,"api","openai_api"),
+                                         (pilot,"api","chatgpt_device"),(pilot,"subscription","openai_api")):
                     try: cli.execute_public_pilot(text,mode,method)
                     except ValueError: pass
                     else: raise AssertionError("invalid pilot accepted")
-                assert len(requests)==count+2
-                print("PASS pinned public pilot exact wire bytes, both distinct billing modes, two requests, zero tools")
+                assert len(requests)==count+1
+                print("PASS pinned public pilot exact wire bytes, subscription only, one request, zero tools")
                 print("PASS both routes: successful turn, incomplete stream, and 503, one request per turn.",flush=True)
                 if approved_pilot:
                     before=len(requests)

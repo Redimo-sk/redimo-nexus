@@ -8,7 +8,6 @@ import uuid
 from l0_catalog import API_APPS, SUBSCRIPTION_APPS, catalogue
 import kimi_native
 import meta_api_native
-import claude_native
 import codex_adapter
 
 
@@ -33,7 +32,7 @@ def provider_states(slots, dispatch=None):
                     if login == "ready" and dispatch is not None and not dispatch.confirmed_connection(
                             name, "subscription", "chatgpt_device"):
                         login = "unknown"
-                    if login == "ready" or codex_adapter.ready("api"):
+                    if login == "ready":
                         state = "ready"
                     elif login in ("pending", "failed", "unknown"):
                         state = "unknown"
@@ -50,8 +49,6 @@ def provider_states(slots, dispatch=None):
                 elif name in SUBSCRIPTION_APPS:
                     login = SUBSCRIPTION_APPS[name].status()["login_state"]
                     state = "ready" if login == "ready" else ("unknown" if login in ("pending","unverified","unknown") else "disconnected")
-                elif name == "claude" and claude_native.ready():
-                    state = "ready"
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 state = "unknown"
         states[name] = state

@@ -301,7 +301,7 @@ function renderFirstChat(item, heading, detail) {
     active.ui.migration(false);parking.append(active.node);active=null;
   }
   const wizard=showSetupFlow(setupPanel,{
-    park,snapshot,
+    park,snapshot,messagePrepared:sync,
     mount(parent,key,migration=false){
       park();
       let account=accounts.get(key);

@@ -25,3 +25,4 @@ run_personal
 mkdir -m 755 /etc/claude-code
 printf '%s\n' '{"companyAnnouncements":["Synthetic managed policy"]}' > /etc/claude-code/managed-settings.json
 run_personal --managed
+run_personal --managed --manager

@@ -644,5 +644,6 @@
   "Súhlasím s čerpaním kvóty tohto predplatného pre obe požiadavky.": "我同意这两次请求使用此订阅的额度。",
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "任务分配已变更。请刷新状态并核对新的任务。",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "请检查 Grok 是否可用，以及该账户的当前额度。",
-  "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude 正在等待所分配项目的工作会话。会话就绪后，请刷新状态。"
+  "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude 正在等待所分配项目的工作会话。会话就绪后，请刷新状态。",
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "准备任务并为所选管理者保存消息"
 }
