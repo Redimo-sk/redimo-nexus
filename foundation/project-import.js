@@ -16,11 +16,12 @@ export function projectImport(section, {add, request, refresh}){
   add(consentLabel,'span','Potvrdzujem import zobrazených projektov do miestnej databázy.');
   const apply=add(box,'button','Importovať projekty');
   const show=add(box,'button','Otvoriť aktualizované projekty');
-  for(const button of [example,preview,apply,show])button.type='button';
-  let reviewed=null;
+  const undo=add(box,'button','Vrátiť tento import');
+  for(const button of [example,preview,apply,show,undo])button.type='button';
+  let reviewed=null,accepted=null;
   function reset(){
     reviewed=null;consent.checked=false;consent.disabled=true;
-    apply.disabled=true;show.hidden=true;output.replaceChildren();
+    apply.disabled=true;show.hidden=true;undo.hidden=true;accepted=null;output.replaceChildren();
   }
   reset();file.onchange=reset;show.onclick=refresh;
   consent.onchange=()=>{apply.disabled=!consent.checked||!reviewed;};
@@ -59,7 +60,18 @@ export function projectImport(section, {add, request, refresh}){
       if(!saved.verified_in_db||saved.sha256!==plan.sha256)throw Error();
       reset();add(output,'p','Obsah a väzby boli overené v databáze.');
       add(output,'code',saved.sha256).dataset.userContent='';show.hidden=false;
+      accepted={run_id:saved.run_id,sha256:saved.sha256};undo.hidden=!saved.run_id;
     }catch{reset();output.textContent='Zopakuj náhľad a skontroluj aktuálny stav projektov.';}
+    finally{box.disabled=false;}
+  };
+  undo.onclick=async()=>{
+    const run=accepted;
+    if(!run||!confirm('Vrátiť tento import? Projekty z neho sa odstránia, ak ešte nie sú použité.'))return;
+    box.disabled=true;
+    try{
+      const done=await request('/project-import',{op:'revert',confirmed:true,...run});
+      reset();output.textContent=done.already_absent?'Tento import už bol vrátený.':'Import bol vrátený.';show.hidden=false;
+    }catch(e){output.textContent=e.status===409?'Import sa nedá vrátiť: projekty sa už používajú alebo ho medzitým niekto zmenil.':'Vrátenie sa nepodarilo, skús to znova.';}
     finally{box.disabled=false;}
   };
 }

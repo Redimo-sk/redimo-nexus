@@ -12,17 +12,19 @@ from test_design_catalog import main
 SOCKET = None
 
 
-def autocommit_call(digest):
-    # The console role calls the procedure directly, without an open transaction.
+def direct_call(run, digest, autocommit):
+    # The console role calls the procedure directly as the first statement; without autocommit it is rolled back.
     import pymysql
-    db = pymysql.connect(unix_socket=SOCKET, user=pwd.getpwuid(os.getuid()).pw_name, database='nexus', autocommit=True)
+    db = pymysql.connect(unix_socket=SOCKET, user=pwd.getpwuid(os.getuid()).pw_name, database='nexus', autocommit=autocommit)
     try:
         with db.cursor() as cur:
             cur.execute('SET ROLE nexus_owner_console')
             try:
-                cur.execute('CALL owner_revert_project_import(%s)', (digest,))
+                cur.execute('CALL owner_revert_project_import(%s,%s)', (run, digest))
             except pymysql.MySQLError as err:
                 return err.args[:2]
+            finally:
+                db.rollback()
     finally:
         db.close()
     return None
@@ -39,20 +41,27 @@ def scenario(req, key, work, maria):
     before=req('/state',key)[1]['item']
     def imported():
         code,plan=req(path,key,dict(op='preview',document=doc))
-        assert code==200,(code,plan)
+        assert code==200 and plan['run_id'] is None,(code,plan)
         code,saved=req(path,key,dict(op='import',document=doc,confirmed=True,sha256=plan['sha256']))
-        assert code==200 and saved['verified_in_db'] and not saved['already_present'],(code,saved)
-        return plan['sha256']
-    digest=imported()
+        assert code==200 and saved['verified_in_db'] and not saved['already_present'] and saved['run_id'],(code,saved)
+        again=req(path,key,dict(op='import',document=doc,confirmed=True,sha256=plan['sha256']))
+        assert again[0]==200 and again[1]['already_present'] and again[1]['run_id']==saved['run_id'],again
+        return plan['sha256'],saved['run_id']
+    digest,run=imported()
     after=req('/state',key)[1]['item']
     assert len(after)==len(before)+3
-    revert=dict(op='revert',sha256=digest,confirmed=True)
+    revert=dict(op='revert',sha256=digest,confirmed=True,run_id=run)
     assert req(path,obj=revert)[0]==403
-    for bad in (dict(revert,confirmed=False),dict(revert,sha256='0'*63),dict(revert,document=doc),dict(op='revert',sha256=digest)):
+    for bad in (dict(revert,confirmed=False),dict(revert,sha256='0'*63),dict(revert,document=doc),dict(op='revert',sha256=digest),
+                dict(revert,run_id=str(run)),dict(revert,run_id=True),dict(revert,run_id=0)):
         assert req(path,key,bad)[0]==400
+    for stranger in (dict(revert,run_id=run+1000),dict(revert,sha256='f'*64)):
+        assert req(path,key,stranger)==(409,dict(error='project_import_conflict')),stranger
     assert req('/state',key)[1]['item']==after
     if maria:
-        assert autocommit_call(digest)==(1644,'invalid_request')
+        assert direct_call(run,digest,True)==(1644,'invalid_request')
+        assert direct_call(run,digest,False) is None
+        assert direct_call(run+1000,digest,False)==(1644,'request_conflict')
         assert req('/state',key)[1]['item']==after
     start=threading.Barrier(2)
     def undo():
@@ -63,9 +72,18 @@ def scenario(req, key, work, maria):
     assert sorted((code,data.get('reverted'),data.get('already_absent')) for code,data in results)==[
         (200,0,True),(200,3,False)],results
     assert req('/state',key)[1]['item']==before
-    assert req(path,key,revert)==(200,dict(sha256=digest,reverted=0,already_absent=True))
+    assert req(path,key,revert)==(200,dict(run_id=run,sha256=digest,state='reverted',reverted=0,already_absent=True,
+                                           current_run_id=None))
     assert not req(path,key,dict(op='preview',document=doc))[1]['already_present']
-    digest=imported()
+    old=revert
+    digest,run=imported()
+    assert run!=old['run_id'] and digest==old['sha256']
+    second=req('/state',key)[1]['item']
+    # Stara poziadavka zachova druhy beh: the replayed request names run 1, run 2 stays.
+    assert req(path,key,old)==(200,dict(run_id=old['run_id'],sha256=digest,state='reverted',reverted=0,already_absent=True,
+                                        current_run_id=run))
+    assert req('/state',key)[1]['item']==second
+    revert=dict(old,run_id=run)
     used=next(i['id'] for i in req('/state',key)[1]['item'] if i['name']=='Fictional undo leaf')
     if maria:
         activity=dict(action='message',request_id=str(uuid.uuid4()),thread=used,body='Fictional note after import')
@@ -77,7 +95,7 @@ def scenario(req, key, work, maria):
     assert req('/state',key)[1]['item']==kept
     assert req(path,key,dict(op='preview',document=doc))[1]['already_present']
     print('PASS project import revert', 'MariaDB' if maria else 'SQLite',
-          'owner-only confirmed undo of one import run, no undo outside a transaction, exact state restored, repeat is a no-op, re-import works, used projects stay.')
+          'owner-only confirmed undo of one named import run, no undo outside a transaction, exact state restored, repeat is a no-op, re-import works, a replayed old request keeps the second run, used projects stay.')
 
 
 if __name__=='__main__':
