@@ -195,6 +195,17 @@
    "sha256": "1322660564a2a49b90dc08d8c47c76747af0bd1a26585f7aa486f26dbf72e13d",
    "rollback": "Retain export reviews and consumed effects on rollback. Earlier consoles do not send reviewed conversations.",
    "rerunnable": true
+  },
+  {
+   "id": "0031",
+   "file": "task-book.sql",
+   "kind": "expand",
+   "sha256": "879c2edb84830948d321f1bc8ef359210c98ab8036c2906623dbfcc1eb4bc5ae",
+   "rollback": "Earlier applications ignore the task book. Retain its tables, grants and first-plan queue triggers. A database deadlock is reported to the original writer.",
+   "rerunnable": true,
+   "allow": [
+    "blocking trigger"
+   ]
   }
  ]
 }

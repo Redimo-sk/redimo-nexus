@@ -50,6 +50,11 @@ start_private_db() {
 start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
+if [[ $2 = task-book-upgrade ]]; then
+    # A registered installation of the release before the recipient contract and the task book;
+    # tools/test_task_book.py adds historical data, then upgrades it to this manifest.
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));f=[u["file"] for u in m["units"]];m["units"]=m["units"][:f.index("m3-task-recipient-scope.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
+fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = historical ]]; then
     # The topic catalogue references the handbook, which did not yet exist.
@@ -82,6 +87,10 @@ db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
 if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
+    exit 0
+fi
+if [[ $2 = task-book || $2 = task-book-upgrade ]]; then
+    python3 -B tools/test_task_book.py "$B" "$D/db.sock" "$2"
     exit 0
 fi
 if [[ $2 = l0-decisions ]]; then
@@ -192,6 +201,12 @@ SQL
         owner tools/test_browser_owner.py "$D/db.sock"
     else
         owner foundation/test-first-task.py "$D/db.sock"
+        # The first plan reaches the task book only through the processor (task_plan_reconcile).
+        plans() { db nexus -sNe "SELECT COALESCE(GROUP_CONCAT(CONCAT_WS(',',state,attempt_no,LEFT(evidence_ref,7))),'none') FROM task WHERE legacy_source='owner_migration_plan'"; }
+        [[ $(plans) = none ]]
+        db nexus -sNe "CALL task_plan_reconcile()" >/dev/null
+        [[ $(plans) = done,2,sha256: ]]
+        echo "first plan in the task book after the processor: $(plans)"
     fi
     exit
 fi
