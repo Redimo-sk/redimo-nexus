@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-# Tests that need no database: public tree check, design package, console, core module loader, page script syntax.
-# The schema test (db/tests/run_schema_test.sh) and the PKI test need MariaDB or openssl and run separately.
+# Tests that need no database: public tree check, design package, attribution, distribution check, page script syntax.
+# The schema test (db/tests/run_schema_test.sh) needs MariaDB in Docker and runs separately.
 # Usage: tools/run_tests.sh [--deny-file FILE]     (exit 0 = all green)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,19 +22,15 @@ if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$ROOT" ]; then
 else
   run python3 -I -B tools/check_public.py --root . "${DENY[@]}"
 fi
+step "distribution check"
+run python3 -B tools/test_public_distribution.py
 step "design package equals its manifest"
 run python3 -I -B tools/pin_design.py --verify --out console/static/theme/redimo
-step "console configuration example"
-run python3 -I -B console/nexus_console.py --config deploy/templates/console.example.json --check
-step "console unit tests"
-run python3 -B console/tests/test_console.py
 step "attribution (ADDITIONAL-TERMS.md)"
-run python3 -B console/tests/test_attribution.py
-step "core module loader"
-run python3 -B core/tests/test_modules.py
+run python3 -B tools/test_attribution.py
 step "page script syntax"
 if command -v node >/dev/null 2>&1; then
-  tmp="$(mktemp -d)"; cp console/static/app.js "$tmp/app.mjs"
+  tmp="$(mktemp -d)"; cp foundation/app.js "$tmp/app.mjs"
   run node --check "$tmp/app.mjs"
   rm -f "$tmp/app.mjs"; rmdir "$tmp"
 else

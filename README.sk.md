@@ -12,22 +12,18 @@ Vyber si samostatný PC, notebook alebo virtuálny server. Sprievodca ťa prived
 spárovaniu prehliadača a k výberu prvého manažéra. Nexus neúčtuje licenčný poplatok.
 Poskytovatelia agentov spravujú vlastné predplatné a poplatky za API.
 
-Rozhranie registra v `core/` je vo fáze M1 a podporuje čítanie. Samostatná aplikácia vo
-`foundation/` už obsahuje prvý rozhovor, osobné potvrdenia a pripojenie vybraných poskytovateľov.
+Aplikácia vo `foundation/` obsahuje inštalátor, prvý rozhovor, osobné potvrdenia, pripojenie
+vybraných poskytovateľov a konzolu. V `db/` je schéma registra.
 
 ## Časti
 
 | Priečinok | Čo to je |
 |---|---|
-| `core/` | `nexus_core.py`, rozhranie jadra `/api/v1/` (Python 3.12, štandardná knižnica, PyMySQL, PyJWT). Len GET. Každý údaj o stave má `measured_at`, `source` a `freshness`. Popis OpenAPI je v `core/openapi.json`. |
-| `core/modules/` | Voliteľné moduly jadra: ďalšie trasy len na čítanie pod vlastnou predponou (pozri `docs/sk/moduly.md`). |
-| `console/` | `nexus-console`, webová konzola: prihlásenie cez OpenID Connect s PKCE, relácia na serveri, sprostredkovanie volaní jadra, obyčajné HTML, CSS a JavaScript bez zostavovania. Slovensky, česky a anglicky. |
 | `console/static/theme/` | Témy. `redimo` je dizajnmanuál REDIMO ako pripnutý balík s manifestom sha256. `neutral` je bez značky. |
 | `db/` | Schéma registra pre MariaDB (`migrations/`), referenčné údaje a skúška schémy. |
 | `deploy/pki/` | `nexus_pki.py`, malá interná certifikačná autorita pre TLS. Kľúče idú len do trezoru. |
-| `deploy/templates/` | Šablóny jednotiek systemd a konfigurácie. |
 | `tools/` | `check_public.py` (v strome nie sú súkromné údaje), `pin_design.py`, `run_tests.sh`. |
-| `foundation/` | Samostatný inštalátor Ubuntu a prvý rozhovor. V zostavovacom prostredí s Python 3 a `markdown-it-py==4.0.0` vytvoríš overený ZIP z commitu príkazom `python3 tools/build_foundation.py nexus.zip --revision HEAD`. V rozbalenom ZIP-e otvor vlastnícky návod `START.html`. [Zdroj návodu](foundation/START.md). |
+| `foundation/` | Samostatný inštalátor Ubuntu a prvý rozhovor. V zostavovacom prostredí s Python 3 a `markdown-it-py==4.0.0` vytvoríš overený ZIP z commitu príkazom `python3 tools/build_foundation.py nexus.zip --revision HEAD --deny-file DENY --pin PIN` (súkromný zoznam zakázaných výrazov a pin vydania vydavateľa). V rozbalenom ZIP-e otvor vlastnícky návod `START.html`. [Zdroj návodu](foundation/START.md). |
 | `docs/` | Dokumentácia po anglicky, v `docs/sk/` po slovensky. |
 
 ## Ako ho používa inštalácia
@@ -39,7 +35,7 @@ prepísať) a spustí služby. Nič súkromné sa sem nikdy nedostane.
 
 ## Skúšky
 
-    tools/run_tests.sh            # jednotkové skúšky, katalógy, dizajnový balík, check_public
+    tools/run_tests.sh            # check_public a jeho skúšky, dizajnový balík, uvedenie autorov
     db/tests/run_schema_test.sh   # skúška schémy v dočasnom kontajneri MariaDB (Docker)
 
 ## Licencia

@@ -12,22 +12,18 @@ Choose a dedicated computer or a virtual server. The guide covers browser pairin
 selecting your first manager. Nexus has no licence fee. Each provider sets its own
 subscription and API charges.
 
-The registry API in `core/` supports reads at milestone M1. The separate application in
-`foundation/` provides the first conversation, personal approvals and supported provider connections.
+The application in `foundation/` provides the installer, the first conversation, personal
+approvals, supported provider connections and the console. `db/` holds the register schema.
 
 ## Parts
 
 | Folder | What it is |
 |---|---|
-| `core/` | `nexus_core.py`, the Core API `/api/v1/` (Python 3.12 standard library, PyMySQL, PyJWT). Only GET. Every state value carries `measured_at`, `source` and `freshness`. OpenAPI description in `core/openapi.json`. |
-| `core/modules/` | Optional core modules: extra read-only routes under their own prefix (see `docs/modules.md`). |
-| `console/` | `nexus-console`, the web console: sign-in with OpenID Connect and PKCE, a server-side session, a proxy to the Core API, plain HTML, CSS and JavaScript without a build step. SK, CS and EN. |
 | `console/static/theme/` | Themes. `redimo` is the REDIMO design manual as a pinned package with a sha256 manifest; `neutral` has no marks. |
 | `db/` | MariaDB schema of the register (`migrations/`), reference data and the schema test. |
 | `deploy/pki/` | `nexus_pki.py`, a small internal CA for the TLS listeners; keys go only to a vault. |
-| `deploy/templates/` | systemd unit and configuration templates for an installation. |
 | `tools/` | `check_public.py` (no private data in the tree), `pin_design.py`, `run_tests.sh`. |
-| `foundation/` | Standalone Ubuntu installer and first conversation. With Python 3 and `markdown-it-py==4.0.0` in the build environment, build a verified ZIP from a commit with `python3 tools/build_foundation.py nexus.zip --revision HEAD`. Open `START.html` in the extracted ZIP. [Guide source](foundation/START.md). |
+| `foundation/` | Standalone Ubuntu installer and first conversation. With Python 3 and `markdown-it-py==4.0.0` in the build environment, build a verified ZIP from a commit with `python3 tools/build_foundation.py nexus.zip --revision HEAD --deny-file DENY --pin PIN` (the private deny list and the release pin of the publisher). Open `START.html` in the extracted ZIP. [Guide source](foundation/START.md). |
 | `docs/` | Documentation in English, `docs/sk/` in Slovak. |
 
 ## How an installation uses it
@@ -39,7 +35,7 @@ and starts the services. Nothing private is ever committed here.
 
 ## Run the tests
 
-    tools/run_tests.sh            # unit tests, catalogues, design package, check_public
+    tools/run_tests.sh            # check_public and its tests, design package, attribution
     db/tests/run_schema_test.sh   # schema test in a throwaway MariaDB container (Docker)
 
 ## Licence

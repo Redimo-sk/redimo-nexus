@@ -6,14 +6,12 @@ Thank you for helping. A few rules keep the project safe to publish and easy to 
 
 - Code, comments, commit messages and identifiers: English.
 - Documentation: Slovak and English (`docs/sk/…` and `docs/…`).
-- User interface: Slovak (default), Czech and English. Every text lives in the catalogues
-  `console/i18n/{sk,cs,en}.json`; no text is written directly in JavaScript or HTML.
-  The tests fail when a key is missing in one language.
+- User interface: Slovak (default), Czech and English.
 
 ## Before you open a pull request
 
-1. Run `tools/run_tests.sh`. It runs the unit tests, the catalogue and accessibility checks
-   and `tools/check_public.py`.
+1. Run `tools/run_tests.sh`. It runs `tools/check_public.py` with its own tests, the design
+   package check and the attribution test.
 2. Use only synthetic data in tests: addresses from 192.0.2.0/24, 198.51.100.0/24,
    203.0.113.0/24 or 2001:db8::/32, domains example.org, example.com, example.net or `*.test`,
    invented names.

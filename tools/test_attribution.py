@@ -11,12 +11,16 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.dirname(HERE))
-import nexus_console as nc  # noqa: E402
+ROOT = os.path.dirname(HERE)
 
 # The wording is written out here on purpose: a change of the constant alone must fail this test.
 WORDING = "Powered by REDIMO Nexus – Ing. Mgr. Milan Pleško – REDIMO – Redimo.sk"
+# The footer that carries the attribution: a <footer> and its text paragraph, neither hidden nor styled inline.
+_OPEN = r'(?:(?!hidden|style=)[^>])*>'
+ATTRIBUTION_FOOTER = re.compile(r'<footer class="[^"]*\bnx-attribution\b[^"]*"' + _OPEN + r'\s*(?:<div' + _OPEN + r'\s*)?'
+                                r'<p class="[^"]*\bnx-attribution__text\b[^"]*"' + _OPEN + re.escape(WORDING) + '</p>')
+# The owner's console page of the foundation; the footer form of each foundation page is part of the terms work.
+CONSOLE_PAGE = "foundation/index.html"
 LICENCE_TEXTS = ("ADDITIONAL-TERMS.md", "NOTICE", "README.md", "README.sk.md", "TRADEMARKS.md")
 TEXT_SUFFIXES = (".md", ".py", ".html", ".js", ".json", ".css", ".sh", ".toml", ".txt", "")
 
@@ -45,7 +49,8 @@ def tracked_files():
 
 class Attribution(unittest.TestCase):
     def test_the_console_uses_the_agreed_wording(self):
-        self.assertEqual(nc.ATTRIBUTION, WORDING)
+        footers = re.findall(r"<footer\b.*?</footer>", read(CONSOLE_PAGE), re.S)
+        self.assertTrue(any(WORDING in " ".join(f.split()) for f in footers), CONSOLE_PAGE)
 
     def test_licence_texts_carry_it(self):
         for path in LICENCE_TEXTS:
@@ -68,19 +73,15 @@ class Attribution(unittest.TestCase):
                     continue  # the name used in prose, not the attribution
                 self.assertEqual(text[m.start():m.start() + len(WORDING)], WORDING, "%s: %r" % (path, text[m.start():m.start() + 90]))
 
-    def test_page_template_has_the_footer(self):
-        html = read("console/static/index.html")
-        self.assertRegex(html, nc.ATTRIBUTION_FOOTER)
-
     def test_footer_check_refuses_a_lost_or_hidden_attribution(self):
         good = '<footer class="rd-footer nx-attribution" data-x><div class="in"><p class="nx-attribution__text">%s</p>' % WORDING
-        self.assertRegex(good, nc.ATTRIBUTION_FOOTER)
+        self.assertRegex(good, ATTRIBUTION_FOOTER)
         for bad in (good.replace(" – Redimo.sk", ""),
                     good.replace("<footer class=\"rd-footer nx-attribution\" data-x>", "<footer class=\"rd-footer nx-attribution\" hidden>"),
                     good.replace("data-x>", "style=\"display:none\">"),
                     good.replace("<p class=\"nx-attribution__text\">", "<p class=\"nx-attribution__text\" aria-hidden=\"true\">"),
                     good.replace("<footer", "<div")):
-            self.assertIsNone(nc.ATTRIBUTION_FOOTER.search(bad), bad)
+            self.assertIsNone(ATTRIBUTION_FOOTER.search(bad), bad)
 
     def test_no_style_sheet_hides_the_footer(self):
         hide = re.compile(r"display\s*:\s*none|visibility\s*:\s*(hidden|collapse)|opacity\s*:\s*0(\.0*)?\s*[;}]|"

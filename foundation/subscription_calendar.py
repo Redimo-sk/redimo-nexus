@@ -28,7 +28,7 @@ def snapshot(cur):
             confirmed=row['verified_at'] is not None and row['evidence_source'] in ('bank_statement','invoice','receipt','provider_portal'))
     cur.execute("SELECT * FROM owner_calendar_subscriptions ORDER BY COALESCE(renews_at,period_end) IS NULL,COALESCE(renews_at,period_end),id")
     today=datetime.now(timezone.utc).date()
-    # Same next-date basis and charge evidence predicate as core/nexus_core.py.
+    # Same next-date basis and charge evidence predicate as the payment view of the register.
     until=today+timedelta(days=30)
     amounts=defaultdict(Decimal)
     plans=[]
