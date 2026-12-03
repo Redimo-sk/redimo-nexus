@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 OUT = Path(__file__).resolve().parents[1] / "foundation" / "data-class.sql"
-UNIT = "0037"  # provisional: the final number is assigned at merge
+UNIT = "0039"
 
 # table: (default class, retention profile, purpose). Retention profiles are names; their periods are set in the
 # retention policy (part 4 of K3 for measurements), not here.

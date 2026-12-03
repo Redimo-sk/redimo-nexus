@@ -304,7 +304,7 @@
    "id": "0039",
    "file": "data-class.sql",
    "kind": "expand",
-   "sha256": "534a2a5c6bbbe0618af03f11ac22004ef54dd31ceb1babe91ade249200bfa289",
+   "sha256": "6ce4c541fc8c0146cde359fd65329065aec185afa4dcbc233166c54420370f9f",
    "rollback": "an older release ignores data_class rows; nothing reads them at run time",
    "rerunnable": true,
    "allow": [
