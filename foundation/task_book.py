@@ -178,7 +178,8 @@ class CoreTasks:
         return int(_one(self.call("task_core_sweep", []))["moved"])
 
     def reconcile_plans(self):
-        """Repair first-plan mirrors that failed or lag behind their latest onboarding attempt."""
+        """Run the first-plan processor: mirror the queued onboarding events into the book, then
+        repair plans that failed or lag behind their latest attempt. Returns the plans changed."""
         return int(_one(self.call("task_plan_reconcile", []))["repaired"])
 
     def outbox_claim(self, batch=20, lock_seconds=60):

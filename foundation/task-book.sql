@@ -69,8 +69,35 @@ CREATE TABLE IF NOT EXISTS task (
 -- A message addressed to named providers gives one task per provider; this is that provider.
 ALTER TABLE task ADD COLUMN IF NOT EXISTS recipient_provider_id BIGINT UNSIGNED NULL REFERENCES provider(id) AFTER legacy_id;
 
--- Append only: a first-plan mirror that failed. The onboarding write itself always proceeds;
--- task_plan_reconcile repairs the mirror from the latest attempt.
+-- Append only: the first-plan mirror queue. The onboarding triggers write exactly one row here
+-- and nothing else; task_plan_reconcile mirrors it into the book later. Deliberately no unique
+-- key and no foreign key besides the auto-increment primary key: an insert never waits for, or
+-- conflicts with, another row. The processor reads this table only with consistent
+-- (non-locking) reads and keeps its progress in task_mirror_applied.
+CREATE TABLE IF NOT EXISTS task_mirror_event (
+ id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+ queued_at DATETIME(6) NOT NULL,
+ thread_id INT UNSIGNED NOT NULL,
+ provider_id BIGINT UNSIGNED NOT NULL,
+ request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ attempt_status VARCHAR(16) CHARACTER SET ascii NOT NULL,
+ reply_sha256 CHAR(64) CHARACTER SET ascii NULL,
+ is_new_attempt BOOL NOT NULL
+) ENGINE=InnoDB;
+-- The processor's own progress: one row per queue event it has handled.
+CREATE TABLE IF NOT EXISTS task_mirror_applied (
+ event_id BIGINT UNSIGNED PRIMARY KEY,
+ applied_at DATETIME(6) NOT NULL,
+ outcome ENUM('mirrored','skipped','failed') CHARACTER SET ascii NOT NULL
+) ENGINE=InnoDB;
+-- One row on which processors serialise; the onboarding writer never touches it.
+CREATE TABLE IF NOT EXISTS task_mirror_processor (
+ id TINYINT UNSIGNED PRIMARY KEY,
+ CONSTRAINT ck_task_mirror_processor CHECK (id=1)
+) ENGINE=InnoDB;
+INSERT IGNORE INTO task_mirror_processor(id) VALUES(1);
+-- Append only: a first-plan mirror or queue write that failed. The onboarding write itself
+-- proceeds; task_plan_reconcile repairs the mirror from the latest attempt.
 CREATE TABLE IF NOT EXISTS task_mirror_failure (
  id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
  failed_at DATETIME(6) NOT NULL,
@@ -264,6 +291,10 @@ CREATE OR REPLACE TRIGGER task_delivery_no_delete BEFORE DELETE ON task_delivery
 CREATE OR REPLACE TRIGGER task_mirror_failure_no_update BEFORE UPDATE ON task_mirror_failure FOR EACH ROW
  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
 CREATE OR REPLACE TRIGGER task_mirror_failure_no_delete BEFORE DELETE ON task_mirror_failure FOR EACH ROW
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
+CREATE OR REPLACE TRIGGER task_mirror_event_no_update BEFORE UPDATE ON task_mirror_event FOR EACH ROW
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
+CREATE OR REPLACE TRIGGER task_mirror_event_no_delete BEFORE DELETE ON task_mirror_event FOR EACH ROW
  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
 
 -- ---------------------------------------------------------------- message recipients
@@ -1419,74 +1450,167 @@ BEGIN
    END IF;
  END IF;
 END//
--- The trigger path of the onboarding writer. A failing mirror never fails the onboarding
--- write: its own changes are undone to the savepoint and one failure row is appended.
--- No START TRANSACTION, COMMIT or ROLLBACK on this path; a savepoint is permitted in triggers.
-CREATE OR REPLACE PROCEDURE task_plan_mirror_guarded(IN thread_ref INT UNSIGNED,IN provider_ref BIGINT UNSIGNED,
+-- ---------------------------------------------------------------- first-plan mirror queue
+-- Migration rule c (non-refusing trigger on an existing table).
+-- task_book_plan_insert (AFTER INSERT) and task_book_plan_update (AFTER UPDATE, on a status
+-- change) are triggers on owner_migration_attempt, a table of an earlier unit that the
+-- onboarding writer of the previous release keeps writing. This unit stays an expand unit
+-- because of the following properties of those triggers.
+-- What the trigger does: it calls task_mirror_enqueue, which makes at most one write, an
+-- append to task_mirror_event (the mirror queue). It never reads, locks or changes a row of
+-- the task book. task_plan_reconcile (the processor) mirrors the queue into the book later,
+-- each plan in its own transaction, and records its own failures in task_mirror_failure.
+-- Why it does not refuse the write: the queue has only an auto-increment primary key, no
+-- unique or foreign key and no locking reader, so the append cannot conflict with another
+-- row. Any other error of the append (for example a full table or a changed table) is caught;
+-- one failure row is appended instead, inside its own CONTINUE handler, and if even that fails
+-- the onboarding write still proceeds. The lost event is repaired by task_plan_reconcile from
+-- the latest attempt of every (thread, provider), which it reads from owner_migration_attempt.
+-- Deadlock (1213, SQLSTATE 40001) and the other conditions that mean the server has rolled
+-- back the statement or the transaction (1205 lock wait timeout, 1317 and 1927 interrupted or
+-- killed, 1969 statement timeout) are never consumed: a more specific handler re-raises them
+-- with RESIGNAL (a handler for an error number takes precedence over SQLEXCEPTION). After a
+-- deadlock MariaDB has already rolled back the whole transaction; continuing would make the
+-- onboarding statement look successful while its write is gone. With RESIGNAL the onboarding
+-- statement fails visibly with the same error and the caller can repeat it, exactly as without
+-- the trigger.
+-- Why it never waits for task book locks: the trigger path touches no task book row, and the
+-- processor reads the queue only with consistent (non-locking) reads, so no lock of the book,
+-- of the queue or of the processor can make the onboarding writer wait.
+-- No START TRANSACTION, COMMIT, ROLLBACK or savepoint on the trigger path.
+-- Proof, in the task-book mode of tools/test-manager-bootstrap.sh (tools/test_task_book.py):
+-- "mirror queue: a held task book lock does not delay onboarding ...", "mirror queue: a
+-- deadlock (1213) in the queue write fails the onboarding statement ...", "mirror queue: another
+-- queue write error keeps the onboarding write ...", "mirror queue: a failing failure row ...",
+-- "onboarding: a forced mirror failure in the processor ..." and "mirror queue: queue and
+-- reconciliation in both orders, twice, give one plan ..."; the fresh mode runs the real
+-- onboarding and the processor.
+-- Residual cases, stated plainly:
+-- * The first plan is in the book only after the processor has run, not at once. Nothing in
+--   this unit runs it automatically (see the documentation, "Running the processor").
+-- * Lost connection or server stop: the server rolls back the open transaction, the queue row
+--   with it, exactly as it would without the trigger; nothing partial remains.
+-- * Events that commit out of id order may be handled in a later run; the final state is
+--   always the latest attempt, which reconciliation enforces in every run.
+-- * The queue and the processor's progress table only grow; pruning is a later decision.
+-- The append_only triggers above are on tables this unit creates (migration rule a).
+CREATE OR REPLACE PROCEDURE task_mirror_enqueue(IN thread_ref INT UNSIGNED,IN provider_ref BIGINT UNSIGNED,
  IN rid CHAR(36),IN status_in VARCHAR(16),IN reply_digest CHAR(64),IN is_new_attempt BOOL)
 SQL SECURITY DEFINER
 BEGIN
  DECLARE errno INT;
  DECLARE msg_text VARCHAR(512);
+ -- A rolled-back statement or transaction always reaches the caller.
+ DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION
  BEGIN
    GET DIAGNOSTICS CONDITION 1 errno=MYSQL_ERRNO, msg_text=MESSAGE_TEXT;
-   ROLLBACK TO SAVEPOINT task_book_plan_mirror;
    BEGIN
-     -- Not even a failure row may fail the onboarding write. Without the row,
-     -- task_plan_reconcile still finds the missing or lagging mirror from the attempt.
+     -- Not even a failure row may fail the onboarding write; reconciliation repairs the plan.
+     DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
      INSERT INTO task_mirror_failure(failed_at,thread_id,provider_id,request_id,attempt_status,error_code)
      VALUES(task_now(),thread_ref,provider_ref,rid,LEFT(status_in,16),
        IF(errno=1644 AND BINARY msg_text REGEXP '^[a-z0-9_]{1,64}$',msg_text,CONCAT('sql_',errno)));
    END;
  END;
- SAVEPOINT task_book_plan_mirror;
- CALL task_plan_mirror(thread_ref,provider_ref,rid,status_in,reply_digest,is_new_attempt);
- RELEASE SAVEPOINT task_book_plan_mirror;
+ INSERT INTO task_mirror_event(queued_at,thread_id,provider_id,request_id,attempt_status,reply_sha256,is_new_attempt)
+ VALUES(task_now(),thread_ref,provider_ref,rid,LEFT(status_in,16),reply_digest,is_new_attempt);
 END//
--- Migration rule c (non-refusing trigger on an existing table).
--- task_book_plan_insert (AFTER INSERT) and task_book_plan_update (AFTER UPDATE) are triggers on
--- owner_migration_attempt, a table of an earlier unit that the onboarding writer of the previous
--- release keeps writing. This unit is therefore an expand unit only because neither trigger can
--- refuse that write:
--- * Both triggers only call task_plan_mirror_guarded. It sets a savepoint, runs the mirror and,
---   on any SQL exception of the mirror (including a SIGNAL of the task book), rolls back to the
---   savepoint and appends one row to task_mirror_failure. The exception is consumed by the EXIT
---   handler, so the onboarding statement and its transaction proceed unchanged.
--- * The append of the failure row has its own CONTINUE handler: if even that row cannot be
---   written, the onboarding write still proceeds and task_plan_reconcile later finds the missing
---   or lagging mirror from the attempt itself.
--- * The path contains no START TRANSACTION, COMMIT or ROLLBACK (only SAVEPOINT, ROLLBACK TO
---   SAVEPOINT and RELEASE SAVEPOINT), so the caller's transaction boundaries are never changed.
--- Residual cases, in which MariaDB returns an error regardless of any handler:
--- * Deadlock or lock wait timeout inside the mirror: MariaDB rolls back the whole transaction
---   (deadlock) or the statement (timeout) and does not run handlers inside a trigger for them.
---   Acceptable: nothing is left half-written, in the book or in onboarding; the onboarding
---   statement can hit the same transient errors on its own row locks and already handles a
---   failed write (the insert is reported to the owner, a failed update leaves the attempt
---   'sending', which becomes uncertain). The mirror only locks rows of the same plan, so such
---   contention needs a concurrent reconciliation of that plan.
--- * Lost connection or server stop: the server rolls back the open transaction as a whole,
---   exactly as it would without the trigger; nothing partial remains.
--- Proof: tools/test_task_book.py checks "onboarding: a forced mirror failure keeps the onboarding
--- write ..." and "onboarding: a failing failure row still keeps the onboarding write ..." in
--- the task-book mode of tools/test-manager-bootstrap.sh; its fresh mode runs the real onboarding.
--- The append_only triggers above are on tables this unit creates (migration rule a).
 CREATE OR REPLACE TRIGGER task_book_plan_insert AFTER INSERT ON owner_migration_attempt FOR EACH ROW
- CALL task_plan_mirror_guarded(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
+ CALL task_mirror_enqueue(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
    IF(NEW.status='answered',SHA2(NEW.reply,256),NULL),TRUE)//
 CREATE OR REPLACE TRIGGER task_book_plan_update AFTER UPDATE ON owner_migration_attempt FOR EACH ROW
 BEGIN
  IF NEW.status<>OLD.status THEN
-   CALL task_plan_mirror_guarded(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
+   CALL task_mirror_enqueue(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
      IF(NEW.status='answered',SHA2(NEW.reply,256),NULL),FALSE);
  END IF;
 END//
 
--- Repair missing and lagging first-plan mirrors from the latest attempt per (thread, provider).
--- One transaction per plan; a plan that still fails is recorded and the others proceed.
-CREATE OR REPLACE PROCEDURE task_plan_reconcile_run(OUT repaired INT UNSIGNED)
+-- TRUE when this attempt, or a later attempt of the same plan, is already in the book.
+CREATE OR REPLACE FUNCTION task_plan_attempt_mirrored(rid CHAR(36)) RETURNS BOOL
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+RETURN EXISTS (SELECT 1 FROM owner_migration_attempt a
+ JOIN owner_migration_attempt b ON b.thread_id=a.thread_id AND b.provider_id=a.provider_id AND b.attempt_no>=a.attempt_no
+ JOIN task t ON t.legacy_source='owner_migration_plan' AND t.legacy_id=CONCAT(a.thread_id,':',a.provider_id)
+ WHERE a.request_id=rid AND (t.idempotency_key=CONCAT('plan:',b.request_id)
+   OR EXISTS (SELECT 1 FROM task_assignment s WHERE s.task_id=t.id AND s.session_id=b.request_id)))//
+
+-- The processor: mirror one queue event (event_ref) or one reconciled plan (event_ref NULL) in
+-- its own transaction. Processors are serialised on the single task_mirror_processor row; the
+-- onboarding writer never touches that row. A new attempt that is already in the book (from
+-- the queue or from reconciliation) is only advanced, never started twice. A failure is rolled
+-- back and recorded in task_mirror_failure; reconciliation repairs the plan later.
+CREATE OR REPLACE PROCEDURE task_plan_apply(IN event_ref BIGINT UNSIGNED,IN thread_ref INT UNSIGNED,
+ IN provider_ref BIGINT UNSIGNED,IN rid CHAR(36),IN status_in VARCHAR(16),IN reply_digest CHAR(64),
+ IN is_new_attempt BOOL,OUT changed BOOL)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE errno INT;
+ DECLARE msg_text VARCHAR(512);
+ DECLARE events_before BIGINT UNSIGNED;
+ DECLARE lock_row TINYINT UNSIGNED;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION
+ BEGIN
+   GET DIAGNOSTICS CONDITION 1 errno=MYSQL_ERRNO, msg_text=MESSAGE_TEXT;
+   ROLLBACK;
+   START TRANSACTION;
+   INSERT INTO task_mirror_failure(failed_at,thread_id,provider_id,request_id,attempt_status,error_code)
+   VALUES(task_now(),thread_ref,provider_ref,rid,LEFT(status_in,16),
+     IF(errno=1644 AND BINARY msg_text REGEXP '^[a-z0-9_]{1,64}$',msg_text,CONCAT('sql_',errno)));
+   IF event_ref IS NOT NULL THEN
+     INSERT IGNORE INTO task_mirror_applied(event_id,applied_at,outcome) VALUES(event_ref,task_now(),'failed');
+   END IF;
+   COMMIT;
+   SET changed=FALSE;
+ END;
+ SET changed=FALSE;
+ START TRANSACTION;
+ SELECT id INTO lock_row FROM task_mirror_processor WHERE id=1 FOR UPDATE;
+ apply: BEGIN
+   IF event_ref IS NOT NULL AND EXISTS (SELECT 1 FROM task_mirror_applied WHERE event_id=event_ref) THEN
+     LEAVE apply;                                    -- another processor has handled it
+   END IF;
+   SET events_before=(SELECT COALESCE(MAX(id),0) FROM task_event);
+   CALL task_plan_mirror(thread_ref,provider_ref,rid,status_in,reply_digest,
+     is_new_attempt AND NOT task_plan_attempt_mirrored(rid));
+   SET changed=(SELECT COALESCE(MAX(id),0) FROM task_event)>events_before;
+   IF event_ref IS NOT NULL THEN
+     INSERT INTO task_mirror_applied(event_id,applied_at,outcome) VALUES(event_ref,task_now(),IF(changed,'mirrored','skipped'));
+   END IF;
+ END;
+ COMMIT;
+END//
+-- Drain the queue in id order. Consistent reads only: the queue is never locked.
+CREATE OR REPLACE PROCEDURE task_mirror_drain_run(OUT handled INT UNSIGNED)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE eid BIGINT UNSIGNED;
+ DECLARE last_event BIGINT UNSIGNED DEFAULT 0;
+ DECLARE thread_ref INT UNSIGNED;
+ DECLARE provider_ref BIGINT UNSIGNED;
+ DECLARE rid CHAR(36);
+ DECLARE status_in VARCHAR(16);
+ DECLARE digest CHAR(64);
+ DECLARE is_new BOOL;
+ DECLARE changed BOOL;
+ SET handled=0;
+ events: LOOP
+   SET eid=(SELECT MIN(e.id) FROM task_mirror_event e WHERE e.id>last_event
+     AND NOT EXISTS (SELECT 1 FROM task_mirror_applied p WHERE p.event_id=e.id));
+   IF eid IS NULL THEN LEAVE events; END IF;
+   SET last_event=eid;
+   SELECT thread_id,provider_id,request_id,attempt_status,reply_sha256,is_new_attempt
+     INTO thread_ref,provider_ref,rid,status_in,digest,is_new FROM task_mirror_event WHERE id=eid;
+   CALL task_plan_apply(eid,thread_ref,provider_ref,rid,status_in,digest,is_new,changed);
+   IF changed THEN SET handled=handled+1; END IF;
+ END LOOP;
+END//
+-- Repair missing and lagging first-plan mirrors from the latest attempt per (thread, provider),
+-- read without locks from owner_migration_attempt. Idempotent: an attempt already in the book is
+-- only advanced to its current status.
+CREATE OR REPLACE PROCEDURE task_plan_reconcile_attempts(OUT repaired INT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
  DECLARE rid CHAR(36);
@@ -1494,31 +1618,32 @@ BEGIN
  DECLARE provider_ref BIGINT UNSIGNED;
  DECLARE status_now VARCHAR(16);
  DECLARE digest CHAR(64);
- DECLARE seen BOOL;
+ DECLARE changed BOOL;
  DECLARE last_thread INT UNSIGNED DEFAULT 0;
  DECLARE last_provider BIGINT UNSIGNED DEFAULT 0;
- DECLARE events_before BIGINT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  SET repaired=0;
  plans: LOOP
-   START TRANSACTION;
    SET rid=(SELECT a.request_id FROM owner_migration_attempt a
      WHERE (a.thread_id>last_thread OR (a.thread_id=last_thread AND a.provider_id>last_provider))
      AND a.attempt_no=(SELECT MAX(b.attempt_no) FROM owner_migration_attempt b WHERE b.thread_id=a.thread_id AND b.provider_id=a.provider_id)
      ORDER BY a.thread_id,a.provider_id LIMIT 1);
-   IF rid IS NULL THEN COMMIT; LEAVE plans; END IF;
+   IF rid IS NULL THEN LEAVE plans; END IF;
    SELECT thread_id,provider_id,status,IF(status='answered',SHA2(reply,256),NULL) INTO thread_ref,provider_ref,status_now,digest
-     FROM owner_migration_attempt WHERE request_id=rid FOR UPDATE;
+     FROM owner_migration_attempt WHERE request_id=rid;
    SET last_thread=thread_ref, last_provider=provider_ref;
-   SET seen=EXISTS (SELECT 1 FROM task t WHERE t.legacy_source='owner_migration_plan' AND t.legacy_id=CONCAT(thread_ref,':',provider_ref)
-     AND (task_plan_session(t.id)<=>rid OR (task_plan_session(t.id) IS NULL AND t.idempotency_key=CONCAT('plan:',rid))));
-   IF NOT seen OR status_now<>'sending' THEN
-     SET events_before=(SELECT COUNT(*) FROM task_event);
-     CALL task_plan_mirror_guarded(thread_ref,provider_ref,rid,status_now,digest,NOT seen);
-     IF (SELECT COUNT(*) FROM task_event)>events_before THEN SET repaired=repaired+1; END IF;
-   END IF;
-   COMMIT;
+   CALL task_plan_apply(NULL,thread_ref,provider_ref,rid,status_now,digest,TRUE,changed);
+   IF changed THEN SET repaired=repaired+1; END IF;
  END LOOP;
+END//
+-- The processor run: the queue first, then reconciliation of every plan.
+CREATE OR REPLACE PROCEDURE task_plan_reconcile_run(OUT repaired INT UNSIGNED)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE drained INT UNSIGNED;
+ DECLARE reconciled INT UNSIGNED;
+ CALL task_mirror_drain_run(drained);
+ CALL task_plan_reconcile_attempts(reconciled);
+ SET repaired=drained+reconciled;
 END//
 CREATE OR REPLACE PROCEDURE task_plan_reconcile()
 SQL SECURITY DEFINER
@@ -1578,8 +1703,10 @@ BEGIN
  plans: LOOP
    SET rid=(SELECT a.request_id FROM owner_migration_attempt a
      WHERE NOT EXISTS (SELECT 1 FROM task t WHERE t.legacy_source='owner_migration_plan' AND t.legacy_id=CONCAT(a.thread_id,':',a.provider_id))
-     -- A plan whose live mirror failed is repaired as a regular task by task_plan_reconcile_run.
+     -- A plan whose mirror failed is repaired as a regular task by task_plan_reconcile_run.
      AND NOT EXISTS (SELECT 1 FROM task_mirror_failure f WHERE f.thread_id=a.thread_id AND f.provider_id=a.provider_id)
+     -- So is a plan with queued events: the processor mirrors it as a regular task.
+     AND NOT EXISTS (SELECT 1 FROM task_mirror_event q WHERE q.thread_id=a.thread_id AND q.provider_id=a.provider_id)
      AND a.attempt_no=(SELECT MAX(b.attempt_no) FROM owner_migration_attempt b WHERE b.thread_id=a.thread_id AND b.provider_id=a.provider_id)
      ORDER BY a.thread_id,a.provider_id LIMIT 1);
    IF rid IS NULL THEN LEAVE plans; END IF;
@@ -1594,7 +1721,7 @@ BEGIN
    SET tid=LAST_INSERT_ID();
    CALL task_append_event(tid,'imported',NULL,target,'import','import',NULL,CONCAT('import:plan:',rid),NULL,ev);
  END LOOP;
- -- Mirrors that failed or lag behind their latest attempt.
+ -- The queue, then plans whose mirror failed or lags behind their latest attempt.
  CALL task_plan_reconcile_run(repaired);
 END//
 DELIMITER ;

@@ -218,10 +218,6 @@ def test(db_socket, work):
         with OwnerStore(db_socket).cursor() as cur:
             cur.execute("SELECT request_id,reviewed_previous_request_id,connection_id FROM owner_migration_attempt ORDER BY attempt_no")
             original,reviewed=cur.fetchall()
-            # The first plan is one regular task-book task; the uncertain attempt was not re-run blindly.
-            cur.execute("SELECT state,attempt_no,evidence_ref FROM owner_console_task_book WHERE origin='owner' AND max_attempts=20")
-            book=cur.fetchall()
-        assert [(b['state'],b['attempt_no'],b['evidence_ref'][:7]) for b in book]==[('done',2,'sha256:')]
         assert original['request_id']==rid and original['reviewed_previous_request_id'] is None
         assert reviewed['request_id']==retry_id and reviewed['reviewed_previous_request_id']==rid
         assert reviewed['connection_id']!=original['connection_id']

@@ -198,6 +198,12 @@ SQL
         owner tools/test_browser_owner.py "$D/db.sock"
     else
         owner foundation/test-first-task.py "$D/db.sock"
+        # The first plan reaches the task book only through the processor (task_plan_reconcile).
+        plans() { db nexus -sNe "SELECT COALESCE(GROUP_CONCAT(CONCAT_WS(',',state,attempt_no,LEFT(evidence_ref,7))),'none') FROM task WHERE legacy_source='owner_migration_plan'"; }
+        [[ $(plans) = none ]]
+        db nexus -sNe "CALL task_plan_reconcile()" >/dev/null
+        [[ $(plans) = done,2,sha256: ]]
+        echo "first plan in the task book after the processor: $(plans)"
     fi
     exit
 fi

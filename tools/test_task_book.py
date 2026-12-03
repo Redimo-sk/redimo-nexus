@@ -272,8 +272,10 @@ if mode == "task-book-upgrade":
     db(f"UPDATE owner_migration_attempt SET status='uncertain' WHERE request_id='{sending}'")
     db(f"""INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
 SELECT '{retry}',{thread},id,2,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='claude'""")
-    assert row(pid)["state"] == "in_progress"
+    assert row(pid)["state"] == "unknown_result"                       # deferred: the processor has not run
+    assert core.reconcile_plans() == 1 and row(pid)["state"] == "in_progress"
     db(f"UPDATE owner_migration_attempt SET status='answered',reply='new synthetic reply' WHERE request_id='{retry}'")
+    assert core.reconcile_plans() == 1
     assert row(pid)["state"] == "done" and snapshot() != before
     assert db("SELECT COUNT(*) FROM m3_task") == "5" and chain_ok()
     note("j) after upgrade: imported shadow task resumed to done, unknown plan retried to done, chains valid")
@@ -747,36 +749,61 @@ note("recipients: a message for 2 providers gives 2 tasks, repeats (also paralle
 # ------------------------------------------------------------------ first plan from onboarding is a regular task
 for key, val in (("managers", 1), ("nodes", 1), ("path", "'migration'")):
     db(f"CALL owner_change_setup(UUID(),(SELECT revision FROM owner_console_setup),'{key}',{val})")
+
+
+def attempt(rid, provider, no=1):
+    return (f"INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,"
+            f"runtime_app) SELECT '{rid}',{thread},id,{no},UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='{provider}'")
+
+
+def queued(rid):
+    return int(db(f"SELECT COUNT(*) FROM task_mirror_event WHERE request_id='{rid}'"))
+
+
+def failures(*rids):
+    inside = ",".join(f"'{r}'" for r in rids)
+    return db(f"SELECT COALESCE(GROUP_CONCAT(CONCAT(attempt_status,':',error_code) ORDER BY id),'') AS f "
+              f"FROM task_mirror_failure WHERE request_id IN ({inside})")
+
+
 plan = uid()
-db(f"""INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
-SELECT '{plan}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='codex'""")
+db(attempt(plan, "codex"))
+# The trigger only queues: the first plan is in the book after the processor has run.
+assert db(f"SELECT COUNT(*) FROM task WHERE idempotency_key='plan:{plan}'") == "0" and queued(plan) == 1
+assert core.reconcile_plans() == 1
 ptid = int(db(f"SELECT id FROM task WHERE idempotency_key='plan:{plan}'"))
 assert row(ptid)["state"] == "in_progress" and db(f"SELECT origin FROM task WHERE id={ptid}") == "owner"
 db(f"UPDATE owner_migration_attempt SET status='uncertain' WHERE request_id='{plan}'")
-assert row(ptid)["state"] == "unknown_result"
+assert core.reconcile_plans() == 1 and row(ptid)["state"] == "unknown_result"
 retry = uid()
-db(f"""INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
-SELECT '{retry}',{thread},id,2,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='codex'""")
+db(attempt(retry, "codex", 2))
 db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic plan' WHERE request_id='{plan}'")
+assert core.reconcile_plans() == 1
 assert row(ptid)["state"] == "in_progress"                              # a stale attempt cannot finish the retry
 db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic plan' WHERE request_id='{retry}'")
+assert core.reconcile_plans() == 1
 assert row(ptid)["state"] == "done" and row(ptid)["attempt_no"] == 2
 assert db(f"SELECT evidence_ref FROM owner_console_task_book WHERE task_id={ptid}", "nobody") == \
     "sha256:" + db("SELECT SHA2('synthetic plan',256)")
-note("onboarding: the first plan is task %d with attempts, unknown_result on uncertainty, done with evidence" % ptid)
+assert core.reconcile_plans() == 0
+assert db("SELECT COUNT(*) FROM task_mirror_event e LEFT JOIN task_mirror_applied p ON p.event_id=e.id WHERE p.event_id IS NULL") == "0"
+db("UPDATE task_mirror_event SET attempt_status='x'", error="append_only")
+db("DELETE FROM task_mirror_event", error="append_only")
+note("onboarding: the first plan is task %d after the processor, with attempts, unknown_result on uncertainty, done with evidence" % ptid)
 
-# A failing mirror never blocks the onboarding writer; reconciliation repairs it later.
+# The mirror fails in the processor: onboarding is untouched, the failure is recorded, and
+# reconciliation repairs it once the cause is gone.
 db("CREATE TRIGGER test_mirror_fail BEFORE INSERT ON task_event FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_mirror_failure'")
 broken = uid()
 before = counts()
-db(f"""INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
-SELECT '{broken}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='claude'""")
+db(attempt(broken, "claude"))
 db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic late plan' WHERE request_id='{broken}'")
 assert db(f"SELECT status FROM owner_migration_attempt WHERE request_id='{broken}'") == "answered"
-assert counts() == before                                               # the mirror left nothing half-written
-# The update finds no mirrored attempt to advance, so only the insert recorded a failure.
-failures = db(f"SELECT GROUP_CONCAT(CONCAT(attempt_status,':',error_code) ORDER BY id) FROM task_mirror_failure WHERE request_id='{broken}'")
-assert failures == "sending:forced_mirror_failure", failures
+assert queued(broken) == 2 and failures(broken) == ""
+assert core.reconcile_plans() == 0
+assert counts() == before                                               # the processor left nothing half-written
+# The queued new attempt fails; the queued answer finds no task to advance; reconciliation fails too.
+assert failures(broken) == "sending:forced_mirror_failure,answered:forced_mirror_failure", failures(broken)
 db("DROP TRIGGER test_mirror_fail")
 assert core.reconcile_plans() == 1
 btid = int(db(f"SELECT id FROM task WHERE idempotency_key='plan:{broken}'"))
@@ -788,57 +815,134 @@ db("CALL task_book_import_m3()")
 assert counts() == settled
 db("UPDATE task_mirror_failure SET error_code='x'", error="append_only")
 db("DELETE FROM task_mirror_failure", error="append_only")
-note("onboarding: a forced mirror failure keeps the onboarding write, is recorded, and reconciliation repairs it once")
+note("onboarding: a forced mirror failure in the processor keeps the onboarding write, is recorded, and reconciliation repairs it once")
 
-# Migration rule c: even when the failure row cannot be written, the onboarding write and the
-# rest of the caller's own transaction proceed, and reconciliation repairs the plan.
-db("CREATE TRIGGER test_mirror_fail BEFORE INSERT ON task_event FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_mirror_failure'")
-db("CREATE TRIGGER test_failure_row_fail BEFORE INSERT ON task_mirror_failure FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_failure_row'")
+# Another error than a rolled-back transaction in the queue write: onboarding proceeds in the
+# caller's own transaction, the failure is recorded and reconciliation restores the events.
+db("CREATE TRIGGER test_queue_fail BEFORE INSERT ON task_mirror_event FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_queue_failure'")
 lost, sibling = uid(), uid()
-before, failure_rows = counts(), db("SELECT COUNT(*) FROM task_mirror_failure")
+before = counts()
 db(f"""START TRANSACTION;
-INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
-SELECT '{lost}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='grok';
-UPDATE owner_migration_attempt SET status='answered',reply='synthetic unrecorded plan' WHERE request_id='{lost}';
-INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
-SELECT '{sibling}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='qwen';
+{attempt(lost, "grok")};
+UPDATE owner_migration_attempt SET status='answered',reply='synthetic unqueued plan' WHERE request_id='{lost}';
+{attempt(sibling, "qwen")};
 COMMIT""")
 got = db(f"SELECT GROUP_CONCAT(CAST(status AS CHAR) ORDER BY CAST(status AS CHAR)) AS s FROM owner_migration_attempt WHERE request_id IN ('{lost}','{sibling}')")
 assert got == "answered,sending", got
-assert counts() == before and db("SELECT COUNT(*) FROM task_mirror_failure") == failure_rows
-db("DROP TRIGGER test_failure_row_fail")
-db("DROP TRIGGER test_mirror_fail")
+assert queued(lost) == 0 and queued(sibling) == 0 and counts() == before
+assert failures(lost, sibling) == "sending:forced_queue_failure,answered:forced_queue_failure,sending:forced_queue_failure", \
+    failures(lost, sibling)
+db("DROP TRIGGER test_queue_fail")
 assert core.reconcile_plans() == 2
-assert db(f"SELECT CONCAT(state,':',origin,':',evidence_ref=CONCAT('sha256:',SHA2('synthetic unrecorded plan',256))) "
+assert db(f"SELECT CONCAT(state,':',origin,':',evidence_ref=CONCAT('sha256:',SHA2('synthetic unqueued plan',256))) "
           f"FROM task WHERE idempotency_key='plan:{lost}'") == "done:owner:1"
 assert db(f"SELECT state FROM task WHERE idempotency_key='plan:{sibling}'") == "in_progress"
 settled = counts()
 assert core.reconcile_plans() == 0 and counts() == settled
-note("onboarding: a failing failure row still keeps the onboarding write and its transaction; reconciliation repairs it")
+note("mirror queue: another queue write error keeps the onboarding write and its transaction, is recorded, reconciliation restores it")
 
-# Residual case of rule c: a lock wait timeout inside the mirror. Whatever MariaDB does with it,
-# nothing may be left half-written and a later write and reconciliation complete the plan.
-held = int(db(f"SELECT id FROM task WHERE idempotency_key='plan:{sibling}'"))
+# Not even a failure row may fail onboarding: both writes fail, onboarding still commits.
+db("CREATE TRIGGER test_queue_fail BEFORE INSERT ON task_mirror_event FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_queue_failure'")
+db("CREATE TRIGGER test_failure_row_fail BEFORE INSERT ON task_mirror_failure FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_failure_row'")
+unrecorded = uid()
 before, failure_rows = counts(), db("SELECT COUNT(*) FROM task_mirror_failure")
+db(f"""START TRANSACTION;
+{attempt(unrecorded, "mistral")};
+UPDATE owner_migration_attempt SET status='answered',reply='synthetic unrecorded plan' WHERE request_id='{unrecorded}';
+COMMIT""")
+assert db(f"SELECT status FROM owner_migration_attempt WHERE request_id='{unrecorded}'") == "answered"
+assert counts() == before and db("SELECT COUNT(*) FROM task_mirror_failure") == failure_rows and queued(unrecorded) == 0
+db("DROP TRIGGER test_failure_row_fail")
+db("DROP TRIGGER test_queue_fail")
+assert core.reconcile_plans() == 1
+assert db(f"SELECT state FROM task WHERE idempotency_key='plan:{unrecorded}'") == "done"
+note("mirror queue: a failing failure row still keeps the onboarding write and its transaction; reconciliation repairs it")
+
+# Condition 1: a deadlock (1213, SQLSTATE 40001) is never consumed. The onboarding statement
+# fails visibly with 1213 and leaves nothing; without the fixture the same write proceeds.
+db("CREATE TRIGGER test_queue_deadlock BEFORE INSERT ON task_mirror_event FOR EACH ROW "
+   "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO=1213, MESSAGE_TEXT='forced deadlock'")
+dead = uid()
+before, failure_rows, events = counts(), db("SELECT COUNT(*) FROM task_mirror_failure"), db("SELECT COUNT(*) FROM task_mirror_event")
+refused_insert = mariadb("root", attempt(dead, "deepseek"))
+refused_update = mariadb("root", f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic' WHERE request_id='{sibling}'")
+refused_txn = mariadb("root", f"START TRANSACTION; {attempt(dead, 'deepseek')}; COMMIT")
+for refused in (refused_insert, refused_update, refused_txn):
+    assert refused.returncode and re.search(r"ERROR 1213 \(40001\)", refused.stderr), refused.stderr
+print("deadlock in the queue write:", refused_insert.stderr.strip(), "|", refused_update.stderr.strip(), flush=True)
+assert db(f"SELECT COUNT(*) FROM owner_migration_attempt WHERE request_id='{dead}'") == "0"
+assert db(f"SELECT status FROM owner_migration_attempt WHERE request_id='{sibling}'") == "sending"
+assert counts() == before and db("SELECT COUNT(*) FROM task_mirror_failure") == failure_rows
+assert db("SELECT COUNT(*) FROM task_mirror_event") == events
+db("DROP TRIGGER test_queue_deadlock")
+db(attempt(dead, "deepseek"))
+assert queued(dead) == 1 and core.reconcile_plans() == 1
+assert db(f"SELECT state FROM task WHERE idempotency_key='plan:{dead}'") == "in_progress"
+note("mirror queue: a deadlock (1213) in the queue write fails the onboarding statement visibly and is never consumed")
+
+# Condition 2: another connection holds the lock of the plan's task row. Onboarding writes do
+# not wait (default innodb_lock_wait_timeout), the mirror is deferred in the queue, and after
+# the lock is released the processor brings the task to the right state.
+held = int(db(f"SELECT id FROM task WHERE idempotency_key='plan:{sibling}'"))
+held_attempts = row(held)["attempt_no"]
+default_wait = db("SELECT @@innodb_lock_wait_timeout")
 holder = subprocess.Popen([prefix + "/bin/mariadb", "--no-defaults", "--protocol=socket", "--socket=" + socket, "--user=root",
-                           "nexus", "-e", f"START TRANSACTION; SELECT id FROM task WHERE id={held} FOR UPDATE; DO SLEEP(6); ROLLBACK"],
+                           "nexus", "-e", f"START TRANSACTION; SELECT id FROM task WHERE id={held} FOR UPDATE; DO SLEEP(10); ROLLBACK"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 time.sleep(2)
-timed = mariadb("root", "SET SESSION innodb_lock_wait_timeout=1; UPDATE owner_migration_attempt "
-                f"SET status='answered',reply='synthetic contended plan' WHERE request_id='{sibling}'")
+probe = mariadb("root", f"SET SESSION innodb_lock_wait_timeout=1; SELECT id FROM task WHERE id={held} FOR UPDATE")
+assert probe.returncode and "1205" in probe.stderr, probe.stderr          # the lock is really held
+second = uid()
+events = int(db("SELECT COUNT(*) FROM task_mirror_event"))
+timings = {}
+for label, statement in (
+        ("update to uncertain", f"UPDATE owner_migration_attempt SET status='uncertain' WHERE request_id='{sibling}'"),
+        ("insert of attempt 2", attempt(second, "qwen", 2)),
+        ("update to answered", f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic contended plan' "
+                               f"WHERE request_id='{second}'")):
+    started = time.monotonic()
+    done_write = mariadb("root", statement)
+    timings[label] = time.monotonic() - started
+    assert done_write.returncode == 0, done_write.stderr
+assert holder.poll() is None                                              # still holding while onboarding wrote
+print("onboarding writes under a held task book lock (innodb_lock_wait_timeout=%s):" % default_wait,
+      ", ".join(f"{k} {v:.3f} s" for k, v in timings.items()), flush=True)
+assert all(v < 2 for v in timings.values()), timings
+assert int(db("SELECT COUNT(*) FROM task_mirror_event")) == events + 3 and queued(second) == 2  # the mirror is deferred
+assert db(f"SELECT state FROM task WHERE id={held}") == "in_progress"
 holder.wait(timeout=30)
-status_now = db(f"SELECT status FROM owner_migration_attempt WHERE request_id='{sibling}'")
-outcome = ("refused:" + re.search(r"ERROR (\d+)", timed.stderr).group(1)) if timed.returncode else "kept"
-print("lock wait timeout inside the mirror:", outcome, status_now, flush=True)
-if timed.returncode:
-    assert "1205" in timed.stderr and status_now == "sending", timed.stderr
-    assert counts() == before and db("SELECT COUNT(*) FROM task_mirror_failure") == failure_rows
-    db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic contended plan' WHERE request_id='{sibling}'")
-else:
-    assert status_now == "answered" and db("SELECT COUNT(*) FROM task_mirror_failure") != failure_rows
-    assert core.reconcile_plans() == 1
-assert row(held)["state"] == "done"
-note(f"onboarding: lock wait timeout in the mirror ({outcome}) leaves nothing half-written; the plan completes")
+assert core.reconcile_plans() >= 1
+assert row(held)["state"] == "done" and row(held)["attempt_no"] == held_attempts + 1
+assert db(f"SELECT evidence_ref FROM task WHERE id={held}") == "sha256:" + db("SELECT SHA2('synthetic contended plan',256)")
+note("mirror queue: a held task book lock does not delay onboarding (%s s max), the mirror is deferred and completes"
+     % f"{max(timings.values()):.3f}")
+
+# No duplicates: the same events are in the queue and carried by reconciliation from
+# owner_migration_attempt. Processor and reconciliation in both orders, each twice.
+PROC = {"queue": "task_mirror_drain_run", "reconcile": "task_plan_reconcile_attempts"}
+for provider, order in (("kimi", ("queue", "reconcile")), ("cerebras", ("reconcile", "queue"))):
+    first, last = uid(), uid()
+    db(attempt(first, provider))
+    db(f"UPDATE owner_migration_attempt SET status='uncertain' WHERE request_id='{first}'")
+    db(attempt(last, provider, 2))
+    db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic final plan {provider}' WHERE request_id='{last}'")
+    assert queued(first) == 2 and queued(last) == 2
+    plan_ref = db(f"SELECT CONCAT(thread_id,':',provider_id) FROM owner_migration_attempt WHERE request_id='{last}'")
+    seen = []
+    for _ in range(2):
+        for step in order:
+            db(f"CALL {PROC[step]}(@n)")
+        seen.append((counts(), db(f"SELECT CONCAT(COUNT(*),':',GROUP_CONCAT(state),':',GROUP_CONCAT(origin),':',"
+                                 f"GROUP_CONCAT(evidence_ref=CONCAT('sha256:',SHA2('synthetic final plan {provider}',256)))) "
+                                 f"FROM task WHERE legacy_source='owner_migration_plan' AND legacy_id='{plan_ref}'")))
+    assert seen[0] == seen[1], seen                                          # the second round changes nothing
+    assert seen[0][1] == "1:done:owner:1", seen
+    assert db(f"SELECT COUNT(*) FROM task_mirror_event e LEFT JOIN task_mirror_applied p ON p.event_id=e.id "
+              f"WHERE e.request_id IN ('{first}','{last}') AND p.event_id IS NULL") == "0"
+    print("no duplicates,", " then ".join(order), "twice:", seen[0][1],
+          "attempt_no", db(f"SELECT attempt_no FROM task WHERE legacy_id='{plan_ref}' AND legacy_source='owner_migration_plan'"),
+          flush=True)
+note("mirror queue: queue and reconciliation in both orders, twice, give one plan per (thread, provider) in the latest attempt's state")
 
 # ------------------------------------------------------------------ dependencies: cycle check on write
 x = at("new")
