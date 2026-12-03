@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import threading
 import os
 import pwd
 import uuid
@@ -52,8 +54,14 @@ def scenario(req, key, work, maria):
     if maria:
         assert autocommit_call(digest)==(1644,'invalid_request')
         assert req('/state',key)[1]['item']==after
-    code,done=req(path,key,revert)
-    assert code==200 and done==dict(sha256=digest,reverted=3,already_absent=False),(code,done)
+    start=threading.Barrier(2)
+    def undo():
+        start.wait(timeout=5)
+        return req(path,key,revert)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=[f.result(timeout=15) for f in [pool.submit(undo),pool.submit(undo)]]
+    assert sorted((code,data.get('reverted'),data.get('already_absent')) for code,data in results)==[
+        (200,0,True),(200,3,False)],results
     assert req('/state',key)[1]['item']==before
     assert req(path,key,revert)==(200,dict(sha256=digest,reverted=0,already_absent=True))
     assert not req(path,key,dict(op='preview',document=doc))[1]['already_present']
