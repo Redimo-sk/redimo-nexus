@@ -23,6 +23,7 @@ from task_dispatcher import Dispatcher, Receipt, WakeAdapter, WakeTimeout  # noq
 
 prefix, socket, mode = sys.argv[1:4]
 SCHEMA = (ROOT / "foundation/task-book.sql").read_text()
+PENDING_PROJECTION = (ROOT / "tools/pending-migrations/task-agent-message-metadata.sql").read_text()
 checks = []
 
 
@@ -228,6 +229,8 @@ CLOUD = AgentTasks(executor("list"))
 MANUAL = AgentTasks(executor("games"))
 UNBOUND = AgentTasks(executor("irc"))
 core = CoreTasks(executor("proxy"))
+# Exercise the append-only candidate after installation and grants.
+db(PENDING_PROJECTION)
 
 
 class FakeWake(WakeAdapter):
@@ -611,12 +614,20 @@ assert set(vars(wake)) == {"outbox_id", "task_id", "target_ref", "channel", "ide
 assert row(tid)["state"] == "notified"
 box = [r for r in A.inbox() if r["task_id"] == tid]
 assert box and box[0]["state"] == "notified" and box[0]["role"] == "worker"
-assert A.read(tid)["message_body"] == "Synthetic owner request: prepare the inventory"
+assert box[0]["title"] is None
+db(f"UPDATE task SET description='Synthetic linked description' WHERE id={tid}")
+def assert_message_metadata(agent, task_id):
+    projected = agent.read(task_id)
+    assert projected["task_id"] == task_id
+    assert all(projected[k] is None for k in ("title", "description", "message_body", "evidence_ref"))
+
+assert_message_metadata(A, tid)
 got = A.claim(tid, box[0]["row_version"])
 got = A.heartbeat(tid, got["row_version"], got["lease_epoch"])
 got = A.progress(tid, got["row_version"], got["lease_epoch"], 50)
 done = A.submit(tid, got["row_version"], got["lease_epoch"], "test:inventory-report")
 assert done["state"] == "done" and db(f"SELECT evidence_ref FROM owner_console_task_book WHERE task_id={tid}", "nobody") == "test:inventory-report"
+assert_message_metadata(A, tid)  # stored evidence is visible only to the owner
 assert [r for r in A.inbox() if r["task_id"] == tid] == []
 path = db(f"SELECT GROUP_CONCAT(to_state ORDER BY seq) FROM task_event WHERE task_id={tid}")
 assert path == "new,ready,assigned,notified,claimed,in_progress,in_progress,submitted,done", path
@@ -702,7 +713,8 @@ for kind in ("named_recipient", "legacy_draft"):
         owner.assign(tid, ver(tid), uid(), "agent-codex")
     else:
         core.assign(tid, ver(tid), "agent-codex")
-    assert CODEX.read(tid)["message_body"].startswith("Synthetic addressed note")
+    assert_message_metadata(CODEX, tid)
+    assert [r["title"] for r in CODEX.inbox() if r["task_id"] == tid] == [None]
     assert [r["task_id"] for r in CODEX.inbox() if r["task_id"] == tid] == [tid]
     assert [r for r in A.inbox() if r["task_id"] == tid] == []
     got = CODEX.claim(tid, ver(tid))
@@ -742,6 +754,7 @@ assert [r for r in B.inbox() if r["task_id"] == ctid] == []
 expect("scope_unavailable", B.read, ctid)
 expect("scope_unavailable", B.review, ctid, ver(ctid), "approve")
 assert [r["role"] for r in CLAUDE.inbox() if r["task_id"] == ctid] == ["reviewer"]
+assert_message_metadata(CLAUDE, ctid)
 CLAUDE.review(ctid, ver(ctid), "approve")
 assert row(ctid)["state"] == "done"
 assert finish(CLAUDE, per[PID["claude"]])["state"] == "in_review"
@@ -994,4 +1007,17 @@ before = counts()
 db(SCHEMA)
 assert counts() == before and chain_ok()
 note("reapplying task-book.sql on live data changes nothing")
+db(PENDING_PROJECTION)
+db(PENDING_PROJECTION)
+assert counts() == before and chain_ok()
+cloud_task = owner.create(uid(), thread, msg, "Synthetic custom heading", "agent-cloud")["task_id"]
+assert_message_metadata(CLOUD, cloud_task)
+assert [r["title"] for r in CLOUD.inbox() if r["task_id"] == cloud_task] == [None]
+expect("scope_unavailable", UNBOUND.read, cloud_task)
+standalone = A.create(thread, "Standalone title", "Standalone description", assignee="agent-openai")["task_id"]
+projection = A.read(standalone)
+assert (projection["title"], projection["description"], projection["message_body"]) == ("Standalone title", "Standalone description", None)
+finish(A, standalone)
+assert A.read(standalone)["evidence_ref"] == f"test:addressed-{standalone}"
+note("message-linked tasks disclose workflow metadata only to scoped workers/reviewers, standalone fields preserved")
 print("PASS task book:", len(checks), "checks")
