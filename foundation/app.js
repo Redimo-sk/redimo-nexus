@@ -46,8 +46,8 @@ async function request(path,data) {
   }
   if(response.status===503) throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
   if(response.status===409){
-    const code=(await response.json().catch(()=>({}))).error;
-    throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409,code});
+    const details=await response.json().catch(()=>({}));
+    throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409,code:details.error,details});
   }
   if(response.status===403){
     const reason=await response.clone().json().catch(()=>({}));

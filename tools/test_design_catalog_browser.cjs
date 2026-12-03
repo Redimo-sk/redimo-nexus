@@ -55,15 +55,26 @@ async function run(){
       await action('Importovať projekty').click();
       await page.getByText('Obsah a väzby boli overené v databáze.',{exact:true}).waitFor();
       const asked=[];
+      // A refused undo (409 with details, simulated here) names the blocking project and why, and keeps the button.
+      await page.route('**/project-import',async route=>{
+        if(JSON.parse(route.request().postData()||'{}').op!=='revert')return route.fallback();
+        await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'project_import_conflict',
+          reason:'changed_after_import',changed:1,projects:[{id:'sample-orchard',name:'Premenovaný sad',reasons:['renamed','moved']}]})});
+      });
+      page.once('dialog',dialog=>{asked.push(dialog.message());dialog.accept();});
+      await action('Vrátiť tento import').click();
+      await page.getByText('Premenovaný sad (sample-orchard): premenovaný, presunutý pod iný projekt',{exact:true}).waitFor();
+      await page.getByText('Import sa nedá vrátiť, lebo po ňom sa zmenilo 1 z importovaných projektov. Nič sa neodstránilo, všetky projekty ostali.',{exact:true}).waitFor();
+      await page.unroute('**/project-import');
       page.once('dialog',dialog=>{asked.push(dialog.message());dialog.accept();});
       await action('Vrátiť tento import').click();
       await page.getByText('Import bol vrátený.',{exact:true}).waitFor();
-      assert.equal(asked.length,1);
+      assert.equal(asked.length,2);
       await action('Otvoriť aktualizované projekty').click();
       await page.getByRole('button',{name:'Projekty',exact:true}).waitFor();
       assert.equal(await action('Ovocný sad').count(),0);
       assert.equal(await action('Ukážková záhrada').count(),0);
-      console.log('PASS Chrome normal projects: preview, explicit approval, same stored digest, child detail and parent navigation, confirmed undo.');
+      console.log('PASS Chrome normal projects: preview, explicit approval, same stored digest, child detail and parent navigation, refused undo named, confirmed undo.');
       return;
     }
     await page.getByRole('button',{name:'Dizajnový katalóg',exact:true}).click();
