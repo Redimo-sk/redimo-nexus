@@ -8,11 +8,26 @@ import pwd
 import subprocess
 import uuid
 from contextlib import contextmanager
+import contextvars
 from message_uploads import attach_metadata, message_input
 from owner_setup import SetupConflict, SetupSchemaUnavailable
 
 class InactiveOwner(PermissionError):
     pass
+
+
+# Principal recorded by the audit triggers (audit-triggers.sql) for writes of the current request.
+# Without it the audit row names the service account. Values never go to the audit row, only names.
+AUDIT_ACTOR = contextvars.ContextVar("nexus_audit_actor", default=None)
+
+
+@contextmanager
+def audit_actor(principal):
+    token = AUDIT_ACTOR.set(principal)
+    try:
+        yield
+    finally:
+        AUDIT_ACTOR.reset(token)
 
 
 def require_active_owner(cur):
@@ -70,6 +85,9 @@ class OwnerStore:
             try:
                 with connection.cursor() as cur:
                     cur.execute("SET ROLE nexus_owner_console")
+                    # one request id per transaction: all audit rows of this write share it
+                    cur.execute("SET @nexus_origin='console', @nexus_actor=%s, @nexus_request_id=%s",
+                                (AUDIT_ACTOR.get() or "unix:" + self.user, uuid.uuid4().hex))
                     yield cur
                 connection.commit()
             finally:
