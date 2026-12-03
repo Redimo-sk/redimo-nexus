@@ -246,6 +246,48 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');
       await tipOpacity('1','label not restored after focus returned');
     }
+    // Focus and pointer together (R7, WCAG 1.4.13): after Escape a pointerleave while the button
+    // keeps focus, or a blur while the pointer is on the item, must not bring the label back.
+    if(width===1440 || width===390){
+      const dismissed=()=>page.evaluate(()=>{const t=document.querySelector('.nx-logout-tip');
+        return {hidden:getComputedStyle(t).opacity==='0',focused:document.activeElement===document.querySelector('#nx-logout')};});
+      const stays=async what=>{await frames();await page.waitForTimeout(80);await frames();
+        const d=await dismissed();check(d.hidden,`${what}: dismissed sign-out label came back`);check(d.focused,`${what}: focus left sign out`);};
+      await page.mouse.move(width/2,height/2);
+      await page.locator('[data-rd-theme-trigger]').focus();await page.keyboard.press('Tab');
+      if(await tipOpacity('1','combined: focused sign-out label not shown')){
+        const t=await tip();
+        const cx=(t.left+t.right)/2,cy=(t.top+t.bottom)/2;
+        await page.mouse.move(cx,cy,{steps:6});
+        await tipOpacity('1','combined: label not shown under the pointer');
+        await page.keyboard.press('Escape');
+        await tipOpacity('0','combined: Escape does not hide the label');
+        await stays('combined Escape');
+        await page.mouse.move(cx+2,cy+1);
+        await stays('combined small move on the label');
+        await page.locator('.rd-header__toolbar-item--logout').evaluate(e=>e.dispatchEvent(new PointerEvent('pointerleave')));
+        await stays('combined pointerleave with focus');
+        await page.mouse.move(width/2,height/2);
+        await stays('combined pointer left, focus kept');
+        await page.mouse.move(iconBox.x+iconBox.width/2,iconBox.y+iconBox.height/2);
+        await stays('combined pointer back, focus kept');
+        // Blur while pointed at keeps the dismissal; leaving with neither focus nor pointer restores it.
+        await page.keyboard.press('Tab');
+        await frames();
+        check(await page.evaluate(()=>getComputedStyle(document.querySelector('.nx-logout-tip')).opacity==='0'),
+          'combined blur while pointed at: dismissed label came back');
+        await page.mouse.move(width/2,height/2);
+        await until(page,()=>!document.querySelector('.rd-header__toolbar-item--logout').hasAttribute('data-tip-dismissed'),null,
+          'combined: dismissal not cleared after focus and pointer left');
+        await page.mouse.move(iconBox.x+iconBox.width/2,iconBox.y+iconBox.height/2);
+        await tipOpacity('1','combined: label not restored when pointed at again');
+        await page.mouse.move(width/2,height/2);
+        await tipOpacity('0','combined: label stays after the pointer left');
+        await page.keyboard.press('Shift+Tab');
+        check(await signOut.evaluate(b=>document.activeElement===b),'combined: Shift+Tab does not return to sign out');
+        await tipOpacity('1','combined: label not restored when focused again');
+      }
+    }
     // Below 900 px keyboard focus follows the box a switch shows (menu entry, search Enter, conversation shortcut).
     if(narrow && !level2 && !forced && themeName==='svetly'){
       const focusOk=async what=>{

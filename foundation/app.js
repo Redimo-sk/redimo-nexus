@@ -242,10 +242,11 @@ function workspaceBoxes(){
   const logoutItem=document.querySelector('.rd-header__toolbar-item--logout');
   const logoutButton=document.querySelector('#nx-logout');
   if(logoutItem && logoutButton){
+    // Restore only once neither focus nor the pointer is on the item (a stray pointerleave
+    // while the button keeps focus, or a blur while pointed at, keeps the dismissal).
     const restore=()=>{delete logoutItem.dataset.tipDismissed;};
-    logoutItem.addEventListener('pointerenter',restore);
-    logoutItem.addEventListener('pointerleave',restore);
-    logoutButton.addEventListener('blur',restore);
+    logoutItem.addEventListener('pointerleave',()=>{if(document.activeElement!==logoutButton)restore();});
+    logoutButton.addEventListener('blur',()=>{if(!logoutItem.matches(':hover'))restore();});
     // Capture phase: an open composer panel stops Escape from bubbling, the label must still close.
     document.addEventListener('keydown',event=>{
       if(event.key==='Escape' && (logoutItem.matches(':hover') || logoutButton.matches(':focus-visible')))
