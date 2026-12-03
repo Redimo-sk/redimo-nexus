@@ -98,9 +98,13 @@ afterwards. When the application ends it writes `session_running: false`.
 not writable by group or others, with exactly the known fields, and a time that is not in the
 future. A notice older than 60 seconds is returned as not fresh.
 
-The web service creates the directory on every start (`ExecStartPre` in
-`redimo-nexus.service`, inside its `RuntimeDirectory`): owner `nexus-console`, group
-`nexus-owners`, mode `1730`. An owner can create and replace only their own notice and cannot
+The web service application creates the directory itself at every start, before it opens any
+socket (`prepare_manager_reports` in `nexus.py`, running as the unprivileged service account).
+It is created inside the service `RuntimeDirectory` (`/run/redimo-nexus`, tmpfs, mode `0750`),
+which systemd provisions; the unit has no extra start command for it. Result: owner
+`nexus-console`, group `nexus-owners`, mode `1730`. An existing directory is accepted only on
+the same tmpfs with the same owner and mode `1730`; an empty one left with mode `0700` by an
+interrupted start is completed, anything else stops the start. An owner can create and replace only their own notice and cannot
 list the directory. Without it the launcher still opens the application and says in one
 sentence that Nexus will not show the sign-in state.
 
@@ -139,7 +143,8 @@ lives in memory only:
   and `reported_at` from `claude_manager.status(uid)`.
 - `onboarding.js`: the method shows "Open Ubuntu terminal" and polls `/terminal/status` every
   15 seconds.
-- `redimo-nexus.service`: the shared directory above.
+- `nexus.py`: `prepare_manager_reports` creates the shared directory above at service start;
+  `redimo-nexus.service` only provides its `RuntimeDirectory`.
 
 A change to either launcher file needs a reviewed update of `MANAGER_FILES`;
 `tools/test_terminal_access.py` fails until the pin matches the shipped bytes.

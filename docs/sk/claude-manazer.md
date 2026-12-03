@@ -99,8 +99,13 @@ riadok JSON.
 nezapisovateľný pre skupinu a ostatných, presne so známymi poľami a s časom, ktorý nie je
 v budúcnosti. Hlásenie staršie ako 60 sekúnd vráti ako nie čerstvé.
 
-Priečinok vytvára webová služba pri každom štarte (`ExecStartPre` v `redimo-nexus.service`,
-vnútri jej `RuntimeDirectory`): vlastník `nexus-console`, skupina `nexus-owners`, práva `1730`.
+Priečinok vytvára sama aplikácia webovej služby pri každom štarte, skôr než otvorí akýkoľvek
+socket (`prepare_manager_reports` v `nexus.py`, beží pod neprivilegovaným účtom služby).
+Vzniká vnútri `RuntimeDirectory` služby (`/run/redimo-nexus`, tmpfs, práva `0750`), ktorý
+pripraví systemd; jednotka na to nemá žiadny ďalší príkaz pri štarte. Výsledok: vlastník
+`nexus-console`, skupina `nexus-owners`, práva `1730`. Existujúci priečinok sa prijme len na tom
+istom tmpfs, s tým istým vlastníkom a právami `1730`; prázdny priečinok s právami `0700`
+po prerušenom štarte sa dokončí, čokoľvek iné štart zastaví.
 Vlastník môže vytvoriť a prepísať len vlastné hlásenie a obsah priečinka nevypíše. Bez neho
 spúšťač aplikáciu otvorí a jednou vetou povie, že Nexus stav prihlásenia neukáže.
 
@@ -140,7 +145,8 @@ len v pamäti:
   a `reported_at` vlastníka z `claude_manager.status(uid)`.
 - `onboarding.js`: metóda zobrazí „Otvoriť terminál Ubuntu“ a každých 15 sekúnd sa pýta
   `/terminal/status`.
-- `redimo-nexus.service`: spoločný priečinok uvedený vyššie.
+- `nexus.py`: `prepare_manager_reports` vytvorí spoločný priečinok uvedený vyššie pri štarte
+  služby; `redimo-nexus.service` poskytuje len jeho `RuntimeDirectory`.
 
 Zmena ktoréhokoľvek súboru spúšťača potrebuje posúdenú úpravu `MANAGER_FILES`;
 `tools/test_terminal_access.py` zlyhá, kým odtlačok nesedí s dodanými bajtmi.
