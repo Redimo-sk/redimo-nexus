@@ -25,6 +25,9 @@ MARK = "check-public" + ": allow"
 MAIL = "someone" + "@" + "corp-mail.eu"
 HOST = "printer." + "local"
 TAILNET = "node-1." + "ts" + ".net"
+# tokens of an anonymizing gateway, assembled so that this file stays clean
+TOKENS = ["Os" + "oba 146", "Zamest" + "nanec 3", "Úč" + "et 12", "Fir" + "ma 7", "[" + "e-mail" + "]",
+          "[" + "IP adresa" + "]", "[" + "osobny-udaj" + "]", "[" + "IČO/DIČ" + "]"]
 GIT_ENV = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.org",
            "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.org",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HOME": "/nonexistent"}
@@ -148,6 +151,29 @@ class Markers(Tree):
                 self.write("tools/check-public-allow.txt", "")
                 self.exact("src/a.py", 1, rule=rule)
                 self.assertEqual(self.run_check()[0], 2)
+
+    def test_anonymization_tokens_are_findings(self):
+        for token in TOKENS:
+            with self.subTest(token=token):
+                self.write("docs/a.md", "Ponuku schválil %s včera.\n" % token)
+                self.assertEqual(self.rules(self.run_check()[1]), ["anonymization-token"])
+
+    def test_anonymization_token_look_alikes_are_clean(self):
+        for text in ("Osoba a firma", "Osoba146", "Firma 2026-12", "Účet 3a", "[" + "e-mails" + "]", "[" + "port" + "s]",
+                     "osoba 146", "port 8443"):
+            with self.subTest(text=text):
+                self.write("docs/a.md", text + "\n")
+                self.assertEqual(self.run_check(), (0, []))
+
+    def test_anonymization_token_cannot_be_excused(self):
+        line = "x = '%s'  # %s anonymization-token (fixture)" % (TOKENS[0], MARK)
+        self.write("src/a.py", line + "\n")
+        self.allow(line)
+        self.assertEqual(self.rules(self.run_check()[1]), ["allow-marker", "allow-stale", "anonymization-token"])
+        self.write("src/a.py", "x = '%s'\n" % TOKENS[0])
+        self.write("tools/check-public-allow.txt", "")
+        self.exact("src/a.py", 1, rule="anonymization-token")
+        self.assertEqual(self.run_check()[0], 2)
 
     def test_stale_allow_entry(self):
         self.allow("gone = 1  # %s private-ip (old)" % MARK)

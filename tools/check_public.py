@@ -5,8 +5,8 @@
 """Check that a source tree is fit to be public.
 
 Looks for patterns that point at a private installation: private network addresses, e-mail addresses,
-home directories and drive letters, private keys and tokens, ticket references, private host names and
-words of a private deny list. Documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
+home directories and drive letters, private keys and tokens, ticket references, private host names,
+tokens of an anonymizing gateway and words of a private deny list. Documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
 2001:db8::/32) and example domains (example.org, example.com, example.net, *.test) are allowed. The
 private deny list is never part of the public tree: an installation passes it with --deny-file (one
 regular expression per line, # starts a comment) so that its own host names, key names and people
@@ -108,6 +108,12 @@ RULES = [
     ("ticket-ref", re.compile(r"(?i)\b(me|qms|lme|memory_entries|ecosystem_rules)\s*(id\s*)?#?\s*\d{3,}\b")),
     ("private-host", re.compile(r"(?i)\b[a-z0-9][a-z0-9-]*\.(lan|internal|intranet|corp|home\.arpa|local|localdomain|ts\.net)\b")),
     ("private-ipv6", IPV6_ULA),
+    # An anonymizing gateway replaces a protected value with a numbered placeholder ("<word> <N>") or a typed
+    # label ("[<kind>]"). Such a token in the tree means that anonymized text was copied back; the original value
+    # is unknown, so the line has to be rewritten from its source. It is never excusable.
+    ("anonymization-token", re.compile(r"(?<![\w-])(?:Zamestnanec|Účet|Osoba|Firma) \d{1,6}(?![\w-])")),
+    ("anonymization-token", re.compile(r"\[(?:rodné číslo|IBAN|platobná karta|e-mail|telefón|IČO/DIČ|IP adresa|MAC"
+                                       r"|cesta|port|zariadenie|suma|klient|osobny-udaj)\]")),
 ]
 
 
