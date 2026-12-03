@@ -113,6 +113,18 @@ class OwnerStore:
                 if acquired:
                     cur.execute("SELECT RELEASE_LOCK(%s)",(lock_name,))
 
+    def terminal_address(self, cur, thread):
+        try:
+            cur.execute("CALL owner_first_terminal_scope(%s)", (thread,))
+            row = cur.fetchone()
+            while cur.nextset():
+                pass
+        except self.driver.MySQLError as exc:
+            if exc.args[0] in (1142, 1146, 1305, 1356, 1370):
+                return None, "terminal_scope_unavailable"
+            raise
+        return (row["connection_id"], None) if row else (None, "terminal_project_session_required")
+
     def state(self, participants=False):
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")
@@ -145,10 +157,15 @@ class OwnerStore:
                 rows_by_thread = cur.fetchall()
                 eligible = {entry["provider_key"] for entry in rows_by_thread}
                 connected = connected_recipients([slot for slot in slots if slot["provider_key"] in eligible])
+                terminal_id = self.terminal_address(cur, first)[0] if "claude" in eligible else None
                 for entry in rows_by_thread:
-                    if entry["provider_key"] in connected:
-                        members.setdefault(entry["thread_id"], []).append(
-                            {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
+                    if entry["thread_id"] == first and entry["provider_key"] == "claude":
+                        if terminal_id is None:
+                            continue
+                    elif entry["provider_key"] not in connected:
+                        continue
+                    members.setdefault(entry["thread_id"], []).append(
+                        {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])

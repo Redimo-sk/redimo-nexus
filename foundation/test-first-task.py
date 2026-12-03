@@ -204,6 +204,10 @@ def test(db_socket, work):
             assert sum(r.get("state")=="available" for r in results)==1
             saved=api(route)
             assert saved["preferred"]==claude and saved["revision"]==1
+            def current_recipients():
+                chat=next(i for i in api("/state")["item"] if i["id"]==first and i["kind"]=="chat")
+                return {r["provider_key"] for r in chat["recipients"]}
+            assert "claude" in current_recipients()
             guard=dict(claude,revision=1)
             message=dict(thread=first,action="message",body="Synthetic local primary receipt",request_id=str(uuid.uuid4()),
                          recipients=["claude"],primary_preference=guard)
@@ -214,6 +218,7 @@ def test(db_socket, work):
             api("/change",dict(message,primary_preference=dict(guard,revision=2)),expected=409)
             signal_and_wait("revoke","revoked")
             assert api(route)["state"]=="unavailable" and api(route)["preferred"]==claude
+            assert "claude" not in current_recipients()
             api("/change",dict(message,request_id=str(uuid.uuid4())),expected=409)
             assert api("/change",message)==receipt
             clear=dict(save,preferred=None,expected_revision=1,request_id=str(uuid.uuid4()))

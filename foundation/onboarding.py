@@ -92,16 +92,7 @@ class Onboarding:
         return agent_dispatch.public_roster(raw,set(self.active),self.dispatch.sessions)
 
     def terminal_address(self, cur, thread):
-        try:
-            cur.execute("CALL owner_first_terminal_scope(%s)", (thread,))
-            row = cur.fetchone()
-            while cur.nextset():
-                pass
-        except self.store.driver.MySQLError as exc:
-            if exc.args[0] in (1142, 1146, 1305, 1356, 1370):
-                return None, "terminal_scope_unavailable"
-            raise
-        return (row["connection_id"], None) if row else (None, "terminal_project_session_required")
+        return self.store.terminal_address(cur,thread)
 
     def first_assignment(self, cur, thread):
         cur.execute("SELECT * FROM owner_console_setup")
