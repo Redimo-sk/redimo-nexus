@@ -237,7 +237,11 @@ def main():
             if download_name is not None:
                 self.send_header("Content-Disposition","attachment; filename=download; filename*=UTF-8''"+quote(download_name,safe=""))
             self.send_header("Cache-Control","no-store")
-            self.send_header("Referrer-Policy","no-referrer")
+            # Console documents send their origin with the terminal entry POST (a
+            # non-GET request under no-referrer carries Origin: null). The terminal
+            # port keeps no-referrer.
+            terminal_port=getattr(self.server,"nexus_terminal_port",False) is True
+            self.send_header("Referrer-Policy","no-referrer" if terminal_port else "strict-origin")
             self.send_header("X-Content-Type-Options","nosniff")
             term=getattr(self.server,"terminal_origin",None) if self.path=="/" and self.local_host() else None
             self.send_header("Content-Security-Policy",console_csp(term))
