@@ -1,0 +1,515 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Real-socket tests of the temporary-certificate terminal port (run via tools/test-terminal-port.sh).
+
+The console listens on 8443 and the terminal on 8444 of the same private IP with the
+same temporary certificate. A recording stand-in for the local Cockpit web service
+shows exactly which headers leave the front door."""
+import base64
+import hashlib
+import http.client
+from http.server import BaseHTTPRequestHandler
+import io
+import json
+import logging
+import os
+from pathlib import Path
+import socket
+import socketserver
+import ssl
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
+import lan_tls as lan
+import terminal_access as term
+
+ADDRESS = "192.168.241.8"  # check-public: allow private-ip (isolated network namespace fixture)
+CLIENTS = "192.168.241.0/24"  # check-public: allow private-ip (isolated network namespace fixture)
+CONSOLE = "https://" + ADDRESS + ":8443"
+TERMINAL = "https://" + ADDRESS + ":8444"
+PAM = "synthetic-pam-session-value"
+UNRELATED = "site-fixture=synthetic-unrelated"
+LOG = io.StringIO()
+UPSTREAM = []          # raw request heads seen by the Cockpit stand-in
+UPSTREAM_TEXT = []     # decoded WebSocket text frames seen by the Cockpit stand-in
+CLOCK = [0.0]          # added to the monotonic clock of the front door
+real_monotonic = time.monotonic
+
+
+class Upstream(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+class Cockpit(socketserver.BaseRequestHandler):
+    """A minimal local cockpit-ws: login issues a session cookie, the socket upgrades."""
+    def handle(self):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.request.recv(4096)
+            if not chunk:
+                return
+            head += chunk
+        UPSTREAM.append(head.decode("latin-1"))
+        lines = head.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
+        fields = {k.strip().lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:] if ":" in l)}
+        path = lines[0].split(" ")[1]
+        if path == term.LOGIN:
+            if fields.get("authorization", "").startswith("Basic "):
+                body = b'{"user":"synthetic"}'
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + PAM.encode() +
+                                     b"; Path=/; HttpOnly\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            elif fields.get("cookie") == term.COCKPIT_COOKIE + "=" + PAM:
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+            else:
+                self.request.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
+            return
+        if path == term.WS:
+            from wsproto.connection import Connection, ConnectionType
+            from wsproto.events import TextMessage, CloseConnection
+            accept = base64.b64encode(hashlib.sha1((fields["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+            self.request.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 b"Sec-WebSocket-Accept: " + accept + b"\r\nSec-WebSocket-Protocol: cockpit1\r\n\r\n")
+            ws = Connection(ConnectionType.SERVER)
+            self.request.settimeout(10)
+            try:
+                while True:
+                    data = self.request.recv(4096)
+                    if not data:
+                        return
+                    ws.receive_data(data)
+                    for event in ws.events():
+                        if isinstance(event, TextMessage):
+                            UPSTREAM_TEXT.append(event.data)
+                        if isinstance(event, CloseConnection):
+                            self.request.sendall(ws.send(event.response()))
+                            return
+            except OSError:
+                return
+        self.request.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+
+
+class Sessions:
+    """Console owner sessions: bearer key -> Unix uid."""
+    def __init__(self):
+        self.keys = {}
+
+    def add(self, key, uid):
+        self.keys[key] = uid
+
+    def uid(self, key):
+        return self.keys.get(key)
+
+    def authorized(self, digest):
+        return any(term.sha(k) == digest for k in self.keys)
+
+
+SESSIONS = Sessions()
+GRANT = term.Terminal(SESSIONS.authorized)
+
+
+class Console(BaseHTTPRequestHandler):
+    """The console part of the shared handler, reduced to the terminal routes."""
+    def log_message(self, fmt, *args):
+        LOG.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def respond(self, status, body, mime="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def owner_uid(self):
+        return SESSIONS.uid(self.headers.get("X-Nexus-Key", ""))
+
+    def terminal_request(self, parent, origin):
+        return GRANT.serve(self, parent, origin)
+
+    def do_GET(self):
+        if self.path == "/owner-state":
+            # Any console data needs the console credential; cookies never count.
+            return self.respond(200 if self.owner_uid() is not None else 403, b"{}")
+        if self.path.startswith("/terminal/") and self.owner_uid() is not None:
+            return GRANT.control(self)
+        return self.respond(403, b"{}")
+
+    def do_POST(self):
+        key = self.headers.get("X-Nexus-Key", "")
+        if self.owner_uid() is None:
+            return self.respond(403, b"{}")
+        if self.path == "/browser/logout":
+            SESSIONS.keys.pop(key)
+            GRANT.discard(term.sha(key))
+            return self.respond(200, b"{}")
+        return GRANT.control(self)
+
+
+def tls(port):
+    raw = socket.create_connection((ADDRESS, port), timeout=5)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx.wrap_socket(raw, server_hostname=ADDRESS)
+
+
+def request(port, method, path, headers=(), body=b"", host=None):
+    """Send exactly the given headers; host=False omits Host."""
+    if host is None:
+        host = ADDRESS + ":" + str(port)
+    lines = [f"{method} {path} HTTP/1.1"]
+    if host is not False:
+        lines.append("Host: " + host)
+    lines += [f"{k}: {v}" for k, v in headers]
+    if body:
+        lines.append("Content-Length: " + str(len(body)))
+    lines.append("Connection: close")
+    with tls(port) as s:
+        s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body)
+        reply = http.client.HTTPResponse(s)
+        reply.begin()
+        return reply.status, reply.headers, reply.read()
+
+
+def console_post(path, key, data):
+    raw = json.dumps(data).encode()
+    return request(8443, "POST", path, [("Origin", CONSOLE), ("X-Nexus-Key", key),
+                                        ("Content-Type", "application/json")], raw)
+
+
+NAV = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]
+SAME = [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")]
+
+
+def enter(proof, origin=CONSOLE, fetch=NAV, extra=()):
+    headers = ([("Origin", origin)] if origin else []) + list(fetch) + list(extra) + [
+        ("Content-Type", "application/x-www-form-urlencoded")]
+    return request(8444, "POST", "/terminal/enter", headers, ("proof=" + proof).encode())
+
+
+def jar(set_cookies):
+    return "; ".join(c.split(";", 1)[0] for c in set_cookies)
+
+
+class TerminalPort(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(dir="/root")
+        root = Path(cls.tmp.name)
+        os.chmod(root, 0o755)
+        assets = root / "assets"
+        for name, body in (("systemd/terminal.html", b"<html><head></head><body>terminal</body></html>"),
+                           ("static/login.html", b'<html><head><meta insert="dynamic_content_here" /></head><body>login</body></html>')):
+            (assets / name).parent.mkdir(parents=True, exist_ok=True)
+            (assets / name).write_bytes(body)
+        for d in (assets, assets / "systemd", assets / "static"):
+            os.chmod(d, 0o755)
+        upstream_path = root / "cockpit.sock"
+        cls.upstream = Upstream(str(upstream_path), Cockpit)
+        os.chmod(upstream_path, 0o600)
+        threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
+        cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path),
+                       patch.object(term.time, "monotonic", lambda: real_monotonic() + CLOCK[0])]
+        for p in cls.patches:
+            p.start()
+        lan.RUN = root / "run"
+        lan.RUN.mkdir()
+        lan.lan_vpn_peer.POLICY = root / "vpn-peer.json"   # absent: LAN only
+        cls.config = {"mode": "temporary", "address": ADDRESS, "clients": CLIENTS}
+        logging.basicConfig(stream=LOG, level=logging.DEBUG, force=True)
+        cls.stack = lan.credentials(cls.config)
+        cert, key, _ = cls.stack.__enter__()
+        cls.cert_text = Path(cert).read_text()
+        (root / "cert.pem").write_text(cls.cert_text)
+        cls.cert = str(root / "cert.pem")
+        cls.servers = lan.make_servers(Console, cls.config, cert, key)
+        cls.serving = lan.serve(cls.servers)
+        cls.serving.__enter__()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.serving.__exit__(None, None, None)
+        cls.stack.__exit__(None, None, None)
+        for p in cls.patches:
+            p.stop()
+        cls.upstream.shutdown()
+        cls.upstream.server_close()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        CLOCK[0] = 0.0
+        SESSIONS.keys.clear()
+        with GRANT.lock:
+            for owner in list(GRANT.leases):
+                GRANT.discard(owner)
+        self.key = "console-key-" + os.urandom(8).hex()
+        SESSIONS.add(self.key, 1000)
+
+    def ticket(self, key=None, purpose=None):
+        status, _, body = console_post("/terminal/open", key or self.key, {"purpose": purpose} if purpose else {})
+        self.assertEqual(status, 200, body)
+        value = json.loads(body)
+        self.assertEqual(value["entry"], TERMINAL + "/terminal/enter")
+        return value["proof"], value["window"]
+
+    def entered(self, key=None):
+        proof, window = self.ticket(key)
+        status, headers, _ = enter(proof)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/cockpit+nx" + window + "/@localhost/system/terminal.html")
+        return window, jar(headers.get_all("Set-Cookie"))
+
+    def frame(self, window):
+        return "/cockpit+nx" + window + "/@localhost/system/terminal.html"
+
+    # 1) Transport and identity
+    def test_1_terminal_port_identity_and_listeners(self):
+        self.assertEqual(lan.terminal_identity(self.config, self.cert), ADDRESS + ":8444")
+        self.assertEqual(lan.terminal_identity(dict(self.config, terminal_port=9444), self.cert), ADDRESS + ":9444")
+        for invalid in (8443, 80, 70000, "8444", True, 8444.0):
+            self.assertIsNone(lan.terminal_identity(dict(self.config, terminal_port=invalid), self.cert))
+        with patch("ssl._ssl._test_decode_cert", return_value={"subjectAltName": [("IP Address", "192.168.241.9")]}):  # check-public: allow private-ip (isolated network namespace fixture)
+            self.assertIsNone(lan.terminal_identity(self.config, self.cert))
+        self.assertIsNone(lan.terminal_identity(dict(self.config, hostname="console.test"), self.cert))
+        self.assertEqual([(s.server_address[1], s.nexus_role, s.nexus_terminal_port, s.terminal_origin) for s in self.servers],
+                         [(8443, "console", False, TERMINAL), (8444, "terminal", True, TERMINAL)])
+        with patch.object(term, "installed", return_value=True):
+            status, _, body = request(8443, "GET", "/terminal/status", [("X-Nexus-Key", self.key)])
+        self.assertEqual((status, json.loads(body)["origin"]), (200, TERMINAL))
+
+    def test_1_vault_mode_unchanged(self):
+        cfg = {"mode": "vault", "address": ADDRESS, "clients": CLIENTS, "hostname": "console.test", "terminal_host": "terminal.test"}
+        get = lambda *_a, **_k: [(0, 0, 0, "", (ADDRESS, 8443))]
+        with patch("socket.getaddrinfo", side_effect=get), \
+                patch("ssl._ssl._test_decode_cert", return_value={"subjectAltName": [("DNS", "terminal.test")]}):
+            self.assertEqual(lan.terminal_identity(cfg, "cert"), "terminal.test")
+            self.assertEqual(lan.terminal_identity(dict(cfg, terminal_port=9444), "cert"), "terminal.test")
+        # An enrolled certificate keeps a single socket; the existing vault tests run unchanged.
+        cfg = {"mode": "vault", "address": ADDRESS, "clients": CLIENTS, "terminal_host": ADDRESS}
+        self.assertIsNone(lan.terminal_identity(cfg, self.cert))
+
+    # 2) Exact Host:port per socket
+    def test_2_misdirected_on_both_sockets(self):
+        for port, wrong in ((8443, ADDRESS + ":8444"), (8444, ADDRESS + ":8443"), (8443, "other.invalid:8443"),
+                            (8444, "other.invalid:8444"), (8443, ADDRESS), (8444, ADDRESS), (8443, ADDRESS + ":9999")):
+            self.assertEqual(request(port, "GET", "/owner-state", [("X-Nexus-Key", self.key)], host=wrong)[0], 421, (port, wrong))
+            self.assertEqual(request(port, "POST", "/terminal/enter", [("Origin", CONSOLE)], b"x", host=wrong)[0], 421, (port, wrong))
+        self.assertEqual(request(8443, "GET", "/owner-state", [("X-Nexus-Key", self.key)])[0], 200)
+        self.assertEqual(request(8444, "GET", "/owner-state")[0], 403)
+        # Missing, duplicate or forwarded Host stays forbidden.
+        self.assertEqual(request(8443, "GET", "/owner-state", host=False)[0], 403)
+        self.assertEqual(request(8444, "GET", "/owner-state", [("Host", ADDRESS + ":8444")])[0], 403)
+        self.assertEqual(request(8444, "GET", "/owner-state", [("X-Forwarded-Host", "x")])[0], 403)
+
+    # 3) First navigation
+    def test_3_enter_once_with_exact_console_origin(self):
+        proof, window = self.ticket()
+        for origin, fetch in ((None, NAV), (TERMINAL, NAV), ("https://other.invalid", NAV), (ADDRESS, NAV),
+                              ("https://" + ADDRESS + ":9999", NAV), (CONSOLE, []),
+                              (CONSOLE, [("Sec-Fetch-Site", "same-origin")] + NAV[1:]),
+                              (CONSOLE, [("Sec-Fetch-Site", "cross-site")] + NAV[1:]),
+                              (CONSOLE, [("Sec-Fetch-Site", "none")] + NAV[1:]),
+                              (CONSOLE, NAV + [("Sec-Fetch-Site", "same-site")]),
+                              (CONSOLE, NAV[:2] + [("Sec-Fetch-Dest", "document")])):
+            self.assertEqual(enter(proof, origin, fetch)[0], 403, (origin, fetch))
+        # Rejected attempts above never consumed the ticket; the console credential never opens it.
+        self.assertEqual(enter(proof, extra=[("X-Nexus-Key", self.key)])[0], 403)
+        status, headers, _ = enter(proof)
+        self.assertEqual(status, 303)
+        cookie = headers.get_all("Set-Cookie")
+        self.assertEqual(len(cookie), 1)
+        self.assertRegex(cookie[0], r"^__Host-nxgrant-[0-9a-f]{16}=[A-Za-z0-9_-]{43}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned$")
+        self.assertEqual(enter(proof)[0], 403, "second use")
+        with GRANT.lock:
+            stored = [w.proof for lease in GRANT.leases.values() for w in lease.windows.values()]
+        self.assertNotIn(proof.encode(), b"".join(p or b"" for p in stored))
+        self.assertTrue(all(p is None or len(p) == 32 for p in stored))
+
+    def test_3_ticket_expires_after_60_seconds(self):
+        proof, _ = self.ticket()
+        CLOCK[0] = 60.0
+        self.assertEqual(enter(proof)[0], 403)
+        proof, _ = self.ticket()
+        CLOCK[0] = 119.5
+        self.assertEqual(enter(proof)[0], 303)
+
+    def test_3_ticket_bound_to_owner_and_window(self):
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1001)
+        theirs, their_window = self.ticket(other)
+        mine, my_window = self.ticket()
+        # The other owner logs out: their ticket is void, mine still works.
+        self.assertEqual(console_post("/browser/logout", other, {})[0], 200)
+        self.assertEqual(enter(theirs)[0], 403)
+        self.assertEqual(enter(mine)[0], 303)
+        # A closed window voids its ticket.
+        closed, closed_window = self.ticket()
+        self.assertEqual(console_post("/terminal/close", self.key, {"window": closed_window})[0], 200)
+        self.assertEqual(enter(closed)[0], 403)
+        window, cookies = self.entered()
+        pending, pending_window = self.ticket()
+        nav = [("Cookie", cookies)] + NAV
+        self.assertEqual(request(8444, "GET", self.frame(window), nav)[0], 200)
+        # The grant cookie does not open a window whose ticket was not used, nor another owner's window.
+        self.assertEqual(request(8444, "GET", self.frame(pending_window), nav)[0], 403)
+        SESSIONS.add(other, 1001)
+        their_window2, their_cookies = self.entered(other)
+        self.assertEqual(request(8444, "GET", self.frame(their_window2), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", their_cookies)] + NAV)[0], 403)
+        self.assertNotEqual(my_window, their_window)
+
+    def test_3_get_without_origin_needs_fresh_cookie(self):
+        window, cookies = self.entered()
+        self.assertEqual(request(8444, "GET", self.frame(window), NAV)[0], 403, "no cookie")
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", "__Host-nxgrant-0123456789abcdef=" + "A" * 43)] + NAV)[0], 403)
+        status, headers, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual(status, 200)
+        self.assertIn(b"login", body)
+        self.assertIn("frame-ancestors " + CONSOLE, headers["Content-Security-Policy"])
+        self.assertIn("connect-src 'self' wss://" + ADDRESS + ":8444", headers["Content-Security-Policy"])
+        # A top-level or cross-site load is refused even with the cookie.
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies), ("Sec-Fetch-Site", "same-site"),
+                                                                  ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")])[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies), ("Sec-Fetch-Site", "cross-site"),
+                                                                  ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")])[0], 403)
+
+    def login(self, window, cookies, extra=SAME):
+        return request(8444, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                       [("Cookie", cookies + "; " + UNRELATED), ("Authorization", "Basic c3ludGhldGljOnN5bnRoZXRpYw==")] + list(extra))
+
+    def websocket(self, window, cookies, origin=TERMINAL, site="same-origin"):
+        s = tls(8444)
+        headers = [f"GET /cockpit+nx{window}/socket HTTP/1.1", "Host: " + ADDRESS + ":8444", "Upgrade: websocket",
+                   "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Protocol: cockpit1",
+                   "Sec-WebSocket-Key: " + base64.b64encode(os.urandom(16)).decode(), "Cookie: " + cookies + "; " + UNRELATED,
+                   "Sec-Fetch-Mode: websocket", "Sec-Fetch-Dest: websocket", "Sec-Fetch-Site: " + site]
+        if origin:
+            headers.append("Origin: " + origin)
+        s.sendall(("\r\n".join(headers) + "\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = s.recv(1024)
+            if not chunk:
+                break
+            head += chunk
+        return s, int(head.split(b" ")[1]) if head else 0
+
+    def pam_session(self):
+        window, cookies = self.entered()
+        status, headers, _ = self.login(window, cookies)
+        self.assertEqual(status, 200)
+        pam = headers.get_all("Set-Cookie")
+        self.assertEqual(len(pam), 1)
+        self.assertRegex(pam[0], r"^__Host-nxpam-[0-9a-f]{16}=" + PAM + "; Path=/; Secure; HttpOnly; SameSite=None; Partitioned$")
+        return window, cookies + "; " + jar(pam)
+
+    # 4) Requests inside the frame
+    def test_4_iframe_requests_need_exact_terminal_origin(self):
+        window, cookies = self.pam_session()
+        login = "/cockpit+nx" + window + "/login"
+        for extra in ([("Origin", CONSOLE)] + SAME, [("Origin", "https://other.invalid")] + SAME,
+                      NAV, [("Origin", TERMINAL)] + NAV, [("Sec-Fetch-Site", "cross-site")]):
+            self.assertEqual(request(8444, "GET", login, [("Cookie", cookies)] + extra)[0], 403, extra)
+        self.assertEqual(request(8444, "GET", login, [("Cookie", cookies), ("Origin", TERMINAL)] + SAME)[0], 200)
+        # Changes other than the first navigation are not accepted at all.
+        self.assertEqual(request(8444, "POST", login, [("Cookie", cookies), ("Origin", TERMINAL)] + SAME, b"x")[0], 403)
+        for origin, site in ((None, "same-origin"), (CONSOLE, "same-site"), (CONSOLE, "same-origin"),
+                             ("https://other.invalid", "cross-site"), (TERMINAL, "same-site"), (TERMINAL, "cross-site")):
+            s, status = self.websocket(window, cookies, origin, site)
+            s.close()
+            self.assertEqual(status, 403, (origin, site))
+        s, status = self.websocket(window, cookies)
+        self.assertEqual(status, 101)
+        s.close()
+
+    # 5) Binding and revocation
+    def test_5_logout_revokes_all_grants_and_pam_sessions_of_owner(self):
+        second = "console-key-second-" + os.urandom(4).hex()
+        SESSIONS.add(second, 1000)       # the same owner on another browser
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1001)
+        window, cookies = self.pam_session()
+        window2, cookies2 = self.entered(second)
+        window3, cookies3 = self.entered(other)
+        pending, _ = self.ticket()
+        before = len(UPSTREAM_TEXT)
+        s, status = self.websocket(window, cookies)
+        self.assertEqual(status, 101)
+        s.settimeout(5)
+        self.assertEqual(console_post("/browser/logout", self.key, {})[0], 200)
+        deadline = real_monotonic() + 5
+        while '\n{"command":"logout"}' not in UPSTREAM_TEXT[before:] and real_monotonic() < deadline:
+            time.sleep(.05)
+        self.assertIn('\n{"command":"logout"}', UPSTREAM_TEXT[before:], "PAM session told to log out")
+        try:
+            rest = s.recv(64)
+        except OSError:
+            rest = b""
+        self.assertTrue(rest == b"" or rest[:1] == b"\x88", rest)   # RFC 6455 close or end of stream
+        s.close()
+        nav = NAV
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + nav)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies2)] + nav)[0], 403)
+        self.assertEqual(self.login(window, cookies)[0], 403)
+        self.assertEqual(enter(pending)[0], 403)
+        # Another Unix owner is not affected.
+        self.assertEqual(request(8444, "GET", self.frame(window3), [("Cookie", cookies3)] + nav)[0], 200)
+
+    # 6) Cookies never go upstream or into logs; no cross-port login
+    def test_6_cookies_never_upstream_or_logged(self):
+        UPSTREAM.clear()
+        mark = LOG.tell()
+        proof, _ = self.ticket()
+        status, headers, _ = enter(proof)
+        window, cookies = headers["Location"].split("+nx", 1)[1][:16], jar(headers.get_all("Set-Cookie"))
+        status, pam_headers, _ = self.login(window, cookies)
+        self.assertEqual(status, 200)
+        cookies += "; " + jar(pam_headers.get_all("Set-Cookie"))
+        frame = request(8444, "GET", self.frame(window), [("Cookie", cookies + "; " + UNRELATED)] + NAV)
+        self.assertEqual(frame[0], 200)
+        self.assertIn(b"terminal", frame[2])
+        s, status = self.websocket(window, cookies)
+        self.assertEqual(status, 101)
+        s.close()
+        self.assertGreaterEqual(len(UPSTREAM), 3)
+        for head in UPSTREAM:
+            lines = head.split("\r\n")
+            self.assertEqual([l for l in lines if l.lower().startswith("cookie")] in ([], ["Cookie: cockpit+nexus=" + PAM]), True, head)
+            for secret in (self.key, proof, cookies.split(";")[0].split("=", 1)[1], "__Host-nx", "site-fixture", "X-Nexus-Key"):
+                self.assertNotIn(secret, head)
+            self.assertIn("Host: localhost", lines)
+            self.assertIn("Origin: http://localhost", lines)
+        logged = LOG.getvalue()[mark:]
+        for secret in (self.key, proof, PAM, cookies.split(";")[0].split("=", 1)[1], "__Host-nx", "site-fixture"):
+            self.assertNotIn(secret, logged)
+
+    def test_6_cross_port_credentials(self):
+        window, cookies = self.pam_session()
+        # The console never accepts terminal cookies as a login ...
+        for path in ("/owner-state", "/terminal/status", self.frame(window), "/cockpit+nx" + window + "/login"):
+            self.assertEqual(request(8443, "GET", path, [("Cookie", cookies)])[0], 403, path)
+        self.assertEqual(request(8443, "POST", "/terminal/open", [("Cookie", cookies), ("Origin", CONSOLE),
+                                                                  ("Content-Type", "application/json")], b"{}")[0], 403)
+        # ... and the terminal never accepts the console credential, with or without its cookies.
+        for extra in ([("X-Nexus-Key", self.key)], [("X-Nexus-Key", self.key), ("Cookie", cookies)]):
+            self.assertEqual(request(8444, "GET", self.frame(window), extra + NAV)[0], 403)
+            self.assertEqual(request(8444, "GET", "/terminal/status", extra + SAME)[0], 403)
+            self.assertEqual(request(8444, "POST", "/terminal/open", extra + [("Origin", TERMINAL), ("Content-Type", "application/json")] + SAME, b"{}")[0], 403)
+        self.assertEqual(request(8444, "GET", "/owner-state", [("X-Nexus-Key", self.key)])[0], 403)
+
+    # 7) Ordinary PAM login: no privilege option reaches Cockpit
+    def test_7_login_is_ordinary_pam(self):
+        UPSTREAM.clear()
+        self.pam_session()
+        login = [h for h in UPSTREAM if h.startswith("GET " + term.LOGIN + " ")]
+        self.assertTrue(login)
+        self.assertIn("X-Superuser: none", login[0].split("\r\n"))
+        self.assertIn("Authorization: Basic ", login[0])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

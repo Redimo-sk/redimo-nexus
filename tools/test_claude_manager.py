@@ -302,7 +302,7 @@ class ClaudeManager(unittest.TestCase):
                 manager.Profile().prepare()
         self.assertFalse((self.app / "launch.json").exists())
         self.assertEqual(list(elsewhere.iterdir()), [])
-        if Path("/usr/bin/findmnt").exists() and Path("/dev/shm").is_dir():
+        if Path("/usr/bin/stat").exists() and Path("/dev/shm").is_dir():
             self.assertTrue(MEMORY_CHECK(Path("/dev/shm")))
             self.assertFalse(MEMORY_CHECK(Path("/proc")))
 

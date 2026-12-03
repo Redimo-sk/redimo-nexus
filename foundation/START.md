@@ -381,18 +381,21 @@ Pred zadaním práce skontroluj aj príslušnosť k rozhovoru. Pri chýbajúcom 
 
 Pri bežnej inštalácii s internetom Nexus stiahne oficiálny Claude Code priamo od Anthropic a overí podpis vydania aj kontrolný súčet programu. Vo Windows je voľba **Stiahnuť a nainštalovať Claude Code od Anthropic** vopred začiarknutá. Ak si ju vypol alebo počas sťahovania vypadla sieť, voľbou **Nainštalovať oficiálnu aplikáciu** v prvom rozhovore prípravu zopakuješ.
 
-**Chcem pracovať cez svoje osobné alebo firemné predplatné Claude.** Vyber **Claude → Osobný alebo pracovný účet Claude (Claude Code)**. Vo Windows otvor v rozbalenom inštalátore **Open-ClaudeCode.vbs**. Zadaj rovnaké meno a server, ktoré používaš na prihlásenie cez SSH. Pri prvom spojení porovnaj odtlačok s tým, ktorý vidíš v dôveryhodnej konzole Ubuntu. Ak máš otvorenú priamo konzolu Ubuntu alebo osobný terminál SSH, môžeš v ňom spustiť príkaz zobrazený v Nexuse.
+**Ako pripojím Claude cez predplatné ako manažéra L0+?**
 
-V Claude Code vyber svoj účet a otvor odkaz, ktorý ti aplikácia ponúkne. Pri firemnom účte použi účet pozvaný do Team alebo Enterprise a dokonči prípadné firemné prihlásenie SSO. Príkazom `/status` v Claude Code si over účet. Ak chceš tú istú reláciu ovládať z prehliadača a tvoj účet to povoľuje, zadaj `/remote-control`, otvor odkaz z aplikácie a ponechaj terminál otvorený. Správy aj odpovede tejto relácie uvidíš v rozhraní Anthropic. Po skončení spúšťač odstráni dočasný profil. [Prihlásenie v Claude Code](https://code.claude.com/docs/en/authentication) · [Ovládanie už spustenej relácie z prehliadača](https://code.claude.com/docs/en/remote-control)
+1. V **Prvom rozhovore** vyber **Claude** a spôsob **Osobné alebo firemné predplatné v termináli manažéra**. Ak si Claude preskočil, pri jeho účte zvoľ **Spravovať účet · Claude**. Rozpísaná správa ostane v rozhovore.
+2. Klikni na **Otvoriť Claude Code**. Ak si terminál vyžiada prihlásenie do Ubuntu, použi meno a heslo svojho účtu na serveri.
+3. Pri prvom spustení si môžeš vybrať vzhľad terminálu. Na obrazovke **Select login method** vyber **Claude account with subscription**. Otvor odkaz z Claude Code a prihlás sa u Anthropic osobným alebo pracovným účtom s prístupom k Claude Code. Ak si aplikácia vyžiada potvrdzovací kód, vlož ho do jej terminálu.
+4. V Claude Code si príkazom `/status` skontroluj účet. Zasuň panel šípkou a vráť sa do prvého rozhovoru. Nexus zobrazí stav prihlásenia. Pri spoločnej úlohe si môžeš osobitne skontrolovať, či ju Claude prevzal.
 
-**Chcem odoslať prvé zadanie tlačidlom v Nexuse a dostať odpoveď do koordinačného rozhovoru.** Vo vydanej integrácii vyber **Claude → Anthropic Console API**. V konzole poskytovateľa vyber projekt s povolenou fakturáciou a vytvor kľúč. Kľúč vlož do poľa **API kľúč** v Nexuse a doplň **Presné ID modelu dostupného v účte**. Kliknutím na **Súhlasím s použitím API a pripájam účet** povolíš krátku skúšobnú požiadavku cez Claude Code. Úspešná odpoveď potvrdí pripojenie. Použitie API má samostatné účtovanie. [Anthropic Console](https://platform.claude.com/settings/keys)
+[Prihlásenie v Claude Code](https://code.claude.com/docs/en/authentication)
 
 Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle chýba podporovaná aplikácia, použi **Nainštalovať oficiálnu aplikáciu**. Príprava prebehne na serveri a stav sa obnoví v tej istej karte. Server potrebuje odchádzajúce HTTPS spojenie na stiahnutie aplikácie a na spojenie s poskytovateľom.
 
 | Zvolený prístup | Čo urobíš na notebooku |
 |---|---|
 | Účet alebo predplatné s kódom zariadenia | Otvor odkaz z Nexusu, skontroluj účet a jednorazový kód a potvrď ho u poskytovateľa. Po návrate do Nexusu skontroluj výsledok. Pri Meta sa samostatne overí aj nárok na predplatné. |
-| API kľúč | Otvor konzolu poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť. |
+| API kľúč poskytovateľa, napríklad Mistral | Po výbere **Kľúč Mistral pre Vibe** otvor konzolu tohto poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť. |
 | Členský kľúč Kimi | Vyber metódu pre členstvo Kimi Code. Pred potvrdením skontroluj členský plán. Samostatnú fakturáciu Moonshot Open Platform vyber iba pri použití jeho API kľúča. |
 | Cerebras – oficiálne SDK | Použi **Nainštalovať oficiálne SDK Cerebras**, potom zadaj svoj kľúč a model Cerebras. Jedno potvrdenie povoľuje overenie modelu. Plán odošleš osobitne. |
 | Priame použitie u poskytovateľa | Sprievodca zobrazí oficiálny návod a stav podpory úloh v Nexuse. Ak konkrétny spôsob nespracuje zadanie z pracovného priestoru, môžeš účet odložiť alebo zvoliť iného manažéra. |

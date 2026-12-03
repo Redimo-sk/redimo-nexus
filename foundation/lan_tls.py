@@ -21,6 +21,7 @@ import lan_vpn_peer
 CONFIG = Path("/etc/redimo-nexus/lan.json")
 RUN = Path("/run/redimo-nexus-lan")
 PORT = 8443
+TERMINAL_PORT = 8444
 PRIVATE = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))  # check-public: allow private-ip (RFC 1918 address ranges)
 
 
@@ -45,8 +46,27 @@ def public_identity(config):
     return hostname(config["hostname"]) if "hostname" in config else str(ip)
 
 
+def terminal_port(config):
+    port=config.get("terminal_port", TERMINAL_PORT)
+    if type(port) is not int or not 1024<=port<=65535 or port==PORT:
+        raise ValueError("Invalid terminal port")
+    return port
+
+
 def terminal_identity(config, cert):
-    """Only an administrator-selected alternate name on the enrolled TLS socket."""
+    """The terminal origin: an enrolled alternate name, or the temporary console IP on its own port."""
+    if config.get("mode")=="temporary":
+        # Same IP and certificate, separate LAN socket. A DNS console name would make
+        # the IP terminal another site, so only the IP console gets this listener.
+        if "hostname" in config:
+            return None
+        try:
+            ip, _ = address_scope(config["address"], config["clients"])
+            authority=f"{ip}:{terminal_port(config)}"
+            names=ssl._ssl._test_decode_cert(str(cert)).get("subjectAltName", ())
+            return authority if ("IP Address",str(ip)) in names else None
+        except (OSError,ValueError,KeyError,TypeError):
+            return None
     alternate=config.get("terminal_host")
     if not alternate or config.get("mode")!="vault" or alternate==public_identity(config):
         return None
@@ -137,10 +157,17 @@ def make_servers(handler, config, cert, key):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.set_alpn_protocols(["http/1.1"])
     ctx.load_cert_chain(cert, key, password=lambda: b"")
-    # The terminal is a second web origin on the same socket, never another
-    # address/port listener. Both identities must be covered by the same cert.
+    # The terminal is a second web origin. With an enrolled certificate it is an
+    # alternate name on the same socket. With the temporary certificate it is the
+    # same IP on a separate LAN socket (terminal port). The same cert covers both.
     alternate=terminal_identity(config,cert)
-    terminal_origin=f"https://{alternate}:{PORT}" if alternate else None
+    split=bool(alternate) and config["mode"]=="temporary"
+    if split:
+        terminal_origin="https://"+alternate
+        terminal_sni=str(ip)
+    else:
+        terminal_origin=f"https://{alternate}:{PORT}" if alternate else None
+        terminal_sni=alternate
     if alternate:
         def remember_name(tls,name,context):
             tls.nexus_sni=name
@@ -150,16 +177,33 @@ def make_servers(handler, config, cert, key):
             # Browsers omit SNI for an IP literal.
             return not alternate or getattr(self.connection,"nexus_sni",None)==(None if name==str(ip) else name)
 
+        def socket_role(self):
+            # Split listeners serve exactly one origin each: "console" or "terminal".
+            return getattr(self.server,"nexus_role",None) if split else None
+
         def terminal_host(self):
+            if split and self.socket_role()!="terminal":
+                return False
             return (terminal_origin and self.headers.get_all("Host") == [terminal_origin[8:]]
-                    and self.correct_sni(alternate)
+                    and self.correct_sni(terminal_sni)
                     and not any(k.lower() == "forwarded" or k.lower().startswith("x-forwarded-")
                                 for k in self.headers.keys()))
         def local_host(self):
+            if split and self.socket_role()!="console":
+                return False
             return (self.headers.get_all("Host") == [authority] and self.correct_sni(public_identity(config))
                     and self.headers.get_all("Origin") in (None, ["https://" + authority])
                     and not any(k.lower() == "forwarded" or k.lower().startswith("x-forwarded-")
                                 for k in self.headers.keys()))
+
+        def refuse(self):
+            # One exact Host:port per split socket. A single other authority is a
+            # misdirected request (RFC 9110, 15.5.20); malformed Host stays 403.
+            hosts=self.headers.get_all("Host") or []
+            own=terminal_origin[8:] if self.socket_role()=="terminal" else authority
+            if self.socket_role() and len(hosts)==1 and hosts[0]!=own:
+                return self.send_error(421)
+            self.send_error(403)
 
         def end_headers(self):
             if getattr(self, "path", None) == "/browser/status" and self.client_address[0] == str(ip):
@@ -175,14 +219,14 @@ def make_servers(handler, config, cert, key):
                 return self.terminal_request("https://"+authority,terminal_origin)
             if self.local_host():
                 return super().do_GET()
-            self.send_error(403)
+            self.refuse()
 
         def do_POST(self):
             if self.terminal_host():
                 return self.terminal_request("https://"+authority,terminal_origin)
             if self.local_host():
                 return super().do_POST()
-            self.send_error(403)
+            self.refuse()
 
     class Server(ThreadingHTTPServer):
         nexus_https = True
@@ -229,10 +273,15 @@ def make_servers(handler, config, cert, key):
 
     capacity = threading.BoundedSemaphore(32)
 
-    def bind(vpn_peer=None, reuse=False):
-        server = Server((str(ip), PORT), Handler, bind_and_activate=False)
+    def bind(vpn_peer=None, reuse=False, role="console"):
+        port = int(terminal_origin.rsplit(":", 1)[1]) if role == "terminal" else PORT
+        server = Server((str(ip), port), Handler, bind_and_activate=False)
         server.capacity = capacity
-        server.terminal_origin = terminal_origin
+        server.nexus_role = role
+        # Only the dedicated terminal socket applies the separate-port request policy.
+        server.nexus_terminal_port = split and role == "terminal"
+        # Split mode has no VPN terminal listener yet: a VPN console offers none.
+        server.terminal_origin = None if split and vpn_peer else terminal_origin
         server.vpn_peer = vpn_peer[0] if vpn_peer else None
         server.vpn_policy = vpn_peer
         server.secondary = None
@@ -248,6 +297,19 @@ def make_servers(handler, config, cert, key):
             server.server_close()
             raise
 
+    def with_terminal(servers):
+        if not split:
+            return servers
+        try:
+            # LAN only: the terminal socket accepts the configured client subnet.
+            return servers + [bind(role="terminal")]
+        except OSError:
+            # The console stays available; it simply offers no terminal.
+            logging.error("Nexus terminal listener unavailable; the console continues without a terminal.")
+            for server in servers:
+                server.terminal_origin = None
+            return servers
+
     try:
         peer = lan_vpn_peer.read_peer(lan_vpn_peer.POLICY)
         if peer is not None:
@@ -258,10 +320,10 @@ def make_servers(handler, config, cert, key):
                 primary.server_close()
                 raise
             primary.secondary = dedicated
-            return [primary, dedicated]
+            return with_terminal([primary, dedicated])
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         logging.error("Nexus HTTPS VPN listener unavailable; only the configured LAN remains active.")
-    return [bind()]
+    return with_terminal([bind()])
 
 
 @contextmanager

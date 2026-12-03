@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+function terminalUnavailableText(reason) {
+  if(reason==='terminal_origin_unavailable')return 'Terminál ešte nemá nastavenú vlastnú HTTPS adresu. Po jej nastavení obnov stav.';
+  if(reason==='cockpit_unavailable')return 'Služba terminálu Cockpit na serveri nie je pripravená. Po jej sprevádzkovaní obnov stav.';
+  return 'Terminál nie je dostupný. Obnov stav a skús znova.';
+}
+
 function renderFirstChat(item, heading, detail) {
   function block(parent, tag, className, value) {
     const node=add(parent,tag,value);
@@ -488,7 +494,9 @@ function createOwnerTerminal(session){
     view.id='nx-term-pane-'+seq;view.setAttribute('role','tabpanel');view.setAttribute('aria-labelledby',tab.id);
     tab.setAttribute('aria-controls',view.id);
     const status=add(view,'p');status.setAttribute('role','status');
-    const window={tab,view,status,purpose,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
+    const retry=button(view,'Obnoviť stav',()=>prepare(window));
+    retry.hidden=true;
+    const window={tab,view,status,retry,purpose,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
     windows.push(window);selectWindow(window,focus);
     tab.onkeydown=event=>{
       const i=windows.indexOf(window),n=windows.length;
@@ -515,20 +523,22 @@ function createOwnerTerminal(session){
     window.pending=true;
     const live=()=>valid() && windows.includes(window);
     const status=window.status;
+    window.retry.setAttribute('aria-disabled','true');
     status.textContent='Načítava sa…';
     try{
       const state=await request('/terminal/status');
       if(!live() || !unlocked())return;
       if(state.available!==true){
-        status.textContent='Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.';
+        status.textContent=terminalUnavailableText(state.reason);
+        window.retry.hidden=false;
         return;
       }
       if(window.purpose && !state.purposes?.includes(window.purpose)){
-        status.textContent='Pripojenie zatiaľ nie je dostupné.';return;
+        status.textContent='Pripojenie zatiaľ nie je dostupné.';window.retry.hidden=false;return;
       }
       const terminal=new URL(state.origin);
       if(terminal.protocol!=='https:' || terminal.origin!==state.origin || terminal.origin===location.origin ||
-         location.protocol!=='https:' || terminal.port!==location.port)throw Error('terminal origin');
+         location.protocol!=='https:' || (terminal.port!==location.port && terminal.hostname!==location.hostname))throw Error('terminal origin');
       const result=await queueTerminal(()=>{
         if(!live() || !unlocked())return null;
         issued=true;
@@ -559,8 +569,17 @@ function createOwnerTerminal(session){
         if(window.id){revoke(window.id).catch(()=>{});window.id=null;}
         status.textContent=error.status===429?'Počet otvorených terminálov dosiahol limit.':
           'Terminál sa neotvoril. Skry ho a skús znova.';
+        window.retry.hidden=false;
       }
-    }finally{window.pending=false;if(valid())sync();}
+    }finally{
+      window.pending=false;
+      window.retry.removeAttribute('aria-disabled');
+      if(window.frame){
+        if(document.activeElement===window.retry)window.tab.focus({preventScroll:true});
+        window.retry.hidden=true;
+      }
+      if(valid())sync();
+    }
   }
   function position(){
     if(!chat?.isConnected)return;

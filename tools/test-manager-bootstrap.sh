@@ -252,6 +252,9 @@ SQL
         owner tools/test_design_catalog.py --mariadb-socket "$D/db.sock"
     elif [[ $2 = provider-catalog ]]; then
         owner tools/test_provider_catalog.py "$D/db.sock"
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_connection WHERE access_method IN ('openai_api','anthropic_api')") = 3 ]]
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_selected s JOIN readiness_connection c USING(connection_id) WHERE c.access_method='chatgpt_device'") = 1 ]]
+        echo "PASS: three historical API generations retained; only the new subscription stays selected."
     elif [[ $2 = tab ]]; then
         PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"
     elif [[ $2 = device ]]; then
