@@ -163,6 +163,25 @@
    "sha256": "78965eec05337321c9be8017d130bc9623c20e76376e16deafd9fed932fc22c2",
    "rollback": "Keep the recipient guard on a clean installation. Upgrading older workers requires a separately approved and verified fenced transition.",
    "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0027",
+   "file": "project-import-run.sql",
+   "kind": "expand",
+   "sha256": "68eb18d1ef696e160b3b268b3ee3c194d513d5c0c6af0326c2deb4868b0ee2a1",
+   "rollback": "Earlier applications ignore the run table, its view and procedure; keep them. A revert from the earlier application is impossible because it never had one.",
+   "rerunnable": true
+  },
+  {
+   "id": "0028",
+   "file": "project-import-revert.sql",
+   "kind": "expand",
+   "sha256": "dff37a5c85b4bf7e19dbc0af6a39fec75bab7f2261c9e58124f3e6d03ce195c6",
+   "rollback": "Earlier applications never call the revert procedure; keep it. Allowed data removal: the unit only defines owner_revert_project_import, which deletes the rows of one named, unused import run when the owner confirms it, inside the caller transaction; installing the unit deletes nothing.",
+   "rerunnable": true,
+   "allow": [
+    "data removal"
+   ]
   }
  ]
 }
