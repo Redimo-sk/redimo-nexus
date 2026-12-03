@@ -121,6 +121,9 @@ def status():
             peer.sendall(f"GET /browser/status HTTP/1.1\r\nHost: {name}:{lan.PORT}\r\nConnection: close\r\n\r\n".encode("ascii"))
             response = http.client.HTTPResponse(peer)
             response.begin()
+            expected = lan.lan_vpn_peer.read_peer(lan.lan_vpn_peer.POLICY)
+            if response.getheader("X-Nexus-VPN") != lan.lan_vpn_peer.proof(expected):
+                raise ValueError("Aktívny HTTPS vstup nezodpovedá schválenej VPN politike.")
             capability = json.loads(response.read(1024))
             if (response.status != 200 or not isinstance(capability, dict)
                     or capability.get("available") is not True or capability.get("transport") != "https"):

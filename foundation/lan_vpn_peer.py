@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
 """One explicitly authorized WireGuard source on a native IPv4 HTTPS listening socket."""
-import ctypes
+import hashlib
 import ipaddress
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -56,42 +55,29 @@ def resolve(config):
     return network.network_address, index
 
 
-def bind_peer(sock, client, ifindex):
-    # Classic Linux socket BPF, UAPI linux/{filter,if_ether}.h. Match actual skb
-    # input interface and the network-header IPv4 source on SYN and subsequent data.
-    class Instruction(ctypes.Structure):
-        _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
-                    ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
-
-    class Program(ctypes.Structure):
-        _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(Instruction))]
-
-    load_abs, jump_equal, ret = 0x20, 0x15, 0x06
-    input_interface = (-4096 + 8) & 0xffffffff  # SKF_AD_OFF + SKF_AD_IFINDEX
-    source_address = (-0x100000 + 12) & 0xffffffff  # SKF_NET_OFF + offsetof(iphdr, saddr)
-    code = (Instruction * 8)(
-        Instruction(load_abs, 0, 0, input_interface),
-        Instruction(jump_equal, 0, 2, ifindex),
-        Instruction(load_abs, 0, 0, source_address),
-        Instruction(jump_equal, 2, 3, int(client)),
-        Instruction(load_abs, 0, 0, source_address),
-        Instruction(jump_equal, 1, 0, int(client)),
-        Instruction(ret, 0, 0, 0xffffffff),
-        Instruction(ret, 0, 0, 0),
-    )
-    sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Program(len(code), code)))  # SO_ATTACH_FILTER
-    sock.setsockopt(socket.SOL_SOCKET, 44, 1)  # SO_LOCK_FILTER
+def bind_device(sock, ifindex):
+    # On Linux the first device binding of a fresh socket requires no capability.
+    # Linux holds the numeric interface binding through bind/listen/accept.
+    name = socket.if_indextoname(ifindex)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, name.encode("ascii") + b"\0")
+    bound = sock.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16).rstrip(b"\0")
+    if bound != name.encode("ascii") or socket.if_nametoindex(name) != ifindex:
+        raise ValueError("VPN listener device changed")
 
 
-def install(sock):
+def proof(peer):
+    if peer is None:
+        return None
+    address, ifindex = peer
+    return hashlib.sha256(f"{address}/{ifindex}".encode("ascii")).hexdigest()
+
+
+def active_proof(sock, peer):
     try:
-        peer = read_peer(POLICY)
-        if peer is not None:
-            client, index = peer
-            bind_peer(sock, client, index)
-            return client
-    except FileNotFoundError:
+        if sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            bound = sock.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16).rstrip(b"\0")
+            if bound and socket.if_nametoindex(bound.decode("ascii")) == peer[1]:
+                return proof(peer)
+    except (OSError, ValueError):
         pass
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-        logging.error("Nexus HTTPS VPN peer unavailable. Verify root policy and WireGuard interface.")
     return None

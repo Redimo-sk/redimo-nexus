@@ -11,7 +11,10 @@ import socket
 import subprocess as sp
 import sys
 import tempfile
-import threading
+import io
+import errno
+import ssl
+import ctypes
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
@@ -27,6 +30,7 @@ class Application(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
         self.send_response(200);self.end_headers()
+        self.wfile.write(b'{"available":true,"transport":"https"}')
 
 
 parser=argparse.ArgumentParser()
@@ -88,14 +92,82 @@ with tempfile.TemporaryDirectory() as folder,contextlib.ExitStack() as cleanup:
     for runner in [host,laptop]:runner("ip","link","set","wgtest","up")
     for addr in [client,unapproved]:host("ip","route","add",addr+"/32","dev","wgtest")
     laptop("ip","route","add",address+"/32","dev","wgtest")
-    def service():
-        config={"address":address,"clients":str(primary.network),"mode":"temporary"}
-        with lan.credentials(config) as (cert,key,_):
-            trust=root/"server.pem";trust.write_bytes(Path(cert).read_bytes())
-            web=lan.make_server(Application,config,cert,key)
-        thread=threading.Thread(target=web.serve_forever);thread.start()
-        return web,thread,trust
-    def stop(web,thread):web.shutdown();thread.join();web.server_close()
+    lan.CONFIG=root/"lan.json"
+    lan.CONFIG.write_text(json.dumps({"address":address,"clients":str(primary.network),"mode":"temporary"}))
+    lan.RUN=root/"run"
+    lan.RUN.mkdir(); os.chown(lan.RUN,65534,65534)
+    lanclient=str(primary.network[2])
+    laptop("ip","address","add",lanclient+"/32","dev","remote")
+    laptop("ip","route","add","table","3118",address+"/32","via",uplink,"dev","remote","onlink")
+    laptop("ip","rule","add","from",lanclient+"/32","table","3118")
+    host("ip","route","add",lanclient+"/32","via",downlink,"dev","wire")
+
+    def restrict_kernel():
+        # Mirror a host refusing filter installation even on a TCP socket owned by the service.
+        class Compare(ctypes.Structure):
+            _fields_=[("arg",ctypes.c_uint),("op",ctypes.c_int),("a",ctypes.c_uint64),("b",ctypes.c_uint64)]
+        lib=ctypes.CDLL("libseccomp.so.2")
+        lib.seccomp_init.argtypes=[ctypes.c_uint32]
+        lib.seccomp_init.restype=ctypes.c_void_p
+        lib.seccomp_syscall_resolve_name.argtypes=[ctypes.c_char_p]
+        lib.seccomp_rule_add_array.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int,ctypes.c_uint,ctypes.POINTER(Compare)]
+        lib.seccomp_load.argtypes=[ctypes.c_void_p]
+        lib.seccomp_release.argtypes=[ctypes.c_void_p]
+        ctx=lib.seccomp_init(0x7fff0000)
+        assert ctx
+        try:
+            deny=0x50000|errno.EPERM
+            assert lib.seccomp_rule_add_array(ctx,deny,lib.seccomp_syscall_resolve_name(b"bpf"),0,None)==0
+            for opt in (26,50):
+                constraints=(Compare*2)(Compare(1,4,socket.SOL_SOCKET,0),Compare(2,4,opt,0))
+                assert lib.seccomp_rule_add_array(ctx,deny,lib.seccomp_syscall_resolve_name(b"setsockopt"),2,constraints)==0
+            assert lib.seccomp_load(ctx)==0
+        finally:
+            lib.seccomp_release(ctx)
+        with socket.socket() as sock:
+            try: sock.setsockopt(socket.SOL_SOCKET,26,b"")
+            except OSError as exc: assert exc.errno==errno.EPERM
+            else: raise AssertionError("filter attachment unexpectedly permitted")
+        credentials=dict(row.split(":",1) for row in Path("/proc/self/status").read_text().splitlines() if ":" in row)
+        assert os.getuid()==65534 and int(credentials["CapEff"],16)==int(credentials["CapPrm"],16)==0
+        assert int(credentials["NoNewPrivs"])==1
+
+    @contextlib.contextmanager
+    def service(fallback=False):
+        ready_in,ready_out=os.pipe(); end_in,end_out=os.pipe()
+        pid=os.fork()
+        if pid==0:
+            try:
+                os.close(ready_in);os.close(end_out)
+                os.setgroups([]);os.setgid(65534);os.setuid(65534)
+                restrict_kernel()
+                failure=(patch.object(vpn,"bind_device",side_effect=PermissionError()) if fallback
+                         else contextlib.nullcontext())
+                with failure, lan.listener(Application,enabled=True):
+                    os.write(ready_out,b"1")
+                    os.read(end_in,1)
+                os._exit(0)
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                os._exit(1)
+        os.close(ready_out);os.close(end_in)
+        try:
+            assert os.read(ready_in,1)==b"1"
+            trust=root/"server.pem"
+            pem=ssl.get_server_certificate((address,lan.PORT)).encode("ascii")
+            assert lan.fingerprint(pem)==json.loads((lan.RUN/"public.json").read_bytes())["sha256"]
+            trust.write_bytes(pem)
+            with contextlib.redirect_stdout(io.StringIO()):
+                if fallback:
+                    try: setup.status()
+                    except ValueError as exc: assert "VPN" in str(exc)
+                    else: raise AssertionError("unavailable VPN reported healthy")
+                else: setup.status()
+            yield trust
+        finally:
+            os.close(ready_in);os.close(end_out)
+            assert os.waitpid(pid,0)[1]==0
     def probe_tls(prefix,trust,source,ok):
         result=sp.run([*prefix,sys.executable,"-c",probe,str(trust),address,source],timeout=5)
         assert result.returncode==(0 if ok else 7),(source,ok,result.returncode)
@@ -115,14 +187,8 @@ with tempfile.TemporaryDirectory() as folder,contextlib.ExitStack() as cleanup:
     with patch.object(sys,"argv",["lan_tls_setup.py","vpn-peer","wgtest",client+"/32"]):
         setup.main()
     root.chmod(0o755)
-    run("setpriv","--reuid=nobody","--regid=nogroup","--clear-groups","--no-new-privs",
-        sys.executable,"-B","-c",
-        "import pathlib,socket,sys;sys.path.insert(0,sys.argv[1]);import lan_vpn_peer as v;"
-        "v.POLICY=pathlib.Path(sys.argv[2]);s=socket.socket();assert str(v.install(s))==sys.argv[3]",
-        str(Path(__file__).resolve().parents[1]/"foundation"),str(vpn.POLICY),client)
-    web,thread,trust=service()
-    try:
-        assert web.vpn_peer==vpn.SHARED[1]
+    with service() as trust:
+        probe_tls(ns,trust,lanclient,True)
         probe_tls((),trust,address,True)
         probe_tls(ns,trust,client,True)
         probe_tls(ns,trust,unapproved,False)
@@ -135,14 +201,15 @@ with tempfile.TemporaryDirectory() as folder,contextlib.ExitStack() as cleanup:
             run(*ns,sys.executable,"-c","import socket,sys;socket.create_connection((sys.argv[1],int(sys.argv[2])),2,(sys.argv[3],0)).close()",
                 address,str(control.getsockname()[1]),client)
         probe_tls(ns,trust,client,False)
-    finally:stop(web,thread)
     laptop("ip","route","replace",address+"/32","dev","wgtest")
     host("ip","route","replace",client+"/32","dev","wgtest")
+    with service(fallback=True) as trust:
+        probe_tls(ns,trust,lanclient,True)
+        probe_tls(ns,trust,client,False)
     with patch.object(sys,"argv",["lan_tls_setup.py","clear-vpn-peer"]):
         setup.main()
-    web,thread,trust=service()
-    try:
-        assert web.vpn_peer is None
-        probe_tls((),trust,address,True);probe_tls(ns,trust,client,False)
-    finally:stop(web,thread)
-print("PASS real WireGuard handshake and TLS, primary LAN retained, one peer, wrong client and wrong ingress refused, rollback restored LAN-only operation.")
+    with service() as trust:
+        probe_tls((),trust,address,True)
+        probe_tls(ns,trust,lanclient,True)
+        probe_tls(ns,trust,client,False)
+print("PASS UID 65534, zero capabilities, no_new_privs and filter attach EPERM; real WireGuard TLS, LAN and local status, wrong source/interface refused, fallback detected and revoke effective.")
