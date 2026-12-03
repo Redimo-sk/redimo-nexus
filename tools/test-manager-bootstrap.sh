@@ -63,10 +63,9 @@ if [[ $2 = task-book-upgrade ]]; then
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = historical ]]; then
-    # Unsupported history: a register from an older manifest, units then added by hand outside the runner.
-    # The topic catalogue references the handbook, which did not yet exist. The audit triggers are generated for the
-    # complete schema (owner_migration_attempt.handbook_revision, owner_handbook_topic), so they are left out too.
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));m["units"]=[u for u in m["units"] if u["file"] not in ("manager-bootstrap.sql","start-knowledge.sql","audit-triggers.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
+    # Unsupported history: an installation registered before the handbook existed, which then got the handbook
+    # units by hand outside the runner. Later units build on the handbook, so the register ends before it.
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));f=[u["file"] for u in m["units"]];m["units"]=m["units"][:f.index("manager-bootstrap.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = k3-legacy-hold ]]; then
@@ -325,6 +324,8 @@ db < foundation/manager-bootstrap.sql
 db < foundation/start-knowledge.sql
 # The service must not trust this database: the schema gate closes reads and writes.
 owner tools/test_manager_bootstrap.py "$D/db.sock" "$rid"
+# The runner of this release does not count the hand-added units: both stay missing in its register.
+python3 -B foundation/nexus_migrate.py status --socket "$D/db.sock" | python3 -c 'import json,sys;s=json.load(sys.stdin);m=json.load(open("foundation/schema-migrations.json"))["units"];a={"missing unit "+u["id"] for u in m if u["file"] in ("manager-bootstrap.sql","start-knowledge.sql")};assert s["state"]=="upgrade_pending" and len(a)==2 and a<=set(s["reasons"]),s'
 [[ $(db nexus -sNe "SELECT reply FROM owner_migration_attempt WHERE request_id='$rid'") = ORIGINAL_REPLY ]]
 if db nexus -e "INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app) SELECT UUID(),thread_id,provider_id,2,UUID(),'sending','OpenAI Codex' FROM owner_migration_attempt WHERE request_id='$rid'" >/dev/null 2>&1; then
     echo "Old writer unexpectedly accepted" >&2; exit 1
