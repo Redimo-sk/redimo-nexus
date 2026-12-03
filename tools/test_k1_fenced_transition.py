@@ -58,9 +58,10 @@ def main(prefix, socket, phase):
         migrations.record(db, unit, "running", release, started)
         db.apply_file(FOUNDATION / unit["file"])
         migrations.record(db, unit, "applied", release, started, time.time())
-        for unit in units[-2:]:
+        for unit in units[32:34]:
             db.apply_file(FOUNDATION / unit["file"])
-    assert migrations.apply(db, release=release) == []
+    # After the two fenced contract units the runner applies the later expand units itself, once.
+    assert migrations.apply(db, release=release) == ([u["id"] for u in units[34:]] if phase == "apply" else [])
     actual = migrations.register(db)
     assert all(actual[u["id"]]["sha256"] == u["sha256"] and actual[u["id"]]["state"]=="applied" for u in units)
     assert db.value(old_data) == proof.read_text()
@@ -68,7 +69,7 @@ def main(prefix, socket, phase):
     assert db.value("""SELECT COUNT(*) FROM mysql.procs_priv WHERE Db='nexus' AND
                       Routine_name='owner_prepare_first_team' AND User='nexus_owner_console'
                       AND FIND_IN_SET('Execute',Proc_priv)""") == "1"
-    print("PASS", phase, "34 registered hashes, historical chat and attachment preserved, owner EXECUTE, zero queued effects")
+    print("PASS", phase, "%d registered hashes, historical chat and attachment preserved, owner EXECUTE, zero queued effects" % len(units))
 
 
 if __name__ == "__main__":
