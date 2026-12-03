@@ -14,7 +14,7 @@ uid=$(id -u "$owner")
 key="unix:$uid:$owner"
 out=$(mariadb --no-defaults --protocol=socket --socket="$1" --user=root --batch --skip-column-names nexus <<SQL
 INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal)
-SELECT 1,UUID(),p.id,'$key' FROM person p JOIN owner_thread t ON t.owner_id=p.id
+SELECT 1,(SELECT instance_uuid FROM instance_identity WHERE singleton=1),p.id,'$key' FROM person p JOIN owner_thread t ON t.owner_id=p.id
 WHERE t.thread_key='first' AND p.person_key='foundation-owner' AND p.kind='owner' AND p.is_active=1
 ON DUPLICATE KEY UPDATE singleton=singleton;
 SELECT COUNT(*) FROM risk_console_binding WHERE BINARY principal=BINARY '$key';

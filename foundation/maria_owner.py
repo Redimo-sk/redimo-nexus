@@ -8,11 +8,26 @@ import pwd
 import subprocess
 import uuid
 from contextlib import contextmanager
+import contextvars
 from message_uploads import attach_metadata, message_input
 from owner_setup import SetupConflict, SetupSchemaUnavailable
 
 class InactiveOwner(PermissionError):
     pass
+
+
+# Principal recorded by the audit triggers (audit-triggers.sql) for writes of the current request.
+# Without it the audit row names the service account. Values never go to the audit row, only names.
+AUDIT_ACTOR = contextvars.ContextVar("nexus_audit_actor", default=None)
+
+
+@contextmanager
+def audit_actor(principal):
+    token = AUDIT_ACTOR.set(principal)
+    try:
+        yield
+    finally:
+        AUDIT_ACTOR.reset(token)
 
 
 def require_active_owner(cur):
@@ -70,6 +85,9 @@ class OwnerStore:
             try:
                 with connection.cursor() as cur:
                     cur.execute("SET ROLE nexus_owner_console")
+                    # one request id per transaction: all audit rows of this write share it
+                    cur.execute("SET @nexus_origin='console', @nexus_actor=%s, @nexus_request_id=%s",
+                                (AUDIT_ACTOR.get() or "unix:" + self.user, uuid.uuid4().hex))
                     yield cur
                 connection.commit()
             finally:
@@ -94,6 +112,28 @@ class OwnerStore:
                     raise RequestConflict from None
                 raise ValueError("Neplatná požiadavka") from None
             raise DatabaseUnavailable from None
+
+    def schema_state(self):
+        """Compare the schema register with the units of this release (nexus_migrate.py).
+        An installation made before the register reports 'unregistered' and keeps working."""
+        import nexus_migrate
+        with self.cursor() as cur:
+            try:
+                cur.execute("SELECT unit_id,seq,file_name,sha256,kind,state FROM schema_migration")
+            except self.driver.MySQLError as err:
+                if err.args and err.args[0] in (1142, 1146):
+                    return {"state": "unregistered", "reasons": ["schema register not readable"]}
+                raise
+            rows = cur.fetchall()
+        doc, _ = nexus_migrate.load_manifest()
+        reg = {r["unit_id"]: {"seq": int(r["seq"]), "file": r["file_name"], "sha256": r["sha256"],
+                              "kind": r["kind"], "state": r["state"]} for r in rows}
+        missing, problems = nexus_migrate.compare(doc, reg)
+        if problems:
+            return {"state": "incompatible", "reasons": problems}
+        if missing:
+            return {"state": "upgrade_pending", "reasons": ["missing unit " + u["id"] for u in missing]}
+        return {"state": "ok", "reasons": []}
 
     @contextmanager
     def provider_lock(self, name, *, optional=False):

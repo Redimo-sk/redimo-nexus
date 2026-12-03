@@ -2,7 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
-from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
+from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
 import vault_health
 from owner_access import OwnerAccess
 from browser_owner import BrowserSessions
@@ -125,6 +125,15 @@ def main():
     access = None
     os.umask(0o077)
     store = OwnerStore(args.mariadb_socket) if args.mariadb_socket else None
+    if store:
+        # The service stops before any write when the database does not match this release.
+        try:
+            schema = store.schema_state()
+        except DatabaseUnavailable:
+            schema = None  # the database is not reachable yet; the existing paths report it
+        if schema and schema["state"] in ("incompatible", "upgrade_pending"):
+            sys.exit("Databáza nezodpovedá tomuto vydaniu (" + schema["state"] + "). Služba sa zastavila pred zápisom: "
+                     + "; ".join(schema["reasons"][:3]))
     onboarding = None
     if store and args.owner_socket:
         from onboarding import Onboarding
@@ -218,6 +227,7 @@ def main():
             return self.headers.get("Host")==host and secrets.compare_digest(
                 self.headers.get("X-Nexus-Key","").encode(),key.encode())
         def guard_owner(self, method):
+            AUDIT_ACTOR.set(None)  # HTTPServer may reuse this thread for the next request
             if not self.local_host():
                 self.respond(403,b'{}')
                 return True
@@ -277,6 +287,7 @@ def main():
                     actor=local_principal if self.permitted() else None
                 if not actor:
                     raise risk_consent.RiskOwnerRequired()
+                AUDIT_ACTOR.set(actor)  # audit rows of this request name the owner principal
                 if self.path=="/consent" and method=="POST":
                     size=int(self.headers.get("Content-Length","0"))
                     if self.headers.get_content_type()!="application/json" or not 1<=size<=1024:
