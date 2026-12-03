@@ -4,6 +4,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Schema runner test on real MariaDB. Run as root in a throwaway Ubuntu 24.04 with mariadb-server,
 # python3-pymysql and no network (tools/test-schema-migrations-docker.sh prepares one).
+# The server uses the character set of Ubuntu 24.04 (utf8mb4, utf8mb4_general_ci) and a ROW binary log.
 # Usage: test-schema-migrations.sh OLD_FOUNDATION_DIR NEW_FOUNDATION_DIR
 #   OLD = the installer tree of the previous release (before the runner), NEW = the candidate.
 # Checks: (1) the old and the new clean installation give the same schema fingerprint; (2) a second
@@ -25,7 +26,8 @@ start_db() {  # $1 name -> socket path in $SOCK (not in a subshell: the server m
     local d=$W/$1; mkdir -m 0755 "$d"; chown mysql: "$d"
     mariadb-install-db --no-defaults --user=mysql --datadir="$d/data" >"$d/install.log" 2>&1 || { tail -5 "$d/install.log" >&2; return 1; }
     mariadbd --no-defaults --user=mysql --datadir="$d/data" --socket="$d/db.sock" --pid-file="$d/db.pid" \
-        --skip-networking --log-bin="$d/binlog" --binlog-format=ROW --server-id=1 --log-error="$d/error.log" &
+        --skip-networking --character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci \
+        --log-bin="$d/binlog" --binlog-format=ROW --server-id=1 --log-error="$d/error.log" &
     pids+=($!)
     for _ in $(seq 1 100); do mariadb --no-defaults --socket="$d/db.sock" -N -e 'SELECT 1' >/dev/null 2>&1 && break; sleep .2; done
     [[ -S $d/db.sock ]] || { tail -5 "$d/error.log" >&2; return 1; }
