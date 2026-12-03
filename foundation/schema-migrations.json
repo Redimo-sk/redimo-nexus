@@ -166,6 +166,30 @@
    "sha256": "4dabe2a71cbc73bca31215893905837abab0b5f58ff69cab0bfba20b1dccd3d2",
    "rollback": "an older release ignores the grant; the register stays readable",
    "rerunnable": true
+  },
+  {
+   "id": "0027",
+   "file": "audit-chain.sql",
+   "kind": "expand",
+   "sha256": "a60da48bde39f662a19ac7df3549ff4b5964c5544e020c58f64748d209f252b6",
+   "rollback": "an older release never calls audit_append and ignores audit_head; the new unique key on prev_hash only refuses a forked chain",
+   "rerunnable": true
+  },
+  {
+   "id": "0028",
+   "file": "instance-identity.sql",
+   "kind": "expand",
+   "sha256": "e29a9146ea9507a3d457a44cc354bde6b18aead1a8460499cdf856cc0c9a158b",
+   "rollback": "an older release ignores instance_identity; bind-risk-owner.sh of the older release creates its own UUID as before",
+   "rerunnable": true
+  },
+  {
+   "id": "0029",
+   "file": "audit-triggers.sql",
+   "kind": "expand",
+   "sha256": "86096ab7f85b96366b4ee0f16503b030d0282afbe09b201b4423654b0c07e7ae",
+   "rollback": "an older release keeps writing; its writes are audited too. Removing: drop the audit_* triggers",
+   "rerunnable": true
   }
  ]
 }

@@ -56,6 +56,8 @@ app.js
 approve-first-device.py
 attachment-readers.sql
 attachment_reader.py
+audit-chain.sql
+audit-triggers.sql
 bind-risk-owner.sh
 bootstrap-access.sql
 bootstrap_access.py
@@ -131,6 +133,7 @@ install.sh
 install_cerebras.py
 install_groq_chat.py
 instalovat.sh
+instance-identity.sql
 instrument-sans-latin-italic.woff2 75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83
 instrument-sans-latin.woff2 bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c
 kimi_native.py

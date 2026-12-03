@@ -7,9 +7,9 @@
 # The server uses the character set of Ubuntu 24.04 (utf8mb4, utf8mb4_general_ci) and a ROW binary log.
 # Usage: test-schema-migrations.sh OLD_FOUNDATION_DIR NEW_FOUNDATION_DIR
 #   OLD = the installer tree of the previous release (before the runner), NEW = the candidate.
-# Checks: (1) the old and the new clean installation give the same schema fingerprint; (2) a second
+# Checks: (1) the runner limited to the previous release's units gives that release's schema fingerprint; (2) a second
 # apply changes nothing; (3) a changed unit file and a changed register row stop the runner;
-# (4) adopt records an older installation without changing it; (5) an appended expand unit is applied
+# (4) adopt records an older installation and applies only the expand units it lacks; (5) an appended expand unit is applied
 # once and the previous release still reads and writes over the new schema; (6) a failed unit blocks
 # further runs until the backup is restored.
 set -uo pipefail
@@ -56,8 +56,27 @@ start_db old || exit 1; SA=$SOCK
 start_db new || exit 1; SB=$SOCK
 (cd "$OLD" && sh ./init-owner-db.sh "$SA" nexus-console >/dev/null) && ok "clean installation, previous release" || bad "previous release install"
 (cd "$NEW" && sh ./init-owner-db.sh "$SB" nexus-console >/dev/null) && ok "clean installation through the runner" || bad "runner install"
-FA=$(mig fingerprint --socket "$SA"); FB=$(mig fingerprint --socket "$SB")
-diff=$(fp_equal "$FA" "$FB") && ok "same schema fingerprint: tables, columns, keys, checks, routines, triggers, views, roles, grants, row counts" || bad "fingerprints differ in: $diff"
+FB=$(mig fingerprint --socket "$SB")
+# The runner limited to the units the previous release already ships must rebuild exactly its schema.
+P=$W/prefix-tree; pkg "$NEW" "$P"
+last=$(python3 - "$OLD" "$P" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+old, d = Path(sys.argv[1]), Path(sys.argv[2])
+m = json.loads((d / "schema-migrations.json").read_text())
+def same(u):
+    f = old / u["file"]
+    return f.exists() and hashlib.sha256(f.read_bytes()).hexdigest() == u["sha256"]
+m["units"] = [u for u in m["units"] if u["kind"] in ("baseline", "clean_only") or same(u)]
+(d / "schema-migrations.json").write_text(json.dumps(m, indent=1) + "\n")
+print(m["units"][-1]["id"])
+PY
+)
+resum "$P"
+start_db prefixdb || exit 1; SC=$SOCK
+(cd "$P" && sh ./init-owner-db.sh "$SC" nexus-console >/dev/null) || bad "install of the previous units through the runner"
+FA=$(mig fingerprint --socket "$SA"); FC=$(mig fingerprint --socket "$SC")
+diff=$(fp_equal "$FA" "$FC") && ok "same schema fingerprint as the previous release (units 0001-$last): tables, columns, keys, checks, routines, triggers, views, roles, grants, row counts" || bad "fingerprints differ in: $diff"
 n=$(mariadb --no-defaults --socket="$SB" -N -e "SELECT CONCAT(COUNT(*),' ',SUM(state='applied'),' ',COUNT(DISTINCT release_rev)) FROM nexus.schema_migration")
 units=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["units"]))' "$NEW/schema-migrations.json")
 [[ $n = "$units $units 1" ]] && ok "register: $units units applied under one release" || bad "register rows: $n (manifest $units)"
@@ -76,7 +95,7 @@ out=$(mig apply --socket "$SB" 2>&1); [[ $? = 1 && $out = *"differs from the rec
 mariadb --no-defaults --socket="$SB" -e "UPDATE nexus.schema_migration SET sha256='$(sha256sum "$NEW/owner-chat.sql" | cut -c1-64)' WHERE unit_id='0002'"
 
 out=$(mig adopt --socket "$SA" --installed "$OLD" 2>&1) && ok "adopt of the previous installation: $(echo "$out" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(", ".join("%s %d" % (k, len(v)) for k, v in sorted(d.items())))')" || bad "adopt: $out"
-diff=$(fp_equal "$FA" "$(mig fingerprint --socket "$SA")") && ok "adopt leaves the schema unchanged" || bad "adopt changed: $diff"
+diff=$(fp_equal "$FB" "$(mig fingerprint --socket "$SA")") && ok "after adopt the previous installation has the schema of a clean candidate installation" || bad "adopted schema differs in: $diff"
 [[ $(mig status --socket "$SA") = *'"ok"'* ]] && ok "adopted installation reports ok" || bad "adopted status: $(mig status --socket "$SA")"
 [[ $(app_schema "$NEW" "$SA") = ok ]] && ok "the service accepts the adopted installation" || bad "service verdict on adopted: $(app_schema "$NEW" "$SA" 2>&1 | tail -1)"
 out=$(mig adopt --socket "$SA" --installed "$OLD" 2>&1); [[ $? = 1 ]] && ok "adopt runs once" || bad "second adopt: $out"
@@ -120,5 +139,30 @@ out=$(python3 -I -B "$F/nexus_migrate.py" apply --socket "$SB" 2>&1); [[ $? = 1 
 st=$(mariadb --no-defaults --socket="$SB" -N -e "SELECT state FROM nexus.schema_migration WHERE file_name='probe-broken.sql'")
 [[ $st = failed ]] && ok "the failed unit is recorded as failed" || bad "failed unit state: $st"
 out=$(python3 -I -B "$N2/nexus_migrate.py" apply --socket "$SB" 2>&1); [[ $? = 1 && $out = *"restore the backup"* ]] && ok "a failed unit blocks further runs until restore" || bad "after failure: $out"
+# Part 2: audit chain, audit triggers, roles, instance identity (findings B-13, B-20). Synthetic values only.
+start_db audit || exit 1; SD=$SOCK
+(cd "$NEW" && sh ./init-owner-db.sh "$SD" nexus-console >/dev/null) || bad "install for the audit checks"
+TOOLS=${TOOLS:-$(dirname "$(realpath "$0")")}
+out=$(python3 -I "$TOOLS/gen_audit_triggers.py" "$SD" --check --file "$NEW/audit-triggers.sql") && ok "audit-triggers.sql matches the installed schema" || bad "generator: $out"
+q()  { mariadb --no-defaults --socket="$SD" -N --batch nexus -e "$1"; }
+cq() { runuser -u nexus-console -- mariadb --no-defaults --socket="$SD" -N --batch nexus -e "$1"; }
+q "SET @nexus_actor='fixture-owner', @nexus_origin='console', @nexus_request_id='req-k3'; UPDATE owner_thread SET title=CONCAT(COALESCE(title,''),' x') WHERE thread_key='first'"
+row=$(q "SELECT CONCAT_WS('|', origin, actor_ref, action, object_type, request_id, result, detail_json) FROM audit_log ORDER BY id DESC LIMIT 1")
+[[ $row = 'console|fixture-owner|owner_thread.update|owner_thread|req-k3|ok|{"op":"update","changed":["title"]}' ]] && ok "an owner write leaves its audit row, with column names and no values" || bad "audit row: $row"
+before=$(q "SELECT title FROM owner_thread WHERE thread_key='first'")
+if q "SET @nexus_origin='not-an-origin'; UPDATE owner_thread SET title='never' WHERE thread_key='first'" 2>/dev/null; then
+    bad "a write committed although its audit row failed"
+else
+    [[ $(q "SELECT title FROM owner_thread WHERE thread_key='first'") = "$before" ]] && ok "a write whose audit row fails does not commit" || bad "write without audit row changed the data"
+fi
+cq "INSERT INTO audit_log(occurred_at,origin,action,result,prev_hash,hash) VALUES(UTC_TIMESTAMP(3),'console','forged','ok',REPEAT('0',64),REPEAT('1',64))" 2>/dev/null && bad "the console role inserts into audit_log directly" || ok "the console role cannot insert into audit_log directly"
+cq "UPDATE audit_log SET action='changed'" 2>/dev/null && bad "the console role changes audit rows" || ok "the console role cannot change or delete audit rows"
+cq "CALL audit_append('console','fixture-owner',NULL,'access.denied','fixture','1',NULL,'denied',NULL,'192.0.2.7')" && ok "the console role records a denial through audit_append" || bad "console audit_append"
+v=$(q "CALL audit_verify()")
+[[ $(cut -f2 <<<"$v") = 1 && $(cut -f5 <<<"$v") = 1 ]] && ok "audit_verify: chain and head intact ($(cut -f1 <<<"$v") rows)" || bad "audit_verify: $v"
+out=$(python3 -I "$TOOLS/audit_chain_cross.py" "$SD" | tail -1)
+[[ $out = "RESULT AUDIT CHAIN PASS" ]] && ok "the SQL chain equals the reference algorithm of migration 0003 (13 synthetic rows, tampering found)" || bad "cross-check: $out"
+[[ $(q "SELECT CONCAT(COUNT(*), MAX(source)) FROM instance_identity") = 1installed ]] && ok "the instance identity is created with the schema" || bad "instance identity: $(q 'SELECT COUNT(*) FROM instance_identity')"
+[[ $(mariadb --no-defaults --socket="$SA" -N -e "SELECT COUNT(*) FROM nexus.instance_identity") = 1 ]] && ok "the adopted older installation got its identity" || bad "identity after adopt"
 [ "$fail" = 0 ] && echo "RESULT SCHEMA MIGRATIONS PASS" || echo "RESULT SCHEMA MIGRATIONS FAIL"
 exit "$fail"
