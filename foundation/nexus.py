@@ -119,6 +119,15 @@ def main():
     access = None
     os.umask(0o077)
     store = OwnerStore(args.mariadb_socket) if args.mariadb_socket else None
+    if store:
+        # The service stops before any write when the database does not match this release.
+        try:
+            schema = store.schema_state()
+        except DatabaseUnavailable:
+            schema = None  # the database is not reachable yet; the existing paths report it
+        if schema and schema["state"] in ("incompatible", "upgrade_pending"):
+            sys.exit("Databáza nezodpovedá tomuto vydaniu (" + schema["state"] + "). Služba sa zastavila pred zápisom: "
+                     + "; ".join(schema["reasons"][:3]))
     onboarding = None
     if store and args.owner_socket:
         from onboarding import Onboarding

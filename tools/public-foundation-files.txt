@@ -224,6 +224,7 @@ risk-consent.sql
 risk-screen.js
 risk_consent.py
 schema-migrations.json
+schema-register-grants.sql
 schema-register.sql
 schema.sql
 setup-flow.js

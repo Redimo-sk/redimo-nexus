@@ -41,6 +41,9 @@ APP_PYTHON=${APP_PYTHON:-python3}  # the application needs the Python of Ubuntu 
 owner_state() {  # $1 foundation dir, $2 socket: the application of that release reads the owner state
     runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;s=OwnerStore(sys.argv[2]).state();assert isinstance(s,dict) and s, s' "$1" "$2"
 }
+app_schema() {  # $1 foundation dir, $2 socket: the service's own verdict on the schema
+    runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;print(OwnerStore(sys.argv[2]).schema_state()["state"])' "$1" "$2"
+}
 fp_equal() {  # $1 $2 fingerprint JSON
     python3 -c 'import json,sys;a,b=json.loads(sys.argv[1]),json.loads(sys.argv[2]);d=[k for k in sorted(set(a["parts"])|set(b["parts"])) if a["parts"].get(k)!=b["parts"].get(k)];print(" ".join(d) or "same");sys.exit(1 if d else 0)' "$1" "$2"
 }
@@ -59,6 +62,7 @@ units=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["unit
 
 out=$(mig apply --socket "$SB" 2>&1) && [[ $out = "applied 0 units" ]] && ok "second apply changes nothing" || bad "second apply: $out"
 [[ $(mig status --socket "$SB") = '{"reasons": [], "state": "ok"}' ]] && ok "status ok" || bad "status: $(mig status --socket "$SB")"
+[[ $(app_schema "$NEW" "$SB") = ok ]] && ok "the service reads the register: ok" || bad "service verdict: $(app_schema "$NEW" "$SB" 2>&1 | tail -1)"
 [[ $(fp_equal "$FB" "$(mig fingerprint --socket "$SB")") = same ]] && ok "fingerprint unchanged after the second apply" || bad "second apply changed the schema"
 
 T=$W/tampered; pkg "$NEW" "$T"; printf '\n-- edited\n' >> "$T/owner-chat.sql"
@@ -66,11 +70,13 @@ out=$(python3 -I -B "$T/nexus_migrate.py" apply --socket "$SB" 2>&1); [[ $? = 1 
 mariadb --no-defaults --socket="$SB" -e "UPDATE nexus.schema_migration SET sha256=REPEAT('0',64) WHERE unit_id='0002'"
 out=$(mig apply --socket "$SB" 2>&1); [[ $? = 1 && $out = *"differs from the recorded one"* ]] && ok "a register row that differs from the manifest stops the runner" || bad "register drift: $out"
 [[ $(mig status --socket "$SB") = *incompatible* ]] && ok "status reports incompatible" || bad "status after drift"
+[[ $(app_schema "$NEW" "$SB") = incompatible ]] && ok "the service sees the incompatible schema and stops before writing" || bad "service verdict after drift: $(app_schema "$NEW" "$SB" 2>&1 | tail -1)"
 mariadb --no-defaults --socket="$SB" -e "UPDATE nexus.schema_migration SET sha256='$(sha256sum "$NEW/owner-chat.sql" | cut -c1-64)' WHERE unit_id='0002'"
 
 out=$(mig adopt --socket "$SA" --installed "$OLD" 2>&1) && ok "adopt of the previous installation: $(echo "$out" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(", ".join("%s %d" % (k, len(v)) for k, v in sorted(d.items())))')" || bad "adopt: $out"
 diff=$(fp_equal "$FA" "$(mig fingerprint --socket "$SA")") && ok "adopt leaves the schema unchanged" || bad "adopt changed: $diff"
 [[ $(mig status --socket "$SA") = *'"ok"'* ]] && ok "adopted installation reports ok" || bad "adopted status: $(mig status --socket "$SA")"
+[[ $(app_schema "$NEW" "$SA") = ok ]] && ok "the service accepts the adopted installation" || bad "service verdict on adopted: $(app_schema "$NEW" "$SA" 2>&1 | tail -1)"
 out=$(mig adopt --socket "$SA" --installed "$OLD" 2>&1); [[ $? = 1 ]] && ok "adopt runs once" || bad "second adopt: $out"
 
 N2=$W/next; pkg "$NEW" "$N2"
@@ -92,6 +98,8 @@ resum "$N2"
 out=$(python3 -I -B "$N2/nexus_migrate.py" check --previous "$NEW/schema-migrations.json" 2>&1) && ok "next release is compatible with the candidate" || bad "compatibility: $out"
 out=$(python3 -I -B "$N2/nexus_migrate.py" apply --socket "$SB" --release "$(sha256sum "$N2/SHA256SUMS" | cut -c1-64)" 2>&1) && [[ $out = "applied 1 units: "* ]] && ok "upgrade applies only the new expand unit" || bad "upgrade: $out"
 [[ $(mig status --socket "$SB") = '{"reasons": [], "state": "ok"}' ]] && ok "previous release sees a compatible newer schema" || bad "older status: $(mig status --socket "$SB")"
+[[ $(app_schema "$NEW" "$SB") = ok ]] && ok "the previous service accepts the newer expand-only schema" || bad "previous service verdict: $(app_schema "$NEW" "$SB" 2>&1 | tail -1)"
+[[ $(app_schema "$N2" "$SA") = upgrade_pending ]] && ok "a newer service on an older schema waits for the upgrade" || bad "newer service on older schema: $(app_schema "$N2" "$SA" 2>&1 | tail -1)"
 owner_state "$NEW" "$SB" && ok "previous release reads the owner state over the newer schema" || bad "previous release over newer schema"
 owner_state "$OLD" "$SB" && ok "release before the runner reads the owner state over the newer schema" || bad "oldest release over newer schema"
 

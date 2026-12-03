@@ -147,6 +147,14 @@
    "file": "m3-task-ledger.sql",
    "kind": "baseline",
    "sha256": "e4271f9ec2e29b611c9e4c6eab4ebc0282eac7f926771d295304442eab578cc3"
+  },
+  {
+   "id": "0025",
+   "file": "schema-register-grants.sql",
+   "kind": "expand",
+   "sha256": "4dabe2a71cbc73bca31215893905837abab0b5f58ff69cab0bfba20b1dccd3d2",
+   "rollback": "an older release ignores the grant; the register stays readable",
+   "rerunnable": true
   }
  ]
 }

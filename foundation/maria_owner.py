@@ -94,6 +94,28 @@ class OwnerStore:
                 raise ValueError("Neplatná požiadavka") from None
             raise DatabaseUnavailable from None
 
+    def schema_state(self):
+        """Compare the schema register with the units of this release (nexus_migrate.py).
+        An installation made before the register reports 'unregistered' and keeps working."""
+        import nexus_migrate
+        with self.cursor() as cur:
+            try:
+                cur.execute("SELECT unit_id,seq,file_name,sha256,kind,state FROM schema_migration")
+            except self.driver.MySQLError as err:
+                if err.args and err.args[0] in (1142, 1146):
+                    return {"state": "unregistered", "reasons": ["schema register not readable"]}
+                raise
+            rows = cur.fetchall()
+        doc, _ = nexus_migrate.load_manifest()
+        reg = {r["unit_id"]: {"seq": int(r["seq"]), "file": r["file_name"], "sha256": r["sha256"],
+                              "kind": r["kind"], "state": r["state"]} for r in rows}
+        missing, problems = nexus_migrate.compare(doc, reg)
+        if problems:
+            return {"state": "incompatible", "reasons": problems}
+        if missing:
+            return {"state": "upgrade_pending", "reasons": ["missing unit " + u["id"] for u in missing]}
+        return {"state": "ok", "reasons": []}
+
     @contextmanager
     def provider_lock(self, name, *, optional=False):
         # One MariaDB session owns the lock until the native call finishes.
