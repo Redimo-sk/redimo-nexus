@@ -72,6 +72,11 @@ def load_manifest(directory=HERE, name=MANIFEST):
             raise Refused("manifest: duplicate unit %s" % unit["id"])
         if unit["kind"] in ("expand", "contract") and not unit.get("rollback"):
             raise Refused("manifest: unit %s has no rollback note" % unit["id"])
+        allow = unit.get("allow", [])
+        if not isinstance(allow, list) or not all(
+                isinstance(a, dict) and set(a) == {"rule", "reason"} and isinstance(a["rule"], str) and a["rule"]
+                and isinstance(a["reason"], str) and len(a["reason"].split()) >= 5 for a in allow):
+            raise Refused("manifest: unit %s: every allowance needs a rule and a reason" % unit["id"])
         seen_ids.add(unit["id"])
         seen_files.add(unit["file"])
         unit["seq"] = seq
@@ -107,7 +112,7 @@ EXPAND_FORBIDDEN = (
     ("drop table or column", r"\bDROP\s+(TABLE|COLUMN|DATABASE|SCHEMA|INDEX|KEY|PRIMARY|FOREIGN|CONSTRAINT|ROLE|USER)\b"),
     ("rename", r"\bRENAME\b"),
     ("change of an existing column", r"\b(MODIFY|CHANGE)\s+(COLUMN\s+)?`?\w"),
-    ("data removal", r"\b(TRUNCATE|DELETE\s+FROM)\b"),
+    ("data removal", r"\b(TRUNCATE|DELETE\s+FROM)\b"),  # checked per top-level statement, see TOP_LEVEL
     ("binary log switched off", r"\bsql_log_bin\b"),
     ("revoke", r"\bREVOKE\b"),
 )
@@ -120,7 +125,61 @@ REPEATABLE = (
     ("routine, view or trigger without OR REPLACE",
      r"\bCREATE\s+(?!OR\s+REPLACE)(DEFINER\s*=\s*\S+\s+)?(SQL\s+SECURITY\s+\w+\s+)?(PROCEDURE|FUNCTION|VIEW|TRIGGER|EVENT)\b"),
 )
-BLOCKING_TRIGGER = re.compile(r"\bCREATE\s+(OR\s+REPLACE\s+)?(DEFINER\s*=\s*\S+\s+)?TRIGGER\b.*?\bEND\b", re.S | re.I)
+# Statement-level rules (top-level statements only; routine and trigger bodies run later, not during the upgrade).
+TOP_LEVEL = (
+    ("data removal", re.compile(r"(DELETE|TRUNCATE|REPLACE)\b", re.I)),
+    ("update of existing rows", re.compile(r"UPDATE\b", re.I)),
+    ("routine call during the upgrade", re.compile(r"CALL\b", re.I)),
+)
+UPSERT = re.compile(r"\bON\s+DUPLICATE\s+KEY\s+UPDATE\b", re.I)
+TRIGGER = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?(?:DEFINER\s*=\s*\S+\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+                     r"[`\w.]+\s+(?:BEFORE|AFTER)\s+(?:INSERT|UPDATE|DELETE)\s+ON\s+(?:`?\w+`?\s*\.\s*)?`?(\w+)`?", re.I)
+CREATED_TABLE = re.compile(r"\bCREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`?\w+`?\s*\.\s*)?`?(\w+)`?",
+                           re.I)
+# SIGNAL raises a new refusal; RESIGNAL only passes on an error that already ended the write.
+REFUSES = re.compile(r"\bSIGNAL\b", re.I)
+CATCHES_ALL = re.compile(r"\bDECLARE\s+(CONTINUE|EXIT)\s+HANDLER\s+FOR\s+SQLEXCEPTION\b", re.I)
+
+
+def statements(sql):
+    """Split SQL (comments and literals already stripped) into statements, honouring DELIMITER lines."""
+    out, delimiter, buf = [], ";", ""
+    for line in sql.splitlines(keepends=True):
+        m = re.match(r"\s*DELIMITER\s+(\S+)\s*$", line, re.I)
+        if m:
+            if buf.strip():
+                out.append(buf.strip())
+            buf, delimiter = "", m.group(1)
+            continue
+        buf += line
+        while delimiter in buf:
+            head, buf = buf.split(delimiter, 1)
+            if head.strip():
+                out.append(head.strip())
+    if buf.strip():
+        out.append(buf.strip())
+    return out
+
+
+def trigger_findings(unit, stmts):
+    """(a) A trigger on a table the unit creates is additive. (b) A trigger on an existing table that can refuse a
+    write (SIGNAL) belongs to a contract unit with a fenced upgrade. (c) One that cannot refuse a write stays an
+    expand unit only with an allowance and its reason; it should catch every SQL error (RESIGNAL only passes on an
+    error that already ended the write), otherwise the finding names the missing handler and the reason must say
+    why the trigger cannot fail."""
+    created = {m.group(1).lower() for s in stmts for m in [CREATED_TABLE.match(s)] if m}
+    found = []
+    for s in stmts:
+        m = TRIGGER.match(s)
+        if not m or m.group(1).lower() in created:
+            continue
+        if REFUSES.search(s):
+            if not (unit["kind"] == "contract" and unit.get("requires_fenced_upgrade")):
+                found.append("blocking trigger")
+        elif unit["kind"] == "expand":
+            found.append("trigger on an existing table" if CATCHES_ALL.search(s)
+                         else "trigger on an existing table without an error handler")
+    return found
 
 
 def lint_unit(unit, text):
@@ -129,17 +188,25 @@ def lint_unit(unit, text):
     found = []
     if re.search(r"\bsql_log_bin\b", sql, re.I):
         found.append("binary log switched off")
-    if unit["kind"] in ("baseline", "clean_only", "contract"):
+    if unit["kind"] in ("baseline", "clean_only"):
         return found
-    allow = set(unit.get("allow", []))
-    for name, pattern in EXPAND_FORBIDDEN + REPEATABLE:
-        if name not in allow and re.search(pattern, sql, re.I) and name not in found:
+    stmts = statements(sql)
+    candidates = trigger_findings(unit, stmts)
+    if unit["kind"] == "expand":
+        for name, pattern in EXPAND_FORBIDDEN + REPEATABLE:
+            if name != "data removal" and re.search(pattern, sql, re.I):
+                candidates.append(name)
+        for s in stmts:
+            for name, pattern in TOP_LEVEL:
+                if pattern.match(s):
+                    candidates.append(name)
+            if UPSERT.search(s) and not TRIGGER.match(s) and not re.match(r"CREATE\b", s, re.I):
+                candidates.append("update of existing rows")
+    allow = {a["rule"] for a in unit.get("allow", []) if isinstance(a, dict)}
+    for name in candidates:
+        # a blocking trigger is never allowed in an expand unit: it needs a fenced contract
+        if (name not in allow or name == "blocking trigger") and name not in found:
             found.append(name)
-    if "blocking trigger" not in allow:
-        for body in BLOCKING_TRIGGER.finditer(sql):
-            if re.search(r"\bSIGNAL\b", body.group(0), re.I):
-                found.append("blocking trigger")
-                break
     return found
 
 
@@ -183,7 +250,9 @@ def offline_check(directory=HERE, previous=None, allow_prerelease=False):
 # ---------------------------------------------------------------- database access
 
 class Database:
-    """The administrator's local MariaDB client. Values passed to SQL are validated hex, ids and names."""
+    """The administrator's local MariaDB client. Values passed to SQL are validated hex, ids and names.
+    The client is invoked exactly like init-owner-db.sh always did (no character set option), so a unit
+    behaves the same through the runner as it did before the runner existed."""
 
     def __init__(self, socket, client="/usr/bin/mariadb"):
         self.base = [client, "--no-defaults", "--protocol=socket", "--socket=" + socket,
@@ -443,6 +512,20 @@ def fingerprint(db):
     return {"sha256": total, "parts": parts}
 
 
+def unclassified(db):
+    """Columns of base tables that have neither their own data class nor a table default (data-class.sql)."""
+    if not db.value("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' "
+                    "AND TABLE_NAME='data_class'" % SCHEMA).strip() == "1":
+        return ["data_class register missing"]
+    rows = db.rows("SELECT c.TABLE_NAME, c.COLUMN_NAME FROM information_schema.COLUMNS c "
+                   "JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME "
+                   "LEFT JOIN {s}.data_class d1 ON d1.table_name = c.TABLE_NAME AND d1.column_name = c.COLUMN_NAME "
+                   "LEFT JOIN {s}.data_class d0 ON d0.table_name = c.TABLE_NAME AND d0.column_name = '' "
+                   "WHERE c.TABLE_SCHEMA = '{s}' AND t.TABLE_TYPE = 'BASE TABLE' AND d1.class IS NULL "
+                   "AND d0.class IS NULL ORDER BY 1, 2".format(s=SCHEMA))
+    return ["%s.%s" % (r[0], r[1]) for r in rows]
+
+
 def take_lock():
     os.makedirs(os.path.dirname(LOCK), mode=0o755, exist_ok=True)
     fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
@@ -452,7 +535,7 @@ def take_lock():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint"))
+    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes"))
     parser.add_argument("--socket")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--release")
@@ -480,6 +563,12 @@ def main(argv=None):
         if args.command == "status":
             print(json.dumps(schema_state(db), sort_keys=True))
             return 0
+        if args.command == "classes":
+            missing = unclassified(db)
+            for name in missing:
+                print("UNCLASSIFIED " + name)
+            print("OK" if not missing else "REFUSED %d" % len(missing))
+            return 0 if not missing else 1
         lock = take_lock()
         try:
             if args.command == "apply":
