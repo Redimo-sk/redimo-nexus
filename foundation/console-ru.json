@@ -583,5 +583,15 @@
   "Ukončiť vybrané okno terminálu": "Завершить выбранное окно терминала",
   "Počet otvorených terminálov dosiahol limit.": "Достигнут предел открытых терминалов.",
   "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Не удалось подтвердить закрытие окна. Попробуйте снова.",
-  "Premenovať okno terminálu": "Переименовать окно терминала"
+  "Premenovať okno terminálu": "Переименовать окно терминала",
+  "Doručenie potvrdené": "Доставка подтверждена",
+  "Doručenie je neisté. Správu neposielaj znova.": "Доставка не подтверждена. Не отправляйте сообщение повторно.",
+  "Náhľad pre manažéra": "Предпросмотр для руководителя",
+  "Správa zostáva uložená vo vlákne.": "Сообщение сохранено в беседе.",
+  "Odoslanie môže byť účtované.": "Отправка может быть платной.",
+  "Schváliť odoslanie a poplatok": "Подтвердить отправку и оплату",
+  "Schváliť odoslanie": "Подтвердить отправку",
+  "Zrušiť": "Отмена",
+  "Náhľad sa nepodarilo overiť.": "Не удалось проверить предпросмотр.",
+  "Stav odoslania treba overiť.": "Проверьте статус отправки."
 }

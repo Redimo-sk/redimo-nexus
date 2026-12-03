@@ -3,6 +3,7 @@
 const pane = document.querySelector('#content'), statusBox = document.querySelector('#status');
 const fragment=location.hash.slice(1);
 let token=sessionStorage.getItem('access') || '';
+const resumeThread=fragment ? null : history.state?.managerThread;
 history.replaceState(null, '', '/');
 let db;
 function add(parent, tag, value='') {
@@ -75,6 +76,7 @@ function formFor(action,extra,label) {
   return [form,()=>add(form,'button',label)];
 }
 function title(text){
+  if(history.state?.managerThread)history.replaceState(null,'','/');
   delete pane.dataset.itemId;
   pane.replaceChildren();
   queueMicrotask(()=>document.dispatchEvent(new Event('nexus:navigated')));
@@ -168,6 +170,7 @@ function openItem(id){
   const item=db.item.find(x=>x.id===id);
   const heading=title(item.name), detail=add(pane,'p',item.detail);
   pane.dataset.itemId=String(id);
+  if(item.archived===false)history.replaceState({managerThread:id},'','/');
   if(id!==db.first){heading.dataset.userContent='';detail.dataset.userContent='';}
   const targets=new Set(db.link.filter(l=>l.a===id||l.b===id).map(l=>l.a===id?l.b:l.a));
   if(item.parent)targets.add(item.parent);
@@ -182,6 +185,7 @@ function openItem(id){
       for(const msg of db.message.filter(m=>m.thread===id)){
         add(history,'p',msg.at+' UTC · CEO\n'+msg.body).dataset.userContent='';
         displayLocalRecipients(history,msg);displayChatFiles(history,msg);
+        managerMessageAction(history,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();});
       }
     }
     paintMessages();
@@ -447,7 +451,7 @@ async function openWorkspace(){
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
     });
   }
-  openItem(db.first ?? 2);
+  openItem(db.item.find(i=>i.id===resumeThread && i.archived===false)?.id ?? db.first ?? 2);
 }
 if(token || verifyingAccess()){
   publicRisk.hidden=true;publicChoices.hidden=true;

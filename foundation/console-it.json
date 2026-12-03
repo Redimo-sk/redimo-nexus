@@ -583,5 +583,15 @@
   "Ukončiť vybrané okno terminálu": "Chiudi la finestra del terminale selezionata",
   "Počet otvorených terminálov dosiahol limit.": "È stato raggiunto il limite di terminali aperti.",
   "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Impossibile confermare la chiusura della finestra. Riprova.",
-  "Premenovať okno terminálu": "Rinomina finestra del terminale"
+  "Premenovať okno terminálu": "Rinomina finestra del terminale",
+  "Doručenie potvrdené": "Consegna confermata",
+  "Doručenie je neisté. Správu neposielaj znova.": "Consegna incerta. Non inviare di nuovo il messaggio.",
+  "Náhľad pre manažéra": "Anteprima per il responsabile",
+  "Správa zostáva uložená vo vlákne.": "Il messaggio resta salvato nella conversazione.",
+  "Odoslanie môže byť účtované.": "L’invio può comportare un costo.",
+  "Schváliť odoslanie a poplatok": "Approva invio e addebito",
+  "Schváliť odoslanie": "Approva invio",
+  "Zrušiť": "Annulla",
+  "Náhľad sa nepodarilo overiť.": "Impossibile verificare l’anteprima.",
+  "Stav odoslania treba overiť.": "Controlla lo stato di invio."
 }

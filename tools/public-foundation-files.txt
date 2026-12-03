@@ -155,8 +155,10 @@ m3-peer-recovery.sql
 m3-task-ledger.sql
 m3-task-recipient-scope.sql
 manager-bootstrap.sql
+manager-message.sql
 manager-threads.sql
 manager_bootstrap.py
+manager_message.py
 maria_owner.py
 message-uploads.sql
 message_uploads.py

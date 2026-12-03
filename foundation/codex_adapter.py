@@ -420,7 +420,7 @@ def disconnect(mode='subscription'):
         _state = 'idle'
 
 
-def plan(prompt,mode='subscription'):
+def plan(prompt,mode='subscription',*,single_attempt=False):
     _check_mode(mode)
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 12000:
         raise ValueError("Neplatné zadanie.")
@@ -429,13 +429,19 @@ def plan(prompt,mode='subscription'):
             raise RuntimeError("Najprv prihlás Codex.")
         root = ROOT if mode=='subscription' else Path(_api_session[0].name)
         model = None if mode=='subscription' else _api_session[1]
-        return _run_plan(prompt,mode,root,model)
+        return _run_plan(prompt,mode,root,model,single_attempt=single_attempt)
 
 
-def _run_plan(prompt,mode,root,model):
+def _run_plan(prompt,mode,root,model,*,single_attempt=False):
     auth_method = "chatgpt" if mode=='subscription' else "api"
     config = [*_route_settings(auth_method),'mcp_servers={}', 'approval_policy="never"', 'web_search="disabled"', 'tools.experimental_request_user_input.enabled=false', 'history.persistence="none"',
               'hooks.PreToolUse=[{hooks=[{type="command",command="exit 2",onFailure="block"}]}]']
+    if single_attempt:
+        endpoint = _API_BASE if auth_method=="api" else _CHATGPT_BASE+"/codex"
+        config[0] = 'model_provider="nexus_verified_openai"'
+        prefix = "model_providers.nexus_verified_openai."
+        config.extend(prefix+entry for entry in ('name="OpenAI"', f'base_url="{endpoint}"', 'wire_api="responses"',
+                      'requires_openai_auth=true', 'request_max_retries=0', 'stream_max_retries=0', 'supports_websockets=false'))
     flags = [value for setting in config for value in ("-c", setting)]
     for feature in ("goals", "shell_tool", "unified_exec", "apply_patch_freeform", "view_image", "image_generation",
                     "apps", "plugins", "multi_agent", "multi_agent_v2", "js_repl", "computer_use", "code_mode"):

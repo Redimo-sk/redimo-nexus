@@ -583,5 +583,15 @@
   "Ukončiť vybrané okno terminálu": "End selected terminal window",
   "Počet otvorených terminálov dosiahol limit.": "The terminal window limit has been reached.",
   "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Could not confirm that the window ended. Try again.",
-  "Premenovať okno terminálu": "Rename terminal window"
+  "Premenovať okno terminálu": "Rename terminal window",
+  "Doručenie potvrdené": "Delivery confirmed",
+  "Doručenie je neisté. Správu neposielaj znova.": "Delivery is uncertain. Do not send the message again.",
+  "Náhľad pre manažéra": "Preview for manager",
+  "Správa zostáva uložená vo vlákne.": "The message stays in this conversation.",
+  "Odoslanie môže byť účtované.": "Sending may incur a charge.",
+  "Schváliť odoslanie a poplatok": "Approve sending and charge",
+  "Schváliť odoslanie": "Approve sending",
+  "Zrušiť": "Cancel",
+  "Náhľad sa nepodarilo overiť.": "Could not verify the preview.",
+  "Stav odoslania treba overiť.": "Check the delivery status."
 }

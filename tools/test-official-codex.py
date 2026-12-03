@@ -66,6 +66,14 @@ def test():
                 self.wfile.write(json.dumps({"error":{"type":"insufficient_quota" if quota else "invalid_api_key",
                     "code":"insufficient_quota" if quota else "invalid_api_key","message":"Synthetic rejection"}}).encode())
                 return
+            if "synthetic server failure" in json.dumps(payload.get("input")):
+                self.send_error(503)
+                return
+            if "synthetic uncertain turn" in json.dumps(payload.get("input")):
+                self.send_response(200)
+                self.send_header("Content-Type","text/event-stream")
+                self.end_headers()
+                return
             answer="OK" if probe else "Local plan."
             if self.headers.get("authorization")=="Bearer fixture-unconfirmed":
                 rejected_seen.add("unexpected_probe_answer")
@@ -92,7 +100,7 @@ def test():
                     env=kw['env']
                     assert not any(key in env for key in ('OPENAI_API_KEY','OPENAI_BASE_URL','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'))
                     if 'exec' in args:
-                        assert 'model_provider="openai"' in args
+                        assert 'model_provider="openai"' in args or 'model_provider="nexus_verified_openai"' in args
                         api='forced_login_method="api"' in args
                         official="https://api.openai.com/v1" if api else "https://chatgpt.com/backend-api/codex"
                         route=f'openai_base_url="{official}"'
@@ -100,6 +108,9 @@ def test():
                         prefix="/v1" if api else "/fixture-chat"
                         args=[f'openai_base_url="http://127.0.0.1:{server.server_port}{prefix}"' if v==route else v for v in args]
                         args=[f'chatgpt_base_url="http://127.0.0.1:{server.server_port}/backend-api"' if v=='chatgpt_base_url="https://chatgpt.com/backend-api"' else v for v in args]
+                        single_route=f'model_providers.nexus_verified_openai.base_url="{official}"'
+                        if single_route in args:
+                            args=[f'model_providers.nexus_verified_openai.base_url="http://127.0.0.1:{server.server_port}{prefix}"' if v==single_route else v for v in args]
                 return launch(args,*extra,**kw)
             with patch.object(subprocess,'Popen',side_effect=fixture_launch):
                 assert not cli.ready() and not cli.ready('api')
@@ -148,6 +159,19 @@ def test():
                 sub_path,using_api,using_subscription,sub_request=requests[3]
                 assert sub_path in ("/fixture-chat/responses","/backend-api/codex/responses")
                 assert using_subscription and not using_api and sub_request.get('tools',[])==[]
+                for mode in ("api","subscription"):
+                    count=len(requests)
+                    assert cli.plan("Public synthetic single turn",mode,single_attempt=True)=="Local plan."
+                    try: cli.plan("synthetic uncertain turn",mode,single_attempt=True)
+                    except RuntimeError: pass
+                    else: raise AssertionError("incomplete stream accepted")
+                    try: cli.plan("synthetic server failure",mode,single_attempt=True)
+                    except RuntimeError: pass
+                    else: raise AssertionError("503 accepted")
+                    observed=requests[count:]
+                    assert len(observed)==3, (mode,len(observed))
+                    assert all(r[1]==(mode=="api") and r[2]==(mode=="subscription") and r[3].get("tools",[])==[] for r in observed)
+                print("PASS both routes: successful turn, incomplete stream, and 503, one request per turn.",flush=True)
                 for rejected in ("fixture-denied","fixture-quota","fixture-unconfirmed"):
                     try: cli.connect_api(rejected,'gpt-5.4',api_consent=True)
                     except RuntimeError as err: assert rejected not in str(err)

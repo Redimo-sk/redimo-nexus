@@ -187,6 +187,14 @@
    "sha256": "bddf5e799b55da971910972102c5e6616561b419ba4a98b9c8520e98f82f5515",
    "rollback": "Retain decision versions, votes, evidence and audit history. Earlier applications do not expose this ledger.",
    "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0030",
+   "file": "manager-message.sql",
+   "kind": "expand",
+   "sha256": "1322660564a2a49b90dc08d8c47c76747af0bd1a26585f7aa486f26dbf72e13d",
+   "rollback": "Retain export reviews and consumed effects on rollback. Earlier consoles do not send reviewed conversations.",
+   "rerunnable": true
   }
  ]
 }

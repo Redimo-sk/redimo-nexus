@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Real isolated DB and owner access; only official client/account transport is synthetic."""
+from concurrent.futures import ThreadPoolExecutor
+import threading
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"foundation"))
+
+
+def exercise(sock, thread, cid, ids):
+    from maria_owner import OwnerStore
+    import manager_message
+    from owner_setup import SetupConflict
+    store = OwnerStore(sock)
+    calls = []
+    entered, release = threading.Event(), threading.Event()
+    def wire(prompt,mode,home,model,*,single_attempt):
+        assert single_attempt
+        assert mode == "subscription" and prompt.startswith("Public export ")
+        calls.append(prompt)
+        if prompt.endswith("1"):
+            entered.set()
+            assert release.wait(12)
+        if prompt.endswith("3"):
+            raise TimeoutError()
+        return "Received " + prompt
+    def require(main,provider,mode,method,ready,expected):
+        assert expected==cid and thread!=main and (provider,mode,method)==("codex","subscription","chatgpt")
+        return cid
+    onboarding = SimpleNamespace(store=store,dispatch=SimpleNamespace(require=require),ready=lambda *args:True)
+    with patch("codex_adapter.ready",return_value=True),patch("codex_adapter._run_plan",wire):
+        for i,mid in enumerate(ids,1):
+            req=dict(action="preview",thread=thread,message=mid)
+            pre=manager_message.handle(onboarding,req)
+            if i>=4:
+                assert pre["state"]=="saved_local",(i,pre)
+                continue
+            assert pre["preview"]=="Public export "+str(i)
+            send=dict(req,action="send",connection_id=cid,digest=pre["digest"],confirm=True,accept_charges=False)
+            try:
+                manager_message.handle(onboarding,dict(send,digest="0"*64))
+            except SetupConflict:
+                pass
+            else:
+                raise AssertionError("unapproved export")
+            if i==1:
+                with ThreadPoolExecutor(1) as pool:
+                    pending=pool.submit(manager_message.handle,onboarding,send)
+                    try:
+                        assert entered.wait(10)
+                        assert manager_message.handle(onboarding,send)["state"]=="uncertain"
+                    finally:
+                        release.set()
+                    sent=pending.result()
+            else:
+                sent=manager_message.handle(onboarding,send)
+            assert sent["state"]==("sent" if i<3 else "uncertain"),sent
+            assert manager_message.handle(onboarding,send)==sent
+        assert calls==["Public export 1","Public export 2","Public export 3"]
+    print("PASS two reviewed replies to the same manager; timeout stays uncertain; replay adds zero calls; no source text or attachments exported.")
+
+
+def seeded(local,sock,env,thread,cid):
+    from risk_consent import terms
+    for name in ("risk-consent.sql","manager-message.sql"):
+        local("root",(ROOT/"foundation"/name).read_text(encoding="utf-8").rstrip(";\n"))
+    _,digest=terms(ROOT/"foundation/START.md")
+    local("root",f"""SET @o=(SELECT id FROM person WHERE person_key='foundation-owner');
+        INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'fixture');
+        INSERT INTO risk_owner_terms VALUES ('{digest}','fixture');
+        INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
+        SELECT instance_id,owner_id,'{digest}',1 FROM risk_owner_install;
+        SET @p=(SELECT id FROM project WHERE project_key='private');
+        INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
+        SELECT @p,c.agent_id,'lead','fixture','fixture' FROM readiness_connection c WHERE connection_id='{cid}';
+        INSERT INTO manager_export_policy VALUES(@p,'fixture-policy-1',UTC_TIMESTAMP()+INTERVAL 2 HOUR);
+        INSERT INTO manager_export_reporter_scope VALUES(@p,'{cid}','bin');
+        GRANT nexus_manager_export_reporter TO bin@localhost""")
+    ids=[]
+    for i in range(1,8):
+        files="""'[{"name":"fixture.txt","data":"QUJD"}]'""" if i==7 else "'[]'"
+        mid=int(local("nobody",f"""CALL owner_post_addressed({thread},UUID(),'Private fixture {i}',{files},'["codex"]','["codex"]')""").stdout)
+        ids.append(mid)
+        if i==4:
+            continue
+        source=("wrong" if i==5 else f"Private fixture {i}")
+        expiry=("UTC_TIMESTAMP()-INTERVAL 1 HOUR" if i==6 else "UTC_TIMESTAMP()+INTERVAL 1 HOUR")
+        project_id=local("root","SELECT project_id FROM manager_export_policy").stdout.strip()
+        stmt=f"CALL manager_review_text_export({mid},{project_id},'{cid}','fixture-policy-1',SHA2('{source}',256),'Public export {i}',{expiry})"
+        assert local("nobody",stmt,False).returncode
+        issuer=local("bin","SET ROLE nexus_manager_export_reporter;"+stmt,False)
+        if i==6:
+            assert issuer.returncode
+        else:
+            assert issuer.returncode==0,issuer.stderr
+    assert local("nobody","DELETE FROM manager_export_policy",False).returncode
+    local("root","SET GLOBAL init_connect=CONCAT('SET SESSION timestamp=',UNIX_TIMESTAMP(NOW(6)))")
+    assert local("nobody","SELECT COUNT(*) FROM owner_manager_export_candidate").stdout.strip()=="3"
+    subprocess.run(["runuser","-u","nobody","--",sys.executable,__file__,"--client",str(sock),str(thread),cid,*map(str,ids)],env=env,check=True)
+    assert local("root","SELECT COUNT(*) FROM manager_message_effect WHERE reply IS NOT NULL").stdout.strip()=="2"
+    assert local("root","SELECT COUNT(*) FROM manager_message_effect WHERE reply IS NULL").stdout.strip()=="1"
+    local("root","DELETE FROM manager_export_reporter_scope")
+    assert local("nobody","SELECT COUNT(*) FROM owner_manager_export_candidate").stdout.strip()=="0"
+    assert local("nobody","SELECT COUNT(*) FROM manager_message_effect").stdout.strip()=="3"
+
+if __name__=="__main__":
+    if sys.argv[1]=="--client":
+        try:
+            exercise(sys.argv[2],int(sys.argv[3]),sys.argv[4],list(map(int,sys.argv[5:])))
+        except Exception as exc:
+            if exc.__context__: print(type(exc.__context__).__name__,flush=True)
+            raise
+    else:
+        import test_agent_readiness
+        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded)

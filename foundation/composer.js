@@ -118,7 +118,72 @@ function displayLocalRecipients(parent,row){
   add(line,'span','Adresát');line.append(' · ');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   add(line,'strong',keys.map(key=>names.get(key) || key).join(', ')).dataset.userContent='';
-  add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
+  const delivery=row.manager_delivery;
+  if(delivery?.state==='sent'){
+    add(parent,'small','Doručenie potvrdené');
+    if(typeof delivery.reply==='string' && delivery.reply){
+      add(parent,'strong',names.get(keys[0]) || keys[0]).dataset.userContent='';
+      add(parent,'p',delivery.reply).dataset.userContent='';
+    }
+  }else if(delivery?.state==='uncertain'){
+    add(parent,'small','Doručenie je neisté. Správu neposielaj znova.');
+  }else add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
+}
+function managerMessageAction(parent,item,row,onRefresh){
+  if(item.archived!==false || row.manager_delivery || row.recipients?.length!==1 ||
+      row.recipients[0]!=='codex' || !row.body || row.attachments?.length ||
+      !item.recipients?.some(person=>person.provider_key==='codex'))return;
+  const area=add(parent,'div'), status=add(area,'div');
+  status.setAttribute('aria-live','polite');
+  const controls=add(area,'div');
+  const previewButton=button(controls,'Náhľad pre manažéra',preview);
+  const scope={thread:item.id,message:row.id};
+  let busy=false;
+  async function preview(){
+    if(busy)return;
+    busy=true;previewButton.disabled=true;status.replaceChildren();
+    try{
+      const data=await request('/manager-message',{...scope,action:'preview'});
+      if(!area.isConnected)return;
+      if(data.thread!==scope.thread || data.message!==scope.message)throw Error();
+      if(['sent','uncertain'].includes(data.state)){await refresh();return;}
+      if(data.state==='saved_local'){status.textContent='Správa zostáva uložená vo vlákne.';return;}
+      if(data.state!=='needs_approval' || data.provider!=='codex' ||
+          !['api','subscription'].includes(data.mode) || typeof data.billable!=='boolean' ||
+          !data.preview || typeof data.preview!=='string' || !/^[0-9a-f]{64}$/.test(data.digest) ||
+          !data.connection_id || !data.method)throw Error();
+      previewButton.hidden=true;
+      add(status,'strong','Codex').dataset.userContent='';
+      add(status,'p',[data.mode,data.method,data.project].filter(Boolean).join(' · ')).dataset.userContent='';
+      add(status,'pre',data.preview).dataset.userContent='';
+      if(data.billable)add(status,'p','Odoslanie môže byť účtované.');
+      const approve=button(status,data.billable?'Schváliť odoslanie a poplatok':'Schváliť odoslanie',async()=>{
+        if(busy)return;
+        busy=true;approve.disabled=true;cancel.disabled=true;
+        try{
+          const result=await request('/manager-message',{...scope,action:'send',digest:data.digest,
+            connection_id:data.connection_id,confirm:true,accept_charges:data.billable});
+          if(!['sent','uncertain'].includes(result.state))throw Error();
+          await refresh();
+        }catch{await recover();}
+        finally{busy=false;}
+      });
+      const cancel=button(status,'Zrušiť',()=>{status.replaceChildren();previewButton.hidden=false;previewButton.focus();});
+      approve.focus();
+    }catch{status.textContent='Náhľad sa nepodarilo overiť.';}
+    finally{busy=false;previewButton.disabled=false;}
+  }
+  async function refresh(){
+    const latest=await request('/state');
+    if(!area.isConnected)return;
+    onRefresh(latest);
+  }
+  async function recover(){
+    if(!area.isConnected)return;
+    status.replaceChildren();
+    add(status,'p','Stav odoslania treba overiť.');
+    button(status,'Obnoviť stav',()=>refresh().catch(()=>{}));
+  }
 }
 function composeChat(form,thread,onSent){
   form.classList.add('nx-composer');
@@ -154,7 +219,8 @@ function composeChat(form,thread,onSent){
   const clip=composerIcon(actions,'clip','Priložiť súbor');
   const mic=composerIcon(actions,'mic','Hlasové zadávanie');
   mic.setAttribute('aria-pressed','false');
-  const send=composerIcon(actions,'send','Odoslať správu','submit');
+  const privateChat=db.item?.some(i=>i.id===thread && i.archived===false);
+  const send=composerIcon(actions,'send',privateChat?'Uložiť správu':'Odoslať správu','submit');
   const chips=add(form,'ul');chips.className='nx-file-list';chips.hidden=true;
   const feedback=add(form,'div');feedback.className='nx-compose-feedback';feedback.setAttribute('role','status');
   let files=[],draftId=null,pendingId=null,sending=false;
@@ -196,6 +262,8 @@ function composeChat(form,thread,onSent){
     rosterUnknown=false;
     if(key===lastRoster){paintSelection();return;}
     const focused=options.contains(document.activeElement)?document.activeElement.value:null;
+    if(lastRoster===null && chat?.archived===false && roster.length===1 && next.size===1)
+      chosen.add(next.keys().next().value);
     members=next;lastRoster=key;
     if([...chosen].some(k=>!members.has(k)))mustReview=true;
     options.replaceChildren();

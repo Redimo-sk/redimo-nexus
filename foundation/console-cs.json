@@ -583,5 +583,15 @@
   "Ukončiť vybrané okno terminálu": "Ukončit vybrané okno terminálu",
   "Počet otvorených terminálov dosiahol limit.": "Počet otevřených terminálů dosáhl limitu.",
   "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Ukončení okna se nepodařilo ověřit. Zkus to znovu.",
-  "Premenovať okno terminálu": "Přejmenovat okno terminálu"
+  "Premenovať okno terminálu": "Přejmenovat okno terminálu",
+  "Doručenie potvrdené": "Doručení potvrzeno",
+  "Doručenie je neisté. Správu neposielaj znova.": "Doručení je nejisté. Zprávu znovu neposílejte.",
+  "Náhľad pre manažéra": "Náhled pro manažera",
+  "Správa zostáva uložená vo vlákne.": "Zpráva zůstává uložena ve vlákně.",
+  "Odoslanie môže byť účtované.": "Za odeslání může být účtován poplatek.",
+  "Schváliť odoslanie a poplatok": "Schválit odeslání a poplatek",
+  "Schváliť odoslanie": "Schválit odeslání",
+  "Zrušiť": "Zrušit",
+  "Náhľad sa nepodarilo overiť.": "Náhled se nepodařilo ověřit.",
+  "Stav odoslania treba overiť.": "Je třeba ověřit stav odeslání."
 }

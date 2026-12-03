@@ -18,7 +18,7 @@ DDL=("foundation-mariadb.sql","owner-chat.sql","message-uploads.sql","attachment
      "provider-catalog.sql","provider-mode.sql","chat-goal.sql","notifications.sql","owner-setup.sql","thread-recipients.sql","agent-readiness.sql")
 
 
-def run(prefix, rotation_delay=0):
+def run(prefix, rotation_delay=0, personal_thread_check=None):
     env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/"lib/x86_64-linux-gnu"),
              PYTHONPATH=os.pathsep.join((str(FOUNDATION),str(prefix/"lib/python3/dist-packages"))))
     with tempfile.TemporaryDirectory() as work:
@@ -142,6 +142,17 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                 # A known UUID from the owner's different provider cannot submit a Muse measurement.
                 assert local("nobody","CALL readiness_meta_window('"+local_id+
                              "',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),'weekly',20,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)",False).returncode!=0
+                state=local("nobody","SELECT identity_ok,local_manager,authenticated,availability FROM owner_readiness_scope WHERE connection_id='"+local_id+"'").stdout.strip()
+                state_rows=state.splitlines()
+                assert "1\t1\t1\tready" in state_rows,state
+                bind="CALL owner_manager_thread('codex','subscription','chatgpt','"+local_id+"',"
+                first=local("nobody",bind+"NULL,NULL)").stdout.strip()
+                assert local("nobody",bind+"NULL,NULL)").stdout.strip()==first
+                assert local("bin",bind+"NULL,NULL)",False).returncode
+                if personal_thread_check:
+                    prepare_python_session()
+                    personal_thread_check(local, sock, env, int(first), local_id)
+                    return
                 from test_peer_recovery import exercise_recovery
                 def autocommit_local(user,statement,check=True):
                     return sql("USE nexus;"+statement,user,check)
@@ -153,13 +164,6 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                                 "python3","-B",Path(__file__).with_name("test_runtime_maintenance.py"),sock,local_id],
                                env=env,check=True)
 
-                state=local("nobody","SELECT identity_ok,local_manager,authenticated,availability FROM owner_readiness_scope WHERE connection_id='"+local_id+"'").stdout.strip()
-                state_rows=state.splitlines()
-                assert "1\t1\t1\tready" in state_rows,state
-                bind="CALL owner_manager_thread('codex','subscription','chatgpt','"+local_id+"',"
-                first=local("nobody",bind+"NULL,NULL)").stdout.strip()
-                assert local("nobody",bind+"NULL,NULL)").stdout.strip()==first
-                assert local("bin",bind+"NULL,NULL)",False).returncode
                 local("nobody","CALL owner_post("+first+",UUID(),'synthetic')")
                 reset=str(uuid.uuid4())
                 new=local("nobody",bind+first+",'"+reset+"')").stdout.strip()

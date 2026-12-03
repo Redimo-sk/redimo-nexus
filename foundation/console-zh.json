@@ -583,5 +583,15 @@
   "Ukončiť vybrané okno terminálu": "关闭所选终端窗口",
   "Počet otvorených terminálov dosiahol limit.": "已达到打开终端的数量上限。",
   "Ukončenie okna sa nepodarilo overiť. Skús znova.": "无法确认窗口是否已关闭。请重试。",
-  "Premenovať okno terminálu": "重命名终端窗口"
+  "Premenovať okno terminálu": "重命名终端窗口",
+  "Doručenie potvrdené": "已确认送达",
+  "Doručenie je neisté. Správu neposielaj znova.": "送达状态不确定。请勿再次发送。",
+  "Náhľad pre manažéra": "预览发给管理者的内容",
+  "Správa zostáva uložená vo vlákne.": "消息仍保存在对话中。",
+  "Odoslanie môže byť účtované.": "发送可能产生费用。",
+  "Schváliť odoslanie a poplatok": "批准发送和付费",
+  "Schváliť odoslanie": "批准发送",
+  "Zrušiť": "取消",
+  "Náhľad sa nepodarilo overiť.": "无法验证预览。",
+  "Stav odoslania treba overiť.": "请检查发送状态。"
 }

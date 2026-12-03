@@ -583,5 +583,15 @@
   "Ukončiť vybrané okno terminálu": "إنهاء نافذة الطرفية المحددة",
   "Počet otvorených terminálov dosiahol limit.": "تم بلوغ الحد الأقصى لنوافذ الطرفية المفتوحة.",
   "Ukončenie okna sa nepodarilo overiť. Skús znova.": "تعذّر تأكيد إنهاء النافذة. حاول مجددًا.",
-  "Premenovať okno terminálu": "إعادة تسمية نافذة الطرفية"
+  "Premenovať okno terminálu": "إعادة تسمية نافذة الطرفية",
+  "Doručenie potvrdené": "تم تأكيد التسليم",
+  "Doručenie je neisté. Správu neposielaj znova.": "التسليم غير مؤكد. لا ترسل الرسالة مرة أخرى.",
+  "Náhľad pre manažéra": "معاينة الرسالة للمدير",
+  "Správa zostáva uložená vo vlákne.": "تبقى الرسالة محفوظة في المحادثة.",
+  "Odoslanie môže byť účtované.": "قد تُفرض رسوم على الإرسال.",
+  "Schváliť odoslanie a poplatok": "الموافقة على الإرسال والرسوم",
+  "Schváliť odoslanie": "الموافقة على الإرسال",
+  "Zrušiť": "إلغاء",
+  "Náhľad sa nepodarilo overiť.": "تعذر التحقق من المعاينة.",
+  "Stav odoslania treba overiť.": "تحقق من حالة الإرسال."
 }

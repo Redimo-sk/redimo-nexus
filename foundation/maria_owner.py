@@ -150,6 +150,20 @@ class OwnerStore:
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
+            if participants and any(r["thread_key"].startswith("mgr-") for r in rows):
+                try:
+                    cur.execute("""SELECT e.message_id,e.reply FROM manager_message_effect e
+                                   JOIN owner_console_messages visible ON visible.id=e.message_id""")
+                    effects = cur.fetchall()
+                except self.driver.ProgrammingError as err:
+                    if err.args[0] != 1146:
+                        raise
+                    effects = ()  # Older schema: ordinary local history remains available.
+                delivered = {r["message_id"]:({"state":"sent","reply":r["reply"]} if r["reply"] is not None
+                                               else {"state":"uncertain"}) for r in effects}
+                for msg in messages:
+                    if msg["id"] in delivered:
+                        msg["manager_delivery"] = delivered[msg["id"]]
         for msg in messages:
             msg["recipients"] = receipts.get(msg["id"], [])
             msg["at"] = msg["at"].isoformat(sep=" ")
