@@ -20,6 +20,7 @@ dispatcher in `foundation/task_dispatcher.py`. MariaDB 10.11, Python standard li
 | `task_delivery` | one row per delivery attempt: `delivered`, `rejected`, `timeout`, `unknown`, `error` |
 | `task_state_transition` | every permitted transition with the actor that may make it |
 | `task_agent_binding`, `task_agent_scope` | which local SQL login is which agent, its wake channel and its threads |
+| `task_mirror_failure` | append-only record of a first-plan mirror that failed: time, thread, provider, `request_id`, attempt status, error code |
 
 ## States
 
@@ -66,6 +67,31 @@ reports one delivery row per attempt. After a failed attempt the next one waits
 key, then the row stays `unknown_result` and the agent can still find the task in its inbox.
 A confirmed delivery moves the task from `assigned` to `notified` through the same writer.
 
+## Named recipients
+
+A chat message can be addressed to named providers: the rows of `owner_message_recipient`, or
+the older `owner_message.draft_provider_id`. Such a message may reach only an agent of one of
+those providers; access to the thread alone is not enough. The provider of an agent is its
+manager identity (`owner_manager_identity`) or its seat; an agent with none, or with two
+different ones, is no recipient.
+
+- `owner_task_create` on an addressed message creates one task per named provider, in provider
+  order, with `recipient_provider_id` set and the key `owner:<request_id>:<provider_id>`. No
+  named recipient is skipped. The optional assignee must be an agent of one of them and gets
+  that provider's task; the others stay `ready`. `OwnerTasks.create_tasks` returns all rows,
+  `OwnerTasks.create` exactly one.
+- A repeated `request_id` returns the same rows and writes nothing. The message row lock is
+  taken before the first read, so two simultaneous repeats also create the tasks once.
+- Every assignment path checks the rule in `task_assign_to`: owner (`owner_task_create`,
+  `owner_task_assign`), core (`task_core_assign`, `task_core_create`), agent requests, and
+  every new assignment after a release, an expired lease or an undeliverable wake. A return
+  from review checks it again for the same agent. Claim, heartbeat, submit and release check it
+  through `task_agent_lock`. A violation ends with `scope_unavailable` and writes nothing.
+- Reading and reviewing (`agent_task_inbox`, `agent_task_read`, `agent_task_review`) are open
+  to agents of any named recipient of the message, so a reviewer of another family must be a
+  recipient as well; otherwise the owner reviews.
+- A message without named recipients keeps the thread scope as before.
+
 ## Interfaces
 
 - Agent (`agent_task_inbox`, `_read`, `_claim`, `_heartbeat` with optional progress, `_submit`,
@@ -82,11 +108,33 @@ A confirmed delivery moves the task from `assigned` to `notified` through the sa
   is one attempt of the task for its thread and provider, `uncertain` becomes `unknown_result`
   and `answered` becomes `done` with the reply's SHA-256 as evidence.
 
+## First-plan mirror failures
+
+The triggers on `owner_migration_attempt` belong to the older onboarding writer, so the
+mirror must never fail that write. They call `task_plan_mirror_guarded`, which sets a savepoint,
+runs the mirror and, on any error, undoes the mirror's own changes to the savepoint and
+appends one row to `task_mirror_failure`. The trigger path contains no `START TRANSACTION`,
+`COMMIT` or `ROLLBACK`; MariaDB permits savepoints in triggers.
+
+`task_plan_reconcile` (role `nexus_task_core`, `CoreTasks.reconcile_plans`) repairs missing and
+lagging mirrors from the latest attempt per thread and provider, one transaction per plan, and
+returns how many it repaired. `task_book_import_m3()` runs the same repair at its end. A plan
+that still fails is recorded again and the others proceed.
+
 ## Upgrade
 
 `task-book.sql` only adds tables, procedures and triggers. On an installation with m3 data it
-keeps the m3 tables untouched, imports each held shadow task as `waiting_human` and the latest
-first-plan attempt per thread and provider, once. The m3 shadow procedures keep working.
+keeps the m3 tables untouched and imports, once, each shadow task with a message and the
+latest first-plan attempt per thread and provider. The m3 shadow procedures keep working.
+
+- A shadow task maps `reported` to `done`, `effect_started` and `uncertain` to
+  `unknown_result`, and anything else to `waiting_human`.
+- On a message with named recipients the import creates one task per named provider (key
+  `import:m3:<id>:<provider_id>`, `recipient_provider_id` set). A thread-only lease never proved
+  delivery to such a provider, so `reported` becomes `waiting_human` with the kept
+  `evidence_ref`, and the owner decides.
+- A plan whose live mirror failed is not imported; the repair above recreates it as a regular
+  task.
 
 ## Tests
 
@@ -94,4 +142,6 @@ first-plan attempt per thread and provider, once. The m3 shadow procedures keep 
 task-book-upgrade` run `tools/test_task_book.py` against a private MariaDB built from the
 installer's SQL order: every transition row, a refused transition per state, idempotency,
 concurrent claims, leases, evidence and review, rollback, dispatcher backoff, the chat to
-`done` flow with rights, the first plan, dependency cycles, the hash chain and the upgrade.
+`done` flow with rights, named recipients (both forms, owner and core, one and two
+recipients, repeats), the first plan and a forced mirror failure with its repair, dependency
+cycles, the hash chain and the upgrade with an addressed shadow task.

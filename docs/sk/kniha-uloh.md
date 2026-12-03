@@ -20,6 +20,7 @@ v `foundation/task_dispatcher.py`. MariaDB 10.11, Python len so štandardnou kni
 | `task_delivery` | jeden riadok na pokus doručenia: `delivered`, `rejected`, `timeout`, `unknown`, `error` |
 | `task_state_transition` | každý povolený prechod a kto ho smie urobiť |
 | `task_agent_binding`, `task_agent_scope` | ktoré miestne prihlásenie SQL patrí ktorému agentovi, jeho kanál budenia a jeho vlákna |
+| `task_mirror_failure` | len na pridávanie: zlyhané zrkadlo prvého plánu (čas, vlákno, poskytovateľ, `request_id`, stav pokusu, kód chyby) |
 
 ## Stavy
 
@@ -67,6 +68,32 @@ Výsledok `unknown` sa raz zopakuje s tým istým kľúčom. Potom riadok ostane
 a agent úlohu stále nájde vo svojej schránke. Potvrdené doručenie zmení úlohu z `assigned`
 na `notified` cez toho istého zapisovateľa.
 
+## Pomenovaní adresáti
+
+Správa rozhovoru môže byť určená pomenovaným poskytovateľom: riadky `owner_message_recipient`
+alebo staršie `owner_message.draft_provider_id`. Takú správu smie dostať len agent jedného
+z týchto poskytovateľov. Samotný prístup k vláknu nestačí. Poskytovateľa agenta určí jeho
+identita manažéra (`owner_manager_identity`) alebo jeho miesto (seat). Agent bez nich alebo
+s dvoma rôznymi nie je adresát.
+
+- `owner_task_create` nad adresovanou správou založí jednu úlohu pre každého pomenovaného
+  poskytovateľa v poradí poskytovateľov, s `recipient_provider_id` a kľúčom
+  `owner:<request_id>:<provider_id>`. Žiadny adresát sa nevynechá. Nepovinný pridelený agent
+  musí patriť jednému z nich a dostane úlohu svojho poskytovateľa, ostatné ostanú `ready`.
+  `OwnerTasks.create_tasks` vráti všetky riadky, `OwnerTasks.create` práve jeden.
+- Opakovaný `request_id` vráti tie isté riadky a nič nezapíše. Zámok riadku správy sa berie
+  pred prvým čítaním, takže aj dve súbežné opakovania založia úlohy len raz.
+- Pravidlo kontroluje `task_assign_to` na každej ceste pridelenia: vlastník
+  (`owner_task_create`, `owner_task_assign`), jadro (`task_core_assign`, `task_core_create`),
+  požiadavky agentov aj každé nové pridelenie po uvoľnení, vypršaní prenájmu alebo
+  nedoručenom budení. Vrátenie z kontroly ho overí znova pre toho istého agenta. Prevzatie,
+  tep, odovzdanie a uvoľnenie ho overia cez `task_agent_lock`. Porušenie skončí
+  `scope_unavailable` a nič nezapíše.
+- Čítanie a kontrola (`agent_task_inbox`, `agent_task_read`, `agent_task_review`) sú otvorené
+  agentom ktoréhokoľvek pomenovaného adresáta správy. Kontrolór inej rodiny teda musí byť tiež
+  adresát, inak kontroluje vlastník.
+- Správa bez pomenovaných adresátov má ako doteraz rozsah vlákna.
+
 ## Rozhrania
 
 - Agent (`agent_task_inbox`, `_read`, `_claim`, `_heartbeat` s nepovinným priebehom, `_submit`,
@@ -84,11 +111,33 @@ na `notified` cez toho istého zapisovateľa.
   pokus úlohy pre svoje vlákno a poskytovateľa. `uncertain` sa zmení na `unknown_result`
   a `answered` na `done` s odtlačkom SHA-256 odpovede ako dôkazom.
 
+## Zlyhanie zrkadla prvého plánu
+
+Spúšťače nad `owner_migration_attempt` patria staršiemu zapisovateľovi onboardingu, preto
+zrkadlo nesmie zrušiť jeho zápis. Volajú `task_plan_mirror_guarded`: nastaví savepoint, spustí
+zrkadlo a pri akejkoľvek chybe vráti len zmeny zrkadla po savepoint a pridá jeden riadok do
+`task_mirror_failure`. Cesta zo spúšťača neobsahuje `START TRANSACTION`, `COMMIT` ani
+`ROLLBACK`. MariaDB savepoint v spúšťači povoľuje.
+
+`task_plan_reconcile` (rola `nexus_task_core`, `CoreTasks.reconcile_plans`) dorovná chýbajúce
+a zaostalé zrkadlá podľa posledného pokusu pre každé vlákno a poskytovateľa, každý plán
+v samostatnej transakcii, a vráti počet opravených. To isté dorovnanie spustí aj koniec
+`task_book_import_m3()`. Plán, ktorý zlyhá znova, sa znova zapíše a ostatné pokračujú.
+
 ## Aktualizácia
 
 `task-book.sql` len pridáva tabuľky, procedúry a spúšťače. Na inštalácii s dátami m3 nechá
-tabuľky m3 bez zmeny a raz prenesie každú zadržanú tieňovú úlohu ako `waiting_human` a posledný
-pokus prvého plánu pre každé vlákno a poskytovateľa. Tieňové procedúry m3 fungujú ďalej.
+tabuľky m3 bez zmeny a raz prenesie každú tieňovú úlohu so správou a posledný pokus prvého
+plánu pre každé vlákno a poskytovateľa. Tieňové procedúry m3 fungujú ďalej.
+
+- Tieňová úloha: `reported` → `done`, `effect_started` a `uncertain` → `unknown_result`,
+  ostatné → `waiting_human`.
+- Pri správe s pomenovanými adresátmi vznikne jedna úloha pre každého poskytovateľa (kľúč
+  `import:m3:<id>:<provider_id>`, `recipient_provider_id`). Prenájom len cez vlákno nikdy
+  nepreukázal doručenie takému poskytovateľovi, preto sa `reported` prenesie ako
+  `waiting_human` so zachovaným `evidence_ref` a rozhodne vlastník.
+- Plán, ktorého živé zrkadlo zlyhalo, sa neprenáša importom. Dorovnanie vyššie ho založí ako
+  bežnú úlohu.
 
 ## Skúšky
 
@@ -96,5 +145,6 @@ pokus prvého plánu pre každé vlákno a poskytovateľa. Tieňové procedúry 
 task-book-upgrade` spustia `tools/test_task_book.py` nad súkromnou MariaDB, ktorá vznikne
 z poradia SQL inštalátora. Overia každý riadok prechodov, odmietnutý prechod pre každý stav,
 idempotenciu, súbežné prevzatie, prenájmy, dôkaz a kontrolu, návrat transakcie, odstup
-odosielača, tok od správy po `done` aj s právami, prvý plán, cykly závislostí, reťaz hashov
-a aktualizáciu.
+odosielača, tok od správy po `done` aj s právami, pomenovaných adresátov (obe formy, vlastník
+aj jadro, jeden aj dvaja adresáti, opakovanie), prvý plán a vynútené zlyhanie zrkadla s jeho
+dorovnaním, cykly závislostí, reťaz hashov a aktualizáciu s adresovanou tieňovou úlohou.
