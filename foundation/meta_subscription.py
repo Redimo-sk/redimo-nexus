@@ -35,7 +35,7 @@ def paid_allowance(report):
             and type(observed) is int and -30 <= time.time() - observed / 1000 <= 300)
 
 
-def _allowance_time(home, env):
+def _allowance_report(home, env):
     if not muse._isolated_config(env, home):
         return None
     result = subprocess.run([str(muse.meta_native.BINARY), "usage", "--json"], cwd=home, env=env,
@@ -45,25 +45,47 @@ def _allowance_time(home, env):
         return None
     report = json.loads(result.stdout)
     if paid_allowance(report):
-        return report["allowance"]["asOfMs"] // 1000
+        return report["allowance"]
     return None
 
 
 def evidence(home, env):
-    return _allowance_time(home, env) is not None
+    return _allowance_report(home, env) is not None
 
 
 def read_subscription_allowance():
-    """Provider-reported observation time of a verified active paid tier."""
+    """Minimized native measurements, without account, plan or other billing metadata."""
     if not _slot.lock.acquire(blocking=False):
         return None
     try:
         if not _account or not muse.available():
             return None
         home = _home.name
-        return _allowance_time(home, muse.environment(home, home))
+        allowance = _allowance_report(home, muse.environment(home, home))
+        if allowance is None:
+            return None
+        return subscription_windows(allowance)
     finally:
         _slot.lock.release()
+
+
+def subscription_windows(allowance):
+    windows = []
+    observed_ms = allowance["asOfMs"]
+    for key, minutes in (("window", 300), ("weekly", 10080)):
+        item = allowance.get(key)
+        if not isinstance(item, dict):
+            continue
+        duration = item.get("windowDurationMins")
+        if duration is not None and (type(duration) is not int or duration != minutes):
+            continue
+        used, reset = item.get("usedPercent"), item.get("resetsAtMs")
+        if type(used) is not int or used < 0:
+            continue
+        if type(reset) is not int or not observed_ms < reset <= observed_ms + minutes * 60000:
+            continue
+        windows.append({"window_minutes": minutes, "used_percent": used, "resets_at": reset // 1000})
+    return {"observed_at_ms": observed_ms, "windows": windows}
 
 
 def _clear(state):

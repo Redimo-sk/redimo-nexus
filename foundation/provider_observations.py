@@ -51,7 +51,8 @@ def collect(provider_key, mode, *, seat_id=None, connection_generation=None):
         else:
             observed = meta_subscription.read_subscription_allowance()
             if observed is not None:
-                result.update(status="observed", observed_at=observed)
+                result.update(status="observed", observed_at=observed["observed_at_ms"] // 1000,
+                              observed_at_ms=observed["observed_at_ms"], windows=observed["windows"])
     except (OSError, EOFError, ValueError, RuntimeError, subprocess.SubprocessError):
         pass
     return result

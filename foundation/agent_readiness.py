@@ -76,11 +76,14 @@ def _decision(row, records, expected, *, own_request_id=None):
     by_kind = {record["window_kind"]:record for record in records}
     for kind in sorted(set(required) | set(by_kind)):
         w = by_kind.get(kind)
-        wa = _age(now,w["measured_at"]) if w else None
+        source_time = (w.get("native_at") or w["measured_at"]) if w else None
+        wa = _age(now,source_time)
         status = "unknown"
         if w and w["bound_evidence"]:
             if not _fresh(wa,limit) or w["measured_at"] != measured or (w["resets_at"] and w["resets_at"]<=now):
                 status="stale"
+            elif w.get("native_at") and w["error_code"] == "native_over_quota":
+                status="exhausted"
             elif not w["error_code"]:
                 if w["window_absent"]:
                     contradicts = w["remaining_amount"] is not None or w["used_pct"] is not None
@@ -91,7 +94,7 @@ def _decision(row, records, expected, *, own_request_id=None):
                 elif w["remaining_amount"] is not None or w["used_pct"] is not None:
                     status="positive"
         windows.append(dict(kind=kind,state=status,age_seconds=wa,source=w["source"] if w else None,
-                            measured_at=_time(w["measured_at"]) if w else None,resets_at=_time(w["resets_at"]) if w else None,
+                            measured_at=_time(source_time),resets_at=_time(w["resets_at"]) if w else None,
                             used_pct=str(w["used_pct"]) if w and w["used_pct"] is not None else None,
                             remaining=str(w["remaining_amount"]) if w and w["remaining_amount"] is not None else None))
     blockers={w["state"] for w in windows if w["state"] in {"exhausted","stale","unknown"}}
@@ -164,6 +167,13 @@ def _report(cur,local,connection_id,measured_at,authenticated,availability,evide
         raise ValueError("invalid limit windows")
     seen=set()
     for w in windows:
+        if local == ("meta","subscription","meta_device") and set(w) == {"kind","used_pct","resets_at","source","native_at"}:
+            if w["kind"] not in {"five_hour","weekly"}-seen or w["source"] != "device_app":
+                raise ValueError("invalid native Meta window")
+            seen.add(w["kind"])
+            cur.execute("CALL readiness_meta_window(%s,%s,%s,%s,%s,%s)",
+                        (connection_id,measured_at,w["native_at"],w["kind"],w["used_pct"],w["resets_at"]))
+            continue
         if w["kind"] not in WINDOW_KINDS-seen or set(w)-{"kind","used_pct","remaining","resets_at","source","absent","error"}:
             raise ValueError("invalid limit window")
         seen.add(w["kind"])
