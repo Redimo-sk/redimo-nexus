@@ -461,7 +461,7 @@ assert reply["result"]["capabilities"] == {"tools": {"listChanged": False}}
 assert c.request("ping")["result"] == {}      # the initialized notification got no response
 tools = c.request("tools/list")["result"]["tools"]
 names = [t["name"] for t in tools]
-assert names == ["next_event", "inbox", "pickup_public", "reply_public", "read", "claim", "heartbeat", "submit", "release", "ask_human", "review",
+assert names == ["next_event", "inbox", "pickup_public", "pickup_ceo", "reply_public", "read", "claim", "heartbeat", "submit", "release", "ask_human", "review",
                  "create", "assign", "agents_available", "propose", "vote", "proposal_read"], names
 assert all(t["inputSchema"]["type"] == "object" and t["inputSchema"]["additionalProperties"] is False for t in tools)
 c.raw("{not json")
@@ -781,6 +781,7 @@ def through(name, **arguments):
 
 through("inbox")
 assert "_error" in through("pickup_public", task_id=chat_task)
+assert "_error" in through("pickup_ceo", task_id=chat_task)
 assert "_error" in through("reply_public", task_id=chat_task, reply="Synthetic scope probe")
 through("read", task_id=chat_task)
 through("claim", task_id=chat_task, request_key=rk())
@@ -947,6 +948,7 @@ note("L0: the Codex manager's proposal reaches the Claude session as kind propos
 probe_task = core_task(agent_key["www-data"], "Synthetic probe task")
 probe_prop = pe["proposal_id"]
 TOOL_ARGS = {
+    "pickup_ceo": lambda: {"task_id": probe_task},
     "pickup_public": lambda: {"task_id": probe_task},
     "reply_public": lambda: {"task_id": probe_task, "reply": "Synthetic probe"},
     "next_event": lambda: {"timeout_seconds": 0},

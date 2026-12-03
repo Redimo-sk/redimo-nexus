@@ -3,6 +3,7 @@
 # Verify the registered delta, then replay it without modifying prior classifications.
 : "${CLASS_GENERATOR:?supply the K3 generator}"
 [[ "$registry_units" = 55 ]]
+[[ $(sha256sum "$D/pkg/first-terminal-address.sql" | cut -d " " -f 1) == 31f329fda3152846c53c115dca5d80554b7388fc8f9e1c6c1b94c6695abddab4 ]]
 src=tools/pending-migrations/team-data-class.sql.in
 python3 -IB tools/gen_team_data_class.py "$CLASS_GENERATOR" "$D/db.sock" "$D/generated.sql.in"
 cmp "$src" "$D/generated.sql.in"

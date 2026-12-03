@@ -136,7 +136,7 @@ def check_status(sock,thread,message,task,cid,state):
     assert rows==expected,(rows,expected)
 
 
-def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False):
+def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False,ceo_text=None):
     import json
     import select
     # Keep isolated Python mode, even when the real Ubuntu dependency is in a test prefix.
@@ -161,6 +161,12 @@ def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False):
         exchange(None,"notifications/initialized",{})
         names=[x["name"] for x in exchange(2,"tools/list",{})["tools"]]
         assert "pickup_public" in names
+        if ceo_text:
+            args={"name":"pickup_ceo","arguments":{"task_id":tid}}
+            row=exchange(3,"tools/call",args)["structuredContent"]
+            assert row=={"task_id":tid,"safe_text":ceo_text,"safe_sha256":hashlib.sha256(ceo_text.encode()).hexdigest()}
+            assert exchange(4,"tools/call",args)["isError"]
+            return
         result=exchange(3,"tools/call",{"name":"pickup_public","arguments":{"task_id":tid}})
         assert not result.get("isError"),result.get("content")
         row=result["structuredContent"]
@@ -460,6 +466,26 @@ def scenario(local,socket,env,private,codex,provider):
         private_task=task(private_msg)
         assert local("bin",issue(private_msg,hashlib.sha256(b"Synthetic private note").hexdigest()),False).returncode
         assert local("daemon",f"CALL agent_public_pickup('{lease}',{private_task})",False).returncode
+        if os.environ.get("NEXUS_QA_CEO_DLP"):
+            from test_ceo_dlp import verify
+            install("foundation/first-terminal-address.sql")
+            install("tools/pending-migrations/ceo-text-dlp.sql")
+            local("root",f"""UPDATE project_member SET source='owner-manager-assignment',source_ref='{cid}',
+               created_by='owner-console',owner_person_id=(SELECT owner_person_id FROM project WHERE id={project})
+               WHERE agent_id={aid} AND project_id={project}""")
+            assert local("daemon",f"CALL mcp_terminal_confirm_offer('{cid}',{personal_thread},{epoch},{project},'{account_pin}')").stdout.strip()=="1"
+            local("root","GRANT EXECUTE ON PROCEDURE nexus.dlp_assess_ceo_text TO bin@localhost,daemon@localhost")
+            local("root","GRANT EXECUTE ON PROCEDURE nexus.agent_pickup_ceo_text TO daemon@localhost,bin@localhost")
+            for recipients in ("""'["claude"]'""","""'["claude","codex","grok"]'"""):
+                mid=int(local("nobody",f"""SET SESSION timestamp=DEFAULT;CALL owner_post_addressed({thread},UUID(),
+                    'Synthetic source annotation and public planning note','[]',{recipients},{recipients})""").stdout)
+                tid=task(mid)
+                verify(local,scalar,project,cid,lease,thread,mid,tid,socket,env,
+                    lambda text:mcp_pickup(server,socket,env,tid,lease,personal_thread,cid,epoch,ceo_text=text))
+            # Restore the historical membership for the independent API-upgrade scenario below.
+            local("root",f"""UPDATE project_member SET source='fixture',source_ref=NULL,created_by='fixture',owner_person_id=NULL
+               WHERE agent_id={aid} AND project_id={project} AND source='owner-manager-assignment' AND source_ref='{cid}'""")
+            print("PASS DLP-pinned CEO text, one and three recipients, personal owner HTTP approval and single safe-output MCP collection")
         main_msg=message(brief)
         local("bin",issue(main_msg,digest))
         main_task=task(main_msg)
@@ -541,6 +567,8 @@ def scenario(local,socket,env,private,codex,provider):
         thread=project_thread
         print("PASS Claude reply through MCP for three recipients and one recipient, owner HTTP, replay, concurrent conflict, actor and project isolation")
         print("PASS first-chat exact public pickup, one collection; missing or issued lease, foreign login, superseded lease and changed assignment refused; no generic first-chat read and zero provider sends")
+        if os.environ.get("NEXUS_QA_CEO_DLP") == "focused":
+            return  # End of the optional DLP and public first-chat scenario, before legacy API upgrade fixtures.
     second=message(brief)
     local("bin",issue(second,digest))
     second_task=task(second)

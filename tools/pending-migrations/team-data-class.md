@@ -1,6 +1,6 @@
 # K3 team metadata classification delta
 
-This unnumbered expansion follows the 51-unit registry at 96e5f388 and the project-confirmation table in the accepted 0052 SQL (67da1d06c617c3015872a5a7c50c47dced914496e01b7ac7c252a2ce7381662f). It inserts catalogue metadata for 15 base tables. Table defaults and 29 explicit column classifications cover exactly the 79 column names reviewed. No application rows, provider permissions, disclosures, retention jobs or export policies are changed.
+This unnumbered expansion follows the 51-unit registry at 96e5f388 and the project-confirmation table in the accepted 0052 SQL (31f329fda3152846c53c115dca5d80554b7388fc8f9e1c6c1b94c6695abddab4). It inserts catalogue metadata for 15 base tables. Table defaults and 29 explicit column classifications cover exactly the 79 column names reviewed. No application rows, provider permissions, disclosures, retention jobs or export policies are changed.
 
 The generator uses the table/default and first-match column rules of tools/gen_data_class.py at 8e86ea8, SHA-256 5ad7a8cffd678a26d9e95d2b6d85839164839b15c648ea1c8e3d8267ee42cf6c. Its only database input is the table and column catalogue. The old 0039 SQL and release manifest retain their original bytes.
 

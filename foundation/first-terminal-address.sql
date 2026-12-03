@@ -149,7 +149,7 @@ BEGIN
      AND m.aid=CAST(JSON_VALUE(e.payload_json,'$.agent') AS UNSIGNED) AND m.pid=ch.recipient_provider_id AND m.owner_person_id=own))
    THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='first_team_identity_changed'; END IF;
    IF goal IS NULL THEN
-     CALL task_create_row(prefix_key,t,NULL,'PripraviÄ‚â€žĂ„â€¦Ä‚â€žĂ˘â‚¬Ĺľ spoloĂ„â€šĂ˘â‚¬ĹľĂ„Ä…Ă‚Â¤nÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąÄąÄ„ plÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡n migrÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡cie',NULL,'owner','owner',NULL,'D3',FALSE,FALSE,'P2',goal,exists_before);
+     CALL task_create_row(prefix_key,t,NULL,'Pripraviť spoločný plán migrácie',NULL,'owner','owner',NULL,'D3',FALSE,FALSE,'P2',goal,exists_before);
      CALL task_append_event(goal,'team_goal_prepared',NULL,'new','owner','owner',NULL,prefix_key,
        JSON_OBJECT('roster_revision',roster_rev,'handbook_revision',handbook,'brief_digest',brief),ev);
      SET pos=1,prev_step=NULL;
@@ -159,7 +159,7 @@ BEGIN
        WHERE m.start_revision=start_rev AND m.position=pos AND m.owner_person_id=own LOCK IN SHARE MODE;
        IF aid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='first_team_identity_missing'; END IF;
        SET k=CONCAT(prefix_key,':step:',pos);
-       CALL task_create_row(k,t,NULL,CONCAT('Krok ',pos,' Ă„â€šĂ˘â‚¬ĹˇÄ‚â€šĂ‚Â· ',pname),NULL,'owner','owner',NULL,'D3',FALSE,FALSE,'P2',step_id,exists_before);
+       CALL task_create_row(k,t,NULL,CONCAT('Krok ',pos,' · ',pname),NULL,'owner','owner',NULL,'D3',FALSE,FALSE,'P2',step_id,exists_before);
        IF exists_before THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='first_team_graph_conflict'; END IF;
        UPDATE task SET parent_task_id=goal,recipient_provider_id=pid WHERE id=step_id;
        CALL task_append_event(step_id,'team_step_prepared',NULL,'new','owner','owner',NULL,k,JSON_OBJECT('position',pos,'agent',aid,'provider',pid),ev);
@@ -168,7 +168,7 @@ BEGIN
        SET prev_step=step_id,pos=pos+1;
      END WHILE;
      SET k=CONCAT(prefix_key,':result');
-     CALL task_create_row(k,t,NULL,'SpoloĂ„â€šĂ˘â‚¬ĹľĂ„Ä…Ă‚Â¤nÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąÄąÄ„ vÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąÄąÄ„sledok plÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡nu migrÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡cie',NULL,'owner','owner',NULL,'D3',TRUE,FALSE,'P2',result_id,exists_before);
+     CALL task_create_row(k,t,NULL,'Spoločný výsledok plánu migrácie',NULL,'owner','owner',NULL,'D3',TRUE,FALSE,'P2',result_id,exists_before);
      IF exists_before THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='first_team_graph_conflict'; END IF;
      UPDATE task SET parent_task_id=goal WHERE id=result_id;
      INSERT INTO task_dependency(task_id,depends_on_task_id,kind,created_at) VALUES(result_id,prev_step,'hard',task_now()),(goal,result_id,'hard',task_now());
