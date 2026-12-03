@@ -19,6 +19,12 @@ Skúška vytvorí vlastné menné priestory procesov, siete a pripojených súbo
 
 Časy sú meraním jedného lokálneho behu. Voľba počtu uzlov vo webovom sprievodcovi eviduje plán. Táto skúška zapína Galeru výlučne vo svojom dočasnom prostredí. Aplikácia v distribúcii používa lokálny soket. Pred podporou prevádzkového profilu treba overiť výber zdravého zapisujúceho uzla a jediného vykonávateľa externých úkonov s ochranou pred dvojitým vykonaním, obnovu po strate väčšiny, chránený prenos medzi zariadeniami, samostatné identity a dostupnosť trezoru, súborov a indexu. Potvrdená replikácia správy nedokazuje prevzatie úlohy poskytovateľom. Obnovu staršieho stavu dokladá [samostatná skúška obnovy databázy](SINGLE-NODE-UPGRADE.sk.md).
 
+## Dva databázové uzly a svedok
+
+So systémovým balíkom Ubuntu `galera-arbitrator-4` spusti samostatnú skúšku `sudo python3 -B tools/test_galera_quorum.py --witness`. Dve databázy si najprv odovzdajú skúšobný riadok. Po náhlom výpadku jednej databázy druhá so svedkom prijme ďalší zápis. Po strate aj svedka ho zostávajúca databáza odmietne chybou 1047. Svedok má hlas, údaje neuchováva.
+
+Galera v tejto zostave hlási troch členov. Brána prvého plánu preto kontroluje aj tri odlišné ohlásené SQL adresy. V kvalifikovanej konfigurácii má každý databázový uzol explicitnú vlastnú `wsrep_node_incoming_address` s portom. Chýbajúca adresa svedka, neurčitý údaj či opakovaná adresa ponechá odoslanie plánu pozastavené. Počet hlasov ani počet SQL adries nepotvrdzuje samostatné zariadenia, replikáciu súborov či prevzatie práce po výpadku. Upozornenie v sprievodcovi sa riadi osobitnou evidenciou overených uzlov.
+
 ## Prvé zadanie pre Mistral
 
 Na čerstvom trojuzlovom klastri môže vlastník potvrdiť presný verejný plán migrácie pre metódu Mistral Agents CLI cez API. Aplikácia pri zadávaní aj tesne pred volaním vyžaduje trojčlennú primárnu skupinu, synchronizovaný miestny uzol, zapnutú replikáciu, trvalý zápis pri potvrdení transakcie a zapnutú ochranu kvóra. Ostatné spôsoby odoslania zostávajú v režime Galera zablokované.

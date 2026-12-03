@@ -37,7 +37,10 @@ function Start-NexusExisting($Values,[switch]$IssueCode) {
     }
     $worker=[PowerShell]::Create()
     try {
-        [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Start-NexusPersonalConsole.ps1'))
+        [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
+        [void]$worker.AddParameter('NoBrowser',$true)
+        [void]$worker.AddParameter('Personal',$true)
+        [void]$worker.AddParameter('Graphical',$true)
         foreach ($key in 'Server','Owner','HostFingerprint') {[void]$worker.AddParameter($key,$Values[$key])}
         [void]$worker.AddParameter('Admin',$Values.Owner)
         [void]$worker.AddParameter('Reopen',$true)
@@ -192,7 +195,7 @@ function Show-NexusInstaller([switch]$ExistingMode) {
             $state.PendingRoute=$route
             $state.ReturnType='profile'
             $action.Enabled=$false;$reopen.Enabled=$false;$code.Enabled=$false;$card.Enabled=$false
-            $status.Text='V osobnom termináli potvrď SSH a overenie aktuálnej adresy cez sudo.'
+            $status.Text='V prihlasovacom okne Windows skontroluj účet a server Ubuntu. Po overení sa otvorí tvoj Nexus.'
         } catch {$status.Text=$_.Exception.Message}
     })
     $code.Add_Click({
@@ -201,7 +204,7 @@ function Show-NexusInstaller([switch]$ExistingMode) {
             $state.Job=Start-NexusExisting $state.ReturnRoute -IssueCode
             $state.ReturnType='code'
             $action.Enabled=$false;$reopen.Enabled=$false;$code.Enabled=$false;$card.Enabled=$false
-            $status.Text='V termináli OpenSSH sa prihlás osobne ako vlastník.'
+            $status.Text='Prihlás sa svojím účtom Ubuntu. Server zobrazí krátkodobý kód v súkromnom okne.'
         } catch {$status.Text=$_.Exception.Message}
     })
     if ($ExistingMode) {
@@ -245,8 +248,8 @@ function Show-NexusInstaller([switch]$ExistingMode) {
                 } else {
                     $job=$state.Job
                     try {$result=@($job.Worker.EndInvoke($job.Pending))} finally {$job.Worker.Dispose()}
-                    if ($result.Count -ne 1 -or $result[0] -cne 'personal-code-on-terminal') {throw 'Vydanie kódu sa nepotvrdilo.'}
-                    $status.Text='Osobný kód vydal server do terminálu. Dokonči prihlásenie v prehliadači.'
+                    if ($result.Count -ne 1 -or $result[0] -cne 'personal-code-shown') {throw 'Vydanie kódu sa nepotvrdilo.'}
+                    $status.Text='Kód bol zobrazený v súkromnom okne. Párovanie dokonči v otvorenej karte Nexusu.'
                 }
             } catch {
                 $status.Text=if ($state.ReturnType -eq 'code') {'Server nepotvrdil vydanie kódu. Over vlastníka, sieť a osobnú SSH reláciu.'} else {$_.Exception.Message}

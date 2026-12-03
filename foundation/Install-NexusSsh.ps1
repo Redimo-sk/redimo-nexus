@@ -156,7 +156,8 @@ os.execv(exe, [exe, "-IB", slot + "/approve-first-device.py", "--request-id", ri
     }
     if ($Reopen) {
         . (Join-Path $PSScriptRoot 'NexusExistingSsh.ps1')
-        $receipt=@(Invoke-NexusPersonalReturn)
+        if ($Graphical) {$receipt=@(Invoke-NexusGraphicalReturn)}
+        else {$receipt=@(Invoke-NexusPersonalReturn)}
         if ($IssueCode) {Write-Output $receipt[0];return}
     } else {$receipt=@(Invoke-NexusPersonalInstall)}
     if ($CheckOnly) {Write-Output 'Personal SSH access, host verification and sudo confirmed.';return}

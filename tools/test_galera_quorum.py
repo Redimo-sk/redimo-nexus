@@ -31,7 +31,8 @@ class Node:
     def __init__(self, root, number):
         self.home = root / str(number)
         self.home.mkdir()
-        self.addr = f"127.0.0.{number}"
+        self.addr = "127.0.0.1"
+        self.sql_port = 33060 + number
         self.port = 4600 + number
         self.sock = self.home / "db.sock"
         self.process = None
@@ -45,7 +46,7 @@ pid-file={self.home}/db.pid
 log-error={self.home}/db.log
 lc-messages-dir={B}/share/mysql
 bind-address={self.addr}
-port={33060 + number}
+port={self.sql_port}
 skip-name-resolve
 innodb-buffer-pool-size=64M
 innodb-autoinc-lock-mode=2
@@ -56,6 +57,7 @@ wsrep-provider={root}/galera.so
 wsrep-cluster-name=nexus-disposable
 wsrep-cluster-address=gcomm://127.0.0.1:4601
 wsrep-node-name=test-{number}
+wsrep-node-incoming-address={self.addr}:{self.sql_port}
 wsrep-node-address={self.addr}:{self.port}
 wsrep-provider-options=gmcast.listen_addr=tcp://{self.addr}:{self.port};ist.recv_addr={self.addr}:{4700 + number};gcache.size=16M
 wsrep-sst-method=rsync
@@ -122,12 +124,55 @@ wsrep-sst-receive-address={self.addr}:{4800 + number}
         )
 
 
-def test(root):
+def witness_trial(root, a, b):
+    """Count database copies separately from arbitration votes."""
+    garbd = os.environ.get("GARBD", "garbd")
+    with (root / "arbitrator.log").open("wb") as log:
+        proc = subprocess.Popen([garbd, "--group", "nexus-disposable",
+            "--address", "gcomm://127.0.0.1:4601", "--options",
+            "gmcast.listen_addr=tcp://127.0.0.1:4604"],
+            cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            a.wait(3)
+            b.wait(3)
+            addresses = a.sql("SHOW GLOBAL STATUS LIKE 'wsrep_incoming_addresses'").stdout.strip().split("\t")[1]
+            assert set(addresses.split(",")) == {"", *(f"{node.addr}:{node.sql_port}" for node in (a, b))}
+            sys.path.insert(0, str(FOUNDATION))
+            sys.path.insert(0, str(B / "lib/python3/dist-packages"))
+            import pymysql
+            from agent_dispatch import ClusterDispatchUnavailable, first_plan_cluster
+            with pymysql.connect(unix_socket=str(a.sock),user="root",cursorclass=pymysql.cursors.DictCursor) as db:
+                with db.cursor() as cur:
+                    try:
+                        first_plan_cluster(cur,"mistral","api","mistral_agents_api")
+                    except ClusterDispatchUnavailable:
+                        pass
+                    else:
+                        raise AssertionError("witness qualified as a third database")
+            print("Two SQL endpoints, three votes: first-plan admission refused.", flush=True)
+            a.sql("CREATE DATABASE trial; CREATE TABLE trial.records(id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO trial.records VALUES (1)")
+            assert b.sql("SET SESSION wsrep_sync_wait=1; SELECT id FROM trial.records").stdout.strip()=="1"
+            b.stop(crash=True)
+            a.wait(2)
+            a.sql("INSERT INTO trial.records VALUES (2)")
+            print("Two database copies plus witness: surviving database and witness committed a new row.", flush=True)
+            proc.kill()
+            proc.wait(timeout=10)
+            a.wait(1, False)
+            denied = a.sql("INSERT INTO trial.records VALUES (3)", False)
+            assert denied.returncode and "1047" in denied.stderr
+            print("Lone database after witness failure: write fenced with 1047.", flush=True)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+
+
+def test(root, witness=False):
     root.chmod(0o711)
     shutil.copyfile(PROVIDER, root / "galera.so")
     (root / "galera.so").chmod(0o644)
-    nodes = [Node(root, i) for i in (1, 2, 3)]
-    a, b, c = nodes
+    nodes = [Node(root, i) for i in ((1, 2) if witness else (1, 2, 3))]
     clean = root / "template"
     run(
         B / "bin/mariadb-install-db",
@@ -147,6 +192,10 @@ def test(root):
         for i, n in enumerate(nodes, 1):
             n.start(i == 1)
             n.wait(i)
+        if witness:
+            witness_trial(root, *nodes)
+            return
+        a, b, c = nodes
         for n in nodes:
             n.wait(3)
         pkg = root / "package"
@@ -203,6 +252,14 @@ def test(root):
                  CALL owner_change_setup_roster(UUID(),3,'managers','1',JSON_ARRAY('mistral'));
                  CALL owner_change_setup(UUID(),4,'nodes','3');
                  CALL owner_change_setup(UUID(),5,'path','migration');""")
+        for n in nodes:
+            status = n.sql("""SET SESSION wsrep_sync_wait=1;
+                SELECT nodes_target, verified_nodes IS NULL,
+                    (SELECT status FROM nexus.owner_console_notifications
+                     WHERE notification_type='single-node' AND module_key='nexus-topology')
+                FROM nexus.owner_console_setup""")
+            assert status.stdout.strip() == "3\t1\tactive"
+        print("Three actual DB members and target=3: independent topology evidence absent, single-node warning active.", flush=True)
         # The synthetic owner records a provider-specific policy for an API whose
         # exact numeric credit is unpublished. The normal fresh model-ack gate still applies.
         a.sql("""USE nexus; CALL readiness_bind_selected_managers();
@@ -394,7 +451,9 @@ def test(root):
 if __name__ == "__main__":
     if os.getuid() != 0 or not PROVIDER.is_file():
         raise SystemExit("Use root on disposable Ubuntu with galera-4 installed.")
-    if sys.argv[1:] != ["--inside"]:
+    if sys.argv[1:] not in ([], ['--witness'], ['--inside'], ['--inside', '--witness']):
+        raise SystemExit('usage: test_galera_quorum.py [--witness]')
+    if '--inside' not in sys.argv:
         os.execv(
             "/usr/bin/unshare",
             [
@@ -408,7 +467,7 @@ if __name__ == "__main__":
                 sys.executable,
                 "-B",
                 str(Path(__file__).resolve()),
-                "--inside",
+                "--inside", *sys.argv[1:],
             ],
         )
     if {n for _, n in socket.if_nameindex()} != {"lo"} or os.getpid() != 1:
@@ -416,7 +475,7 @@ if __name__ == "__main__":
     run("mount", "--make-rprivate", "/")
     run("ip", "link", "set", "lo", "up")
     os.environ["PATH"] = str(B / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
-    os.environ["LD_LIBRARY_PATH"] = str(B / "lib/x86_64-linux-gnu")
+    os.environ["LD_LIBRARY_PATH"] = str(B / "lib/x86_64-linux-gnu") + ":" + os.environ.get("LD_LIBRARY_PATH", "/usr/lib")
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         # Match the installer's system account solely inside this mount namespace.
@@ -429,4 +488,4 @@ if __name__ == "__main__":
             row.startswith("nexus-update:") for row in Path("/etc/passwd").read_text().splitlines()
         ):
             run("mount", "--bind", pw, "/etc/passwd")
-        test(root)
+        test(root, "--witness" in sys.argv)

@@ -79,8 +79,17 @@ def first_plan_cluster(cur, provider, mode, method):
     if cur.fetchone() != {"replicated": 1, "desynced": 0, "durable": 1, "quorum": 1, "split_guard": 1}:
         raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
     cur.execute("""SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_cluster_status','wsrep_connected',
-                'wsrep_ready','wsrep_provider_name','wsrep_local_state_comment','wsrep_cluster_size','wsrep_cluster_state_uuid')""")
+                'wsrep_ready','wsrep_provider_name','wsrep_local_state_comment','wsrep_cluster_size','wsrep_cluster_state_uuid','wsrep_incoming_addresses')""")
     observed = {row["Variable_name"].lower(): row["Value"] for row in cur.fetchall()}
+    # garbd has a vote and contributes to cluster_size, but advertises no SQL endpoint.
+    members = [part.strip().lower() for part in str(observed.get("wsrep_incoming_addresses") or "").split(",")]
+    if len(members) != 3 or len(set(members)) != 3:
+        raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
+    for member in members:
+        host, _, port = member.rpartition(":")
+        if (not host or host == "auto" or not port.isascii() or not port.isdecimal()
+                or len(port) > 5 or not 1 <= int(port) <= 65535):
+            raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
     if (observed.get("wsrep_provider_name") != "Galera" or observed.get("wsrep_cluster_status") != "Primary" or observed.get("wsrep_connected") != "ON"
             or observed.get("wsrep_ready") != "ON" or observed.get("wsrep_local_state_comment") != "Synced"
             or observed.get("wsrep_cluster_size") != "3"):

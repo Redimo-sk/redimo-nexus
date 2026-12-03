@@ -36,6 +36,9 @@ async function test(){
     const ctx=await browser.newContext();
     await ctx.addInitScript(()=>Object.defineProperty(window,'indexedDB',{get(){throw Error('disabled');}}));
     const tab=await ctx.newPage();
+    const legacy=process.env.NEXUS_C06_FRONTEND==='1';
+    let serveLegacy=legacy;
+    const gitShow=require('node:util').promisify(require('node:child_process').execFile);
     let enrolls=0,resumes=0;
     await ctx.route('**/*',async r=>{
       const req=r.request(),url=new URL(req.url());
@@ -51,7 +54,7 @@ async function test(){
         assert.equal(req.headers().cookie,undefined);
         assert.equal(req.headers().referer,undefined);
       }
-      if(p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding'].includes(p)){
+      if((legacy && p==='/change') || p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding'].includes(p)){
         const headers={};
         for(const n of ['content-type','x-nexus-key'])if(req.headers()[n])headers[n]=req.headers()[n];
         const res=await call({method:req.method(),path:p,body:req.postData(),headers});
@@ -62,7 +65,10 @@ async function test(){
       }
       const filename=p==='/'?'index.html':p.substring(1);
       if(!/^[a-zA-Z0-9._-]+$/.test(filename))return r.fulfill({status:404,body:''});
-      try{return await r.fulfill({body:await fs.readFile(path.join(root,filename)),contentType:mime[path.extname(filename)]||'application/octet-stream'});}
+      try{
+        const body=serveLegacy?(await gitShow('git',['show','c06b8885bf819fee1d4576ecfbf295890de3912f:foundation/'+filename],
+            {cwd:root,encoding:'buffer',maxBuffer:12*1024*1024,windowsHide:true})).stdout:await fs.readFile(path.join(root,filename));
+        return await r.fulfill({body,contentType:mime[path.extname(filename)]||'application/octet-stream'});}
       catch{return r.fulfill({status:404,body:''});}
     });
     if(process.env.NEXUS_FIRST_CARD_TEST==='1'){
@@ -91,6 +97,41 @@ async function test(){
     }
     await tab.goto(origin);
     const stamp=await tab.evaluate(()=>performance.timeOrigin);
+    if(legacy){
+      assert(fixture.legacy_service,"provide verified c06 release archive to the isolated Ubuntu fixture");
+      const pair=async code=>{
+        await tab.locator('#pair-proof').fill(code);
+        await tab.locator('#browser-pair-form button').click();
+      };
+      await pair(fixture.code);
+      await tab.locator('#risk-accept').click();
+      await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
+      const readConsent=()=>tab.evaluate(async()=>{const r=await request('/consent');return [r.version,r.sequence,r.accepted];});
+      const consent=await readConsent();
+      const draft=tab.locator('#content textarea').first();
+      const saved='Synthetic persisted before cutover';
+      await draft.fill(saved);
+      const ack=tab.waitForResponse(r=>r.url().endsWith('/change') && r.status()===200);
+      await draft.locator('xpath=ancestor::form').getByRole('button',{name:'Odoslať správu'}).click();await ack;
+      await tab.locator('#content').getByText(saved,{exact:true}).first().waitFor();
+      await draft.fill('Synthetic unsent before cutover');
+      serveLegacy=false;
+      const nextOwner=await call({command:'cutover-with-synthetic-owner-code'});
+      assert.equal((await call({method:'GET',path:'/state',headers:{},body:null})).status,403);
+      await tab.evaluate(()=>window.dispatchEvent(new Event('focus')));
+      await tab.locator('#browser-pair-form').waitFor();
+      assert.notEqual(await tab.evaluate(()=>performance.timeOrigin),stamp);
+      await pair(fixture.code);
+      await tab.getByText('Kód je neplatný alebo už použitý. Zadaj nový kód.',{exact:true}).waitFor();
+      await pair(nextOwner.code);
+      await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
+      assert.deepEqual(await readConsent(),consent);
+      await tab.locator('#content').getByText(saved,{exact:true}).first().waitFor();
+      assert.equal(await draft.inputValue(),'');
+      console.log('PASS c06 loaded document to candidate in same Chrome tab: new document, old code and anonymous denied, '+
+        'fresh personal pairing, original consent sequence and committed chat preserved, unsent draft not recoverable.');
+      return;
+    }
     const remember=tab.getByRole('checkbox',{name:/Povoliť návrat po reštarte/});
     await remember.check();await tab.locator('#pair-proof').fill(fixture.code);
     await tab.locator('#browser-pair-form button').click();

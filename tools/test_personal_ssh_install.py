@@ -63,7 +63,7 @@ def cancelled_transfers(jail):
             assert not folder.exists()
 
 
-def linux(shared, sshd, db_prefix, prepare=None):
+def linux(shared, sshd, db_prefix, prepare=None, test_public_key=None):
     import crypt
     assert os.geteuid() == 0 and os.getpid() == 1
     run("mount", "--make-rprivate", "/")
@@ -125,6 +125,13 @@ PermitTTY yes
 ChrootDirectory {jail}
 Subsystem sftp internal-sftp
 """)
+    if test_public_key is not None:
+        # Optional synthetic public identity for unattended native SSH GUI regressions.
+        key=base/"test-client.pub"
+        key.write_bytes(test_public_key)
+        path=base/"config"
+        content=path.read_text().replace("AuthenticationMethods password","AuthenticationMethods publickey")
+        path.write_text(content.replace("PubkeyAuthentication no","PubkeyAuthentication yes\nAuthorizedKeysFile "+str(key)))
     from personal_card_fixture import grant_backend
     backend=grant_backend(jail,db_prefix) if db_prefix else contextlib.nullcontext(None)
     with backend as card, sp.Popen([sshd,"-D","-e","-f",base/"config"],stderr=sp.DEVNULL,
@@ -144,7 +151,7 @@ Subsystem sftp internal-sftp
             child.terminate()
 
 
-def win(sshd, db_prefix):
+def win(sshd, db_prefix, graphical=None):
     from winpty import PtyProcess
     from test_ssh_install_stage import package
     dist=Path(__file__).resolve().parents[1]/"foundation"
@@ -171,6 +178,7 @@ def win(sshd, db_prefix):
                 files={n:source.read(n) for n in source.namelist() if n!="SHA256SUMS"}
             files["setup-ubuntu.sh"]=files["setup-ubuntu.sh"].replace(b"nobody",b"nxperson")
             files["lan_tls_setup.py"]=files["lan_tls_setup.py"].replace(b"192.0.2.1",addr.encode("ascii"))
+            if graphical:files["personal_sudo.py"]=(dist/"personal_sudo.py").read_bytes()
             if db_prefix:files["approve-first-device.py"]=(dist/"approve-first-device.py").read_bytes()
             files["ubuntu_cpu.py"]=(dist/"ubuntu_cpu.py").read_bytes()
             files["SHA256SUMS"]="".join(hashlib.sha256(v).hexdigest()+"  "+k+"\n" for k,v in files.items()).encode()
@@ -208,6 +216,9 @@ def win(sshd, db_prefix):
                             public_result=True
                     assert public_result and prompts=={"ssh":ssh_count,"sudo":sudo_count},(prompts,tail.replace(password,"[redacted]")[-1200:])
                 finally:proc.close()
+            if graphical:
+                graphical(cmd,password,addr,card)
+                return
             incompatible=shared/"incompatible.zip"
             with zipfile.ZipFile(incompatible,"w") as bundle:
                 for name,body in files.items():
@@ -225,7 +236,7 @@ def win(sshd, db_prefix):
         finally:
             (shared/"stop").touch()
             rc=guest.wait(15)
-        assert rc==0
+            if sys.exc_info()[0] is None:assert rc==0
         if db_prefix: print("PASS real personal PTY grant: mismatch rejected, 1 exact MariaDB approval, 0 consent, 1 SSH + 1 sudo per action")
         print("PASS Windows ConPTY, native SSH password x2, real Ubuntu sudo PAM x1, CPU check, root-owned profile and cleanup")
 

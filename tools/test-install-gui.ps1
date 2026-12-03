@@ -47,7 +47,7 @@ try {
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
 param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[switch]`$Graphical,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
 if (`$Reopen) {
-    if (!`$Personal -or `$IssueCode -or `$Archive -or `$Sha256 -or `$Admin -ne 'owner' -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing installation only'}
+    if (!`$Graphical -or !`$Personal -or `$IssueCode -or `$Archive -or `$Sha256 -or `$Admin -ne 'owner' -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing installation only'}
     Add-Content (Join-Path `$PSScriptRoot 'reopens') 'once'
     'https://nexus.example:8443/'
     return

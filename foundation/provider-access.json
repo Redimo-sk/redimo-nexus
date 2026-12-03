@@ -17,10 +17,10 @@
           "flow": "device_code",
           "nexus_mode": "subscription",
           "label_sk": "Účet ChatGPT",
-          "guide_sk": "Otvor prihlasovaciu stránku z Nexusu na notebooku a potvrď kód pre účet s prístupom ku Codexu.",
+          "guide_sk": "V Nexuse vyber „Prihlásiť cez ChatGPT“ a potom „Otvoriť prihlásenie“. Na stránke poskytovateľa skontroluj účet s prístupom ku Codexu a potvrď zobrazený kód. Vráť sa do Nexusu. Stav sa obnoví automaticky.",
           "guide_url": "https://developers.openai.com/codex/auth/",
           "label_en": "ChatGPT account",
-          "guide_en": "Open the login link on your laptop. Confirm the device code using a ChatGPT account with Codex access."
+          "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check that the account has access to Codex and confirm the displayed code. Return to Nexus. The status updates automatically."
         },
         {
           "id": "openai_api",
@@ -133,11 +133,10 @@
           "flow": "browser",
           "nexus_mode": "subscription",
           "label_sk": "Predplatné účtu Qwen",
-          "guide_sk": "Spusť Qwen Code, zvoľ Qwen Account with Subscription a potvrď autorizáciu v prehliadači.",
+          "guide_sk": "V Nexuse vyber „Prihlásiť sa u poskytovateľa“ a potom „Otvoriť prihlásenie“. Na stránke poskytovateľa skontroluj účet s predplatným Qwen a potvrď zobrazený kód. Vráť sa do Nexusu. Stav sa obnoví automaticky.",
           "guide_url": "https://github.com/QwenLM/qwen-code/blob/v0.29.2/docs/design/qwen-subscription.md",
-          "command": "qwen",
           "label_en": "Qwen account subscription",
-          "guide_en": "Open Qwen Code, select Qwen Account with Subscription and approve in the browser."
+          "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check the account s predplatným Qwen and confirm the displayed code. Return to Nexus. The status updates automatically."
         },
         {
           "id": "qwen_cloud_intl_standard",
@@ -209,11 +208,10 @@
           "flow": "device_code",
           "nexus_mode": "subscription",
           "label_sk": "Účet Grok na vzdialenom serveri",
-          "guide_sk": "V Grok Build na serveri vyžiadaj kód a schváľ ho na notebooku pod príslušným účtom.",
+          "guide_sk": "V Nexuse vyber „Prihlásiť sa u poskytovateľa“ a potom „Otvoriť prihlásenie“. Na stránke poskytovateľa skontroluj účet s prístupom ku Grok Build a potvrď zobrazený kód. Vráť sa do Nexusu. Stav sa obnoví automaticky.",
           "guide_url": "https://docs.grok.com/build/overview",
-          "command": "grok login --device-auth",
           "label_en": "Grok account on a remote server",
-          "guide_en": "Request a device code in Grok Build on your server and approve it on your laptop using your account."
+          "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check the account s prístupom ku Grok Build and confirm the displayed code. Return to Nexus. The status updates automatically."
         },
         {
           "id": "grok_browser",
@@ -271,11 +269,10 @@
           "flow": "device_code",
           "nexus_mode": "subscription",
           "label_sk": "Účet Meta v Muse Code",
-          "guide_sk": "Na serveri spusti prihlásenie Muse Code. Na notebooku otvor zobrazenú adresu Meta a skontroluj kód, účet a vybraný plán.",
+          "guide_sk": "V Nexuse vyber „Prihlásiť sa u poskytovateľa“ a potom „Otvoriť prihlásenie“. Na stránke poskytovateľa skontroluj účet s plateným prístupom k Muse Code a potvrď zobrazený kód. Vráť sa do Nexusu. Stav sa obnoví automaticky.",
           "guide_url": "https://dev.meta.ai/docs/muse-code/auth",
-          "command": "muse login",
           "label_en": "Meta account in Muse Code",
-          "guide_en": "Start Muse Code login on your server. Open the Meta address on your laptop and verify the code, account and plan."
+          "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check the account s plateným prístupom k Muse Code and confirm the displayed code. Return to Nexus. The status updates automatically."
         },
         {
           "id": "meta_api",
@@ -389,11 +386,10 @@
           "flow": "device_code",
           "nexus_mode": "subscription",
           "label_sk": "Členstvo Kimi Code",
-          "guide_sk": "V Kimi Code CLI vyžiadaj kód a schváľ ho na zobrazenej prihlasovacej stránke Kimi.",
+          "guide_sk": "V Nexuse vyber „Prihlásiť sa u poskytovateľa“ a potom „Otvoriť prihlásenie“. Na stránke poskytovateľa skontroluj účet s členstvom Kimi Code a potvrď zobrazený kód. Vráť sa do Nexusu. Stav sa obnoví automaticky.",
           "guide_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command",
-          "command": "kimi login",
           "label_en": "Kimi Code membership",
-          "guide_en": "Request a code in Kimi Code CLI and approve it on the displayed Kimi page."
+          "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check the account s členstvom Kimi Code and confirm the displayed code. Return to Nexus. The status updates automatically."
         },
         {
           "id": "kimi_membership_key",

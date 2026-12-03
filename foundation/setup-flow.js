@@ -105,7 +105,7 @@ function showSetupFlow(host, actions) {
     }
     if(step==='nodes' || step==='summary'){
       if(saved.verified_nodes===null)add(box,'p','Miestny uzol je dostupný. Počet nezávislých kópií zatiaľ nebol overený.');
-      else row(box,'Overené uzly',saved.verified_nodes);
+      else row(box,'Počet uzlov pri poslednom overení',saved.verified_nodes);
     }
   }
   function nodeGuide(parent) {
@@ -113,8 +113,8 @@ function showSetupFlow(host, actions) {
     add(details,'summary','Ako pripraviť ďalšie uzly');
     add(details,'p','Vyber nové zariadenie alebo existujúci uzol a over jeho samostatné napájanie, úložisko a súkromné spojenie. Každý uzol potrebuje vlastnú identitu a overenie obnovy.');
     add(details,'p','Táto verzia uloží požadovanú zostavu. Automatické pripojenie a prevzatie práce po výpadku sú vo vývoji.');
-    const guide=add(details,'a','Návod pre vlastníka');
-    guide.href='/start';
+    const guide=add(details,'a','Pripraviť druhý uzol');
+    guide.href='/START-VM.html#priprava-druheho-uzla';
   }
   function summary() {
     const details=add(body,'details');details.className='manager-settings';
@@ -125,7 +125,7 @@ function showSetupFlow(host, actions) {
     row(panel,'Plánovaný počet manažérov',saved.managers_target);
     row(panel,'Plánovaný počet uzlov',saved.nodes_target);
     const live=add(panel,'div');paintLive=()=>liveCounts(live);paintLive();
-    if(saved.nodes_target>1 && (saved.verified_nodes || 0)<saved.nodes_target)nodeGuide(panel);
+    if((saved.verified_nodes || 0)<Math.max(2,saved.nodes_target))nodeGuide(panel);
     if(!saved.manager_providers)add(panel,'p','Zostava ešte nebola vybraná.');
     const control=field(panel,'Spravovať účet','manager_account',roster.map(key=>[key,names[key] || key]));
     control.value=roster.includes(managedKey)?managedKey:readyIn(roster)[0] || roster[0] || '';

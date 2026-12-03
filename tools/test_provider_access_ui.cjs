@@ -10,7 +10,7 @@ const root=path.resolve(__dirname,'../foundation');
 const origin='https://nexus.invalid';
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2'};
 
-async function check(browser,width,installed,catalogue){
+async function check(browser,width,installed,catalogue,deviceFlow=false){
   const slots=Object.entries(catalogue).map(([key,access])=>({
     provider_key:key,display_name:key,selector_label:key,app_installed:installed,
     modes:installed?[...new Set(access.methods.map(m=>m.nexus_mode).filter(Boolean))]:[],
@@ -18,7 +18,7 @@ async function check(browser,width,installed,catalogue){
       app_installed:installed,prepare_state:'available'}))}
   }));
   const data={
-    '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Fixture'},
+    '/consent':{accepted:!deviceFlow,version:'a'.repeat(64),sequence:1,text:'Fixture'},
     '/state':{mode:'owner-mariadb',first:17,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
       item:[{id:17,kind:'chat',name:'Prvý rozhovor',detail:''}],l0_providers:slots,message:[],link:[],subscription:[]},
     '/setup':{revision:1,manager_draft:{target:1,providers:[]},managers_target:null,manager_providers:null,
@@ -30,11 +30,33 @@ async function check(browser,width,installed,catalogue){
   const ctx=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce',serviceWorkers:'block'});
   try{
     const page=await ctx.newPage(),mutations=[],errors=[];
+    let loginState='idle', outage=false;
+    const counts={login:0,confirmed:0,consent:0};
     page.on('pageerror',e=>errors.push(e.message));
     await ctx.route('**/*',async r=>{
       const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+      if(deviceFlow && u.pathname==='/consent' && r.request().method()==='POST'){
+        assert.equal(r.request().postDataJSON().decision,'accept');
+        counts.consent++;data['/consent'].accepted=true;
+      }
+      if(deviceFlow && u.pathname==='/setup' && r.request().method()==='POST'){
+        const step=r.request().postDataJSON();
+        assert.equal(step.step,'manager_slot');assert.equal(step.provider,'codex');
+        counts.confirmed++;Object.assign(data['/setup'],{revision:2,managers_target:1,manager_providers:['codex'],manager_draft:null});
+      }
       if(u.pathname==='/provider'){
         const request=r.request().postDataJSON();if(request.action!=='status')mutations.push(request.action);
+        if(deviceFlow && request.provider==='codex'){
+          assert.equal(counts.consent,1);assert.equal(request.mode,'subscription');assert.equal(request.access_method,'chatgpt_device');
+          if(request.action==='login'){
+            counts.login++;loginState='pending';
+            return r.fulfill({json:{url:'https://auth.openai.com/codex/device',code:'QA-SAMPLE'}});
+          }
+          assert.equal(request.action,'status');
+          if(outage)return r.fulfill({status:503,json:{}});
+          data['/setup'].ready_providers=loginState==='ready'?['codex']:[];
+          return r.fulfill({json:{ready:loginState==='ready',login_state:loginState}});
+        }
         return r.fulfill({json:{ready:false,login_state:'idle'}});
       }
       if(u.pathname in data)return r.fulfill({json:data[u.pathname]});
@@ -49,6 +71,36 @@ async function check(browser,width,installed,catalogue){
     const provider=page.locator('select[name=manager_provider]');
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
+    if(deviceFlow){
+      await page.locator('#risk-accept').click();
+      await provider.selectOption('codex');
+      await mode.selectOption({label:'Účet ChatGPT'});
+      const login=account.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
+      for(const end of ['failed','expired','ready']){
+        await login.click();
+        await account.getByRole('link',{name:'Otvoriť prihlásenie'}).waitFor();
+        if(end==='ready'){
+          outage=true;
+          await page.reload();await provider.waitFor();
+          assert.equal(await provider.inputValue(),'codex');
+          assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');
+          // No manual refresh, focus event or second login to trigger recovery.
+          await account.getByText('Overovanie prihlásenia bude pokračovať po obnovení spojenia.',{exact:true}).waitFor({timeout:8000});
+          outage=false;
+        }
+        loginState=end;
+        await account.locator('[data-login-state="'+end+'"]').waitFor({timeout:13000});
+        assert.equal(await provider.inputValue(),'codex');
+        assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');
+        assert.equal(counts.confirmed,0);
+      }
+      await page.getByRole('button',{name:'Potvrdiť manažéra'}).click();
+      await page.getByRole('heading',{name:'Uzly mozgu'}).waitFor();
+      assert.equal(counts.confirmed,1);assert.equal(counts.login,3);
+      assert.deepEqual(mutations,['login','login','login']);assert.deepEqual(errors,[]);
+      console.log('PASS real Chrome: consent, Codex subscription device flow, failure/retry, expiration/retry, reload during outage, automatic success and explicit slot confirmation.');
+      return;
+    }
     await provider.waitFor();
     const keys=await provider.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));
     assert.deepEqual(new Set(keys),new Set(Object.keys(catalogue)));
@@ -81,7 +133,12 @@ async function check(browser,width,installed,catalogue){
           await account.locator('input[name=credential]').waitFor();
           if(m.billing==='subscription')assert(!/projekt s povolenou fakturáciou/.test(await account.innerText()));
         }else{
-          await account.getByRole('button',{name:/Prihlásiť/}).waitFor();
+          const login=account.getByRole('button',{name:/Prihlásiť/});
+          await login.waitFor();
+          assert(m.guide_sk.includes(await login.innerText()));
+          assert(m.guide_sk.includes('Otvoriť prihlásenie'));
+          await account.getByText(m.guide_sk,{exact:true}).waitFor();
+          assert(!m.command);
           assert(!/API má vlastnú fakturáciu/.test(await account.innerText()));
         }
       }
@@ -104,6 +161,6 @@ async function check(browser,width,installed,catalogue){
 (async()=>{
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
   const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking']});
-  try{for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
+  try{if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
   finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

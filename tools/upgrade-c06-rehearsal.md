@@ -22,6 +22,12 @@ The fixture is pinned to manifests efb45e87322f3836dc17390f2a89c1f53551d57feffb8
 
 It creates a consumed enrollment window, an accepted owner decision, a migration path selection and an answered migration attempt. It compares all row values after upgrading, injects a validation failure after each of the two DDL groups and exercises an automatic return to the original database copy for each failure. The test checks the new object names before DDL and after restoration. A real Unix socket console-role identity can read the permitted view and import a synthetic project, while MariaDB denies its direct access to both private base tables. No admission to a live writer is exercised.
 
+For the subsequent Windows GUI and calendar release, select its schema explicitly.
+
+    python3 tools/test_c06_cold_upgrade.py OLD.zip GUI-CANDIDATE.zip --gui-release --mariadb-prefix /path/to/mariadb/usr
+
+This second fixture uses manifest `71cf088a7bad83effa554f8ecf7c1cf19cba2df77825bc18c6ae73bad038f9e4`. It restores the database after an injected failure in each of four schema groups. Validation includes the original consent, consumed browser enrollment and answered migration, the cluster claim fields and their triggers, and a subscription payment in the new calendar. Run the tests on disposable databases. A newer archive requires verification of its own manifest and schema changes.
+
 ## Required on a disposable VM before a live change
 
 A full boot-disk rehearsal must still prove disk selection and fencing across power loss, complete OpenBao storage and its mounts, systemd units/drop-ins, optional component isolation, limits of the actual package, server-side rollback health and the owner's browser re-entry. The database test cannot verify the hypervisor's boot target, memory or external jobs. Do not declare the one-node upgrade available until the final signed pair, approved switching mechanism and these checks pass.

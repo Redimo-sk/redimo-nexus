@@ -22,9 +22,7 @@ import time
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
-import browser_owner
-import lan_tls
-import nexus
+import zipfile
 
 
 def run(db, folder):
@@ -49,8 +47,29 @@ def run(db, folder):
         (folder/"lan.json").write_text(json.dumps({"mode":"vault","hostname":"owner.example"}))
         return ssl.create_default_context(cafile=str(folder/"cert"))
 
+    legacy=None
+    baseline=os.environ.get("NEXUS_C06_RELEASE_ARCHIVE")
+    if baseline:
+        legacy=folder/"baseline"
+        legacy.mkdir()
+        with zipfile.ZipFile(baseline) as z:
+            prefix="" if "SHA256SUMS" in z.namelist() else "foundation/"
+            raw=z.read(prefix+"SHA256SUMS")
+            assert hashlib.sha256(raw).hexdigest()=="efb45e87322f3836dc17390f2a89c1f53551d57feffb85d9bb3021f181097417"
+            for line in raw.decode("ascii").splitlines():
+                digest,name=line.split("  ")
+                body=z.read(prefix+name)
+                assert hashlib.sha256(body).hexdigest()==digest
+                (legacy/name).write_bytes(body)
+            (legacy/"SHA256SUMS").write_bytes(raw)
+            legacy.chmod(0o755)
     def launch(initial):
         os.setgroups([]);os.setgid(user.pw_gid);os.setuid(user.pw_uid)
+        if legacy:
+            sys.path.insert(0,str(legacy))
+        import browser_owner, lan_tls, nexus
+        if legacy:
+            assert Path(nexus.__file__).parent==legacy
         @contextlib.contextmanager
         def listener(handler,enabled):
             assert enabled
@@ -89,7 +108,9 @@ def run(db, folder):
         stop()
         proc=multiprocessing.Process(target=launch,args=(initial,))
         proc.start()
-        for _ in range(100):
+        for _ in range(1000):
+            if not proc.is_alive():
+                raise RuntimeError("private test service exited before readiness")
             try:
                 if request("GET","/browser/status",{},None)["status"]==200:return
             except OSError: pass
@@ -99,7 +120,7 @@ def run(db, folder):
     trust=certificate()
     try:
         restart(True)
-        print(json.dumps({"ready":True,"code":code}),flush=True)
+        print(json.dumps({"ready":True,"code":code,"legacy_service":bool(legacy)}),flush=True)
         for line in sys.stdin:
             msg=json.loads(line)
             if msg.get("command")=="stop":break
@@ -107,7 +128,15 @@ def run(db, folder):
                 if msg["command"]=="rotate":
                     stop();proc=None;trust=certificate()
                 restart(False);result={"pid":proc.pid}
+            elif msg.get("command")=="cutover-with-synthetic-owner-code":
+                assert legacy is not None
+                legacy=None
+                # Model a separate trusted personal issuance solely inside this test service.
+                code=base64.b32encode(secrets.token_bytes(16)).decode().rstrip("=")
+                restart(True)
+                result={"pid":proc.pid,"code":code}
             elif msg.get("command")=="approve":
+                import nexus
                 approve=runpy.run_path(str(Path(nexus.__file__).with_name("approve-first-device.py")))["approve"]
                 try:
                     approve(msg["rid"],msg["fp"],folder/"owner.sock",db,user.pw_uid)

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+﻿# SPDX-License-Identifier: AGPL-3.0-only
 # Caller keeps this lease until the SSH process has exited, including cancellation.
 class NexusSshPromptLease : System.IDisposable {
     hidden [System.Collections.Generic.List[System.IO.FileStream]] $Files
@@ -7,25 +7,67 @@ class NexusSshPromptLease : System.IDisposable {
         $this.Files = [System.Collections.Generic.List[System.IO.FileStream]]::new()
     }
 
-    [void] LockFile([string] $Path, [string] $Digest) {
+    [IO.FileStream] LockFile([string] $Path) {
         $entry = [System.IO.FileInfo]::new($Path)
+        if ([IO.DriveInfo]::new($entry.Directory.Root.FullName).DriveType -ne 'Fixed') { throw 'SSH_PROMPT_FILE_PATH' }
         if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'SSH_PROMPT_FILE_PATH' }
         for ($dir = $entry.Directory; $null -ne $dir; $dir = $dir.Parent) {
             if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'SSH_PROMPT_FILE_PATH' }
         }
         $file = [System.IO.File]::Open($Path, 'Open', 'Read', 'Read')
         $this.Files.Add($file)
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $actual = [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '')
-            if ($actual -ine $Digest) { throw 'SSH_PROMPT_BINARY_PIN' }
-        } finally { $sha.Dispose() }
+        return $file
     }
 
     [void] Dispose() {
         foreach ($file in $this.Files) { $file.Dispose() }
         $this.Files.Clear()
     }
+}
+
+function Get-NexusPromptFileDigest([IO.FileStream] $File) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $File.Position = 0; return [BitConverter]::ToString($sha.ComputeHash($File)).Replace('-', '') }
+    finally { $sha.Dispose(); $File.Position = 0 }
+}
+
+function Assert-NexusSshPromptVersion([string] $Product, [string] $ProductVersion) {
+    if ($Product -cne 'OpenSSH for Windows' -or
+        $ProductVersion -cnotmatch '\AOpenSSH_(\d+\.\d+)p\d+ for Windows\z' -or
+        [version]$Matches[1] -lt [version]'8.6') {
+        throw 'SSH_PROMPT_CLIENT_VERSION: Grafické prihlásenie vyžaduje systémový OpenSSH pre Windows verzie 8.6 alebo novšej. Aktualizujte súčasť Klient OpenSSH vo Windows.'
+    }
+}
+
+function Assert-NexusWindowsSshClient([IO.FileStream] $File) {
+    Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+    $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $File.Name -ErrorAction Stop
+    if ($signature.Status -ne 'Valid' -or !$signature.IsOSBinary) {
+        throw 'SSH_PROMPT_CLIENT_TRUST: Windows nepotvrdil podpis svojho klienta OpenSSH. Skontrolujte voliteľnú súčasť Klient OpenSSH vo Windows.'
+    }
+
+    # The version resources are shared with scp and ssh-keygen. Match ssh.exe from
+    # the protected Windows servicing store, using the bytes of this installation.
+    $windows = [IO.Directory]::GetParent([Environment]::SystemDirectory).FullName
+    $store = [IO.Path]::Combine($windows, 'WinSxS')
+    $digest = Get-NexusPromptFileDigest $File
+    $match = $false
+    $pattern = 'amd64_*openssh*client*_31bf3856ad364e35_*'
+    foreach ($component in [IO.Directory]::EnumerateDirectories($store, $pattern)) {
+        $reference = [IO.Path]::Combine($component, 'ssh.exe')
+        if (![IO.File]::Exists($reference)) { continue }
+        $witness = [NexusSshPromptLease]::new()
+        try {
+            $copy = $witness.LockFile($reference)
+            if ($copy.Length -eq $File.Length -and (Get-NexusPromptFileDigest $copy) -ceq $digest) {
+                $match = $true
+                break
+            }
+        } finally { $witness.Dispose() }
+    }
+    if (!$match) { throw 'SSH_PROMPT_CLIENT_COMPONENT: Systémový ssh.exe sa nezhoduje s klientom OpenSSH v úložisku súčastí Windows. Skontrolujte aktualizácie Windows.' }
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($File.Name)
+    Assert-NexusSshPromptVersion $info.ProductName $info.ProductVersion
 }
 
 function Set-NexusSshPasswordPrompt {
@@ -45,6 +87,9 @@ function Set-NexusSshPasswordPrompt {
     if (![string]::Equals($Start.FileName.Replace('/', '\'), $client, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'SSH_PROMPT_CLIENT_PATH'
     }
+    if (![IO.File]::Exists($client)) {
+        throw 'SSH_PROMPT_CLIENT_MISSING: Vo voliteľných súčastiach Windows pridajte Klient OpenSSH.'
+    }
     $ip = $null
     if ($Account -cnotmatch '\A[a-z_][a-z0-9_-]{0,30}\z' -or
         ![Net.IPAddress]::TryParse($Address, [ref]$ip) -or $ip.AddressFamily -ne 'InterNetwork' -or
@@ -58,8 +103,10 @@ function Set-NexusSshPasswordPrompt {
     if ($helper -notmatch '^[a-zA-Z]:[\\/]' -or $Start.UserName -or $Start.Verb) { throw 'SSH_PROMPT_CONTEXT' }
     $lease = [NexusSshPromptLease]::new()
     try {
-        $lease.LockFile($client, '98d447730047f5df91373e852d057928a921c3d1e89938700ab656ba84b19dc8')
-        $lease.LockFile($helper, 'fa4be92fc92943dd4563eeea1859c165ce9bbf7135612e80b650426accec4ac2')
+        Assert-NexusWindowsSshClient ($lease.LockFile($client))
+        if ((Get-NexusPromptFileDigest ($lease.LockFile($helper))) -ine '6c2e44a9dafa0bb0c55b1cb117f62b3586c4647b9918d819a8bcf2b3e92ffb91') {
+            throw 'SSH_PROMPT_BINARY_PIN'
+        }
         $Start.FileName = $client
         $Start.UseShellExecute = $false
         $Start.CreateNoWindow = $true

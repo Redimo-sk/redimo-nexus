@@ -99,6 +99,7 @@ function showOnboarding(parent,chat,providerKey) {
   function watchLogin(rev,selected,initialState,message) {
     stopWatching();
     const events=new AbortController();
+    const poll=initialState==='pending' || initialState===null;
     let timer, checking=false, delay=2500;
     const valid=()=>!events.signal.aborted && panel.isConnected && rev===generation;
     function stop() {
@@ -110,7 +111,7 @@ function showOnboarding(parent,chat,providerKey) {
     removed.observe(pane,{childList:true});
     stopWatching=stop;
     async function check() {
-      if(!valid() || checking || (initialState!=='pending' && panel.closest('[hidden]')))return;
+      if(!valid() || checking || (!poll && panel.closest('[hidden]')))return;
       clearTimeout(timer);
       checking=true;
       try {
@@ -128,13 +129,13 @@ function showOnboarding(parent,chat,providerKey) {
         delay=Math.min(delay*2,15000);
       } finally {
         checking=false;
-        if(valid() && (initialState==='pending' || delay>2500))timer=setTimeout(check,delay);
+        if(valid() && (poll || delay>2500))timer=setTimeout(check,delay);
       }
     }
     window.addEventListener('focus',check,{signal:events.signal});
     window.addEventListener('online',check,{signal:events.signal});
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)check();},{signal:events.signal});
-    if(initialState==='pending')timer=setTimeout(check,delay);
+    if(poll)timer=setTimeout(check,delay);
   }
   function guideLink(parent,url,label) {
     if(!url)return;
@@ -220,8 +221,14 @@ function showOnboarding(parent,chat,providerKey) {
     } catch(e) {
       if(rev!==generation || !panel.isConnected)return;
       const previous=controls.querySelector('[data-login-state]');
-      if(device && sameChoice && previous) {
-        watchLogin(rev,selected,previous.dataset.loginState,previous);
+      if(device){
+        // A reloaded tab has no previous status node. Recover its selected
+        // device flow by reading status, without starting another login.
+        const waiting=(sameChoice && previous) || add(controls,'p');
+        waiting.textContent='Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
+        waiting.setAttribute('role','status');
+        watchLogin(rev,selected,null,waiting);
+        return;
       }
       throw e;
     }

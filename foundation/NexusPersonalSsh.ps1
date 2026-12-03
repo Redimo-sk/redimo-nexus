@@ -118,6 +118,7 @@ finally:
             if (!$first -or $first -cnotmatch '^READY (/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10})$') {
                 $inputStream.Close()
                 if ($channel.WaitForExit(3000)) {
+                    if ($Graphical -and $channel.ExitCode -eq 1223) {throw 'SSH_PERSONAL_CANCELLED'}
                     if ($channel.ExitCode -eq 42) {throw 'SSH_CPU_UNSUPPORTED'}
                     if ($channel.ExitCode -eq 43) {throw 'SSH_CPU_UNKNOWN'}
                     if ($channel.ExitCode -eq 255) {throw 'SSH_PERSONAL_AUTH'}

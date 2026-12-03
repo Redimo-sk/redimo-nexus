@@ -20,7 +20,7 @@ function Start-NexusGraphicalSsh([string[]]$RemoteArguments) {
 }
 function Close-NexusGraphicalSsh($Channel) {
     try {
-        try {$Channel.Process.StandardInput.Close()} catch [IO.IOException] {}
+        try {$Channel.Process.StandardInput.Close()} catch [IO.IOException] {} catch [ObjectDisposedException] {}
         if (!$Channel.Process.WaitForExit(2000)) {$Channel.Process.Kill();$Channel.Process.WaitForExit()}
     } finally {
         $Channel.Process.Dispose()

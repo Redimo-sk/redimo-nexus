@@ -34,6 +34,20 @@ try {
         }
     } finally { $p.Dispose() }
 } finally { $lease.Dispose() }
+# scp shares the genuine Windows signature and the OpenSSH product resources.
+# The client check must additionally identify the serviced ssh.exe payload.
+$scp = [IO.File]::OpenRead((Join-Path ([Environment]::SystemDirectory) 'OpenSSH/scp.exe'))
+try {
+    try { Assert-NexusWindowsSshClient $scp; throw 'Unexpected acceptance of scp' }
+    catch { if ($_.Exception.Message -notlike 'SSH_PROMPT_CLIENT_COMPONENT:*') { throw } }
+} finally { $scp.Dispose() }
+foreach ($version in @('OpenSSH_8.1p1 for Windows', '', 'OpenSSH_9.5p2 for another platform')) {
+    try { Assert-NexusSshPromptVersion 'OpenSSH for Windows' $version; throw 'Unexpected version acceptance' }
+    catch { if ($_.Exception.Message -notlike 'SSH_PROMPT_CLIENT_VERSION:*') { throw } }
+}
+foreach ($version in @('8.6p1','9.5p1','9.5p2','9.8p2')) {
+    Assert-NexusSshPromptVersion 'OpenSSH for Windows' ('OpenSSH_' + $version + ' for Windows')
+}
 foreach ($test in @(@('ssh.exe','synthetic','127.0.0.1'), @($client,'invalid user','127.0.0.1'),
                     @($client,'synthetic','203.0.113.1'), @($client,'synthetic','127.1'))) {
     $invalid = [Diagnostics.ProcessStartInfo]::new($test[0])

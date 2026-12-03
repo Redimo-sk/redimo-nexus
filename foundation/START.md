@@ -247,9 +247,9 @@ Po spárovaní sa karta sama prepne na **Pred vstupom do Nexusu**. Osobný súhl
 
 **Ak už na notebooku používaš iný Nexus**, po dokončení inštalácie spúšťač otvorí nové pripojenie na voľnom miestnom porte. V otvorenom okne skontroluj, ktorý server nastavuješ. Pri opätovnom otvorení rovnakého overeného profilu spúšťač použije už bežiace spojenie.
 
-**Návrat k nainštalovanému Nexusu.** Po reštarte Ubuntu otvor na notebooku **Open-ExistingNexus.vbs**. V okne **Otvoriť existujúci Nexus** zadaj adresu SSH a osobný účet pôvodného vlastníka. Pri prvom SSH spojení na tomto notebooku pridaj odtlačok SSH z dôveryhodnej obrazovky servera. Potvrď otvorenie. OpenSSH si pri prevzatí verejného profilu vypýta heslo Ubuntu dvakrát, Ubuntu si na overenie aktuálneho certifikátu vyžiada jedno osobné potvrdenie sudo. Otvorí sa prehliadač s overenou adresou. Rovnakú voľbu ponúka aj **Install-Nexus.vbs**.
+**Návrat k nainštalovanému Nexusu.** Po reštarte Ubuntu otvor na notebooku **Open-ExistingNexus.vbs**. V okne **Otvoriť existujúci Nexus** zadaj adresu SSH a osobný účet pôvodného vlastníka. Pri prvom SSH spojení na tomto notebooku pridaj odtlačok SSH z dôveryhodnej obrazovky servera. Potvrď otvorenie. Windows zobrazí prihlásenie k pôvodnému účtu Ubuntu. Ak si Ubuntu pri overení adresy a certifikátu vyžiada oprávnenie správcu, skontroluj zobrazený úkon a potvrď ho. Otvorí sa prehliadač s overenou adresou. Rovnakú voľbu ponúka aj **Install-Nexus.vbs**.
 
-Ak si prehliadač vyžiada nové spárovanie, zvoľ **Zobraziť osobný párovací kód**. OpenSSH si vyžiada jedno prihlásenie vlastníka a príkaz `nexus-pripojit` zobrazí päťminútový kód priamo v osobnom termináli. Prepíš ho do svojej karty a až potom zavri okno terminálu. Heslá, súhlas a jednorazový kód zadáva osobne vlastník.
+Ak si prehliadač vyžiada nové spárovanie, zvoľ **Zobraziť osobný párovací kód**. Po prihlásení vlastníka zobrazí Nexus päťminútový kód v súkromnom okne. Prepíš ho do svojej karty a okno zavri. Heslá, súhlas a jednorazový kód zadáva osobne vlastník.
 
 **Ak pomocník hlási iný odtlačok**, otvor dôveryhodnú konzolu pôvodného Ubuntu a over aktuálny spojovací údaj. Pri dočasnom certifikáte ho po reštarte môže byť potrebné zadať znova. Pri výstrahe prehliadača o nedôveryhodnom certifikáte ukonči pokus. Použi spojovací údaj overený pomocníkom alebo správcom nasadený dôveryhodný certifikát.
 
@@ -304,6 +304,13 @@ Po prvom otvorení si prečítaj upozornenie o možnej nevratnej strate dát. Ak
 2. **Uzly mozgu.** Odporúčané sú tri nezávislé zariadenia. Jeden uzol stačí na štart, jeho výpadok však zastaví prácu. Pri dvoch uzloch bez nezávislého svedka treba pri nejasnom rozdelení siete zastaviť zápisy. Panel **Ako pripraviť ďalšie uzly** vysvetľuje prípravu. Zvolený počet sa uloží ako plán. Overený počet sa zmení až na základe dôkazu o stave uzlov. Automatické rozšírenie a prevzatie práce po výpadku sú vo vývoji.
 3. **Spôsob štartu.** Vyber **Začať s novým projektom** alebo **Pripraviť migráciu**. Tým sa pôvodný rozhovor premenuje na **Koordinácia ekosystému**. CEO v ňom pokračuje so svojimi manažérmi L0+ a má k dispozícii celú doterajšiu históriu. Panel **Správa manažérov L0+** sa zbalí. Rozbaľ ho, keď potrebuješ pripojiť odložený účet alebo upraviť zostavu. Pri príprave migrácie si pred odoslaním skontroluj adresáta a znenie zadania.
 
+### Príprava druhého uzla
+
+1. **Vyber cieľ so správcom.** Pre ďalšiu kópiu priprav čistú VM na inom fyzickom serveri s vlastným úložiskom, prístupom ku konzole a schválenou súkromnou sieťou. Pre skúšku počítaj so 4 virtuálnymi jadrami, 4 GiB pridelenej RAM, 128 GiB disku a procesorom x86-64-v2. Správca overí dostupnú kapacitu aj zálohu. Dve VM na jednom hostiteľovi sa pri jeho výpadku zastavia spolu.
+2. **Priprav iba Ubuntu.** Postupuj podľa [vytvorenia VM](START-VM.html#1a-virtualny-server-v-proxmox-ve) a [dokončenia Ubuntu](START-VM.html#2-dokonci-ubuntu-a-priprav-pristup-zo-svojho-nb-pc). Použi nový disk, vlastný názov a privátnu adresu. Pri vyhradenom fyzickom počítači otvor [prípravu PC/NB](START-PC.html#1b-ubuntu-priamo-na-fyzickom-pc-nb). Po prihlásení do Ubuntu sa tu zastav. Spustenie inštalátora jadra na druhom stroji by vytvorilo ďalší samostatný Nexus.
+3. **Over dostupnosť.** Ak správca povolil SSH na porte 22, z notebooku v tej istej schválenej sieti otvor PowerShell a spusti `Test-NetConnection -ComputerName (Read-Host 'Privátna adresa nového Ubuntu') -Port 22`. Výsledok `TcpTestSucceeded : True` potvrdí dostupnosť portu. Totožnosť servera skontroluj cez [porovnanie odtlačku SSH](KLUCE.html#sparuj-notebook-so-svojim-ubuntu-cez-ssh). Pri neúspechu nech správca skontroluje adresu, stav SSH a prístup zo súkromnej siete. Ak vzdialenú správu nepoužívaš, over miestne prihlásenie v konzole VM a dostupnosť po sieti nech overí jej správca.
+4. **Odovzdaj správcovi pripravený cieľ.** V prvom rozhovore môžeš uviesť, že druhé Ubuntu je pripravené, aký druh prístupu bol overený a kto má konzolu pre prípad obnovy. Replikácia, pripojenie do kvóra a skúška prevzatia služieb sú ešte samostatné kroky. V tejto verzii sa po príprave VM zachová pôvodný mozog aj jeho upozornenie.
+
 ### Kalendár platieb a predplatné agenta
 
 V osobnej konzole otvor **Agenti → Predplatné agenta**. Ak má agent pridelené miesto, otvorí sa plán pripojený práve k tomuto miestu. Pri **Upraviť plán** zadaj názov, cenu za obdobie, trojpísmenový kód meny, obdobie a dátum očakávanej platby. Skontroluj údaje, potvrď voľbu a stlač **Uložiť plán**. Ak agent ešte nemá pridelené miesto, nájdeš tu vysvetlenie a návrat do celého kalendára.
@@ -318,7 +325,7 @@ Po osobnom prijatí rizika sa otvorí **Prvý rozhovor** s panelom **Úvodné na
 2. Ak vidíš **Nainštalovať oficiálnu aplikáciu**, klikni na toto tlačidlo a počkaj, kým server dokončí prípravu. Túto možnosť uvidíš aj vtedy, keď pri inštalácii jadra dočasne zlyhalo stiahnutie Codexu. Potom klikni na **Prihlásiť cez ChatGPT** a na **Otvoriť prihlásenie**. Na stránke OpenAI osobne skontroluj účet s prístupom ku Codexu a potvrď jednorazový kód zobrazený v Nexuse.
 3. Vráť sa do pôvodnej karty. Stav sa obnoví automaticky. Keď uvidíš **Relácia je pripravená.**, klikni na **Potvrdiť manažéra**. Sprievodca otvorí ďalšie miesto alebo výber počtu uzlov. Pripojenie účtu a odoslanie prvej úlohy potvrdzuješ samostatne.
 
-Ak sa zobrazí **Platnosť prihlásenia vypršala. Môžeš ho začať znova.**, klikni opäť na **Prihlásiť cez ChatGPT**, otvor nový odkaz a potvrď nový kód.
+Ak počas prihlasovania vypadne spojenie, nechaj pôvodnú kartu otvorenú. Po návrate spojenia Nexus automaticky overí stav aj vtedy, keď si medzitým obnovil kartu a vidíš sprievodcu na rovnakom mieste. Ak vidíš **Prihlásenie sa nepodarilo. Môžeš ho skúsiť znova.**, môžeš spustiť nové prihlásenie. Ak sa zobrazí **Platnosť prihlásenia vypršala. Môžeš ho začať znova.**, klikni opäť na **Prihlásiť cez ChatGPT**, otvor nový odkaz a potvrď nový kód.
 
 ### Diktovanie a prílohy v prvom rozhovore
 

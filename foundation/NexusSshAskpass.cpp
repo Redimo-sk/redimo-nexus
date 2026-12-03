@@ -138,8 +138,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     std::wstring prompt = argv && argc == 2 ? argv[1] : L"";
     if (argv) LocalFree(argv);
     while (!prompt.empty() && prompt.back() == L' ') prompt.pop_back();
+    // OpenSSH displays the pinned HostKeyAlias in its password prompt. The
+    // displayed numeric destination still comes from the verified TCP peer.
+    const bool passwordPrompt = prompt == account + L"'s password:" ||
+                                prompt == user + L"@nexus-install-target's password:";
     bool valid = ValidTarget(user, host, port) && Setting(L"SSH_ASKPASS_REQUIRE") == L"force" &&
-                 Setting(L"SSH_ASKPASS_PROMPT").empty() && prompt == account + L"'s password:" &&
+                 Setting(L"SSH_ASKPASS_PROMPT").empty() && passwordPrompt &&
                  MatchesPeer(ssh, host, port);
     bool ok = valid && Prompt(output, account, port);
     // OpenSSH can otherwise turn a cancelled or rejected prompt into an empty password attempt.
