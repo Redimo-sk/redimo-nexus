@@ -79,6 +79,15 @@ class ManifestValidation(unittest.TestCase):
         with self.assertRaises(nm.Refused):
             self.load(manifest(unit("0001", "baseline", note="x")))
 
+    def test_allowance_without_a_reason_is_refused(self):
+        for allow in (["change of an existing column"], [{"rule": "rename"}], [{"rule": "rename", "reason": ""}],
+                      [{"rule": "rename", "reason": "ok"}], [{"rule": "rename", "reason": "x y z w v", "by": "me"}],
+                      {"rule": "rename", "reason": "a reason of five words"}):
+            with self.assertRaises(nm.Refused, msg=repr(allow)):
+                self.load(manifest(unit("0001", "baseline"), unit("0002", allow=allow)))
+        self.load(manifest(unit("0001", "baseline"),
+                           unit("0002", allow=[{"rule": "rename", "reason": "the old name stays as a view"}])))
+
 
 class UnitRules(unittest.TestCase):
     def rules(self, sql, kind="expand", **extra):
@@ -126,7 +135,62 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW v AS SELECT id FROM t;"""
 
     def test_explicit_allowance_is_recorded_in_the_manifest(self):
         sql = "ALTER TABLE t MODIFY COLUMN state ENUM('a','b','c');"
-        self.assertEqual(self.rules(sql, allow=["change of an existing column"]), [])
+        allow = [{"rule": "change of an existing column", "reason": "the enum only gains a value the old code ignores"}]
+        self.assertEqual(self.rules(sql, allow=allow), [])
+
+    # Triggers: (a) on a table of the same unit, (b) refusing on an existing table, (c) not refusing.
+    HANDLER = ("BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN INSERT INTO gap VALUES (1); END; "
+               "INSERT INTO pending VALUES (NEW.id); END")
+    REASON = [{"rule": "trigger on an existing table", "reason": "catches every error and records the gap instead"}]
+
+    def test_trigger_on_a_table_of_the_same_unit_is_additive(self):
+        sql = ("CREATE TABLE IF NOT EXISTS `fresh` (id INT PRIMARY KEY);\nDELIMITER //\n"
+               "CREATE OR REPLACE TRIGGER f_bi BEFORE INSERT ON fresh FOR EACH ROW BEGIN "
+               "IF NEW.id < 0 THEN SIGNAL SQLSTATE '45000'; END IF; END//\nDELIMITER ;\n")
+        self.assertEqual(self.rules(sql), [])
+
+    def test_refusing_trigger_on_an_existing_table_needs_a_fenced_contract(self):
+        sql = ("DELIMITER //\nCREATE OR REPLACE TRIGGER t_bi BEFORE INSERT ON nexus.owner_thread FOR EACH ROW BEGIN "
+               "IF NEW.id IS NULL THEN SIGNAL SQLSTATE '45000'; END IF; END//\nDELIMITER ;\n")
+        allow = [{"rule": "blocking trigger", "reason": "an allowance cannot turn a refusal into an expand unit"}]
+        self.assertIn("blocking trigger", self.rules(sql, allow=allow))
+        self.assertIn("blocking trigger", self.rules(sql, "contract"))
+        self.assertEqual(self.rules(sql, "contract", requires_fenced_upgrade=True), [])
+
+    def test_trigger_that_cannot_refuse_needs_a_reason(self):
+        sql = ("DELIMITER //\nCREATE OR REPLACE TRIGGER t_au AFTER UPDATE ON owner_thread FOR EACH ROW %s//\n"
+               "DELIMITER ;\n" % self.HANDLER)
+        self.assertEqual(self.rules(sql), ["trigger on an existing table"])
+        self.assertEqual(self.rules(sql, allow=self.REASON), [])
+        bare = "CREATE OR REPLACE TRIGGER t_au AFTER UPDATE ON owner_thread FOR EACH ROW SET @n = 1;"
+        self.assertEqual(self.rules(bare, allow=self.REASON), ["trigger on an existing table without an error handler"])
+
+    def test_resignal_of_a_caught_error_is_not_a_refusal(self):
+        body = self.HANDLER.replace("BEGIN INSERT INTO gap", "BEGIN IF @c = 1213 THEN RESIGNAL; END IF; INSERT INTO gap")
+        sql = ("DELIMITER //\nCREATE OR REPLACE TRIGGER t_ad AFTER DELETE ON owner_thread FOR EACH ROW %s//\n"
+               "DELIMITER ;\n" % body)
+        self.assertEqual(self.rules(sql, allow=self.REASON), [])
+
+    def test_every_form_of_delete_is_data_removal(self):
+        for sql in ("DELETE FROM t WHERE id = 1;", "delete low_priority quick ignore from t;",
+                    "DELETE t FROM t JOIN u ON u.id = t.id;", "DELETE a FROM t AS a WHERE a.id = 1;",
+                    "DELETE a, b FROM t a JOIN u b ON a.id = b.id;", "DELETE FROM t USING t JOIN u;",
+                    "TRUNCATE TABLE t;", "TRUNCATE t;", "REPLACE INTO t (id) VALUES (1);",
+                    "DELIMITER //\nDELETE `t` FROM `t`//\nDELIMITER ;\n"):
+            self.assertIn("data removal", self.rules(sql), sql)
+
+    def test_update_of_existing_rows_needs_a_reason(self):
+        for sql in ("UPDATE t SET note = 'x';", "UPDATE t JOIN u ON u.id = t.id SET t.note = u.note;",
+                    "INSERT INTO t (id) VALUES (1) ON DUPLICATE KEY UPDATE note = VALUES(note);"):
+            self.assertEqual(self.rules(sql), ["update of existing rows"], sql)
+            allow = [{"rule": "update of existing rows", "reason": "rows of this unit's own catalogue are refreshed"}]
+            self.assertEqual(self.rules(sql, allow=allow), [], sql)
+
+    def test_routine_bodies_are_not_run_during_the_upgrade(self):
+        sql = ("DELIMITER //\nCREATE OR REPLACE PROCEDURE p() BEGIN DELETE FROM t WHERE id = 1; UPDATE t SET a = 1; "
+               "END//\nDELIMITER ;\n")
+        self.assertEqual(self.rules(sql), [])
+        self.assertEqual(self.rules("CALL p();"), ["routine call during the upgrade"])
 
     def test_contract_unit_may_remove(self):
         self.assertEqual(self.rules("ALTER TABLE t DROP COLUMN old;", "contract"), [])

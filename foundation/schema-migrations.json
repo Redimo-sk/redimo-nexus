@@ -154,7 +154,13 @@
    "kind": "expand",
    "sha256": "04dd42e5686275f05ce8ef2727f11e940b20b44a19b98973beea9984b8671298",
    "rollback": "Earlier applications ignore native measurement timestamps; retain the additive column, scoped procedure and compatible views.",
-   "rerunnable": true
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "readiness_meta_seat_defaults raises no SIGNAL; it only sets required_windows on a new native Meta seat row after reading its provider and seat; a failed read would end that insert, which the common line accepted when it classified 0025 as expand"
+    }
+   ]
   },
   {
    "id": "0026",
