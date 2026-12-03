@@ -122,6 +122,13 @@ Chybu vráti `DecisionError.code`. Príklady kódov:
 `l0_refresh()` eskaluje každý otvorený návrh, ktorému uplynula lehota. Hlas po lehote návrh
 eskaluje a skončí chybou `deadline_passed`.
 
+## Zaradenie do migrácií
+
+`l0-decisions.sql` je jednotka druhu `expand` v `foundation/schema-migrations.json`, označená ako
+`rerunnable`. Aplikuje ju `foundation/nexus_migrate.py` po predchádzajúcich jednotkách. Má
+`"allow": ["blocking trigger"]`, lebo jej odmietajúce spúšťače chránia len nemennosť nových
+tabuliek, ktoré táto jednotka vytvára; žiadnu existujúcu tabuľku nemení.
+
 ## Skúška
 
 ```

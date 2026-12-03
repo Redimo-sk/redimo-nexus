@@ -3,6 +3,8 @@
 -- L0+ manager voting and owner decisions. Run after m3-task-ledger.sql.
 -- The manager register stays in owner_setup_members, owner_manager_identity and agent.
 -- Every rule is evaluated here, by the definer procedures, which are the only writers.
+-- Schema migration unit (expand, "allow": ["blocking trigger"]): its refusing triggers only
+-- protect the immutability of the new tables this unit creates; no existing table is changed.
 USE nexus;
 
 -- Provider to model family for registered managers whose agent row says 'other'.

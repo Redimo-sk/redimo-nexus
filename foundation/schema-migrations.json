@@ -179,6 +179,17 @@
    "sha256": "0c2934070354e6301bb3c7856cba8c7a889894a31510929b93cba75b1c176563",
    "rollback": "Stop the optional local peer worker and revoke its recovery role. Existing lease epochs and uncertain outcomes remain fenced.",
    "rerunnable": true
+  },
+  {
+   "id": "0029",
+   "file": "l0-decisions.sql",
+   "kind": "expand",
+   "sha256": "d0386dda6bb41c43dd49e2dd348486304ec3486e694dffd6cffd233ba3843cdd",
+   "rollback": "Earlier applications do not use L0+ decisions; retain its additive tables, views, routines, roles and grants, whose triggers guard only the tables this unit creates.",
+   "rerunnable": true,
+   "allow": [
+    "blocking trigger"
+   ]
   }
  ]
 }

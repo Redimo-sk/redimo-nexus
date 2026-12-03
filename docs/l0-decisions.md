@@ -99,6 +99,13 @@ Error codes are returned as `DecisionError.code`. Examples: `fingerprint_mismatc
 `l0_refresh()` escalates every open proposal whose deadline has passed. A vote after the deadline
 escalates the proposal and fails with `deadline_passed`.
 
+## Schema migration unit
+
+`l0-decisions.sql` is an `expand` unit of `foundation/schema-migrations.json`, marked `rerunnable`
+and applied by `foundation/nexus_migrate.py` after the earlier units. It carries
+`"allow": ["blocking trigger"]` because its refusing triggers only protect the immutability of the
+new tables this unit creates; no existing table is changed.
+
 ## Test
 
 ```
