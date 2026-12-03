@@ -145,12 +145,24 @@ def main():
     setup.add_argument("--key-ref", help="OpenBao reference for nexus-console:tls:server")
     defaults = sub.add_parser("install-defaults")
     defaults.add_argument("--interface", help="IPv4/prefix")
+    peer = sub.add_parser("vpn-peer", help="Approve one source /32 on an existing native WireGuard interface")
+    peer.add_argument("interface")
+    peer.add_argument("client")
+    sub.add_parser("clear-vpn-peer", help="Remove the additional HTTPS client policy")
     sub.add_parser("status")
     args = parser.parse_args()
     if os.getuid() != 0:
         parser.error("Spusti z dôveryhodnej konzoly správcu.")
     if args.action == "status":
         status()
+    elif args.action == "vpn-peer":
+        config = {"interface": args.interface, "client": args.client}
+        lan.lan_vpn_peer.resolve(config)
+        write_public(lan.lan_vpn_peer.POLICY, (json.dumps(config) + "\n").encode("ascii"))
+        print("Po schválenom reštarte redimo-nexus over HTTPS cez VPN aj z pôvodnej LAN.")
+    elif args.action == "clear-vpn-peer":
+        lan.lan_vpn_peer.POLICY.unlink(missing_ok=True)
+        print("Po schválenom reštarte redimo-nexus over, že doplnkový prístup je zatvorený.")
     elif args.action == "install-defaults":
         install_defaults(args)
     else:

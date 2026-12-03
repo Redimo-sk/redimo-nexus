@@ -16,6 +16,7 @@ import ssl
 import socket
 import time
 import threading
+import lan_vpn_peer
 
 CONFIG = Path("/etc/redimo-nexus/lan.json")
 RUN = Path("/run/redimo-nexus-lan")
@@ -138,7 +139,8 @@ def make_server(handler, config, cert, key):
         daemon_threads = True
 
         def verify_request(self, request, client_address):
-            return ipaddress.IPv4Address(client_address[0]) in clients
+            peer = ipaddress.IPv4Address(client_address[0])
+            return peer in clients or peer == self.vpn_peer
 
         def process_request(self, request, client_address):
             if not self.capacity.acquire(blocking=False):
@@ -179,6 +181,7 @@ def make_server(handler, config, cert, key):
     server.capacity = threading.BoundedSemaphore(32)
     try:
         # Never bind wildcard or accept cleartext on a fallback port.
+        server.vpn_peer = lan_vpn_peer.install(server.socket)
         server.server_bind()
         server.server_activate()
     except BaseException:
