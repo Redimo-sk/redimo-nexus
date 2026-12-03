@@ -226,7 +226,12 @@ function workspaceBoxes(){
   boxSwitch.setAttribute('role','group');
   boxSwitch.setAttribute('aria-label','Zobrazená časť');
   for(const [name,label] of [['nav','Menu'],['context','Obsah'],['chat','Rozhovor']]){
-    const choice=button(boxSwitch,label,()=>{preferredBox=name;showBox();});
+    const choice=button(boxSwitch,label,()=>{
+      preferredBox=name;showBox();
+      // From Prehľad (tiles first) the one tap on Menu also moves focus into its list.
+      if(name==='nav' && route?.l2==='prehlad' && boxSwitch.checkVisibility())
+        (document.querySelector('#nav a[aria-current]') || document.querySelector('#nav a'))?.focus();
+    });
     choice.dataset.nxBox=name;choice.setAttribute('aria-pressed','false');
   }
   workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
@@ -258,6 +263,8 @@ function workspaceBoxes(){
 // Element that received focus when a switch hid the focused control; when a later render
 // replaces it, focus follows into the shown box again instead of falling to the page body.
 let boxFocus=null;
+// Set by a click on Prehľad: once its tiles are shown, focus goes to their heading.
+let overviewFocus=false;
 function showBox(){
   const chat=Boolean(pane.querySelector('.first-conversation'));
   const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
@@ -268,7 +275,9 @@ function showBox(){
     if(choice.dataset.nxBox==='chat')choice.hidden=!chat;
   }
   // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
+  const toOverview=overviewFocus;overviewFocus=false;
   if(!boxSwitch.checkVisibility())return;
+  if(toOverview && shown==='context' && pane.querySelector('.nx-tiles')){focusBox(shown);return;}
   const active=document.activeElement;
   const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !active.checkVisibility();
   if(lost)focusBox(shown);
@@ -746,7 +755,9 @@ document.addEventListener('click',event=>{
   if(!link || !menuGroups || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
   const level2=link.dataset.nxLevel2;
   // Below 900 px a level-2 item with records or several entries shows its list (level 3) first.
-  if(level2 && Object.hasOwn(menuGroups,level2))
+  // Prehľad shows its tiles first: they lead to every item, and the list stays one tap away (Menu).
+  if(level2==='prehlad'){preferredBox='context';overviewFocus=true;}
+  else if(level2 && Object.hasOwn(menuGroups,level2))
     preferredBox=menuGroups[level2].length>1 || menuGroups[level2].some(e=>e.kind) ? 'nav' : 'context';
   if(link.getAttribute('href')!==location.hash)return;
   event.preventDefault();

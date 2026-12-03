@@ -465,6 +465,47 @@ async function homeAndOverview(page,themeName,width,check){
     !document.querySelector('.nx-level1 a[href="#/"][aria-current]') && document.querySelector('.nx-level1 a[href="#/nexus"][aria-current]'),null,{timeout:5000})
     .catch(()=>check(false,'Prehľad link does not mark Prehľad and Nexus instead of Domov'));
 }
+// Below 900 px a click on Prehľad shows its tiles first with focus on their heading; the list is one
+// tap on Menu away, with focus then in the list. A reload of #/nexus/prehlad shows the tiles too;
+// another item with a list (Pamäť a znalosti) keeps its list first. From 900 px both boxes are shown.
+async function overviewFirst(browser,failures){
+  for(const width of [390,899,900]){
+    const check=(ok,what)=>{if(!ok)failures.push(`overview ${width}: ${what}`);};
+    const ctx=await context(browser,themes[0],width);
+    try{
+      const page=await ctx.newPage();
+      const view=()=>page.evaluate(()=>{const a=document.activeElement,h=document.querySelector('#content h1');
+        return {box:document.querySelector('main').dataset.nxBox,tiles:Boolean(document.querySelector('#content .nx-tiles')?.checkVisibility()),
+          nav:document.querySelector('main > .sidebar').checkVisibility(),switcher:document.querySelector('.nx-box-switch').checkVisibility(),
+          heading:a===h && h.textContent.trim()==='Prehľad',inList:Boolean(a && document.querySelector('#nav').contains(a) && a.checkVisibility()),
+          current:a?.getAttribute('aria-current')==='page'};});
+      await open(page,'#/nexus/rozhovory/37');
+      await page.locator('#nx-level2 a[data-nx-level2="prehlad"]').click();
+      await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content .nx-tiles'),null,{timeout:5000})
+        .catch(()=>check(false,'Prehľad does not open'));
+      await frames(page);
+      let v=await view();
+      if(width<900){
+        check(v.box==='context' && v.tiles && !v.nav,`Prehľad does not show its tiles first ${JSON.stringify(v)}`);
+        check(v.heading,`focus is not on the Prehľad heading ${JSON.stringify(v)}`);
+        await shot(page,`a2p-${width}-prehlad.png`);
+        await page.locator('.nx-box-switch button[data-nx-box="nav"]').click();
+        await frames(page);v=await view();
+        check(v.box==='nav' && v.nav,`one tap on Menu does not show the list ${JSON.stringify(v)}`);
+        check(v.inList && v.current,`focus is not on the open entry of the list after Menu ${JSON.stringify(v)}`);
+        if(width===390){
+          await open(page,'#/nexus/prehlad');await page.reload();await settled(page);v=await view();
+          check(v.box==='context' && v.tiles,`reload of #/nexus/prehlad does not show the tiles ${JSON.stringify(v)}`);
+          await page.locator('#nx-level2 a[data-nx-level2="pamat"]').click();
+          await page.waitForFunction(()=>location.hash.startsWith('#/nexus/pamat'),null,{timeout:5000}).catch(()=>check(false,'Pamäť a znalosti does not open'));
+          await frames(page);v=await view();
+          check(v.box==='nav' && v.nav,`Pamäť a znalosti does not show its list first ${JSON.stringify(v)}`);
+        }
+      }else check(v.nav && v.tiles && !v.switcher,`from 900 px both boxes are not shown ${JSON.stringify(v)}`);
+    }finally{await ctx.close();}
+    console.log('checked overview',width);
+  }
+}
 // The band never runs past the window; below 900 px it scrolls sideways and every item is reached
 // by the arrows, shown whole in the band with a visible focus outline.
 async function band390(page,themeName,width,check){
@@ -693,7 +734,8 @@ async function iconNames(page,themeName,width,check){
     for(const theme of themes)for(const width of widths){await run(browser,theme,width,failures);console.log('checked',theme[0],width);}
     await forced(browser,failures);console.log('checked forced-colors 1440/390');
     await touch(browser,failures);
+    await overviewFirst(browser,failures);
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} menu checks`);process.exitCode=1;}
-  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, G.22 band of 12, kind places, Prehľad tiles, Domov and Prehľad, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, G.22 band of 12, kind places, Prehľad tiles, Domov and Prehľad, Prehľad tiles first below 900 px, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
