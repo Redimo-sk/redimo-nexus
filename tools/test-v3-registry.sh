@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+# Sourced by the private MariaDB fixture in test-manager-bootstrap.sh.
+# V3_RUNNER optionally selects the reviewed runner supplied alongside the ordered SQL.
+if [[ -n ${V3_RUNNER:-} ]]; then
+    cp "$V3_RUNNER" "$D/pkg/nexus_migrate.py"
+    (cd "$D/pkg" && sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+fi
+run(){ python3 -IB "$D/pkg/nexus_migrate.py" "$@" --socket "$D/db.sock"; }
+run check
+case "$2" in
+    v3-registry-clean)
+        sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody ;;
+    v3-registry-upgrade)
+        : "${V3_PREVIOUS:?foundation directory from the exact previous package}"
+        sh "$V3_PREVIOUS/init-owner-db.sh" "$D/db.sock" nobody
+        db < tools/test_manager_bootstrap.sql
+        proof="SELECT t.id,m.id,u.id,SHA2(m.body,256),SHA2(u.content,256) FROM owner_thread t JOIN owner_message m ON m.thread_id=t.id JOIN owner_message_upload u ON u.message_id=m.id WHERE m.body='SYNTHETIC_PRIVATE_MESSAGE'"
+        before=$(db -Ns nexus -e "$proof")
+        [[ -n "$before" ]]
+        if run apply > "$D/unfenced" 2>&1; then exit 1; fi
+        grep -q 'unit 0033 requires a separately approved fenced upgrade' "$D/unfenced"
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration") = 32 ]]
+        run apply --fenced
+        [[ $(db -Ns nexus -e "$proof") = "$before" ]]
+        echo 'Historical message, attachment and their identifiers preserved.' ;;
+    *) exit 2 ;;
+esac
+registry_units=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["units"]))' "$D/pkg/schema-migrations.json")
+run status | grep -F '"state": "ok"'
+run apply | grep -F 'applied 0 units'
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration WHERE state='applied'") = "$registry_units" ]]
+[[ $(db -Ns nexus -e "SELECT COUNT(*) FROM team_pilot_setting WHERE enabled") = 0 ]]
+[[ $(db -Ns nexus -e "SELECT (SELECT COUNT(*) FROM manager_pair_effect)+(SELECT COUNT(*) FROM manager_public_pickup)") = 0 ]]
+echo "Verified $registry_units applied migrations, no new pilot activation, dispatch or pickup."
+if [[ -n ${K1_PREVIOUS_CODEX_SQL:-} ]]; then
+    chmod 0777 "$D/db.sock"
+    if [[ $2 = v3-registry-clean ]]; then db < tools/test_manager_bootstrap.sql; fi
+    python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker source}" codex "$K1_PREVIOUS_CODEX_SQL"
+fi
+rc=0
+run classes > "$D/classes" || rc=1
+if [[ $rc != 0 ]]; then
+    awk '/^UNCLASSIFIED / {split($2, a, "."); n[a[1]]++} END {for (table in n) print table, n[table]}' "$D/classes" | sort
+    tail -1 "$D/classes"
+fi
+if db -Ns nexus -e "SHOW CREATE VIEW owner_codex_k1_pilot" | grep -q openai_api; then
+    echo 'Release check failed: final Codex eligibility view includes the retired API method.'
+    rc=1
+fi
+exit "$rc"

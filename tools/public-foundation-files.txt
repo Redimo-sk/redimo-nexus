@@ -58,6 +58,9 @@ app.js
 approve-first-device.py
 attachment-readers.sql
 attachment_reader.py
+audit-chain.sql
+audit-maintenance.sql
+audit-triggers.sql
 bind-risk-owner.sh
 bootstrap-access.sql
 bootstrap_access.py
@@ -71,10 +74,13 @@ chat-message.js
 chat_goal.py
 claude-manager.sh
 claude-personal.sh
+claude-terminal-account.sql
+claude-terminal-resume.sql
 claude_manager.py
 claude_manager_scope.py
 claude_native.py
 clean-install-seed.sql
+codex-k1-pilot.sql
 codex_adapter.py
 composer.css
 composer.js
@@ -91,6 +97,7 @@ console-locales.json
 console-pl.json
 console-ru.json
 console-zh.json
+data-class.sql
 deepseek-package-lock.json
 deepseek_native.py
 design-catalog.js
@@ -99,8 +106,13 @@ design_catalog.py
 distribution_archive.py
 first-chat.css
 first-chat.js
+first-team-addressed.sql
+first-team-plan.sql
+first-team-worker-binding.sql
+first-terminal-address.sql
 first_device.py
 foundation-mariadb.sql
+grok-k1-pilot.sql
 grok_account.py
 grok_native.py
 groq-chat-lock.json
@@ -137,6 +149,7 @@ install.sh
 install_cerebras.py
 install_groq_chat.py
 instalovat.sh
+instance-identity.sql
 instrument-sans-latin-italic.woff2 75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83
 instrument-sans-latin.woff2 bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c
 kimi_native.py
@@ -159,6 +172,9 @@ m3-task-ledger.sql
 m3-task-recipient-scope.sql
 manager-bootstrap.sql
 manager-message.sql
+manager-pair-export.sql
+manager-pair-public-scope.sql
+manager-public-pickup.sql
 manager-threads.sql
 manager_bootstrap.py
 manager_mcp_config.py
@@ -248,6 +264,7 @@ risk-consent.sql
 risk-screen.js
 risk_consent.py
 schema-migrations.json
+schema-register-grants.sql
 schema-register.sql
 schema.sql
 setup-flow.js
@@ -285,8 +302,10 @@ svetlo-tien-svetly.webp e2074554ad9c38ff49c563bdef2b40e45b11b140c5d563260a77ba07
 svetlo-tien-tmavy.webp f2424bfb43463f7ad03875af9278c5928f0edbf59219de58f831943b7f2f0f64
 task-book-mcp.sql
 task-book.sql
+task-k1-message-protection.sql
 task_book.py
 task_dispatcher.py
+team-pilot-control.sql
 terminal-appearance.css
 terminal-appearance.js
 terminal_access.py

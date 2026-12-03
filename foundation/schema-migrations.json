@@ -154,7 +154,13 @@
    "kind": "expand",
    "sha256": "04dd42e5686275f05ce8ef2727f11e940b20b44a19b98973beea9984b8671298",
    "rollback": "Earlier applications ignore native measurement timestamps; retain the additive column, scoped procedure and compatible views.",
-   "rerunnable": true
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "readiness_meta_seat_defaults raises no SIGNAL; it sets required_windows on a new native Meta seat row after reading its provider and seat. It has no handler, so an SQL error of that read ends the INSERT of the seat row; the common line accepted this when it classified 0025 as expand"
+    }
+   ]
   },
   {
    "id": "0026",
@@ -204,7 +210,18 @@
    "rollback": "Earlier applications ignore the task book. Retain its tables, grants and first-plan queue triggers. A database deadlock is reported to the original writer.",
    "rerunnable": true,
    "allow": [
-    "blocking trigger"
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "the triggers on owner_migration_attempt raise no SIGNAL and only call task_mirror_enqueue, which keeps an ordinary SQL error for reconciliation so the onboarding write commits; it deliberately re-raises 1213, 1205, 1317, 1927, 1969 and SQLSTATE 40001, so in those concurrency and interruption cases the onboarding write fails"
+    },
+    {
+     "rule": "update of existing rows",
+     "reason": "the upserts refresh only the reference rows of task_state_transition, a table this unit creates"
+    },
+    {
+     "rule": "routine call during the upgrade",
+     "reason": "task_book_import_m3() copies the existing first plans into the task book tables of this unit and reconciles their mirror; it is the import the unit ships"
+    }
    ]
   },
   {
@@ -213,7 +230,106 @@
    "kind": "expand",
    "sha256": "81fcf7e9231dc955e6e40821fddafa664ceb719484eae6ae1e8e3ca9a20ec7c2",
    "rollback": "Preserve explicit project membership and connection revocation. An older console cannot edit these assignments.",
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "the triggers on readiness_selected raise no SIGNAL; they end the derived project membership when the selected connection is removed or rotated, in the same statement, so a failure of that update keeps the revocation atomic with the change"
+    }
+   ]
+  },
+  {
+   "id": "0033",
+   "file": "task-k1-message-protection.sql",
+   "kind": "contract",
+   "sha256": "ee390749fc6e3bd9615353d1a591078f43cf2ec3690dd7293a57d28902c22cd0",
+   "rollback": "Keep restricted agent projections, title provenance and request identity checks. Replay the unit only with all task writers stopped.",
+   "rerunnable": true,
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0034",
+   "file": "first-team-plan.sql",
+   "kind": "contract",
+   "sha256": "bb7ac2aff92ef77673d9413bef3e6b71729a60ac1900a3e5c9f9e3ec708de81d",
+   "rollback": "Retain prepared team graphs and their recipient guard. Older consoles cannot submit or view local team preparation.",
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "blocking trigger",
+     "reason": "the trigger task_first_team_step_identity on task signals first_team_identity_changed only when a first-team step (idempotency_key first-team:%:step:%) is assigned to, or moved into an active state for, an agent that is not the local manager named by its team_step_prepared event; every other task update passes. Only steps prepared by this release carry that key, and the unit is a fenced contract, so the writers of the previous release are stopped while it is installed"
+    }
+   ],
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0035",
+   "file": "schema-register-grants.sql",
+   "kind": "expand",
+   "sha256": "4dabe2a71cbc73bca31215893905837abab0b5f58ff69cab0bfba20b1dccd3d2",
+   "rollback": "an older release ignores the grant; the register stays readable",
    "rerunnable": true
+  },
+  {
+   "id": "0036",
+   "file": "audit-chain.sql",
+   "kind": "expand",
+   "sha256": "a0f249316d8e812aa7ef058fb80792e54387278ce21050de4e52ea1c39d1b4bc",
+   "rollback": "an older release never calls audit_append or audit_seal and ignores the new audit tables; the new unique key on prev_hash only refuses a forked chain",
+   "rerunnable": true
+  },
+  {
+   "id": "0037",
+   "file": "instance-identity.sql",
+   "kind": "expand",
+   "sha256": "e29a9146ea9507a3d457a44cc354bde6b18aead1a8460499cdf856cc0c9a158b",
+   "rollback": "an older release ignores instance_identity; bind-risk-owner.sh of the older release creates its own UUID as before",
+   "rerunnable": true
+  },
+  {
+   "id": "0038",
+   "file": "audit-triggers.sql",
+   "kind": "expand",
+   "sha256": "348b62c8d13e8479910376aa584609923388371cd2bcd54b5c0d0bb66fb3e98c",
+   "rollback": "an older release keeps writing; its writes are audited too and fail only where the trigger re-raises a concurrency or interruption error. Removing: drop the audit_* triggers",
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "trigger on an existing table",
+     "reason": "the audit triggers raise no SIGNAL and only insert a pending audit row; an ordinary SQL error is caught, recorded in audit_gap and the write commits. They re-raise 1213, 1205, 1317, 1927, 1969 and SQLSTATE 40001, so the write fails in those cases. If the audit_gap insert fails as well, the write commits without any audit trace, which audit_health cannot report. tools/test-schema-migrations.sh forces the gap and the re-raised cases"
+    }
+   ]
+  },
+  {
+   "id": "0039",
+   "file": "data-class.sql",
+   "kind": "expand",
+   "sha256": "6ce4c541fc8c0146cde359fd65329065aec185afa4dcbc233166c54420370f9f",
+   "rollback": "an older release ignores data_class rows; nothing reads them at run time",
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "the upsert refreshes only the rows of data_class that this unit itself writes (class, retention profile and purpose shipped with the release)"
+    }
+   ]
+  },
+  {
+   "id": "0040",
+   "file": "audit-maintenance.sql",
+   "kind": "expand",
+   "sha256": "4054b6d13b52b23cb3858233e21e434e592eff38a29842b28ea3aa1af05c0ba3",
+   "rollback": "an older release ignores audit_checkpoint, audit_health and the maintenance procedures",
+   "rerunnable": true
+  },
+  {
+   "id": "0041",
+   "file": "manager-pair-export.sql",
+   "kind": "contract",
+   "sha256": "d0498a5a1437fee314bec34788b8b49b9b2e41b37080a520845e1ae2dd14e02f",
+   "rerunnable": true,
+   "rollback": "Retain the review ledger and effects. Restore the original snapshot before resuming earlier writers.",
+   "requires_fenced_upgrade": true
   },
   {
    "id": "0042",
@@ -222,6 +338,94 @@
    "sha256": "c7ace40b99a836f690481310d0771565803432cff33ac0011f4d61bc96f27898",
    "rollback": "Earlier applications ignore the MCP routines. Retain task_agent_presence and mcp_launch_lease; revoke the manager grants if the MCP server is withdrawn.",
    "rerunnable": true
+  },
+  {
+   "id": "0043",
+   "file": "first-team-worker-binding.sql",
+   "kind": "contract",
+   "sha256": "ed26448447964ae69acdf8187a76ad018f282e72358f19a4b155e23d11b612ae",
+   "rerunnable": true,
+   "rollback": "Retain assignments and their worker identities. Restore the snapshot before resuming earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0044",
+   "file": "manager-pair-public-scope.sql",
+   "kind": "contract",
+   "sha256": "560c2e12b431a09b51097cab6c116bc34db7616b0bef38ab0a7cd64188bde397",
+   "rerunnable": true,
+   "rollback": "Retain existing recipient snapshots. Restore only on an isolated copy before reopening writes.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0045",
+   "file": "manager-public-pickup.sql",
+   "kind": "contract",
+   "sha256": "d5265227e1df03cb96dc8424beec41c873e1997a0628c86932f175735878f107",
+   "rerunnable": true,
+   "rollback": "Retain all prior owner approvals and worker pickup receipts. Restore the snapshot before admitting earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0046",
+   "file": "codex-k1-pilot.sql",
+   "kind": "contract",
+   "sha256": "274d68ba2a5d1dba4dad2c2e6d4ba40884f6bf3cf99588c3682d40d010426db6",
+   "rerunnable": true,
+   "rollback": "Keep recorded dispatch outcomes. Earlier clients must not repeat confirmed or uncertain work.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0047",
+   "file": "grok-k1-pilot.sql",
+   "kind": "contract",
+   "sha256": "f07d9dc5efe3b8c28378cf58348da42c04e68dc391444a779ed17b4d00846eed",
+   "rerunnable": true,
+   "rollback": "Keep recorded dispatch outcomes and the authorized envelope. Earlier clients must not repeat confirmed or uncertain work.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0048",
+   "file": "team-pilot-control.sql",
+   "kind": "contract",
+   "sha256": "9ee32a75a8ba49a0868e46dff4e18511cbb7e6c18e5369f88c7746c5c653ebdd",
+   "rerunnable": true,
+   "rollback": "Keep all dispatch receipts and pilot settings. Restore on an isolated copy before admitting earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0049",
+   "file": "first-team-addressed.sql",
+   "kind": "expand",
+   "sha256": "d642c47c56789fdb54439cec41ae974b2e42fbcc94f14f690d99bb4262c43489",
+   "rollback": "Retain addressed messages, recipients, graph links and all prior receipts. Disable new addressed creation on old clients. Restore this expansion only on an isolated rollback copy before admitting further writes.",
+   "rerunnable": true
+  },
+  {
+   "id": "0050",
+   "file": "claude-terminal-account.sql",
+   "kind": "contract",
+   "sha256": "b3ddaa935851ff48fe51bff8dd6dc91e0d22bb82d8dda62609291e2a3e626ad6",
+   "rerunnable": true,
+   "rollback": "Retain scoped account bindings and leases. Earlier clients require their earlier lease checks on a restored snapshot.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0051",
+   "file": "claude-terminal-resume.sql",
+   "kind": "expand",
+   "sha256": "2cc5e41d3b09a926c53eb69b6d62dc6d6fecf73daea304595a2584216d38b05d",
+   "rerunnable": true,
+   "rollback": "Retain suspension and binding evidence. Restore the snapshot before admitting earlier clients."
+  },
+  {
+   "id": "0052",
+   "file": "first-terminal-address.sql",
+   "kind": "contract",
+   "sha256": "67da1d06c617c3015872a5a7c50c47dced914496e01b7ac7c252a2ce7381662f",
+   "rerunnable": true,
+   "rollback": "Retain owner nominations, addressed messages and task identifiers. Restore the consistent snapshot before readmitting previous writers.",
+   "requires_fenced_upgrade": true
   }
  ]
 }

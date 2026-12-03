@@ -2,7 +2,7 @@
   "id": "0049",
   "file": "first-team-addressed.sql",
   "kind": "expand",
-  "sha256": "06215b030f4af4ea2bbfadf87bc1fb3edcca77bf42d4d1bbaed0cf0d854cc4f9",
+  "sha256": "d642c47c56789fdb54439cec41ae974b2e42fbcc94f14f690d99bb4262c43489",
   "rollback": "Retain addressed messages, recipients, graph links and all prior receipts. Disable new addressed creation on old clients. Restore this expansion only on an isolated rollback copy before admitting further writes.",
   "rerunnable": true
 }

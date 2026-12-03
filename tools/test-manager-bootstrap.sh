@@ -80,6 +80,10 @@ if [[ $2 = k3-legacy-hold ]]; then
     echo 'PASS: original owner message/attachment preserved; no register, change of schema or implicit contract approval.'
     exit
 fi
+if [[ $2 = v3-registry-* ]]; then
+    source tools/test-v3-registry.sh
+    exit
+fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
 ip link set lo up
@@ -186,7 +190,21 @@ if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || 
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
     if [[ $2 = first-team-http ]]; then
-        owner foundation/test-first-task.py "$D/db.sock" first-team
+        db < foundation/task-book-mcp.sql
+        for unit in task-agent-message-metadata manager-public-pickup claude-terminal-account claude-terminal-resume first-terminal-address first-terminal-address; do
+            db < "tools/pending-migrations/$unit.sql"
+        done
+        runuser -u nobody -- mariadb --no-defaults --socket="$D/db.sock" nexus -e "CALL owner_first_terminal_scope(1)"
+        export NEXUS_TEST_TERMINAL_SIGNALS="$D/terminal-fixture"
+        install -d -m 0700 -o nobody "$NEXUS_TEST_TERMINAL_SIGNALS"
+        python3 -B tools/test_first_terminal_address.py "$D/db.sock" "$NEXUS_TEST_TERMINAL_SIGNALS" &
+        nomination=$!
+        if ! owner foundation/test-first-task.py "$D/db.sock" first-team; then
+            kill "$nomination" 2>/dev/null || true
+            wait "$nomination" || true
+            exit 1
+        fi
+        wait "$nomination"
     elif [[ $2 = calendar || $2 = calendar-browser ]]; then
         db < tools/test_calendar_fixture.sql
         if [[ $2 = calendar-browser ]]; then

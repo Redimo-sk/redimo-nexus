@@ -163,7 +163,7 @@ SELECT b.message,b.connection_id,b.thread,t.id AS task_id,a.id AS assignment_id,
  JOIN task_agent_binding w ON w.agent_id=a.agent_id AND w.valid_from<=TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00') AND (w.valid_to IS NULL OR w.valid_to>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00'))
  JOIN task_agent_scope sc ON sc.agent_id=w.agent_id AND sc.thread_id=t.thread_id
  JOIN provider p ON p.provider_key=b.provider AND p.id=t.recipient_provider_id
- WHERE b.provider='codex' AND ((b.mode='api' AND b.method='openai_api') OR (b.mode='subscription' AND b.method='chatgpt_device')) AND t.state IN ('claimed','in_progress') AND t.lease_expires_at>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00')
+ WHERE b.provider='codex' AND b.mode='subscription' AND BINARY b.method=BINARY 'chatgpt_device' AND c.access_mode='subscription' AND BINARY c.access_method=BINARY 'chatgpt_device' AND t.state IN ('claimed','in_progress') AND t.lease_expires_at>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00')
  AND a.lease_epoch=t.lease_epoch AND a.session_id=t.lease_session AND a.login_name=t.lease_login
  AND BINARY a.login_name=BINARY CONCAT(w.login_name,'@localhost')
  AND BINARY JSON_VALUE(a.reason_json,'$.worker_login')=BINARY w.login_name

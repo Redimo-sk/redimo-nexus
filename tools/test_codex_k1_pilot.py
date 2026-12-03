@@ -165,7 +165,8 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
         own(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({mid},'{cid}',REPEAT('a',64),{assignment})")
         own(f"UPDATE manager_pair_effect SET reply='Historical fixture reply' WHERE message_id={mid} AND connection_id='{cid}'")
         unit_dir=ROOT/"tools/pending-migrations"
-        for name in ("codex-k1-pilot","grok-k1-pilot"):
+        for name in ("codex-k1-pilot","grok-k1-pilot","team-pilot-control","first-team-addressed",
+                     "claude-terminal-account","claude-terminal-resume"):
             sql((unit_dir/(name+".sql")).read_text())
         assert own(query)=="0"
         assert own(f"SELECT COUNT(*) FROM {view} WHERE message={second}")=="0"

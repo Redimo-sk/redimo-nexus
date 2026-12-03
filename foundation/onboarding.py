@@ -91,12 +91,30 @@ class Onboarding:
             raw = agent_readiness.roster(cur)
         return agent_dispatch.public_roster(raw,set(self.active),self.dispatch.sessions)
 
+    def terminal_address(self, cur, thread):
+        try:
+            cur.execute("CALL owner_first_terminal_scope(%s)", (thread,))
+            row = cur.fetchone()
+            while cur.nextset():
+                pass
+        except self.store.driver.MySQLError as exc:
+            if exc.args[0] in (1142, 1146, 1305, 1356, 1370):
+                return None, "terminal_scope_unavailable"
+            raise
+        return (row["connection_id"], None) if row else (None, "terminal_project_session_required")
+
     def first_assignment(self, cur, thread):
         cur.execute("SELECT * FROM owner_console_setup")
         config = cur.fetchone() or {}
         providers = json.loads(config.get("manager_providers") or "[]")
         members = []
         for provider in providers:
+            if provider == "claude":
+                generation, reason = self.terminal_address(cur,thread)
+                # An attached personal terminal can receive a local draft. Model capacity is independent.
+                members.append({"provider":provider,"state":"unknown" if generation else "unbound",
+                                "eligible":False,"addressable":bool(generation),"address_reason":reason})
+                continue
             session = self.dispatch.sessions.get(provider)
             state = "unbound"
             addressable = False
@@ -149,11 +167,17 @@ class Onboarding:
             generations = None
             if data.get("address_selected"):
                 cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'")
-                flight = self.first_assignment(cur, cur.fetchone()["id"])
+                thread_id = cur.fetchone()["id"]
+                flight = self.first_assignment(cur, thread_id)
                 generations = {}
                 if flight["roster_revision"] == revision:
                     for member in flight["members"]:
                         provider = member["provider"]
+                        if provider == "claude":
+                            generation, _ = self.terminal_address(cur,thread_id)
+                            if generation:
+                                generations[provider] = generation
+                            continue
                         session = self.dispatch.sessions.get(provider)
                         if member["addressable"] and session and self.ready(provider,session.mode,session.method):
                             generations[provider] = session.generation

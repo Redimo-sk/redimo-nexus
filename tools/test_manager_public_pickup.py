@@ -191,8 +191,9 @@ def scenario(local,socket,env,private,codex,provider):
         install("foundation/"+name+".sql")
     server=Path(sys.argv[3]).resolve()
     local("root",(server.parent/"task-book-mcp.sql").read_text().rstrip(";\n"))
-    for name in ("task-agent-message-metadata","manager-pair-export","manager-public-pickup"):
-        install("tools/pending-migrations/"+name+".sql")
+    install("tools/pending-migrations/task-agent-message-metadata.sql")
+    for name in ("manager-pair-export","manager-pair-public-scope","manager-public-pickup"):
+        install("foundation/"+name+".sql")
     if provider=="grok":
         local("nobody", """CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","grok"]')""")
     local("nobody","CALL readiness_bind_selected_managers()")
