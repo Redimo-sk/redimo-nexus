@@ -5,7 +5,8 @@
 //   2. the band under the header with the items of the open agenda (here Nexus);
 //   3. the items of the open level-2 item, listed in the left box by app.js.
 // Level 1 and 2 items are icons. The name is in aria-label and in a caption shown on
-// hover and keyboard focus; on touch screens and below 900 px the open item shows it.
+// hover and keyboard focus. Level 2 shows only icons (G.22); on touch screens and below
+// 900 px the open level-1 agenda also shows its name. Below 900 px the band scrolls sideways.
 // Every icon name (levels 1 and 2, search and sign out) uses one mechanism (WCAG 2.1
 // SC 1.4.13): a host [data-nx-tip] holds its caption .nx-tip; the caption stays while the
 // pointer moves onto it, Escape hides it without moving focus, and it sits in the strip
@@ -30,16 +31,28 @@
     gear: '<path d="M10 3h4l.6 2.5 1.8 1 2.5-.8 2 3.5-1.9 1.7v2.2l1.9 1.7-2 3.5-2.5-.8-1.8 1L14 21h-4l-.6-2.5-1.8-1-2.5.8-2-3.5L5 13.1v-2.2L3.1 9.2l2-3.5 2.5.8 1.8-1z"/><circle cx="12" cy="12" r="3"/>',
     sunmoon: '<path d="M10 3a7 7 0 1 0 3 13 8 8 0 0 1-3-13Zm7 1v2m0 6v2m-5-5h2m6 0h2m-2-4 1-1m-1 9 1 1"/>',
     branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10c0 7-12 4-12 10"/>',
-    apps: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>'
+    apps: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+    // G.22 items added in A2d, drawn in the same 24 px stroke style as the icons above.
+    zap: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+    book: '<path d="M4 19.5V4.5A2.5 2.5 0 0 1 6.5 2H20v15H6.5A2.5 2.5 0 0 0 4 19.5Zm0 0A2.5 2.5 0 0 0 6.5 22H20v-5M8 7h8"/>',
+    database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    scale: '<path d="M12 3v18m-5 0h10M4 7h16M7 7l-3 7a3 3 0 0 0 6 0zm10 0-3 7a3 3 0 0 0 6 0z"/>',
+    clipcheck: '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2m1 10 2 2 4-4"/>',
+    lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4m-5 4v3"/>'
   };
-  // Level 2 of the Nexus agenda, in this order. The slug is the address: #/nexus/<slug>.
+  // Level 2 of the Nexus agenda in the order G.22 approved by the CEO. The slug is the address: #/nexus/<slug>.
   const level2 = [
     ['prehlad', 'Prehľad', 'home'],
     ['rozhovory', 'Rozhovory a úlohy', 'message'],
-    ['projekty', 'Projekty', 'folder'],
     ['organizacia', 'Organizácia', 'users'],
     ['zariadenia', 'Zariadenia', 'monitor'],
+    ['projekty', 'Projekty', 'folder'],
+    ['schopnosti', 'Schopnosti', 'zap'],
     ['limity', 'Limity a platby', 'wallet'],
+    ['pamat', 'Pamäť a znalosti', 'book'],
+    ['zasady', 'Zásady a pravidlá', 'scale'],
+    ['kvalita', 'Kvalita a súlad', 'clipcheck'],
+    ['bezpecnost', 'Bezpečnosť', 'lock'],
     ['prevadzka', 'Prevádzka', 'sliders']
   ].map(([slug, label, icon]) => ({slug, label, icon}));
 
@@ -99,6 +112,7 @@
       list.append(li);
     }
     nav.append(list);
+    list.addEventListener('focusin', event => reveal(event.target.closest?.('a')));
     const links = () => [...list.querySelectorAll('a')];
     list.addEventListener('keydown', event => {
       const all = links(), at = all.indexOf(document.activeElement);
@@ -124,7 +138,9 @@
   function rove(target) {
     for (const link of document.querySelectorAll('#nx-level2 a')) link.tabIndex = link === target ? 0 : -1;
   }
-  // Marks the open level-2 item (aria-current="location") and makes it the Tab stop.
+  // Marks the open level-2 item (aria-current="location") and makes it the Tab stop. With no item
+  // open (Domov) none is marked and the first item is the Tab stop. Where the band scrolls sideways
+  // (narrow windows), the open item is brought into the band's view without scrolling the page.
   function paintLevel2(slug) {
     let current = null;
     for (const link of document.querySelectorAll('#nx-level2 a')) {
@@ -132,6 +148,23 @@
       else link.removeAttribute('aria-current');
     }
     rove(current || document.querySelector('#nx-level2 a'));
+    reveal(current);
+  }
+  // Brings a band item wholly into the band's view (with room for its focus outline) when the band
+  // scrolls sideways; the page itself does not scroll. Focus alone shows a partly visible item as is.
+  function reveal(link) {
+    const band = link?.closest('#nx-level2 ul');
+    if (!band || band.scrollWidth <= band.clientWidth) return;
+    const r = link.getBoundingClientRect(), b = band.getBoundingClientRect(), pad = 8;
+    if (r.left < b.left + pad) band.scrollLeft -= b.left + pad - r.left;
+    else if (r.right > b.right - pad) band.scrollLeft += r.right - (b.right - pad);
+  }
+  // Level 1: the open agenda has aria-current="location" (Domov for #/, Nexus for its addresses).
+  function paintLevel1(agenda) {
+    for (const link of document.querySelectorAll('.nx-level1 a')) {
+      const own = link.getAttribute('href') === '#/' ? 'domov' : 'nexus';
+      if (own === agenda) link.setAttribute('aria-current', 'location'); else link.removeAttribute('aria-current');
+    }
   }
 
   // Icon names (WCAG 1.4.13). Delegated, so hosts added later (level 2) need no setup.
@@ -182,6 +215,6 @@
   }, true);
 
   window.NexusMenu = Object.freeze({icons: Object.freeze({...icons}), level2: Object.freeze(level2.map(Object.freeze)),
-    icon, paintIcons, iconLink, buildLevel2, paintLevel2});
+    icon, paintIcons, iconLink, buildLevel2, paintLevel1, paintLevel2});
   paintIcons();
 })();
