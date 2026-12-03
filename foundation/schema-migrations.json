@@ -227,13 +227,14 @@
   {
    "id": "0034",
    "file": "first-team-plan.sql",
-   "kind": "expand",
+   "kind": "contract",
    "sha256": "bb7ac2aff92ef77673d9413bef3e6b71729a60ac1900a3e5c9f9e3ec708de81d",
    "rollback": "Retain prepared team graphs and their recipient guard. Older consoles cannot submit or view local team preparation.",
    "rerunnable": true,
    "allow": [
     "blocking trigger"
-   ]
+   ],
+   "requires_fenced_upgrade": true
   }
  ]
 }
