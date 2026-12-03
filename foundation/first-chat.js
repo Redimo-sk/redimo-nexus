@@ -396,18 +396,25 @@ function createOwnerTerminal(session){
     const delta=rect.left<strip.left?rect.left-strip.left:Math.max(0,rect.right-strip.right);
     if(delta)tabs.scrollBy({left:delta,behavior:'instant'});
   }
-  function paintName(w){
-    const title=w.manual || w.osTitle;
-    w.label.textContent=title || '';
-    w.tab.setAttribute('aria-labelledby',title?w.label.id:w.fallback.id);
-    w.tab.title=title || '';
-    if(w===selected)revealTab(w.tab);
+  function paintNames(){
+    const titles=windows.map(w=>w.manual || w.osTitle);
+    for(const [index,w] of windows.entries()){
+      const title=titles[index];
+      const duplicate=title && titles.some((other,i)=>i!==index && other===title);
+      w.marker.hidden=!(duplicate || (!title && windows.length>1));
+      w.label.hidden=!title;
+      w.label.textContent=title;
+      const name=title ? (duplicate ? w.marker.id+' '+w.label.id : w.label.id) : w.fallback.id;
+      w.tab.setAttribute('aria-labelledby',name);
+      w.tab.title=title || '';
+    }
+    if(selected && windows.includes(selected))revealTab(selected.tab);
   }
   function finishName(save){
     if(!editing)return;
     const {w,input}=editing;editing=null;
     if(save)w.manual=safeTitle(input.value);
-    input.remove();w.tab.hidden=false;paintName(w);
+    input.remove();w.tab.hidden=false;paintNames();
   }
   function editName(w){
     if(!w)return;
@@ -427,10 +434,11 @@ function createOwnerTerminal(session){
   window.addEventListener('message',event=>{
     if(!valid() || event.data?.type!=='nexus-terminal-title' || typeof event.data.title!=='string')return;
     const w=windows.find(item=>item.origin===event.origin && item.frame && item.frame.contentWindow===event.source);
-    if(w){w.osTitle=safeTitle(event.data.title.slice(0,1024));paintName(w);}
+    if(w){w.osTitle=safeTitle(event.data.title.slice(0,1024));paintNames();}
   },events);
   function selectWindow(window,focus=false){
     finishName(false);selected=window;
+    paintNames();
     for(const entry of windows){
       const on=entry===selected;
       entry.view.hidden=!on;entry.tab.tabIndex=on?0:-1;
@@ -466,6 +474,7 @@ function createOwnerTerminal(session){
     const seq=++number;
     const tab=button(tabs,'',()=>selectWindow(window,true));
     const glyph=add(tab,'span','❯_');glyph.setAttribute('aria-hidden','true');
+    const marker=add(tab,'span',String(seq));marker.id='nx-term-number-'+seq;
     const label=add(tab,'span');label.id='nx-term-label-'+seq;label.dataset.userContent='';
     const fallback=add(tab,'span');fallback.className='sr-only';fallback.id='nx-term-a11y-'+seq;
     add(fallback,'span','Terminál');fallback.append(document.createTextNode(' '+seq));
@@ -474,8 +483,7 @@ function createOwnerTerminal(session){
     view.id='nx-term-pane-'+seq;view.setAttribute('role','tabpanel');view.setAttribute('aria-labelledby',tab.id);
     tab.setAttribute('aria-controls',view.id);
     const status=add(view,'p');status.setAttribute('role','status');
-    const window={tab,view,status,frame:null,id:null,pending:false,label,fallback,manual:'',osTitle:''};
-    paintName(window);
+    const window={tab,view,status,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
     windows.push(window);selectWindow(window,focus);
     tab.onkeydown=event=>{
       const i=windows.indexOf(window),n=windows.length;
@@ -592,7 +600,6 @@ function createOwnerTerminal(session){
     if(!panel.hidden){trigger.focus();return;}
     opener=source || trigger;
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
-    chat.scrollIntoView({block:'nearest'});
     panel.hidden=false;panel.inert=false;trigger.hidden=false;trigger.setAttribute('aria-expanded','true');
     position();
     if(panel.hidden)return;
