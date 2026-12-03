@@ -209,7 +209,7 @@ function renderFirstChat(item, heading, detail) {
         }
         if(event.kind==='note'){
           displayChatFiles(ownerEntry,row);
-          if(row.recipients?.length>1)managerMessageAction(ownerEntry,item,row);
+          managerMessageAction(ownerEntry,item,row);
         }
       }
     }

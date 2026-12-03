@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "Předplatné ChatGPT",
   "API s vlastnou fakturáciou": "Samostatně účtované API",
   "Qwen (Singapur)": "Qwen (Singapur)",
-  "Otvor konzolu novým tunelom.": "Otevřete konzoli přes nový tunel.",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "Nexus tuto akci nepovolil. Ověř si oprávnění u správce Nexusu.",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "Nexus neověřil přístup vlastníka. Po zobrazení výzvy se přihlas v této kartě.",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "Na této kartě si před vstupem přečti upozornění a vyber jednu možnost.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB je nedostupná. Před dalším pokusem obnovte stav.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "Akce se nezdařila. Zkontrolujte připojení, účet, přístup k modelu a dostupnou kvótu. Poté obnovte stav.",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "Codex má po restartu účet stále přihlášený. Chcete-li ho používat v Nexusu, odpojte účet a poté se znovu přihlaste přes ChatGPT.",
@@ -645,5 +647,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "Přidělení se změnilo. Obnovte stav a zkontrolujte nové zadání.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "Ověřte dostupnost Groku a aktuální kvótu jeho účtu.",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude čeká na pracovní připojení v přiděleném projektu. Až bude připravené, obnov stav.",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Připravit úlohy a uložit zprávu pro vybrané manažery"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Připravit úlohy a uložit zprávu pro vybrané manažery",
+  "Hlavný adresát": "Hlavní adresát",
+  "Bez hlavného adresáta": "Bez hlavního adresáta",
+  "Uložiť hlavného adresáta": "Uložit hlavního adresáta",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "Uložené spojení hlavního adresáta není dostupné.",
+  "Hlavného adresáta sa nepodarilo overiť.": "Hlavního adresáta se nepodařilo ověřit.",
+  "Hlavný adresát je uložený.": "Nastavení hlavního adresáta bylo uloženo.",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "Uložení hlavního adresáta se nepotvrdilo. Zkontroluj aktuální výběr.",
+  "Zrušiť predvýber pre túto správu": "Zrušit předvýběr pro tuto zprávu"
 }

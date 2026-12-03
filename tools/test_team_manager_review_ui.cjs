@@ -27,17 +27,21 @@ async function check(browser,width){
   const page=await browser.newPage({viewport:{width,height:width===320?640:900},reducedMotion:'reduce'});
   page.setDefaultTimeout(7500);
   try{
-    const members=['codex','claude','grok'];
+    const solo=process.argv.includes('--single-claude');
+    const members=solo?['claude']:['codex','claude','grok'];
     const slots=members.map(key=>({provider_key:key,display_name:key[0].toUpperCase()+key.slice(1),modes:[]}));
     const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
       item:[{id:17,name:'Team fixture',detail:'',kind:'chat',recipients:slots}],link:[],subscription:[],
       message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:members}],l0_providers:slots};
+    const otherReply='Reply to message 30 only.';
+    const persistedReply='Jeden riadok.\n<em>Doslovný text</em>   '+('a'.repeat(160));
+    if(solo)initial.message.push({...initial.message[0],id:30,body:'Second public brief.'});
     const states={codex:'review',claude:'pickup'};
     const calls=[],writes=[],errors=[];
     let grokTarget=null,grokReason='unknown',assignment=81,previewOverride={},grokEffects=0;
     const leaseCheck=process.argv.includes('--blocked-lease');
-    let missingLease=leaseCheck,blockedReason=leaseReason;
-    let crossed=!leaseCheck,codexReassigned=!leaseCheck,failRead=false;
+    let missingLease=leaseCheck,blockedReason=leaseReason,wrongMessage=false,singleReply=persistedReply;
+    let crossed=!leaseCheck && !solo,codexReassigned=!leaseCheck,failRead=false;
     if(leaseCheck)grokTarget={provider:'grok',connection_id:grok,task_id:72,assignment_id:81,state:'sent'};
     page.on('pageerror',err=>errors.push(err.message));
     await page.addInitScript(()=>sessionStorage.setItem('access','synthetic'));
@@ -50,6 +54,13 @@ async function check(browser,width){
         if(q.action==='team_targets'){
           if(failRead){failRead=false;return r.fulfill({status:503,json:{}});}
           const target={provider:'claude',connection_id:claude,task_id:53};
+          if(solo){
+            assert.equal(q.thread,scope.thread);assert.ok([scope.message,30].includes(q.message));
+            const first=q.message===scope.message;
+            const state=first?states.claude:'answered';
+            return ok({thread:q.thread,message:first && wrongMessage?30:q.message,targets:[{...target,
+              task_id:first?53:54,state,...(state==='answered'?{reply:first?singleReply:otherReply}:{})}]});
+          }
           return ok({...scope,targets:[{provider:'codex',connection_id:codex,state:states.codex,assignment_id:46},
             ...(missingLease?[]:[{...target,state:states.claude}]),...(grokTarget?[grokTarget]:[])],
             ...(missingLease?{blocked:[{...target,reason:blockedReason}]}:{})});
@@ -76,7 +87,7 @@ async function check(browser,width){
           connection_id:claude,task_id:crossed?54:53,preview:text,approval});
         if(q.action==='approve_pickup'){
           states.claude='approved_for_pickup';
-          return width===320?r.fulfill({status:503,json:{}}):ok({task:53,connection_id:claude,state:'approved_for_pickup'});
+          return width===320 && !solo?r.fulfill({status:503,json:{}}):ok({task:53,connection_id:claude,state:'approved_for_pickup'});
         }
       }
       if(req.method()!=='GET'){writes.push(url.pathname);return r.fulfill({status:403,json:{}});}
@@ -99,7 +110,48 @@ async function check(browser,width){
     });
     await page.goto(origin);
     const team=page.locator('.first-transcript .nx-team-review'), editor=page.locator('.first-composer textarea');
-    await editor.fill(expectedDraft);assert.equal(calls.length,0);
+    await editor.fill(expectedDraft);
+    if(solo){
+      const first=page.locator('[data-event-id="m29"] .nx-team-review');
+      const second=page.locator('[data-event-id="m30"] .nx-team-review');
+      const heading=first.locator('summary'),reply=first.locator('.nx-manager-reply');
+      async function reopen(){
+        await heading.press('Enter');await first.locator('li').waitFor({state:'detached'});
+        await heading.press('Enter');
+      }
+      const refresh=first.getByRole('button',{name:'Obnoviť stav'});
+      const preview=first.getByRole('button',{name:'Náhľad prevzatia podkladu'});
+      await preview.waitFor();
+      assert.ok(calls.every(q=>q.action==='team_targets'));
+      await preview.press('Enter');assert.equal(await first.locator('pre').textContent(),text);
+      await first.getByRole('button',{name:'Povoliť lokálne prevzatie podkladu'}).press('Enter');
+      await first.getByText('Lokálne prevzatie podkladu povolené').waitFor();
+      states.claude='picked_up';await refresh.press('Enter');await first.getByText('Podklad prevzatý v Nexuse').waitFor();
+      await second.getByText(otherReply,{exact:true}).waitFor();assert.equal(await reply.count(),0);
+      states.claude='answered';wrongMessage=true;
+      await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
+      await first.getByText('Náhľad sa nepodarilo overiť.').waitFor();assert.equal(await reply.count(),0);
+      wrongMessage=false;singleReply='   ';
+      await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
+      await first.getByText('Náhľad sa nepodarilo overiť.').waitFor();assert.equal(await reply.count(),0);
+      singleReply=persistedReply;
+      await reopen();await reply.waitFor();
+      assert.equal(await heading.evaluate(el=>document.activeElement===el),true);
+      assert.equal(await editor.inputValue(),expectedDraft);
+      await page.reload();await reply.waitFor();await second.locator('.nx-manager-reply').waitFor();
+      assert.equal(await reply.count(),1);assert.equal(await reply.textContent(),persistedReply);
+      assert.equal(await second.locator('.nx-manager-reply').textContent(),otherReply);
+      assert.equal(await reply.locator('*').count(),0);
+      assert.equal(await reply.evaluate(el=>el.hasAttribute('data-user-content') &&
+        getComputedStyle(el).whiteSpace==='pre-wrap' && el.scrollWidth<=el.clientWidth+1),true);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets'),[
+        {task:53,target_connection_id:claude,action:'preview_pickup'},
+        {task:53,target_connection_id:claude,action:'approve_pickup',confirm:true,digest:approval}]);
+      assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      console.log('PASS',width,'single Claude, two distinct replies after reload, keyboard refresh, scoped receipt and literal wrapped text');return;
+    }
+    assert.equal(calls.length,0);
     const summary=team.locator('summary');
     await summary.focus();await summary.press('Enter');
     const target=key=>team.getByRole('listitem').filter({has:page.getByText(key,{exact:true})});

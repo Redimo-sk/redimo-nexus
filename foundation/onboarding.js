@@ -70,8 +70,8 @@ function showOnboarding(parent,chat,providerKey) {
       if(code==='agent_readiness_required' || code==='agent_busy') throw Error('Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.');
       if(code==='agent_connection_changed') throw Object.assign(Error('Pripojenie agenta sa zmenilo. Pôvodný pokus nemožno opakovať cez iný účet.'),{reviewId});
     }
-    if (!response.ok) throw Error(response.status===403?'Otvor konzolu novým tunelom.':
-      response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
+    if(response.status===403)throw await ownerAccessError(response);
+    if (!response.ok) throw Error(response.status===503?'MariaDB je nedostupná. Obnov stav pred opakovaním.':
       'Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.');
     return response.json();
   }
@@ -128,8 +128,8 @@ function showOnboarding(parent,chat,providerKey) {
         }
         message.textContent=loginText[initialState];
         delay=2500;
-      } catch {
-        if(valid())message.textContent='Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
+      } catch(error) {
+        if(valid())message.textContent=error.status===403?error.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
         delay=Math.min(delay*2,15000);
       } finally {
         checking=false;
@@ -155,9 +155,9 @@ function showOnboarding(parent,chat,providerKey) {
       slot=latest;
       setModes(previous);
       await refresh();
-    }catch{
+    }catch(error){
       if(ticket!==installRevision || !panel.isConnected)return;
-      accountStatus.textContent='Stav prípravy sa nepodarilo overiť.';
+      accountStatus.textContent=error.status===403?error.message:'Stav prípravy sa nepodarilo overiť.';
       installTimer=setTimeout(()=>pollInstall(ticket),5000);
     }
   }
@@ -342,7 +342,7 @@ function showOnboarding(parent,chat,providerKey) {
         // A reloaded tab has no previous status node. Recover its selected
         // device flow by reading status, without starting another login.
         const waiting=(sameChoice && previous) || add(controls,'p');
-        waiting.textContent='Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
+        waiting.textContent=e.status===403?e.message:'Overovanie prihlásenia bude pokračovať po obnovení spojenia.';
         waiting.setAttribute('role','status');
         watchLogin(rev,selected,null,waiting);
         return;
@@ -596,7 +596,8 @@ function showProviderRequests(parent){
           invalid:'Skontroluj názov a odkaz HTTPS bez prihlasovacích údajov alebo parametrov.'};
         status.textContent=errors[(await response.json()).error] || errors.invalid;return;
       }
-      if(!response.ok)throw Error(response.status===403?'Otvor konzolu novým tunelom.':'Návrh sa nepodarilo uložiť.');
+      if(response.status===403)throw await ownerAccessError(response);
+      if(!response.ok)throw Error('Návrh sa nepodarilo uložiť.');
       paint(await response.json());form.reset();status.textContent='Návrh je zaevidovaný.';
     }catch(e){status.textContent=e.message;}
     finally{send.disabled=false;}

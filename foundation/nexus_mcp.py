@@ -203,6 +203,8 @@ TOOLS = [
     ("inbox", "Your tasks: assigned work and reviews.", _obj({"limit": {"type": "integer", "minimum": 1, "maximum": PAGE}})),
     ("pickup_public", "Collect your personally approved public pilot brief once. A lost result cannot be replayed.",
      _obj({"task_id": TASK_ID}, ["task_id"])),
+    ("reply_public", "Reply locally to the owner of the exact public assignment you collected with this session. Repeat only identical text.",
+     _obj({"task_id": TASK_ID, "reply": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["task_id", "reply"])),
     ("read", "Read one task. A task from the owner chat shows identifiers only until an approved export exists.",
      _obj({"task_id": TASK_ID}, ["task_id"])),
     ("claim", "Claim a task (exclusive 15 min lease, extend it with heartbeat).",
@@ -380,22 +382,30 @@ class Tools:
         rows = [self.remember(task_view(r)) for r in self.run("mcp_task_inbox", [])]
         return {"tasks": rows[:args.get("limit", PAGE)], "more": len(rows) > args.get("limit", PAGE)}
 
+    def optional_public_call(self, procedure, args):
+        try:
+            return _one(self.run(procedure, args))
+        except ToolError as err:
+            if err.code == "not_permitted":
+                # Missing optional grant: retain the normal revocation response.
+                self.run("mcp_wait_head", [])
+            raise
+
     def pickup_public(self, args, cancel):
         if HERE not in sys.path:
             sys.path.append(HERE)
         from manager_bootstrap import is_public_brief, DIGEST
-        try:
-            row = _one(self.run("agent_public_pickup", [args["task_id"]]))
-        except ToolError as err:
-            if err.code == "not_permitted":
-                # A pending unit or missing grant cannot check this lease. Use the
-                # baseline read-only lease check before reporting that denial.
-                self.run("mcp_wait_head", [])
-            raise
+        row = self.optional_public_call("agent_public_pickup", [args["task_id"]])
         if (row.get("task_id") != args["task_id"] or row.get("export_sha256") != DIGEST
                 or not is_public_brief(row.get("export_text"))):
             raise ToolError("pickup_unavailable")
         return {"task_id": args["task_id"], "export_text": row["export_text"], "export_sha256": DIGEST}
+
+    def reply_public(self, args, cancel):
+        row = self.optional_public_call("agent_reply_public", [args["task_id"], args["reply"]])
+        if row.get("task_id") != args["task_id"] or row.get("state") != "answered":
+            raise ToolError("reply_unavailable")
+        return {"task_id": args["task_id"], "state": "answered"}
 
     def read(self, args, cancel):
         return self.remember(task_view(_one(self.run("mcp_task_read", [args["task_id"]]))))

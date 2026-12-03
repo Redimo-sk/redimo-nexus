@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "ChatGPT-előfizetés",
   "API s vlastnou fakturáciou": "Külön számlázott API",
   "Qwen (Singapur)": "Qwen (Szingapúr)",
-  "Otvor konzolu novým tunelom.": "Nyisd meg a konzolt egy új alagúton keresztül.",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "A Nexus nem engedélyezte ezt a műveletet. Egyeztesd a jogosultságodat a Nexus rendszergazdájával.",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "A Nexus nem tudta ellenőrizni a tulajdonosi hozzáférést. Amikor erre kér, jelentkezz be ezen a lapon.",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "Továbblépés előtt olvasd el a tájékoztatást ezen a lapon, és válassz egy lehetőséget.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "A MariaDB nem érhető el. Frissítsd az állapotot, mielőtt újra próbálkozol.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "A művelet sikertelen. Ellenőrizd a kapcsolatot, a fiókot, a modellhez való hozzáférést és a rendelkezésre álló kvótát, majd frissítsd az állapotot.",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "Az újraindítás után a fiók továbbra is be van jelentkezve a Codexben. A Nexusban való használathoz válassza le a fiókot, majd jelentkezzen be újra a ChatGPT-vel.",
@@ -645,5 +647,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "A hozzárendelés megváltozott. Frissítse az állapotot, és ellenőrizze az új feladatot.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "Ellenőrizze a Grok elérhetőségét és a fiók aktuális keretét.",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude munkamenetre vár a hozzárendelt projektben. Amikor a munkamenet készen áll, frissítsd az állapotot.",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Feladatok előkészítése és üzenet mentése a kiválasztott vezetőknek"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Feladatok előkészítése és üzenet mentése a kiválasztott vezetőknek",
+  "Hlavný adresát": "Alapértelmezett címzett",
+  "Bez hlavného adresáta": "Nincs alapértelmezett címzett",
+  "Uložiť hlavného adresáta": "Alapértelmezett címzett mentése",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "Az alapértelmezett címzett mentett kapcsolata nem érhető el.",
+  "Hlavného adresáta sa nepodarilo overiť.": "Az alapértelmezett címzettet nem sikerült ellenőrizni.",
+  "Hlavný adresát je uložený.": "Az alapértelmezett címzett beállítása mentve.",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "A mentést nem sikerült megerősíteni. Ellenőrizd az aktuális kijelölést.",
+  "Zrušiť predvýber pre túto správu": "Előzetes kijelölés törlése ennél az üzenetnél"
 }

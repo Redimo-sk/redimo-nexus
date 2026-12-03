@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "اشتراك ChatGPT",
   "API s vlastnou fakturáciou": "واجهة API بفوترة منفصلة",
   "Qwen (Singapur)": "Qwen (سنغافورة)",
-  "Otvor konzolu novým tunelom.": "افتح وحدة التحكم عبر نفق جديد.",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "لم يسمح Nexus بهذا الإجراء. تحقّق من صلاحياتك مع مسؤول Nexus.",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "تعذّر على Nexus التحقق من صلاحية وصول المالك. سجّل الدخول في علامة التبويب هذه عند مطالبتك بذلك.",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "اقرأ التنبيه في علامة التبويب هذه واختر أحد الخيارات قبل المتابعة.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB غير متاحة. حدّث الحالة قبل المحاولة مجددًا.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "فشل الإجراء. تحقق من الاتصال والحساب وإمكانية الوصول إلى النموذج والحصة المتاحة، ثم حدّث الحالة.",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "لا يزال حسابك مسجّل الدخول في Codex بعد إعادة التشغيل. لاستخدامه في Nexus، افصل الحساب ثم سجّل الدخول مجددًا عبر ChatGPT.",
@@ -645,5 +647,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "تغيّر التكليف. حدّث الحالة وراجع المهمة الجديدة.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "تحقّق من توفر Grok ومن الرصيد الحالي لحسابه.",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "ينتظر Claude جلسة عمل في المشروع المخصص له. عند جاهزيتها، حدّث الحالة.",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "إعداد المهام وحفظ رسالة للمديرين المحددين"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "إعداد المهام وحفظ رسالة للمديرين المحددين",
+  "Hlavný adresát": "المستلم الافتراضي",
+  "Bez hlavného adresáta": "بلا مستلم افتراضي",
+  "Uložiť hlavného adresáta": "حفظ المستلم الافتراضي",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "الاتصال المحفوظ للمستلم الافتراضي غير متاح.",
+  "Hlavného adresáta sa nepodarilo overiť.": "تعذّر التحقق من المستلم الافتراضي.",
+  "Hlavný adresát je uložený.": "تم حفظ إعداد المستلم الافتراضي.",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "تعذّر تأكيد الحفظ. تحقق من الاختيار الحالي.",
+  "Zrušiť predvýber pre túto správu": "إلغاء التحديد المسبق لهذه الرسالة"
 }

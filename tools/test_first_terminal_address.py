@@ -88,6 +88,12 @@ def main(db_socket, signal_dir):
     wait("revoke")
     sql(f"UPDATE mcp_terminal_account SET valid_until=task_now() WHERE connection_id='{cid}'")
     assert visible()==""
+    # A fresh authenticated generation of the same provider has not received the old nomination.
+    new_cid=str(uuid.uuid4())
+    sql(f"CALL readiness_personal_transition('claude','subscription','claude_manager_terminal','{new_cid}')","nobody")
+    sql(f"CALL readiness_local_report('claude','subscription','claude_manager_terminal','{new_cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL)","nobody")
+    assert sql(f"SELECT COUNT(*) FROM readiness_selected WHERE connection_id='{new_cid}'")=="1"
+    assert visible()==""
     subprocess.run(["runuser","-u","nobody","--","touch",str(signal_dir/"revoked")],check=True)
     print("PASS personal confirmation, selected account, lease attached, expiry/rotation/ambiguous lease rejected")
 if __name__ == "__main__":

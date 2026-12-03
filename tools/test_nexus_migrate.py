@@ -59,6 +59,38 @@ class ManifestValidation(unittest.TestCase):
             (Path(tmp) / nm.MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
             return nm.load_manifest(tmp)
 
+    def test_published_string_allowance_is_comparison_only(self):
+        previous = ROOT / "tools/fixtures/schema-previous-08ec99c1.json"
+        with self.assertRaisesRegex(nm.Refused, "every allowance needs a rule and a reason"):
+            nm.load_manifest(previous.parent, previous.name)
+        doc, digest = nm.load_manifest(previous.parent, previous.name, previous=True)
+        self.assertEqual(digest, nm.HISTORICAL_STRING_ALLOWANCE)
+        self.assertEqual(doc["units"][30]["allow"], ["blocking trigger"])
+        self.assertEqual(nm.compatibility(doc, doc), [])
+        changed = copy.deepcopy(doc)
+        changed["units"][30]["sha256"] = H
+        changed["units"].append(unit("0033", "contract"))
+        self.assertEqual(nm.compatibility(doc, changed), [
+            "unit 0031 changed its content",
+            "unit 0033: contract unit was not announced by the previous release",
+        ])
+
+    def test_modified_historical_register_requires_documented_rules(self):
+        old = json.loads((ROOT / "tools/fixtures/schema-previous-08ec99c1.json").read_bytes())
+        with tempfile.TemporaryDirectory() as tmp:
+            for field, value in (("allow", ["other rule"]), ("allow", ["blocking trigger", "second"]),
+                                 ("allow", [{"rule":"blocking trigger","reason":"short"}]),
+                                 ("sha256", H)):
+                altered = copy.deepcopy(old)
+                altered["units"][30][field] = value
+                (Path(tmp) / nm.MANIFEST).write_text(json.dumps(altered), encoding="utf-8")
+                with self.assertRaisesRegex(nm.Refused, "every allowance needs a rule and a reason"):
+                    nm.load_manifest(tmp, previous=True)
+            old["announced_contracts"] = ["0033"]
+            (Path(tmp) / nm.MANIFEST).write_text(json.dumps(old), encoding="utf-8")
+            with self.assertRaises(nm.Refused):
+                nm.load_manifest(tmp, previous=True)
+
     def test_rejects_duplicate_ids(self):
         with self.assertRaises(nm.Refused):
             self.load(manifest(unit("0001", "baseline"), unit("0001", "expand", name="x.sql")))
@@ -126,7 +158,9 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW v AS SELECT id FROM t;"""
 
     def test_explicit_allowance_is_recorded_in_the_manifest(self):
         sql = "ALTER TABLE t MODIFY COLUMN state ENUM('a','b','c');"
-        self.assertEqual(self.rules(sql, allow=["change of an existing column"]), [])
+        rule = "change of an existing column"
+        self.assertIn(rule, self.rules(sql, allow=[rule]))
+        self.assertEqual(self.rules(sql, allow=[{"rule":rule,"reason":"The older column contract remains separately fenced."}]), [])
 
     def test_contract_unit_may_remove(self):
         self.assertEqual(self.rules("ALTER TABLE t DROP COLUMN old;", "contract"), [])

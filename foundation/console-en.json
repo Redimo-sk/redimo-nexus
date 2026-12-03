@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "ChatGPT subscription",
   "API s vlastnou fakturáciou": "Separately billed API",
   "Qwen (Singapur)": "Qwen (Singapore)",
-  "Otvor konzolu novým tunelom.": "Open the console through a new tunnel.",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "Nexus did not allow this action. Check your permissions with your Nexus administrator.",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "Nexus could not verify owner access. When prompted, use this tab to sign in.",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "Read the notice in this tab and choose an option before continuing.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB is unavailable. Refresh the status before trying again.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "The action failed. Check the connection, account, model access and available quota, then refresh the status.",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "Codex is still signed in after the restart. To use this account in Nexus, disconnect it and then sign in again with ChatGPT.",
@@ -652,5 +654,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "The assignment has changed. Refresh the status and review the new task.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "Check Grok’s availability and its current account allowance.",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude is waiting for a work session in the assigned project. Once it is ready, refresh the status.",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Prepare tasks and save a message for the selected managers"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Prepare tasks and save a message for the selected managers",
+  "Hlavný adresát": "Default recipient",
+  "Bez hlavného adresáta": "No default recipient",
+  "Uložiť hlavného adresáta": "Save default recipient",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "The default recipient’s saved connection is unavailable.",
+  "Hlavného adresáta sa nepodarilo overiť.": "The default recipient could not be verified.",
+  "Hlavný adresát je uložený.": "The default recipient setting was saved.",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "The change could not be confirmed. Check the current selection.",
+  "Zrušiť predvýber pre túto správu": "Clear the default for this message"
 }

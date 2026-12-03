@@ -394,6 +394,15 @@ def main():
             if self.path == "/subscription-calendar":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
                 return subscription_calendar.handle(self,store,False)
+            if self.path.startswith("/thread-primary?"):
+                if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                import re
+                match=re.fullmatch(r"/thread-primary\?thread=([1-9][0-9]{0,9})",self.path)
+                if not match:return self.respond(400,b"{}")
+                try:return self.respond(200,json.dumps(store.thread_primary(int(match[1]))).encode())
+                except ValueError:return self.respond(400,b"{}")
+                except InactiveOwner:return self.respond(403,b"{}")
+                except DatabaseUnavailable:return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/manager-thread":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
                 import manager_bootstrap
@@ -534,7 +543,7 @@ def main():
                 if not session:
                     return self.respond(403,b"{}")
                 return self.respond(200,json.dumps({"session":session}).encode())
-            if self.path not in ("/change","/first-assignment/prepare","/project-membership","/manager-message","/manager-thread","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
+            if self.path not in ("/change","/thread-primary","/first-assignment/prepare","/project-membership","/manager-message","/manager-thread","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
                 return self.respond(403,b"{}")
             try:
                 size=int(self.headers.get("Content-Length","0"))
@@ -587,6 +596,9 @@ def main():
                     if not access or not onboarding or not store:
                         return self.respond(403,b"{}")
                     return self.respond(200,json.dumps(onboarding.prepare_first_team(payload)).encode())
+                if self.path == "/thread-primary":
+                    if not access or not store:return self.respond(403,b"{}")
+                    return self.respond(200,json.dumps(store.thread_primary(payload.get("thread"),payload)).encode())
                 if self.path == "/manager-message":
                     if not access or not onboarding or not store:
                         return self.respond(403,b"{}")
@@ -612,6 +624,8 @@ def main():
                     except (RuntimeError, OSError):
                         return self.respond(502,b'{"error":"provider_unavailable"}')
                     return self.respond(200,json.dumps(result).encode())
+                if self.path=="/change" and "primary_preference" in payload and ("recipients" not in payload or not store):
+                    return self.respond(400,b'{"error":"invalid_preference"}')
                 if "recipients" in payload and (payload.get("recipients")!=[] or store):
                     if not access or not onboarding:
                         return self.respond(403,b"{}")

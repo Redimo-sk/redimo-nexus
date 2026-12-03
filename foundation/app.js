@@ -25,6 +25,14 @@ function field(form, label, name, options) {
   if(options) for(const [value,text] of options){const option=add(node,'option',text);option.value=value; if(value && (name==='parent'||name==='target'))option.dataset.userContent='';}
   return node;
 }
+async function ownerAccessError(response) {
+  const reason=(await response.json().catch(()=>null))?.error;
+  let message='Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.';
+  if(reason==='personal_owner_required')message='Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.';
+  if(reason==='risk_consent_required')message='V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.';
+  return Object.assign(Error(message),{status:403,code:reason});
+}
+
 async function request(path,data) {
   const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
   if(response.status===502 && response.headers.get('X-Nexus-Reconnect')==='1'
@@ -51,13 +59,14 @@ async function request(path,data) {
     throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409,code});
   }
   if(response.status===403){
-    const reason=await response.clone().json().catch(()=>({}));
-    if(reason.error==='personal_owner_required' && devicePair.hasGrant()){
+    const denied=await ownerAccessError(response);
+    if(denied.code==='personal_owner_required' && devicePair.hasGrant()){
       lockScreen('Overuje sa pripojenie tejto karty.'); queueMicrotask(verifyRisk);
     }
-    if(reason.error==='risk_consent_required'){
+    if(denied.code==='risk_consent_required'){
       lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
     }
+    if(path==='/onboarding' || path==='/provider-requests')throw denied;
   }
   if(!response.ok) throw Object.assign(Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.'),{status:response.status});
   return response.json();

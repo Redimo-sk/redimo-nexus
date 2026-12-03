@@ -9,7 +9,7 @@ fi
 run(){ python3 -IB "$D/pkg/nexus_migrate.py" "$@" --socket "$D/db.sock"; }
 run check
 case "$2" in
-    v3-registry-clean)
+    v3-registry-clean|v3-registry-class-delta)
         sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody ;;
     v3-registry-upgrade)
         : "${V3_PREVIOUS:?foundation directory from the exact previous package}"
@@ -37,6 +37,10 @@ if [[ -n ${K1_PREVIOUS_CODEX_SQL:-} ]]; then
     chmod 0777 "$D/db.sock"
     if [[ $2 = v3-registry-clean ]]; then db < tools/test_manager_bootstrap.sql; fi
     python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker source}" codex "$K1_PREVIOUS_CODEX_SQL"
+fi
+if [[ $2 = v3-registry-class-delta ]]; then
+    source tools/test-team-data-class.sh
+    exit
 fi
 rc=0
 run classes > "$D/classes" || rc=1

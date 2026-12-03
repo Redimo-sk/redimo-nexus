@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "Подписка ChatGPT",
   "API s vlastnou fakturáciou": "API с отдельной оплатой",
   "Qwen (Singapur)": "Qwen (Сингапур)",
-  "Otvor konzolu novým tunelom.": "Откройте консоль через новый туннель.",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "Nexus не разрешил это действие. Уточните свои права у администратора Nexus.",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "Системе Nexus не удалось подтвердить доступ владельца. Когда появится запрос, войдите в этой вкладке.",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "Перед входом прочитайте предупреждение в этой вкладке и выберите один из вариантов.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB недоступна. Обновите статус перед повторной попыткой.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "Не удалось выполнить действие. Проверьте подключение, аккаунт, доступ к модели и доступную квоту, затем обновите статус.",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "После перезапуска учётная запись по-прежнему подключена к Codex. Чтобы использовать её в Nexus, отключите учётную запись и снова войдите через ChatGPT.",
@@ -645,5 +647,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "Назначение изменилось. Обновите статус и проверьте новое задание.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "Проверьте доступность Grok и текущую квоту его учётной записи.",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude ожидает рабочего сеанса в назначенном проекте. Когда сеанс будет готов, обновите статус.",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Подготовить задачи и сохранить сообщение для выбранных руководителей"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Подготовить задачи и сохранить сообщение для выбранных руководителей",
+  "Hlavný adresát": "Получатель по умолчанию",
+  "Bez hlavného adresáta": "Без получателя по умолчанию",
+  "Uložiť hlavného adresáta": "Сохранить получателя по умолчанию",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "Сохранённое подключение получателя по умолчанию недоступно.",
+  "Hlavného adresáta sa nepodarilo overiť.": "Не удалось проверить получателя по умолчанию.",
+  "Hlavný adresát je uložený.": "Настройка получателя по умолчанию сохранена.",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "Сохранение не подтверждено. Проверьте текущий выбор.",
+  "Zrušiť predvýber pre túto správu": "Отменить предварительный выбор для этого сообщения"
 }

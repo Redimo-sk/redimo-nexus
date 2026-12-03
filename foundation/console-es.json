@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "Suscripción a ChatGPT",
   "API s vlastnou fakturáciou": "API facturada por separado",
   "Qwen (Singapur)": "Qwen (Singapur)",
-  "Otvor konzolu novým tunelom.": "Abre la consola mediante un nuevo túnel.",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "Nexus no ha permitido esta acción. Consulta tus permisos con el administrador de Nexus.",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "Nexus no pudo verificar el acceso del propietario. Cuando se te solicite, inicia sesión en esta pestaña.",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "Antes de continuar, lee el aviso en esta pestaña y elige una opción.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB no está disponible. Actualiza el estado antes de volver a intentarlo.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "La acción ha fallado. Comprueba la conexión, la cuenta, el acceso al modelo y la cuota disponible y, después, actualiza el estado.",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "La sesión de Codex sigue abierta tras el reinicio. Para usar esta cuenta en Nexus, desconéctala e inicia sesión de nuevo con ChatGPT.",
@@ -645,5 +647,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "La asignación ha cambiado. Actualiza el estado y revisa la nueva tarea.",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "Comprueba la disponibilidad de Grok y la cuota actual de su cuenta.",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude está esperando una sesión de trabajo en el proyecto asignado. Cuando esté lista, actualiza el estado.",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Preparar las tareas y guardar un mensaje para los gestores seleccionados"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "Preparar las tareas y guardar un mensaje para los gestores seleccionados",
+  "Hlavný adresát": "Destinatario predeterminado",
+  "Bez hlavného adresáta": "Sin destinatario predeterminado",
+  "Uložiť hlavného adresáta": "Guardar destinatario predeterminado",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "La conexión guardada del destinatario predeterminado no está disponible.",
+  "Hlavného adresáta sa nepodarilo overiť.": "No se pudo verificar el destinatario predeterminado.",
+  "Hlavný adresát je uložený.": "Se guardó la configuración del destinatario predeterminado.",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "No se pudo confirmar el cambio. Revisa la selección actual.",
+  "Zrušiť predvýber pre túto správu": "Quitar la selección predeterminada de este mensaje"
 }

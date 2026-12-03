@@ -19,7 +19,9 @@
   "Predplatné ChatGPT": "ChatGPT 订阅",
   "API s vlastnou fakturáciou": "单独计费的 API",
   "Qwen (Singapur)": "Qwen（新加坡）",
-  "Otvor konzolu novým tunelom.": "通过新隧道打开控制台。",
+  "Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.": "Nexus 未允许此操作。请联系 Nexus 管理员核实你的权限。",
+  "Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.": "Nexus 无法验证所有者的访问权限。出现提示时，请在此标签页登录。",
+  "V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.": "继续之前，请阅读此标签页中的提示并选择一个选项。",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB 当前不可用。请刷新状态后再试。",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "操作失败。请检查连接、账户、模型访问权限和可用配额，然后刷新状态。",
   "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "重启后，Codex 仍处于登录状态。要在 Nexus 中使用此账户，请先断开账户连接，再通过 ChatGPT 重新登录。",
@@ -645,5 +647,13 @@
   "Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.": "任务分配已变更。请刷新状态并核对新的任务。",
   "Over dostupnosť Groka a aktuálnu kvótu jeho účtu.": "请检查 Grok 是否可用，以及该账户的当前额度。",
   "Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.": "Claude 正在等待所分配项目的工作会话。会话就绪后，请刷新状态。",
-  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "准备任务并为所选管理者保存消息"
+  "Pripraviť úlohy a uložiť správu pre vybraných manažérov": "准备任务并为所选管理者保存消息",
+  "Hlavný adresát": "默认收件人",
+  "Bez hlavného adresáta": "无默认收件人",
+  "Uložiť hlavného adresáta": "保存默认收件人",
+  "Uložené spojenie hlavného adresáta je nedostupné.": "默认收件人已保存的连接不可用。",
+  "Hlavného adresáta sa nepodarilo overiť.": "无法验证默认收件人。",
+  "Hlavný adresát je uložený.": "已保存默认收件人设置。",
+  "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "未能确认保存结果。请检查当前选择。",
+  "Zrušiť predvýber pre túto správu": "清除此消息的默认选择"
 }

@@ -204,14 +204,27 @@ def _team_targets(onboarding, payload):
                                                         row["connection_id"])
                     if gate and gate["dispatchable"] and gate["quota"] == "positive":
                         targets.append(dict(row, provider="grok"))
-            if "claude" in addressed and getattr(onboarding, "public_pickup_enabled", False) is True:
+        if "claude" in addressed:
+            receipts = []
+            if getattr(onboarding, "public_pickup_enabled", False) is True:
                 _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
                 cur.execute("""SELECT task_id,connection_id,state FROM owner_public_pickup_status
                                WHERE thread=%s AND message=%s AND (state='picked_up' OR terms=%s)
                                ORDER BY task_id""", (thread, message, terms))
-                targets.extend(dict(row, provider="claude") for row in cur.fetchall())
+                receipts = list(cur.fetchall())
                 blocked = [dict(row, provider="claude", reason="public_pickup_project_lease_required")
                            for row in _missing_pickup_leases(cur, terms, thread=thread, message=message)]
+            # Earlier installations have no optional reply view. Completed replies remain
+            # readable to their owner when the pilot is disabled or its generation changes.
+            cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                           AND TABLE_NAME='owner_public_pickup_reply'""")
+            if cur.fetchone():
+                cur.execute("""SELECT task_id,connection_id,reply FROM owner_public_pickup_reply
+                               WHERE thread=%s AND message=%s ORDER BY task_id""", (thread, message))
+                replies = {row["task_id"]: dict(row, state="answered") for row in cur.fetchall()}
+                receipts = [row for row in receipts if row["task_id"] not in replies]
+                receipts.extend(replies.values())
+            targets.extend(dict(row, provider="claude") for row in receipts)
     result = {"thread": thread, "message": message, "targets": targets}
     if blocked:
         result["blocked"] = blocked

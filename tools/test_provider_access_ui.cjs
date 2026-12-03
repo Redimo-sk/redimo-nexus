@@ -64,6 +64,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     '/handbook':{topics:[]},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
     '/vault/status':{state:'awaiting_owner'},'/transcribe/status':{available:false}
   };
+  const denied=process.argv.includes('--access-denied');
   const expand=process.argv.includes('--expand-managers'),legacy=process.argv.includes('--previous-manager-flow');
   const revisit=process.argv.includes('--revisit-manager');
   if(revisit){
@@ -80,6 +81,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     let loginState=deviceFlow?'reconnect_required':'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     const opened=[];
+    let denial=null,denySnapshot=false;
     page.on('pageerror',e=>errors.push(e.message));
     let initialTerminal;
     const firstStatus=new Promise(resolve=>{initialTerminal=resolve;});
@@ -95,7 +97,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           window:opened.length.toString(16).padStart(16,'0'),proof}});
       }
       if(u.pathname==='/terminal/status'){await r.fulfill({json:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
-      if(deviceFlow && u.pathname==='/consent' && r.request().method()==='POST'){
+      if((deviceFlow || denied) && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
       }
@@ -122,6 +124,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         const step=r.request().postDataJSON();
         assert.equal(step.step,'manager_slot');assert.equal(step.provider,'codex');
         counts.confirmed++;Object.assign(data['/setup'],{revision:2,managers_target:1,manager_providers:['codex'],manager_draft:null});
+      }
+      if(denied && denySnapshot && u.pathname==='/onboarding')return r.fulfill({status:403,json:denial});
+      if(denied && ['/provider','/provider-requests'].includes(u.pathname)){
+        if(r.request().method()==='POST' && denial!==null){
+          if(u.pathname==='/provider')assert.equal(r.request().postDataJSON().action,'status');
+          return r.fulfill(denial==='html'?{status:403,contentType:'text/html',body:'Forbidden'}:{status:403,json:denial});
+        }
+        if(u.pathname==='/provider-requests')return r.fulfill({json:{proposals:[]}});
       }
       if(u.pathname==='/provider'){
         const request=r.request().postDataJSON();if(request.action!=='status')mutations.push(request.action);
@@ -160,6 +170,47 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }}));
     await ctx.addInitScript(s=>sessionStorage.setItem('access',s),crypto.randomBytes(32).toString('base64url'));
     await page.goto(origin);
+    if(denied){
+      const setup=page.locator('#first-setup'),editor=page.locator('.first-composer textarea');
+      const originalDocument=await page.locator('html').elementHandle();
+      await setup.locator('[name=manager_provider]').selectOption('codex');
+      const account=setup.locator('.first-provider:visible');
+      const refresh=account.getByRole('button',{name:'Obnoviť stav',exact:true});
+      await refresh.waitFor();
+      await setup.getByText('Chýba poskytovateľ?',{exact:true}).click();
+      const proposal=setup.locator('details').filter({has:page.locator('[name=suggested_provider]')});
+      const name=proposal.locator('[name=suggested_provider]'),url=proposal.locator('[name=documentation_url]');
+      await name.fill('Test návrhu');await url.fill('https://example.invalid/docs');
+      const draft='Rozpísaná správa pred overením prístupu.';await editor.fill(draft);
+      await editor.evaluate(e=>e.setSelectionRange(3,8));
+      for(const [reply,message] of [
+        [{},'Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.'],
+        [{error:'personal_owner_required'},'Nexus neoveril prístup vlastníka. Pri výzve sa prihlás v tejto karte.'],
+        [{error:'risk_consent_required'},'V tejto karte si prečítaj upozornenie pred vstupom a vyber jednu možnosť.'],
+        ['html','Nexus tento úkon nepovolil. Over si oprávnenie u správcu Nexusu.']
+      ]){
+        denial=reply;
+        await refresh.click();await account.getByText(message,{exact:true}).first().waitFor();
+        await proposal.getByRole('button',{name:'Navrhnúť poskytovateľa'}).click();
+        await proposal.getByText(message,{exact:true}).waitFor();
+        assert.equal(await editor.inputValue(),draft);
+        assert.deepEqual(await editor.evaluate(e=>[e.selectionStart,e.selectionEnd]),[3,8]);
+        assert.equal(await name.inputValue(),'Test návrhu');assert.equal(await url.inputValue(),'https://example.invalid/docs');
+      }
+      // The simultaneously fetched snapshot can supply the denial before provider status does.
+      denySnapshot=true;denial={error:'risk_consent_required'};data['/consent'].accepted=false;
+      await refresh.click();
+      const decide=page.locator('#risk-accept');await decide.waitFor({state:'visible'});
+      assert.equal(await editor.inputValue(),draft);
+      denySnapshot=false;denial=null;
+      await decide.click();await editor.waitFor({state:'visible'});
+      assert.equal(counts.consent,1);assert.equal(await editor.inputValue(),draft);
+      assert.equal(await name.inputValue(),'Test návrhu');assert.equal(await url.inputValue(),'https://example.invalid/docs');
+      assert.equal(await originalDocument.evaluate(e=>e===document.documentElement),true);
+      assert.equal(page.url(),origin+'/');assert.equal(ctx.pages().length,1);
+      assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
+      console.log(width,'same HTTPS IP tab; provider status and proposal handled 4 denied responses and in-tab consent, draft, selection and form preserved');return;
+    }
     if(revisit){
       const setup=page.locator('#first-setup'), b=(name)=>setup.getByRole('button',{name,exact:true});
       const provider=setup.locator('[name=manager_provider]');
@@ -755,10 +806,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
 }
 (async()=>{
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
+  if(process.argv.includes('--access-denied'))origin='https://192.0.2.1:8443';
   if(process.argv.includes('--terminal') || process.argv.includes('--revisit-manager'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
     if(process.argv.includes('--retired-cleanup')){
+      for(const width of [390,1440])await check(browser,width,true,catalogue);return;
+    }
+    if(process.argv.includes('--access-denied')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;
     }
     if(process.argv.includes('--official-terminal')){

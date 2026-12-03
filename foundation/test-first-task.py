@@ -189,13 +189,46 @@ def test(db_socket, work):
             rows=[m for m in api("/state")["message"] if m["id"]==mid]
             assert len(rows)==1 and rows[0]["body"]==api("/onboarding")["brief"] and sorted(rows[0]["recipients"])==sorted(team)
             assert api("/manager-message",{"action":"team_targets","thread":rows[0]["thread"],"message":mid})["targets"]==[]
+            first=rows[0]["thread"]
+            route=f"/thread-primary?thread={first}"
+            api(route,key="invalid",expected=403)
+            api("/thread-primary?thread=4294967295",expected=403)
+            initial=api(route)
+            assert initial["state"]=="unset" and initial["revision"]==0
+            claude=next(x for x in initial["choices"] if x["provider"]=="claude")
+            save=dict(thread=first,expected_revision=0,request_id=str(uuid.uuid4()),confirm=True,preferred=claude)
+            api("/thread-primary",dict(save,confirm=False),expected=400)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(lambda rid:api("/thread-primary",dict(save,request_id=rid),expected=(200,409)),
+                                      (save["request_id"],str(uuid.uuid4()))))
+            assert sum(r.get("state")=="available" for r in results)==1
+            saved=api(route)
+            assert saved["preferred"]==claude and saved["revision"]==1
+            guard=dict(claude,revision=1)
+            message=dict(thread=first,action="message",body="Synthetic local primary receipt",request_id=str(uuid.uuid4()),
+                         recipients=["claude"],primary_preference=guard)
+            api("/change",{k:v for k,v in message.items() if k!="recipients"},expected=400)
+            receipt=api("/change",message)
+            assert receipt["delivery_state"]=="local_receipt" and receipt["agent_received"] is False
+            api("/change",dict(message,recipients=["codex"]),expected=400)
+            api("/change",dict(message,primary_preference=dict(guard,revision=2)),expected=409)
             signal_and_wait("revoke","revoked")
+            assert api(route)["state"]=="unavailable" and api(route)["preferred"]==claude
+            api("/change",dict(message,request_id=str(uuid.uuid4())),expected=409)
+            assert api("/change",message)==receipt
+            clear=dict(save,preferred=None,expected_revision=1,request_id=str(uuid.uuid4()))
+            assert api("/thread-primary",clear)["state"]=="unset"
+            assert api("/thread-primary",clear)["revision"]==2
+            assert api(route)["revision"]==2
+            print("PASS per-thread confirmed preference, stale generation and replayed local receipt, CAS and clear")
+
             flight = api("/onboarding")["first_assignment"]
             assert not flight["members"][1]["addressable"] and flight["prepared_local"]["addressed_message_id"]==mid
             assert api("/first-assignment/prepare",request)==one
             children[-1].terminate()
             children[-1].join(5)
             _, token = launch(False)
+            assert api(route)["revision"]==2 and api(route)["state"]=="unset"
             after_restart=api("/onboarding")["first_assignment"]
             assert after_restart["prepared_local"]==dict(one,request_id=None) and not after_restart["members"][1]["addressable"]
             choice(3,"managers",3,manager_providers=list(reversed(team)))

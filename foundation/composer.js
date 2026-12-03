@@ -128,14 +128,15 @@ function displayLocalRecipients(parent,row){
     }
   }else if(delivery?.state==='uncertain'){
     add(parent,'small','Doručenie je neisté. Správu neposielaj znova.');
-  }else add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
+  }else if(keys[0]==='claude' && row.thread===db.first)add(parent,'small','Správa zostáva uložená vo vlákne.');
+  else add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
 }
 function managerMessageAction(parent,item,row,onRefresh){
   if(!item || item.archived || !Array.isArray(row.recipients))return;
   const scope={thread:item.id,message:row.id};
-  if(row.recipients.length>1){
+  if(row.recipients.length>1 || (item.id===db.first && row.recipients[0]==='claude')){
     teamMessageActions(parent,scope,row.recipients);
-  }else if(item.archived===false && !row.manager_delivery && row.recipients.length===1 &&
+  }else if(onRefresh && item.archived===false && !row.manager_delivery && row.recipients.length===1 &&
     row.recipients[0]==='codex' && row.body && !row.attachments?.length &&
     item.recipients?.some(person=>person.provider_key==='codex')){
     managerReview(parent,scope,null,async area=>{
@@ -176,8 +177,12 @@ function grokAvailability(roster){
 const pickupLeaseReason='public_pickup_project_lease_required';
 
 function teamMessageActions(parent,scope,recipients){
+  const singleClaude=recipients.length===1 && recipients[0]==='claude';
   const details=add(parent,'details');details.className='nx-team-review';
-  const heading=add(details,'summary','Adresáti zadania');
+  const heading=add(details,'summary');
+  if(singleClaude){
+    add(heading,'span','Stav');heading.append(' · Claude');
+  }else heading.textContent='Adresáti zadania';
   const body=add(details,'div');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   let revision=0;
@@ -272,11 +277,24 @@ function teamMessageActions(parent,scope,recipients){
       if(target.provider==='claude' && target.reason===pickupLeaseReason && !target.state){
         showLeaseNotice(box,target,false);return;
       }
+      if(target.provider==='claude' && target.state==='answered'){
+        if(!Number.isSafeInteger(target.task_id) || target.task_id<=0 || typeof target.connection_id!=='string' ||
+          !target.connection_id.trim() || typeof target.reply!=='string' || !target.reply.trim()){
+          add(box,'p','Náhľad sa nepodarilo overiť.');return;
+        }
+        add(box,'p','Agent odpovedal');
+        const reply=add(box,'p',target.reply);
+        reply.className='nx-manager-reply';reply.dataset.userContent='';
+        return;
+      }
       const labels={sent:'Doručenie potvrdené',uncertain:'Doručenie je neisté. Správu neposielaj znova.',
         approved_for_pickup:'Lokálne prevzatie podkladu povolené',picked_up:'Podklad prevzatý v Nexuse'};
       if(Object.hasOwn(labels,target.state)){
         add(box,'p',labels[target.state]);
         if(target.state==='sent' && typeof target.reply==='string' && target.reply)add(box,'p',target.reply).dataset.userContent='';
+        if(singleClaude && ['approved_for_pickup','picked_up'].includes(target.state)){
+          button(box,'Obnoviť stav',()=>{heading.focus();void load();});
+        }
         return;
       }
       const codex=target.provider==='codex' && target.state==='review';
@@ -303,6 +321,7 @@ function teamMessageActions(parent,scope,recipients){
     if(details.open)void load();
     else {revision++;body.replaceChildren();}
   };
+  if(singleClaude)details.open=true;
 }
 
 function managerReview(parent,scope,target,refresh,onMissingLease){
@@ -412,6 +431,73 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
     finally{busy=false;previewButton.disabled=false;}
   }
 }
+function primaryRecipientControl(panel,thread,applyPreference){
+  const label=add(panel,'label');label.className='nx-primary-choice';
+  add(label,'span','Hlavný adresát');
+  const select=add(label,'select');
+  const save=button(panel,'Uložiť hlavného adresáta',saveChoice);
+  const notice=add(panel,'p');notice.setAttribute('role','status');
+  const again=button(panel,'Obnoviť stav',()=>refresh());again.hidden=true;
+  const endpoint='/thread-primary';
+  let latest=null,sequence=0,saving=false,editRevision=null;
+  function key(choice){return choice?JSON.stringify([choice.provider,choice.connection_id]):'';}
+  function valid(choice){return choice && typeof choice.provider==='string' && choice.provider &&
+    typeof choice.connection_id==='string' && choice.connection_id.trim();}
+  function show(data){
+    if(data?.thread!==thread || !Number.isSafeInteger(data.revision) || data.revision<0 ||
+      !Array.isArray(data.choices) || !data.choices.every(valid) ||
+      (data.preferred!==null && !valid(data.preferred)))throw Error();
+    const saved=key(data.preferred),choices=new Set(data.choices.map(key));
+    if(choices.size!==data.choices.length || data.state!==(saved?(choices.has(saved)?'available':'unavailable'):'unset'))throw Error();
+    const previous=select.value;
+    if(data.revision!==editRevision || (previous && !choices.has(previous)))editRevision=null;
+    latest=data;select.replaceChildren();
+    const none=add(select,'option','Bez hlavného adresáta');none.value='';
+    const names=new Map((db.l0_providers || []).map(p=>[p.provider_key,p.display_name]));
+    for(const choice of [...data.choices,...(data.state==='unavailable'?[data.preferred]:[])]){
+      const option=add(select,'option',(names.get(choice.provider)||choice.provider)+' · '+choice.connection_id);
+      option.dataset.userContent='';option.value=key(choice);option.disabled=!choices.has(option.value);
+    }
+    select.value=editRevision!==null?previous:saved;
+    notice.textContent=data.state==='unavailable'?'Uložené spojenie hlavného adresáta je nedostupné.':'';
+    again.hidden=true;select.disabled=false;save.disabled=select.value===saved;
+    applyPreference(data);
+  }
+  function failed(){
+    latest=null;select.disabled=save.disabled=true;again.hidden=false;
+    notice.textContent='Hlavného adresáta sa nepodarilo overiť.';
+    applyPreference(null);
+  }
+  async function refresh(){
+    if(saving)return;
+    const seq=++sequence;
+    try{
+      const data=await request(endpoint+'?thread='+encodeURIComponent(thread));
+      if(seq===sequence && panel.isConnected)show(data);
+    }catch{if(seq===sequence && panel.isConnected)failed();}
+  }
+  async function saveChoice(){
+    if(saving || !latest || select.value===key(latest.preferred))return;
+    const choice=latest.choices.find(choice=>key(choice)===select.value);
+    const next=choice?{provider:choice.provider,connection_id:choice.connection_id}:null;
+    if(!next && select.value)return;
+    const revision=latest.revision;
+    ++sequence;saving=true;select.disabled=save.disabled=true;
+    try{
+      const data=await request(endpoint,{thread,expected_revision:revision,request_id:crypto.randomUUID(),confirm:true,preferred:next});
+      if(!panel.isConnected)return;
+      editRevision=null;show(data);
+      if(key(data.preferred)!==key(next))throw Error();
+      notice.textContent='Hlavný adresát je uložený.';
+    }catch{
+      saving=false;editRevision=null;await refresh();
+      if(panel.isConnected && latest)notice.textContent='Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.';
+    }finally{saving=false;}
+  }
+  select.onchange=()=>{editRevision=latest?.revision??null;save.disabled=!latest || select.value===key(latest.preferred);};
+  select.disabled=save.disabled=true;void refresh();
+  return {refresh};
+}
 function composeChat(form,thread,onSent){
   form.classList.add('nx-composer');
   const head=add(form,'div');head.className='nx-compose-head';
@@ -435,8 +521,9 @@ function composeChat(form,thread,onSent){
   const staleNotice=add(panel,'p','Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.');
   staleNotice.hidden=true;staleNotice.setAttribute('role','status');
   const reset=button(panel,'Použiť dostupný výber',()=>{
+    if(hasPrimary && !manual && (!primaryMatches() || mustReview))chosen.clear();
     for(const key of chosen)if(!members.has(key))chosen.delete(key);
-    mustReview=false;draftId=null;paintSelection();toggle.focus();
+    manual=true;mustReview=false;draftId=null;paintSelection();toggle.focus();
   });
   const row=add(form,'div');row.className='nx-compose-row';
   const text=add(row,'textarea');text.id=label.htmlFor;text.name='body';
@@ -461,20 +548,45 @@ function composeChat(form,thread,onSent){
   }
   let members=new Map(), mustReview=false, lastRoster=null, refreshId=0, rosterUnknown=false;
   const chosen=new Set();
+  const hasPrimary=thread===db.first && db.mode==='owner-mariadb' && db.onboarding===true;
+  let primary=null,projection=null,bound=null,manual=false;
+  function primaryMatches(){
+    if(!hasPrimary || manual)return true;
+    if(!projection || projection.state==='unavailable')return false;
+    if(!bound)return projection.state==='unset';
+    return projection.state==='available' && projection.revision===bound.revision &&
+      projection.preferred.provider===bound.provider && projection.preferred.connection_id===bound.connection_id;
+  }
+  function usePreference(){
+    chosen.clear();bound=null;
+    if(projection?.preferred){
+      const {provider,connection_id}=projection.preferred;
+      chosen.add(provider);bound={provider,connection_id,revision:projection.revision};
+    }
+  }
+  function readPreference(data){
+    projection=data;
+    if(data && !manual && !pendingId && !text.value && !files.length && !sending){
+      usePreference();mustReview=false;
+    }
+    paintSelection();
+  }
   function setOpen(value,opening=false){
     panel.hidden=!value;toggle.setAttribute('aria-expanded',String(value));
-    if(value && opening)refreshMembers();
+    if(value && opening){refreshMembers();primary?.refresh();}
   }
   function paintSelection(){
     const names=[...chosen].map(key=>members.get(key) || key).join(', ');
     toggle.classList.toggle('has-selection',chosen.size>0);
+    toggle.classList.toggle('single-primary',hasPrimary && chosen.size===1);
     if(chosen.size){value.dataset.userContent='';value.textContent=names;}
     else {delete value.dataset.userContent;value.textContent='Tento rozhovor';}
     count.textContent=chosen.size?chosen.size+' / '+members.size:'';
     count.setAttribute('aria-hidden','true');
     toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
     for(const box of options.querySelectorAll('input'))box.checked=chosen.has(box.value);
-    const stale=[...chosen].some(key=>!members.has(key));
+    const stale=[...chosen].some(key=>!members.has(key)) || !primaryMatches();
+    reset.textContent=hasPrimary && !manual && (!primaryMatches() || mustReview)?'Zrušiť predvýber pre túto správu':'Použiť dostupný výber';
     unavailable.hidden=reload.hidden=!rosterUnknown;
     options.hidden=rosterUnknown;
     staleNotice.hidden=reset.hidden=rosterUnknown || !(mustReview || stale);
@@ -489,7 +601,7 @@ function composeChat(form,thread,onSent){
     rosterUnknown=false;
     if(key===lastRoster){paintSelection();return;}
     const focused=options.contains(document.activeElement)?document.activeElement.value:null;
-    if(lastRoster===null && chat?.archived===false && roster.length===1 && next.size===1)
+    if(!hasPrimary && lastRoster===null && chat?.archived===false && roster.length===1 && next.size===1)
       chosen.add(next.keys().next().value);
     members=next;lastRoster=key;
     if([...chosen].some(k=>!members.has(k)))mustReview=true;
@@ -498,6 +610,10 @@ function composeChat(form,thread,onSent){
       const option=add(options,'label'), box=add(option,'input');box.type='checkbox';box.value=key;
       add(option,'span',name).dataset.userContent='';
       box.onchange=()=>{
+        if(hasPrimary){
+          if(!manual && (!primaryMatches() || mustReview))chosen.clear();
+          manual=true;mustReview=false;
+        }
         if(box.checked)chosen.add(key);else chosen.delete(key);
         draftId=null;paintSelection();
       };
@@ -521,6 +637,7 @@ function composeChat(form,thread,onSent){
     if(e.relatedTarget && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
   });
   updateMembers(db);
+  if(hasPrimary)primary=primaryRecipientControl(panel,thread,readPreference);
   clip.onclick=()=>picker.click();
   picker.onchange=()=>{
     const chosen=[...files,...picker.files];picker.value='';
@@ -535,7 +652,7 @@ function composeChat(form,thread,onSent){
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
     const checkingPrior=pendingId!==null && pendingId===draftId;
-    if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || [...chosen].some(key=>!members.has(key)))){
+    if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || !primaryMatches() || [...chosen].some(key=>!members.has(key)))){
       setOpen(true);(rosterUnknown?reload:reset).focus();return;
     }
     const targets=[...chosen].sort();
@@ -546,6 +663,7 @@ function composeChat(form,thread,onSent){
     feedback.textContent='';
     try{
       const payload={action:'message',thread,request_id:id,body,recipients:targets};
+      if(hasPrimary && !manual && bound)payload.primary_preference={...bound};
       if(selected.length)payload.attachments=await Promise.all(selected.map(async file=>({name:file.name,data:await composerBase64(file)})));
       pendingId=id;
       const receipt=await request('/change',payload);
@@ -555,7 +673,10 @@ function composeChat(form,thread,onSent){
         throw new Error('Zápis pre vybraných adresátov sa nepodarilo potvrdiť.');
       }
       if(!form.isConnected)return;
-      if(body===text.value)text.value='';
+      if(body===text.value){
+        text.value='';
+        if(hasPrimary){manual=false;mustReview=false;usePreference();paintSelection();}
+      }
       files=[];draftId=pendingId=null;showFiles();
       try{
         const state=await request('/state');
@@ -566,7 +687,7 @@ function composeChat(form,thread,onSent){
     }catch(e){
       if(e.status===409)pendingId=null;
       if(form.isConnected && e.code==='recipient_unavailable'){
-        mustReview=true;setOpen(true);await refreshMembers();paintSelection();
+        mustReview=true;setOpen(true);await Promise.all([refreshMembers(),primary?.refresh()]);paintSelection();
         feedback.textContent='Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.';
       }else if(form.isConnected)feedback.textContent=e.message;
     }

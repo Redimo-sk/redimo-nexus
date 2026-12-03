@@ -21,6 +21,8 @@ def synthetic_subject():
                 loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max",
                 email="operator@example.org")
 
+SAMPLE_REPLY = "<demo>Ľubovoľný skúšobný výsledok.</demo>"
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"foundation"))
 
@@ -134,7 +136,7 @@ def check_status(sock,thread,message,task,cid,state):
     assert rows==expected,(rows,expected)
 
 
-def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch):
+def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False):
     import json
     import select
     # Keep isolated Python mode, even when the real Ubuntu dependency is in a test prefix.
@@ -166,6 +168,13 @@ def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch):
         assert set(row)=={"task_id","export_text","export_sha256"} and row["task_id"]==tid
         assert manager_bootstrap.is_public_brief(row["export_text"]) and row["export_sha256"]==manager_bootstrap.DIGEST
         assert exchange(4,"tools/call",{"name":"pickup_public","arguments":{"task_id":tid}})["isError"]
+        if answer:
+            def submit(seq,text):
+                return exchange(seq,"tools/call",{"name":"reply_public","arguments":{"task_id":tid,"reply":text}})
+            for seq in (5,6):
+                assert submit(seq,SAMPLE_REPLY)["structuredContent"]=={"task_id":tid,"state":"answered"}
+            assert submit(7,"A different reply")["isError"]
+
     finally:
         proc.stdin.close()
         try:
@@ -194,8 +203,7 @@ def scenario(local,socket,env,private,codex,provider):
     install("tools/pending-migrations/task-agent-message-metadata.sql")
     for name in ("manager-pair-export","manager-pair-public-scope","manager-public-pickup"):
         install("foundation/"+name+".sql")
-    if provider=="grok":
-        local("nobody", """CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","grok"]')""")
+    local("nobody", """CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","grok"]')""")
     local("nobody","CALL readiness_bind_selected_managers()")
     cid=str(uuid.uuid4())
     mode,method,proof = ("subscription","claude_manager_terminal","official_app") if provider=="claude" else ("api","fixture","official_api")
@@ -291,6 +299,9 @@ def scenario(local,socket,env,private,codex,provider):
     assert "team_pilot_schema_incomplete" in local("root","CALL team_pilot_set('codex',1)",False).stderr
     local("root","CALL team_pilot_set('claude',1)")
     modes("claude")
+    install("tools/pending-migrations/claude-public-reply.sql")
+    install("tools/pending-migrations/claude-public-reply.sql")
+    local("root","GRANT EXECUTE ON PROCEDURE nexus.agent_reply_public TO daemon@localhost,bin@localhost")
     lease,scope=launch()
     if provider=="grok":
         assert not scope
@@ -444,6 +455,7 @@ def scenario(local,socket,env,private,codex,provider):
         local("root",f"""INSERT INTO task_agent_scope VALUES({aid},{thread});
           INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
           VALUES({thread},{project},'fixture-policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR)""")
+        recipients="""'["claude","codex","grok"]'"""
         private_msg=message("'Synthetic private note'")
         private_task=task(private_msg)
         assert local("bin",issue(private_msg,hashlib.sha256(b"Synthetic private note").hexdigest()),False).returncode
@@ -492,7 +504,42 @@ def scenario(local,socket,env,private,codex,provider):
         first_http("picked_up")
         assert scalar(f"SELECT mcp_thread_live({aid},{thread})")=="0"
         assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={main_msg}")=="0"
+        assert local("bin",f"CALL agent_reply_public('{lease}',{main_task},'other')",False).returncode
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes=list(pool.map(lambda value:local("daemon",f"CALL agent_reply_public('{lease}',{main_task},'{value}')",False),
+                                   ("First concurrent reply","Second concurrent reply")))
+        assert sorted(row.returncode==0 for row in outcomes)==[False,True]
+        assert "reply_conflict" in next(row.stderr for row in outcomes if row.returncode)
+        assert scalar(f"SELECT COUNT(*) FROM manager_pickup_reply WHERE task_id={main_task}")=="1"
+        def new_reply_task():
+            nonlocal main_msg,main_task
+            main_msg=message(brief)
+            local("bin",issue(main_msg,digest))
+            main_task=task(main_msg)
+            first_http("pickup",True)
+            assert local("daemon",f"CALL agent_reply_public('{lease}',{main_task},'before pickup')",False).returncode
+        new_reply_task()
+        mcp_pickup(server,socket,env,main_task,lease,pers,cid,ep,answer=True)
+        first_http("answered")
+        recipients="""'["claude"]'"""
+        new_reply_task()
+        mcp_pickup(server,socket,env,main_task,lease,pers,cid,ep,answer=True)
+        first_http("answered")
+        local("root",f"UPDATE project_member SET is_active=0 WHERE project_id={project} AND agent_id={aid}")
+        same_bytes=SAMPLE_REPLY.encode().hex()
+        assert local("daemon",f"CALL agent_reply_public('{lease}',{main_task},CONVERT(0x{same_bytes} USING utf8mb4))",False).returncode
+        local("root",f"UPDATE project_member SET is_active=1 WHERE project_id={project} AND agent_id={aid}")
+        assert scalar(f"SELECT COUNT(*) FROM manager_pickup_reply WHERE task_id={main_task}")=="1"
+        reply_again=f"CALL agent_reply_public('{lease}',{main_task},CONVERT(0x{same_bytes} USING utf8mb4))"
+        local("root",f"UPDATE task SET attempt_no=attempt_no+1 WHERE id={main_task}")
+        assert local("daemon",reply_again,False).returncode
+        first_http("answered")
+        assert local("daemon","SELECT reply FROM manager_pickup_reply",False).returncode
+        assert local("bin","SELECT reply FROM owner_public_pickup_reply",False).returncode
+        reply_scope=(main_task,main_msg,thread,cid)
+        recipients=f"""'["codex","{provider}"]'"""
         thread=project_thread
+        print("PASS Claude reply through MCP for three recipients and one recipient, owner HTTP, replay, concurrent conflict, actor and project isolation")
         print("PASS first-chat exact public pickup, one collection; missing or issued lease, foreign login, superseded lease and changed assignment refused; no generic first-chat read and zero provider sends")
     second=message(brief)
     local("bin",issue(second,digest))
@@ -545,6 +592,10 @@ def scenario(local,socket,env,private,codex,provider):
     modes("incomplete")
     local("root","CALL team_pilot_set('claude',0)")
     modes("off")
+    main_task,main_msg,thread,cid=reply_scope
+    restart_test_web()
+    first_http("answered")
+    print("PASS new web process and owner session show the stored reply after generation change and deactivation")
     print("PASS admin-only activation; default off; wrong/incomplete schema rejected; disable stops already approved MCP collection")
     print("PASS",provider,"owner preview, approval/replay, worker issuer denied, ordinary text denied, foreign login, membership withdrawal, concurrent one-shot pickup, expiry, thread reset, account generation change, zero send effects")
 
@@ -563,7 +614,10 @@ if __name__=="__main__":
             except SetupConflict as exc: assert str(exc)=="public_pickup_project_lease_required"
             else: raise AssertionError("unscoped preview")
         else:
-            assert data["targets"]==[dict(task_id=int(task),connection_id=cid,provider="claude",state=expected)]
+            expected_row=dict(task_id=int(task),connection_id=cid,provider="claude",state=expected)
+            if expected=="answered":
+                expected_row["reply"]=SAMPLE_REPLY
+            assert expected_row in data["targets"],data
             if approve=="1":
                 offer=call(dict(scope,action="preview_pickup"))
                 assert manager_bootstrap.is_public_brief(offer["preview"])

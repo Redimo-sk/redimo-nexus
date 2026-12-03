@@ -54,8 +54,13 @@ def sha256(data):
 
 # ---------------------------------------------------------------- manifest and offline rules
 
-def load_manifest(directory=HERE, name=MANIFEST):
+# The two shipped releases 08ec99c1 and de0c8153 carried the same byte-exact register.
+HISTORICAL_STRING_ALLOWANCE = "1ae0aba13ed6abf3034f67f079153c7d80d16d26e29e0f8d3eb26a0453e11e46"
+
+
+def load_manifest(directory=HERE, name=MANIFEST, *, previous=False):
     raw = (Path(directory) / name).read_bytes()
+    digest = sha256(raw)
     doc = json.loads(raw.decode("utf-8"))
     if doc.get("format") != 1 or doc.get("schema") != SCHEMA or not isinstance(doc.get("units"), list):
         raise Refused("manifest: unsupported format")
@@ -73,9 +78,11 @@ def load_manifest(directory=HERE, name=MANIFEST):
         if unit["kind"] in ("expand", "contract") and not unit.get("rollback"):
             raise Refused("manifest: unit %s has no rollback note" % unit["id"])
         allow = unit.get("allow", [])
-        if not isinstance(allow, list) or not all(
+        historic = (previous and digest == HISTORICAL_STRING_ALLOWANCE and unit["id"] == "0031"
+                    and allow == ["blocking trigger"])
+        if not historic and (not isinstance(allow, list) or not all(
                 isinstance(a, dict) and set(a) == {"rule", "reason"} and isinstance(a["rule"], str) and a["rule"]
-                and isinstance(a["reason"], str) and len(a["reason"].split()) >= 5 for a in allow):
+                and isinstance(a["reason"], str) and len(a["reason"].split()) >= 5 for a in allow)):
             raise Refused("manifest: unit %s: every allowance needs a rule and a reason" % unit["id"])
         seen_ids.add(unit["id"])
         seen_files.add(unit["file"])
@@ -83,7 +90,7 @@ def load_manifest(directory=HERE, name=MANIFEST):
     for unit_id in doc.get("announced_contracts", []):
         if not UNIT_ID.fullmatch(str(unit_id)):
             raise Refused("manifest: invalid announced contract")
-    return doc, sha256(raw)
+    return doc, digest
 
 
 def check_files(doc, directory=HERE):
@@ -243,7 +250,7 @@ def offline_check(directory=HERE, previous=None, allow_prerelease=False):
             for rule in lint_unit(unit, path.read_text(encoding="utf-8")):
                 problems.append("%s: %s" % (unit["file"], rule))
     if previous is not None:
-        prev_doc, _ = load_manifest(Path(previous).parent, Path(previous).name)
+        prev_doc, _ = load_manifest(Path(previous).parent, Path(previous).name, previous=True)
         problems += compatibility(prev_doc, doc, allow_prerelease)
     return problems
 

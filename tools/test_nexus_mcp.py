@@ -461,7 +461,7 @@ assert reply["result"]["capabilities"] == {"tools": {"listChanged": False}}
 assert c.request("ping")["result"] == {}      # the initialized notification got no response
 tools = c.request("tools/list")["result"]["tools"]
 names = [t["name"] for t in tools]
-assert names == ["next_event", "inbox", "pickup_public", "read", "claim", "heartbeat", "submit", "release", "ask_human", "review",
+assert names == ["next_event", "inbox", "pickup_public", "reply_public", "read", "claim", "heartbeat", "submit", "release", "ask_human", "review",
                  "create", "assign", "agents_available", "propose", "vote", "proposal_read"], names
 assert all(t["inputSchema"]["type"] == "object" and t["inputSchema"]["additionalProperties"] is False for t in tools)
 c.raw("{not json")
@@ -504,7 +504,7 @@ reply = old.request("tools/call", {"name": "inbox", "arguments": {}})["result"]
 assert "structuredContent" not in reply and not reply.get("isError"), reply
 old.close()
 note("protocol: initialize negotiates 2025-06-18 and 2024-11-05, unknown/newer/missing -> 2025-11-25; "
-     "notifications get no response; tools/list = 16 tools; ping; -32700, -32600 (version, batch, id type, before "
+     "notifications get no response; tools/list matches the expected registry; ping; -32700, -32600 (version, batch, id type, before "
      "initialize), -32601, -32602 (tool, missing, type, extra, pattern, cursor); request_key is required "
      "by the schema of claim, heartbeat, submit, release, ask_human, review, assign, create and propose (vote keeps "
      "its natural key); the attached lease is active and the same session may attach again")
@@ -781,6 +781,7 @@ def through(name, **arguments):
 
 through("inbox")
 assert "_error" in through("pickup_public", task_id=chat_task)
+assert "_error" in through("reply_public", task_id=chat_task, reply="Synthetic scope probe")
 through("read", task_id=chat_task)
 through("claim", task_id=chat_task, request_key=rk())
 through("read", task_id=chat_task)
@@ -805,7 +806,7 @@ assert sorted(set(used)) == sorted(names), sorted(set(names) - set(used))
 raw = "".join(outputs) + "".join(line.decode() for line in mgr.log)
 assert marker not in raw and "Synthetic first line" not in raw and "Synthetic second line" not in raw
 note("M6 content: chat task with a marker in the body and the derived title, and a valid export -> next_event (task "
-     "only, no message event), all 16 tools and their errors (%d calls) return no marker or title, only identifiers, "
+     "only, no message event), all exposed tools and their errors (%d calls) return no marker or title, only identifiers, "
      "state and awaiting_approved_export; the optional public pickup is denied; a plain owner message gives no event" % len(used))
 
 routines = db("SELECT ROUTINE_NAME,REPLACE(TO_BASE64(ROUTINE_DEFINITION),CHAR(10),'') FROM information_schema.ROUTINES "
@@ -947,6 +948,7 @@ probe_task = core_task(agent_key["www-data"], "Synthetic probe task")
 probe_prop = pe["proposal_id"]
 TOOL_ARGS = {
     "pickup_public": lambda: {"task_id": probe_task},
+    "reply_public": lambda: {"task_id": probe_task, "reply": "Synthetic probe"},
     "next_event": lambda: {"timeout_seconds": 0},
     "inbox": lambda: {},
     "read": lambda: {"task_id": probe_task},
@@ -1033,7 +1035,7 @@ for kind in ("generation", "epoch", "membership", "superseded"):
     assert lease_state(scope["lease"]) == expected_state, (kind, lease_state(scope["lease"]))
     restore(kind)
     assert launch() is not None
-    note("revocation by %s: a waiting next_event -> %s after its next wake-up (%.2f s) and every one of the 16 tools "
+    note("revocation by %s: a waiting next_event -> %s after its next wake-up (%.2f s) and every one of the exposed tools "
          "-> %s, each server ends (exit 3); a direct CALL of each of the %d granted routines with the old lease -> %s; "
          "lease state %s" % (kind, code, wait_took, code, len(nexus_mcp.MANAGER_PROCEDURES), code, expected_state))
 
@@ -1122,7 +1124,7 @@ if client_file:
     launched.wait(10)
     assert sorted(r["id"] for r in replies) == [1, 2, 3], replies
     replies.sort(key=lambda r: r["id"])
-    assert len(replies[1]["result"]["tools"]) == 16, replies
+    assert [tool["name"] for tool in replies[1]["result"]["tools"]] == names, replies
     assert not replies[2]["result"].get("isError") and lease_state(lease) == "active", replies[2]
     wrong = list(server_cfg["args"])
     wrong[-1] = str(epoch + 1)
@@ -1136,7 +1138,7 @@ if client_file:
     shutil.rmtree(work)
     note("launcher client claude_manager_scope.py: as the manager it gets (thread, generation, epoch, lease) from "
          "mcp_claude_launch_scope and its fixed strict arguments (--permission-mode default); the server it starts "
-         "attaches and serves 16 tools; a changed --expect-epoch is refused before tools (exit 3, no output); "
+         "attaches and serves the expected tool registry; a changed --expect-epoch is refused before tools (exit 3, no output); "
          "the Codex manager, a worker and an account without grants get no scope")
 else:
     print("skip launcher client: NEXUS_SCOPE_CLIENT not set", flush=True)
