@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "L’appartenenza è gestita altrove.",
   "Odobrať z projektu": "Rimuovi dal progetto",
   "Priradiť k projektu": "Assegna al progetto",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossibile verificare l’appartenenza. Ricarica l’elenco."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossibile verificare l’appartenenza. Ricarica l’elenco.",
+  "Pridať manažéra": "Aggiungi un responsabile",
+  "Aktuálna zostava": "Responsabili attuali",
+  "Spravovať nepripojený účet": "Gestisci un account scollegato"
 }

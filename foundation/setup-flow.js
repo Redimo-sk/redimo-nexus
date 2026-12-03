@@ -116,6 +116,32 @@ function showSetupFlow(host, actions) {
     const guide=add(details,'a','Pripraviť druhý uzol');
     guide.href='/START-VM.html#priprava-druheho-uzla';
   }
+  function managerShortcut(){
+    const roster=saved.manager_providers;
+    if(saved.manager_draft || !Array.isArray(roster) || !roster.length)return;
+    const available=candidates.filter(key=>!roster.includes(key));
+    if(roster.length<3 && available.length){
+      button(group(),'Pridať manažéra',()=>goto('append_manager'));
+    }
+    const waiting=roster.filter(key=>!saved.ready_providers.includes(key));
+    if(step==='summary' && waiting.length)button(group(),'Spravovať nepripojený účet',()=>{
+      managedKey=waiting[0];managing=true;goto('summary',false);
+      body.querySelector('[name=manager_account]')?.focus();
+    });
+  }
+  function appendManager(){
+    const roster=saved.manager_providers;
+    const available=candidates.filter(key=>!roster.includes(key));
+    if(roster.length>=3 || saved.manager_draft || !available.length){goto(nextStep(),false);return;}
+    add(body,'h3','Pridať manažéra');
+    row(body,'Aktuálna zostava',roster.map(key=>names[key] || key).join(', '));
+    const select=field(body,'Poskytovateľ','additional_manager',[['','—'],...available.map(key=>[key,names[key]])]);
+    const buttons=group();
+    const confirm=button(buttons,'Potvrdiť manažéra',()=>save(roster.length+1,select.value,roster));
+    confirm.disabled=true;
+    select.onchange=()=>{confirm.disabled=!available.includes(select.value);};
+    button(buttons,'Späť',()=>goto(nextStep()));
+  }
   function summary() {
     const details=add(body,'details');details.className='manager-settings';
     const heading=add(details,'summary');
@@ -196,6 +222,8 @@ function showSetupFlow(host, actions) {
     body.replaceChildren();paintLive=null;
     titleText.textContent=step==='summary'?'Správa manažérov L0+':'Úvodné nastavenie';
     title.hidden=step==='summary';
+    if(step==='append_manager'){appendManager();return;}
+    if(['summary','nodes','path'].includes(step))managerShortcut();
     if(step==='summary'){summary();return;}
     const stage=add(body,'h3');
     const target=saved.manager_draft?.target || saved.managers_target || 3;
@@ -291,7 +319,7 @@ function showSetupFlow(host, actions) {
     }).finally(()=>{fetchPromise=null;});
     return fetchPromise;
   }
-  async function save(value,provider) {
+  async function save(value,provider,roster) {
     if(busy || !saved)return;
     const from=step, revision=editRevision;
     if(from==='manager_count' && revision===saved.revision && saved.manager_draft?.target===value){
@@ -301,10 +329,12 @@ function showSetupFlow(host, actions) {
     const controls=[...body.querySelectorAll('button,select')].filter(node=>!node.disabled);
     controls.forEach(node=>node.disabled=true);
     try {
-      if(!retry || retry.expected_revision!==revision || retry.step!==from ||
-          retry.value!==value || retry.provider!==provider){
-        retry={request_id:crypto.randomUUID(),expected_revision:revision,step:from,value};
-        if(provider)retry.provider=provider;
+      const operation=from==='append_manager'?'managers':from;
+      if(!retry || retry.expected_revision!==revision || retry.step!==operation ||
+          retry.value!==value || (roster?retry.manager_providers?.at(-1):retry.provider)!==provider){
+        retry={request_id:crypto.randomUUID(),expected_revision:revision,step:operation,value};
+        if(roster)retry.manager_providers=[...roster,provider];
+        else if(provider)retry.provider=provider;
       }
       const next=await request('/setup',retry);
       if(!host.isConnected)return;
@@ -316,7 +346,8 @@ function showSetupFlow(host, actions) {
         });
       }
       saved=next;retry=null;
-      const dest=from==='manager_count'?'manager_slot':from==='manager_slot'?(next.manager_draft?'manager_slot':'nodes'):from==='nodes'?'path':'summary';
+      if(from==='append_manager'){managedKey=provider;managing=true;}
+      const dest=from==='append_manager'?nextStep():from==='manager_count'?'manager_slot':from==='manager_slot'?(next.manager_draft?'manager_slot':'nodes'):from==='nodes'?'path':'summary';
       notice.textContent='';delete notice.dataset.unavailable;goto(dest);
       if(dest==='summary')actions.completed().catch(()=>{});
       // The completed decision survives navigation, reloads and restarts.

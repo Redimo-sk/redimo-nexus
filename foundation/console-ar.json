@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "تُدار العضوية في نظام آخر.",
   "Odobrať z projektu": "إزالة من المشروع",
   "Priradiť k projektu": "تعيين للمشروع",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "تعذّر التحقق من العضوية. أعد تحميل قائمة المديرين."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "تعذّر التحقق من العضوية. أعد تحميل قائمة المديرين.",
+  "Pridať manažéra": "إضافة مدير",
+  "Aktuálna zostava": "المديرون الحاليون",
+  "Spravovať nepripojený účet": "إدارة حساب غير متصل"
 }

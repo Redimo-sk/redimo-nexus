@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "La pertenencia se gestiona en otro sistema.",
   "Odobrať z projektu": "Quitar del proyecto",
   "Priradiť k projektu": "Asignar al proyecto",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "No se pudo verificar la pertenencia. Actualiza la lista."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "No se pudo verificar la pertenencia. Actualiza la lista.",
+  "Pridať manažéra": "Añadir un gestor",
+  "Aktuálna zostava": "Gestores actuales",
+  "Spravovať nepripojený účet": "Gestionar una cuenta desconectada"
 }

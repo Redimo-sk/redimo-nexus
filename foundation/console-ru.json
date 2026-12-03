@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "Участием управляет другой источник.",
   "Odobrať z projektu": "Удалить из проекта",
   "Priradiť k projektu": "Назначить в проект",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Не удалось проверить участие. Обновите список."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Не удалось проверить участие. Обновите список.",
+  "Pridať manažéra": "Добавить руководителя",
+  "Aktuálna zostava": "Текущий состав",
+  "Spravovať nepripojený účet": "Управлять неподключённой учётной записью"
 }

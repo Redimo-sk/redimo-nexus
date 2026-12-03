@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "Membership is managed elsewhere.",
   "Odobrať z projektu": "Remove from project",
   "Priradiť k projektu": "Assign to project",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Membership could not be verified. Reload the manager list."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Membership could not be verified. Reload the manager list.",
+  "Pridať manažéra": "Add a manager",
+  "Aktuálna zostava": "Current managers",
+  "Spravovať nepripojený účet": "Manage a disconnected account"
 }

@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "A tagságot másik rendszer kezeli.",
   "Odobrať z projektu": "Eltávolítás a projektből",
   "Priradiť k projektu": "Hozzárendelés a projekthez",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "A tagság nem ellenőrizhető. Frissítsd a listát."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "A tagság nem ellenőrizhető. Frissítsd a listát.",
+  "Pridať manažéra": "Vezető hozzáadása",
+  "Aktuálna zostava": "Jelenlegi vezetők",
+  "Spravovať nepripojený účet": "Nem kapcsolódó fiók kezelése"
 }

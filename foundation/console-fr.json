@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "L’adhésion est gérée ailleurs.",
   "Odobrať z projektu": "Retirer du projet",
   "Priradiť k projektu": "Affecter au projet",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossible de vérifier l’adhésion. Rechargez la liste."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossible de vérifier l’adhésion. Rechargez la liste.",
+  "Pridať manažéra": "Ajouter un responsable",
+  "Aktuálna zostava": "Responsables actuels",
+  "Spravovať nepripojený účet": "Gérer un compte déconnecté"
 }

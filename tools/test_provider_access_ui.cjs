@@ -51,6 +51,12 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     '/handbook':{topics:[]},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
     '/vault/status':{state:'awaiting_owner'},'/transcribe/status':{available:false}
   };
+  const expand=process.argv.includes('--expand-managers'),legacy=process.argv.includes('--previous-manager-flow');
+  if(expand || legacy){
+    Object.assign(data['/setup'],{revision:8,manager_providers:['codex'],managers_target:1,
+      nodes_target:1,path:'migration',manager_draft:null,ready_providers:['codex']});
+    data['/state'].message=Array.from({length:80},(_,i)=>({id:i+1,thread:17,body:'Fixture '+i,at:'12:00',recipients:[]}));
+  }
   const ctx=await browser.newContext({viewport:{width,height},hasTouch:width===390,reducedMotion:'reduce',serviceWorkers:'block'});
   try{
     const page=await ctx.newPage(),mutations=[],errors=[];
@@ -68,6 +74,25 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(deviceFlow && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
+      }
+      if((expand || legacy) && u.pathname==='/setup' && r.request().method()==='POST'){
+        const setup=data['/setup'],change=r.request().postDataJSON();mutations.push(change.step);
+        assert.equal(change.expected_revision,setup.revision);
+        if(legacy){
+          if(change.step==='manager_count')setup.manager_draft={target:change.value,providers:[]};
+          else if(change.step==='manager_slot'){
+            setup.manager_draft.providers.push(change.provider);
+            if(setup.manager_draft.providers.length===setup.manager_draft.target){
+              setup.manager_providers=[...setup.manager_draft.providers];setup.managers_target=setup.manager_draft.target;setup.manager_draft=null;
+            }
+          }else throw Error(change.step);
+        }else{
+          assert.equal(change.step,'managers');
+          assert.deepEqual(change.manager_providers.slice(0,-1),setup.manager_providers);
+          assert.equal(change.value,setup.managers_target+1);
+          setup.manager_providers=change.manager_providers;setup.managers_target=change.value;
+        }
+        setup.revision++;return r.fulfill({json:setup});
       }
       if(deviceFlow && u.pathname==='/setup' && r.request().method()==='POST'){
         const step=r.request().postDataJSON();
@@ -105,6 +130,36 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }}));
     await ctx.addInitScript(s=>sessionStorage.setItem('access',s),crypto.randomBytes(32).toString('base64url'));
     await page.goto(origin);
+    if(expand || legacy){
+      const b=name=>page.getByRole('button',{name,exact:true});
+      const providers=()=>page.locator('#first-setup [name=manager_account]');
+      if(legacy){
+        await page.locator('.manager-settings > summary').click();await b('Zmeniť nastavenia').click();
+        await page.locator('[name=manager_count]').selectOption('3');await b('Nastaviť manažérov').click();
+        assert.equal(await page.locator('[name=manager_provider]').inputValue(),'codex');
+        await b('Potvrdiť manažéra').click();
+        for(const key of ['claude','qwen']){
+          await page.locator('[name=manager_provider]').selectOption(key);await b('Pripojiť neskôr a pokračovať').click();
+        }
+        await page.locator('[name=nodes]').waitFor();await page.reload();
+      }else{
+        await b('Pridať manažéra').click();await b('Späť').click();assert.deepEqual(mutations,[]);
+        for(const key of ['claude','qwen']){
+          await b('Pridať manažéra').click();const select=page.locator('[name=additional_manager]');
+          assert.equal(await select.locator('option[value=codex]').count(),0);
+          await select.selectOption(key);await b('Potvrdiť manažéra').evaluate(b=>{b.click();b.click();});
+          await page.waitForFunction(k=>document.querySelector('[name=manager_account]')?.value===k,key);
+          await page.reload();
+        }
+        assert.equal(await b('Pridať manažéra').count(),0);
+        await b('Spravovať nepripojený účet').click();assert.equal(await providers().inputValue(),'claude');
+        assert.deepEqual(mutations,['managers','managers']);
+      }
+      assert.deepEqual(data['/setup'].manager_providers,['codex','claude','qwen']);
+      assert.deepEqual(data['/setup'].ready_providers,['codex']);assert.equal(data['/setup'].path,'migration');
+      assert.equal(data['/setup'].nodes_target,1);assert.equal(data['/state'].message.length,80);
+      assert.deepEqual(errors,[]);console.log(width,legacy?'previous wizard':'append manager',mutations.join(','),'PASS');return;
+    }
     const provider=page.locator('select[name=manager_provider]');
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
@@ -559,6 +614,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   if(process.argv.includes('--terminal'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
+    if(process.argv.includes('--expand-managers') || process.argv.includes('--previous-manager-flow')){
+      for(const width of [390,1440])await check(browser,width,true,catalogue);return;
+    }
     if (process.argv.includes('--prepare-login')) {
       await check(browser,390,false,catalogue);
       return;

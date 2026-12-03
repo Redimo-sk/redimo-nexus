@@ -600,5 +600,8 @@
   "Členstvo spravuje iný zdroj.": "成员资格由其他来源管理。",
   "Odobrať z projektu": "从项目移除",
   "Priradiť k projektu": "分配到项目",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。"
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。",
+  "Pridať manažéra": "添加管理者",
+  "Aktuálna zostava": "当前管理者",
+  "Spravovať nepripojený účet": "管理未连接的账户"
 }
