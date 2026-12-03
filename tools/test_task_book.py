@@ -646,6 +646,27 @@ assert db("""SELECT COUNT(*) FROM test_event_copy e WHERE BINARY e.hash<>BINARY 
 db("DROP TABLE test_event_copy")
 note("i) %s events verified: prev_hash links and SHA-256 digests; update and delete refused" % db("SELECT COUNT(*) FROM task_event"))
 
+# ------------------------------------------------------------------ the production executor (PyMySQL), when installed
+try:
+    import pymysql
+except ImportError:
+    note("PyMySQLExecutor skipped: PyMySQL is not installed in this image")
+else:
+    from task_book import PyMySQLExecutor
+    connection = pymysql.connect(unix_socket=socket, user="root", database="nexus", autocommit=True)
+    real = CoreTasks(PyMySQLExecutor(connection))
+    made = real.create(thread, "Synthetic executor task", assignee="agent-openai")
+    assert made["state"] == "assigned" and made["task_id"] == int(db(f"SELECT MAX(id) FROM task"))
+    try:
+        real.step(made["task_id"], made["row_version"], "waiting_limit")
+    except TaskBookError as err:
+        assert err.code == "invalid_transition"
+    else:
+        raise AssertionError("invalid_transition expected")
+    assert real.sweep() == 0
+    connection.close()
+    note("PyMySQLExecutor: result rows, signalled error codes and an empty sweep")
+
 # reapply on a database with data keeps everything
 before = counts()
 db(SCHEMA)

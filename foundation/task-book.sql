@@ -554,8 +554,11 @@ CREATE OR REPLACE PROCEDURE owner_task_lock(IN tid BIGINT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
  DECLARE found BIGINT UNSIGNED;
- SELECT t.id INTO found FROM task t JOIN owner_console_threads s ON s.id=t.thread_id WHERE t.id=tid FOR UPDATE;
- IF found IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
+ -- Lock only the task row; a task never changes its thread.
+ SELECT id INTO found FROM task WHERE id=tid FOR UPDATE;
+ IF found IS NULL OR NOT EXISTS (SELECT 1 FROM task t JOIN owner_console_threads s ON s.id=t.thread_id WHERE t.id=tid) THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
+ END IF;
 END//
 
 CREATE OR REPLACE PROCEDURE owner_task_assign(IN tid BIGINT UNSIGNED,IN expected BIGINT UNSIGNED,IN rid CHAR(36),IN assignee VARCHAR(120))
