@@ -28,12 +28,48 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
         const details=add(box,'details');
         label(details,'summary',project.label);
         if(project.thread_id)button(details,'Otvoriť projektový rozhovor',()=>openItem(project.thread_id));
-        const team=members.get(project.id)||[];
-        if(team.length){
-          add(details,'p','Agenti');
-          const list=add(details,'ul');
-          for(const agent of team)label(list,'li',agent.label);
-        }else add(details,'p','Projekt zatiaľ nemá priradených agentov.');
+        const manage=button(details,'Spravovať manažérov projektu',()=>loadMembers());
+        const section=add(details,'div');
+        section.setAttribute('aria-live','polite');
+        async function loadMembers(change={action:'list'}){
+          manage.disabled=true;
+          for(const control of section.querySelectorAll('button'))control.disabled=true;
+          try{
+            const reply=await request('/project-membership',{project:Number(project.id),...change});
+            if(!details.isConnected)return;
+            if(change.action!=='list'){
+              const fresh=await request('/organization');
+              if(!details.isConnected)return;
+              showTeam(fresh.filter(r=>r.kind==='member' && r.parent===project.id));
+            }
+            section.replaceChildren();
+            add(section,'p','Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.');
+            if(!reply.managers.length)add(section,'p','Najprv pripoj manažéra v jeho oficiálnej aplikácii.');
+            for(const manager of reply.managers){
+              const row=add(section,'div');
+              label(row,'span',manager.agent_name);
+              if(manager.external_member && !manager.assigned){
+                add(row,'span','Členstvo spravuje iný zdroj.');
+              }else{
+                button(row,manager.assigned?'Odobrať z projektu':'Priradiť k projektu',
+                  ()=>loadMembers({action:manager.assigned?'remove':'add',connection_id:manager.connection_id,revision:manager.revision}));
+              }
+            }
+          }catch{
+            section.replaceChildren();
+            add(section,'p','Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.');
+          }finally{manage.disabled=false;}
+        }
+        const teamBox=add(details,'div');
+        function showTeam(team){
+          teamBox.replaceChildren();
+          if(team.length){
+            add(teamBox,'p','Agenti');
+            const list=add(teamBox,'ul');
+            for(const agent of team)label(list,'li',agent.label);
+          }else add(teamBox,'p','Projekt zatiaľ nemá priradených agentov.');
+        }
+        showTeam(members.get(project.id)||[]);
       }
     }
     const seen=new Set();

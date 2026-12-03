@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Schválit odeslání",
   "Zrušiť": "Zrušit",
   "Náhľad sa nepodarilo overiť.": "Náhled se nepodařilo ověřit.",
-  "Stav odoslania treba overiť.": "Je třeba ověřit stav odeslání."
+  "Stav odoslania treba overiť.": "Je třeba ověřit stav odeslání.",
+  "Spravovať manažérov projektu": "Spravovat manažery projektu",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "Členství umožní adresovat manažera v projektu. Odeslání obsahu vyžaduje samostatné schválení exportu a případné platby.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "Nejdřív připoj manažera v jeho oficiální aplikaci.",
+  "Členstvo spravuje iný zdroj.": "Členství spravuje jiný zdroj.",
+  "Odobrať z projektu": "Odebrat z projektu",
+  "Priradiť k projektu": "Přiřadit k projektu",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Členství se nepodařilo ověřit. Obnov seznam manažerů."
 }

@@ -492,7 +492,7 @@ def main():
                 if not session:
                     return self.respond(403,b"{}")
                 return self.respond(200,json.dumps({"session":session}).encode())
-            if self.path not in ("/change","/manager-message","/manager-thread","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
+            if self.path not in ("/change","/project-membership","/manager-message","/manager-thread","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
                 return self.respond(403,b"{}")
             try:
                 size=int(self.headers.get("Content-Length","0"))
@@ -536,6 +536,11 @@ def main():
                     if not setup:
                         return self.respond(403,b"{}")
                     return self.respond(200,json.dumps(setup.change(payload)).encode())
+                if self.path == "/project-membership":
+                    if not access or not onboarding or not store:
+                        return self.respond(403,b"{}")
+                    import project_membership
+                    return self.respond(200,json.dumps(project_membership.handle(onboarding,payload)).encode())
                 if self.path == "/manager-message":
                     if not access or not onboarding or not store:
                         return self.respond(403,b"{}")

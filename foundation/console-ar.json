@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "الموافقة على الإرسال",
   "Zrušiť": "إلغاء",
   "Náhľad sa nepodarilo overiť.": "تعذر التحقق من المعاينة.",
-  "Stav odoslania treba overiť.": "تحقق من حالة الإرسال."
+  "Stav odoslania treba overiť.": "تحقق من حالة الإرسال.",
+  "Spravovať manažérov projektu": "إدارة مديري المشروع",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "تتيح العضوية توجيه الرسائل إلى المدير في هذا المشروع. يتطلب الإرسال موافقة منفصلة على تصدير المحتوى وأي تكاليف محتملة.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "اربط مديرًا أولًا في تطبيقه الرسمي.",
+  "Členstvo spravuje iný zdroj.": "تُدار العضوية في نظام آخر.",
+  "Odobrať z projektu": "إزالة من المشروع",
+  "Priradiť k projektu": "تعيين للمشروع",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "تعذّر التحقق من العضوية. أعد تحميل قائمة المديرين."
 }

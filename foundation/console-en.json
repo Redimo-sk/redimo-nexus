@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Approve sending",
   "Zrušiť": "Cancel",
   "Náhľad sa nepodarilo overiť.": "Could not verify the preview.",
-  "Stav odoslania treba overiť.": "Check the delivery status."
+  "Stav odoslania treba overiť.": "Check the delivery status.",
+  "Spravovať manažérov projektu": "Manage project managers",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "Membership lets you address the manager in this project. Sending content requires separate authorization for export and any charges.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "First connect a manager in the official app.",
+  "Členstvo spravuje iný zdroj.": "Membership is managed elsewhere.",
+  "Odobrať z projektu": "Remove from project",
+  "Priradiť k projektu": "Assign to project",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Membership could not be verified. Reload the manager list."
 }

@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Aprobar el envío",
   "Zrušiť": "Cancelar",
   "Náhľad sa nepodarilo overiť.": "No se pudo verificar la vista previa.",
-  "Stav odoslania treba overiť.": "Comprueba el estado del envío."
+  "Stav odoslania treba overiť.": "Comprueba el estado del envío.",
+  "Spravovať manažérov projektu": "Gestionar responsables del proyecto",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "La pertenencia permite dirigir mensajes al responsable en este proyecto. El envío requiere autorización aparte para exportar y para cualquier cargo.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "Primero conecta un responsable en su aplicación oficial.",
+  "Členstvo spravuje iný zdroj.": "La pertenencia se gestiona en otro sistema.",
+  "Odobrať z projektu": "Quitar del proyecto",
+  "Priradiť k projektu": "Asignar al proyecto",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "No se pudo verificar la pertenencia. Actualiza la lista."
 }

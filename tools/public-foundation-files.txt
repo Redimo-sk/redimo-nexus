@@ -203,7 +203,9 @@ owner_setup.py
 personal_sudo.py
 project-import.js
 project-import.sql
+project-manager-membership.sql
 project_import.py
+project_membership.py
 provider-access.json
 provider-catalog.sql
 provider-mode.sql

@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Approva invio",
   "Zrušiť": "Annulla",
   "Náhľad sa nepodarilo overiť.": "Impossibile verificare l’anteprima.",
-  "Stav odoslania treba overiť.": "Controlla lo stato di invio."
+  "Stav odoslania treba overiť.": "Controlla lo stato di invio.",
+  "Spravovať manažérov projektu": "Gestisci i responsabili del progetto",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "L’appartenenza permette di indirizzare messaggi al responsabile nel progetto. L’invio richiede un’autorizzazione separata per l’esportazione e gli eventuali costi.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "Collega prima un responsabile nella sua app ufficiale.",
+  "Členstvo spravuje iný zdroj.": "L’appartenenza è gestita altrove.",
+  "Odobrať z projektu": "Rimuovi dal progetto",
+  "Priradiť k projektu": "Assegna al progetto",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossibile verificare l’appartenenza. Ricarica l’elenco."
 }

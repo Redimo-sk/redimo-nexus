@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Подтвердить отправку",
   "Zrušiť": "Отмена",
   "Náhľad sa nepodarilo overiť.": "Не удалось проверить предпросмотр.",
-  "Stav odoslania treba overiť.": "Проверьте статус отправки."
+  "Stav odoslania treba overiť.": "Проверьте статус отправки.",
+  "Spravovať manažérov projektu": "Управление менеджерами проекта",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "Участие позволяет адресовать сообщения менеджеру в проекте. Отправка требует отдельного разрешения на экспорт и возможные расходы.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "Сначала подключите менеджера в его официальном приложении.",
+  "Členstvo spravuje iný zdroj.": "Участием управляет другой источник.",
+  "Odobrať z projektu": "Удалить из проекта",
+  "Priradiť k projektu": "Назначить в проект",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Не удалось проверить участие. Обновите список."
 }

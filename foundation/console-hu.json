@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Küldés jóváhagyása",
   "Zrušiť": "Mégse",
   "Náhľad sa nepodarilo overiť.": "Az előnézet ellenőrzése sikertelen.",
-  "Stav odoslania treba overiť.": "Ellenőrizd a küldés állapotát."
+  "Stav odoslania treba overiť.": "Ellenőrizd a küldés állapotát.",
+  "Spravovať manažérov projektu": "Projektmenedzserek kezelése",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "A tagsággal a menedzser megcímezhető a projektben. A tartalom elküldéséhez külön exportengedély és az esetleges díjak jóváhagyása szükséges.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "Először csatlakoztass egy menedzsert a hivatalos alkalmazásában.",
+  "Členstvo spravuje iný zdroj.": "A tagságot másik rendszer kezeli.",
+  "Odobrať z projektu": "Eltávolítás a projektből",
+  "Priradiť k projektu": "Hozzárendelés a projekthez",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "A tagság nem ellenőrizhető. Frissítsd a listát."
 }

@@ -206,6 +206,14 @@
    "allow": [
     "blocking trigger"
    ]
+  },
+  {
+   "id": "0032",
+   "file": "project-manager-membership.sql",
+   "kind": "expand",
+   "sha256": "81fcf7e9231dc955e6e40821fddafa664ceb719484eae6ae1e8e3ca9a20ec7c2",
+   "rollback": "Preserve explicit project membership and connection revocation. An older console cannot edit these assignments.",
+   "rerunnable": true
   }
  ]
 }

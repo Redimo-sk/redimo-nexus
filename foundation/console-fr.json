@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "Approuver l’envoi",
   "Zrušiť": "Annuler",
   "Náhľad sa nepodarilo overiť.": "Impossible de vérifier l’aperçu.",
-  "Stav odoslania treba overiť.": "Vérifiez l’état de l’envoi."
+  "Stav odoslania treba overiť.": "Vérifiez l’état de l’envoi.",
+  "Spravovať manažérov projektu": "Gérer les responsables du projet",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "L’adhésion permet d’adresser un message au responsable dans ce projet. L’envoi nécessite une autorisation distincte pour l’exportation et les frais éventuels.",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "Connectez d’abord un responsable dans son application officielle.",
+  "Členstvo spravuje iný zdroj.": "L’adhésion est gérée ailleurs.",
+  "Odobrať z projektu": "Retirer du projet",
+  "Priradiť k projektu": "Affecter au projet",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossible de vérifier l’adhésion. Rechargez la liste."
 }

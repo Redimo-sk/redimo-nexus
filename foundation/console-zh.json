@@ -593,5 +593,12 @@
   "Schváliť odoslanie": "批准发送",
   "Zrušiť": "取消",
   "Náhľad sa nepodarilo overiť.": "无法验证预览。",
-  "Stav odoslania treba overiť.": "请检查发送状态。"
+  "Stav odoslania treba overiť.": "请检查发送状态。",
+  "Spravovať manažérov projektu": "管理项目经理",
+  "Členstvo umožní adresovať manažéra v projekte. Odoslanie obsahu vyžaduje samostatné schválenie vývozu a prípadnej platby.": "加入项目后即可向经理定向留言。发送内容还需单独批准导出和可能产生的费用。",
+  "Najprv pripoj manažéra v jeho oficiálnej aplikácii.": "请先在官方应用中连接经理。",
+  "Členstvo spravuje iný zdroj.": "成员资格由其他来源管理。",
+  "Odobrať z projektu": "从项目移除",
+  "Priradiť k projektu": "分配到项目",
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。"
 }
