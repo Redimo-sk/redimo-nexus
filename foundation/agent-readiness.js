@@ -11,7 +11,7 @@ const reasons={...states,identity_unverified:states.unbound,connection_changed:'
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 const freshness={fresh:'Aktuálne',stale:'Zastarané',unknown};
 
-export function renderReadiness(container,{add,button,request,calendar}) {
+export function renderReadiness(container,{add,button,request,calendar,openThread}) {
   container.replaceChildren();
   container.classList.add('nx-agent-readiness');
   const controls=add(container,'div');
@@ -40,11 +40,24 @@ export function renderReadiness(container,{add,button,request,calendar}) {
       day:'numeric',month:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'
     }).format(date);
   }
-  function card(parent,agent){
+  function card(parent,agent,thread){
     const article=add(parent,'article');
     const heading=add(article,'h3');
     value(heading,'span',agent.name).className='rd-kristal';
     if(calendar && agent.id && !agent.id.startsWith('manager-slot:'))button(article,'Predplatné agenta',()=>calendar(agent.id));
+    if(thread && openThread){
+      button(article,'Otvoriť hlavné vlákno',()=>openThread(thread.thread_id));
+      const reset=button(article,'Obnoviť vlákno',()=>{
+        if(!confirm('Začať nové prázdne vlákno tohto manažéra? Pôvodný rozhovor ostane v archíve.'))return;
+        reset.disabled=true;
+        const requestId=reset.dataset.requestId || (reset.dataset.requestId=crypto.randomUUID());
+        request('/manager-thread',{agent:agent.id,provider:agent.provider,thread:thread.thread_id,
+          request_id:requestId,confirm:true}).then(result=>openThread(result.thread_id)).catch(()=>{
+          feedback.textContent='Obnovenie vlákna sa nepodarilo overiť. Obnov stav manažéra.';
+          reset.disabled=false;
+        });
+      });
+    }
     const dl=add(article,'dl');
     field(dl,'Stav',Object.hasOwn(states,agent.state) ? states[agent.state] : states.unknown,true);
     field(dl,'Dôvod',Object.hasOwn(reasons,agent.reason) ? reasons[agent.reason] : unknown,true);
@@ -80,7 +93,8 @@ export function renderReadiness(container,{add,button,request,calendar}) {
       const result=await request('/agent-readiness');
       if(!Array.isArray(result.agents)) throw Error();
       const next=document.createDocumentFragment();
-      for(const agent of result.agents) card(next,agent);
+      const threads=openThread?(await request('/manager-thread')).threads:[];
+      for(const agent of result.agents) card(next,agent,threads.find(row=>row.agent_key===agent.id));
       if(!result.agents.length) add(next,'p','Táto inštalácia zatiaľ neeviduje žiadnych agentov.');
       roster.replaceChildren(next);
       feedback.textContent='';

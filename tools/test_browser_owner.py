@@ -112,6 +112,8 @@ def check(db, work):
         ssh = api("/pair","POST",{},ticket,tls=False)["session"]
         api("/consent",token=ssh,expected=403)
         token = api("/browser/pair","POST",{"code":code})["session"]
+        api("/terminal/status",expected=403)
+        assert api("/terminal/status",token=token,expected=403)["error"]=="risk_consent_required"
         api("/browser/pair","POST",{"code":code},expected=403)
         api("/consent",token=token,tls=False,expected=403)
         assert api("/setup",token=token,expected=403)["error"] == "risk_consent_required"
@@ -119,8 +121,12 @@ def check(db, work):
         assert not terms["accepted"]
         payload = {"version":terms["version"],"sequence":terms["sequence"],"decision":"accept"}
         assert api("/consent","POST",payload,token)["accepted"]
+        assert api("/terminal/status",token=token)["available"] is False
+        api("/terminal/open","POST",{},token,expected=403)
+        api("/terminal/status",token=ssh,tls=False,expected=403)
         assert "revision" in api("/setup",token=token)
         api("/browser/logout","POST",{},token)
+        api("/terminal/status",token=token,expected=403)
         api("/setup",token=token,expected=403)
         code = console("BROWSER_ISSUE")
         token = api("/browser/pair","POST",{"code":code})["session"]

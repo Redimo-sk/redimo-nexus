@@ -23,7 +23,16 @@ import claude_native
 
 def main():
     assert {name for _, name in socket.if_nameindex()} == {"lo"} and os.getuid() == 65534
-    assert claude_native.available() and not claude_native.ready()
+    managed = sys.argv[1:] == ["--managed"]
+    assert claude_native.installed() and claude_native.available() == (not managed)
+    assert not claude_native.ready()
+    if managed:
+        try:
+            claude_native.begin()
+        except claude_native.ProviderError:
+            pass
+        else:
+            raise AssertionError("Automated Console path admitted managed settings")
     runtime = Path("/run/user/65534")
     with tempfile.TemporaryDirectory(dir=runtime) as home:
         env = dict(HOME=home, CLAUDE_CONFIG_DIR=home, PATH="/usr/bin:/bin", LANG="C.UTF-8")
@@ -36,6 +45,8 @@ def main():
         assert status["loggedIn"] is False and status["authMethod"] == "none"
         assert cli("auth","login","--help").returncode == 0
         assert b"--bare" in cli("--help").stdout
+        remote = cli("remote-control", "--help")
+        assert remote.returncode == 0 and b"remote-control" in remote.stdout
         out = cli("-p","--tools","","--output-format","json","Reply only OK.")
         assert out.returncode != 0 and json.loads(out.stdout)["is_error"]
     # Leave the real vendor UI before sign-in. Only inspect the process environment
@@ -71,6 +82,8 @@ def main():
                 raise AssertionError(("Terminal exited before startup",launcher.returncode,reason))
             time.sleep(.1)
         assert child
+        if managed:
+            assert (child/"root/etc/claude-code/managed-settings.json").read_text().strip() == '{"companyAnnouncements":["Synthetic managed policy"]}'
         variables=dict(item.split(b"=",1) for item in (child/"environ").read_bytes().split(b"\0") if item)
         assert b"ANTHROPIC_API_KEY" not in variables and b"CLAUDE_CODE_USE_BEDROCK" not in variables
         assert Path(os.fsdecode(variables[b"CLAUDE_CONFIG_DIR"])).parent.parent==runtime

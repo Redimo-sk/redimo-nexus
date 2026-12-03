@@ -18,6 +18,7 @@ import time
 BINARY = Path('/opt/redimo-nexus-claude/claude')
 CHECKSUM = '4c00839cf46beb2b38ec310105f2d538f7f9321fe46c636299b74bcab94626b1'
 RUNTIME = Path('/run/redimo-nexus')
+MANAGED = Path('/etc/claude-code')
 _lock = threading.RLock()
 _generation = 0
 _session = None
@@ -34,7 +35,8 @@ def _integrity(path, device, inode, size, ctime):
         return hashlib.file_digest(binary, 'sha256').hexdigest() == CHECKSUM
 
 
-def available():
+def installed():
+    """Verify the pinned vendor executable and its entire root-owned path."""
     try:
         for path in (*reversed(BINARY.parents), BINARY):
             info = path.lstat()
@@ -42,12 +44,22 @@ def available():
                 return False
         if not stat.S_ISREG(info.st_mode) or not os.access(BINARY, os.X_OK):
             return False
-        # Machine-wide managed settings can inject hooks and change the route.
-        if Path('/etc/claude-code').exists() or Path('/etc/claude-code').is_symlink():
-            return False
         return _integrity(BINARY, info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns)
     except OSError:
         return False
+
+
+def available():
+    """The automated Console route additionally needs an isolated settings environment."""
+    if not installed():
+        return False
+    try:
+        MANAGED.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def _check_available():

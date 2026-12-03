@@ -51,34 +51,9 @@ case "$service_user" in ''|nexus-update|*[!a-z_0-9-]*) echo "Invalid service acc
 [ -S "$socket" ] || { echo "Missing local database socket" >&2; exit 2; }
 existing=$(db -e "SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='nexus')+(SELECT COUNT(*) FROM mysql.user WHERE User IN ('$service_user','nexus_owner_console','nexus-update','nexus_notification_publisher'))")
 [ "$existing" = 0 ] || { echo "Existing schema, role or account: initialise a clean instance or use the existing installation." >&2; exit 1; }
-db < foundation-mariadb.sql
-db < owner-chat.sql
-db < message-uploads.sql
-db < attachment-readers.sql
-db < migration-task.sql
-db < provider-catalog.sql
-db < provider-mode.sql
-db < chat-goal.sql
-db < notifications.sql
-db < owner-setup.sql
-db < thread-recipients.sql
-db < agent-readiness.sql
-db < subscription-calendar.sql
-db < manager-bootstrap.sql
-db < start-knowledge.sql
-db < vector-documents.sql
-db < risk-consent.sql
-db < browser-first.sql
-db < bootstrap-access.sql
-# Only a newly created database offers the Ubuntu password bootstrap.
-db -e "INSERT INTO nexus.browser_password_setup(singleton) VALUES(1)"
-# Only this clean-schema path creates the short initial enrollment window.
-db -e "INSERT INTO nexus.browser_first_install(singleton) VALUES(1)"
-db < design-catalog.sql
-db < project-import.sql
-db < organization-register.sql
-db < m3-task-ledger.sql
-db < l0-decisions.sql
+# The ordered units of schema-migrations.json are the only source of the schema (nexus_migrate.py).
+release=$(sha256sum SHA256SUMS); release=${release%% *}
+python3 -I -B nexus_migrate.py apply --clean --socket "$socket" --release "$release"
 db -e "CREATE USER '$service_user'@'localhost' IDENTIFIED VIA unix_socket;
 GRANT nexus_owner_console TO '$service_user'@'localhost';
 SET DEFAULT ROLE nexus_owner_console FOR '$service_user'@'localhost';"

@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Deterministic tests of the proof, grant and public origin policy."""
+from email.message import Message
+import ipaddress
+from pathlib import Path
+import socket
+import sys
+import json
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
+import terminal_access as term
+import lan_tls
+import browser_owner
+
+
+class TerminalTests(unittest.TestCase):
+    def setUp(self):
+        self.owners={b"one",b"two"}
+        self.authority=term.Terminal(self.owners.__contains__)
+
+    def test_isolation_close_and_replay(self):
+        first,slot=self.authority.open(b"one")
+        second,_=self.authority.open(b"two")
+        self.assertIsNone(self.authority.lookup({}))
+        cookie,claimed,lease=self.authority.enter(first)
+        jar={lease.grant_name:cookie}
+        self.assertEqual(slot,claimed)
+        self.assertIsNone(self.authority.enter(first))
+        self.assertEqual(self.authority.lookup(jar,slot).owner,b"one")
+        self.assertIsNone(self.authority.enter(cookie))
+        token2,slot2,other=self.authority.enter(second)
+        self.assertNotEqual(lease.grant_name,other.grant_name)
+        self.assertNotEqual(lease.pam_name,other.pam_name)
+        self.assertIsNone(self.authority.lookup(jar,slot2))
+        jar[other.grant_name]=token2
+        self.assertEqual(self.authority.lookup(jar,slot).owner,b"one")
+        self.assertEqual(self.authority.lookup(jar,slot2).owner,b"two")
+        self.authority.discard(b"one")
+        self.assertIsNone(self.authority.lookup(jar,slot))
+        self.assertEqual(self.authority.lookup(jar,slot2).owner,b"two")
+
+    def test_expiry_rotation_revoke(self):
+        with patch("terminal_access.time.monotonic",return_value=0):
+            old,_=self.authority.open(b"one")
+            for _ in range(5):self.authority.open(b"one")
+            with self.assertRaisesRegex(ValueError,"terminal_capacity"):
+                self.authority.open(b"one")
+        with patch("terminal_access.time.monotonic",return_value=61):
+            proof,_=self.authority.open(b"one")
+            self.assertIsNone(self.authority.enter(old))
+        with patch("terminal_access.time.monotonic",return_value=122):
+            self.assertIsNone(self.authority.enter(proof))
+        proof,_=self.authority.open(b"one")
+        cookie,ident,lease=self.authority.enter(proof)
+        self.owners.clear()
+        self.assertIsNone(self.authority.lookup({lease.grant_name:cookie},ident))
+
+    def test_stream_closed_synchronously(self):
+        proof,ident=self.authority.open(b"one")
+        _,_,lease=self.authority.enter(proof)
+        window=lease.windows[ident]
+        self.authority.discard(b"one",ident)
+        self.assertTrue(window.stopped.is_set())
+
+    def test_cookie_and_scope(self):
+        msg=Message()
+        key="__Host-nxgrant-1234567890abcdef"
+        msg["Cookie"]="unrelated=123; "+key+"=token"
+        self.assertEqual(term.cookies(msg),{key:"token"})
+        msg.replace_header("Cookie",key+"=one; "+key+"=two")
+        self.assertEqual(term.cookies(msg),{})
+
+    def test_scoped_vendor_control_metadata(self):
+        from wsproto.events import TextMessage,BytesMessage
+        local=term.LocalControls()
+        fragment=TextMessage(data='\n{"command":"open","host":',message_finished=False)
+        self.assertIsNone(local.event(fragment))
+        with self.assertRaises(ValueError):
+            local.event(TextMessage(data='"other.invalid","payload":"stream"}'))
+        for data in ('\n{"command":"open","host":"localhost","host":"elsewhere.invalid"}',
+                     '\n{"command":"open","payload":"http-stream2"}',
+                     '\n{"command":"open","payload":"stream","port":443}'):
+            with self.assertRaises(ValueError):term.LocalControls().event(TextMessage(data=data))
+        valid='\n{"command":"open","host":"localhost","payload":"stream","spawn":["/bin/sh"]}'
+        self.assertEqual(term.LocalControls().event(TextMessage(data=valid)).data,valid)
+        for rows in (-1,0,65536,False,"25"):
+            for command in ("options","open"):
+                msg={"command":command,"payload":"stream","spawn":["/bin/sh"],"window":{"rows":rows,"cols":80}}
+                checked=local.event(TextMessage(data="\n"+json.dumps(msg)))
+                self.assertNotIn("window",json.loads(checked.data))
+        resize='\n{"command":"options","channel":"1:4","window":{"rows":24,"cols":80}}'
+        self.assertEqual(local.event(TextMessage(data=resize)).data,resize)
+        ordinary=BytesMessage(data=b"1:2\nlocal terminal data")
+        self.assertIs(term.LocalControls().event(ordinary),ordinary)
+
+    def test_expired_actual_browser_session(self):
+        sessions=browser_owner.BrowserSessions(lambda uid:True)
+        with patch.object(browser_owner,"elapsed",return_value=100):
+            token=sessions._session(1000,100)
+            terminal=term.Terminal(lambda key:sessions.uid_for_digest(key)==1000)
+            proof,ident=terminal.open(term.sha(token))
+            cookie,_,lease=terminal.enter(proof)
+        with patch.object(browser_owner,"elapsed",return_value=100+browser_owner.SESSION_TTL):
+            self.assertIsNone(terminal.lookup({lease.grant_name:cookie},ident))
+            self.assertTrue(lease.logout.is_set())
+
+    @patch.object(lan_tls,"PRIVATE",(ipaddress.IPv4Network("192.0.2.0/24"),))
+    def test_terminal_san_and_dns(self):
+        ip="192.0.2.87"
+        cfg={"address":"192.0.2.3","clients":"192.0.2.0/24","hostname":"console.test","mode":"vault","terminal_host":"terminal.test"}
+        get=lambda *_a,**_k:[(0,0,0,"",(cfg["address"],8443))]
+        with patch("socket.getaddrinfo",side_effect=get),patch("ssl._ssl._test_decode_cert",return_value={"subjectAltName":[("DNS","terminal.test")]}):
+            self.assertEqual(lan_tls.terminal_identity(cfg,"cert"),"terminal.test")
+            self.assertIsNone(lan_tls.terminal_identity(dict(cfg,terminal_host="console.test"),"cert"))
+            self.assertIsNone(lan_tls.terminal_identity(dict(cfg,mode="temporary"),"cert"))
+        with patch("socket.getaddrinfo",return_value=[(0,0,0,"",(ip,8443))]):
+            self.assertIsNone(lan_tls.terminal_identity(cfg,"cert"))
+        with patch("socket.getaddrinfo",side_effect=get),patch("ssl._ssl._test_decode_cert",return_value={"subjectAltName":[("DNS","*.test")]}):
+            self.assertIsNone(lan_tls.terminal_identity(cfg,"cert"))
+
+if __name__=="__main__":
+    unittest.main()

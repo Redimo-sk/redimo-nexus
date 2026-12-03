@@ -39,11 +39,14 @@ for p in (*slot.parents,slot,script):
         sys.exit(1)
 os.execve("/usr/bin/python3",["/usr/bin/python3","-IB",str(script),"--request-id",rid,"--fingerprint",fp],{"PATH":"/usr/bin:/bin","LANG":"C"})
 """
-STAGE_SHA = "b464496d0d814afce69586e6b205b3e153cb67e7fe7e145b83d246daeb38ba8b"
+STAGE_SHA = "73e7bbaca3767e00fbe02dbc2404ac2bac2bc42db0f208b8b43c262563e71a48"
+COMPONENTS = ((), ("--without-claude",), ("--with-terminal",), ("--without-claude", "--with-terminal"))
 INSTALL = ACTION_START + r"""
 import base64, hashlib, os, pwd, stat, sys
 from pathlib import Path
-upload, expected, owner, encoded=sys.argv[1:]
+upload, expected, owner, encoded, *options=sys.argv[1:]
+if tuple(options) not in COMPONENT_OPTIONS:
+    sys.exit(1)
 uid=int(os.environ["SUDO_UID"])
 if uid<=0 or pwd.getpwuid(uid).pw_name!=owner:
     sys.exit(1)
@@ -66,13 +69,13 @@ fd=os.open(guard/key,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY,0o600)
 os.close(fd)
 ns={"__name__":"nexus_verified_stage"}
 exec(compile(src,"<verified-installer>","exec"),ns)
-profile=ns["install"](upload,expected,owner)
+profile=ns["install"](upload,expected,owner,*options)
 fd=os.open("public-profile",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o444,dir_fd=directory)
 with os.fdopen(fd,"w",encoding="ascii") as output:
     os.fchmod(fd,0o444)
     output.write(profile+"\n")
 os.close(directory)
-""".replace("STAGE_PIN",STAGE_SHA)
+""".replace("STAGE_PIN",STAGE_SHA).replace("COMPONENT_OPTIONS",repr(COMPONENTS))
 
 RID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 DIGEST = r"[0-9a-f]{64}"
@@ -149,8 +152,8 @@ def main(argv):
         if not (re.fullmatch(DIGEST,revision) and re.fullmatch(RID,rid) and re.fullmatch(DIGEST,fp)):
             return 2
         source,timeout=APPROVE,90
-    elif op=="install" and len(values)==4:
-        upload,expected,account,encoded=values
+    elif op=="install" and len(values)>=4 and tuple(values[4:]) in COMPONENTS:
+        upload,expected,account,encoded=values[:4]
         if (not re.fullmatch(r"/tmp/redimo-nexus-ssh\.[A-Za-z0-9]{10}",upload)
                 or not re.fullmatch(DIGEST,expected) or account!=owner
                 or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}",account)

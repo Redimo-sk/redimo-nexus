@@ -85,7 +85,8 @@ class OwnerStore:
                     any(name in str(err.args[1]) for name in ('owner_console_setup','owner_change_setup','owner_require_migration'))):
                 raise SetupSchemaUnavailable from None
             if err.args and err.args[0] == 1644:
-                if err.args[1] in ('setup_step_required','setup_migration_required','provider_not_selected'):
+                if err.args[1] in ('setup_step_required','setup_migration_required','provider_not_selected',
+                                   'manager_thread_archived','manager_thread_changed','manager_connection_inactive'):
                     raise SetupConflict(err.args[1]) from None
                 if err.args[1] == "recipient_unavailable":
                     raise RecipientUnavailable from None
@@ -114,6 +115,10 @@ class OwnerStore:
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")
             rows = cur.fetchall()
+            live_managers = set()
+            if any(row["thread_key"].startswith("mgr-") for row in rows):
+                cur.execute("SELECT thread_id FROM owner_manager_thread_live")
+                live_managers = {row["thread_id"] for row in cur.fetchall()}
             parents = {}
             if any(row["thread_key"].startswith("import-") for row in rows):
                 cur.execute("SELECT thread_id,parent_thread FROM owner_console_project_import WHERE parent_thread IS NOT NULL")
@@ -151,6 +156,7 @@ class OwnerStore:
         return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
+                         **({"archived":r["id"] not in live_managers} if r["thread_key"].startswith("mgr-") else {}),
                          **({"parent":parents[r["id"]]} if r["id"] in parents else {}),
                          "recipients":members.get(r["id"],[]),"project":r["project_name"] is not None} for r in rows],
                 "message":messages,"link":[],"subscription":[]}

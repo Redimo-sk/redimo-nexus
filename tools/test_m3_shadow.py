@@ -53,6 +53,30 @@ def step(worker,sid,epoch,command,evidence="NULL",error=None):
     return db(f"CALL m3_shadow_step({task},'{sid}',{epoch},'{command}',{evidence})",worker,error)
 step("daemon",s2,0,"claim",error="scope_unavailable")
 db(f"INSERT INTO m3_shadow_worker_scope VALUES('www-data',{thread}),('daemon',{thread})")
+# Thread-only leases cannot stand in for delivery to a named provider. Cover both
+# the current recipient relation and pre-multiselect messages with a draft target.
+for target_type in ("named_recipient","legacy_draft"):
+    db(f"CALL owner_post_files({thread},UUID(),'synthetic addressed note',JSON_ARRAY())","nobody")
+    mid=int(db("SELECT MAX(id) FROM owner_message"))
+    provider_id=int(db("SELECT id FROM provider WHERE provider_key='codex'"))
+    if target_type=="named_recipient":
+        db(f"INSERT INTO owner_message_recipient VALUES({mid},{provider_id})")
+    else:
+        db(f"UPDATE owner_message SET draft_provider_id={provider_id} WHERE id={mid}")
+    targeted=int(db(f"CALL owner_shadow_task_create(UUID(),{thread},{mid})","nobody"))
+    db(f"CALL m3_shadow_step({targeted},'{s1}',0,'claim',NULL)","www-data","scope_unavailable")
+    assert db(f"SELECT CONCAT(state,':',revision,':',lease_epoch) FROM m3_task WHERE id={targeted}")=="queued:1:0"
+# Existing installations can have a lease obtained prior to the expand migration.
+# Preserve the record and reject both a new effect and an unsupported claim of completion.
+db("DROP TRIGGER m3_shadow_recipient_scope")
+assert db(f"CALL m3_shadow_step({targeted},'{s1}',0,'claim',NULL)","www-data")=="1"
+expand=(Path(__file__).resolve().parents[1]/"foundation/m3-task-recipient-scope.sql").read_text()
+db(expand)
+db(expand)
+for command,digest in (("heartbeat","NULL"),("begin_effect","NULL"),("report","REPEAT('b',64)")):
+    db(f"CALL m3_shadow_step({targeted},'{s1}',1,'{command}',{digest})","www-data","scope_unavailable")
+assert db(f"SELECT CONCAT(state,':',revision,':',lease_epoch) FROM m3_task WHERE id={targeted}")=="leased:2:1"
+
 def claim(pair):
     try:
         return step(*pair,0,"claim")

@@ -104,12 +104,29 @@ def excused(line, rule):
     return bool(m) and rule in [r.strip() for r in m.group(1).split(",")]
 
 
-def check_text(path, text, deny, findings):
+def email_matches(text):
+    # Anchor the existing expression to the local part of each address. Generated
+    # source lines may contain megabytes of base64 without any at-sign.
+    consumed = 0
+    for at in re.finditer("@", text):
+        start = at.start()
+        if start <= consumed:
+            continue
+        while start > consumed and text[start - 1].isascii() and (
+                text[start - 1].isalnum() or text[start - 1] in "._%+-"):
+            start -= 1
+        match = EMAIL.match(text, start)
+        if match:
+            consumed = match.end()
+            yield match
+
+
+def check_text(path, text, deny, findings, *, allow_markers=True, match_emails=EMAIL.finditer):
     for no, line in enumerate(text.splitlines(), 1):
         hits = []
         for ip in private_ipv4(line):
             hits.append(("private-ip", ip))
-        for m in EMAIL.finditer(line):
+        for m in match_emails(line):
             if not EMAIL_OK.search(m.group(1)) and not NOREPLY.match(m.group(0)):
                 hits.append(("email", m.group(0)))
         for rule, rx in RULES:
@@ -121,7 +138,7 @@ def check_text(path, text, deny, findings):
             if m:
                 hits.append((rule, "pattern " + where))
         for rule, what in hits:
-            if not excused(line, rule):
+            if not allow_markers or not excused(line, rule):
                 # the matched text of a deny-list rule is not repeated, so the report itself never leaks it
                 shown = what if rule == "deny-list" else (what[:6] + "…" if rule in ("token", "private-key") else what)
                 findings.append({"file": path, "line": no, "rule": rule, "match": shown})

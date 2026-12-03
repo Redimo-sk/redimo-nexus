@@ -200,7 +200,7 @@ def test(root, witness=False):
             n.wait(3)
         pkg = root / "package"
         pkg.mkdir()
-        for src in [*FOUNDATION.glob("*.sql"), FOUNDATION / "init-owner-db.sh"]:
+        for src in [*FOUNDATION.glob("*.sql"), FOUNDATION / "init-owner-db.sh", FOUNDATION / "nexus_migrate.py", FOUNDATION / "schema-migrations.json"]:
             shutil.copy(src, pkg)
         (pkg / "SHA256SUMS").write_text(
             "".join(

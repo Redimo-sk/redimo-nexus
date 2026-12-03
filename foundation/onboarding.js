@@ -19,7 +19,9 @@ function showOnboarding(parent,chat,providerKey) {
   const modeLabel=mode.closest('label');
   const isSDK=()=>slot.access?.app_status==='official_sdk' || providerKey==='cerebras' && slot.access?.methods?.some(m=>m.id==='cerebras_sdk_api');
   const prepStates={pending:'Prebieha príprava aplikácie.',failed:'Príprava aplikácie zlyhala.'};
-  let installTimer,installRevision=0;
+  let installTimer,installRevision=0,loginAfterInstall=null;
+  const deviceMethod=method=>method?.nexus_mode==='subscription' && method.flow!=='api_key';
+  const loginLabel=()=>providerKey==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa';
   let methods;
   function setModes(previous) {
     // Older servers only advertise methods they can execute.
@@ -35,20 +37,23 @@ function showOnboarding(parent,chat,providerKey) {
     mode.replaceChildren();
     const placeholder=add(mode,'option','Vyber spôsob pripojenia');
     placeholder.value='';
+    const personal=providerKey==='claude' && methods.get('claude_personal');
+    if(personal)vendorText(mode,'option',personal,'label').value=personal.id;
     const groups=new Map();
     for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
-      if(!offered.some(method=>Boolean(method.nexus_mode)===connected))continue;
+      if(!offered.some(method=>method!==personal && Boolean(method.nexus_mode)===connected))continue;
       const group=document.createElement('optgroup');
       group.label=label;
       mode.append(group);
       groups.set(connected,group);
     }
     for(const [id,method] of methods){
+      if(method===personal)continue;
       const option=vendorText(groups.get(Boolean(method.nexus_mode)),'option',method,'label');
       option.value=id;
     }
     modeLabel.hidden=!methods.size;
-    mode.value=methods.has(previous)?previous:'';
+    mode.value=methods.has(previous)?previous:personal?personal.id:'';
   }
   const help = add(panel,'div');
   const controls = add(panel,'div'), results = add(panel,'div');
@@ -162,6 +167,7 @@ function showOnboarding(parent,chat,providerKey) {
   function showPreparation(box,method){
     const status=method.prepare_state ?? slot.prepare_state;
     const installFlag=method.install_flag ?? slot.access?.install_flag;
+    if(status==='failed' || status==='unavailable')loginAfterInstall=null;
     if(prepStates[status])add(box,'p',prepStates[status]).setAttribute('role','status');
     if(status==='pending'){
       const ticket=installRevision;
@@ -170,17 +176,28 @@ function showOnboarding(parent,chat,providerKey) {
       const label=isSDK()?'Nainštalovať oficiálne SDK Cerebras':'Nainštalovať oficiálnu aplikáciu';
       const buttonLabel=method.application && ['groq','mistral'].includes(providerKey)
         ? label+' · '+method.application : label;
-      action(box,buttonLabel,async()=>{
+      const device=deviceMethod(method);
+      if(device && providerKey==='kimi')add(box,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
+      const prepareButton=action(box,buttonLabel,async()=>{
+        loginAfterInstall=device?method.id:null;
         const request={action:'prepare',provider:providerKey,install_consent:true};
         if(Object.hasOwn(method,'app_installed'))request.access_method=method.id;
         const revision=installRevision;
-        const result=await call(request);
+        let result;
+        try{result=await call(request);}
+        catch(error){loginAfterInstall=null;throw error;}
         if(revision!==installRevision || !panel.isConnected)return;
         const previous=mode.value;
         slot=result;
         setModes(previous);
         await refresh();
       });
+      if(device){
+        prepareButton.replaceChildren();
+        add(prepareButton,'span',buttonLabel);
+        prepareButton.append(document.createTextNode(' + '));
+        add(prepareButton,'span',loginLabel());
+      }
     }else if(installFlag){
       add(box,'p','Aplikáciu môže pripraviť správca uzla cez inštalátor.');
       add(box,'code','sudo bash setup-ubuntu.sh '+installFlag);
@@ -200,7 +217,33 @@ function showOnboarding(parent,chat,providerKey) {
       add(controls,'p',isSDK()?'Na uzle treba pripraviť oficiálne Python SDK Cerebras.':'Na pripojenie manažéra treba pripraviť oficiálnu aplikáciu na uzle.');
     }
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
-    if(method.command)add(controls,'code',method.command);
+    if(providerKey==='claude' && method.id==='claude_personal' && method.command){
+      if((method.app_installed ?? slot.app_installed) && chat.openTerminal){
+        const open=button(controls,'Otvoriť terminál Ubuntu',()=>chat.openTerminal(open));
+      }
+      const code=add(controls,'code',method.command);
+      code.tabIndex=-1;
+      const feedback=add(controls,'p');
+      feedback.setAttribute('role','status');
+      button(controls,'Skopírovať príkaz',async()=>{
+        try{
+          await navigator.clipboard.writeText(code.textContent);
+          feedback.textContent='Príkaz je skopírovaný.';
+        }catch{
+          code.focus();
+          const range=document.createRange();
+          range.selectNodeContents(code);
+          const selection=window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          feedback.textContent='Označený príkaz skopíruj ručne.';
+        }
+      });
+      guideLink(controls,method.personal_app_url,'Otvoriť pripojené relácie Claude Code');
+    }else{
+      if(!method.nexus_mode && method.personal_app_url)guideLink(controls,method.personal_app_url,'Otvoriť osobnú aplikáciu');
+      if(method.command)add(controls,'code',method.command);
+    }
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
@@ -224,7 +267,7 @@ function showOnboarding(parent,chat,providerKey) {
       return;
     }
     const selected={provider:name,mode:method.nexus_mode,access_method:method.id};
-    const device=method.nexus_mode==='subscription' && method.flow!=='api_key';
+    const device=deviceMethod(method);
     const sameChoice=shownChoice===name+'/'+choice;
     if(!sameChoice){controls.replaceChildren();results.replaceChildren();}
     let snapshot,session;
@@ -261,10 +304,11 @@ function showOnboarding(parent,chat,providerKey) {
     actions.className = 'nx-provider-actions';
     if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
     if(device && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
-    if (session.ready || session.account_verified) {
+    let continueLogin;
+    if (session.ready || session.account_verified || (device && state==='pending' && !challenge)) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
-    } else if (device) {
-      action(actions,name==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa',async()=>{
+    } else if (device && state!=='pending') {
+      continueLogin=action(actions,loginLabel(),async()=>{
         stopWatching();
         let auth;
         try {
@@ -275,6 +319,7 @@ function showOnboarding(parent,chat,providerKey) {
           throw e;
         }
         if (rev!==generation || !panel.isConnected) return;
+        continueLogin.remove();
         message.dataset.loginState='pending';
         message.textContent=loginText.pending;
         showGuide('Potvrdenie zariadenia','Na stránke poskytovateľa skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
@@ -285,7 +330,7 @@ function showOnboarding(parent,chat,providerKey) {
         add(challenge,'p','Na stránke poskytovateľa potvrď kód '+auth.code+'.');
         watchLogin(rev,selected,'pending',message);
       });
-    } else {
+    } else if (!device) {
       if(!guideIsConsole)guideLink(controls,consoleUrl,'Otvoriť konzolu poskytovateľa');
       const key=field(controls,'API kľúč','credential');key.type='password';key.autocomplete='off';
       const model=field(controls,'Presné ID modelu dostupného v účte','model');
@@ -305,6 +350,10 @@ function showOnboarding(parent,chat,providerKey) {
     if(device)watchLogin(rev,selected,state,message);
     displayed={snapshot,session,selected,rev,state,choice,device};
     present();
+    if(loginAfterInstall===method.id){
+      loginAfterInstall=null;
+      if(continueLogin && state==='idle' && !panel.closest('[hidden]'))continueLogin.click();
+    }
   }
   function present(){
     if(!displayed || displayed.rev!==generation || !panel.isConnected)return;
@@ -397,17 +446,19 @@ function showOnboarding(parent,chat,providerKey) {
   const modeKey='nexus.manager-mode.'+db.first+'.'+providerKey;
   function refreshMode(){taskView=false;refresh().catch(e=>accountStatus.textContent=e.message);}
   mode.onchange=()=>{
+    loginAfterInstall=null;
     try{sessionStorage.setItem(modeKey,mode.value);}catch{}
     refreshMode();
   };
   setModes();
   try{
     const previous=sessionStorage.getItem(modeKey);
-    if([...mode.options].some(option=>option.value===previous))mode.value=previous;
+    if(previous && methods.has(previous))mode.value=previous;
   }catch{}
   refreshMode();
   return {
     migration(enabled){
+      if(!enabled && panel.closest('[hidden]'))loginAfterInstall=null;
       if(migration===enabled)return;
       migration=enabled;taskView=false;present();
     },

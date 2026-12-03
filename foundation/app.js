@@ -185,6 +185,7 @@ function openItem(id){
       }
     }
     paintMessages();
+    if(item.archived){add(pane,'p','Archív manažéra · iba na čítanie');return;}
     const composer=add(pane,'form');
     const refreshIndex=item.project && db.mode==='owner-mariadb' ? projectSearch(pane,id) : ()=>{};
     composeChat(composer,id,state=>{db=state;paintMessages();refreshIndex();});
@@ -388,7 +389,7 @@ async function openCalendar(agent=null){
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request,calendar:openCalendar});
+    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{db=await request('/state');openItem(id);},calendar:openCalendar});
   } catch {
     if(container.isConnected) {
       container.replaceChildren();

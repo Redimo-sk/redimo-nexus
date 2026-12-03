@@ -68,6 +68,29 @@ const server=http.createServer((req,res)=>{
       await page.goto(['http','app'].includes(mode)?origin+'/start':pathToFileURL(path.join(root,'START.html')).href);
       await page.waitForFunction(()=>document.querySelector('redimo-optics')?.dataset.guideScene==='ready');
       assert.equal(await page.locator('redimo-optics').count(),1);
+      if (mode === 'file' || mode === 'http') {
+        const originalTheme = await page.locator('html').getAttribute('data-theme');
+        await page.keyboard.press('Tab');
+        for (const [theme, expected] of [['light','rgb(7, 88, 119)'], ['dark','rgb(120, 219, 244)'], ['hc','rgb(255, 255, 255)']]) {
+          await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+          for (const selector of ['header button', 'main a', 'footer a', '.nx-scene-rail button']) {
+            const control = page.locator(selector + ':visible').first();
+            await control.focus();
+            const style = await control.evaluate(el => {
+              const css = getComputedStyle(el);
+              return [el.matches(':focus-visible'), css.outlineStyle, css.outlineColor];
+            });
+            assert.equal(style[0], true, selector);
+            assert.notEqual(style[1], 'none', selector);
+            assert.equal(style[2], expected, selector);
+          }
+        }
+        await page.evaluate(original => {
+          document.activeElement?.blur();
+          if (original === null) document.documentElement.removeAttribute('data-theme');
+          else document.documentElement.dataset.theme = original;
+        }, originalTheme);
+      }
       const rail=page.locator('.nx-scene-rail'),stage=page.locator('.nx-stage');
       const box=await rail.boundingBox(),stageBox=await stage.boundingBox();
       assert.ok(box&&stageBox&&box.x+box.width<=stageBox.x+stageBox.width+2&&box.y+box.height<=stageBox.y+stageBox.height+2);
@@ -77,6 +100,18 @@ const server=http.createServer((req,res)=>{
       assert.ok(musicBox&&footer&&musicBox.y+musicBox.height<=footer.y+1);
       assert.ok(musicBox.y+musicBox.height>stageBox.y+stageBox.height-100);
       const scroller=page.locator('.nx-scroll');
+      const layout=await scroller.evaluate(scroll=>{
+        const rail=document.querySelector('.nx-scene-rail');
+        const stage=document.querySelector('.nx-stage');
+        const width=scroll.getBoundingClientRect().width;
+        const oldDisplay=rail.style.display;
+        rail.style.display='none';
+        const withoutControls=scroll.getBoundingClientRect().width;
+        rail.style.display=oldDisplay;
+        return {width,withoutControls,stage:stage.getBoundingClientRect().width};
+      });
+      assert.equal(layout.width,layout.withoutControls,'Scene controls must float over the page');
+      assert.ok(Math.abs(layout.stage-layout.width)<=1,'The page scrollport must use the full stage');
       const scroll=await scroller.evaluate(el=>{
         const before=el.scrollTop;el.scrollTop=500;return {before,after:el.scrollTop,height:el.scrollHeight,visible:el.clientHeight};
       });

@@ -19,7 +19,7 @@
   --line: #afbfca;
   --edge: #728b9a;
   --call: #174c64;
-  --focus: #8f4514;
+  --focus: var(--rd-control-focus);
   --fibre-blue: #358aba;
   --fibre-cyan: #62daee;
   --fibre-warm: #e5ad73;
@@ -52,13 +52,13 @@ main :is(input, textarea, select, button) { font: inherit; max-width: 100%; }
 main :is(input, textarea, select) { background: white; color: var(--ink); border: 1px solid var(--edge); border-radius: 8px; min-height: 44px; padding: .6rem .75rem; width: 100%; }
 textarea { min-height: 64px; resize: vertical; }
 .sidebar nav { display: grid; gap: .42rem; margin-block-start: 1.2rem; }
-main button {
+main button, .nx-terminal-panel button {
   background: var(--face); color: var(--ink); border: 1px solid var(--edge);
   box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
   border-radius: 8px; cursor: pointer; min-height: 44px; padding: .5rem .85rem; font-weight: 610;
 }
-main button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
-main button:disabled { cursor: default; }
+:is(main,.nx-terminal-panel) button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
+:is(main,.nx-terminal-panel) button:disabled { cursor: default; }
 .sidebar nav button { width: 100%; text-align: start; }
 #content { min-width: 0; }
 #content > h1 {
@@ -136,14 +136,20 @@ footer a { color: #b6eaff; }
 
 html[data-theme=dark] {
   --paper:#0b131b; --sheet:#13212c; --raised:#1c2d39; --ink:#f0f6fa; --muted:#c5d3dd; --link:#ade4fa;
-  --line:#3b4c59; --edge:#7992a2; --call:#1e5974; --focus:#ffce81;
+  --line:#3b4c59; --edge:#7992a2; --call:#1e5974;
   --glass: radial-gradient(ellipse at 100% 0,#62daee18,transparent 35%),linear-gradient(153deg,#13212c,#152632);
   --face:linear-gradient(159deg,#1c2d39,#13212c);
 }
 html[data-theme=hc] {
   --paper:#000; --sheet:#000; --raised:#000; --ink:#fff; --muted:#fff; --link:#bdefff;
-  --line:#fff; --edge:#fff; --call:#000; --focus:#ffce81; --glass:#000; --face:#000;
+  --line:#fff; --edge:#fff; --call:#000; --glass:#000; --face:#000;
 }
+/* All Nexus screens, including the offline guide and embedded terminal, share
+   this palette. Studio also ships component-specific outlines with literal colors. */
+html:root:has(> body.nexus-console), body.redimo-studio.nexus-console {
+  --studio-focus: var(--focus);
+}
+body.nexus-console :focus-visible { outline-color: var(--focus) !important; }
 body.redimo-studio.nexus-console { padding-top:var(--rd-header-height,65px); padding-bottom:var(--rd-footer-height,48px); background:var(--paper); color:var(--ink); }
 .nexus-console header.rd-header { position:fixed; top:0; width:100%; min-height:0; }
 .nexus-console header .rd-header__inner {display:flex;align-items:center;justify-content:flex-start;gap:.65rem;}
@@ -243,14 +249,21 @@ html body.nexus-console main #content .nx-notification-agenda {
     display:flex; flex-wrap:wrap; gap:.3rem 1rem; align-items:center;
     padding-block:.25rem; justify-content:space-between;
   }
-  .nx-stage {display:flex;flex:1 1 0;min-block-size:0;}
-  [dir=rtl] .nx-stage {flex-direction:row-reverse;}
+  .nx-stage {position:relative;display:flex;flex:1 1 0;min-block-size:0;}
   .nx-stage .nx-scroll {min-inline-size:0;}
   .nexus-console .nx-scene-rail {
-    position:relative;align-self:stretch;flex-flow:column nowrap;align-items:center;justify-content:flex-end;
-    padding:4px 3px; border:0;background:transparent;
-    inline-size:50px;flex:none;z-index:2;
+    position:absolute;
+    right:max(4px, env(safe-area-inset-right));
+    bottom:4px;
+    z-index:70;
+    flex-flow:column nowrap;
+    align-items:center;
+    padding:0;
+    border:0;
+    background:transparent;
+    pointer-events:none;
   }
+  .nexus-console .nx-scene-rail :is(button,input,label,redimo-hudba,redimo-naklon) {pointer-events:auto;}
   .nexus-console .nx-scene-rail .rd-trace {
     display:flex;flex-flow:column nowrap;align-items:center;justify-content:flex-end;
     position:static;inset:auto;gap:6px;padding:0;margin:0;width:auto;

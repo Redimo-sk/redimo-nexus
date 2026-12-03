@@ -80,6 +80,11 @@ def configure(args):
     config = {"address":str(ip), "clients":str(clients), "mode":"temporary"}
     if args.hostname:
         config["hostname"] = lan.hostname(args.hostname)
+    alternate=getattr(args,"terminal_host",None)
+    if alternate:
+        if not args.cert or alternate==lan.public_identity(config):
+            raise ValueError("Terminál vyžaduje odlišné meno alebo IP toho istého servera a dôveryhodný certifikát.")
+        config["terminal_host"]=str(ip) if alternate==str(ip) else lan.hostname(alternate)
     if bool(args.cert) != bool(args.key_ref):
         raise ValueError("Zadaj verejný reťazec aj odkaz na kľúč v trezore.")
     if args.cert:
@@ -94,6 +99,8 @@ def configure(args):
         if len(pem) > 131072 or not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+", pem):
             raise ValueError("Zadaj iba verejný PEM reťazec certifikátov.")
         lan.fingerprint(pem)
+        if alternate and not lan.terminal_identity(dict(config,mode="vault"),args.cert):
+            raise ValueError("Terminál vyžaduje presný SAN a DNS smerujúce na túto jedinú IPv4.")
         # A content-addressed public chain keeps reconfiguration atomic.
         name = "lan-" + hashlib.sha256(pem).hexdigest() + ".pem"
         write_public(lan.CONFIG.with_name(name), pem)
@@ -121,6 +128,9 @@ def status():
             peer.sendall(f"GET /browser/status HTTP/1.1\r\nHost: {name}:{lan.PORT}\r\nConnection: close\r\n\r\n".encode("ascii"))
             response = http.client.HTTPResponse(peer)
             response.begin()
+            expected = lan.lan_vpn_peer.read_peer(lan.lan_vpn_peer.POLICY)
+            if response.getheader("X-Nexus-VPN") != lan.lan_vpn_peer.proof(expected):
+                raise ValueError("Aktívny HTTPS vstup nezodpovedá schválenej VPN politike.")
             capability = json.loads(response.read(1024))
             if (response.status != 200 or not isinstance(capability, dict)
                     or capability.get("available") is not True or capability.get("transport") != "https"):
@@ -141,16 +151,29 @@ def main():
     setup.add_argument("address")
     setup.add_argument("clients", help="Approved local IPv4 subnet (CIDR)")
     setup.add_argument("--hostname")
+    setup.add_argument("--terminal-host", help="Distinct terminal DNS name or the same server IPv4, covered by the certificate")
     setup.add_argument("--cert", type=Path, help="Public PEM chain")
     setup.add_argument("--key-ref", help="OpenBao reference for nexus-console:tls:server")
     defaults = sub.add_parser("install-defaults")
     defaults.add_argument("--interface", help="IPv4/prefix")
+    peer = sub.add_parser("vpn-peer", help="Approve one source /32 on an existing native WireGuard interface")
+    peer.add_argument("interface")
+    peer.add_argument("client")
+    sub.add_parser("clear-vpn-peer", help="Remove the additional HTTPS client policy")
     sub.add_parser("status")
     args = parser.parse_args()
     if os.getuid() != 0:
         parser.error("Spusti z dôveryhodnej konzoly správcu.")
     if args.action == "status":
         status()
+    elif args.action == "vpn-peer":
+        config = {"interface": args.interface, "client": args.client}
+        lan.lan_vpn_peer.resolve(config)
+        write_public(lan.lan_vpn_peer.POLICY, (json.dumps(config) + "\n").encode("ascii"))
+        print("Po schválenom reštarte redimo-nexus over HTTPS cez VPN aj z pôvodnej LAN.")
+    elif args.action == "clear-vpn-peer":
+        lan.lan_vpn_peer.POLICY.unlink(missing_ok=True)
+        print("Po schválenom reštarte redimo-nexus over, že doplnkový prístup je zatvorený.")
     elif args.action == "install-defaults":
         install_defaults(args)
     else:

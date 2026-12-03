@@ -237,8 +237,11 @@ class BrowserSessions:
     def uid(self, token, revoke=False):
         if not isinstance(token, str) or not SESSION.fullmatch(token):
             return None
+        return self.uid_for_digest(digest(token), revoke=revoke)
+
+    def uid_for_digest(self, key, *, revoke=False):
+        """Internal lease check; no secondary component needs the browser bearer."""
         with self.lock:
-            key = digest(token)
             entry = self.sessions.get(key)
             if entry is None:
                 return None

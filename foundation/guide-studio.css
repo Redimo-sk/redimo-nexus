@@ -61,7 +61,7 @@ html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas);
   --line: #afbfca;
   --edge: #728b9a;
   --call: #174c64;
-  --focus: #8f4514;
+  --focus: var(--rd-control-focus);
   --fibre-blue: #358aba;
   --fibre-cyan: #62daee;
   --fibre-warm: #e5ad73;
@@ -94,13 +94,13 @@ main :is(input, textarea, select, button) { font: inherit; max-width: 100%; }
 main :is(input, textarea, select) { background: white; color: var(--ink); border: 1px solid var(--edge); border-radius: 8px; min-height: 44px; padding: .6rem .75rem; width: 100%; }
 textarea { min-height: 64px; resize: vertical; }
 .sidebar nav { display: grid; gap: .42rem; margin-block-start: 1.2rem; }
-main button {
+main button, .nx-terminal-panel button {
   background: var(--face); color: var(--ink); border: 1px solid var(--edge);
   box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
   border-radius: 8px; cursor: pointer; min-height: 44px; padding: .5rem .85rem; font-weight: 610;
 }
-main button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
-main button:disabled { cursor: default; }
+:is(main,.nx-terminal-panel) button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
+:is(main,.nx-terminal-panel) button:disabled { cursor: default; }
 .sidebar nav button { width: 100%; text-align: start; }
 #content { min-width: 0; }
 #content > h1 {
@@ -178,14 +178,20 @@ footer a { color: #b6eaff; }
 
 html[data-theme=dark] {
   --paper:#0b131b; --sheet:#13212c; --raised:#1c2d39; --ink:#f0f6fa; --muted:#c5d3dd; --link:#ade4fa;
-  --line:#3b4c59; --edge:#7992a2; --call:#1e5974; --focus:#ffce81;
+  --line:#3b4c59; --edge:#7992a2; --call:#1e5974;
   --glass: radial-gradient(ellipse at 100% 0,#62daee18,transparent 35%),linear-gradient(153deg,#13212c,#152632);
   --face:linear-gradient(159deg,#1c2d39,#13212c);
 }
 html[data-theme=hc] {
   --paper:#000; --sheet:#000; --raised:#000; --ink:#fff; --muted:#fff; --link:#bdefff;
-  --line:#fff; --edge:#fff; --call:#000; --focus:#ffce81; --glass:#000; --face:#000;
+  --line:#fff; --edge:#fff; --call:#000; --glass:#000; --face:#000;
 }
+/* All Nexus screens, including the offline guide and embedded terminal, share
+   this palette. Studio also ships component-specific outlines with literal colors. */
+html:root:has(> body.nexus-console), body.redimo-studio.nexus-console {
+  --studio-focus: var(--focus);
+}
+body.nexus-console :focus-visible { outline-color: var(--focus) !important; }
 body.redimo-studio.nexus-console { padding-top:var(--rd-header-height,65px); padding-bottom:var(--rd-footer-height,48px); background:var(--paper); color:var(--ink); }
 .nexus-console header.rd-header { position:fixed; top:0; width:100%; min-height:0; }
 .nexus-console header .rd-header__inner {display:flex;align-items:center;justify-content:flex-start;gap:.65rem;}
@@ -285,14 +291,21 @@ html body.nexus-console main #content .nx-notification-agenda {
     display:flex; flex-wrap:wrap; gap:.3rem 1rem; align-items:center;
     padding-block:.25rem; justify-content:space-between;
   }
-  .nx-stage {display:flex;flex:1 1 0;min-block-size:0;}
-  [dir=rtl] .nx-stage {flex-direction:row-reverse;}
+  .nx-stage {position:relative;display:flex;flex:1 1 0;min-block-size:0;}
   .nx-stage .nx-scroll {min-inline-size:0;}
   .nexus-console .nx-scene-rail {
-    position:relative;align-self:stretch;flex-flow:column nowrap;align-items:center;justify-content:flex-end;
-    padding:4px 3px; border:0;background:transparent;
-    inline-size:50px;flex:none;z-index:2;
+    position:absolute;
+    right:max(4px, env(safe-area-inset-right));
+    bottom:4px;
+    z-index:70;
+    flex-flow:column nowrap;
+    align-items:center;
+    padding:0;
+    border:0;
+    background:transparent;
+    pointer-events:none;
   }
+  .nexus-console .nx-scene-rail :is(button,input,label,redimo-hudba,redimo-naklon) {pointer-events:auto;}
   .nexus-console .nx-scene-rail .rd-trace {
     display:flex;flex-flow:column nowrap;align-items:center;justify-content:flex-end;
     position:static;inset:auto;gap:6px;padding:0;margin:0;width:auto;
@@ -710,6 +723,56 @@ html body.nexus-console main #content section.first-provider {
 .first-setup [hidden] {display:none!important;}
 .first-setup .first-provider {min-width:0;}
 
+.first-conversation {isolation:isolate;}
+
+body.nexus-console > .nx-terminal-tab:not([hidden]) {
+  position:fixed; z-index:65; right:0; top:50%; transform:translateY(-50%);
+
+}
+body.nexus-console > .nx-terminal-tab[aria-expanded=true] {right:auto;}
+body.nexus-console > .nx-terminal-tab[aria-expanded=false] span {display:block;transform:rotate(180deg);}
+body.nexus-console > .nx-terminal-tab[hidden] {display:none;}
+body.nexus-console .nx-terminal-icon {
+  display:inline-grid; place-items:center; flex:0 0 44px; min-width:44px; width:44px;
+  height:44px; margin:0;padding:0;border:1px solid transparent; border-radius:50%;
+  background:var(--rd-lens-compact) center / 100% 100% no-repeat transparent;
+  color:var(--ink);font:700 1.25rem/1 system-ui;cursor:pointer;
+}
+.nx-terminal-panel {
+  position:fixed;z-index:64;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;
+  border:1px solid var(--edge);border-radius:.7rem 0 0 .7rem;overflow:hidden;background:var(--sheet);
+}
+.nx-terminal-panel[hidden] {display:none;}
+@media (prefers-reduced-motion:no-preference) {
+  .nx-terminal-panel {transition:transform .18s ease,display .18s allow-discrete;}
+  .nx-terminal-panel[hidden] {transform:translateX(100%);}
+  @starting-style {.nx-terminal-panel:not([hidden]) {transform:translateX(100%);}}
+}
+.nx-terminal-toolbar,.nx-terminal-tabs {display:flex;align-items:center;gap:2px;min-width:0;}
+.nx-terminal-toolbar {flex:0 0 auto;padding:2px 3px;border-bottom:1px solid var(--line);}
+.nx-terminal-tabs {overflow-x:auto;flex:1;scrollbar-width:thin;}
+.nx-terminal-toolbar button {min-width:44px;min-height:44px;flex:none;}
+.nx-terminal-tabs button {display:inline-flex;gap:.3em;align-items:center;max-width:min(16rem,100%);}
+.nx-terminal-tabs button[hidden] {display:none;}
+.nx-terminal-tabs button [data-user-content] {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.nx-terminal-tabs .nx-terminal-name {min-width:5rem;max-width:16rem;width:100%;height:44px;color:var(--ink);background:var(--sheet);border:1px solid var(--edge);}
+.nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border-color:currentColor;box-shadow:inset 0 -3px currentColor;}
+.nx-terminal-panel button:focus-visible,.nx-terminal-tab:focus-visible {outline:3px solid var(--focus);outline-offset:-3px;}
+.nx-terminal-panel p {margin:.3rem .6rem;}
+.nx-terminal-panel p:empty {display:none;}
+.nx-terminal-panel iframe {display:block;flex:1;min-height:0;width:100%;border:0;background:var(--sheet);}
+.nx-terminal-view:not([hidden]) {display:flex;flex-direction:column;flex:1;min-height:0;}
+@media (max-width:720px),(max-height:640px) {.first-conversation {position:relative;}}
+@media (max-width:720px) {
+  body.nexus-console > .nx-terminal-tab[aria-expanded=true] {right:0;}
+  .nx-terminal-panel {border-radius:0;}
+}
+@media (forced-colors:active) {
+  body.nexus-console .nx-terminal-icon {background:ButtonFace;color:ButtonText;border-color:ButtonText;}
+  .nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border:3px solid Highlight;}
+}
+html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;color:CanvasText;border:1px solid CanvasText;}
+
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
 #content form.nx-composer {
@@ -801,6 +864,22 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 
 /* Keep informational overlays in the accessibility tree and let the page underneath receive clicks. */
 [data-rd-side-controls] .tilt-status[role=status] { pointer-events: none; }
+
+/* Interactive focus is shared by the website, packaged guides and consoles. */
+:root { --rd-control-focus: #075877; }
+:root[data-theme="dark"] { --rd-control-focus: #78dbf4; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]), :root[data-theme="system"] { --rd-control-focus: #78dbf4; }
+}
+:root[data-theme="hc"] { --rd-control-focus: #ffffff; }
+@media (forced-colors: active) {
+  :root, :root[data-theme], :root:not([data-theme]) { --rd-control-focus: Highlight; }
+}
+
+:where(a[href], button, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: 3px solid var(--rd-control-focus);
+  outline-offset: 2px;
+}
 
 /* A destination heading is focused to announce navigation. Its inline links
    and other interactive descendants retain their own focus indicator. */

@@ -78,8 +78,8 @@ except (OSError, EOFError, ValueError): raise SystemExit(1) from None
 import os, stat, sys
 ns = {"__name__": "nexus_verified_stage"}
 exec(compile(SOURCE, "<verified-installer>", "exec"), ns)
-upload, expected, owner = sys.argv[1:]
-profile = ns["install"](upload, expected, owner)
+upload, expected, owner, *options = sys.argv[1:]
+profile = ns["install"](upload, expected, owner, *options)
 directory = os.open(upload, os.O_DIRECTORY | os.O_NOFOLLOW)
 try:
     meta = os.fstat(directory)
@@ -134,9 +134,11 @@ finally:
             if ((Read-NexusTransferLine $outputStream) -cne 'STORED') {throw 'SSH_PERSONAL_UPLOAD'}
             Write-Host '2. Osobné prihlásenie SSH a potvrdenie sudo na Ubuntu'
             if ($Graphical) {
-                Invoke-NexusGraphicalSudo 'install' @($remote,$Sha256,$Owner,$encoded)
+                $installArgs=@($remote,$Sha256,$Owner,$encoded)
+                $installArgs+=@($components)
+                Invoke-NexusGraphicalSudo 'install' $installArgs
             } else {
-                Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,"/usr/bin/sudo -- $command $remote $Sha256 $Owner"))
+                Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,"/usr/bin/sudo -- $command $remote $Sha256 $Owner$componentArg"))
                 if ($script:NexusPersonalExit -ne 0) {throw 'SSH_PERSONAL_INSTALL'}
             }
             try {

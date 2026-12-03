@@ -8,7 +8,8 @@ $scriptPath = Join-Path $foundation 'Open-Nexus.ps1'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw 'Invalid launcher syntax' }
-foreach ($name in 'Set-OwnerProgress','Get-OwnerSshProfile','New-OwnerIssue') {
+. (Join-Path $foundation 'NexusSshHostPin.ps1')
+foreach ($name in 'Set-OwnerProgress','New-OwnerIssue') {
     $def = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $true)
     . ([ScriptBlock]::Create($def.Extent.Text))
 }

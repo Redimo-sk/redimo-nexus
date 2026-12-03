@@ -193,8 +193,11 @@ public sealed class NexusLanRelay : IDisposable {
         int start=article<0 ? -1 : template.IndexOf('>',article);
         int end=template.IndexOf("</article>",StringComparison.Ordinal);
         if(start<0 || end<=start)throw new InvalidDataException();
-        string html=(template.Substring(0,start+1)+content+template.Substring(end))
-            .Replace("<head>","<head><base href='/_nexus/local/'>");
+        LocalPage(c,status,template.Substring(0,start+1)+content+template.Substring(end));
+    }
+
+    static void LocalPage(HttpListenerContext c,int status,string template) {
+        string html=template.Replace("<head>","<head><base href='/_nexus/local/'>");
         byte[] bytes=Encoding.UTF8.GetBytes(html);
         c.Response.StatusCode=status; c.Response.ContentType="text/html; charset=utf-8";
         c.Response.Headers["Referrer-Policy"]="same-origin";
@@ -257,7 +260,10 @@ public sealed class NexusLanRelay : IDisposable {
                 if(response.StatusCode!=HttpStatusCode.OK || !(response.ContentType??"").StartsWith("application/json",StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
             }
         } catch(Exception) {
-            Error(c,502,"Pripojenie sa nepodarilo overiť. Porovnaj adresu, platnosť a odtlačok certifikátu s aktuálnym údajom na konzole servera. Po oprave sa vráť na úvodnú stránku."); return;
+            string template=File.ReadAllText(Path.Combine(root,"LAN.html"));
+            string notice="<p role='alert'>Spojenie sa nepodarilo overiť. Skontroluj adresu a aktuálny odtlačok certifikátu na dôveryhodnej konzole Ubuntu. Potom vlož celý spojovací údaj znova.</p>";
+            LocalPage(c,502,template.Replace("<details id=\"lan-entry\">",notice+"<details id=\"lan-entry\" open>"));
+            return;
         }
         byte[] random=new byte[32]; using(var rng=RandomNumberGenerator.Create())rng.GetBytes(random);
         string id=BitConverter.ToString(random).Replace("-","");

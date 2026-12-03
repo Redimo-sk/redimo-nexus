@@ -17,7 +17,7 @@ RELEASE = Path(__file__).resolve().parent
 APPS = {
     "dictation-sk": ("install-dictation.sh", "/opt/redimo-nexus/providers/speech-sk", "transcription", "managed_installed"),
     "codex": ("install-codex.sh", "/opt/redimo-nexus/providers/codex-0.173.0", "codex_adapter", "available"),
-    "claude": ("install-claude-native.sh", "/opt/redimo-nexus-claude/claude", "claude_native", "available"),
+    "claude": ("install-claude-native.sh", "/opt/redimo-nexus-claude/claude", "claude_native", "installed"),
     "qwen": ("install-qwen.sh", "/opt/redimo-nexus-qwen/0.29.2", "qwen_native", "available"),
     "mistral": ("install-mistral.sh", "/opt/redimo-nexus/providers/mistral-vibe-3.2.0", "mistral_native", "installed"),
     "meta": ("install-meta.sh", "/opt/redimo-nexus/providers/muse-1.4.25-R9361.1", "meta_native", "installed"),

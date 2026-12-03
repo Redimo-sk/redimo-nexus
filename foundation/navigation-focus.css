@@ -1,3 +1,19 @@
+/* Interactive focus is shared by the website, packaged guides and consoles. */
+:root { --rd-control-focus: #075877; }
+:root[data-theme="dark"] { --rd-control-focus: #78dbf4; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]), :root[data-theme="system"] { --rd-control-focus: #78dbf4; }
+}
+:root[data-theme="hc"] { --rd-control-focus: #ffffff; }
+@media (forced-colors: active) {
+  :root, :root[data-theme], :root:not([data-theme]) { --rd-control-focus: Highlight; }
+}
+
+:where(a[href], button, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: 3px solid var(--rd-control-focus);
+  outline-offset: 2px;
+}
+
 /* A destination heading is focused to announce navigation. Its inline links
    and other interactive descendants retain their own focus indicator. */
 :is(h1,h2,h3,h4,h5,h6)[tabindex="-1"]:focus {

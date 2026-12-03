@@ -6,7 +6,7 @@ const {readFileSync}=require('node:fs');
 const {resolve}=require('node:path');
 const src=resolve(__dirname,'../foundation');
 const records=Array.from(['ready','busy','offline','stale','quota_exhausted','unknown','unbound','unavailable','new_code'],(state,i)=>({
-  id:i+1,name:'Agent '+i,provider:'Provider '+i,device:null,role:'L0+',eligible:i===0?true:i===5?null:false,
+  id:String(i+1),name:'Agent '+i,provider:'Provider '+i,device:null,role:'L0+',eligible:i===0?true:i===5?null:false,
   state,reason:null,observed_at:'2025-01-03T11:10:00Z',limits:[]
 }));
 records[0].name='Agent <sample>';
@@ -37,6 +37,7 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
         if(path==='/state')return r.fulfill({json:state});
         if(path==='/goal')return r.fulfill({json:{tasks:[]}});
         if(path==='/onboarding')return r.fulfill({json:{attempts:[]}});
+        if(path==='/manager-thread')return r.fulfill({json:{threads:[]}});
         if(path==='/agent-readiness'){
           reads++;assert.equal(r.request().method(),'GET');
           assert.equal(r.request().headers()['x-nexus-key'],'fixture');
