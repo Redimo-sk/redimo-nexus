@@ -21,23 +21,25 @@ bad() { echo "FAIL $*"; fail=1; }
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; rm -rf -- "$W"; }
 trap cleanup EXIT
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin nexus-console
-start_db() {  # $1 name -> socket path on stdout
-    local d=$W/$1; mkdir -m 0755 "$d"
+start_db() {  # $1 name -> socket path in $SOCK (not in a subshell: the server must outlive this call)
+    local d=$W/$1; mkdir -m 0755 "$d"; chown mysql: "$d"
     mariadb-install-db --no-defaults --user=mysql --datadir="$d/data" >"$d/install.log" 2>&1 || { tail -5 "$d/install.log" >&2; return 1; }
     mariadbd --no-defaults --user=mysql --datadir="$d/data" --socket="$d/db.sock" --pid-file="$d/db.pid" \
         --skip-networking --log-bin="$d/binlog" --binlog-format=ROW --server-id=1 --log-error="$d/error.log" &
     pids+=($!)
     for _ in $(seq 1 100); do mariadb --no-defaults --socket="$d/db.sock" -N -e 'SELECT 1' >/dev/null 2>&1 && break; sleep .2; done
+    [[ -S $d/db.sock ]] || { tail -5 "$d/error.log" >&2; return 1; }
     chmod 0777 "$d/db.sock"
-    echo "$d/db.sock"
+    SOCK=$d/db.sock
 }
 mig() { python3 -I -B "$NEW/nexus_migrate.py" "$@"; }
 pkg() {  # copy an installer tree so that its SHA256SUMS stays valid after edits
     rm -rf "$2"; cp -a "$1" "$2"
 }
 resum() { (cd "$1" && sha256sum $(ls | grep -v '^SHA256SUMS$' | LC_ALL=C sort) > SHA256SUMS); }
+APP_PYTHON=${APP_PYTHON:-python3}  # the application needs the Python of Ubuntu 24.04 (3.12) or 3.11
 owner_state() {  # $1 foundation dir, $2 socket: the application of that release reads the owner state
-    runuser -u nexus-console -- python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;s=OwnerStore(sys.argv[2]).state();assert isinstance(s,dict) and s, s' "$1" "$2"
+    runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;s=OwnerStore(sys.argv[2]).state();assert isinstance(s,dict) and s, s' "$1" "$2"
 }
 fp_equal() {  # $1 $2 fingerprint JSON
     python3 -c 'import json,sys;a,b=json.loads(sys.argv[1]),json.loads(sys.argv[2]);d=[k for k in sorted(set(a["parts"])|set(b["parts"])) if a["parts"].get(k)!=b["parts"].get(k)];print(" ".join(d) or "same");sys.exit(1 if d else 0)' "$1" "$2"
@@ -45,8 +47,8 @@ fp_equal() {  # $1 $2 fingerprint JSON
 echo "utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) server=$(mariadbd --version | cut -d' ' -f4)"
 mig check >/dev/null && ok "offline check of the candidate manifest" || bad "offline check: $(mig check | grep FAIL | head -3)"
 
-SA=$(start_db old) || exit 1
-SB=$(start_db new) || exit 1
+start_db old || exit 1; SA=$SOCK
+start_db new || exit 1; SB=$SOCK
 (cd "$OLD" && sh ./init-owner-db.sh "$SA" nexus-console >/dev/null) && ok "clean installation, previous release" || bad "previous release install"
 (cd "$NEW" && sh ./init-owner-db.sh "$SB" nexus-console >/dev/null) && ok "clean installation through the runner" || bad "runner install"
 FA=$(mig fingerprint --socket "$SA"); FB=$(mig fingerprint --socket "$SB")
