@@ -167,6 +167,8 @@ class Service:
         """One cycle in the fixed order. True when the dispatch batch was full."""
         if not self.holds_lock():
             raise LockLost()
+        # A failed claim must not repeat the previous cycle's full batch (no pause otherwise).
+        self.guard.claimed = self.guard.unsent = 0
         counts = {}
         steps = (("plans", self.core.reconcile_plans), ("dispatch", self.dispatcher.run_once),
                  ("sweep", self.dispatcher.sweep))
