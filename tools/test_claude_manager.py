@@ -499,5 +499,58 @@ class ClaudeManager(unittest.TestCase):
         self.assertEqual(source.count("os.environ"), 1)
 
 
+class SharedReportDirectoryTests(unittest.TestCase):
+    """The web service creates the shared report directory itself, on every start.
+
+    Nothing else creates /run/redimo-nexus/manager-status, and /run is empty after a boot, so the
+    unit must create it after systemd has made its RuntimeDirectory and before the console starts."""
+
+    def unit(self):
+        lines = (FOUNDATION / "redimo-nexus.service").read_text(encoding="utf-8").splitlines()
+        values = {}
+        for line in lines:
+            if "=" in line and not line.startswith(("#", ";", "[")):
+                key, value = line.split("=", 1)
+                values.setdefault(key, []).append(value)
+        return values
+
+    def create_command(self):
+        pre = [v for v in self.unit().get("ExecStartPre", []) if str(manager.REPORTS) in v]
+        self.assertEqual(len(pre), 1, "redimo-nexus.service must create %s at start" % manager.REPORTS)
+        argv = pre[0].split()
+        # Runs as the unprivileged service account (no '+' or '!'), never as root.
+        self.assertEqual(argv[:3], ["/usr/bin/install", "-d", "-m"])
+        self.assertEqual(argv[4:], [str(manager.REPORTS)])
+        return argv
+
+    def test_service_creates_the_directory_inside_its_runtime_directory(self):
+        unit = self.unit()
+        self.assertEqual(unit["User"], ["nexus-console"])
+        self.assertEqual(unit["Group"], ["nexus-owners"])
+        self.assertEqual(unit["RuntimeDirectory"], ["redimo-nexus"])
+        self.assertEqual(manager.REPORTS.parent, Path("/run/redimo-nexus"))
+        # Owners (group nexus-owners) may traverse the runtime directory but not list or write it.
+        self.assertEqual(int(unit["RuntimeDirectoryMode"][0], 8) & 0o077, 0o050)
+        self.assertEqual(unit["RuntimeDirectoryPreserve"], ["restart"])
+        mode = int(self.create_command()[3], 8)
+        # Sticky: an owner can replace only its own report. Group: create and open by name, no listing.
+        # Others: nothing. The service account owns it and reads the reports.
+        self.assertEqual(mode, 0o1730)
+
+    def test_creation_command_gives_the_expected_mode_and_survives_a_restart(self):
+        argv = self.create_command()
+        with tempfile.TemporaryDirectory() as base:
+            target = Path(base) / "manager-status"
+            for _ in range(2):  # start, then restart with the runtime directory preserved
+                done = subprocess.run(argv[:-1] + [str(target)], capture_output=True, text=True, timeout=20)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                info = target.lstat()
+                self.assertTrue(stat.S_ISDIR(info.st_mode))
+                self.assertEqual(stat.S_IMODE(info.st_mode), 0o1730)
+                self.assertEqual(info.st_uid, os.getuid())
+            with patch.object(manager, "REPORTS", target):
+                self.assertTrue(manager.reporting())
+
+
 if __name__ == "__main__":
     unittest.main()
