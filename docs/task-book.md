@@ -121,9 +121,58 @@ lagging mirrors from the latest attempt per thread and provider, one transaction
 returns how many it repaired. `task_book_import_m3()` runs the same repair at its end. A plan
 that still fails is recorded again and the others proceed.
 
+## Schema migration unit
+
+`task-book.sql` is an expand unit of `foundation/schema-migrations.json` (rerunnable, after
+`m3-task-recipient-scope.sql`). `nexus_migrate.py apply --clean` applies it on a clean
+installation and `nexus_migrate.py apply` on an upgrade, like every other unit; no installer
+applies it separately. Its rollback note: earlier applications do not use the task book, so the
+additive tables, routines, grants and the first-plan mirror triggers stay.
+
+The unit lists `"allow": ["blocking trigger"]`. The offline check flags every trigger with
+`SIGNAL` in its body; this unit has two kinds:
+
+- The `append_only` triggers on `task_event`, `task_delivery` and `task_mirror_failure` refuse
+  updates and deletes of tables that this unit creates (migration rule a: no exception needed).
+- `task_book_plan_insert` and `task_book_plan_update` are triggers on the existing table
+  `owner_migration_attempt`, which the onboarding writer of the previous release keeps writing.
+  They are allowed under migration rule c (non-refusing trigger on an existing table):
+  - Neither trigger can refuse that write. Both only call `task_plan_mirror_guarded`, which sets a
+    savepoint, runs the mirror and, on any SQL exception of the mirror (including a `SIGNAL` of
+    the task book), rolls back to the savepoint and appends one row to `task_mirror_failure`.
+    The exit handler consumes the exception, so the onboarding statement and its transaction
+    proceed unchanged.
+  - Appending the failure row has its own continue handler. If even that row cannot be
+    written, the onboarding write still proceeds and `task_plan_reconcile` later finds the
+    missing or lagging mirror from the attempt itself.
+  - The path has no `START TRANSACTION`, `COMMIT` or `ROLLBACK` (only `SAVEPOINT`,
+    `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT`), so the caller's transaction boundaries
+    never change.
+  - Residual cases, where MariaDB returns an error regardless of any handler:
+    - A deadlock or lock wait timeout inside the mirror. MariaDB rolls back the whole
+      transaction (deadlock) or the statement (timeout) and does not run handlers inside a
+      trigger for them. This is acceptable: nothing is left half-written, in the book or in
+      onboarding. The onboarding statement can hit the same transient errors on its own row
+      locks and already handles a failed write: a failed insert is reported to the owner, and a
+      failed update leaves the attempt `sending`, which becomes uncertain. The mirror only locks
+      rows of the same plan, so such contention needs a concurrent reconciliation of that plan.
+    - A lost connection or server stop. The server rolls back the open transaction as a whole,
+      exactly as it would without the trigger; nothing partial remains.
+  - Proof: the checks "onboarding: a forced mirror failure keeps the onboarding write ...",
+    "onboarding: a failing failure row still keeps the onboarding write and its transaction ..."
+    and "onboarding: lock wait timeout in the mirror ..." of `tools/test_task_book.py` in the
+    `task-book` mode of `tools/test-manager-bootstrap.sh`. Its `fresh` mode runs the real
+    onboarding flow over the same triggers.
+
+The offline check skips the whole trigger scan for this unit once the exception is listed, so
+the reasoning above, not the check, is what keeps these triggers non-refusing. A change of either
+trigger or of `task_plan_mirror_guarded` needs the same review.
+
 ## Upgrade
 
-`task-book.sql` only adds tables, procedures and triggers. On an installation with m3 data it
+`task-book.sql` only adds tables, procedures and triggers. An installation registered before
+`m3-task-recipient-scope.sql` first needs that unit's separately approved fenced transition; the
+runner refuses the upgrade until then. On an installation with m3 data it
 keeps the m3 tables untouched and imports, once, each shadow task with a message and the
 latest first-plan attempt per thread and provider. The m3 shadow procedures keep working.
 
@@ -139,9 +188,13 @@ latest first-plan attempt per thread and provider. The m3 shadow procedures keep
 ## Tests
 
 `tools/test-manager-bootstrap.sh task-book` and `tools/test-manager-bootstrap.sh
-task-book-upgrade` run `tools/test_task_book.py` against a private MariaDB built from the
-installer's SQL order: every transition row, a refused transition per state, idempotency,
+task-book-upgrade` run `tools/test_task_book.py` against a private MariaDB built by the
+manifest runner: every transition row, a refused transition per state, idempotency,
 concurrent claims, leases, evidence and review, rollback, dispatcher backoff, the chat to
 `done` flow with rights, named recipients (both forms, owner and core, one and two
 recipients, repeats), the first plan and a forced mirror failure with its repair, dependency
-cycles, the hash chain and the upgrade with an addressed shadow task.
+cycles, the hash chain and the upgrade with an addressed shadow task. The upgrade mode installs
+the manifest up to the unit before `m3-task-recipient-scope.sql`, writes historical m3 and
+first-plan data (also a lease and report that the recipient contract would refuse today), checks
+that the runner refuses the unfenced contract, applies and records the contract as a stand-in for
+its fenced transition, and lets the runner apply the task book.

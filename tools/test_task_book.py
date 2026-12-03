@@ -790,6 +790,56 @@ db("UPDATE task_mirror_failure SET error_code='x'", error="append_only")
 db("DELETE FROM task_mirror_failure", error="append_only")
 note("onboarding: a forced mirror failure keeps the onboarding write, is recorded, and reconciliation repairs it once")
 
+# Migration rule c: even when the failure row cannot be written, the onboarding write and the
+# rest of the caller's own transaction proceed, and reconciliation repairs the plan.
+db("CREATE TRIGGER test_mirror_fail BEFORE INSERT ON task_event FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_mirror_failure'")
+db("CREATE TRIGGER test_failure_row_fail BEFORE INSERT ON task_mirror_failure FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_failure_row'")
+lost, sibling = uid(), uid()
+before, failure_rows = counts(), db("SELECT COUNT(*) FROM task_mirror_failure")
+db(f"""START TRANSACTION;
+INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
+SELECT '{lost}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='grok';
+UPDATE owner_migration_attempt SET status='answered',reply='synthetic unrecorded plan' WHERE request_id='{lost}';
+INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
+SELECT '{sibling}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='qwen';
+COMMIT""")
+got = db(f"SELECT GROUP_CONCAT(CAST(status AS CHAR) ORDER BY CAST(status AS CHAR)) AS s FROM owner_migration_attempt WHERE request_id IN ('{lost}','{sibling}')")
+assert got == "answered,sending", got
+assert counts() == before and db("SELECT COUNT(*) FROM task_mirror_failure") == failure_rows
+db("DROP TRIGGER test_failure_row_fail")
+db("DROP TRIGGER test_mirror_fail")
+assert core.reconcile_plans() == 2
+assert db(f"SELECT CONCAT(state,':',origin,':',evidence_ref=CONCAT('sha256:',SHA2('synthetic unrecorded plan',256))) "
+          f"FROM task WHERE idempotency_key='plan:{lost}'") == "done:owner:1"
+assert db(f"SELECT state FROM task WHERE idempotency_key='plan:{sibling}'") == "in_progress"
+settled = counts()
+assert core.reconcile_plans() == 0 and counts() == settled
+note("onboarding: a failing failure row still keeps the onboarding write and its transaction; reconciliation repairs it")
+
+# Residual case of rule c: a lock wait timeout inside the mirror. Whatever MariaDB does with it,
+# nothing may be left half-written and a later write and reconciliation complete the plan.
+held = int(db(f"SELECT id FROM task WHERE idempotency_key='plan:{sibling}'"))
+before, failure_rows = counts(), db("SELECT COUNT(*) FROM task_mirror_failure")
+holder = subprocess.Popen([prefix + "/bin/mariadb", "--no-defaults", "--protocol=socket", "--socket=" + socket, "--user=root",
+                           "nexus", "-e", f"START TRANSACTION; SELECT id FROM task WHERE id={held} FOR UPDATE; DO SLEEP(6); ROLLBACK"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+time.sleep(2)
+timed = mariadb("root", "SET SESSION innodb_lock_wait_timeout=1; UPDATE owner_migration_attempt "
+                f"SET status='answered',reply='synthetic contended plan' WHERE request_id='{sibling}'")
+holder.wait(timeout=30)
+status_now = db(f"SELECT status FROM owner_migration_attempt WHERE request_id='{sibling}'")
+outcome = ("refused:" + re.search(r"ERROR (\d+)", timed.stderr).group(1)) if timed.returncode else "kept"
+print("lock wait timeout inside the mirror:", outcome, status_now, flush=True)
+if timed.returncode:
+    assert "1205" in timed.stderr and status_now == "sending", timed.stderr
+    assert counts() == before and db("SELECT COUNT(*) FROM task_mirror_failure") == failure_rows
+    db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic contended plan' WHERE request_id='{sibling}'")
+else:
+    assert status_now == "answered" and db("SELECT COUNT(*) FROM task_mirror_failure") != failure_rows
+    assert core.reconcile_plans() == 1
+assert row(held)["state"] == "done"
+note(f"onboarding: lock wait timeout in the mirror ({outcome}) leaves nothing half-written; the plan completes")
+
 # ------------------------------------------------------------------ dependencies: cycle check on write
 x = at("new")
 y = int(db(f"SELECT depends_on_task_id FROM task_dependency WHERE task_id={x}"))

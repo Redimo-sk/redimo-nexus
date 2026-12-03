@@ -2,7 +2,8 @@
 -- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 -- Task book: tasks, append-only chained events, numbered leases, dependencies,
 -- a transactional wake outbox and one delivery row per attempt.
--- Apply after m3-task-ledger.sql. Safe to apply again; existing rows are kept.
+-- An expand unit of schema-migrations.json, applied by nexus_migrate.py on a clean
+-- installation and on upgrade. Safe to apply again; existing rows are kept.
 -- Every state change goes through task_move (one writer). The transition table
 -- below is the only list of permitted changes. No client role receives a table
 -- privilege; agents, the owner console and the core dispatcher only EXECUTE
@@ -1429,14 +1430,47 @@ BEGIN
  BEGIN
    GET DIAGNOSTICS CONDITION 1 errno=MYSQL_ERRNO, msg_text=MESSAGE_TEXT;
    ROLLBACK TO SAVEPOINT task_book_plan_mirror;
-   INSERT INTO task_mirror_failure(failed_at,thread_id,provider_id,request_id,attempt_status,error_code)
-   VALUES(task_now(),thread_ref,provider_ref,rid,LEFT(status_in,16),
-     IF(errno=1644 AND BINARY msg_text REGEXP '^[a-z0-9_]{1,64}$',msg_text,CONCAT('sql_',errno)));
+   BEGIN
+     -- Not even a failure row may fail the onboarding write. Without the row,
+     -- task_plan_reconcile still finds the missing or lagging mirror from the attempt.
+     DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
+     INSERT INTO task_mirror_failure(failed_at,thread_id,provider_id,request_id,attempt_status,error_code)
+     VALUES(task_now(),thread_ref,provider_ref,rid,LEFT(status_in,16),
+       IF(errno=1644 AND BINARY msg_text REGEXP '^[a-z0-9_]{1,64}$',msg_text,CONCAT('sql_',errno)));
+   END;
  END;
  SAVEPOINT task_book_plan_mirror;
  CALL task_plan_mirror(thread_ref,provider_ref,rid,status_in,reply_digest,is_new_attempt);
  RELEASE SAVEPOINT task_book_plan_mirror;
 END//
+-- Migration rule c (non-refusing trigger on an existing table).
+-- task_book_plan_insert (AFTER INSERT) and task_book_plan_update (AFTER UPDATE) are triggers on
+-- owner_migration_attempt, a table of an earlier unit that the onboarding writer of the previous
+-- release keeps writing. This unit is therefore an expand unit only because neither trigger can
+-- refuse that write:
+-- * Both triggers only call task_plan_mirror_guarded. It sets a savepoint, runs the mirror and,
+--   on any SQL exception of the mirror (including a SIGNAL of the task book), rolls back to the
+--   savepoint and appends one row to task_mirror_failure. The exception is consumed by the EXIT
+--   handler, so the onboarding statement and its transaction proceed unchanged.
+-- * The append of the failure row has its own CONTINUE handler: if even that row cannot be
+--   written, the onboarding write still proceeds and task_plan_reconcile later finds the missing
+--   or lagging mirror from the attempt itself.
+-- * The path contains no START TRANSACTION, COMMIT or ROLLBACK (only SAVEPOINT, ROLLBACK TO
+--   SAVEPOINT and RELEASE SAVEPOINT), so the caller's transaction boundaries are never changed.
+-- Residual cases, in which MariaDB returns an error regardless of any handler:
+-- * Deadlock or lock wait timeout inside the mirror: MariaDB rolls back the whole transaction
+--   (deadlock) or the statement (timeout) and does not run handlers inside a trigger for them.
+--   Acceptable: nothing is left half-written, in the book or in onboarding; the onboarding
+--   statement can hit the same transient errors on its own row locks and already handles a
+--   failed write (the insert is reported to the owner, a failed update leaves the attempt
+--   'sending', which becomes uncertain). The mirror only locks rows of the same plan, so such
+--   contention needs a concurrent reconciliation of that plan.
+-- * Lost connection or server stop: the server rolls back the open transaction as a whole,
+--   exactly as it would without the trigger; nothing partial remains.
+-- Proof: tools/test_task_book.py checks "onboarding: a forced mirror failure keeps the onboarding
+-- write ..." and "onboarding: a failing failure row still keeps the onboarding write ..." in
+-- the task-book mode of tools/test-manager-bootstrap.sh; its fresh mode runs the real onboarding.
+-- The append_only triggers above are on tables this unit creates (migration rule a).
 CREATE OR REPLACE TRIGGER task_book_plan_insert AFTER INSERT ON owner_migration_attempt FOR EACH ROW
  CALL task_plan_mirror_guarded(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
    IF(NEW.status='answered',SHA2(NEW.reply,256),NULL),TRUE)//

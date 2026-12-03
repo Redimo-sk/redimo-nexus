@@ -124,9 +124,59 @@ a zaostalé zrkadlá podľa posledného pokusu pre každé vlákno a poskytovate
 v samostatnej transakcii, a vráti počet opravených. To isté dorovnanie spustí aj koniec
 `task_book_import_m3()`. Plán, ktorý zlyhá znova, sa znova zapíše a ostatné pokračujú.
 
+## Zaradenie do migrácií
+
+`task-book.sql` je jednotka typu expand v `foundation/schema-migrations.json` (opakovateľná, za
+`m3-task-recipient-scope.sql`). Na čistej inštalácii ju aplikuje `nexus_migrate.py apply --clean`
+a pri aktualizácii `nexus_migrate.py apply`, rovnako ako každú inú jednotku. Žiadny inštalátor ju
+neaplikuje osobitne. Poznámka k návratu: staršie aplikácie knihu úloh nepoužívajú, preto pridané
+tabuľky, procedúry, práva aj spúšťače zrkadla prvého plánu ostávajú.
+
+Jednotka má `"allow": ["blocking trigger"]`. Offline kontrola označí každý spúšťač so `SIGNAL`
+v tele. Táto jednotka má dva druhy:
+
+- Spúšťače `append_only` na `task_event`, `task_delivery` a `task_mirror_failure` odmietnu zmenu
+  a mazanie v tabuľkách, ktoré vytvára táto jednotka (pravidlo migrácií a, výnimka netreba).
+- `task_book_plan_insert` a `task_book_plan_update` sú spúšťače na existujúcej tabuľke
+  `owner_migration_attempt`, do ktorej ďalej zapisuje zapisovateľ onboardingu predchádzajúceho
+  vydania. Povoľuje ich pravidlo migrácií c (spúšťač na existujúcej tabuľke, ktorý zápis
+  neodmietne):
+  - Ani jeden spúšťač ten zápis odmietnuť nemôže. Oba len volajú `task_plan_mirror_guarded`.
+    Ten nastaví savepoint, spustí zrkadlo a pri akejkoľvek chybe SQL v zrkadle (aj pri `SIGNAL`
+    knihy úloh) vráti zmeny po savepoint a pridá jeden riadok do `task_mirror_failure`. Chybu
+    spotrebuje handler typu exit, takže príkaz onboardingu aj jeho transakcia pokračujú bez
+    zmeny.
+  - Zápis riadku zlyhania má vlastný handler typu continue. Ak sa nedá zapísať ani ten riadok,
+    zápis onboardingu aj tak prejde a `task_plan_reconcile` neskôr nájde chýbajúce alebo
+    zaostalé zrkadlo podľa samotného pokusu.
+  - Na ceste nie je `START TRANSACTION`, `COMMIT` ani `ROLLBACK` (len `SAVEPOINT`,
+    `ROLLBACK TO SAVEPOINT` a `RELEASE SAVEPOINT`), takže hranice transakcie volajúceho sa
+    nikdy nemenia.
+  - Zvyškové prípady, keď MariaDB vráti chybu bez ohľadu na handler:
+    - Deadlock alebo vypršanie čakania na zámok v zrkadle. MariaDB vráti celú transakciu
+      (deadlock) alebo príkaz (vypršanie) a handlery v spúšťači pre ne nespustí. Je to
+      prijateľné: nič neostane zapísané napoly, ani v knihe, ani v onboardingu. Príkaz
+      onboardingu môže dostať tie isté prechodné chyby aj na vlastných zámkoch riadkov
+      a zlyhaný zápis už rieši: zlyhané vloženie sa ukáže vlastníkovi a zlyhaná zmena nechá
+      pokus v stave `sending`, ktorý sa zmení na neurčitý. Zrkadlo zamyká len riadky toho istého
+      plánu, takže taký súboj vyžaduje súbežné dorovnanie práve tohto plánu.
+    - Prerušené spojenie alebo zastavenie servera. Server vráti otvorenú transakciu ako celok,
+      presne ako bez spúšťača. Nič čiastočné neostane.
+  - Dôkaz: kontroly „onboarding: a forced mirror failure keeps the onboarding write …“,
+    „onboarding: a failing failure row still keeps the onboarding write and its transaction …“
+    a „onboarding: lock wait timeout in the mirror …“ v `tools/test_task_book.py`, režim
+    `task-book` skriptu `tools/test-manager-bootstrap.sh`. Jeho režim `fresh` spustí skutočný
+    tok onboardingu nad tými istými spúšťačmi.
+
+Keď je výnimka uvedená, offline kontrola pri tejto jednotke spúšťače vôbec neprehľadáva. To, že
+spúšťače zápis neodmietnu, preto drží zdôvodnenie vyššie, nie kontrola. Každá zmena spúšťačov
+alebo `task_plan_mirror_guarded` potrebuje rovnaké posúdenie.
+
 ## Aktualizácia
 
-`task-book.sql` len pridáva tabuľky, procedúry a spúšťače. Na inštalácii s dátami m3 nechá
+`task-book.sql` len pridáva tabuľky, procedúry a spúšťače. Inštalácia zaregistrovaná pred
+`m3-task-recipient-scope.sql` najprv potrebuje samostatne schválený oplotený prechod tejto
+jednotky. Dovtedy bežec aktualizáciu odmietne. Na inštalácii s dátami m3 nechá
 tabuľky m3 bez zmeny a raz prenesie každú tieňovú úlohu so správou a posledný pokus prvého
 plánu pre každé vlákno a poskytovateľa. Tieňové procedúry m3 fungujú ďalej.
 
@@ -142,9 +192,13 @@ plánu pre každé vlákno a poskytovateľa. Tieňové procedúry m3 fungujú ď
 ## Skúšky
 
 `tools/test-manager-bootstrap.sh task-book` a `tools/test-manager-bootstrap.sh
-task-book-upgrade` spustia `tools/test_task_book.py` nad súkromnou MariaDB, ktorá vznikne
-z poradia SQL inštalátora. Overia každý riadok prechodov, odmietnutý prechod pre každý stav,
+task-book-upgrade` spustia `tools/test_task_book.py` nad súkromnou MariaDB, ktorú zostaví
+bežec manifestu. Overia každý riadok prechodov, odmietnutý prechod pre každý stav,
 idempotenciu, súbežné prevzatie, prenájmy, dôkaz a kontrolu, návrat transakcie, odstup
 odosielača, tok od správy po `done` aj s právami, pomenovaných adresátov (obe formy, vlastník
 aj jadro, jeden aj dvaja adresáti, opakovanie), prvý plán a vynútené zlyhanie zrkadla s jeho
-dorovnaním, cykly závislostí, reťaz hashov a aktualizáciu s adresovanou tieňovou úlohou.
+dorovnaním, cykly závislostí, reťaz hashov a aktualizáciu s adresovanou tieňovou úlohou. Režim
+aktualizácie nainštaluje manifest po jednotku pred `m3-task-recipient-scope.sql` a zapíše
+historické údaje m3 a prvého plánu (aj prenájom a hlásenie, ktoré by dnešný kontrakt adresátov
+odmietol). Potom overí, že bežec neoplotený kontrakt odmietne, aplikuje a zapíše kontrakt ako
+náhradu jeho oploteného prechodu a knihu úloh nechá aplikovať bežcom.

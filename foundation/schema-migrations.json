@@ -168,7 +168,7 @@
    "id": "0027",
    "file": "task-book.sql",
    "kind": "expand",
-   "sha256": "d63620fb0a0b2383cea44ae9a1d4dacfddcbe354cd61d53baa0eac9395c1873f",
+   "sha256": "4ccc2a93cda111bd3498640c55bf1025ff6e1ba294b14f6af28851b9dd2a8a80",
    "rollback": "Earlier applications do not use the task book; retain its additive tables, routines and grants, and the first-plan mirror triggers, which never refuse an onboarding write.",
    "rerunnable": true,
    "allow": [
