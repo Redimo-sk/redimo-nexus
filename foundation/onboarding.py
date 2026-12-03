@@ -11,7 +11,7 @@ import uuid
 import threading
 import time
 
-import claude_native
+from l0_catalog import retired_api
 import codex_adapter
 import kimi_native
 import meta_api_native
@@ -250,8 +250,8 @@ class Onboarding:
             return codex_adapter.ready(mode)
         if mode == 'subscription' and name in SUBSCRIPTION_APPS:
             return SUBSCRIPTION_APPS[name].ready()
-        if name in ('claude','meta'):
-            return (claude_native if name == 'claude' else meta_api_native).ready()
+        if name == 'meta':
+            return meta_api_native.ready()
         return name in API_APPS and API_APPS[name].ready()
 
     def invoke(self, data):
@@ -264,6 +264,17 @@ class Onboarding:
         # Older clients omit mode and retain their original billing route.
         mode = data.get('mode', self.default_mode(name))
         action = data['action']
+        if retired_api(name, data.get('mode'), data.get('access_method')) or (
+                name == 'claude' and action in ('connect', 'login') and 'mode' not in data):
+            if action == 'status':
+                return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
+            if action == 'disconnect' and set(data) == {'action','provider','mode','access_method','connection_id'}:
+                if not isinstance(data['connection_id'], str):
+                    raise ValueError('invalid_connection_id')
+                generation = str(uuid.UUID(data['connection_id']))
+                removed = self.dispatch.revoke_local(name, mode, data['access_method'], generation)
+                return {'provider': name, 'ready': False, 'removed': removed}
+            raise ValueError('unsupported_mode')
         if action == 'access' and set(data) == {'action', 'provider'}:
             return slot
         if action == 'prepare':
@@ -345,8 +356,8 @@ class Onboarding:
                     codex_adapter.disconnect(mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
                     SUBSCRIPTION_APPS[name].disconnect()
-                elif name in ('claude','meta'):
-                    (claude_native if name == 'claude' else meta_api_native).disconnect()
+                elif name == 'meta':
+                    meta_api_native.disconnect()
                 elif name in API_APPS:
                     API_APPS[name].disconnect()
             elif action == 'login' and name == 'kimi' and method == 'kimi_device':
@@ -360,11 +371,8 @@ class Onboarding:
                     kimi_native.connect(data['credential'], data['model'], method)
                 elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
                     qwen_native.connect(data['credential'], data['model'], method)
-                elif name == 'codex':
-                    codex_adapter.connect_api(data['credential'], data['model'], api_consent=True)
-                elif name in ('claude','meta'):
-                    app = claude_native if name == 'claude' else meta_api_native
-                    app.finish(data['credential'], data['model'], api_consent=True)
+                elif name == 'meta':
+                    meta_api_native.finish(data['credential'], data['model'], api_consent=True)
                 elif name in API_APPS:
                     API_APPS[name].connect(data['credential'], data['model'])
                 else:
@@ -525,8 +533,8 @@ class Onboarding:
                     answer = codex_adapter.plan(approved_brief, mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
                     answer = SUBSCRIPTION_APPS[name].plan(approved_brief)
-                elif name in ('claude','meta') and mode == 'api':
-                    answer = (claude_native if name == 'claude' else meta_api_native).plan(approved_brief)
+                elif name == 'meta' and mode == 'api':
+                    answer = meta_api_native.plan(approved_brief)
                 elif name in API_APPS and mode == 'api':
                     answer = API_APPS[name].plan(approved_brief)
                 else:

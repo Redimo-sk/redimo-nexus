@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 def server(db_socket, ticket_socket, port, calls, slow):
     from contextlib import ExitStack
-    import claude_native
+    import meta_api_native
     import codex_adapter
     import nexus
     from manager_bootstrap import is_public_brief
@@ -32,7 +32,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
     def connect(key, model, *, api_consent=False):
         assert api_consent is True
         nonlocal connected
-        assert key == "synthetic-local-fixture" and model == "claude-fixture"
+        assert key == "synthetic-local-fixture" and model == "meta-fixture"
         connected = True
 
     def disconnect():
@@ -54,7 +54,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
     with ExitStack() as stack:
         for name, value in {"available":lambda:True, "ready":lambda:connected,
                             "finish":connect, "disconnect":disconnect, "plan":plan}.items():
-            stack.enter_context(patch.object(claude_native, name, value))
+            stack.enter_context(patch.object(meta_api_native, name, value))
         for name,value in {
                 "available":lambda:True,"ready":lambda mode:device and mode=='subscription',
                 "login_state":lambda:'ready' if device else 'idle',"begin":login,
@@ -119,8 +119,8 @@ def test(db_socket, work):
         decision = api("/consent", {"version": notice["version"], "sequence": notice["sequence"],
                                     "decision": "accept"})
         assert decision["accepted"] is True and decision["sequence"] == 1
-        connect = {"provider": "claude", "action": "connect", "credential": "synthetic-local-fixture",
-                   "model": "claude-fixture", "api_consent": True}
+        connect = {"provider": "meta", "action": "connect", "credential": "synthetic-local-fixture",
+                   "model": "meta-fixture", "api_consent": True}
         rid, retry_id = str(uuid.uuid4()), str(uuid.uuid4())
         login={"action":"login","provider":"codex","mode":"subscription","access_method":"chatgpt_device"}
         assignment = {"provider": "codex", "action": "assign", "request_id": rid, "send_brief": True}
@@ -138,7 +138,7 @@ def test(db_socket, work):
         fresh = api("/setup")
         assert fresh["revision"]==0 and fresh["ready_providers"]==[] and fresh["verified_nodes"] is None
         assert all(fresh[key] is None for key in ("managers_target","nodes_target","path"))
-        assert fresh["provider_states"]["claude"]=="disconnected" and fresh["provider_states"]["codex"]=="disconnected"
+        assert fresh["provider_states"]["meta"]=="disconnected" and fresh["provider_states"]["codex"]=="disconnected"
         choice(0,"path","migration",409)
         choice(0,"nodes",1,409)
         choice(0,"managers",True,400)
@@ -156,7 +156,7 @@ def test(db_socket, work):
         assert api("/provider", assignment, expected=409)["error"]=="setup_migration_required"
         api("/provider", dict(connect, api_consent=False), expected=400)
         assert api("/provider", connect)["ready"]
-        assert api("/setup")["ready_providers"]==["claude"]
+        assert api("/setup")["ready_providers"]==["meta"]
         api("/provider", assignment, expected=409)
         assert not calls.exists() and not api("/onboarding")["attempts"]
         choice(3,"managers",1,manager_providers=["codex"])
@@ -183,7 +183,7 @@ def test(db_socket, work):
         api("/onboarding", key=previous, expected=403)
         assert api("/state")["onboarding"]
         assert api("/onboarding")["attempts"][0]["status"] == "uncertain"
-        assert not api("/provider", {"action": "status", "provider": "claude"})["ready"]
+        assert not api("/provider", {"action": "status", "provider": "meta"})["ready"]
         choice(6,"path","new")
         assert api("/provider", assignment)["request_id"] == rid
         assert api("/provider", connect)["ready"]
@@ -226,7 +226,7 @@ def test(db_socket, work):
         assert api("/provider",assignment)["request_id"]==rid
         api("/provider", dict(retry, request_id=str(uuid.uuid4())), expected=400)
         assert calls.read_text().splitlines() == ["delivered", "delivered"]
-        assert not api("/provider", {"action": "disconnect", "provider": "claude"})["ready"]
+        assert not api("/provider", {"action": "disconnect", "provider": "meta"})["ready"]
         with ThreadPoolExecutor(max_workers=2) as workers:
             # Both browser tabs submit revision 9. Exactly one appends revision 10.
             def competing_choice(nodes):
