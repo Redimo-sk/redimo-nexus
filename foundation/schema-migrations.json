@@ -255,7 +255,10 @@
    "rollback": "Retain prepared team graphs and their recipient guard. Older consoles cannot submit or view local team preparation.",
    "rerunnable": true,
    "allow": [
-    "blocking trigger"
+    {
+     "rule": "blocking trigger",
+     "reason": "the trigger task_first_team_step_identity on task signals first_team_identity_changed only when a first-team step (idempotency_key first-team:%:step:%) is assigned to, or moved into an active state for, an agent that is not the local manager named by its team_step_prepared event; every other task update passes. Only steps prepared by this release carry that key, and the unit is a fenced contract, so the writers of the previous release are stopped while it is installed"
+    }
    ],
    "requires_fenced_upgrade": true
   },
