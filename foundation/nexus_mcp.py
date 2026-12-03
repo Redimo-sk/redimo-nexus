@@ -48,12 +48,13 @@ WITHHELD_HINT = ("The content of this task awaits an approved export. Work with 
 MANAGER_PROCEDURES = ("mcp_task_inbox", "mcp_task_read", "mcp_next_event", "mcp_presence_beat",
                       "mcp_manager_assign", "mcp_agents_available", "agent_task_claim", "agent_task_heartbeat",
                       "agent_task_submit", "agent_task_release", "agent_task_ask_human", "agent_task_review",
-                      "agent_task_create", "agent_task_cancel")
+                      "agent_task_create")
 
 
 def manager_grant_statements(login):
     """Explicit grants for one manager login (installer, as administrator). Deliberately without
-    agent_task_inbox and agent_task_read, which return chat content. A binding row is still needed."""
+    agent_task_inbox and agent_task_read, which return chat content, and without agent_task_cancel,
+    which no tool uses. A binding row is still needed."""
     if not isinstance(login, str) or not LOGIN.fullmatch(login):
         raise ValueError("invalid_login")
     who = f"'{login}'@'localhost'"
@@ -175,33 +176,34 @@ def _obj(props, required=()):
 TASK_ID = {"type": "integer", "minimum": 1}
 VERSION_P = {"type": "integer", "minimum": 1, "description": "row_version from read/inbox; optional"}
 EPOCH = {"type": "integer", "minimum": 0, "description": "lease_epoch from claim; optional"}
-RKEY = {"type": "string", "pattern": "^" + KEY.pattern + "$", "description": "Your idempotency key; reuse it on retry"}
+RKEY = {"type": "string", "pattern": "^" + KEY.pattern + "$",
+        "description": "Required. Your own idempotency key, new for each new action; repeat the same key on retry"}
 
 TOOLS = [
-    ("next_event", "Wait for your next event: a task or review handed to you, an L0 proposal to vote on, "
-     "or an owner message. Returns event null after timeout_seconds. Keep the returned cursor.",
-     _obj({"cursor": {"type": "string", "maxLength": 200},
+    ("next_event", "Wait for your next event: a task or review handed to you, or an L0 proposal to vote on. "
+     "Returns event null after timeout_seconds. Keep the returned cursor.",
+     _obj({"cursor": {"type": "string", "maxLength": 200, "pattern": r"^v[0-9](\.[0-9]{1,20}){3,5}$"},
            "timeout_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT}})),
     ("inbox", "Your tasks: assigned work and reviews.", _obj({"limit": {"type": "integer", "minimum": 1, "maximum": PAGE}})),
     ("read", "Read one task. A task from the owner chat shows identifiers only until an approved export exists.",
      _obj({"task_id": TASK_ID}, ["task_id"])),
     ("claim", "Claim a task (exclusive 15 min lease, extend it with heartbeat).",
-     _obj({"task_id": TASK_ID, "version": VERSION_P, "request_key": RKEY}, ["task_id"])),
+     _obj({"task_id": TASK_ID, "version": VERSION_P, "request_key": RKEY}, ["task_id", "request_key"])),
     ("heartbeat", "Heartbeat with optional progress 0-100. The first heartbeat starts the work.",
      _obj({"task_id": TASK_ID, "progress": {"type": "integer", "minimum": 0, "maximum": 100}, "version": VERSION_P,
-           "epoch": EPOCH, "request_key": RKEY}, ["task_id"])),
+           "epoch": EPOCH, "request_key": RKEY}, ["task_id", "request_key"])),
     ("submit", "Submit the result with a reference to evidence (commit, record, log).",
      _obj({"task_id": TASK_ID, "evidence_ref": {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9:/._#@+=-]{2,254}$"},
-           "version": VERSION_P, "epoch": EPOCH, "request_key": RKEY}, ["task_id", "evidence_ref"])),
+           "version": VERSION_P, "epoch": EPOCH, "request_key": RKEY}, ["task_id", "evidence_ref", "request_key"])),
     ("release", "Release a task: limit (with reset_at), failed or handoff.",
      _obj({"task_id": TASK_ID, "reason": {"type": "string", "enum": ["limit", "failed", "handoff"]},
            "reset_at": {"type": "string", "maxLength": 40, "description": "ISO-8601 UTC, only for limit"},
-           "version": VERSION_P, "epoch": EPOCH, "request_key": RKEY}, ["task_id", "reason"])),
+           "version": VERSION_P, "epoch": EPOCH, "request_key": RKEY}, ["task_id", "reason", "request_key"])),
     ("ask_human", "Ask the owner; the task waits. Write the question in the conversation.",
-     _obj({"task_id": TASK_ID, "version": VERSION_P, "epoch": EPOCH, "request_key": RKEY}, ["task_id"])),
+     _obj({"task_id": TASK_ID, "version": VERSION_P, "epoch": EPOCH, "request_key": RKEY}, ["task_id", "request_key"])),
     ("review", "Review a task of another model family: approve or return.",
      _obj({"task_id": TASK_ID, "verdict": {"type": "string", "enum": ["approve", "return"]}, "version": VERSION_P,
-           "request_key": RKEY}, ["task_id", "verdict"])),
+           "request_key": RKEY}, ["task_id", "verdict", "request_key"])),
     ("create", "Manager: create a subtask in a thread, optionally for an agent at once.",
      _obj({"thread_id": {"type": "integer", "minimum": 1}, "title": {"type": "string", "minLength": 1, "maxLength": 200},
            "request_key": RKEY, "description": {"type": "string", "maxLength": 12000},
@@ -210,7 +212,7 @@ TOOLS = [
           ["thread_id", "title", "request_key"])),
     ("assign", "Manager: assign a ready task to an agent of the ecosystem (agent_key from agents_available).",
      _obj({"task_id": TASK_ID, "assignee": {"type": "string", "minLength": 1, "maxLength": 120}, "version": VERSION_P,
-           "request_key": RKEY}, ["task_id", "assignee"])),
+           "request_key": RKEY}, ["task_id", "assignee", "request_key"])),
     ("agents_available", "Agents of the ecosystem you may hand work to. Use them before your own subagents.",
      _obj({"thread_id": {"type": "integer", "minimum": 1}, "include_busy": {"type": "boolean"}})),
     ("propose", "L0+: create a proposal for a vote.",
@@ -280,20 +282,23 @@ def task_view(row):
 
 
 class Cursor:
-    FORMAT = re.compile(r"v1\.(\d{1,20})\.(\d{1,20})\.(\d{1,20})\.(\d{1,20})\.(\d{1,10})")
+    """v2.<task_event>.<l0 us>.<l0 proposal>.<l0 version>. Any other cursor, also a v1 cursor with
+    an owner message part, is refused with invalid_request (the schema already refuses other shapes
+    with -32602); the server keeps the cursor itself, so next_event without one continues."""
+    FORMAT = re.compile(r"v2\.(\d{1,20})\.(\d{1,20})\.(\d{1,20})\.(\d{1,10})")
 
-    def __init__(self, task=0, message=None, l0_us=0, l0_pid=0, l0_ver=0):
-        self.task, self.message, self.l0_us, self.l0_pid, self.l0_ver = task, message, l0_us, l0_pid, l0_ver
+    def __init__(self, task=0, l0_us=0, l0_pid=0, l0_ver=0):
+        self.task, self.l0_us, self.l0_pid, self.l0_ver = task, l0_us, l0_pid, l0_ver
 
     @classmethod
     def parse(cls, text):
         found = cls.FORMAT.fullmatch(text or "")
         if not found:
-            raise RpcError(-32602, "Invalid params: cursor")
+            raise ToolError("invalid_request")
         return cls(*[int(v) for v in found.groups()])
 
     def __str__(self):
-        return "v1.%d.%d.%d.%d.%d" % (self.task, self.message or 0, self.l0_us, self.l0_pid, self.l0_ver)
+        return "v2.%d.%d.%d.%d" % (self.task, self.l0_us, self.l0_pid, self.l0_ver)
 
 
 class Tools:
@@ -321,9 +326,10 @@ class Tools:
         return version, epoch
 
     @staticmethod
-    def key(args, operation):
-        given = args.get("request_key")
-        return "mcp:" + (given if given else "%s:%s" % (operation, uuid.uuid4()))
+    def key(args):
+        # Required by the schema of every changing tool; there is no generated fallback, so a retry
+        # by the model with the same key is idempotent.
+        return "mcp:" + args["request_key"]
 
     def run(self, procedure, args):
         conn = self.db.connect()
@@ -345,17 +351,17 @@ class Tools:
 
     def claim(self, args, cancel):
         version, _ = self.version(args)
-        return self.write("agent_task_claim", [args["task_id"], version, self.session, self.key(args, "claim")])
+        return self.write("agent_task_claim", [args["task_id"], version, self.session, self.key(args)])
 
     def heartbeat(self, args, cancel):
         version, epoch = self.version(args, True)
         return self.write("agent_task_heartbeat", [args["task_id"], version, epoch, self.session,
-                                                   self.key(args, "heartbeat"), args.get("progress")])
+                                                   self.key(args), args.get("progress")])
 
     def submit(self, args, cancel):
         version, epoch = self.version(args, True)
         return self.write("agent_task_submit", [args["task_id"], version, epoch, self.session,
-                                                self.key(args, "submit"), args["evidence_ref"]])
+                                                self.key(args), args["evidence_ref"]])
 
     def release(self, args, cancel):
         version, epoch = self.version(args, True)
@@ -371,16 +377,16 @@ class Tools:
                 when = when.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             stamp = when.strftime("%Y-%m-%d %H:%M:%S.%f")
         return self.write("agent_task_release", [args["task_id"], version, epoch, self.session,
-                                                 self.key(args, "release"), args["reason"], stamp])
+                                                 self.key(args), args["reason"], stamp])
 
     def ask_human(self, args, cancel):
         version, epoch = self.version(args, True)
         return self.write("agent_task_ask_human", [args["task_id"], version, epoch, self.session,
-                                                   self.key(args, "ask")])
+                                                   self.key(args)])
 
     def review(self, args, cancel):
         version, _ = self.version(args)
-        return self.write("agent_task_review", [args["task_id"], version, self.key(args, "review"), args["verdict"]])
+        return self.write("agent_task_review", [args["task_id"], version, self.key(args), args["verdict"]])
 
     def create(self, args, cancel):
         return self.write("agent_task_create", [
@@ -390,7 +396,7 @@ class Tools:
 
     def assign(self, args, cancel):
         version, _ = self.version(args)
-        return self.write("mcp_manager_assign", [args["task_id"], version, self.key(args, "assign"), args["assignee"]])
+        return self.write("mcp_manager_assign", [args["task_id"], version, self.key(args), args["assignee"]])
 
     def agents_available(self, args, cancel):
         rows = self.run("mcp_agents_available", [args.get("thread_id")])
@@ -435,20 +441,19 @@ class Tools:
         self.db.call(conn, "mcp_presence_beat", [self.session, int(wait)])
 
     def head(self, conn):
-        return tuple(_one(self.db.query(conn, "SELECT task_head,message_head,proposal_head FROM mcp_event_head")).values())
+        return tuple(_one(self.db.query(conn, "SELECT task_head,proposal_head FROM mcp_event_head")).values())
 
     def next_event(self, args, cancel):
         wait = args.get("timeout_seconds", DEFAULT_WAIT)
         deadline = time.monotonic() + wait
+        given = Cursor.parse(args["cursor"]) if args.get("cursor") else None
         conn = self.db.connect()
         try:
             with self.lock:
-                cursor = Cursor.parse(args["cursor"]) if args.get("cursor") else self.cursor
+                cursor = given or self.cursor
             # Identity first: a missing or ended binding fails here at once, without waiting.
             self.beat(conn, wait)
             last = self.head(conn)
-            if cursor.message is None:
-                cursor = Cursor(cursor.task, last[1], cursor.l0_us, cursor.l0_pid, cursor.l0_ver)
             event = self.poll(conn, cursor)
             step, last_beat = 0, time.monotonic()
             while event is None:
@@ -478,12 +483,10 @@ class Tools:
             conn.close()
 
     def poll(self, conn, cursor):
-        row = _one(self.db.call(conn, "mcp_next_event", [cursor.task, cursor.message, cursor.l0_us,
-                                                          cursor.l0_pid, cursor.l0_ver]))
+        row = _one(self.db.call(conn, "mcp_next_event", [cursor.task, cursor.l0_us, cursor.l0_pid, cursor.l0_ver]))
         if row["kind"] == "none":
             return None
-        new = Cursor(int(row["c_task"]), int(row["c_message"]), int(row["c_l0_us"]), int(row["c_l0_pid"]),
-                     int(row["c_l0_ver"]))
+        new = Cursor(int(row["c_task"]), int(row["c_l0_us"]), int(row["c_l0_pid"]), int(row["c_l0_ver"]))
         kind, ref = row["kind"], int(row["ref_id"])
         if kind in ("task", "review"):
             try:
@@ -494,8 +497,7 @@ class Tools:
             event = {"kind": kind, "proposal_id": ref, "version_no": int(row["version_no"]),
                      "fingerprint": row["fingerprint"], "hint": "Call proposal_read, then vote."}
         else:
-            event = {"kind": "message", "message_id": ref, "thread_id": row["thread_id"],
-                     "content_state": "awaiting_approved_export", "hint": WITHHELD_HINT}
+            raise ToolError("nexus_unavailable")
         return event, new
 
 

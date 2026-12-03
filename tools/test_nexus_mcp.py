@@ -109,6 +109,20 @@ def error(body, code):
     assert body.get("_error") == code, (code, body)
 
 
+def rk():
+    """A fresh request_key, as a model chooses one for each new action."""
+    return "k-" + uuid.uuid4().hex[:20]
+
+
+def db_denied(statement, user):
+    """The statement fails for the login with ER_PROCACCESS_DENIED_ERROR (1370)."""
+    cmd = [prefix + "/bin/mariadb", "--no-defaults", "--protocol=socket", "--socket=" + socket, "--user=" + user,
+           "--batch", "--skip-column-names", "nexus"]
+    cmd = ["runuser", "-u", user, "--", "env", "LD_LIBRARY_PATH=" + os.environ.get("LD_LIBRARY_PATH", ""), *cmd]
+    result = subprocess.run(cmd, input=statement, text=True, capture_output=True, timeout=60)
+    return result.returncode != 0 and "ERROR 1370" in result.stderr
+
+
 # ------------------------------------------------------------------ fixture (administrator)
 thread = int(db("SELECT id FROM owner_thread WHERE thread_key='first'"))
 db("CALL owner_change_setup_roster(UUID(),(SELECT revision FROM owner_console_setup),'managers','2','[\"claude\",\"codex\"]')")
@@ -138,6 +152,18 @@ db("INSERT INTO owner_thread(thread_key,owner_id,title) SELECT 'synthetic-other'
 other_thread = int(db("SELECT id FROM owner_thread WHERE thread_key='synthetic-other'"))
 assert db("SELECT COUNT(*) FROM l0_roster") == "2"
 n = 0
+
+# Least privilege (M5): no manager login holds EXECUTE on agent_task_cancel, agent_task_inbox or
+# agent_task_read, neither directly nor through its default role.
+HIDDEN = {"agent_task_cancel": "1,1,'synthetic-key-01'", "agent_task_inbox": "", "agent_task_read": "1"}
+assert not any(name in " ".join(nexus_mcp.manager_grant_statements("www-data")) for name in HIDDEN)
+assert db("SELECT COUNT(*) FROM mysql.procs_priv WHERE User IN ('www-data','backup','man') AND Routine_name IN "
+          "('agent_task_cancel','agent_task_inbox','agent_task_read')") == "0"
+for login in ("www-data", "backup", "man"):
+    for name, call_args in HIDDEN.items():
+        assert db_denied(f"CALL {name}({call_args})", login), (login, name)
+note("grants: manager logins have no EXECUTE on agent_task_cancel, agent_task_inbox or agent_task_read "
+     "(mysql.procs_priv = 0; CALL as each login -> 1370)")
 
 
 def core_task(assignee=None, title=None, scope=None, review=False):
@@ -187,6 +213,18 @@ assert c.request("tools/call", {"name": "read", "arguments": {}})["error"]["code
 assert c.request("tools/call", {"name": "read", "arguments": {"task_id": "1"}})["error"]["code"] == -32602
 assert c.request("tools/call", {"name": "read", "arguments": {"task_id": 1, "x": 1}})["error"]["code"] == -32602
 assert c.request("tools/call", {"name": "claim", "arguments": {"task_id": 1, "request_key": "bad key!"}})["error"]["code"] == -32602
+schemas = {t["name"]: t["inputSchema"] for t in tools}
+CHANGING = {"claim": {"task_id": 1}, "heartbeat": {"task_id": 1}, "submit": {"task_id": 1, "evidence_ref": "test:ref"},
+            "release": {"task_id": 1, "reason": "failed"}, "ask_human": {"task_id": 1},
+            "review": {"task_id": 1, "verdict": "approve"}, "assign": {"task_id": 1, "assignee": "agent-worker"},
+            "create": {"thread_id": 1, "title": "Synthetic"},
+            "propose": {"kind": "routine", "production": False, "summary": "Synthetic", "body": {}, "deadline_seconds": 3600}}
+for name, arguments in CHANGING.items():
+    assert "request_key" in schemas[name]["required"], name
+    missing = c.request("tools/call", {"name": name, "arguments": arguments})
+    assert missing["error"]["code"] == -32602 and "request_key" in missing["error"]["message"], (name, missing)
+assert "request_key" not in schemas["vote"]["properties"]
+assert c.request("tools/call", {"name": "next_event", "arguments": {"cursor": "garbage"}})["error"]["code"] == -32602
 c.send({"jsonrpc": "2.0", "method": "notifications/unknown"})
 assert c.request("ping")["result"] == {}
 c.close()
@@ -202,7 +240,9 @@ assert "structuredContent" not in reply and not reply.get("isError"), reply
 old.close()
 note("protocol: initialize negotiates 2025-06-18 and 2024-11-05, unknown/newer/missing -> 2025-11-25; "
      "notifications get no response; tools/list = 15 tools; ping; -32700, -32600 (version, batch, id type, before "
-     "initialize), -32601, -32602 (tool, missing, type, extra, pattern)")
+     "initialize), -32601, -32602 (tool, missing, type, extra, pattern, cursor); request_key is required "
+     "by the schema of claim, heartbeat, submit, release, ask_human, review, assign, create and propose and a "
+     "call without it -> -32602 (vote keeps its natural key)")
 
 # ------------------------------------------------------------------ next_event: empty wait, hand-over, no repeat
 mgr = Client("www-data")
@@ -212,7 +252,11 @@ empty = mgr.tool("next_event", timeout_seconds=2)
 elapsed = time.monotonic() - started
 assert empty["event"] is None and 1.9 <= elapsed < 4, (empty, elapsed)
 cursor0 = empty["cursor"]
-note("next_event: empty wait returns event null after the timeout (%.2f s for 2 s)" % elapsed)
+assert re.fullmatch(r"v2\.\d+\.\d+\.\d+\.\d+", cursor0), cursor0
+error(mgr.tool("next_event", cursor="v1.0.0.0.0.0", timeout_seconds=0), "invalid_request")
+assert mgr.tool("next_event", cursor=cursor0, timeout_seconds=0)["cursor"] == cursor0
+note("next_event: empty wait returns event null after the timeout (%.2f s for 2 s); cursor v2.<task>.<l0 us>.<l0 "
+     "proposal>.<l0 version> without a message part; a v1 cursor -> invalid_request" % elapsed)
 
 result = {}
 
@@ -247,9 +291,9 @@ assert mgr.tool("claim", task_id=t1, request_key="claim-key-0001") == claim
 beat = mgr.tool("heartbeat", task_id=t1, request_key="beat-key-00001")
 assert beat["state"] == "in_progress", beat
 assert mgr.tool("heartbeat", task_id=t1, request_key="beat-key-00001") == beat
-prog = mgr.tool("heartbeat", task_id=t1, progress=60)
+prog = mgr.tool("heartbeat", task_id=t1, progress=60, request_key=rk())
 assert prog["state"] == "in_progress" and prog["row_version"] == beat["row_version"] + 1, prog
-error(mgr.tool("submit", task_id=t1, evidence_ref="sha256:" + "a" * 64, version=1), "version_conflict")
+error(mgr.tool("submit", task_id=t1, evidence_ref="sha256:" + "a" * 64, version=1, request_key=rk()), "version_conflict")
 done = mgr.tool("submit", task_id=t1, evidence_ref="test:" + str(uuid.uuid4()), request_key="submit-key-001")
 assert done["state"] == "done", done
 assert mgr.tool("submit", task_id=t1, evidence_ref="other:ref", request_key="submit-key-001") == done
@@ -268,14 +312,15 @@ s2.init()
 for s in (s1, s2):
     s.tool("read", task_id=t2)
 with ThreadPoolExecutor(2) as pool:
-    outcomes = list(pool.map(lambda s: s.tool("claim", task_id=t2), (s1, s2)))
+    outcomes = list(pool.map(lambda s: s.tool("claim", task_id=t2, request_key=rk()), (s1, s2)))
 codes = sorted(o.get("_error", o.get("state")) for o in outcomes)
 assert codes in (["claimed", "lease_lost"], ["claimed", "version_conflict"]), outcomes
 assert db(f"SELECT CONCAT(COUNT(*),':',MAX(lease_epoch)) FROM task_assignment WHERE task_id={t2} AND lease_epoch IS NOT NULL") == "1:1"
 holder = s1 if "state" in outcomes[0] else s2
 loser = s2 if holder is s1 else s1
-error(loser.tool("heartbeat", task_id=t2, version=int(db(f"SELECT row_version FROM task WHERE id={t2}")), epoch=1), "lease_lost")
-rel = holder.tool("release", task_id=t2, reason="handoff")
+error(loser.tool("heartbeat", task_id=t2, version=int(db(f"SELECT row_version FROM task WHERE id={t2}")), epoch=1,
+                request_key=rk()), "lease_lost")
+rel = holder.tool("release", task_id=t2, reason="handoff", request_key=rk())
 assert rel["state"] == "ready", rel
 s1.close()
 s2.close()
@@ -284,17 +329,17 @@ note("idempotency: two concurrent claims from two sessions -> one lease (%s); th
 # ------------------------------------------------------------------ rights
 worker = Client("man")
 worker.init()
-error(worker.tool("assign", task_id=t2, assignee=agent_key["man"], version=1), "not_a_manager")
+error(worker.tool("assign", task_id=t2, assignee=agent_key["man"], version=1, request_key=rk()), "not_a_manager")
 nogrant = Client("irc")
 nogrant.init()
-error(nogrant.tool("assign", task_id=t2, assignee=agent_key["man"], version=1), "not_permitted")
+error(nogrant.tool("assign", task_id=t2, assignee=agent_key["man"], version=1, request_key=rk()), "not_permitted")
 error(nogrant.tool("next_event", timeout_seconds=5), "not_permitted")
 nogrant.close()
 foreign = core_task(agent_key["man"], "Synthetic foreign task")
 outside = core_task(None, "Synthetic outside task", scope=other_thread)
 error(mgr.tool("read", task_id=foreign), "scope_unavailable")
 error(mgr.tool("read", task_id=outside), "scope_unavailable")
-error(mgr.tool("claim", task_id=foreign, version=1), "scope_unavailable")
+error(mgr.tool("claim", task_id=foreign, version=1, request_key=rk()), "scope_unavailable")
 assert foreign not in [t["task_id"] for t in mgr.tool("inbox")["tasks"]]
 assert mgr.tool("next_event", timeout_seconds=1)["event"] is None
 assert worker.tool("next_event", timeout_seconds=2)["event"]["task"]["task_id"] == foreign
@@ -306,8 +351,51 @@ agents = mgr.tool("agents_available", thread_id=thread)["agents"]
 keys = {a["agent_key"]: a for a in agents}
 assert set(keys) == {agent_key["www-data"], agent_key["backup"], "agent-worker"}, keys
 assert keys[agent_key["www-data"]]["self"] and keys["agent-worker"]["model_family"] == "openai"
-assert keys[agent_key["www-data"]]["model_family"] == "anthropic" and keys["agent-worker"]["free"] is True
+assert keys[agent_key["www-data"]]["model_family"] == "anthropic"
+assert keys["agent-worker"]["availability"] == "unknown" and keys["agent-worker"]["active_tasks"] == 0
+assert keys["agent-worker"]["free"] is False, keys["agent-worker"]
 error(mgr.tool("agents_available", thread_id=other_thread), "scope_unavailable")
+# Readiness of the codex manager (administrator fixture): fresh/stale/unauthenticated/busy reports and an active task.
+codex_aid = db(f"SELECT id FROM agent WHERE agent_key='{agent_key['backup']}'")
+conn_id = str(uuid.uuid4())
+db(f"""SET foreign_key_checks=0;
+INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows)
+VALUES('{conn_id}',{codex_aid},1,1,'synthetic','subscription','synthetic','five_hour');
+INSERT INTO readiness_selected VALUES({codex_aid},'{conn_id}');
+INSERT INTO readiness_report VALUES('{conn_id}',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL);
+SET foreign_key_checks=1""")
+
+
+def codex_entry(**arguments):
+    return {a["agent_key"]: a for a in mgr.tool("agents_available", **arguments)["agents"]}.get(agent_key["backup"])
+
+
+fresh = codex_entry(thread_id=thread)
+assert fresh["availability"] == "ready" and fresh["active_tasks"] == 0 and fresh["free"] is True, fresh
+assert agent_key["backup"] in {a["agent_key"] for a in mgr.tool("agents_available", include_busy=False)["agents"]}
+assert "agent-worker" not in {a["agent_key"] for a in mgr.tool("agents_available", include_busy=False)["agents"]}
+for label, change in (("stale", "measured_at=UTC_TIMESTAMP(3)-INTERVAL 121 SECOND"),
+                      ("unauthenticated", "measured_at=UTC_TIMESTAMP(3),authenticated=0"),
+                      ("busy", "measured_at=UTC_TIMESTAMP(3),authenticated=1,availability='busy'"),
+                      ("offline", "availability='offline'")):
+    db(f"UPDATE readiness_report SET {change} WHERE connection_id='{conn_id}'")
+    entry = codex_entry(thread_id=thread)
+    assert entry["availability"] == label and entry["free"] is False, (label, entry)
+db(f"UPDATE readiness_report SET measured_at=UTC_TIMESTAMP(3),availability='ready' WHERE connection_id='{conn_id}'")
+assert codex_entry(thread_id=thread)["free"] is True
+busy_task = core_task(agent_key["backup"], "Synthetic codex task")
+bk = Client("backup")
+bk.init()
+bk.tool("read", task_id=busy_task)
+assert bk.tool("claim", task_id=busy_task, request_key=rk())["state"] == "claimed"
+active = codex_entry(thread_id=thread)
+assert active["availability"] == "ready" and active["active_tasks"] == 1 and active["free"] is False, active
+assert bk.tool("release", task_id=busy_task, reason="handoff", request_key=rk())["state"] == "ready"
+assert codex_entry(thread_id=thread)["free"] is True
+db(f"UPDATE readiness_report SET measured_at=UTC_TIMESTAMP(3)-INTERVAL 1 HOUR WHERE connection_id='{conn_id}'")
+bk.close()
+note("agents_available: free only for a fresh authenticated 'ready' report and no active task; unknown (no report), "
+     "stale, unauthenticated, busy, offline and ready with a claimed task are never free")
 sub = mgr.tool("create", thread_id=thread, title="Synthetic subtask", request_key="create-key-001", description="Synthetic text")
 assert sub["state"] == "ready" and mgr.tool("create", thread_id=thread, title="Synthetic subtask", request_key="create-key-001") == sub
 error(mgr.tool("create", thread_id=thread, title="Other title", request_key="create-key-001"), "request_conflict")
@@ -315,7 +403,8 @@ assert db(f"SELECT CONCAT(origin,':',idempotency_key) FROM task WHERE id={sub['t
 asg = mgr.tool("assign", task_id=sub["task_id"], assignee="agent-worker", version=sub["row_version"], request_key="assign-key-001")
 assert asg["state"] == "assigned", asg
 assert mgr.tool("assign", task_id=sub["task_id"], assignee="agent-worker", version=sub["row_version"], request_key="assign-key-001") == asg
-error(mgr.tool("assign", task_id=sub["task_id"], assignee="agent-worker", version=sub["row_version"]), "version_conflict")
+error(mgr.tool("assign", task_id=sub["task_id"], assignee="agent-worker", version=sub["row_version"], request_key=rk()),
+      "version_conflict")
 assert db(f"SELECT actor_ref FROM task_event WHERE task_id={sub['task_id']} AND event_type='assigned'") == "www-data@localhost"
 ev = worker.tool("next_event", timeout_seconds=5)["event"]
 assert ev["kind"] == "task" and ev["task"]["task_id"] == sub["task_id"] and ev["task"]["description"] == "Synthetic text", ev
@@ -324,20 +413,20 @@ note("manager: agents_available lists bound agents with family and availability;
 
 # Review by another model family, and ask_human.
 rt = core_task("agent-worker", "Synthetic reviewed task", review=True)
-for step in (lambda: worker.tool("next_event", timeout_seconds=2), lambda: worker.tool("claim", task_id=rt),
-             lambda: worker.tool("heartbeat", task_id=rt)):
+for step in (lambda: worker.tool("next_event", timeout_seconds=2), lambda: worker.tool("claim", task_id=rt, request_key=rk()),
+             lambda: worker.tool("heartbeat", task_id=rt, request_key=rk())):
     step()
-sub_r = worker.tool("submit", task_id=rt, evidence_ref="test:review-evidence")
+sub_r = worker.tool("submit", task_id=rt, evidence_ref="test:review-evidence", request_key=rk())
 assert sub_r["state"] == "in_review", sub_r
 rev_event = mgr.tool("next_event", timeout_seconds=5)["event"]
 assert rev_event["kind"] == "review" and rev_event["task"]["task_id"] == rt, rev_event
-approved = mgr.tool("review", task_id=rt, verdict="approve")
+approved = mgr.tool("review", task_id=rt, verdict="approve", request_key=rk())
 assert approved["state"] == "done", approved
 ask = core_task(agent_key["www-data"])
 mgr.tool("next_event", timeout_seconds=2)
-mgr.tool("claim", task_id=ask)
-mgr.tool("heartbeat", task_id=ask)
-asked = mgr.tool("ask_human", task_id=ask)
+mgr.tool("claim", task_id=ask, request_key=rk())
+mgr.tool("heartbeat", task_id=ask, request_key=rk())
+asked = mgr.tool("ask_human", task_id=ask, request_key=rk())
 assert asked["state"] == "waiting_human", asked
 note("tools: review by another family (next_event kind review, approve -> done) and ask_human -> waiting_human")
 
@@ -365,37 +454,72 @@ while True:
     if got["event"] is None:
         break
 kinds = [json.loads(o)["event"]["kind"] for o in outputs[:-1]]
-assert kinds == ["task", "message"], kinds
+assert kinds == ["task"], kinds          # the owner message itself is never an event (M1)
 chat_event = json.loads(outputs[0])["event"]["task"]
 assert chat_event["task_id"] == chat_task and chat_event["content_state"] == "awaiting_approved_export"
 assert set(chat_event) <= {"task_id", "thread_id", "state", "row_version", "lease_epoch", "lease_expires_at",
                            "priority", "role", "content_state", "hint"}, chat_event
-outputs.append(json.dumps(mgr.tool("inbox")))
-outputs.append(json.dumps(mgr.tool("read", task_id=chat_task)))
-outputs.append(json.dumps(mgr.tool("claim", task_id=chat_task)))
-outputs.append(json.dumps(mgr.tool("read", task_id=chat_task)))
+# Another owner message in the thread, without a task: no event at all.
+rid2 = str(uuid.uuid4())
+db(f"CALL owner_post_files({thread},'{rid2}','Synthetic plain message {marker}',JSON_ARRAY())", "nobody")
+assert mgr.tool("next_event", timeout_seconds=1)["event"] is None
+# Every one of the 15 tools once on or around the chat task, successes and errors alike.
+used = ["next_event"]
+
+
+def through(name, **arguments):
+    used.append(name)
+    got = mgr.tool(name, **arguments)
+    outputs.append(json.dumps(got))
+    return got
+
+
+through("inbox")
+through("read", task_id=chat_task)
+through("claim", task_id=chat_task, request_key=rk())
+through("read", task_id=chat_task)
+assert '"awaiting_approved_export"' in outputs[-1]
+through("heartbeat", task_id=chat_task, request_key=rk())
+error(through("heartbeat", task_id=chat_task, version=1, epoch=1, request_key=rk()), "version_conflict")
+through("ask_human", task_id=chat_task, request_key=rk())
+assert "_error" in through("submit", task_id=chat_task, evidence_ref="test:chat", request_key=rk())
+through("release", task_id=chat_task, reason="failed", request_key=rk())
+assert "_error" in through("review", task_id=chat_task, verdict="approve", request_key=rk())
+assert "_error" in through("assign", task_id=chat_task, assignee="agent-worker", version=1, request_key=rk())
+through("create", thread_id=thread, title="Synthetic follow-up", request_key=rk())
+through("agents_available", thread_id=thread)
+chat_prop = through("propose", request_key=rk(), kind="routine", production=False, summary="Synthetic chat proposal",
+                    body={"plan": "synthetic"}, deadline_seconds=3600)
+through("proposal_read", proposal_id=chat_prop["proposal_id"])
+assert "_error" in through("vote", proposal_id=chat_prop["proposal_id"], version_no=1, fingerprint="0" * 64,
+                           choice="approve", reason="synthetic")
+# A valid vote, so that the proposal is no longer an open event for this manager.
+assert "_error" not in through("vote", proposal_id=chat_prop["proposal_id"], version_no=1,
+                               fingerprint=chat_prop["fingerprint"], choice="abstain", reason="synthetic")
+assert sorted(set(used)) == sorted(names), sorted(set(names) - set(used))
 raw = "".join(outputs) + "".join(line.decode() for line in mgr.log)
 assert marker not in raw and "Synthetic first line" not in raw and "Synthetic second line" not in raw
-assert '"awaiting_approved_export"' in outputs[-1]
-note("content: chat task with a marker and a valid export -> next_event (task, message), inbox, read and claim return "
-     "only identifiers, state, version and awaiting_approved_export; no marker or title in any server output")
+note("content: chat task with a marker in the body and the derived title, and a valid export -> next_event (task "
+     "only, no message event), all 15 tools and their errors (%d calls) return no marker or title; a plain owner "
+     "message gives no event" % len(used))
 
 routines = db("SELECT ROUTINE_NAME,REPLACE(TO_BASE64(ROUTINE_DEFINITION),CHAR(10),'') FROM information_schema.ROUTINES "
-              "WHERE ROUTINE_SCHEMA='nexus' AND ROUTINE_NAME LIKE 'mcp\\_%'").splitlines()
+              "WHERE ROUTINE_SCHEMA='nexus' AND (ROUTINE_NAME LIKE 'mcp\\_%' OR ROUTINE_NAME='task_core_agent_presence')"
+              ).splitlines()
 import base64  # noqa: E402
 bodies = {line.split("\t")[0]: base64.b64decode(line.split("\t")[1]).decode() for line in routines}
 bodies["mcp_event_head"] = db("SELECT REPLACE(VIEW_DEFINITION,CHAR(10),' ') FROM information_schema.VIEWS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='mcp_event_head'")
 assert set(bodies) >= {"mcp_identity", "mcp_task_inbox", "mcp_task_read", "mcp_next_event", "mcp_presence_beat",
-                       "mcp_manager_assign", "mcp_agents_available", "mcp_event_head"}, sorted(bodies)
+                       "mcp_manager_assign", "mcp_agents_available", "mcp_event_head", "task_core_agent_presence"}, sorted(bodies)
 for name, text in bodies.items():
     low = text.lower()
-    for word in ("body", "agent_task_read", "agent_task_inbox", "manager_export_review", "export_text",
-                 "owner_manager_export_candidate"):
+    for word in ("owner_message", "body", "agent_task_read", "agent_task_inbox", "manager_export_review", "export_text",
+                 "owner_manager_export_candidate", "task_message_"):
         assert word not in low, (name, word)
     stripped = re.sub(r"if\(`?t`?\.`?message_id`? is null,`?t`?\.`?(title|description)`?,null\)", "", low)
     assert not re.search(r"\b(title|description)\b", re.sub(r"as `?(title|description)`?", "", stripped)), name
-note("content: the text of %d new routines and the head view reads no message body, no export and title/description "
-     "only inside IF(t.message_id IS NULL, ..., NULL)" % len(bodies))
+note("content: the text of %d routines (mcp_*, task_core_agent_presence) and the head view names no owner_message, "
+     "body, agent_task_read/inbox, export; title/description only inside IF(t.message_id IS NULL, ..., NULL)" % len(bodies))
 
 # ------------------------------------------------------------------ next_event: cancel, EOF, signals, revoked binding
 cn = Client("www-data")
@@ -457,7 +581,8 @@ proposer = Client("www-data")
 proposer.init()
 voter = Client("backup")
 voter.init()
-voter.tool("next_event", timeout_seconds=0)          # establish the cursor before the proposal
+while voter.tool("next_event", timeout_seconds=0)["event"] is not None:
+    pass                                              # move the cursor past earlier proposals
 pkey = "prop-" + uuid.uuid4().hex[:12]
 made = proposer.tool("propose", request_key=pkey, kind="routine", production=False, summary="Synthetic proposal",
                      body={"plan": "synthetic", "steps": ["prepare", "apply"]}, deadline_seconds=3600)
@@ -492,6 +617,7 @@ proposer.close()
 voter.close()
 worker.close()
 mgr.close()
+assert marker not in mgr.proc.stderr.read().decode("utf-8", "replace")
 
 # ------------------------------------------------------------------ cost of an empty wait (60 s)
 idle = Client("www-data")

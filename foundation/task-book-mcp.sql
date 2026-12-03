@@ -11,6 +11,9 @@
 -- a task only when task.message_id IS NULL. Every such read is the expression
 -- IF(t.message_id IS NULL,t.<column>,NULL). The installer grants a manager login these procedures
 -- instead of agent_task_inbox and agent_task_read (nexus_mcp.manager_grant_statements).
+-- No routine of this unit and not its view reads owner_message: a manager learns of work only
+-- from task, review and proposal events. A task from the chat exists only after the owner has
+-- explicitly approved its delivery.
 USE nexus;
 
 -- Liveness of a manager session that waits for work (next_event). One row per agent.
@@ -22,10 +25,9 @@ CREATE TABLE IF NOT EXISTS task_agent_presence (
  waiting_until DATETIME(6) NULL
 ) ENGINE=InnoDB;
 
--- Three high-water marks for a cheap wait: each is one index lookup. No content, no thread.
+-- Two high-water marks for a cheap wait: each is one index lookup. No content, no thread.
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW mcp_event_head AS
  SELECT (SELECT COALESCE(MAX(id),0) FROM task_event) AS task_head,
-        (SELECT COALESCE(MAX(id),0) FROM owner_message) AS message_head,
         (SELECT COALESCE(MAX(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',created_at)),0)
            FROM l0_proposal_version) AS proposal_head;
 
@@ -76,13 +78,13 @@ BEGIN
 END//
 
 -- The next event for the caller after a cursor, or kind 'none'. Order: work or review, then an
--- L0 proposal version to vote on, then an owner message in the caller's threads. Returns numbers
--- only; nexus_mcp.py reads a task through mcp_task_read.
-CREATE OR REPLACE PROCEDURE mcp_next_event(IN t_after BIGINT UNSIGNED,IN m_after BIGINT UNSIGNED,
+-- L0 proposal version to vote on. Returns numbers only; nexus_mcp.py reads a task through
+-- mcp_task_read.
+CREATE OR REPLACE PROCEDURE mcp_next_event(IN t_after BIGINT UNSIGNED,
  IN l_us BIGINT UNSIGNED,IN l_pid BIGINT UNSIGNED,IN l_ver INT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
- DECLARE me,prov,eid,tid,pid,mid,thread_ref BIGINT UNSIGNED;
+ DECLARE me,eid,tid,pid,thread_ref BIGINT UNSIGNED;
  DECLARE l_aid,l_prov BIGINT UNSIGNED;
  DECLARE l_fam VARCHAR(16);
  DECLARE trust CHAR(2);
@@ -91,8 +93,7 @@ BEGIN
  DECLARE ver INT UNSIGNED;
  DECLARE fp CHAR(64);
  CALL mcp_identity(me,trust);
- SET t_after=COALESCE(t_after,0), m_after=COALESCE(m_after,0), l_us=COALESCE(l_us,0), l_pid=COALESCE(l_pid,0),
-     l_ver=COALESCE(l_ver,0), prov=task_agent_provider(me);
+ SET t_after=COALESCE(t_after,0), l_us=COALESCE(l_us,0), l_pid=COALESCE(l_pid,0), l_ver=COALESCE(l_ver,0);
  -- Only the latest hand-over event of a task, and only while the task still waits for the caller.
  SELECT e.id,e.task_id,e.event_type,t.thread_id INTO eid,tid,etype,thread_ref
  FROM task_event e JOIN task t ON t.id=e.task_id JOIN task_agent_scope s ON s.thread_id=t.thread_id AND s.agent_id=me
@@ -106,7 +107,7 @@ BEGIN
  ORDER BY e.id LIMIT 1;
  IF eid IS NOT NULL THEN
    SELECT IF(etype='review_requested','review','task') AS kind,tid AS ref_id,thread_ref AS thread_id,
-     NULL AS version_no,NULL AS fingerprint,eid AS c_task,m_after AS c_message,l_us AS c_l0_us,l_pid AS c_l0_pid,l_ver AS c_l0_ver;
+     NULL AS version_no,NULL AS fingerprint,eid AS c_task,l_us AS c_l0_us,l_pid AS c_l0_pid,l_ver AS c_l0_ver;
  ELSE
    -- An L0 voter that is not bound to the roster sees no proposal events.
    BEGIN
@@ -126,20 +127,10 @@ BEGIN
    END IF;
    IF pid IS NOT NULL THEN
      SELECT 'proposal' AS kind,pid AS ref_id,NULL AS thread_id,ver AS version_no,fp AS fingerprint,
-       t_after AS c_task,m_after AS c_message,us AS c_l0_us,pid AS c_l0_pid,ver AS c_l0_ver;
+       t_after AS c_task,us AS c_l0_us,pid AS c_l0_pid,ver AS c_l0_ver;
    ELSE
-     -- Message identifiers only: a message without named recipients, or one that names the caller's provider.
-     SELECT m.id,m.thread_id INTO mid,thread_ref FROM owner_message m
-       JOIN task_agent_scope s ON s.thread_id=m.thread_id AND s.agent_id=me
-     WHERE m.id>m_after AND (NOT task_message_addressed(m.id) OR task_message_names(m.id,prov))
-     ORDER BY m.id LIMIT 1;
-     IF mid IS NOT NULL THEN
-       SELECT 'message' AS kind,mid AS ref_id,thread_ref AS thread_id,NULL AS version_no,NULL AS fingerprint,
-         t_after AS c_task,mid AS c_message,l_us AS c_l0_us,l_pid AS c_l0_pid,l_ver AS c_l0_ver;
-     ELSE
-       SELECT 'none' AS kind,NULL AS ref_id,NULL AS thread_id,NULL AS version_no,NULL AS fingerprint,
-         t_after AS c_task,m_after AS c_message,l_us AS c_l0_us,l_pid AS c_l0_pid,l_ver AS c_l0_ver;
-     END IF;
+     SELECT 'none' AS kind,NULL AS ref_id,NULL AS thread_id,NULL AS version_no,NULL AS fingerprint,
+       t_after AS c_task,l_us AS c_l0_us,l_pid AS c_l0_pid,l_ver AS c_l0_ver;
    END IF;
  END IF;
 END//
@@ -192,7 +183,10 @@ proc: BEGIN
 END//
 
 -- Agents of the ecosystem the caller may hand work to: active, D1-D3, bound, and scoped on the
--- thread (or on any thread of the caller). Reads only; no content.
+-- thread (or on any thread of the caller). Reads only; no content. availability is the selected
+-- readiness report only while it is fresh (fresh_seconds) and authenticated, otherwise 'stale',
+-- 'unauthenticated' or 'unknown'. free requires a fresh 'ready' and no active task: an agent without
+-- a report is never free (no assumed readiness).
 CREATE OR REPLACE PROCEDURE mcp_agents_available(IN scope_id INT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
@@ -203,9 +197,10 @@ BEGIN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
  END IF;
  SELECT x.agent_key,x.display_name,x.model_family,x.trust_level,x.availability,x.active_tasks,
-   (x.availability IN ('ready','unknown') AND x.active_tasks=0) AS free,x.self
+   (x.availability='ready' AND x.active_tasks=0) AS free,x.self
  FROM (SELECT a.agent_key,a.display_name,task_agent_family(a.id) AS model_family,a.trust_level_code AS trust_level,
-   COALESCE((SELECT IF(r.measured_at>=UTC_TIMESTAMP(3)-INTERVAL c.fresh_seconds SECOND,r.availability,'stale')
+   COALESCE((SELECT IF(r.measured_at<UTC_TIMESTAMP(3)-INTERVAL c.fresh_seconds SECOND,'stale',
+       IF(r.authenticated=1,r.availability,'unauthenticated'))
      FROM readiness_selected sel JOIN readiness_connection c ON c.connection_id=sel.connection_id
      JOIN readiness_report r ON r.connection_id=sel.connection_id WHERE sel.agent_id=a.id),'unknown') AS availability,
    (SELECT COUNT(*) FROM task w WHERE w.assigned_agent_id=a.id AND w.state IN ('claimed','in_progress')) AS active_tasks,
