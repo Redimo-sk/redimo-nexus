@@ -18,7 +18,9 @@ What is read:
   - with --git, the author, committer and message of every commit;
   - with --history, every file version reachable from any ref, including deleted files.
 Symbolic links, executables other than the one reviewed Windows helper, archives and NUL bytes in a
-text file are findings by themselves.
+text file are findings by themselves. Every media, font or other binary file must be listed with its
+exact path and SHA-256 in tools/public-binaries.txt; an unlisted binary, a changed one and a listed one
+that no longer exists are findings. With --history this holds for every older version as well.
 
 Only the rule private-ip can be excused, and only on a reviewed line. The line carries a marker comment
 "check-public" + ": allow private-ip (reason)" and the SHA-256 of the whole stripped line is listed in
@@ -37,7 +39,8 @@ Usage:
     --git      check only files tracked by git and also the author, committer and message of every commit
     --history  also check every file version in the history of all refs (implies --git)
     --release  release review: requires --deny-file and --pin, implies --history
-    --pin      file with the reviewed digests ("inventory <sha256>" and "allow <sha256>"), kept outside the tree
+    --pin      file with the reviewed digests ("inventory <sha256>", "allow <sha256>" and "binaries <sha256>"),
+               kept outside the tree
     --print-pin  print the digests a release owner reviews and pins
 Exit codes: 0 clean, 1 findings, 2 usage or read error.
 """
@@ -64,6 +67,8 @@ CONTAINER_EXT = {".zip", ".gz", ".tgz", ".tar", ".7z", ".rar", ".jar", ".xz", ".
                  ".docx", ".xlsx", ".pptx", ".odt", ".ods"}
 ALLOW_FILE = os.path.join(HERE, "check-public-allow.txt")
 INVENTORY_FILE = os.path.join(HERE, "public-foundation-files.txt")
+PIN_FILES = (("inventory", "tools/public-foundation-files.txt"), ("allow", "tools/check-public-allow.txt"),
+             ("binaries", "tools/public-binaries.txt"))
 REVIEWED_EXE = "foundation/NexusSshAskpass.exe"
 
 MARKER_ANY = re.compile(r"check-public:\s*allow\b")
@@ -242,7 +247,33 @@ def reviewed_executable(rel, data):
     return os.path.basename(rel) + " " + hashlib.sha256(data).hexdigest() in inventory
 
 
-def check_blob(rel, data, deny, findings, used=None):
+def load_binaries(path):
+    """Reviewed binary files: {(path, sha256)}. Lines "<sha256> <path>", # starts a comment."""
+    listed = set()
+    if not os.path.exists(path):
+        return listed
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split(None, 1)
+            if len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{64}", fields[0]) or (fields[1], fields[0]) in listed:
+                raise ValueError("invalid line in the list of reviewed binaries: " + line[:80])
+            listed.add((fields[1], fields[0]))
+    return listed
+
+
+def reviewed_binary(rel, data, findings, binaries, bused):
+    key = (rel, hashlib.sha256(data).hexdigest())
+    if key in binaries:
+        if bused is not None:
+            bused.add(key)
+        return
+    report(findings, rel, 0, "unreviewed-binary", "binary file not listed with this path and SHA-256 in tools/public-binaries.txt")
+
+
+def check_blob(rel, data, deny, findings, used=None, binaries=frozenset(), bused=None):
     """One file version. Returns True when it was read."""
     ext = os.path.splitext(rel)[1].lower()
     if data.startswith(b"MZ") or ext == ".exe" or any(data.startswith(m) for m in EXEC_MAGIC):
@@ -253,6 +284,7 @@ def check_blob(rel, data, deny, findings, used=None):
         report(findings, rel, 0, "container", "archives and documents with packed content are not reviewable")
         return True
     if ext in BINARY_EXT:
+        reviewed_binary(rel, data, findings, binaries, bused)
         check_binary(rel, data, deny, findings)
         return True
     if b"\0" in data:
@@ -300,7 +332,7 @@ def check_git(root, deny, findings):
         check_text("commit " + sha[:12], "\n".join((an, cn, body)), deny, findings, allow={})
 
 
-def check_history(root, deny, findings, skip=()):
+def check_history(root, deny, findings, skip=(), binaries=frozenset()):
     """Every blob reachable from any ref, deleted files included. Returns how many were read."""
     objs = subprocess.run(["git", "-C", root, "rev-list", "--objects", "--all"], capture_output=True, check=True).stdout
     blobs = {}
@@ -323,7 +355,7 @@ def check_history(root, deny, findings, skip=()):
         data = out.read(size)
         out.read(1)
         sub = []
-        check_blob(blobs[sha], data, deny, sub)
+        check_blob(blobs[sha], data, deny, sub, binaries=binaries)
         for f in sub:
             f["file"] = "history %s %s" % (sha[:12], f["file"])
             findings.append(f)
@@ -338,7 +370,7 @@ def tree_blob_ids(root):
 
 def pin_digests(root):
     out = {}
-    for key, rel in (("inventory", "tools/public-foundation-files.txt"), ("allow", "tools/check-public-allow.txt")):
+    for key, rel in PIN_FILES:
         with open(os.path.join(root, rel), "rb") as f:
             out[key] = hashlib.sha256(f.read()).hexdigest()
     return out
@@ -352,11 +384,11 @@ def read_pin(path):
             if not line or line.startswith("#"):
                 continue
             key, value = line.split()
-            if key not in ("inventory", "allow") or not re.fullmatch(r"[0-9a-f]{64}", value) or key in pin:
+            if key not in dict(PIN_FILES) or not re.fullmatch(r"[0-9a-f]{64}", value) or key in pin:
                 raise ValueError("invalid release pin line: " + line)
             pin[key] = value
-    if set(pin) != {"inventory", "allow"}:
-        raise ValueError("the release pin needs both 'inventory' and 'allow'")
+    if set(pin) != set(dict(PIN_FILES)):
+        raise ValueError("the release pin needs 'inventory', 'allow' and 'binaries'")
     return pin
 
 
@@ -386,8 +418,9 @@ def main(argv=None):
     try:
         deny = load_deny(a.deny_file)
         ALLOW = load_allow(os.path.join(a.root, "tools", "check-public-allow.txt"))
+        binaries = load_binaries(os.path.join(a.root, "tools", "public-binaries.txt"))
         files = list_files(a.root, a.git)
-    except (OSError, subprocess.CalledProcessError) as e:
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
         print("check_public: cannot read the tree: %s" % e, file=sys.stderr)
         return 2
     findings = []
@@ -397,12 +430,13 @@ def main(argv=None):
         except (OSError, ValueError) as e:
             print("check_public: cannot read the release pin: %s" % e, file=sys.stderr)
             return 2
-        for key in ("inventory", "allow"):
+        for key, _ in PIN_FILES:
             if pin[key] != actual[key]:
                 findings.append({"file": "release pin", "line": 0, "rule": "release-pin",
                                  "match": "%s differs from the reviewed digest" % key})
     checked = 0
     used = set()
+    bused = set()
     for rel, is_link in files:
         full = os.path.join(a.root, rel)
         if is_link or os.path.islink(full):
@@ -416,8 +450,11 @@ def main(argv=None):
         except OSError as e:
             print("check_public: cannot read %s: %s" % (rel, e), file=sys.stderr)
             return 2
-        check_blob(rel, data, deny, findings, used)
+        check_blob(rel, data, deny, findings, used, binaries, bused)
         checked += 1
+    for rel, sha in sorted(binaries - bused):
+        findings.append({"file": "tools/public-binaries.txt", "line": 0, "rule": "binaries-stale",
+                         "match": "listed binary not present: %s %s" % (sha[:12], rel)})
     for digest, where in sorted(ALLOW.items()):
         # "history:" entries were reviewed in older versions only and are checked by --history
         if digest not in used and not where.startswith("history:"):
@@ -428,7 +465,7 @@ def main(argv=None):
         try:
             check_git(a.root, deny, findings)
             if a.history:
-                history = check_history(a.root, deny, findings, skip=tree_blob_ids(a.root))
+                history = check_history(a.root, deny, findings, skip=tree_blob_ids(a.root), binaries=binaries)
         except subprocess.CalledProcessError as e:
             print("check_public: git failed: %s" % e, file=sys.stderr)
             return 2

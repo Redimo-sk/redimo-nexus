@@ -14,7 +14,7 @@ import tarfile
 
 from studio_library import verify_studio_library
 from check_distribution import distribution_bytes, verify_archive
-from check_public import load_deny, read_pin
+from check_public import PIN_FILES, load_deny, read_pin
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,7 +74,7 @@ def build(revision, deny, pin):
     # them: their digests must equal the release pin the release owner keeps outside the public tree.
     # A commit without an inventory or an allow list is not releasable.
     reviewed = {}
-    for key, rel in (("inventory", "tools/public-foundation-files.txt"), ("allow", "tools/check-public-allow.txt")):
+    for key, rel in PIN_FILES:
         if not git("ls-tree", "--name-only", commit, "--", rel):
             raise ValueError(f"The commit has no {rel}; it cannot be released")
         reviewed[key] = git("show", commit + ":" + rel)
@@ -96,7 +96,7 @@ if __name__ == "__main__":
     parser.add_argument("--deny-file", type=Path, action="append", required=True,
                         help="Private term list used for release review, kept outside the public tree")
     parser.add_argument("--pin", type=Path, required=True,
-                        help="Release pin kept outside the public tree: 'inventory <sha256>' and 'allow <sha256>'")
+                        help="Release pin kept outside the public tree: 'inventory', 'allow' and 'binaries' with their sha256")
     args = parser.parse_args()
     commit, data = build(args.revision, load_deny(args.deny_file), read_pin(args.pin))
     with args.output.open("xb") as target:

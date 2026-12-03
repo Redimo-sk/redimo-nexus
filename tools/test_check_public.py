@@ -42,6 +42,7 @@ class Tree(unittest.TestCase):
         (self.root / "tools").mkdir()
         (self.root / "tools" / "check-public-allow.txt").write_text("# reviewed lines\n")
         (self.root / "tools" / "public-foundation-files.txt").write_text("SHA256SUMS\n")
+        (self.root / "tools" / "public-binaries.txt").write_text("# reviewed binaries\n")
 
     def write(self, rel, data):
         p = self.root / rel
@@ -52,6 +53,11 @@ class Tree(unittest.TestCase):
         text = "".join("%s %s\n" % (digest(l), "src/a.py") for l in lines)
         text += "".join("%s history:src/old.py\n" % digest(l) for l in history)
         self.write("tools/check-public-allow.txt", text)
+
+    def approve(self, *rels):
+        lines = "".join("%s %s\n" % (hashlib.sha256((self.root / r).read_bytes()).hexdigest(), r) for r in rels)
+        with open(self.root / "tools" / "public-binaries.txt", "a") as f:
+            f.write(lines)
 
     def run_check(self, *extra, deny=None):
         args = ["--root", str(self.root), "--json", *extra]
@@ -125,11 +131,25 @@ class BlindSpots(Tree):
 
     def test_media_metadata_is_read(self):
         self.write("img/a.webp", b"RIFF\0\0\0\0WEBPVP8 " + bytes(range(256)) + b"XMP author " + MAIL.encode() + b"\0")
+        self.approve("img/a.webp")
         self.assertEqual(self.rules(self.run_check()[1]), ["email"])
 
     def test_address_look_alikes_in_audio_frames_are_noise(self):
         self.write("snd/a.mp3", b"ID3\x03\0" + b"\xff\xfb" * 20 + b"LAME3.100 C" + b"@BL.Bi xx" + b"\0" * 8)
+        self.approve("snd/a.mp3")
         self.assertEqual(self.run_check(), (0, []))
+
+    def test_binaries_need_exact_path_and_digest(self):
+        font = b"wOF2" + bytes(range(64))
+        self.write("fonts/a.woff2", font)
+        self.assertEqual(self.rules(self.run_check()[1]), ["unreviewed-binary"])
+        self.approve("fonts/a.woff2")
+        self.assertEqual(self.run_check(), (0, []))
+        self.write("fonts/a.woff2", font + b"x")
+        self.assertEqual(self.rules(self.run_check()[1]), ["binaries-stale", "unreviewed-binary"])
+        self.write("fonts/a.woff2", font)
+        os.rename(self.root / "fonts" / "a.woff2", self.root / "fonts" / "b.woff2")
+        self.assertEqual(self.rules(self.run_check()[1]), ["binaries-stale", "unreviewed-binary"])
 
     def test_symlink(self):
         self.write("src/a.py", "x = 1\n")
@@ -206,13 +226,33 @@ class HistoryAndRelease(Tree):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "first")
         pins = check_public.pin_digests(str(self.root))
-        self.write("../pin-%s.txt" % self.root.name, "inventory %s\nallow %s\n" % (pins["inventory"], pins["allow"]))
+        self.write("../pin-%s.txt" % self.root.name, "inventory %s\nallow %s\nbinaries %s\n" % (
+            pins["inventory"], pins["allow"], pins["binaries"]))
         pin = str(self.root.parent / ("pin-%s.txt" % self.root.name))
         self.addCleanup(os.unlink, pin)
         self.assertEqual(self.run_check("--release", "--pin", pin, deny="acme\n")[0], 0)
-        self.write("tools/public-foundation-files.txt", "SHA256SUMS\nextra.js\n")
-        rc, f = self.run_check("--release", "--pin", pin, deny="acme\n")
-        self.assertEqual((rc, self.rules(f)), (1, ["release-pin"]))
+        for rel, text in (("tools/public-foundation-files.txt", "SHA256SUMS\nextra.js\n"),
+                          ("tools/public-binaries.txt", "# reviewed binaries, changed\n")):
+            with self.subTest(rel=rel):
+                old = (self.root / rel).read_text()
+                self.write(rel, text)
+                rc, f = self.run_check("--release", "--pin", pin, deny="acme\n")
+                self.assertEqual((rc, self.rules(f)), (1, ["release-pin"]))
+                self.write(rel, old)
+
+    def test_older_versions_of_binaries_need_review_too(self):
+        self.git("init", "-q")
+        self.write("img/a.png", b"\x89PNG\r\n\x1a\n" + bytes(range(64)))
+        self.approve("img/a.png")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "first")
+        self.write("img/a.png", b"\x89PNG\r\n\x1a\n" + bytes(range(65)))
+        self.write("tools/public-binaries.txt", "# reviewed binaries\n")
+        self.approve("img/a.png")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "second")
+        self.assertEqual(self.run_check("--git"), (0, []))
+        self.assertEqual(self.rules(self.run_check("--history")[1]), ["unreviewed-binary"])
 
 
 class RealTree(unittest.TestCase):
