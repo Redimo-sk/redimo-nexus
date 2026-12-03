@@ -133,6 +133,14 @@ if mode == "task-book-upgrade":
         db(f"CALL owner_change_setup(UUID(),(SELECT revision FROM owner_console_setup),'{key}',{val})")
     msg = int(db("SELECT MIN(id) FROM owner_message"))
     shadow_task = int(db(f"CALL owner_shadow_task_create('{uid()}',{thread},{msg})", "nobody"))
+    # A message for two named providers whose shadow task a thread-only worker reported.
+    db(f"CALL owner_post_files({thread},'{(apost := uid())}','Synthetic addressed shadow note',JSON_ARRAY())", "nobody")
+    amsg = int(db(f"SELECT id FROM owner_message WHERE request_id='{apost}'"))
+    db(f"INSERT INTO owner_message_recipient SELECT {amsg},id FROM provider WHERE provider_key IN ('codex','claude')")
+    addressed_shadow = int(db(f"CALL owner_shadow_task_create('{uid()}',{thread},{amsg})", "nobody"))
+    # Administrator fixture: the lease and report of a worker that had thread access only.
+    db(f"UPDATE m3_task SET state='leased',lease_epoch=1,revision=revision+1 WHERE id={addressed_shadow}")
+    db(f"UPDATE m3_task SET state='reported',evidence_sha256=REPEAT('b',64),revision=revision+1 WHERE id={addressed_shadow}")
     answered, sending = uid(), uid()
     for rid, provider, status, reply in ((answered, "codex", "answered", "'old synthetic reply'"),
                                          (sending, "claude", "sending", "NULL")):
@@ -143,19 +151,26 @@ SELECT '{rid}',{thread},id,1,UUID(),'{status}',{reply},1,'synthetic' FROM provid
     def snapshot():
         return db("CHECKSUM TABLE " + ",".join(legacy) + " EXTENDED")
     before, m3_counts = snapshot(), db("SELECT CONCAT((SELECT COUNT(*) FROM m3_task),':',(SELECT COUNT(*) FROM m3_task_event))")
-    assert m3_counts.startswith("3:"), m3_counts
+    assert m3_counts.startswith("4:"), m3_counts
     db(SCHEMA)
-    assert snapshot() == before and db("SELECT COUNT(*) FROM task") == "3"
+    assert snapshot() == before and db("SELECT COUNT(*) FROM task") == "5"
     imported = db(f"SELECT state FROM task WHERE legacy_source='m3_task' AND legacy_id='{shadow_task}' AND message_id={msg}")
     assert imported == "waiting_human", imported
     assert db(f"""SELECT state,evidence_ref=CONCAT('sha256:',SHA2('old synthetic reply',256)) FROM task
 WHERE idempotency_key='plan:{answered}'""") == "done\t1"
     assert db(f"SELECT state FROM task WHERE idempotency_key='plan:{sending}'") == "unknown_result"
+    # The addressed report is not proven delivery: one task per named provider, the owner decides.
+    got = db(f"""SELECT GROUP_CONCAT(CONCAT_WS(',',p.provider_key,t.state,t.evidence_ref,t.idempotency_key=CONCAT('import:m3:',
+{addressed_shadow},':',p.id)) ORDER BY p.provider_key SEPARATOR ';') AS r FROM task t JOIN provider p ON p.id=t.recipient_provider_id
+WHERE t.legacy_source='m3_task' AND t.legacy_id='{addressed_shadow}' AND t.message_id={amsg}""")
+    assert got == ";".join(f"{k},waiting_human,sha256:{'b' * 64},1" for k in ("claude", "codex")), got
+    assert db(f"SELECT recipient_provider_id IS NULL FROM task WHERE legacy_id='{shadow_task}' AND legacy_source='m3_task'") == "1"
     first_counts = counts()
     db(SCHEMA)
     assert counts() == first_counts and snapshot() == before
     assert chain_ok()
     note("j) m3 rows and checksums unchanged, 1 shadow task + 2 plans imported once, reapply adds nothing")
+    note("j) addressed reported shadow task -> waiting_human per named provider (codex, claude) with its evidence")
 
 # ------------------------------------------------------------------ identities (administrative)
 db("""INSERT INTO agent(agent_key,display_name,agent_kind,model_family,trust_level_code,status,source,created_by) VALUES
@@ -230,7 +245,7 @@ SELECT '{retry}',{thread},id,2,UUID(),'sending',1,'synthetic' FROM provider WHER
     assert row(pid)["state"] == "in_progress"
     db(f"UPDATE owner_migration_attempt SET status='answered',reply='new synthetic reply' WHERE request_id='{retry}'")
     assert row(pid)["state"] == "done" and snapshot() != before
-    assert db("SELECT COUNT(*) FROM m3_task") == "4" and chain_ok()
+    assert db("SELECT COUNT(*) FROM m3_task") == "5" and chain_ok()
     note("j) after upgrade: imported shadow task resumed to done, unknown plan retried to done, chains valid")
     print("PASS task book upgrade:", len(checks), "checks")
     sys.exit(0)
@@ -602,6 +617,103 @@ db("CALL task_outbox_claim(1,30)", "www-data", "denied")
 db("CALL agent_task_inbox()", "proxy", "denied")
 note("h) chat message -> task -> wake -> notified -> claim -> heartbeat -> submit -> done; foreign thread, task and identities refused")
 
+# ------------------------------------------------------------------ named recipients of a message
+db("""INSERT INTO agent(agent_key,display_name,agent_kind,model_family,trust_level_code,status,source,created_by) VALUES
+('agent-codex','Synthetic codex manager','lead','openai','D2','active','test','test'),
+('agent-claude','Synthetic claude manager','lead','anthropic','D2','active','test','test')""")
+PID = {k: int(db(f"SELECT id FROM provider WHERE provider_key='{k}'")) for k in ("codex", "claude")}
+for login, key, provider in (("lp", "agent-codex", "codex"), ("mail", "agent-claude", "claude")):
+    db(f"INSERT INTO owner_manager_identity SELECT {PID[provider]},id FROM agent WHERE agent_key='{key}'")
+    db(f"CREATE USER '{login}'@'localhost' IDENTIFIED VIA unix_socket;" + ";".join(grant_statements(login)))
+    db(f"INSERT INTO task_agent_binding(login_name,agent_id,wake_channel,valid_from) SELECT '{login}',id,'fake',"
+       f"UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE FROM agent WHERE agent_key='{key}'")
+    db(f"INSERT INTO task_agent_scope SELECT id,{thread} FROM agent WHERE agent_key='{key}'")
+CODEX = AgentTasks(executor("lp"))
+CLAUDE = AgentTasks(executor("mail"))
+
+
+def addressed(kind, providers):
+    post = uid()
+    db(f"CALL owner_post_files({thread},'{post}','Synthetic addressed note {post[:8]}',JSON_ARRAY())", "nobody")
+    mid = int(db(f"SELECT id FROM owner_message WHERE request_id='{post}'"))
+    if kind == "legacy_draft":
+        db(f"UPDATE owner_message SET draft_provider_id={PID[providers[0]]} WHERE id={mid}")
+    else:
+        for provider in providers:
+            db(f"INSERT INTO owner_message_recipient VALUES({mid},{PID[provider]})")
+    return mid
+
+
+def finish(agent, tid):
+    got = agent.claim(tid, ver(tid))
+    got = agent.heartbeat(tid, got["row_version"], got["lease_epoch"])
+    return agent.submit(tid, got["row_version"], got["lease_epoch"], f"test:addressed-{tid}")
+
+
+for kind in ("named_recipient", "legacy_draft"):
+    mid = addressed(kind, ["codex"])
+    # Not a recipient: the owner cannot create it for, or assign it to, a thread-only worker.
+    expect("scope_unavailable", owner.create, uid(), thread, mid, None, "agent-openai", False, False)
+    expect("scope_unavailable", owner.create, uid(), thread, mid, None, "agent-claude", False, False)
+    made = owner.create(uid(), thread, mid, None, None, False, False)
+    tid = made["task_id"]
+    assert made["state"] == "ready" and db(f"SELECT recipient_provider_id FROM task WHERE id={tid}") == str(PID["codex"])
+    expect("scope_unavailable", owner.assign, tid, ver(tid), uid(), "agent-openai")
+    expect("scope_unavailable", owner.assign, tid, ver(tid), uid(), "agent-claude")
+    expect("scope_unavailable", core.assign, tid, ver(tid), "agent-openai")
+    expect("scope_unavailable", core.assign, tid, ver(tid), "agent-claude")
+    expect("scope_unavailable", A.read, tid)
+    expect("scope_unavailable", CLAUDE.read, tid)
+    # The recipient works it; a release puts it back and a thread-only worker still cannot take it.
+    if kind == "named_recipient":
+        owner.assign(tid, ver(tid), uid(), "agent-codex")
+    else:
+        core.assign(tid, ver(tid), "agent-codex")
+    assert CODEX.read(tid)["message_body"].startswith("Synthetic addressed note")
+    assert [r["task_id"] for r in CODEX.inbox() if r["task_id"] == tid] == [tid]
+    assert [r for r in A.inbox() if r["task_id"] == tid] == []
+    got = CODEX.claim(tid, ver(tid))
+    CODEX.release(tid, got["row_version"], got["lease_epoch"], "handoff")
+    assert row(tid)["state"] == "ready"
+    expect("scope_unavailable", core.assign, tid, ver(tid), "agent-openai")
+    core.assign(tid, ver(tid), "agent-codex")
+    assert finish(CODEX, tid)["state"] == "done"
+    note(f"recipients ({kind}): non-recipients refused by owner and core, the recipient's agent reaches done")
+
+# Two named recipients: one task each, nobody skipped, a repeat creates nothing more.
+mid = addressed("named_recipient", ["codex", "claude"])
+rid = uid()
+expect("scope_unavailable", owner.create_tasks, rid, thread, mid, None, "agent-openai", True, False)
+made = owner.create_tasks(rid, thread, mid, None, "agent-claude", True, False)
+assert len(made) == 2, made
+pairs = db(f"SELECT GROUP_CONCAT(CONCAT(recipient_provider_id,'=',id)) FROM task WHERE message_id={mid}")
+per = {int(k): int(v) for k, v in (x.split("=") for x in pairs.split(","))}
+assert set(per) == {PID["codex"], PID["claude"]}
+assert row(per[PID["claude"]])["state"] == "assigned" and row(per[PID["codex"]])["state"] == "ready"
+snapshot = counts()
+assert owner.create_tasks(rid, thread, mid, None, "agent-claude", True, False) == made and counts() == snapshot
+expect("unexpected_result", owner.create, rid, thread, mid, None, "agent-claude", True, False)
+expect("request_conflict", owner.create_tasks, rid, thread, mid, "Synthetic other title", None, True, False)
+expect("request_conflict", owner.create_tasks, rid, thread, None, "Synthetic other title", None, True, False)
+expect("idempotency_conflict", owner.assign, per[PID["codex"]], ver(per[PID["codex"]]), rid, "agent-codex")
+prid = uid()
+with ThreadPoolExecutor(max_workers=2) as pool:
+    same = list(pool.map(lambda _: owner.create_tasks(prid, thread, mid, None, None, False, False), range(2)))
+assert same[0] == same[1] and len(same[0]) == 2
+assert db(f"SELECT COUNT(*) FROM task WHERE idempotency_key LIKE 'owner:{prid}:%'") == "2"
+# Review stays among the named recipients: another family that is not a recipient cannot see it.
+core.assign(per[PID["codex"]], ver(per[PID["codex"]]), "agent-codex")
+ctid = per[PID["codex"]]
+assert finish(CODEX, ctid)["state"] == "in_review"
+assert [r for r in B.inbox() if r["task_id"] == ctid] == []
+expect("scope_unavailable", B.read, ctid)
+expect("scope_unavailable", B.review, ctid, ver(ctid), "approve")
+assert [r["role"] for r in CLAUDE.inbox() if r["task_id"] == ctid] == ["reviewer"]
+CLAUDE.review(ctid, ver(ctid), "approve")
+assert row(ctid)["state"] == "done"
+assert finish(CLAUDE, per[PID["claude"]])["state"] == "in_review"
+note("recipients: a message for 2 providers gives 2 tasks, repeats (also parallel) add nothing, review stays among recipients")
+
 # ------------------------------------------------------------------ first plan from onboarding is a regular task
 for key, val in (("managers", 1), ("nodes", 1), ("path", "'migration'")):
     db(f"CALL owner_change_setup(UUID(),(SELECT revision FROM owner_console_setup),'{key}',{val})")
@@ -622,6 +734,31 @@ assert row(ptid)["state"] == "done" and row(ptid)["attempt_no"] == 2
 assert db(f"SELECT evidence_ref FROM owner_console_task_book WHERE task_id={ptid}", "nobody") == \
     "sha256:" + db("SELECT SHA2('synthetic plan',256)")
 note("onboarding: the first plan is task %d with attempts, unknown_result on uncertainty, done with evidence" % ptid)
+
+# A failing mirror never blocks the onboarding writer; reconciliation repairs it later.
+db("CREATE TRIGGER test_mirror_fail BEFORE INSERT ON task_event FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced_mirror_failure'")
+broken = uid()
+before = counts()
+db(f"""INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,handbook_revision,runtime_app)
+SELECT '{broken}',{thread},id,1,UUID(),'sending',1,'synthetic' FROM provider WHERE provider_key='claude'""")
+db(f"UPDATE owner_migration_attempt SET status='answered',reply='synthetic late plan' WHERE request_id='{broken}'")
+assert db(f"SELECT status FROM owner_migration_attempt WHERE request_id='{broken}'") == "answered"
+assert counts() == before                                               # the mirror left nothing half-written
+# The update finds no mirrored attempt to advance, so only the insert recorded a failure.
+failures = db(f"SELECT GROUP_CONCAT(CONCAT(attempt_status,':',error_code) ORDER BY id) FROM task_mirror_failure WHERE request_id='{broken}'")
+assert failures == "sending:forced_mirror_failure", failures
+db("DROP TRIGGER test_mirror_fail")
+assert core.reconcile_plans() == 1
+btid = int(db(f"SELECT id FROM task WHERE idempotency_key='plan:{broken}'"))
+assert row(btid)["state"] == "done" and db(f"SELECT origin FROM task WHERE id={btid}") == "owner"
+assert db(f"SELECT evidence_ref FROM task WHERE id={btid}") == "sha256:" + db("SELECT SHA2('synthetic late plan',256)")
+settled = counts()
+assert core.reconcile_plans() == 0 and counts() == settled
+db("CALL task_book_import_m3()")
+assert counts() == settled
+db("UPDATE task_mirror_failure SET error_code='x'", error="append_only")
+db("DELETE FROM task_mirror_failure", error="append_only")
+note("onboarding: a forced mirror failure keeps the onboarding write, is recorded, and reconciliation repairs it once")
 
 # ------------------------------------------------------------------ dependencies: cycle check on write
 x = at("new")

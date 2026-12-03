@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS task (
  row_version BIGINT UNSIGNED NOT NULL DEFAULT 1,
  legacy_source VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NULL,
  legacy_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+ recipient_provider_id BIGINT UNSIGNED NULL REFERENCES provider(id),
  created_at DATETIME(6) NOT NULL,
  updated_at DATETIME(6) NOT NULL,
  KEY ix_task_state (state,next_attempt_at),
@@ -63,6 +64,21 @@ CREATE TABLE IF NOT EXISTS task (
  CONSTRAINT ck_task_trust CHECK (required_trust_level IN ('D1','D2','D3')),
  CONSTRAINT ck_task_attempts CHECK (max_attempts BETWEEN 1 AND 20),
  CONSTRAINT ck_task_title CHECK (CHAR_LENGTH(TRIM(title)) BETWEEN 1 AND 200)
+) ENGINE=InnoDB;
+-- A message addressed to named providers gives one task per provider; this is that provider.
+ALTER TABLE task ADD COLUMN IF NOT EXISTS recipient_provider_id BIGINT UNSIGNED NULL REFERENCES provider(id) AFTER legacy_id;
+
+-- Append only: a first-plan mirror that failed. The onboarding write itself always proceeds;
+-- task_plan_reconcile repairs the mirror from the latest attempt.
+CREATE TABLE IF NOT EXISTS task_mirror_failure (
+ id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
+ failed_at DATETIME(6) NOT NULL,
+ thread_id INT UNSIGNED NOT NULL,
+ provider_id BIGINT UNSIGNED NOT NULL,
+ request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ attempt_status VARCHAR(16) CHARACTER SET ascii NOT NULL,
+ error_code VARCHAR(64) CHARACTER SET ascii NOT NULL,
+ KEY ix_task_mirror_failure_plan (thread_id,provider_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS task_event (
@@ -244,6 +260,56 @@ CREATE OR REPLACE TRIGGER task_delivery_no_update BEFORE UPDATE ON task_delivery
  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
 CREATE OR REPLACE TRIGGER task_delivery_no_delete BEFORE DELETE ON task_delivery FOR EACH ROW
  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
+CREATE OR REPLACE TRIGGER task_mirror_failure_no_update BEFORE UPDATE ON task_mirror_failure FOR EACH ROW
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
+CREATE OR REPLACE TRIGGER task_mirror_failure_no_delete BEFORE DELETE ON task_mirror_failure FOR EACH ROW
+ SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='append_only'//
+
+-- ---------------------------------------------------------------- message recipients
+-- A message addressed to named providers (owner_message_recipient, or the older
+-- owner_message.draft_provider_id) may reach only an agent of one of those providers.
+-- Thread access alone is not enough. A message without named recipients keeps thread scope.
+-- The provider of an agent: its manager identity or its seat; unknown or conflicting -> NULL.
+CREATE OR REPLACE FUNCTION task_agent_provider(aid BIGINT UNSIGNED) RETURNS BIGINT UNSIGNED
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+BEGIN
+ DECLARE managed,seated BIGINT UNSIGNED;
+ SET managed=(SELECT provider_id FROM owner_manager_identity WHERE agent_id=aid);
+ SET seated=(SELECT s.provider_id FROM agent a JOIN seat s ON s.id=a.seat_id WHERE a.id=aid);
+ IF managed IS NOT NULL AND seated IS NOT NULL AND managed<>seated THEN RETURN NULL; END IF;
+ RETURN COALESCE(managed,seated);
+END//
+CREATE OR REPLACE FUNCTION task_message_addressed(msg BIGINT UNSIGNED) RETURNS BOOL
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+RETURN msg IS NOT NULL AND (EXISTS (SELECT 1 FROM owner_message WHERE id=msg AND draft_provider_id IS NOT NULL)
+ OR EXISTS (SELECT 1 FROM owner_message_recipient WHERE message_id=msg))//
+CREATE OR REPLACE FUNCTION task_message_names(msg BIGINT UNSIGNED,pid BIGINT UNSIGNED) RETURNS BOOL
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+RETURN msg IS NOT NULL AND pid IS NOT NULL AND (EXISTS (SELECT 1 FROM owner_message WHERE id=msg AND draft_provider_id=pid)
+ OR EXISTS (SELECT 1 FROM owner_message_recipient WHERE message_id=msg AND provider_id=pid))//
+-- Named recipients in provider order: the smallest one after after_pid, or NULL.
+CREATE OR REPLACE FUNCTION task_next_recipient(msg BIGINT UNSIGNED,after_pid BIGINT UNSIGNED) RETURNS BIGINT UNSIGNED
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+RETURN (SELECT MIN(r.pid) FROM (SELECT provider_id AS pid FROM owner_message_recipient WHERE message_id=msg
+  UNION ALL SELECT draft_provider_id FROM owner_message WHERE id=msg AND draft_provider_id IS NOT NULL) r WHERE r.pid>after_pid)//
+-- Worker rule: assign, claim and work only as an agent of the task's own named recipient.
+CREATE OR REPLACE FUNCTION task_recipient_allows(tid BIGINT UNSIGNED,aid BIGINT UNSIGNED) RETURNS BOOL
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+BEGIN
+ DECLARE msg,target BIGINT UNSIGNED;
+ SET msg=(SELECT message_id FROM task WHERE id=tid), target=(SELECT recipient_provider_id FROM task WHERE id=tid);
+ IF NOT task_message_addressed(msg) THEN RETURN TRUE; END IF;
+ RETURN aid IS NOT NULL AND target IS NOT NULL AND task_message_names(msg,target) AND task_agent_provider(aid)<=>target;
+END//
+-- Reader rule (inbox, read, review): an agent of any named recipient of the message.
+CREATE OR REPLACE FUNCTION task_recipient_visible(tid BIGINT UNSIGNED,aid BIGINT UNSIGNED) RETURNS BOOL
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+BEGIN
+ DECLARE msg BIGINT UNSIGNED;
+ SET msg=(SELECT message_id FROM task WHERE id=tid);
+ IF NOT task_message_addressed(msg) THEN RETURN TRUE; END IF;
+ RETURN aid IS NOT NULL AND task_message_names(msg,task_agent_provider(aid));
+END//
 
 CREATE OR REPLACE FUNCTION task_valid_key(rkey VARCHAR(255)) RETURNS BOOL DETERMINISTIC NO SQL SQL SECURITY INVOKER
 RETURN rkey IS NOT NULL AND BINARY rkey REGEXP '^[A-Za-z0-9][A-Za-z0-9:._-]{7,159}$'//
@@ -409,7 +475,7 @@ BEGIN
  SET trust=(SELECT trust_level_code FROM agent WHERE id=aid AND is_active=1 AND status='active');
  SET needed=(SELECT required_trust_level FROM task WHERE id=tid);
  SET scoped=EXISTS(SELECT 1 FROM task_agent_scope s JOIN task t ON t.thread_id=s.thread_id WHERE t.id=tid AND s.agent_id=aid);
- IF trust IS NULL OR NOT scoped OR trust NOT IN ('D1','D2','D3') OR trust>needed THEN
+ IF trust IS NULL OR NOT scoped OR trust NOT IN ('D1','D2','D3') OR trust>needed OR NOT task_recipient_allows(tid,aid) THEN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
  END IF;
  UPDATE task SET assigned_agent_id=aid,attempt_no=attempt_no+1 WHERE id=tid;
@@ -449,7 +515,9 @@ BEGIN
  DECLARE found BIGINT UNSIGNED;
  SELECT t.id INTO found FROM task t JOIN task_agent_scope s ON s.thread_id=t.thread_id AND s.agent_id=me
    WHERE t.id=tid AND (NOT as_worker OR t.assigned_agent_id=me) FOR UPDATE;
- IF found IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
+ IF found IS NULL OR NOT IF(as_worker,task_recipient_allows(tid,me),task_recipient_visible(tid,me)) THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
+ END IF;
 END//
 
 -- The caller's lease must be the current one: same epoch, session, login and not expired.
@@ -509,7 +577,48 @@ BEGIN
  END IF;
 END//
 
+-- Results of one request: one row per named recipient, else the single task.
+CREATE OR REPLACE PROCEDURE task_result_set(IN rkey VARCHAR(160))
+SQL SECURITY DEFINER
+BEGIN
+ IF EXISTS (SELECT 1 FROM task_request WHERE idempotency_key LIKE CONCAT(rkey,':%')) THEN
+   SELECT task_id,result_state AS state,result_version AS row_version,result_epoch AS lease_epoch,
+     result_expires_at AS lease_expires_at FROM task_request WHERE idempotency_key LIKE CONCAT(rkey,':%') ORDER BY task_id;
+ ELSE
+   CALL task_result(rkey);
+ END IF;
+END//
+
+-- A message addressed to named providers: one task per provider, key <rkey>:<provider_id>.
+-- The caller holds the message row lock, so one request_id cannot create twice.
+CREATE OR REPLACE PROCEDURE task_create_addressed(IN rkey VARCHAR(160),IN scope_id INT UNSIGNED,IN msg BIGINT UNSIGNED,
+ IN heading VARCHAR(200),IN assignee VARCHAR(120),IN review BOOL,IN effects BOOL)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE tid,first_tid,aid,wanted,pid BIGINT UNSIGNED;
+ DECLARE existed BOOL;
+ DECLARE pkey VARCHAR(160);
+ IF assignee IS NOT NULL THEN
+   SET aid=(SELECT id FROM agent WHERE BINARY agent_key=BINARY assignee);
+   SET wanted=task_agent_provider(aid);
+   IF aid IS NULL OR NOT task_message_names(msg,wanted) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
+ END IF;
+ SET pid=task_next_recipient(msg,0);
+ WHILE pid IS NOT NULL DO
+   SET pkey=CONCAT(rkey,':',pid);
+   CALL task_create_row(pkey,scope_id,msg,heading,NULL,'owner','owner',NULL,'D3',review,effects,'P2',tid,existed);
+   IF existed THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict'; END IF;
+   UPDATE task SET recipient_provider_id=pid WHERE id=tid;
+   CALL task_try_ready(tid,pkey);
+   IF pid<=>wanted THEN CALL task_assign_to(tid,aid,pkey,'owner'); END IF;
+   CALL task_record_request(pkey,'create',tid,'owner');
+   SET first_tid=COALESCE(first_tid,tid), pid=task_next_recipient(msg,pid);
+ END WHILE;
+ CALL task_record_request(rkey,'create',first_tid,'owner');
+END//
+
 -- Owner: a chat message (or a title) becomes a task, idempotent by request_id, own threads only.
+-- A message with named recipients gives one task per recipient (task_create_addressed).
 CREATE OR REPLACE PROCEDURE owner_task_create(IN rid CHAR(36),IN scope_id INT UNSIGNED,IN msg BIGINT UNSIGNED,
  IN title_in VARCHAR(200),IN assignee VARCHAR(120),IN review BOOL,IN effects BOOL)
 SQL SECURITY DEFINER
@@ -520,34 +629,50 @@ BEGIN
  DECLARE body_text TEXT;
  DECLARE heading VARCHAR(200);
  DECLARE aid BIGINT UNSIGNED;
+ DECLARE prior_task BIGINT UNSIGNED;
  DECLARE rkey VARCHAR(160);
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
  IF NOT task_valid_uuid(rid) OR review IS NULL OR effects IS NULL OR (msg IS NULL AND title_in IS NULL) THEN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
  END IF;
- SELECT t.id INTO found_thread FROM owner_console_threads t WHERE t.id=scope_id;
- IF found_thread IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
+ -- The message lock comes before the first plain read: a repeat that waited for it then reads a
+ -- snapshot that already holds the earlier request. Without a message, the unique task key
+ -- serialises repeats.
  IF msg IS NOT NULL THEN
    SELECT m.body INTO body_text FROM owner_message m WHERE m.id=msg AND m.thread_id=scope_id FOR UPDATE;
-   IF body_text IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
+ END IF;
+ SELECT t.id INTO found_thread FROM owner_console_threads t WHERE t.id=scope_id;
+ IF found_thread IS NULL OR (msg IS NOT NULL AND body_text IS NULL) THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
  END IF;
  SET heading=COALESCE(title_in,LEFT(TRIM(SUBSTRING_INDEX(TRIM(body_text),'\n',1)),200));
  SET rkey=CONCAT('owner:',rid);
- CALL task_create_row(rkey,scope_id,msg,heading,NULL,'owner','owner',NULL,'D3',review,effects,'P2',tid,existed);
- IF existed THEN
-   CALL task_replay(rkey,'create',tid,'owner',existed);
+ SET prior_task=(SELECT task_id FROM task_request WHERE idempotency_key=rkey);
+ IF prior_task IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task WHERE id=prior_task AND thread_id=scope_id
+     AND message_id<=>msg AND BINARY title=BINARY TRIM(heading)) THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict';
+ END IF;
+ IF prior_task IS NOT NULL AND task_message_addressed(msg) THEN
+   CALL task_replay(rkey,'create',prior_task,'owner',existed);
+ ELSEIF task_message_addressed(msg) THEN
+   CALL task_create_addressed(rkey,scope_id,msg,heading,assignee,review,effects);
  ELSE
-   CALL task_try_ready(tid,rkey);
-   IF assignee IS NOT NULL THEN
-     SET aid=(SELECT id FROM agent WHERE BINARY agent_key=BINARY assignee);
-     IF aid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
-     CALL task_assign_to(tid,aid,rkey,'owner');
+   CALL task_create_row(rkey,scope_id,msg,heading,NULL,'owner','owner',NULL,'D3',review,effects,'P2',tid,existed);
+   IF existed THEN
+     CALL task_replay(rkey,'create',tid,'owner',existed);
+   ELSE
+     CALL task_try_ready(tid,rkey);
+     IF assignee IS NOT NULL THEN
+       SET aid=(SELECT id FROM agent WHERE BINARY agent_key=BINARY assignee);
+       IF aid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable'; END IF;
+       CALL task_assign_to(tid,aid,rkey,'owner');
+     END IF;
+     CALL task_record_request(rkey,'create',tid,'owner');
    END IF;
-   CALL task_record_request(rkey,'create',tid,'owner');
  END IF;
  COMMIT;
- CALL task_result(rkey);
+ CALL task_result_set(rkey);
 END//
 
 CREATE OR REPLACE PROCEDURE owner_task_lock(IN tid BIGINT UNSIGNED)
@@ -611,6 +736,9 @@ body: BEGIN
      CALL task_promote_dependants(tid,rkey);
    WHEN 'return' THEN
      IF (SELECT state FROM task WHERE id=tid)<>'in_review' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_transition'; END IF;
+     IF NOT task_recipient_allows(tid,(SELECT assigned_agent_id FROM task WHERE id=tid)) THEN
+       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
+     END IF;
      UPDATE task SET evidence_ref=NULL WHERE id=tid;
      INSERT INTO task_assignment(task_id,attempt_no,agent_id,assigned_at,reason_json)
        SELECT id,attempt_no,assigned_agent_id,task_now(),'{"returned_by":"owner"}' FROM task WHERE id=tid;
@@ -647,8 +775,9 @@ BEGIN
  SELECT t.id AS task_id,t.thread_id,t.title,t.state,t.priority,t.row_version,t.lease_epoch,t.lease_expires_at,t.due_at,
    IF(t.state='in_review','reviewer','worker') AS role
  FROM task t JOIN task_agent_scope s ON s.thread_id=t.thread_id AND s.agent_id=me
- WHERE (t.assigned_agent_id=me AND t.state IN ('assigned','notified','claimed','in_progress'))
-    OR (t.state='in_review' AND (t.reviewer_agent_id=me OR (t.reviewer_agent_id IS NULL AND NOT (t.assigned_agent_id<=>me))))
+ WHERE ((t.assigned_agent_id=me AND t.state IN ('assigned','notified','claimed','in_progress') AND task_recipient_allows(t.id,me))
+    OR (t.state='in_review' AND (t.reviewer_agent_id=me OR (t.reviewer_agent_id IS NULL AND NOT (t.assigned_agent_id<=>me)))
+        AND task_recipient_visible(t.id,me)))
  ORDER BY t.priority,t.id;
 END//
 
@@ -659,7 +788,8 @@ BEGIN
  DECLARE trust CHAR(2);
  CALL task_agent_identity(me,trust);
  IF NOT EXISTS (SELECT 1 FROM task t JOIN task_agent_scope s ON s.thread_id=t.thread_id AND s.agent_id=me
-     WHERE t.id=tid AND (t.assigned_agent_id=me OR t.reviewer_agent_id=me OR t.state='in_review')) THEN
+     WHERE t.id=tid AND (t.assigned_agent_id=me OR t.reviewer_agent_id=me OR t.state='in_review'))
+    OR NOT IF((SELECT assigned_agent_id FROM task WHERE id=tid)<=>me,task_recipient_allows(tid,me),task_recipient_visible(tid,me)) THEN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
  END IF;
  SELECT t.id AS task_id,t.thread_id,t.title,t.description,m.body AS message_body,t.state,t.priority,t.row_version,
@@ -858,6 +988,9 @@ body: BEGIN
    CALL task_promote_dependants(tid,rkey);
  ELSE
    IF (SELECT state FROM task WHERE id=tid)<>'in_review' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_transition'; END IF;
+   IF NOT task_recipient_allows(tid,(SELECT assigned_agent_id FROM task WHERE id=tid)) THEN
+     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='scope_unavailable';
+   END IF;
    UPDATE task SET evidence_ref=NULL WHERE id=tid;
    INSERT INTO task_assignment(task_id,attempt_no,agent_id,assigned_at,reason_json)
      SELECT id,attempt_no,assigned_agent_id,task_now(),CONCAT('{"returned_by":',me,'}') FROM task WHERE id=tid;
@@ -1203,6 +1336,11 @@ END//
 -- ---------------------------------------------------------------- first plan (onboarding)
 -- Each owner_migration_attempt is one attempt of one regular task per (thread, provider).
 -- The console process is the runtime of the manager's official application.
+-- The onboarding request that holds the latest assignment of a first-plan task.
+CREATE OR REPLACE FUNCTION task_plan_session(tid BIGINT UNSIGNED) RETURNS CHAR(36) CHARACTER SET ascii
+NOT DETERMINISTIC READS SQL DATA SQL SECURITY DEFINER
+RETURN (SELECT session_id FROM task_assignment WHERE task_id=tid ORDER BY id DESC LIMIT 1)//
+
 CREATE OR REPLACE PROCEDURE task_plan_mirror(IN thread_ref INT UNSIGNED,IN provider_ref BIGINT UNSIGNED,
  IN rid CHAR(36),IN status_in VARCHAR(16),IN reply_digest CHAR(64),IN is_new_attempt BOOL)
 SQL SECURITY DEFINER
@@ -1220,7 +1358,8 @@ BEGIN
  SET aid=(SELECT agent_id FROM owner_manager_identity WHERE provider_id=provider_ref);
  SET tid=(SELECT MAX(id) FROM task WHERE legacy_source='owner_migration_plan' AND legacy_id=plan_ref
    AND state NOT IN ('done','cancelled','failed'));
- IF NOT is_new_attempt AND NOT ((SELECT session_id FROM task_assignment WHERE task_id=tid ORDER BY id DESC LIMIT 1)<=>rid) THEN
+ IF NOT is_new_attempt AND NOT (task_plan_session(tid)<=>rid
+     OR (task_plan_session(tid) IS NULL AND EXISTS (SELECT 1 FROM task WHERE id=tid AND idempotency_key=CONCAT('plan:',rid)))) THEN
    SET tid=NULL;
  END IF;
  IF tid IS NOT NULL OR is_new_attempt THEN
@@ -1277,15 +1416,80 @@ BEGIN
    END IF;
  END IF;
 END//
+-- The trigger path of the onboarding writer. A failing mirror never fails the onboarding
+-- write: its own changes are undone to the savepoint and one failure row is appended.
+-- No START TRANSACTION, COMMIT or ROLLBACK on this path; a savepoint is permitted in triggers.
+CREATE OR REPLACE PROCEDURE task_plan_mirror_guarded(IN thread_ref INT UNSIGNED,IN provider_ref BIGINT UNSIGNED,
+ IN rid CHAR(36),IN status_in VARCHAR(16),IN reply_digest CHAR(64),IN is_new_attempt BOOL)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE errno INT;
+ DECLARE msg_text VARCHAR(512);
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION
+ BEGIN
+   GET DIAGNOSTICS CONDITION 1 errno=MYSQL_ERRNO, msg_text=MESSAGE_TEXT;
+   ROLLBACK TO SAVEPOINT task_book_plan_mirror;
+   INSERT INTO task_mirror_failure(failed_at,thread_id,provider_id,request_id,attempt_status,error_code)
+   VALUES(task_now(),thread_ref,provider_ref,rid,LEFT(status_in,16),
+     IF(errno=1644 AND BINARY msg_text REGEXP '^[a-z0-9_]{1,64}$',msg_text,CONCAT('sql_',errno)));
+ END;
+ SAVEPOINT task_book_plan_mirror;
+ CALL task_plan_mirror(thread_ref,provider_ref,rid,status_in,reply_digest,is_new_attempt);
+ RELEASE SAVEPOINT task_book_plan_mirror;
+END//
 CREATE OR REPLACE TRIGGER task_book_plan_insert AFTER INSERT ON owner_migration_attempt FOR EACH ROW
- CALL task_plan_mirror(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
+ CALL task_plan_mirror_guarded(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
    IF(NEW.status='answered',SHA2(NEW.reply,256),NULL),TRUE)//
 CREATE OR REPLACE TRIGGER task_book_plan_update AFTER UPDATE ON owner_migration_attempt FOR EACH ROW
 BEGIN
  IF NEW.status<>OLD.status THEN
-   CALL task_plan_mirror(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
+   CALL task_plan_mirror_guarded(NEW.thread_id,NEW.provider_id,NEW.request_id,NEW.status,
      IF(NEW.status='answered',SHA2(NEW.reply,256),NULL),FALSE);
  END IF;
+END//
+
+-- Repair missing and lagging first-plan mirrors from the latest attempt per (thread, provider).
+-- One transaction per plan; a plan that still fails is recorded and the others proceed.
+CREATE OR REPLACE PROCEDURE task_plan_reconcile_run(OUT repaired INT UNSIGNED)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE rid CHAR(36);
+ DECLARE thread_ref INT UNSIGNED;
+ DECLARE provider_ref BIGINT UNSIGNED;
+ DECLARE status_now VARCHAR(16);
+ DECLARE digest CHAR(64);
+ DECLARE seen BOOL;
+ DECLARE last_thread INT UNSIGNED DEFAULT 0;
+ DECLARE last_provider BIGINT UNSIGNED DEFAULT 0;
+ DECLARE events_before BIGINT UNSIGNED;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ SET repaired=0;
+ plans: LOOP
+   START TRANSACTION;
+   SET rid=(SELECT a.request_id FROM owner_migration_attempt a
+     WHERE (a.thread_id>last_thread OR (a.thread_id=last_thread AND a.provider_id>last_provider))
+     AND a.attempt_no=(SELECT MAX(b.attempt_no) FROM owner_migration_attempt b WHERE b.thread_id=a.thread_id AND b.provider_id=a.provider_id)
+     ORDER BY a.thread_id,a.provider_id LIMIT 1);
+   IF rid IS NULL THEN COMMIT; LEAVE plans; END IF;
+   SELECT thread_id,provider_id,status,IF(status='answered',SHA2(reply,256),NULL) INTO thread_ref,provider_ref,status_now,digest
+     FROM owner_migration_attempt WHERE request_id=rid FOR UPDATE;
+   SET last_thread=thread_ref, last_provider=provider_ref;
+   SET seen=EXISTS (SELECT 1 FROM task t WHERE t.legacy_source='owner_migration_plan' AND t.legacy_id=CONCAT(thread_ref,':',provider_ref)
+     AND (task_plan_session(t.id)<=>rid OR (task_plan_session(t.id) IS NULL AND t.idempotency_key=CONCAT('plan:',rid))));
+   IF NOT seen OR status_now<>'sending' THEN
+     SET events_before=(SELECT COUNT(*) FROM task_event);
+     CALL task_plan_mirror_guarded(thread_ref,provider_ref,rid,status_now,digest,NOT seen);
+     IF (SELECT COUNT(*) FROM task_event)>events_before THEN SET repaired=repaired+1; END IF;
+   END IF;
+   COMMIT;
+ END LOOP;
+END//
+CREATE OR REPLACE PROCEDURE task_plan_reconcile()
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE repaired INT UNSIGNED;
+ CALL task_plan_reconcile_run(repaired);
+ SELECT repaired;
 END//
 
 -- ---------------------------------------------------------------- upgrade from m3
@@ -1298,30 +1502,48 @@ BEGIN
  DECLARE ev BIGINT UNSIGNED;
  DECLARE target VARCHAR(20);
  DECLARE rid CHAR(36);
+ DECLARE msg,pid BIGINT UNSIGNED;
+ DECLARE addressed BOOL;
+ DECLARE ikey VARCHAR(160);
+ DECLARE repaired INT UNSIGNED;
  DECLARE last_src BIGINT UNSIGNED DEFAULT 0;
- -- Held shadow tasks were never delivered: they wait for the owner's decision.
+ -- Held shadow tasks were never delivered: they wait for the owner's decision. A message
+ -- addressed to named providers gives one task per provider. A thread-only lease never proved
+ -- delivery to such a provider, so its report is kept as evidence and the owner decides.
  shadow: LOOP
-   SET src=(SELECT MIN(m.id) FROM m3_task m WHERE m.message_id IS NOT NULL AND m.id>last_src
-     AND NOT EXISTS (SELECT 1 FROM task t WHERE t.legacy_source='m3_task' AND t.legacy_id=CAST(m.id AS CHAR)));
+   SET src=(SELECT MIN(m.id) FROM m3_task m JOIN owner_message o ON o.id=m.message_id WHERE m.id>last_src);
    IF src IS NULL THEN LEAVE shadow; END IF;
    SET last_src=src;
-   SET target=(SELECT CASE WHEN state='reported' THEN 'done' WHEN state IN ('effect_started','uncertain') THEN 'unknown_result'
-     ELSE 'waiting_human' END FROM m3_task WHERE id=src);
-   INSERT INTO task(idempotency_key,title,thread_id,message_id,origin,created_by_ref,state,required_trust_level,
-     has_side_effects,evidence_ref,lease_epoch,legacy_source,legacy_id,created_at,updated_at)
-   SELECT CONCAT('import:m3:',m.id),LEFT(COALESCE(NULLIF(TRIM(SUBSTRING_INDEX(TRIM(o.body),'\n',1)),''),CONCAT('Task ',m.id)),200),
-     m.thread_id,m.message_id,'import','import',target,'D3',TRUE,
-     IF(m.evidence_sha256 IS NULL,NULL,CONCAT('sha256:',m.evidence_sha256)),m.lease_epoch,'m3_task',CAST(m.id AS CHAR),task_now(),task_now()
-   FROM m3_task m JOIN owner_message o ON o.id=m.message_id WHERE m.id=src;
-   SET tid=LAST_INSERT_ID();
-   CALL task_append_event(tid,'imported',NULL,target,'import','import',NULL,CONCAT('import:m3:',src),
-     CONCAT('{"m3_task_id":',src,'}'),ev);
+   SET msg=(SELECT message_id FROM m3_task WHERE id=src);
+   SET addressed=task_message_addressed(msg);
+   SET target=(SELECT CASE WHEN state='reported' AND NOT addressed THEN 'done'
+     WHEN state IN ('effect_started','uncertain') THEN 'unknown_result' ELSE 'waiting_human' END FROM m3_task WHERE id=src);
+   SET pid=IF(addressed,task_next_recipient(msg,0),NULL);
+   recipients: LOOP
+     SET ikey=CONCAT('import:m3:',src,IF(pid IS NULL,'',CONCAT(':',pid)));
+     IF NOT EXISTS (SELECT 1 FROM task WHERE idempotency_key=ikey) THEN
+       INSERT INTO task(idempotency_key,title,thread_id,message_id,origin,created_by_ref,state,required_trust_level,
+         has_side_effects,evidence_ref,lease_epoch,legacy_source,legacy_id,recipient_provider_id,created_at,updated_at)
+       SELECT ikey,LEFT(COALESCE(NULLIF(TRIM(SUBSTRING_INDEX(TRIM(o.body),'\n',1)),''),CONCAT('Task ',m.id)),200),
+         m.thread_id,m.message_id,'import','import',target,'D3',TRUE,
+         IF(m.evidence_sha256 IS NULL,NULL,CONCAT('sha256:',m.evidence_sha256)),m.lease_epoch,'m3_task',CAST(m.id AS CHAR),pid,
+         task_now(),task_now()
+       FROM m3_task m JOIN owner_message o ON o.id=m.message_id WHERE m.id=src;
+       SET tid=LAST_INSERT_ID();
+       CALL task_append_event(tid,'imported',NULL,target,'import','import',NULL,ikey,
+         CONCAT('{"m3_task_id":',src,IF(pid IS NULL,'',CONCAT(',"provider_id":',pid)),'}'),ev);
+     END IF;
+     IF pid IS NOT NULL THEN SET pid=task_next_recipient(msg,pid); END IF;
+     IF pid IS NULL THEN LEAVE recipients; END IF;
+   END LOOP;
  END LOOP;
  -- First-plan attempts: the latest attempt per (thread, provider).
  SET last_src=0;
  plans: LOOP
    SET rid=(SELECT a.request_id FROM owner_migration_attempt a
      WHERE NOT EXISTS (SELECT 1 FROM task t WHERE t.legacy_source='owner_migration_plan' AND t.legacy_id=CONCAT(a.thread_id,':',a.provider_id))
+     -- A plan whose live mirror failed is repaired as a regular task by task_plan_reconcile_run.
+     AND NOT EXISTS (SELECT 1 FROM task_mirror_failure f WHERE f.thread_id=a.thread_id AND f.provider_id=a.provider_id)
      AND a.attempt_no=(SELECT MAX(b.attempt_no) FROM owner_migration_attempt b WHERE b.thread_id=a.thread_id AND b.provider_id=a.provider_id)
      ORDER BY a.thread_id,a.provider_id LIMIT 1);
    IF rid IS NULL THEN LEAVE plans; END IF;
@@ -1336,6 +1558,8 @@ BEGIN
    SET tid=LAST_INSERT_ID();
    CALL task_append_event(tid,'imported',NULL,target,'import','import',NULL,CONCAT('import:plan:',rid),NULL,ev);
  END LOOP;
+ -- Mirrors that failed or lag behind their latest attempt.
+ CALL task_plan_reconcile_run(repaired);
 END//
 DELIMITER ;
 
@@ -1358,6 +1582,7 @@ GRANT EXECUTE ON PROCEDURE nexus.task_core_step TO nexus_task_core;
 GRANT EXECUTE ON PROCEDURE nexus.task_core_assign TO nexus_task_core;
 GRANT EXECUTE ON PROCEDURE nexus.task_core_add_dependency TO nexus_task_core;
 GRANT EXECUTE ON PROCEDURE nexus.task_core_sweep TO nexus_task_core;
+GRANT EXECUTE ON PROCEDURE nexus.task_plan_reconcile TO nexus_task_core;
 GRANT EXECUTE ON PROCEDURE nexus.task_outbox_claim TO nexus_task_core;
 GRANT EXECUTE ON PROCEDURE nexus.task_outbox_report TO nexus_task_core;
 -- Agent procedures are granted per identity only (task_book.grant_statements); no role carries them.

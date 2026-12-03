@@ -136,8 +136,14 @@ class OwnerTasks:
 
     def create(self, request_id, thread_id, message_id=None, title=None, assignee=None,
                review=False, side_effects=False):
-        return _one(self.call("owner_task_create", [str(uuid.UUID(request_id)), thread_id, message_id, title,
-                                                    assignee, int(bool(review)), int(bool(side_effects))]))
+        """One task; a message with several named recipients needs create_tasks."""
+        return _one(self.create_tasks(request_id, thread_id, message_id, title, assignee, review, side_effects))
+
+    def create_tasks(self, request_id, thread_id, message_id=None, title=None, assignee=None,
+                     review=False, side_effects=False):
+        """All tasks of one request: one per named recipient of the message, else one."""
+        return self.call("owner_task_create", [str(uuid.UUID(request_id)), thread_id, message_id, title,
+                                               assignee, int(bool(review)), int(bool(side_effects))])
 
     def assign(self, task_id, version, request_id, agent_key):
         return _one(self.call("owner_task_assign", [task_id, version, str(uuid.UUID(request_id)), agent_key]))
@@ -170,6 +176,10 @@ class CoreTasks:
 
     def sweep(self):
         return int(_one(self.call("task_core_sweep", []))["moved"])
+
+    def reconcile_plans(self):
+        """Repair first-plan mirrors that failed or lag behind their latest onboarding attempt."""
+        return int(_one(self.call("task_plan_reconcile", []))["repaired"])
 
     def outbox_claim(self, batch=20, lock_seconds=60):
         return self.call("task_outbox_claim", [batch, lock_seconds])
