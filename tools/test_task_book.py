@@ -24,6 +24,7 @@ from task_dispatcher import Dispatcher, Receipt, WakeAdapter, WakeTimeout  # noq
 prefix, socket, mode = sys.argv[1:4]
 SCHEMA = (ROOT / "foundation/task-book.sql").read_text()
 PENDING_PROJECTION = (ROOT / "tools/pending-migrations/task-agent-message-metadata.sql").read_text()
+PENDING_TITLE = (ROOT / "tools/pending-migrations/task-message-title-origin.sql").read_text()
 checks = []
 
 
@@ -229,8 +230,42 @@ CLOUD = AgentTasks(executor("list"))
 MANUAL = AgentTasks(executor("games"))
 UNBOUND = AgentTasks(executor("irc"))
 core = CoreTasks(executor("proxy"))
-# Exercise the append-only candidate after installation and grants.
+# Simulate one legacy automatic title and one independently named task before the addendum.
+legacy_key, note_key, named_key = uid(), uid(), uid()
+db(f"CALL owner_post_files({thread},'{note_key}','Synthetic note line\nSynthetic continuation',JSON_ARRAY())","nobody")
+legacy_msg = int(db(f"SELECT id FROM owner_message WHERE request_id='{note_key}'"))
+legacy_tid = owner.create(legacy_key, thread, legacy_msg)["task_id"]
+named_tid = owner.create(named_key, thread, legacy_msg, "Separate manual label")["task_id"]
+def owner_heading(task_id):
+    return db(f"SELECT title FROM owner_console_task_book WHERE task_id={task_id}", "nobody")
+assert owner_heading(legacy_tid) == "Synthetic note line"
+db(f"CALL owner_post_files({thread},'{(long_note_key := uid())}',CONCAT(REPEAT('L',199),' continuation'),JSON_ARRAY())","nobody")
+long_msg = int(db(f"SELECT id FROM owner_message WHERE request_id='{long_note_key}'"))
+long_tid = owner.create((long_key := uid()), thread, long_msg)["task_id"]
+assert owner_heading(long_tid) == "L"*199
+old_history = counts()
 db(PENDING_PROJECTION)
+db(PENDING_TITLE)
+assert counts() == old_history
+assert owner_heading(long_tid) == f"Task for message {long_msg}"
+assert owner.create(long_key, thread, long_msg)["task_id"] == long_tid
+assert owner_heading(legacy_tid) == f"Task for message {legacy_msg}"
+assert owner_heading(named_tid) == "Separate manual label"
+assert db(f"SELECT title FROM task WHERE id={legacy_tid}") == "Synthetic note line"
+assert db(f"SELECT SHA2(body,256)=SHA2(CONCAT('Synthetic note line',CHAR(10),'Synthetic continuation'),256) FROM owner_message WHERE id={legacy_msg}") == "1"
+assert owner.create(legacy_key, thread, legacy_msg)["task_id"] == legacy_tid
+expect("request_conflict", owner.create, legacy_key, thread, legacy_msg, "Different request")
+assert old_history == counts()
+db(f"CALL owner_post_files({thread},'{(new_note := uid())}','Synthetic unaddressed note',JSON_ARRAY())","nobody")
+new_msg = int(db(f"SELECT id FROM owner_message WHERE request_id='{new_note}'"))
+assert db(f"SELECT COUNT(*) FROM task WHERE message_id={new_msg}") == "0"
+shadow_id = int(db(f"CALL owner_shadow_task_create('{uid()}',{thread},{new_msg})", "nobody"))
+db("CALL task_book_import_m3()")
+assert db(f"SELECT CONCAT_WS(':',title,title_source) FROM task WHERE legacy_source='m3_task' AND legacy_id='{shadow_id}'") == f"Task for message {new_msg}:automatic"
+after_import = counts()
+db("CALL task_book_import_m3()")
+assert counts() == after_import
+note("legacy title replay, explicit owner label, untouched message, independent note and idempotent neutral M3 import")
 
 
 class FakeWake(WakeAdapter):
@@ -281,7 +316,7 @@ SELECT '{retry}',{thread},id,2,UUID(),'sending',1,'synthetic' FROM provider WHER
     db(f"UPDATE owner_migration_attempt SET status='answered',reply='new synthetic reply' WHERE request_id='{retry}'")
     assert core.reconcile_plans() == 1
     assert row(pid)["state"] == "done" and snapshot() != before
-    assert db("SELECT COUNT(*) FROM m3_task") == "5" and chain_ok()
+    assert db(f"SELECT COUNT(*) FROM m3_task WHERE id<>{shadow_id}") == "5" and chain_ok()
     note("j) after upgrade: imported shadow task resumed to done, unknown plan retried to done, chains valid")
     print("PASS task book upgrade:", len(checks), "checks")
     sys.exit(0)
@@ -606,7 +641,14 @@ msg = int(db(f"SELECT id FROM owner_message WHERE request_id='{post}'"))
 created_task = owner.create(post, thread, msg, None, "agent-openai", False, True)
 tid = created_task["task_id"]
 assert created_task["state"] == "assigned"
-assert db(f"SELECT title FROM owner_console_task_book WHERE task_id={tid}", "nobody") == "Synthetic owner request: prepare the inventory"
+assert db(f"SELECT title FROM owner_console_task_book WHERE task_id={tid}", "nobody") == f"Task for message {msg}"
+assert db(f"SELECT title_source FROM task WHERE id={tid}") == "automatic"
+assert owner.create(post, thread, msg, None, "agent-openai", False, True) == created_task
+manual = owner.create(uid(), thread, msg, "Synthetic owner request: prepare the inventory")["task_id"]
+assert db(f"SELECT title FROM owner_console_task_book WHERE task_id={manual}", "nobody") == "Synthetic owner request: prepare the inventory"
+assert db(f"SELECT title_source FROM task WHERE id={manual}") == "explicit"
+expect("request_conflict", owner.create, post, thread, msg, f"Task for message {msg}")
+assert owner.create(uid(), thread, msg, "  ")["task_id"] != tid
 fake.seen.clear(); fake.script[tid] = ["delivered"]
 dispatcher.run_once()
 wake = [w for w in fake.seen if w.task_id == tid][0]
@@ -651,6 +693,7 @@ db("INSERT INTO owner_thread(thread_key,owner_id,title) SELECT 'private-fixture'
 private = int(db("SELECT id FROM owner_thread WHERE thread_key='private-fixture'"))
 db(f"INSERT INTO owner_message(thread_id,request_id,body) VALUES({private},UUID(),'SYNTHETIC_PRIVATE_MESSAGE_2')")
 private_msg = int(db("SELECT MAX(id) FROM owner_message"))
+expect("scope_unavailable", owner.create, uid(), private, None, "Independent note", None, False, False)
 expect("scope_unavailable", owner.create, uid(), private, private_msg, None, None, False, False)
 expect("scope_unavailable", owner.create, uid(), thread, private_msg, None, None, False, False)
 for relation in ("task", "task_event", "task_outbox", "owner_message"):
@@ -1008,12 +1051,18 @@ db(SCHEMA)
 assert counts() == before and chain_ok()
 note("reapplying task-book.sql on live data changes nothing")
 db(PENDING_PROJECTION)
+db(PENDING_TITLE)
 db(PENDING_PROJECTION)
+db(PENDING_TITLE)
 assert counts() == before and chain_ok()
 cloud_task = owner.create(uid(), thread, msg, "Synthetic custom heading", "agent-cloud")["task_id"]
 assert_message_metadata(CLOUD, cloud_task)
 assert [r["title"] for r in CLOUD.inbox() if r["task_id"] == cloud_task] == [None]
 expect("scope_unavailable", UNBOUND.read, cloud_task)
+local_only = owner.create(uid(), thread, None, "Owner-selected local task", "agent-openai")["task_id"]
+assert A.read(local_only)["title"] == "Owner-selected local task"
+assert owner_heading(local_only) == "Owner-selected local task"
+assert [r["title"] for r in A.inbox() if r["task_id"] == local_only] == ["Owner-selected local task"]
 standalone = A.create(thread, "Standalone title", "Standalone description", assignee="agent-openai")["task_id"]
 projection = A.read(standalone)
 assert (projection["title"], projection["description"], projection["message_body"]) == ("Standalone title", "Standalone description", None)
