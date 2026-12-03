@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """An optional native HTTPS listener sharing the installed console's handler and owner sessions."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ipaddress
 import hashlib
 import json
@@ -16,6 +16,7 @@ import ssl
 import socket
 import time
 import threading
+import lan_vpn_peer
 
 CONFIG = Path("/etc/redimo-nexus/lan.json")
 RUN = Path("/run/redimo-nexus-lan")
@@ -109,7 +110,7 @@ def credentials(config):
             yield cert, key, fingerprint(pem)
 
 
-def make_server(handler, config, cert, key):
+def make_servers(handler, config, cert, key):
     ip, clients = address_scope(config["address"], config["clients"])
     authority = f"{public_identity(config)}:{PORT}"
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -122,6 +123,15 @@ def make_server(handler, config, cert, key):
                     and self.headers.get_all("Origin") in (None, ["https://" + authority])
                     and not any(k.lower() == "forwarded" or k.lower().startswith("x-forwarded-")
                                 for k in self.headers.keys()))
+
+        def end_headers(self):
+            if getattr(self, "path", None) == "/browser/status" and self.client_address[0] == str(ip):
+                secondary = self.server.secondary
+                if secondary is not None:
+                    proof = lan_vpn_peer.active_proof(secondary.socket, secondary.vpn_policy)
+                    if proof:
+                        self.send_header("X-Nexus-VPN", proof)
+            super().end_headers()
 
         def do_GET(self):
             if self.local_host():
@@ -138,7 +148,8 @@ def make_server(handler, config, cert, key):
         daemon_threads = True
 
         def verify_request(self, request, client_address):
-            return ipaddress.IPv4Address(client_address[0]) in clients
+            peer = ipaddress.IPv4Address(client_address[0])
+            return peer in clients if self.vpn_peer is None else peer == self.vpn_peer
 
         def process_request(self, request, client_address):
             if not self.capacity.acquire(blocking=False):
@@ -175,16 +186,53 @@ def make_server(handler, config, cert, key):
                 self.shutdown_request(request)
                 self.capacity.release()
 
-    server = Server((str(ip), PORT), Handler, bind_and_activate=False)
-    server.capacity = threading.BoundedSemaphore(32)
+    capacity = threading.BoundedSemaphore(32)
+
+    def bind(vpn_peer=None, reuse=False):
+        server = Server((str(ip), PORT), Handler, bind_and_activate=False)
+        server.capacity = capacity
+        server.vpn_peer = vpn_peer[0] if vpn_peer else None
+        server.vpn_policy = vpn_peer
+        server.secondary = None
+        try:
+            if reuse:
+                server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            if vpn_peer:
+                lan_vpn_peer.bind_device(server.socket, vpn_peer[1])
+            server.server_bind()
+            server.server_activate()
+            return server
+        except BaseException:
+            server.server_close()
+            raise
+
     try:
-        # Never bind wildcard or accept cleartext on a fallback port.
-        server.server_bind()
-        server.server_activate()
-    except BaseException:
-        server.server_close()
-        raise
-    return server
+        peer = lan_vpn_peer.read_peer(lan_vpn_peer.POLICY)
+        if peer is not None:
+            primary = bind(reuse=True)
+            try:
+                dedicated = bind(peer, reuse=True)
+            except BaseException:
+                primary.server_close()
+                raise
+            primary.secondary = dedicated
+            return [primary, dedicated]
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        logging.error("Nexus HTTPS VPN listener unavailable; only the configured LAN remains active.")
+    return [bind()]
+
+
+@contextmanager
+def serve(servers):
+    with ExitStack() as cleanup:
+        for server in servers:
+            cleanup.callback(server.server_close)
+        for server in servers:
+            thread = threading.Thread(target=server.serve_forever, name="nexus-https", daemon=True)
+            thread.start()
+            cleanup.callback(thread.join)
+            cleanup.callback(server.shutdown)
+        yield
 
 
 @contextmanager
@@ -195,7 +243,7 @@ def listener(handler, *, enabled):
     try:
         settings = json.loads(CONFIG.read_bytes())
         with credentials(settings) as (cert, key, digest):
-            server = make_server(handler, settings, cert, key)
+            servers = make_servers(handler, settings, cert, key)
         receipt = {"url":"https://" + public_identity(settings) + ":" + str(PORT) + "/",
                    "address":str(settings["address"]), "sha256":digest}
         try:
@@ -203,17 +251,12 @@ def listener(handler, *, enabled):
             staged.write_text(json.dumps(receipt), encoding="ascii")
             staged.replace(RUN / "public.json")
         except OSError:
-            server.server_close()
+            for server in servers:
+                server.server_close()
             raise
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
         logging.error("Nexus LAN HTTPS unavailable. Check the configured interface and TLS material.")
         yield
         return
-    thread = threading.Thread(target=server.serve_forever, name="nexus-https", daemon=True)
-    thread.start()
-    try:
+    with serve(servers):
         yield
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()

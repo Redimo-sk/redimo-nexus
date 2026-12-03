@@ -180,6 +180,11 @@ def render(files):
         'autocomplete="off" autocapitalize="off" spellcheck="false"> '
         '<button class="rd-btn" type="submit">Otvoriť Nexus</button></form>'
         '<p><a href="START.html">Návod pre PC, notebook a VM</a></p>')
+    if "lan-entry.template" in files:
+        template = files["lan-entry.template"].decode()
+        if template.count("<!-- canonical-risk -->") != 1:
+            raise ValueError("Missing or repeated LAN warning")
+        lan_form = template.replace("<!-- canonical-risk -->", paragraphs)
     products["LAN.html"] = shell_page(files, "Prvé pripojenie", lan_form)
     products["guide-studio.css"] = shell_styles(files)
     return products

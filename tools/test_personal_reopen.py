@@ -77,7 +77,7 @@ def prepare(jail,shared,addr):
     (jail/"opt/redimo-nexus/current").symlink_to("/opt/redimo-nexus/releases/"+release.name)
     owner=jail/"var/lib/redimo-nexus-setup";owner.mkdir(parents=True,mode=0o700)
     (owner/"owner").write_text("nxperson\n")
-    for name in ("lan_tls.py","browser_owner.py"):
+    for name in ("lan_tls.py","lan_vpn_peer.py","browser_owner.py"):
         shutil.copyfile(DIST/name,release/name)
     shutil.copyfile(DIST/"lan_tls_setup.py",release/"actual_status.py")
     # Only the test status launcher joins the isolated loopback network. The production

@@ -63,6 +63,9 @@ def run(db, folder):
                 (legacy/name).write_bytes(body)
             (legacy/"SHA256SUMS").write_bytes(raw)
             legacy.chmod(0o755)
+    meta_scenario = multiprocessing.Value("i", 0)
+    exhausted_stamp = multiprocessing.Value("q", 0)
+
     def launch(initial):
         os.setgroups([]);os.setgid(user.pw_gid);os.setuid(user.pw_uid)
         if legacy:
@@ -87,7 +90,36 @@ def run(db, folder):
             if initial:self.pending=(browser_owner.digest(code),browser_owner.elapsed()+120,user.pw_uid)
         sys.argv=["nexus","--mariadb-socket",db,"--owner-socket",str(folder/"owner.sock"),"--port",str(plain_port)]
         with patch.object(lan_tls,"listener",listener),patch.object(lan_tls,"CONFIG",folder/"lan.json"),                 patch.object(lan_tls,"RUN",folder),patch.object(browser_owner.BrowserSessions,"__init__",synthetic):
-            nexus.main()
+            with contextlib.ExitStack() as fixtures:
+                if os.environ.get("NEXUS_META_USAGE_UI") == "1":
+                    import meta_subscription as meta
+                    from types import SimpleNamespace
+                    def limits(*_):
+                        ms = time.time_ns() // 1000000
+                        if meta_scenario.value == 2:
+                            exhausted_stamp.value = ms
+                        elif meta_scenario.value in (4,5):
+                            # Delayed or contradictory positive evidence from the same account.
+                            ms = exhausted_stamp.value - (1 if meta_scenario.value == 4 else 0)
+                        if meta_scenario.value == 3:
+                            ms -= 180000
+                        row = {"asOfMs":ms,"window":{"usedPercent":20,"resetsAtMs":ms+3600000}}
+                        if meta_scenario.value:
+                            row["weekly"] = {"usedPercent":140 if meta_scenario.value==2 else 65,
+                                             "resetsAtMs":ms+86400000}
+                        return row
+                    def plan(prompt):
+                        from manager_bootstrap import is_public_brief
+                        assert is_public_brief(prompt)
+                        with (folder/"meta-calls").open("a") as out:
+                            out.write("called\n")
+                        return "Synthetic public plan"
+                    for obj,key,value in [(meta.muse,"available",lambda:True),
+                            (meta,"begin",lambda:{"ready":True}), (meta,"ready",lambda:True),
+                            (meta,"_home",SimpleNamespace(name=str(folder))), (meta,"_account",True),
+                            (meta,"_allowance_report",limits), (meta,"plan",plan)]:
+                        fixtures.enter_context(patch.object(obj,key,value))
+                nexus.main()
 
     def request(method,path,headers,data):
         conn=http.client.HTTPSConnection("127.0.0.1",tls,context=trust,timeout=6)
@@ -135,6 +167,10 @@ def run(db, folder):
                 code=base64.b32encode(secrets.token_bytes(16)).decode().rstrip("=")
                 restart(True)
                 result={"pid":proc.pid,"code":code}
+            elif os.environ.get("NEXUS_META_USAGE_UI") == "1" and msg.get("command")=="meta_fixture":
+                meta_scenario.value=int(msg["scenario"])
+                path=folder/"meta-calls"
+                result={"calls":len(path.read_text().splitlines()) if path.exists() else 0}
             elif msg.get("command")=="approve":
                 import nexus
                 approve=runpy.run_path(str(Path(nexus.__file__).with_name("approve-first-device.py")))["approve"]

@@ -454,6 +454,12 @@ def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contac
         if "--assets-dir" in sys.argv:
             wait_element("redimo-optics[data-guide-scene=ready]")
             assert evaluate("performance.getEntriesByType('resource').filter(r=>r.responseStatus>=400).map(r=>r.name.split('/').pop()).join()")==""
+        if "--manual-retry" in sys.argv:
+            evaluate("document.querySelector('#lan-entry > summary').click()")
+            evaluate("document.querySelector('input[name=profile]').value="+json.dumps("https://"+ip+":8443/#sha256="+pin)+";document.querySelector('form button').click()")
+            wait_element("#lan-entry[open]")
+            assert evaluate("document.querySelector('[role=alert]').textContent.includes('odtlačok')")
+            assert evaluate("document.querySelector('#lan-profile').value")=="" and evaluate("document.cookie")==""
         evaluate("document.querySelector('input[name=profile]').value="+json.dumps("https://"+ip+":8443/#sha256="+new_pin)+";document.querySelector('form').requestSubmit()")
         wait_element("h1")
         until=time.monotonic()+8

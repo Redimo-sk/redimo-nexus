@@ -139,6 +139,9 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                     CALL readiness_local_report('codex','subscription','chatgpt','CID',@t,1,'ready','official_app',NULL,NULL);
                     COMMIT;""".replace("CID",local_id)
                 local("nobody",packet)
+                # A known UUID from the owner's different provider cannot submit a Muse measurement.
+                assert local("nobody","CALL readiness_meta_window('"+local_id+
+                             "',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),'weekly',20,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)",False).returncode!=0
                 state=local("nobody","SELECT identity_ok,local_manager,authenticated,availability FROM owner_readiness_scope WHERE connection_id='"+local_id+"'").stdout.strip()
                 assert state=="1\t1\t1\tready",state
                 assert local("nobody","CALL readiness_personal_transition('codex',NULL,NULL,NULL)").stdout.strip()=="0"

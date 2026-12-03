@@ -563,5 +563,6 @@
   "Bežný vstup z tejto karty je overený. Dokončením vypneš prvotné prihlásenie heslom.": "Regular access from this tab is verified. Finishing will disable initial password sign-in.",
   "Dokončiť nastavenie prístupu": "Finish access setup",
   "Stav prístupu sa nepodarilo overiť.": "Could not verify access status.",
-  "Úloha": "Task"
+  "Úloha": "Task",
+  "Otvoriť osobnú aplikáciu": "Open personal app"
 }

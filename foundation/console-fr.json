@@ -563,5 +563,6 @@
   "Bežný vstup z tejto karty je overený. Dokončením vypneš prvotné prihlásenie heslom.": "L’accès habituel depuis cet onglet est vérifié. Terminer désactivera la connexion initiale par mot de passe.",
   "Dokončiť nastavenie prístupu": "Terminer la configuration de l’accès",
   "Stav prístupu sa nepodarilo overiť.": "Impossible de vérifier l’état de l’accès.",
-  "Úloha": "Tâche"
+  "Úloha": "Tâche",
+  "Otvoriť osobnú aplikáciu": "Ouvrir l’application personnelle"
 }

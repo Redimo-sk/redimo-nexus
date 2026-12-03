@@ -62,14 +62,14 @@ class Observations(unittest.TestCase):
                 collect("codex","api",**invalid)
 
     def test_only_known_unbilled_signals(self):
-        with patch.object(cli, "read_subscription_windows") as codex, patch.object(meta, "read_subscription_allowance",return_value=123) as allowance:
+        with patch.object(cli, "read_subscription_windows") as codex, patch.object(meta, "read_subscription_allowance",return_value={"observed_at_ms":123000,"windows":[]}) as allowance:
             for provider in ("codex","meta","claude","qwen","grok","mistral","deepseek","kimi","groq","cerebras"):
                 for mode in ("api","subscription"):
                     if mode == "subscription" and provider in ("meta","codex"):continue
                     self.assertEqual(collect(provider,mode)["status"], "unsupported")
             codex.assert_not_called()
             allowance.assert_not_called()
-            self.assertEqual(collect("meta","subscription"), {"binding":None,"status":"observed","source":"meta_allowance","windows":[],"observed_at":123})
+            self.assertEqual(collect("meta","subscription"), {"binding":None,"status":"observed","source":"meta_allowance","windows":[],"observed_at":123,"observed_at_ms":123000})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+<h1><span class="rd-kristal">Pred vstupom do Nexusu</span></h1>
+<!-- canonical-risk -->
+<details id="lan-entry">
+  <summary class="rd-btn">Pokračovať</summary>
+  <h2><span class="rd-kristal">Otvor svoj Nexus</span></h2>
+  <p>Na konzole Ubuntu skopíruj celý verejný spojovací údaj. Má tvar <code>https://IP:8443/#sha256=ODTLAČOK</code>. IP je súkromná IPv4 servera a ODTLAČOK má 64 šestnástkových znakov. Heslo do tohto poľa nezadávaj.</p>
+  <form action="/connect" method="post">
+    <label for="lan-profile">Spojovací údaj zo servera</label>
+    <input id="lan-profile" name="profile" type="text" required maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button class="rd-btn" type="submit">Otvoriť Nexus</button>
+  </form>
+</details>
+<p><a href="START.html">Návod pre PC, notebook a VM</a></p>

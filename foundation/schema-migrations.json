@@ -74,7 +74,7 @@
    "id": "0012",
    "file": "agent-readiness.sql",
    "kind": "baseline",
-   "sha256": "b5347da7492c24947e4d9e102acb086dc87ff3fbc0175e6dede9cbf855a20a8c"
+   "sha256": "b0a860c66c4cdc010a73f79eed4fefd59ecba508cf1f14acd8a373c86c187bad"
   },
   {
    "id": "0013",
@@ -150,6 +150,17 @@
   },
   {
    "id": "0025",
+   "file": "m3-task-recipient-scope.sql",
+   "kind": "expand",
+   "sha256": "78965eec05337321c9be8017d130bc9623c20e76376e16deafd9fed932fc22c2",
+   "rollback": "DROP TRIGGER m3_shadow_recipient_scope restores the previous lease rules; no data changes",
+   "rerunnable": true,
+   "allow": [
+    "blocking trigger"
+   ]
+  },
+  {
+   "id": "0026",
    "file": "schema-register-grants.sql",
    "kind": "expand",
    "sha256": "4dabe2a71cbc73bca31215893905837abab0b5f58ff69cab0bfba20b1dccd3d2",

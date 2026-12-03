@@ -121,6 +121,9 @@ def status():
             peer.sendall(f"GET /browser/status HTTP/1.1\r\nHost: {name}:{lan.PORT}\r\nConnection: close\r\n\r\n".encode("ascii"))
             response = http.client.HTTPResponse(peer)
             response.begin()
+            expected = lan.lan_vpn_peer.read_peer(lan.lan_vpn_peer.POLICY)
+            if response.getheader("X-Nexus-VPN") != lan.lan_vpn_peer.proof(expected):
+                raise ValueError("Aktívny HTTPS vstup nezodpovedá schválenej VPN politike.")
             capability = json.loads(response.read(1024))
             if (response.status != 200 or not isinstance(capability, dict)
                     or capability.get("available") is not True or capability.get("transport") != "https"):
@@ -145,12 +148,24 @@ def main():
     setup.add_argument("--key-ref", help="OpenBao reference for nexus-console:tls:server")
     defaults = sub.add_parser("install-defaults")
     defaults.add_argument("--interface", help="IPv4/prefix")
+    peer = sub.add_parser("vpn-peer", help="Approve one source /32 on an existing native WireGuard interface")
+    peer.add_argument("interface")
+    peer.add_argument("client")
+    sub.add_parser("clear-vpn-peer", help="Remove the additional HTTPS client policy")
     sub.add_parser("status")
     args = parser.parse_args()
     if os.getuid() != 0:
         parser.error("Spusti z dôveryhodnej konzoly správcu.")
     if args.action == "status":
         status()
+    elif args.action == "vpn-peer":
+        config = {"interface": args.interface, "client": args.client}
+        lan.lan_vpn_peer.resolve(config)
+        write_public(lan.lan_vpn_peer.POLICY, (json.dumps(config) + "\n").encode("ascii"))
+        print("Po schválenom reštarte redimo-nexus over HTTPS cez VPN aj z pôvodnej LAN.")
+    elif args.action == "clear-vpn-peer":
+        lan.lan_vpn_peer.POLICY.unlink(missing_ok=True)
+        print("Po schválenom reštarte redimo-nexus over, že doplnkový prístup je zatvorený.")
     elif args.action == "install-defaults":
         install_defaults(args)
     else:

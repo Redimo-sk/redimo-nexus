@@ -140,11 +140,14 @@ kurzor-sklo-akcia.svg
 kurzor-sklo.svg
 l0_catalog.py
 lan-tls.conf
+lan-entry.template
 lan_tls.py
 lan_tls_setup.py
+lan_vpn_peer.py
 link-navigation.js
 local_vault.py
 m3-task-ledger.sql
+m3-task-recipient-scope.sql
 manager-bootstrap.sql
 manager_bootstrap.py
 maria_owner.py

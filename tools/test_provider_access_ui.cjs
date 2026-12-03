@@ -153,6 +153,18 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
           const historical={qwen_account:'subscription',qwen_cloud_intl_standard:'api'};
           assert.equal(await mode.inputValue(),historical[m.id] || m.id);
         }
+        if(key==='claude' && m.id==='claude_personal'){
+          assert.equal(m.billing,'subscription');
+          assert.match(m.label_sk,/Predplatné/);
+          assert.equal(m.nexus_mode,null);
+          const direct=account.getByRole('link',{name:'Otvoriť osobnú aplikáciu'});
+          assert.equal(await direct.getAttribute('href'),'https://claude.ai/code');
+          assert.equal(await direct.getAttribute('target'),'_blank');
+          assert.equal(await direct.getAttribute('rel'),'noopener noreferrer');
+          assert.equal(await account.locator('input[name=credential]').count(),0);
+          assert.equal(await account.getByRole('button',{name:/Prihlásiť/}).count(),0);
+          await account.getByText('bash /opt/redimo-nexus/current/claude-personal.sh',{exact:true}).waitFor();
+        }
         if(!m.nexus_mode){
           await account.getByText('Tento spôsob nepripojí manažéra k úlohám v Nexuse.').waitFor();
           assert.equal(await account.locator('input[name=credential]').count(),0);
