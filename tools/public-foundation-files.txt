@@ -95,6 +95,7 @@ design-catalog.sql
 design_catalog.py
 distribution_archive.py
 first-chat.css
+first-team-plan.sql
 first-chat.js
 first_device.py
 foundation-mariadb.sql
@@ -279,6 +280,7 @@ svetlo-pozadie-tmavy.webp 897f1e67dbbf32badbb808ccd7ca991b8c3dc23667aab9392bc9d7
 svetlo-tien-svetly.webp e2074554ad9c38ff49c563bdef2b40e45b11b140c5d563260a77ba076983423c
 svetlo-tien-tmavy.webp f2424bfb43463f7ad03875af9278c5928f0edbf59219de58f831943b7f2f0f64
 task-book.sql
+task-k1-message-protection.sql
 task_book.py
 task_dispatcher.py
 terminal-appearance.css
