@@ -130,8 +130,9 @@ class Window:
 
 
 class Lease:
-    def __init__(self,owner):
+    def __init__(self,owner,uid=None):
         self.owner=owner
+        self.uid=uid
         self.salt=secrets.token_bytes(32)
         suffix=secrets.token_hex(8)
         self.grant_name="__Host-nxgrant-"+suffix
@@ -159,11 +160,15 @@ class Terminal:
                 if window:
                     window.stop()
                 return
-            self.leases.pop(owner)
-            lease.logout.set()
-            for window in lease.windows.values():
-                window.stop()
-            lease.windows.clear()
+            # A console logout or lost authorization ends every terminal grant and
+            # PAM session of the same Unix owner, including other browser sessions.
+            for other in [e for e in self.leases.values() if e is lease or
+                          (lease.uid is not None and e.uid==lease.uid)]:
+                self.leases.pop(other.owner)
+                other.logout.set()
+                for window in other.windows.values():
+                    window.stop()
+                other.windows.clear()
 
     def validate(self,lease):
         # DB/OS owner and current consent checks can block, especially on outage.
@@ -176,7 +181,7 @@ class Terminal:
                 self.discard(lease.owner)
             return active
 
-    def open(self,owner,purpose=None):
+    def open(self,owner,purpose=None,uid=None):
         proof=secrets.token_urlsafe(32)
         with self.lock:
             now=time.monotonic()
@@ -191,7 +196,7 @@ class Terminal:
         with self.lock:
             if owner not in self.leases and len(self.leases)>=16:
                 raise ValueError("terminal_capacity")
-            lease=self.leases.setdefault(owner,Lease(owner))
+            lease=self.leases.setdefault(owner,Lease(owner,uid))
             if len(lease.windows)>=6 or sum(len(e.windows) for e in self.leases.values())>=16:
                 raise ValueError("terminal_capacity")
             w=Window(proof,time.monotonic(),purpose)
@@ -275,12 +280,43 @@ class Terminal:
         try:
             if purpose and not manager_launcher():
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
-            proof,ident=self.open(owner,"claude_manager" if purpose else None)
+            uid=h.owner_uid()
+            proof,ident=self.open(owner,"claude_manager" if purpose else None,
+                                  uid if type(uid) is int and uid>=0 else None)
         except ValueError:
             return h.respond(429,b"{}")
         return h.respond(200,json.dumps({"entry":origin+"/terminal/enter","proof":proof,"window":ident}).encode())
 
+    def separate(self,h,origin):
+        """Fetch metadata policy of a dedicated terminal socket (same IP, own port).
+
+        Cookies are not isolated by port (RFC 6265, 8.5), so a browser sends the
+        terminal cookies to the console port and vice versa. The terminal accepts
+        no console credential, no cross-site or top-level request. The first
+        navigation and every other protected request have disjoint conditions."""
+        site=h.headers.get_all("Sec-Fetch-Site") or []
+        dest=h.headers.get_all("Sec-Fetch-Dest") or []
+        mode=h.headers.get_all("Sec-Fetch-Mode") or []
+        if ("X-Nexus-Key" in h.headers or len(site)>1 or len(dest)>1 or len(mode)>1
+                or dest==["document"] or site[:1] not in ([],["same-origin"],["same-site"])):
+            return False
+        if h.path=="/terminal/enter":
+            # Only the console page may start it: exact console Origin, same site.
+            return site==["same-site"] and mode in ([],["navigate"]) and dest in ([],["iframe"])
+        if site==["same-site"]:
+            # Only the redirected first navigation into the frame: no Origin, a GET
+            # of the frame document. It never reaches login, WebSocket or assets.
+            return (h.command=="GET" and "Origin" not in h.headers and mode==["navigate"]
+                    and dest==["iframe"] and re.fullmatch(r"/cockpit\+nx[0-9a-f]{16}"+re.escape(FRAME[len(PREFIX):]),h.path) is not None)
+        # Everything else comes from the terminal document itself. A WebSocket
+        # always carries Origin; when present it must be the exact terminal origin.
+        if mode==["websocket"] and h.headers.get_all("Origin")!=[origin]:
+            return False
+        return h.headers.get_all("Origin") in (None,[origin])
+
     def serve(self,h,parent,origin):
+        if getattr(h.server,"nexus_terminal_port",False) is True and not self.separate(h,origin):
+            return h.respond(403,b"{}")
         if h.path=="/terminal/enter":
             if (h.command!="POST" or one(h.headers,"Origin")!=parent or
                     h.headers.get_content_type()!="application/x-www-form-urlencoded" or
