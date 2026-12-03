@@ -291,7 +291,9 @@ def test(db_socket, work):
         proc.join(5)
         previous = token
         _, token = launch(False)
-        api("/onboarding", key=previous, expected=403)
+        # Owner sessions survive a restart only when the socket directory is tmpfs (/run in production).
+        import owner_access
+        api("/onboarding", key=previous, expected=200 if owner_access.tmpfs(work.resolve()) else 403)
         assert api("/state")["onboarding"]
         assert api("/onboarding")["attempts"][0]["status"] == "uncertain"
         assert not api("/provider", {"action": "status", "provider": "meta"})["ready"]
