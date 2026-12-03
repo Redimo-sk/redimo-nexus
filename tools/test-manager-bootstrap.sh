@@ -239,11 +239,6 @@ if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || 
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
     if [[ $2 = first-team-http ]]; then
-        db < foundation/task-book-mcp.sql
-        for unit in task-agent-message-metadata manager-public-pickup claude-terminal-account claude-terminal-resume first-terminal-address first-terminal-address; do
-            db < "tools/pending-migrations/$unit.sql"
-        done
-        db < tools/pending-migrations/thread-primary.sql
         runuser -u nobody -- mariadb --no-defaults --socket="$D/db.sock" nexus -e "CALL owner_first_terminal_scope(1)"
         export NEXUS_TEST_TERMINAL_SIGNALS="$D/terminal-fixture"
         install -d -m 0700 -o nobody "$NEXUS_TEST_TERMINAL_SIGNALS"
