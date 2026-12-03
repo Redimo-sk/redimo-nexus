@@ -49,10 +49,9 @@ and sign in there", and the state from the notice. Observed with Claude Code 2.1
 profile:
 
 - On the first start the application asks for the text style and then shows `Select login
-  method` with three choices: a Claude account with a subscription (individual, Team or
-  Enterprise), an Anthropic Console account, or a third-party platform. The owner chooses the
-  Claude account with a subscription; Nexus offers no other sign-in for Claude. In a profile that is
-  already set up the owner types `/login`.
+  method`. The owner chooses the Claude account with a subscription (individual, Team or
+  Enterprise). This is the only sign-in Nexus supports for Claude. In a profile that is already set
+  up the owner types `/login`.
 - The sign-in itself prints `Opening browser to sign in…`, a link on `claude.ai` to open in a
   browser on any device, and the prompt `Paste code here if prompted >`. The code goes into
   that prompt of the application, never into Nexus.
