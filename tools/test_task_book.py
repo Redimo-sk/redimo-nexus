@@ -652,6 +652,8 @@ assert db(f"SELECT title_source FROM task WHERE id={manual}") == "explicit"
 expect("request_conflict", owner.create, post, thread, msg, f"Task for message {msg}")
 # A blank title is an automatic task: a new request id would found a second set for the message.
 expect("request_conflict", owner.create, uid(), thread, msg, "  ")
+# Without a message a title of only blanks names nothing: a request error, not a NOT NULL failure.
+expect("invalid_request", owner.create, uid(), thread, None, "   ")
 fake.seen.clear(); fake.script[tid] = ["delivered"]
 dispatcher.run_once()
 wake = [w for w in fake.seen if w.task_id == tid][0]
@@ -1186,6 +1188,33 @@ note("reapplying task-book.sql on live data changes nothing")
 db(K1_PROTECTION)
 db(K1_PROTECTION)
 assert counts() == before and chain_ok()
+# Replay order: every rerunnable unit again in manifest order (0031 before 0033) keeps the
+# marker out of agent output. A unit after 0033 must not redefine the agent projections.
+import json  # noqa: E402
+manifest_units = json.loads((ROOT / "foundation/schema-migrations.json").read_text())["units"]
+protection = [u["file"] for u in manifest_units].index("task-k1-message-protection.sql")
+for unit in manifest_units[protection + 1:]:
+    text = (ROOT / "foundation" / unit["file"]).read_text()
+    assert not re.search(r"(?i)procedure\s+(?:nexus\.)?`?(agent_task_inbox|agent_task_read|owner_task_create)\b", text), unit["file"]
+probe = owner.create(uid(), thread, m_msg, f"Synthetic probe {marker}", "agent-openai")["task_id"]
+before = counts()
+outputs.clear()
+db(SCHEMA)                                       # unit 0031 alone, after 0033: an order property, recorded
+RA.inbox(); RA.read(probe)
+note(f"order: unit 0031 alone after 0033 {'returns' if marker in repr(outputs) else 'keeps out'} the owner title in agent output")
+replayed = [u["id"] for u in manifest_units if u.get("rerunnable")]
+for unit in manifest_units:
+    if unit.get("rerunnable"):
+        db((ROOT / "foundation" / unit["file"]).read_text())
+assert counts() == before and chain_ok()
+outputs.clear()
+assert [r["title"] for r in RA.inbox() if r["task_id"] == probe] == [None]
+for t in (probe, auto, labelled):
+    RA.read(t)
+assert marker not in repr(outputs)
+assert_message_metadata(A, probe)
+note(f"replaying the rerunnable units {' '.join(replayed)} in manifest order keeps the marker hidden; "
+     f"no unit after {manifest_units[protection]['id']} redefines the agent projections")
 cloud_task = owner.create(uid(), thread, msg, "Synthetic custom heading", "agent-cloud")["task_id"]
 assert_message_metadata(CLOUD, cloud_task)
 assert [r["title"] for r in CLOUD.inbox() if r["task_id"] == cloud_task] == [None]
