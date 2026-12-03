@@ -111,6 +111,41 @@ def state(db):
     message_uploads.attach_metadata(result["message"],rows)
     return result
 
+def prepare_manager_reports(directory):
+    """Prepare the personal notices under the directory provisioned by systemd."""
+    import stat
+    from owner_access import tmpfs
+    uid, gid = os.geteuid(), os.getegid()
+    if uid == 0:
+        raise PermissionError("manager status requires the console service account")
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    root = os.open(directory, flags)
+    try:
+        opened = Path(os.readlink(f'/proc/self/fd/{root}'))
+        parent = os.fstat(root)
+        if (not tmpfs(opened) or (parent.st_uid, parent.st_gid) != (uid, gid)
+                or stat.S_IMODE(parent.st_mode) != 0o750):
+            raise PermissionError("unsafe manager status runtime")
+        try:
+            os.mkdir('manager-status', 0o700, dir_fd=root)
+            created = True
+        except FileExistsError:
+            created = False
+        child = os.open('manager-status', flags, dir_fd=root)
+        try:
+            info = os.fstat(child)
+            if info.st_dev != parent.st_dev or (info.st_uid, info.st_gid) != (uid, gid):
+                raise PermissionError("unexpected manager status directory owner or device")
+            if created:
+                os.fchmod(child, 0o1730)
+            elif stat.S_IMODE(info.st_mode) != 0o1730:
+                raise PermissionError("unexpected manager status directory permissions")
+        finally:
+            os.close(child)
+    finally:
+        os.close(root)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path.home()/".local/share/nexus-foundation")
@@ -125,6 +160,8 @@ def main():
     dictation = Dictation()
     access = None
     os.umask(0o077)
+    if args.owner_socket == Path('/run/redimo-nexus/owner.sock'):
+        prepare_manager_reports(args.owner_socket.parent)
     store = OwnerStore(args.mariadb_socket) if args.mariadb_socket else None
     onboarding = None
     if store and args.owner_socket:
