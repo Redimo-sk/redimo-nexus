@@ -50,6 +50,12 @@ start_private_db() {
 start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
+if [[ $2 = task-book || $2 = task-book-upgrade || $2 = k1-schema-transition ]]; then
+    # Install the predecessor's 32 immutable units to exercise real historical data.
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));m["units"]=m["units"][:32];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+    cp -a "$D/pkg" "$D/registered-task-book-release"
+fi
 if [[ $2 = task-book-upgrade ]]; then
     # A registered installation of the release before the recipient contract and the task book;
     # tools/test_task_book.py adds historical data, then upgrades it to this manifest.
@@ -85,9 +91,18 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
+if [[ $2 = k1-schema-transition ]]; then
+    python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" apply
+    db -e 'SHUTDOWN'
+    wait "$pid"; pid=
+    start_private_db "$D/data"
+    python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" verify
+    python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
+    exit 0
+fi
 if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
-    db < tools/pending-migrations/first-team-plan.sql
-    db < tools/pending-migrations/first-team-plan.sql
+    db < foundation/first-team-plan.sql
+    db < foundation/first-team-plan.sql
     if [[ $2 = first-team-plan ]]; then
         python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
         exit 0

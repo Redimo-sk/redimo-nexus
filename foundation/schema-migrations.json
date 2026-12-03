@@ -214,6 +214,26 @@
    "sha256": "81fcf7e9231dc955e6e40821fddafa664ceb719484eae6ae1e8e3ca9a20ec7c2",
    "rollback": "Preserve explicit project membership and connection revocation. An older console cannot edit these assignments.",
    "rerunnable": true
+  },
+  {
+   "id": "0033",
+   "file": "task-k1-message-protection.sql",
+   "kind": "contract",
+   "sha256": "ee390749fc6e3bd9615353d1a591078f43cf2ec3690dd7293a57d28902c22cd0",
+   "rollback": "Keep restricted agent projections, title provenance and request identity checks. Replay the unit only with all task writers stopped.",
+   "rerunnable": true,
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0034",
+   "file": "first-team-plan.sql",
+   "kind": "expand",
+   "sha256": "bb7ac2aff92ef77673d9413bef3e6b71729a60ac1900a3e5c9f9e3ec708de81d",
+   "rollback": "Retain prepared team graphs and their recipient guard. Older consoles cannot submit or view local team preparation.",
+   "rerunnable": true,
+   "allow": [
+    "blocking trigger"
+   ]
   }
  ]
 }
