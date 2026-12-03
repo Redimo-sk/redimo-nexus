@@ -538,7 +538,7 @@ function createOwnerTerminal(session){
       }
       const terminal=new URL(state.origin);
       if(terminal.protocol!=='https:' || terminal.origin!==state.origin || terminal.origin===location.origin ||
-         location.protocol!=='https:' || terminal.port!==location.port)throw Error('terminal origin');
+         location.protocol!=='https:' || (terminal.port!==location.port && terminal.hostname!==location.hostname))throw Error('terminal origin');
       const result=await queueTerminal(()=>{
         if(!live() || !unlocked())return null;
         issued=true;
