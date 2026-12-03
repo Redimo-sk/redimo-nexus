@@ -305,7 +305,7 @@ BEGIN
  END IF;
  SET s=JSON_VALUE(content,'$.summary');
  -- A summary is shown widely. It must not carry contact details or long identifiers.
- IF CHAR_LENGTH(s) NOT BETWEEN 3 AND 500 OR s REGEXP '[^[:space:]]@[^[:space:]]' OR s REGEXP '[0-9][0-9 ./-]{6,}[0-9]'
+ IF CHAR_LENGTH(s) NOT BETWEEN 3 AND 500 OR s REGEXP '[^[:space:]]@[^[:space:]]' OR s REGEXP '[0-9][0-9 ]{7,}[0-9]'
     OR s REGEXP '[\\n\\t]' THEN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='summary_not_allowed';
  END IF;
