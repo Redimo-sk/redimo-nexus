@@ -1245,10 +1245,12 @@ BEGIN
      IF (SELECT state FROM task WHERE id=tid) IN ('waiting_human','waiting_limit') THEN
        CALL task_move(tid,'ready','resumed','owner','owner',NULL,rkey,NULL,ev);
      END IF;
-     UPDATE task SET assigned_agent_id=aid,attempt_no=attempt_no+1 WHERE id=tid;
+     -- The console delivers this brief itself, so the assignment queues no wake.
+     UPDATE task SET assigned_agent_id=NULL,attempt_no=attempt_no+1 WHERE id=tid;
      INSERT INTO task_assignment(task_id,attempt_no,agent_id,assigned_at,reason_json)
        SELECT id,attempt_no,aid,task_now(),CONCAT('{"provider_id":',provider_ref,'}') FROM task WHERE id=tid;
      CALL task_move(tid,'assigned','assigned','core','owner',aid,rkey,CONCAT('{"provider_id":',provider_ref,'}'),ev);
+     UPDATE task SET assigned_agent_id=aid WHERE id=tid;
      UPDATE task SET lease_epoch=lease_epoch+1,lease_session=rid,lease_login=runtime,heartbeat_at=task_now(),
        lease_expires_at=task_now()+INTERVAL 15 MINUTE,author_model_family=IF(aid IS NULL,NULL,task_agent_family(aid)) WHERE id=tid;
      UPDATE task_assignment a JOIN task t ON t.id=a.task_id SET a.lease_epoch=t.lease_epoch,a.login_name=runtime,a.session_id=rid,
