@@ -11,6 +11,7 @@ param(
     [string]$HostFingerprint,
     [switch]$NoBrowser,
     [Parameter(ParameterSetName='Install')][switch]$WithoutClaude,
+    [Parameter(ParameterSetName='Install')][switch]$WithTerminal,
     [switch]$CheckRoute,
     [switch]$Personal,
     [switch]$Graphical,
@@ -41,7 +42,10 @@ $options=@('-4','-o','StrictHostKeyChecking=yes','-o','UpdateHostKeys=no',
     '-o','PermitLocalCommand=no','-o','ControlMaster=no','-o','ControlPath=none','-o','ProxyCommand=none',
     '-o','ProxyJump=none','-o','ConnectTimeout=12')
 if ($SshConfig) {$options+=@('-F',(Get-Item -LiteralPath $SshConfig).FullName)}
-$componentArg=if ($WithoutClaude) {' --without-claude'} else {''}
+$components=@()
+if ($WithoutClaude) {$components+='--without-claude'}
+if ($WithTerminal) {$components+='--with-terminal'}
+$componentArg=if ($components.Count) {' '+($components -join ' ')} else {''}
 if ($Graphical -and (!$Personal -or $CheckOnly)) {throw 'SSH_PERSONAL_MODE'}
 if ($Reopen -and !$Personal) {throw 'SSH_REOPEN_OWNER'}
 if ($Personal) {

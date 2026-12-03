@@ -80,6 +80,11 @@ def configure(args):
     config = {"address":str(ip), "clients":str(clients), "mode":"temporary"}
     if args.hostname:
         config["hostname"] = lan.hostname(args.hostname)
+    alternate=getattr(args,"terminal_host",None)
+    if alternate:
+        if not args.cert or alternate==lan.public_identity(config):
+            raise ValueError("Terminál vyžaduje odlišné meno alebo IP toho istého servera a dôveryhodný certifikát.")
+        config["terminal_host"]=str(ip) if alternate==str(ip) else lan.hostname(alternate)
     if bool(args.cert) != bool(args.key_ref):
         raise ValueError("Zadaj verejný reťazec aj odkaz na kľúč v trezore.")
     if args.cert:
@@ -94,6 +99,8 @@ def configure(args):
         if len(pem) > 131072 or not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+", pem):
             raise ValueError("Zadaj iba verejný PEM reťazec certifikátov.")
         lan.fingerprint(pem)
+        if alternate and not lan.terminal_identity(dict(config,mode="vault"),args.cert):
+            raise ValueError("Terminál vyžaduje presný SAN a DNS smerujúce na túto jedinú IPv4.")
         # A content-addressed public chain keeps reconfiguration atomic.
         name = "lan-" + hashlib.sha256(pem).hexdigest() + ".pem"
         write_public(lan.CONFIG.with_name(name), pem)
@@ -144,6 +151,7 @@ def main():
     setup.add_argument("address")
     setup.add_argument("clients", help="Approved local IPv4 subnet (CIDR)")
     setup.add_argument("--hostname")
+    setup.add_argument("--terminal-host", help="Distinct terminal DNS name or the same server IPv4, covered by the certificate")
     setup.add_argument("--cert", type=Path, help="Public PEM chain")
     setup.add_argument("--key-ref", help="OpenBao reference for nexus-console:tls:server")
     defaults = sub.add_parser("install-defaults")

@@ -135,7 +135,7 @@ finally:
             Write-Host '2. Osobné prihlásenie SSH a potvrdenie sudo na Ubuntu'
             if ($Graphical) {
                 $installArgs=@($remote,$Sha256,$Owner,$encoded)
-                if ($WithoutClaude) {$installArgs+='--without-claude'}
+                $installArgs+=@($components)
                 Invoke-NexusGraphicalSudo 'install' $installArgs
             } else {
                 Invoke-NexusNativeTerminal $ssh (@($options)+@('-tt',$destination,"/usr/bin/sudo -- $command $remote $Sha256 $Owner$componentArg"))

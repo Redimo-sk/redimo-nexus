@@ -25,6 +25,7 @@ fi
 lan_mode=auto
 lan_interface=
 dictation=0
+with_terminal=0
 with_claude=1
 claude_flags=(--defer-temporary-download)
 with_meta=0
@@ -41,6 +42,7 @@ for option in "$@"; do
         --local-only) [[ $lan_mode = auto ]] || exit 2; lan_mode=off ;;
         --lan=*) [[ $lan_mode = auto && -n ${option#*=} ]] || exit 2; lan_mode=explicit; lan_interface=${option#*=} ;;
         --with-dictation) dictation=1 ;;
+        --with-terminal) with_terminal=1 ;;
         --with-claude) with_claude=1; claude_flags=() ;;
         --without-claude) with_claude=0 ;;
         --with-meta) with_meta=1 ;;
@@ -55,13 +57,17 @@ for option in "$@"; do
             chat=${option#--with-}
             [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation."
+        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation, --with-terminal."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
            exit 2 ;;
     esac
 done
+if [[ $with_terminal = 1 && $lan_mode = off ]]; then
+    echo "Terminál v rozhovore potrebuje súkromné HTTPS pripojenie k Nexusu." >&2
+    exit 2
+fi
 [[ $EUID = 0 && -n $owner && $owner =~ ^[a-z_][a-z0-9_-]{0,30}$ && $(id -u -- "$owner") -ge $(awk '$1=="UID_MIN"{print $2; exit}' /etc/login.defs) && $(id -un -- "$owner") = "$owner" ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
 base=/opt/redimo-nexus
 state=/var/lib/redimo-nexus-setup
@@ -123,6 +129,7 @@ for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qw
     [[ -d $directory ]] || install -d -o root -g root -m 0755 "$directory"
     [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
 done
+if [[ $with_terminal = 1 ]]; then bash "$target/install-cockpit-terminal.sh"; fi
 bash "$target/install-vault.sh"
 bash "$target/install-codex.sh" --defer-temporary-download
 if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh" "${claude_flags[@]}"; fi

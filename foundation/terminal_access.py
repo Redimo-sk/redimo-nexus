@@ -1,0 +1,471 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""An expiring, session-bound front door for the local Ubuntu Cockpit terminal."""
+import base64
+import gzip
+import hashlib
+import hmac
+import http.client
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import socket
+import stat
+import threading
+import time
+
+SOCKET = Path("/run/redimo-nexus-cockpit.sock")
+ASSETS = Path("/usr/share/cockpit")
+RELEASE = Path(__file__).resolve().parent
+PREFIX = "/cockpit+nexus"
+FRAME = PREFIX + "/@localhost/system/terminal.html"
+LOGIN = PREFIX + "/login"
+WS = PREFIX + "/socket"
+COCKPIT_COOKIE = "cockpit+nexus"
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+ASSET = {
+    PREFIX+"/@localhost/system/terminal.js": ("systemd/terminal.js.gz","text/javascript"),
+    PREFIX+"/@localhost/system/terminal.css": ("systemd/terminal.css.gz","text/css"),
+    PREFIX+"/@localhost/base1/cockpit.js": ("base1/cockpit.js.gz","text/javascript"),
+    "/cockpit/static/login.js": ("static/login.js","text/javascript"),
+    "/cockpit/static/login.css": ("static/login.css","text/css"),
+}
+def sha(value):
+    return hashlib.sha256(value.encode("ascii")).digest()
+
+def one(headers,name):
+    values=headers.get_all(name, [])
+    return values[0] if len(values)==1 else ""
+
+def secure_file(name,root=None):
+    target=(ASSETS if root is None else root)/name
+    for part in (target,*target.parents):
+        s=part.lstat()
+        if s.st_uid or s.st_mode & 0o022 or stat.S_ISLNK(s.st_mode):
+            raise OSError("Untrusted package path")
+    if not target.is_file() or target.stat().st_size>8*1024*1024:
+        raise OSError("Invalid package asset")
+    payload=target.read_bytes()
+    return gzip.decompress(payload) if name.endswith(".gz") else payload
+
+def installed():
+    try:
+        meta=SOCKET.lstat()
+        return (importlib.util.find_spec("wsproto") is not None and stat.S_ISSOCK(meta.st_mode) and meta.st_uid==os.geteuid()
+                and stat.S_IMODE(meta.st_mode)==0o600 and (ASSETS/"systemd/terminal.html").is_file())
+    except OSError:
+        return False
+
+def cookies(headers):
+    result={}
+    for chunk in one(headers,"Cookie").split(";"):
+        key,sep,value=chunk.strip().partition("=")
+        if sep and re.fullmatch(r"__Host-nx(?:grant|pam)-[0-9a-f]{16}",key):
+            if key in result or len(value)>2048 or not re.fullmatch(r"[a-zA-Z0-9_+=/.-]+",value):
+                return {}
+            result[key]=value
+    return result
+
+class Window:
+    def __init__(self,proof,now):
+        self.id=secrets.token_hex(8)
+        self.proof=sha(proof)
+        self.enter_until=now+60
+        self.stream=None
+        self.stopped=threading.Event()
+
+    def stop(self):
+        self.stopped.set()
+
+
+class Lease:
+    def __init__(self,owner):
+        self.owner=owner
+        self.salt=secrets.token_bytes(32)
+        suffix=secrets.token_hex(8)
+        self.grant_name="__Host-nxgrant-"+suffix
+        self.pam_name="__Host-nxpam-"+suffix
+        self.cookie=None
+        self.pam=None
+        self.windows={}
+        self.logout=threading.Event()
+
+
+class Terminal:
+    def __init__(self, authorized):
+        self.authorized=authorized
+        self.lock=threading.RLock()
+        self.leases={}
+        self.seed=secrets.token_bytes(32)
+
+    def discard(self, owner, ident=None):
+        with self.lock:
+            lease=self.leases.get(owner)
+            if not lease:
+                return
+            if ident is not None:
+                window=lease.windows.pop(ident,None)
+                if window:
+                    window.stop()
+                return
+            self.leases.pop(owner)
+            lease.logout.set()
+            for window in lease.windows.values():
+                window.stop()
+            lease.windows.clear()
+
+    def validate(self,lease):
+        # DB/OS owner and current consent checks can block, especially on outage.
+        # Neither the registry lock nor another owner's shell waits on those checks.
+        active=self.authorized(lease.owner)
+        with self.lock:
+            if self.leases.get(lease.owner) is not lease:
+                return False
+            if not active:
+                self.discard(lease.owner)
+            return active
+
+    def open(self,owner):
+        proof=secrets.token_urlsafe(32)
+        with self.lock:
+            now=time.monotonic()
+            for existing in self.leases.values():
+                for ident,w in list(existing.windows.items()):
+                    if w.proof and w.enter_until<=now:
+                        self.discard(existing.owner,ident)
+            at_capacity=(len(self.leases)>=16 or sum(len(e.windows) for e in self.leases.values())>=16)
+            stale=list(self.leases.values()) if at_capacity else []
+        for existing in stale:
+            self.validate(existing)
+        with self.lock:
+            if owner not in self.leases and len(self.leases)>=16:
+                raise ValueError("terminal_capacity")
+            lease=self.leases.setdefault(owner,Lease(owner))
+            if len(lease.windows)>=6 or sum(len(e.windows) for e in self.leases.values())>=16:
+                raise ValueError("terminal_capacity")
+            w=Window(proof,time.monotonic())
+            lease.windows[w.id]=w
+            return proof,w.id
+
+    def enter(self,proof):
+        if not TOKEN.fullmatch(proof):
+            return None
+        match=sha(proof)
+        with self.lock:
+            entry=next(((lease,w) for lease in self.leases.values()
+                       for w in lease.windows.values() if w.proof==match),None)
+            if not entry:
+                return None
+            lease,w=entry
+            w.proof=None
+        if not self.validate(lease):
+            return None
+        with self.lock:
+            if (self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w
+                    or time.monotonic()>=w.enter_until):
+                self.discard(lease.owner,w.id)
+                return None
+            token=base64.urlsafe_b64encode(hmac.digest(self.seed,lease.owner+lease.salt,"sha256")).decode().rstrip("=")
+            lease.cookie=sha(token)
+            return token,w.id,lease
+
+    def lookup(self,jar,ident=None):
+        with self.lock:
+            candidates=[e for e in self.leases.values() if ident is None or ident in e.windows]
+        for lease in candidates:
+            token=jar.get(lease.grant_name,"")
+            if TOKEN.fullmatch(token) and sha(token)==lease.cookie and self.validate(lease):
+                return lease
+        return None
+
+    def control(self,h):
+        path=h.path
+        origin=getattr(h.server,"terminal_origin",None)
+        available=bool(origin and installed())
+        if path=="/terminal/status" and h.command=="GET":
+            value={"available":available}
+            if available:
+                value["origin"]=origin
+            else:
+                value["reason"]="terminal_origin_unavailable" if not origin else "cockpit_unavailable"
+            return h.respond(200,json.dumps(value).encode())
+        if h.command!="POST" or path not in ("/terminal/open","/terminal/close"):
+            return h.respond(404,b"{}")
+        if (one(h.headers,"Origin")!="https://"+one(h.headers,"Host") or
+                h.headers.get_content_type()!="application/json" or "Transfer-Encoding" in h.headers):
+            return h.respond(403,b"{}")
+        size=one(h.headers,"Content-Length")
+        if not size.isdecimal() or not 1<=int(size)<=32:
+            return h.respond(400,b"{}")
+        try:
+            data=json.loads(h.rfile.read(int(size)))
+            if data!={} and (path!="/terminal/close" or not isinstance(data,dict)
+                    or set(data)!={"window"} or not isinstance(data["window"],str)
+                    or not re.fullmatch(r"[a-f0-9]{16}",data["window"])):
+                raise ValueError()
+        except (ValueError,UnicodeError):
+            return h.respond(400,b"{}")
+        owner=sha(one(h.headers,"X-Nexus-Key"))
+        if path=="/terminal/close":
+            self.discard(owner,data.get("window"))
+            return h.respond(200,b"{}")
+        if not available:
+            return h.respond(503,b'{"error":"cockpit_unavailable"}')
+        try:
+            proof,ident=self.open(owner)
+        except ValueError:
+            return h.respond(429,b"{}")
+        return h.respond(200,json.dumps({"entry":origin+"/terminal/enter","proof":proof,"window":ident}).encode())
+
+    def serve(self,h,parent,origin):
+        if h.path=="/terminal/enter":
+            if (h.command!="POST" or one(h.headers,"Origin")!=parent or
+                    h.headers.get_content_type()!="application/x-www-form-urlencoded" or
+                    "Transfer-Encoding" in h.headers or one(h.headers,"Content-Length")!="49"):
+                return h.respond(403,b"{}")
+            data=h.rfile.read(49)
+            if not re.fullmatch(rb"proof=[A-Za-z0-9_-]{43}",data):
+                return h.respond(400,b"{}")
+            entry=self.enter(data[6:].decode("ascii"))
+            if not entry:
+                return h.respond(403,b"{}")
+            token,ident,lease=entry
+            h.send_response(303)
+            h.send_header("Location",FRAME.replace(PREFIX,"/cockpit+nx"+ident,1))
+            h.send_header("Set-Cookie",f"{lease.grant_name}={token}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned")
+            h.send_header("Cache-Control","no-store")
+            h.send_header("Referrer-Policy","no-referrer")
+            h.send_header("Content-Length","0")
+            h.end_headers()
+            return
+        if h.command!="GET" or h.headers.get_all("Origin") not in (None,[origin]):
+            return h.respond(403,b"{}")
+        jar=cookies(h.headers)
+        path=h.path
+        route=re.fullmatch(r"/cockpit\+nx([0-9a-f]{16})(/[^?#]*)",path)
+        if path.startswith("/cockpit+") and not route:
+            return h.respond(404,b"{}")
+        lease=self.lookup(jar,route[1] if route else None)
+        if not lease:
+            return h.respond(403,b"{}")
+        pam=jar.get(lease.pam_name,"")
+        with self.lock:
+            approved=bool(pam and sha(pam)==lease.pam)
+        w=None
+        if route:
+            with self.lock:
+                w=lease.windows.get(route[1])
+                if not w or w.proof:
+                    return h.respond(403,b"{}")
+            path=PREFIX+route[2]
+        if path==LOGIN:
+            return self.login(h,lease,pam if approved else "")
+        if path==WS and approved:
+            return self.websocket(h,lease,w,pam,origin)
+        try:
+            if path in ("/terminal/appearance.css","/terminal/appearance.js"):
+                name="terminal-appearance."+path.rsplit(".",1)[1]
+                return self.asset(h,secure_file(name,RELEASE),
+                                  "text/css" if name.endswith(".css") else "text/javascript",parent,origin)
+            if path==FRAME:
+                name="systemd/terminal.html" if approved else "static/login.html"
+                body=secure_file(name)
+                if not approved:
+                    # Only fixed environment fields used by the distribution's login.js.
+                    body=body.replace(b'<meta insert="dynamic_content_here" />',
+                      b'<base href="/"><script>window.environment={"page":{"title":"Cockpit","connect":false,"require_host":false},"hostname":"localhost"};</script>')
+                theme=(f'<meta name="nexus-parent-origin" content="{parent}">'
+                       '<link rel="stylesheet" href="/terminal/appearance.css">'
+                       '<script defer src="/terminal/appearance.js"></script>')
+                body=body.replace(b"</head>",theme.encode("ascii")+b"</head>",1)
+                return self.asset(h,body,"text/html",parent,origin)
+            if path in ASSET:
+                name,mime=ASSET[path]
+                return self.asset(h,secure_file(name),mime,parent,origin)
+            if path in (PREFIX+"/@localhost/base1/po.js",PREFIX+"/@localhost/system/po.js"):
+                return self.asset(h,b"","text/javascript",parent,origin)
+            if path=="/cockpit/static/branding.css":
+                return self.asset(h,b"","text/css",parent,origin)
+            match=re.fullmatch(r"/cockpit(?:\+nexus)?/static/fonts/(RedHat(?:Text|Mono|Display)-(?:Bold|Black|Medium|Regular|Italic|BoldItalic|BlackItalic|MediumItalic)\.woff2)",path)
+            if match:
+                return self.asset(h,secure_file("static/fonts/"+match[1]),"font/woff2",parent,origin)
+        except (OSError,ValueError):
+            return h.respond(503,b"{}")
+        return h.respond(404,b"{}")
+
+    def asset(self,h,body,mime,parent,origin):
+        h.send_response(200)
+        h.send_header("Content-Type",mime)
+        h.send_header("Content-Length",str(len(body)))
+        h.send_header("Cache-Control","no-store")
+        h.send_header("X-Content-Type-Options","nosniff")
+        h.send_header("Referrer-Policy","no-referrer")
+        # Host package only, never HTTP content from a user's Cockpit packages.
+        ws="wss://"+origin.split("://",1)[1]
+        h.send_header("Content-Security-Policy",f"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' {ws}; frame-ancestors {parent}; base-uri 'self'; form-action 'none'; object-src 'none'")
+        h.end_headers()
+        h.wfile.write(body)
+
+    def login(self,h,lease,pam):
+        auth=one(h.headers,"Authorization")
+        if len(auth)>4096 or (auth and not auth.startswith(("Basic ","X-Conversation "))):
+            return h.respond(403,b"{}")
+        headers={"Host":"localhost","Origin":"http://localhost","X-Superuser":"none"}
+        if auth:
+            headers["Authorization"]=auth
+        if pam:
+            headers["Cookie"]=COCKPIT_COOKIE+"="+pam
+        try:
+            with socket.socket(socket.AF_UNIX) as upstream:
+                upstream.settimeout(15)
+                upstream.connect(str(SOCKET))
+                conn=http.client.HTTPConnection("localhost")
+                conn.sock=upstream
+                conn.request("GET",LOGIN,headers=headers)
+                response=conn.getresponse()
+                if response.status not in (200,401,403):
+                    return h.respond(502,b"{}")
+                body=response.read(32769)
+                if len(body)>32768:
+                    return h.respond(502,b"{}")
+                issued=None
+                for item in response.headers.get_all("Set-Cookie",[]):
+                    first=item.split(";",1)[0]
+                    if first.startswith(COCKPIT_COOKIE+"="):
+                        issued=first.split("=",1)[1]
+                if issued and not re.fullmatch(r"[a-zA-Z0-9_+=/.-]{1,2048}",issued):
+                    return h.respond(502,b"{}")
+                with self.lock:
+                    if self.leases.get(lease.owner) is not lease:
+                        return h.respond(403,b"{}")
+                    if issued and response.status==200:
+                        lease.pam=sha(issued)
+                h.send_response(response.status)
+                if issued and response.status==200:
+                    h.send_header("Set-Cookie",f"{lease.pam_name}={issued}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned")
+                challenge=response.headers.get("WWW-Authenticate","")
+                if challenge.lower().startswith("x-conversation "):
+                    h.send_header("WWW-Authenticate",challenge)
+                h.send_header("Cache-Control","no-store")
+                h.send_header("Content-Type","application/json")
+                h.send_header("X-Content-Type-Options","nosniff")
+                h.send_header("Content-Length",str(len(body)))
+                h.end_headers()
+                h.wfile.write(body)
+        except (OSError,http.client.HTTPException):
+            return h.respond(502,b"{}")
+
+    def websocket(self,h,lease,w,pam,origin):
+        key=one(h.headers,"Sec-WebSocket-Key")
+        if (one(h.headers,"Origin")!=origin or one(h.headers,"Upgrade").lower()!="websocket"
+                or "upgrade" not in [v.strip().lower() for v in one(h.headers,"Connection").split(",")]
+                or one(h.headers,"Sec-WebSocket-Version")!="13" or
+                one(h.headers,"Sec-WebSocket-Protocol")!="cockpit1" or not re.fullmatch(r"[A-Za-z0-9+/]{22}==",key)):
+            return h.respond(403,b"{}")
+        with socket.socket(socket.AF_UNIX) as remote:
+            remote.settimeout(3)
+            try:
+                remote.connect(str(SOCKET))
+                request=(f"GET {WS} HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\n"
+                         f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Protocol: cockpit1\r\nCookie: {COCKPIT_COOKIE}={pam}\r\n\r\n")
+                remote.sendall(request.encode("ascii"))
+                head=b""
+                while b"\r\n\r\n" not in head and len(head)<8192:
+                    chunk=remote.recv(1024)
+                    if not chunk:
+                        break
+                    head+=chunk
+                headers,sep,initial=head.partition(b"\r\n\r\n")
+                expected=base64.b64encode(hashlib.sha1((key+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+                fields=headers.split(b"\r\n")
+                values={k.lower():v.strip() for k,v in (line.split(b":",1) for line in fields[1:] if b":" in line)}
+                if (not sep or not fields[0].startswith(b"HTTP/1.1 101 ") or values.get(b"sec-websocket-accept")!=expected
+                        or values.get(b"sec-websocket-protocol")!=b"cockpit1"):
+                    return h.respond(502,b"{}")
+                with self.lock:
+                    if self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w or w.stream:
+                        return h.respond(409,b"{}")
+                    w.stream=remote
+                # The outer console uses HTTP/1.0 and close for ordinary pages.
+                # A WebSocket upgrade has an HTTP/1.1 response line.
+                h.protocol_version="HTTP/1.1"
+                h.send_response_only(101,"Switching Protocols")
+                h.send_header("Connection","Upgrade")
+                h.send_header("Upgrade","websocket")
+                h.send_header("Sec-WebSocket-Accept",expected.decode("ascii"))
+                h.send_header("Sec-WebSocket-Protocol","cockpit1")
+                h.end_headers()
+                pump(h,remote,w,lambda:self.validate(lease),lease.logout,initial)
+            except OSError:
+                return
+            finally:
+                with self.lock:
+                    if w.stream is remote:
+                        w.stream=None
+                h.close_connection=True
+
+
+def pump(h,remote,window,authorized,logout,initial):
+    """Bridge only the negotiated cockpit1 socket and emit an RFC 6455 close on revocation."""
+    from wsproto.connection import Connection, ConnectionType, ConnectionState
+    from wsproto.events import CloseConnection, TextMessage
+    from wsproto.utilities import LocalProtocolError, RemoteProtocolError
+    client=h.connection
+    client.settimeout(3)
+    protocol={client:Connection(ConnectionType.SERVER),remote:Connection(ConnectionType.CLIENT)}
+    def transfer(sock,buf):
+        other=remote if sock is client else client
+        protocol[sock].receive_data(buf)
+        for event in protocol[sock].events():
+            if isinstance(event,CloseConnection):
+                return False
+            if window.stopped.is_set():
+                return False
+            other.sendall(protocol[other].send(event))
+        return True
+    try:
+        if initial and not transfer(remote,initial):
+            return
+        next_check=0
+        while not window.stopped.is_set():
+            now=time.monotonic()
+            if now>=next_check:
+                if not authorized():
+                    break
+                next_check=now+2
+            ready,_,_=select.select([client,remote],[],[],.2)
+            if client.pending() and client not in ready:
+                ready.append(client)
+            for sock in ready:
+                buf=sock.recv(16384)
+                if not buf or not transfer(sock,buf):
+                    return
+    except (OSError,LocalProtocolError,RemoteProtocolError):
+        pass
+    finally:
+        # Distinguish an intentional close from a dropped transport; Cockpit
+        # closes the channels of this websocket, preserving its other windows.
+        for sock in (remote,client):
+            try:
+                if sock is remote and logout.is_set() and protocol[sock].state==ConnectionState.OPEN:
+                    sock.sendall(protocol[sock].send(TextMessage(data='\n{"command":"logout"}')))
+                if protocol[sock].state in (ConnectionState.OPEN,ConnectionState.REMOTE_CLOSING):
+                    sock.sendall(protocol[sock].send(CloseConnection(code=1000)))
+            except (OSError,LocalProtocolError):
+                pass
+        try:
+            deadline=time.monotonic()+1
+            while protocol[remote].state!=ConnectionState.CLOSED and time.monotonic()<deadline:
+                remote.settimeout(max(.01,deadline-time.monotonic()))
+                data=remote.recv(1024)
+                if not data:
+                    break
+                protocol[remote].receive_data(data)
+                list(protocol[remote].events())
+        except (OSError,LocalProtocolError,RemoteProtocolError):
+            pass

@@ -34,10 +34,12 @@ async function verifyRisk(recovered=false){
       await workspacePromise;
       if(stamp===riskCheck && !leftRisk){
         document.body.removeAttribute('data-risk-pending');
+        authorizedTerminal();
         document.querySelectorAll('body > .skip, header a.rd-header__logo').forEach(a=>a.setAttribute('href','#content'));
       }
       return;
     }
+    endOwnerTerminal();
     const opening=!document.body.hasAttribute('data-risk-pending') || !riskText.childElementCount;
     lockScreen('Pred otvorením pracovného priestoru si prečítaj upozornenie a vyber jednu možnosť.');
     riskText.replaceChildren();
@@ -51,6 +53,7 @@ async function verifyRisk(recovered=false){
   }catch(e){
     if(stamp!==riskCheck)return;
     if(e.ownerExpired){
+      endOwnerTerminal();
       token='';sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');riskState=null;
       if(!recovered && devicePair.hasGrant()){
         lockScreen('Overuje sa pripojenie tejto karty.');
@@ -65,6 +68,7 @@ async function verifyRisk(recovered=false){
   }
 }
 function leaveRisk(){
+      endOwnerTerminal();
       const personal=devicePair.hasGrant();devicePair.forgetTab();
       if((personal || sessionStorage.getItem('nx-browser-session')==='1') && token){
         void fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},

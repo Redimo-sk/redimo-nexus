@@ -33,8 +33,14 @@ import subscription_calendar
 import design_catalog
 import project_import
 import risk_consent
+import terminal_access
 
 SOURCE = Path(__file__).resolve().parent
+
+def console_csp(terminal_origin=None):
+    framing=f"frame-src {terminal_origin}; form-action {terminal_origin}" if terminal_origin else "form-action 'none'"
+    return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
+            "media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "+framing)
 
 def open_db(folder):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -150,6 +156,17 @@ def main():
         except (DatabaseUnavailable,InactiveOwner,risk_consent.RiskOwnerRequired,OSError):
             return False
     browser_sessions = BrowserSessions(installed_owner,device_binding)
+    def terminal_authorized(session_digest):
+        try:
+            uid=browser_sessions.uid_for_digest(session_digest)
+            if not store or uid is None:
+                return False
+            with store.cursor() as cur:
+                require_active_owner(cur)
+            return consent.snapshot(risk_consent.unix_actor(uid))["accepted"]
+        except (DatabaseUnavailable,InactiveOwner,risk_consent.RiskOwnerRequired,OSError):
+            return False
+    terminal=terminal_access.Terminal(terminal_authorized)
     bootstrap = BootstrapAccess(store,browser_sessions) if store else None
     first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
@@ -179,7 +196,8 @@ def main():
             self.send_header("Cache-Control","no-store")
             self.send_header("Referrer-Policy","no-referrer")
             self.send_header("X-Content-Type-Options","nosniff")
-            self.send_header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            term=getattr(self.server,"terminal_origin",None) if self.path=="/" and self.local_host() else None
+            self.send_header("Content-Security-Policy",console_csp(term))
             self.end_headers()
             self.wfile.write(body)
         def https(self):
@@ -238,7 +256,10 @@ def main():
                     else:
                         self.respond(403, b'{"error":"pairing_denied"}')
                 elif self.path == "/browser/logout" and method == "POST":
-                    revoked = browser_sessions.uid(self.headers.get("X-Nexus-Key", ""), revoke=True)
+                    bearer=self.headers.get("X-Nexus-Key","")
+                    revoked = browser_sessions.uid(bearer, revoke=True)
+                    if revoked is not None:
+                        terminal.discard(terminal_access.sha(bearer))
                     self.respond(200 if revoked is not None else 403, b"{}")
                 else:
                     self.respond(404, b"{}")
@@ -282,6 +303,8 @@ def main():
         def do_GET(self):
             if self.guard_owner("GET"):
                 return
+            if self.path.startswith("/terminal/"):
+                return self.terminal_control()
             if self.path == "/bootstrap-access" and bootstrap:
                 return bootstrap.manage(self,False)
             if self.path == "/design-catalog":
@@ -416,9 +439,21 @@ def main():
                     return self.respond(503,b'{"error":"database_unavailable"}')
                 return self.respond(200,json.dumps(snapshot).encode())
             self.respond(403,b"{}")
+        def terminal_request(self,parent,origin):
+            return terminal.serve(self,parent,origin)
+
+        def terminal_control(self):
+            if not self.https() or not access or not store:
+                return self.respond(403,b"{}")
+            if not terminal_authorized(terminal_access.sha(self.headers.get("X-Nexus-Key",""))):
+                return self.respond(403,b"{}")
+            return terminal.control(self)
+
         def do_POST(self):
             if self.guard_owner('POST'):
                 return
+            if self.path.startswith("/terminal/"):
+                return self.terminal_control()
             if self.path == "/bootstrap-access" and bootstrap:
                 return bootstrap.manage(self,True)
             if self.path == "/project-import":

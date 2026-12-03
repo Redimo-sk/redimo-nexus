@@ -22,6 +22,7 @@ function Start-NexusInstallation($Values) {
         [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
         [void]$worker.AddParameter('CheckRoute',$true)
         if ($Values.WithoutClaude) {[void]$worker.AddParameter('WithoutClaude',$true)}
+        if ($Values.WithTerminal) {[void]$worker.AddParameter('WithTerminal',$true)}
         if ($Values.Personal) {
             [void]$worker.AddParameter('Personal',$true)
             [void]$worker.AddParameter('Graphical',$true)
@@ -179,25 +180,31 @@ function Show-NexusInstaller([switch]$ExistingMode) {
     $status.Name='InstallStatus'; $status.AutoSize=$true; $status.MaximumSize=[Drawing.Size]::new(560,0)
     $status.Text='Použi svoj schválený prístup SSH. Osobné párovanie po inštalácii potvrdí vlastník.'
     $personal.Checked=$true
-    $layout.Controls.Add($status,0,($row+3)); $layout.SetColumnSpan($status,3)
+    $layout.Controls.Add($status,0,($row+4)); $layout.SetColumnSpan($status,3)
     $action=[Windows.Forms.Button]::new(); $action.Name='InstallAction'; $action.AutoSize=$true; $action.Text='Nainštalovať'
-    $layout.Controls.Add($action,0,($row+4)); $layout.SetColumnSpan($action,3)
+    $layout.Controls.Add($action,0,($row+5)); $layout.SetColumnSpan($action,3)
     $card=[Windows.Forms.Button]::new();$card.Name='ApproveCard'; $card.AutoSize=$true;$card.Text='Schváliť prvú kartu…';$card.Visible=$false
-    $layout.Controls.Add($card,0,($row+5));$layout.SetColumnSpan($card,3)
+    $layout.Controls.Add($card,0,($row+6));$layout.SetColumnSpan($card,3)
     $card.Add_Click({
         if (!$state.Profile -or !$state.Installed) { return }
         . (Join-Path $PSScriptRoot 'Confirm-NexusCard.ps1')
         Show-NexusCardApproval $form $state.Installed
     })
     $reopen=[Windows.Forms.Button]::new();$reopen.Name='ReopenExisting';$reopen.AutoSize=$true;$reopen.Text='Otvoriť existujúci Nexus'
-    $layout.Controls.Add($reopen,0,($row+6));$layout.SetColumnSpan($reopen,3)
+    $layout.Controls.Add($reopen,0,($row+7));$layout.SetColumnSpan($reopen,3)
     $code=[Windows.Forms.Button]::new();$code.Name='PersonalPairingCode';$code.AutoSize=$true;$code.Text='Zobraziť osobný párovací kód';$code.Visible=$false
-    $layout.Controls.Add($code,0,($row+7));$layout.SetColumnSpan($code,3)
+    $layout.Controls.Add($code,0,($row+8));$layout.SetColumnSpan($code,3)
     $claude=[Windows.Forms.CheckBox]::new()
     $claude.Name='InstallClaudeCode'; $claude.Checked=$true; $claude.AutoSize=$true
     $claude.Text='Stiahnuť a nainštalovať Claude Code od Anthropic'
     $claude.Visible=!$ExistingMode
     $layout.Controls.Add($claude,0,($row+2)); $layout.SetColumnSpan($claude,3)
+    $terminal=[Windows.Forms.CheckBox]::new()
+    $terminal.Name='InstallUbuntuTerminal'; $terminal.AutoSize=$true; $terminal.Checked=$false
+    $terminal.MaximumSize=[Drawing.Size]::new(560,0)
+    $terminal.Text='Pripraviť terminál Ubuntu pre Nexus (po inštalácii treba nastaviť dve adresy HTTPS)'
+    $terminal.Visible=!$ExistingMode
+    $layout.Controls.Add($terminal,0,($row+3)); $layout.SetColumnSpan($terminal,3)
     $reopen.Add_Click({
         if ($state.Job) {return}
         try {
@@ -240,13 +247,13 @@ function Show-NexusInstaller([switch]$ExistingMode) {
     $action.Add_Click({
         if ($state.Job) {return}
         if ($state.Profile) { & $openBrowser; return }
-        $values=@{Confirmed=$confirm.Checked;Personal=$personal.Checked;WithoutClaude=(!$claude.Checked)}
+        $values=@{Confirmed=$confirm.Checked;Personal=$personal.Checked;WithoutClaude=(!$claude.Checked);WithTerminal=$terminal.Checked}
         foreach ($key in $fields.Keys) { $values[$key]=$fields[$key].Text.Trim() }
         if ($personal.Checked) {$values.Owner=$values.Admin}
         try {
             $state.Job=Start-NexusInstallation $values
             $state.Installed=$values.Clone()
-            foreach ($control in @($fields.Values)+@($confirm,$personal,$claude,$action,$browse)) {$control.Enabled=$false}
+            foreach ($control in @($fields.Values)+@($confirm,$personal,$claude,$terminal,$action,$browse)) {$control.Enabled=$false}
             $status.Text='Prebieha overenie a inštalácia cez SSH. Môže to trvať niekoľko minút.'
         } catch { $status.Text=$_.Exception.Message }
     })
@@ -280,7 +287,7 @@ function Show-NexusInstaller([switch]$ExistingMode) {
                 & $openBrowser
             } catch {
                 $status.Text=$_.Exception.Message
-                foreach ($control in @($fields.Values)+@($confirm,$personal,$claude,$browse)) {$control.Enabled=$true}
+                foreach ($control in @($fields.Values)+@($confirm,$personal,$claude,$terminal,$browse)) {$control.Enabled=$true}
                 $fields.Owner.Enabled=!$personal.Checked
             } finally { $state.Job=$null; $action.Enabled=$true }
         }

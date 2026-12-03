@@ -74,6 +74,7 @@ def verify():
 with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
     root = Path(d)
     lan.CONFIG = root / "lan.json"
+    lan.lan_vpn_peer.POLICY = root / "vpn-peer.json"
     lan.RUN = root / "run"
     lan.RUN.mkdir()
     args = SimpleNamespace(address=address,clients="192.168.241.0/24",hostname=None,cert=None,key_ref=None)  # check-public: allow private-ip (isolated network namespace fixture)

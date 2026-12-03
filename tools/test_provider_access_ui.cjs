@@ -7,10 +7,34 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const root=path.resolve(__dirname,'../foundation');
-const origin='https://nexus.invalid';
+let origin='https://nexus.invalid', terminalFixture;
+async function terminalServer(){
+  const https=require('node:https'), {execFileSync}=require('node:child_process');
+  // Disposable in-memory key, trusted only by the isolated Chrome process via its SPKI pin.
+  const pem=execFileSync(process.env.OPENSSL || 'openssl',['req','-x509','-newkey','rsa:2048',
+    '-nodes','-keyout','-','-out','-','-days','1','-subj','/CN=localhost',
+    '-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],{stdio:['ignore','pipe','ignore']}).toString();
+  const pin=crypto.createHash('sha256').update(new crypto.X509Certificate(pem).publicKey.export({format:'der',type:'spki'})).digest('base64');
+  const proofs=new Set(),receipts=[];
+  const server=https.createServer({key:pem,cert:pem},async(req,res)=>{
+    if(req.url==='/' && req.headers.host.startsWith('127.0.0.1:')){
+      res.writeHead(200,{'Content-Type':'text/html'}).end(await fs.readFile(path.join(root,'index.html')));return;
+    }
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    const form=new URLSearchParams(Buffer.concat(chunks).toString());
+    const ok=req.method==='POST' && req.url==='/terminal/enter' && req.headers.host.startsWith('localhost:') &&
+      req.headers.origin===origin && !req.headers['x-nexus-key'] && Array.from(form.keys()).join()==='proof' && proofs.delete(form.get('proof'));
+    if(req.url==='/terminal/enter')receipts.push(ok);
+    res.writeHead(ok?200:403,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(ok?
+      '<button>Fixture</button><script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{window.qaTheme=e.data})</script>':'Denied');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const port=server.address().port;origin='https://127.0.0.1:'+port;
+  return {pin,peer:'https://localhost:'+port,proofs,receipts,close:()=>server.close()};
+}
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2'};
 
-async function check(browser,width,installed,catalogue,deviceFlow=false){
+async function check(browser,width,installed,catalogue,deviceFlow=false,height=900){
   const slots=Object.entries(catalogue).map(([key,access])=>({
     provider_key:key,display_name:key,selector_label:key,app_installed:installed,
     modes:installed?[...new Set(access.methods.map(m=>m.nexus_mode).filter(Boolean))]:[],
@@ -20,21 +44,27 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
   const data={
     '/consent':{accepted:!deviceFlow,version:'a'.repeat(64),sequence:1,text:'Fixture'},
     '/state':{mode:'owner-mariadb',first:17,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
-      item:[{id:17,kind:'chat',name:'Prvý rozhovor',detail:''}],l0_providers:slots,message:[],link:[],subscription:[]},
+      item:[{id:17,kind:'chat',name:'Prvý rozhovor',detail:''},{id:18,kind:'chat',name:'Fixture project',detail:'',project:23}],l0_providers:slots,message:[],link:[],subscription:[]},
     '/setup':{revision:1,manager_draft:{target:1,providers:[]},managers_target:null,manager_providers:null,
       nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
     '/onboarding':{guide_revision:1,guide:'Fixture',attempts:[]},'/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},
     '/handbook':{topics:[]},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
     '/vault/status':{state:'awaiting_owner'},'/transcribe/status':{available:false}
   };
-  const ctx=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce',serviceWorkers:'block'});
+  const ctx=await browser.newContext({viewport:{width,height},hasTouch:width===390,reducedMotion:'reduce',serviceWorkers:'block'});
   try{
     const page=await ctx.newPage(),mutations=[],errors=[];
     let loginState=deviceFlow?'reconnect_required':'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     page.on('pageerror',e=>errors.push(e.message));
+    let initialTerminal;
+    const firstStatus=new Promise(resolve=>{initialTerminal=resolve;});
     await ctx.route('**/*',async r=>{
-      const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+      const u=new URL(r.request().url());
+      if(terminalFixture && ((u.origin===origin && u.pathname==='/') ||
+        (u.origin===terminalFixture.peer && u.pathname==='/terminal/enter')))return r.continue();
+      if(u.origin!==origin)return r.abort();
+      if(u.pathname==='/terminal/status'){await r.fulfill({json:{available:false}});initialTerminal();return;}
       if(deviceFlow && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
@@ -133,6 +163,169 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
       assert.equal(counts.confirmed,1);assert.equal(counts.login,3);
       assert.deepEqual(mutations,['disconnect','login','login','login']);assert.deepEqual(errors,[]);
       console.log('PASS real Chrome: consent, Codex subscription device flow, failure/retry, expiration/retry, reload during outage, automatic success and explicit slot confirmation.');
+      return;
+    }
+    if(process.argv.includes('--terminal')){
+      await firstStatus;
+      const hits=[],closed=[];
+      let id=0;
+      let available=false,wrong=false;
+      let chosen=terminalFixture.peer;
+      const before=terminalFixture.receipts.length;
+      let holdOpen,revoked=false;
+      const access=await page.evaluate(()=>sessionStorage.getItem('access'));
+      await page.route('**/terminal/*',async r=>{
+        const requestURL=new URL(r.request().url());
+        if(requestURL.origin===terminalFixture.peer)return r.fallback();
+        const route=requestURL.pathname;
+        assert(r.request().headers()['x-nexus-key']);
+        hits.push(route);
+        if(route.endsWith('/open') && holdOpen)await holdOpen;
+        if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
+        const proof=crypto.randomBytes(32).toString('base64url');
+        if(route.endsWith('/open'))terminalFixture.proofs.add(proof);
+        await r.fulfill({json:route.endsWith('/status')?{available,origin:chosen}:route.endsWith('/open')?
+          {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
+      });
+
+      await page.route('**/consent',r=>revoked?r.fulfill({json:{accepted:false,text:'fixture',version:'a'.repeat(64),sequence:2}}):r.fallback());
+      await page.reload();
+      const tab=page.getByRole('button',{name:'Terminál Ubuntu',exact:true});
+      const panel=page.locator('#nx-terminal');
+      await tab.waitFor();
+      const draft=page.locator('.first-composer textarea').first();
+      await draft.fill('Draft 123');
+      const log=page.locator('.first-log');
+      const scrolled=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
+      assert.equal(await panel.locator('iframe').count(),0);
+      assert.deepEqual(hits,['/terminal/status']);
+      await tab.focus();await tab.press('Enter');
+      await panel.getByText(/Terminál nie je dostupný/).waitFor();
+      await page.keyboard.press('Escape');
+      assert(await tab.evaluate(n=>n===document.activeElement));
+      assert.deepEqual(hits,['/terminal/status','/terminal/status']);
+      available=true;
+      for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
+        chosen.replace('localhost','u@localhost'),'https://localhost:1']){
+        chosen=invalid;
+        await tab.click();
+        await panel.getByText(/Terminál sa neotvoril/).waitFor();
+        await page.keyboard.press('Escape');
+        chosen=terminalFixture.peer;
+      }
+      assert.equal(hits.filter(h=>h.endsWith('/open')).length,0);
+      wrong=true;
+      await tab.click();
+      await panel.getByText(/Terminál sa neotvoril/).waitFor();
+      assert.equal(await panel.locator('iframe').count(),0);
+      await page.keyboard.press('Escape');
+      wrong=false;available=true;
+      // A fresh consenting tab prepares the terminal before the drawer is visited.
+      hits.length=0;
+      let resume;
+      holdOpen=new Promise(resolve=>{resume=resolve;});
+      await page.reload();
+      await tab.waitFor();
+      await tab.click();
+      const hide=panel.getByRole('button',{name:'Skryť terminál'});
+      await hide.click();
+      resume();holdOpen=null;
+      const frame=panel.locator('iframe');
+      await frame.waitFor({state:'attached'});
+      assert(!await panel.isVisible());
+      await page.getByRole('button',{name:'Overiť prihlásenie v termináli Ubuntu'}).waitFor();
+      await draft.fill('Draft 123');
+      const logBefore=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
+      const initial=await frame.elementHandle();
+      await provider.selectOption('claude');await mode.selectOption('claude_personal');
+      const opener=account.getByRole('button',{name:'Otvoriť terminál Ubuntu'});
+      await opener.click();
+      const fixture=page.frameLocator('#nx-terminal iframe').getByRole('button');
+      await fixture.waitFor();
+      await fixture.evaluate(n=>{window.qaSession='same';window.qaTicks=0;setInterval(()=>window.qaTicks++,50);});
+      const content=await page.locator('.first-conversation').boundingBox(),box=await panel.boundingBox();
+      assert(box.x>=content.x-1 && box.x+box.width<=content.x+content.width+1);
+      assert(box.width>250 && box.height>120);
+      await fixture.press('Escape');
+      assert(await frame.isVisible());
+      await hide.click();
+      assert(await opener.evaluate(n=>n===document.activeElement));
+      assert.equal(await draft.inputValue(),'Draft 123');
+      assert.equal(await log.evaluate(n=>n.scrollTop),logBefore);
+      const tabBox=await tab.boundingBox();
+      assert(tabBox.width>=44 && tabBox.height>=44);
+      assert.equal(Math.round(tabBox.y+tabBox.height/2),Math.round(height/2));
+      assert.equal(Math.round(tabBox.x+tabBox.width),height<=580?width-50:width);
+      const overlaps=await tab.evaluate(n=>{
+        const a=n.getBoundingClientRect();
+        return Array.from(document.querySelectorAll('.nx-scene-rail button')).some(button=>{
+          const b=button.getBoundingClientRect();
+          return b.width && b.height && a.left<b.right && a.right>b.left && a.top<b.bottom && a.bottom>b.top;
+        });
+      });
+      assert.equal(overlaps,false);
+      await page.locator('.nx-scroll').evaluate(n=>{n.scrollTop=n.scrollHeight;});
+      assert.equal((await tab.boundingBox()).y,tabBox.y);
+      if(width===390)await tab.tap();else await tab.click();
+      await page.evaluate(()=>list('chat'));
+      await panel.waitFor({state:'hidden'});assert.equal(await tab.isVisible(),false);
+      await page.evaluate(()=>openItem(18));await tab.click();
+      assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
+      await panel.getByRole('button',{name:'Skryť terminál'}).click();
+      await page.evaluate(()=>openItem(17));
+      await tab.click();
+      assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
+      assert.equal(await fixture.evaluate(()=>window.qaSession),'same');
+      assert((await fixture.evaluate(()=>window.qaTicks))>0);
+      assert.equal(await page.evaluate(()=>sessionStorage.getItem('access')),access);
+      assert.deepEqual(hits,['/terminal/status','/terminal/open']);
+      const addWindow=panel.getByRole('button',{name:'Nové okno terminálu'}), endWindow=panel.getByRole('button',{name:'Ukončiť vybrané okno terminálu'});
+      await addWindow.click();
+      const second=page.frameLocator('#nx-term-pane-2 iframe').getByRole('button');
+      await second.waitFor();
+      assert.equal(await second.evaluate(()=>window.qaSession),undefined);
+      await page.evaluate(()=>document.documentElement.dataset.theme='hc');
+      await page.waitForTimeout(100);
+      const colors=await page.evaluate(()=>Object.fromEntries(['paper','ink','muted','line','link','focus'].map(
+        k=>[k,getComputedStyle(document.documentElement).getPropertyValue('--studio-'+k).trim()])));
+      assert.deepEqual(await second.evaluate(()=>window.qaTheme),{type:'nexus-terminal-theme',theme:'high-contrast',colors});
+      await second.evaluate(()=>{window.qaSession='second';});
+      const one=panel.getByRole('tab',{name:'Terminál 1'}),two=panel.getByRole('tab',{name:'Terminál 2'});
+      for(const theme of ['light','hc']){
+        await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+        for(const target of [hide,addWindow,endWindow,two]){
+          const css=await target.evaluate(n=>{const s=getComputedStyle(n);return [s.borderTopStyle,s.borderTopWidth,s.color,s.backgroundColor];});
+          assert.equal(css[0],'solid');assert(parseFloat(css[1])>=1);
+          if(theme==='hc')assert.notEqual(css[2],css[3]);
+        }
+        assert.equal(await two.evaluate(n=>getComputedStyle(n).textDecorationLine),'underline');
+        assert.notEqual(await one.evaluate(n=>getComputedStyle(n).textDecorationLine),'underline');
+      }
+      await two.press('ArrowLeft');assert.equal(await one.getAttribute('aria-selected'),'true');
+      assert.equal(await page.frameLocator('#nx-term-pane-1 iframe').getByRole('button').evaluate(()=>window.qaSession),'same');
+      await one.press('ArrowRight');assert.equal(await two.getAttribute('aria-selected'),'true');
+      await endWindow.click();
+      await two.waitFor({state:'detached'});
+      assert.equal(await one.getAttribute('aria-selected'),'true');
+      assert.equal(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')),true);
+      await one.press('Delete');
+      await frame.waitFor({state:'detached'});
+      await hide.click();await tab.click();
+      assert.equal(await panel.locator('iframe').count(),0);
+      assert.equal(await endWindow.isDisabled(),true);
+      await addWindow.click();await frame.waitFor();
+      await page.frameLocator('#nx-term-pane-3 iframe').getByRole('button').waitFor();
+      const lastWindowEnd=closed.slice(-2);
+      assert(lastWindowEnd.every(body=>/^[a-f0-9]{16}$/.test(body.window)));
+      assert.notEqual(lastWindowEnd[0].window,lastWindowEnd[1].window);
+      revoked=true;await page.evaluate(()=>verifyRisk());
+      await frame.waitFor({state:'detached'});
+      await page.waitForTimeout(100);
+      assert.equal(hits.filter(h=>h.endsWith('/close')).length,3);
+      assert.deepEqual(closed.at(-1),{});
+      assert.deepEqual(terminalFixture.receipts.slice(before),[true,true,true]);
+      assert.deepEqual(errors,[]);
+      console.log(width,'terminal PASS',hits);
       return;
     }
     await provider.waitFor();
@@ -236,7 +429,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
 }
 (async()=>{
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
-  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking']});
-  try{if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
-  finally{await browser.close();}
+  if(process.argv.includes('--terminal'))terminalFixture=await terminalServer();
+  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
+  try{if(process.argv.includes('--terminal')){for(const [width,height] of [[390,480],[390,900],[1440,900]])await check(browser,width,true,catalogue,false,height);return;}if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
+  finally{await browser.close();terminalFixture?.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

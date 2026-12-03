@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify local Nexus owner and prepare a private Cockpit PAM stack
+
+[Service]
+Type=oneshot
+RuntimeDirectory=redimo-nexus-cockpit
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/redimo-nexus-cockpit-policy.py

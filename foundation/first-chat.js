@@ -295,7 +295,7 @@ function renderFirstChat(item, heading, detail) {
       let account=accounts.get(key);
       if(!account){
         const node=add(parent,'div');
-        const ui=showOnboarding(node,{snapshot,connectionState:()=>wizard.reload(true),
+        const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),connectionState:()=>wizard.reload(true),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
       }else parent.append(account.node);
@@ -333,4 +333,238 @@ function renderStartGuide(chat){
       topics.textContent='Príručka sa nenačítala. Zatvor ju a znova otvor.';
     }
   };
+}
+
+// Serialize opening and revoking the browser grant across remounts within this tab.
+let terminalOperation=Promise.resolve();
+function queueTerminal(operation){
+  const next=terminalOperation.then(operation);
+  terminalOperation=next.catch(()=>{});
+  return next;
+}
+let ownerTerminal=null;
+function authorizedTerminal(){
+  if(!token || db?.mode!=='owner-mariadb')return;
+  if(ownerTerminal?.matches(token)){ownerTerminal.sync();return;}
+  endOwnerTerminal();
+  ownerTerminal=createOwnerTerminal(token);
+  ownerTerminal.sync();
+  ownerTerminal.prepare();
+}
+function endOwnerTerminal(){
+  ownerTerminal?.dispose();
+  ownerTerminal=null;
+}
+function createOwnerTerminal(session){
+  const host=document.body;
+  const trigger=button(host,'',()=>open(trigger));
+  trigger.className='nx-terminal-tab';
+  add(trigger,'span','Terminál Ubuntu').className='rd-kristal';
+  trigger.setAttribute('aria-expanded','false');
+  trigger.setAttribute('aria-controls','nx-terminal');
+  const panel=add(host,'div');
+  panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;
+  panel.setAttribute('role','region');panel.setAttribute('aria-labelledby','nx-terminal-title');
+  const row=add(panel,'div');row.className='nx-terminal-head';
+  addStudioHeading(row,'h3','Terminál Ubuntu').id='nx-terminal-title';
+  const dismiss=button(row,'Skryť terminál',()=>hide(true));
+  const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
+  const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
+  tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Terminál Ubuntu');
+  const plus=button(toolbar,'+',()=>createWindow(true));
+  plus.setAttribute('aria-label','Nové okno terminálu');plus.title='Nové okno terminálu';
+  const minus=button(toolbar,'×',()=>closeWindow(selected));
+  minus.setAttribute('aria-label','Ukončiť vybrané okno terminálu');minus.title='Ukončiť vybrané okno terminálu';
+  const life=new AbortController();
+  const events={signal:life.signal};
+  let chat,threadId,opener,loginHint,visited=false,scrollBefore,selected,number=0,issued=false;
+  const windows=[];
+  const valid=()=>!life.signal.aborted && token===session;
+  const unlocked=()=>valid() && !host.hasAttribute('data-risk-pending');
+  function revoke(windowId){
+    return queueTerminal(()=>fetch('/terminal/close',{method:'POST',credentials:'same-origin',keepalive:true,
+      redirect:'error',headers:{'X-Nexus-Key':session,'Content-Type':'application/json'},
+      body:JSON.stringify(windowId?{window:windowId}:{})}));
+  }
+  function selectWindow(window,focus=false){
+    selected=window;
+    for(const entry of windows){
+      const on=entry===selected;
+      entry.view.hidden=!on;entry.tab.tabIndex=on?0:-1;
+      entry.tab.setAttribute('aria-selected',String(on));
+    }
+    plus.disabled=windows.length>=6;minus.disabled=!window;
+    if(focus)(window?.tab || plus).focus();
+  }
+  async function closeWindow(window){
+    if(!window || window.closing)return;
+    if(!windows.includes(window))return;
+    window.closing=true;
+    if(window.id){
+      try{
+        const response=await revoke(window.id);
+        if(!response.ok)throw Error('window closure');
+      }catch{
+        window.closing=false;
+        window.status.textContent='Ukončenie okna sa nepodarilo overiť. Skús znova.';
+        return;
+      }
+    }
+
+    if(!valid())return;
+    const i=windows.indexOf(window);
+    windows.splice(i,1);window.tab.remove();window.view.remove();
+    selectWindow(selected===window?windows[Math.min(i,windows.length-1)]:selected,true);
+    sync();
+  }
+  function createWindow(focus=false){
+    if(windows.length>=6 || !unlocked())return;
+    const seq=++number;
+    const tab=button(tabs,'',()=>selectWindow(window,true));
+    add(tab,'span','Terminál');tab.append(document.createTextNode(' '+seq));
+    tab.id='nx-term-tab-'+seq;tab.setAttribute('role','tab');
+    const view=add(panel,'div');view.className='nx-terminal-view';
+    view.id='nx-term-pane-'+seq;view.setAttribute('role','tabpanel');view.setAttribute('aria-labelledby',tab.id);
+    tab.setAttribute('aria-controls',view.id);
+    const status=add(view,'p');status.setAttribute('role','status');
+    const window={tab,view,status,frame:null,id:null,pending:false};
+    windows.push(window);selectWindow(window,focus);
+    tab.onkeydown=event=>{
+      const i=windows.indexOf(window),n=windows.length;
+      const next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
+      if(next!==undefined){event.preventDefault();selectWindow(windows[next],true);}
+      if(event.key==='Delete'){event.preventDefault();closeWindow(window);}
+    };
+    prepare(window);
+  }
+  function sendTheme(window){
+    if(!window.frame || !window.origin)return;
+    const value=document.documentElement.dataset.theme;
+    const theme=value==='hc'?'high-contrast':value==='dark'?'dark':'light';
+    const style=getComputedStyle(document.documentElement);
+    const colors=Object.fromEntries(['paper','ink','muted','line','link','focus'].map(
+      name=>[name,style.getPropertyValue('--studio-'+name).trim()]));
+    window.frame.contentWindow?.postMessage({type:'nexus-terminal-theme',theme,colors},window.origin);
+  }
+  const themes=new MutationObserver(()=>windows.forEach(sendTheme));
+  themes.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+  async function prepare(window){
+    if(!window || window.frame || window.pending || !unlocked())return;
+    window.pending=true;
+    const live=()=>valid() && windows.includes(window);
+    const status=window.status;
+    status.textContent='Načítava sa…';
+    try{
+      const state=await request('/terminal/status');
+      if(!live() || !unlocked())return;
+      if(state.available!==true){
+        status.textContent='Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.';
+        return;
+      }
+      const terminal=new URL(state.origin);
+      if(terminal.protocol!=='https:' || terminal.origin!==state.origin || terminal.origin===location.origin ||
+         location.protocol!=='https:' || terminal.port!==location.port)throw Error('terminal origin');
+      const result=await queueTerminal(()=>{
+        if(!live() || !unlocked())return null;
+        issued=true;
+        return request('/terminal/open',{});
+      });
+      if(!result || !valid())return;
+      if(typeof result.window!=='string' || !/^[0-9a-f]{16}$/.test(result.window))throw Error('terminal window');
+      window.id=result.window;
+      if(!live()){revoke(window.id).catch(()=>{});return;}
+      if(result.entry!==terminal.origin+'/terminal/enter' || typeof result.proof!=='string' ||
+         !/^[A-Za-z0-9_-]{43}$/.test(result.proof))throw Error('terminal entry');
+      const frame=document.createElement('iframe');
+      frame.name='nx-terminal-'+crypto.randomUUID();
+      frame.title='Terminál Ubuntu';frame.referrerPolicy='no-referrer';
+      frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');
+      window.origin=terminal.origin;window.frame=frame;
+      frame.addEventListener('load',()=>sendTheme(window));window.view.append(frame);
+      const handoff=document.createElement('form');
+      handoff.hidden=true;handoff.method='post';handoff.action=result.entry;handoff.target=frame.name;
+      const proof=document.createElement('input');
+      proof.type='hidden';proof.name='proof';proof.value=result.proof;
+      handoff.append(proof);panel.append(handoff);
+      try{handoff.submit();}finally{handoff.remove();}
+      status.textContent='Ak si Cockpit vyžiada prihlásenie, použi svoj osobný účet Ubuntu.';
+    }catch(error){
+      if(live()){
+        window.frame?.remove();window.frame=null;
+        if(window.id){revoke(window.id).catch(()=>{});window.id=null;}
+        status.textContent=error.status===429?'Počet otvorených terminálov dosiahol limit.':
+          'Terminál sa neotvoril. Skry ho a skús znova.';
+      }
+    }finally{window.pending=false;if(valid())sync();}
+  }
+  function position(){
+    if(panel.hidden || !chat?.isConnected)return;
+    const rect=chat.getBoundingClientRect();
+    const view=chat.closest('.nx-scroll').getBoundingClientRect();
+    const top=Math.max(rect.top,view.top), bottom=Math.min(rect.bottom,view.bottom);
+    if(bottom<=top){hide(false);return;}
+    Object.assign(panel.style,{top:top+'px',left:rect.left+'px',width:rect.width+'px',height:(bottom-top)+'px'});
+  }
+  function hide(restore){
+    trigger.hidden=!chat?.isConnected || !unlocked();
+    if(!panel.hidden){
+      panel.hidden=true;
+      if(chat)chat.inert=false;
+      if(restore && opener?.isConnected){
+        opener.focus({preventScroll:true});
+        if(scrollBefore!==undefined)chat.closest('.nx-scroll').scrollTop=scrollBefore;
+      }
+    }
+    trigger.setAttribute('aria-expanded','false');
+  }
+  function open(source){
+    if(!chat?.isConnected || !unlocked())return;
+    if(!panel.hidden){dismiss.focus();return;}
+    opener=source || trigger;
+    if(selected?.frame){visited=true;if(loginHint)loginHint.hidden=true;}
+    scrollBefore=chat.closest('.nx-scroll').scrollTop;
+    chat.scrollIntoView({block:'nearest'});
+    panel.hidden=false;trigger.hidden=true;trigger.setAttribute('aria-expanded','true');
+    position();
+    if(panel.hidden)return;
+    chat.inert=true;dismiss.focus({preventScroll:true});
+    prepare(selected);
+  }
+  const size=new ResizeObserver(position);
+  function sync(){
+    if(!unlocked()){hide(false);return;}
+    const id=Number(pane.dataset.itemId || 0);
+    const isChat=db.item.some(item=>item.id===id && item.kind==='chat');
+    const current=isChat?(pane.querySelector('.first-conversation') || pane):null;
+    if(current!==chat || threadId!==id){
+      hide(false);size.disconnect();loginHint?.remove();loginHint=null;chat=current;threadId=id;
+      if(chat){size.observe(chat);size.observe(chat.closest('.nx-scroll'));}
+    }
+    if(loginHint && !windows.length){loginHint.remove();loginHint=null;}
+    if(chat && selected?.frame && !visited && !loginHint){
+      loginHint=button(chat,'Overiť prihlásenie v termináli Ubuntu',()=>open(trigger));
+      chat.querySelector('h2')?.after(loginHint);
+    }
+    trigger.hidden=!chat || !panel.hidden;
+    position();
+  }
+  panel.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();hide(true);}
+  });
+  document.addEventListener('nexus:navigated',sync,events);
+  document.addEventListener('scroll',position,{capture:true,signal:life.signal});
+  window.addEventListener('resize',position,events);
+  window.addEventListener('pagehide',event=>{
+    if(event.persisted){hide(false);return;}
+    // A discarded document cannot retain a PTY iframe. Other tabs may still be signed in.
+    ownerTerminal?.dispose(true);ownerTerminal=null;
+  },events);
+  const lock=new MutationObserver(sync);
+  lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
+  return {matches:key=>valid() && key===session,open,sync,prepare:createWindow,dispose(tabOnly=false){
+    hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
+    if(tabOnly){
+      for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
+    }else if(issued)revoke().catch(()=>{});
+  }};
 }

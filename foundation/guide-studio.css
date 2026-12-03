@@ -94,13 +94,13 @@ main :is(input, textarea, select, button) { font: inherit; max-width: 100%; }
 main :is(input, textarea, select) { background: white; color: var(--ink); border: 1px solid var(--edge); border-radius: 8px; min-height: 44px; padding: .6rem .75rem; width: 100%; }
 textarea { min-height: 64px; resize: vertical; }
 .sidebar nav { display: grid; gap: .42rem; margin-block-start: 1.2rem; }
-main button {
+main button, .nx-terminal-panel button {
   background: var(--face); color: var(--ink); border: 1px solid var(--edge);
   box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
   border-radius: 8px; cursor: pointer; min-height: 44px; padding: .5rem .85rem; font-weight: 610;
 }
-main button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
-main button:disabled { cursor: default; }
+:is(main,.nx-terminal-panel) button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
+:is(main,.nx-terminal-panel) button:disabled { cursor: default; }
 .sidebar nav button { width: 100%; text-align: start; }
 #content { min-width: 0; }
 #content > h1 {
@@ -709,6 +709,43 @@ html body.nexus-console main #content section.first-provider {
 .first-setup .manager-settings[open] > summary {margin-bottom:.55rem;}
 .first-setup [hidden] {display:none!important;}
 .first-setup .first-provider {min-width:0;}
+
+.first-conversation {isolation:isolate;}
+body.nexus-console > .nx-terminal-tab:not([hidden]) {
+  position:fixed; z-index:65; right:0; top:50%; transform:translateY(-50%);
+  min-width:44px; min-height:44px; padding:.7rem .45rem; writing-mode:vertical-rl;
+  border:1px solid var(--line); border-radius:.9rem 0 0 .9rem;
+  background:var(--rd-lens-compact) center / 100% 100% no-repeat,var(--sheet);
+}
+body.nexus-console > .nx-terminal-tab[hidden] {display:none;}
+.nx-terminal-panel:not([hidden]) {
+  position:fixed; z-index:64; box-sizing:border-box; display:flex; flex-direction:column; gap:.6rem;
+  padding:clamp(.65rem,1.5vw,1.4rem); border:1px solid var(--line); border-radius:1rem; background:var(--sheet);
+}
+.nx-terminal-head {display:flex; align-items:center; flex-wrap:wrap;justify-content:space-between;gap:.5rem;}
+.nx-terminal-head h3,.nx-terminal-panel p {margin:0;}
+.nx-terminal-panel p:empty {display:none;}
+.nx-terminal-head button {min-height:44px;order:-1;}
+.nx-terminal-panel iframe {flex:1;min-height:0;width:100%;border:0;background:var(--sheet);}
+@media (max-width:720px),(max-height:640px) {
+  .first-conversation {position:relative;}
+}
+@media (max-height:580px) {
+  body.nexus-console > .nx-terminal-tab:not([hidden]) {right:50px;writing-mode:horizontal-tb;}
+}
+
+.nx-terminal-toolbar,.nx-terminal-tabs {display:flex;align-items:center;gap:.3rem;min-width:0;}
+.nx-terminal-tabs {overflow-x:auto;}
+.nx-terminal-toolbar button {min-width:44px;min-height:44px;flex:none;}
+.nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {
+  border-color:currentColor; font-weight:700; text-decoration:underline;
+  text-decoration-thickness:2px; text-underline-offset:.25em;
+}
+.nx-terminal-panel button:focus-visible {outline:3px solid var(--focus);outline-offset:-3px;}
+@media (forced-colors:active) {
+  .nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border-color:Highlight;text-decoration-color:Highlight;}
+}
+.nx-terminal-view:not([hidden]) {display:flex;flex-direction:column;flex:1;min-height:0;}
 
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */

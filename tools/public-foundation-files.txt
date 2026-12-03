@@ -116,6 +116,7 @@ index.html
 init-owner-db.sh
 install-cerebras.sh
 install-claude-native.sh
+install-cockpit-terminal.sh
 install-codex.sh
 install-deepseek.sh
 install-dictation.sh
@@ -208,6 +209,10 @@ qwen_native.py
 qwen_subscription.py
 redimo-nazov-svetly.svg
 redimo-nazov-tmavy.svg
+redimo-nexus-cockpit-policy.py
+redimo-nexus-cockpit-prepare.service
+redimo-nexus-cockpit.service
+redimo-nexus-cockpit.socket
 redimo-nexus-connect
 redimo-nexus-owner-password-worker.service
 redimo-nexus-owner-password.socket
@@ -265,6 +270,9 @@ svetlo-pozadie-svetly.webp 9e09bad68f69e3fba2d67f2e2e1d5433c930a6339548d2ada9ba9
 svetlo-pozadie-tmavy.webp 897f1e67dbbf32badbb808ccd7ca991b8c3dc23667aab9392bc9d7989a1cb8ce
 svetlo-tien-svetly.webp e2074554ad9c38ff49c563bdef2b40e45b11b140c5d563260a77ba076983423c
 svetlo-tien-tmavy.webp f2424bfb43463f7ad03875af9278c5928f0edbf59219de58f831943b7f2f0f64
+terminal-appearance.css
+terminal-appearance.js
+terminal_access.py
 test-first-task.py
 test-owner-http.py
 text-underlay.css

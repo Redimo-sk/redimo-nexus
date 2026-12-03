@@ -1,0 +1,16 @@
+[Unit]
+Description=Ubuntu Cockpit on the private Nexus terminal socket
+Requires=redimo-nexus-cockpit-prepare.service
+BindsTo=redimo-nexus.service
+PartOf=redimo-nexus.service
+After=redimo-nexus-cockpit-prepare.service redimo-nexus.service
+
+[Service]
+User=cockpit-wsinstance
+Group=cockpit-wsinstance
+ExecStart=/usr/lib/cockpit/cockpit-ws --no-tls --port=0
+BindReadOnlyPaths=/run/redimo-nexus-cockpit/pam:/etc/pam.d/cockpit
+BindReadOnlyPaths=/run/redimo-nexus-cockpit/config:/etc/cockpit/cockpit.conf
+# Disable the Cockpit SSH transport, including its post-login host switcher.
+InaccessiblePaths=/usr/lib/cockpit/cockpit-ssh -/usr/bin/ssh
+KillMode=control-group

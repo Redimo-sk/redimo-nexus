@@ -343,6 +343,22 @@ Po osobnom prijatí rizika sa otvorí **Prvý rozhovor** s panelom **Úvodné na
 
 Ak počas prihlasovania vypadne spojenie, nechaj pôvodnú kartu otvorenú. Po návrate spojenia Nexus automaticky overí stav aj vtedy, keď si medzitým obnovil kartu a vidíš sprievodcu na rovnakom mieste. Ak vidíš **Prihlásenie sa nepodarilo. Môžeš ho skúsiť znova.**, môžeš spustiť nové prihlásenie. Ak sa zobrazí **Platnosť prihlásenia vypršala. Môžeš ho začať znova.**, klikni opäť na **Prihlásiť cez ChatGPT**, otvor nový odkaz a potvrď nový kód.
 
+### Terminál Ubuntu nad rozhovorom
+
+Po prihlásení do Nexusu a odsúhlasení rizika sa pripraví terminál tvojho servera. Ak Ubuntu vyžiada osobné overenie, dokonči ho v prihlasovacom okne terminálu. Po úspešnom overení zostane tvoj shell otvorený na pozadí. Kliknutím na kryštálovú záložku **Terminál Ubuntu** ho zobrazíš nad chatom. Príkazy `whoami` a `hostname` zobrazia tvoje používateľské meno a názov servera.
+
+V hornej lište panela klikni na **+** pre ďalšie terminálové okno. Každé má vlastný príkazový riadok a pracovný adresár na tom istom serveri. Kliknutím na názov okna sa medzi nimi prepínaš. Môžeš napríklad v jednom okne nechať pracovať Claude Code a v druhom sledovať priebeh inštalácie.
+
+Krížik **×** v lište terminálu ukončí jeho shell. Pred kliknutím ulož rozpracovanú prácu v tomto okne. Ostatné terminály môžu pokračovať. Ak ukončíš aj posledné okno, ďalšie otvoríš tlačidlom **+**.
+
+Tlačidlom **Skryť terminál** sa vrátiš k rozpísanej správe. Pri ďalšom otvorení nájdeš ten istý adresár, obsah obrazovky aj bežiaci príkaz. Príkazy majú práva tvojho účtu Ubuntu a môžu meniť súbory na serveri. Pred odhlásením z Nexusu ulož rozpracovanú prácu. Odhlásenie alebo vypršanie prístupu ukončí spojenie s terminálom. Skrytie panela alebo prechod do inej agendy v tej istej karte zachová otvorené okná. Obnovenie celej stránky klávesom F5 alebo zatvorenie karty ich môže ukončiť.
+
+Ak sa zobrazí hlásenie o nedostupnosti, môžeš v rozhovore ďalej pracovať. Na osobnú konzolu sa dostaneš aj priamo pri počítači, cez konzolu svojej VM alebo cez už nastavené SSH. Vo Windows môžeš zo svojho inštalačného balíka otvoriť **Open-ClaudeCode.vbs**, ak chceš pracovať s Claude Code cez svoje SSH pripojenie.
+
+**Jednorazová príprava servera.** Vo Windows pri inštalácii môžeš začiarknuť **Pripraviť terminál Ubuntu pre Nexus**. Ak ho ešte len inštaluješ z konzoly Ubuntu, zvoľ `bash instalovat.sh --with-terminal`. Na už nainštalovanom vydaní s touto funkciou môže správca spustiť `sudo bash /opt/redimo-nexus/current/install-cockpit-terminal.sh`. Tým pripraví Cockpit z balíkov Ubuntu pre vlastníka Nexusu. Príkazový riadok sa otvorí až pri prihlásení v paneli.
+
+Správca pripraví dve súkromné webové adresy smerujúce na ten istý server, jednu pre Nexus a druhú pre terminál. Certifikát musí obsahovať obe presné adresy a prehliadač mu musí dôverovať. K nastaveniu [vlastného HTTPS certifikátu](#prvy-vstup-cez-sukromnu-lan) doplní voľbu `--terminal-host MENO-TERMINALU`. Zástupný názov nahradí skutočným súkromným menom. Obe adresy používajú existujúci port 8443. Po aktivácii otvor Nexus cez jeho vlastnú HTTPS adresu a vyskúšaj záložku.
+
 ### Diktovanie a prílohy v prvom rozhovore
 
 **Pamäť pre voliteľné diktovanie.** Pred inštaláciou spusti v Ubuntu `free -h`. V riadku `Mem:` ukazuje stĺpec `total` pamäť, ktorú Ubuntu vidí, a `available` odhad pamäte dostupnej pre ďalšiu prácu. Pri jednej krátkej slovenskej nahrávke potreboval samotný prepisovací program na načítanie modelu až **1,67 GiB** a pri prepise až **2,13 GiB**. Je to príklad z jedného merania. Nechaj rezervu pre Ubuntu, databázu a ďalšie bežiace služby. Pri VM kontroluj hodnoty priamo v Ubuntu počas bežnej záťaže. Nastavené maximum VM môže byť vyššie než pamäť, ktorú má práve pridelenú. Ak rezerva nestačí, môžeš začať písaním a diktovanie doplniť po pridelení ďalšej pamäte.

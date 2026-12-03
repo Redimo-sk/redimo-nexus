@@ -16,7 +16,7 @@ sys.path.insert(0,str(CODE))
 from ssh_install_stage import install, verified_unpack
 
 
-def package(wrong=False, extra=False, skip_claude=False):
+def package(wrong=False, extra=False, options=()):
     files={
         "setup-ubuntu.sh": b"""set -eu
 test "$(id -u)" = 0 && test "$1" = --owner && test "$2" = nobody
@@ -31,8 +31,7 @@ ln -s "$target" /opt/redimo-nexus/current
         "lan_tls_setup.py":b"import sys\nassert sys.argv[1:]==['status']\nprint('https://192.0.2.1:8443/#sha256='+'0'*64)\n",
         "ssh_install_stage.py":(CODE/"ssh_install_stage.py").read_bytes(),
     }
-    option_check = b'test "$#" = 3 && test "$3" = --without-claude' if skip_claude else b'test "$#" = 2'
-    files["setup-ubuntu.sh"] += option_check + b"\n"
+    files["setup-ubuntu.sh"] += ('shift 2\ntest "$*" = "' + " ".join(options) + '"\n').encode()
     manifest="".join(hashlib.sha256(body).hexdigest()+"  "+name+"\n" for name,body in files.items()).encode()
     files["SHA256SUMS"]=manifest
     if wrong:files["setup-ubuntu.sh"]+=b"\n"
@@ -59,17 +58,19 @@ def inside():
         (stage/"bundle.zip").write_bytes(raw)
         profile=install(str(stage),hashlib.sha256(raw).hexdigest(),"nobody")
         assert profile=="https://192.0.2.1:8443/#sha256="+"0"*64
-        Path("/opt/redimo-nexus/current").unlink()
-        raw = package(skip_claude=True)
-        (stage/"bundle.zip").write_bytes(raw)
-        digest = hashlib.sha256(raw).hexdigest()
-        assert install(str(stage),digest,"nobody","--without-claude") == profile
-        try:
-            install(str(stage),digest,"nobody","--unrecognized")
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("unapproved setup option accepted")
+        for options in [("--without-claude",), ("--with-terminal",), ("--without-claude", "--with-terminal")]:
+            Path("/opt/redimo-nexus/current").unlink()
+            raw=package(options=options)
+            (stage/"bundle.zip").write_bytes(raw)
+            digest=hashlib.sha256(raw).hexdigest()
+            assert install(str(stage),digest,"nobody",*options)==profile
+        for invalid in [("--unrecognized",), ("--with-terminal","--with-terminal"), ("--with-terminal","--without-claude")]:
+            try:
+                install(str(stage),digest,"nobody",*invalid)
+            except ValueError as exc:
+                assert str(exc)=="invalid component option"
+            else:
+                raise AssertionError("unapproved setup option accepted")
         print("PASS default and explicit component omission; isolated Linux: invalid ZIP SHA, member SHA and extra paths refused; valid ZIP, explicit owner, ordinary setup invocation, current-release and status handoff")
     finally:
         (stage/"bundle.zip").unlink();stage.rmdir()

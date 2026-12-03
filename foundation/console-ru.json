@@ -570,5 +570,17 @@
   "Príkaz je skopírovaný.": "Команда скопирована.",
   "Označený príkaz skopíruj ručne.": "Скопируйте выделенную команду вручную.",
   "Otvoriť pripojené relácie Claude Code": "Открыть подключённые сеансы Claude Code",
-  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "В Windows откройте Open-ClaudeCode.vbs из проверенного распакованного пакета. В Linux или macOS войдите на сервер по SSH и выполните указанную команду. В Claude Code выберите аккаунт Pro или Max. Для Team или Enterprise примите приглашение организации и при необходимости используйте SSO. Введите задачу в терминале. Если доступно удалённое управление, введите /remote-control в текущем сеансе и оставьте терминал открытым. При выходе временный профиль удаляется."
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "В Windows откройте Open-ClaudeCode.vbs из проверенного распакованного пакета. В Linux или macOS войдите на сервер по SSH и выполните указанную команду. В Claude Code выберите аккаунт Pro или Max. Для Team или Enterprise примите приглашение организации и при необходимости используйте SSO. Введите задачу в терминале. Если доступно удалённое управление, введите /remote-control в текущем сеансе и оставьте терминал открытым. При выходе временный профиль удаляется.",
+  "Terminál Ubuntu": "Терминал Ubuntu",
+  "Otvoriť terminál Ubuntu": "Открыть терминал Ubuntu",
+  "Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.": "Терминал недоступен. Попросите администратора настроить Cockpit и доступ для вашей учётной записи Ubuntu.",
+  "Skryť terminál": "Скрыть терминал",
+  "Ak si Cockpit vyžiada prihlásenie, použi svoj osobný účet Ubuntu.": "Если Cockpit запросит вход, используйте свою личную учётную запись Ubuntu.",
+  "Overiť prihlásenie v termináli Ubuntu": "Проверить вход в терминал Ubuntu",
+  "Terminál sa neotvoril. Skry ho a skús znova.": "Не удалось открыть терминал. Скройте его и попробуйте снова.",
+  "Terminál": "Терминал",
+  "Nové okno terminálu": "Новое окно терминала",
+  "Ukončiť vybrané okno terminálu": "Завершить выбранное окно терминала",
+  "Počet otvorených terminálov dosiahol limit.": "Достигнут предел открытых терминалов.",
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Не удалось подтвердить закрытие окна. Попробуйте снова."
 }

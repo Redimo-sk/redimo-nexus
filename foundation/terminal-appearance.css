@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* The parent supplies the active Redimo Studio palette. Preserve ANSI colors inside the terminal. */
+html[data-nexus-theme] body {
+  background-color: var(--nx-terminal-paper, Canvas);
+  color: var(--nx-terminal-ink, CanvasText);
+}
+html[data-nexus-theme] #login {
+  background: var(--nx-terminal-paper, Canvas);
+  color: var(--nx-terminal-ink, CanvasText);
+}
+html[data-nexus-theme] #login :is(input, select) {
+  color: var(--nx-terminal-ink, FieldText);
+  background: var(--nx-terminal-paper, Field);
+  border: 1px solid var(--nx-terminal-line, ButtonBorder);
+  border-radius: .4rem;
+}
+html[data-nexus-theme] #login-button {
+  border-radius: .5rem;
+  color: var(--nx-terminal-paper, ButtonText);
+  background: var(--nx-terminal-link, ButtonFace);
+  min-height: 44px;
+}
+html[data-nexus-theme] #login :is(a, button, input, select):focus-visible {
+  outline: 2px solid var(--nx-terminal-focus, Highlight);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  html[data-nexus-theme] #login-button {
+    color: ButtonText; background: ButtonFace; border: 1px solid ButtonText;
+  }
+}

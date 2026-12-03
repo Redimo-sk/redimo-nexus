@@ -204,6 +204,9 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
     if(providerKey==='claude' && method.id==='claude_personal' && method.command){
+      if((method.app_installed ?? slot.app_installed) && chat.openTerminal){
+        const open=button(controls,'Otvoriť terminál Ubuntu',()=>chat.openTerminal(open));
+      }
       const code=add(controls,'code',method.command);
       code.tabIndex=-1;
       const feedback=add(controls,'p');

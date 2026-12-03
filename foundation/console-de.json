@@ -570,5 +570,17 @@
   "Príkaz je skopírovaný.": "Befehl kopiert.",
   "Označený príkaz skopíruj ručne.": "Den markierten Befehl manuell kopieren.",
   "Otvoriť pripojené relácie Claude Code": "Verbundene Claude-Code-Sitzungen öffnen",
-  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "Öffne unter Windows Open-ClaudeCode.vbs im entpackten, geprüften Paket. Melde dich unter Linux oder macOS per SSH am Server an und führe den angegebenen Befehl aus. Wähle in Claude Code dein Pro- oder Max-Konto. Nimm bei Team oder Enterprise die Einladung deiner Organisation an und nutze bei Bedarf SSO. Gib die Aufgabe im Terminal ein. Ist die Fernsteuerung aktiviert, gib in der Sitzung /remote-control ein und lasse das Terminal geöffnet. Beim Beenden wird das temporäre Profil entfernt."
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "Öffne unter Windows Open-ClaudeCode.vbs im entpackten, geprüften Paket. Melde dich unter Linux oder macOS per SSH am Server an und führe den angegebenen Befehl aus. Wähle in Claude Code dein Pro- oder Max-Konto. Nimm bei Team oder Enterprise die Einladung deiner Organisation an und nutze bei Bedarf SSO. Gib die Aufgabe im Terminal ein. Ist die Fernsteuerung aktiviert, gib in der Sitzung /remote-control ein und lasse das Terminal geöffnet. Beim Beenden wird das temporäre Profil entfernt.",
+  "Terminál Ubuntu": "Ubuntu-Terminal",
+  "Otvoriť terminál Ubuntu": "Ubuntu-Terminal öffnen",
+  "Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.": "Das Terminal ist nicht verfügbar. Bitte die Administration, Cockpit und den Zugang für dein Ubuntu-Konto einzurichten.",
+  "Skryť terminál": "Terminal ausblenden",
+  "Ak si Cockpit vyžiada prihlásenie, použi svoj osobný účet Ubuntu.": "Falls Cockpit eine Anmeldung verlangt, verwende dein persönliches Ubuntu-Konto.",
+  "Overiť prihlásenie v termináli Ubuntu": "Anmeldung am Ubuntu-Terminal prüfen",
+  "Terminál sa neotvoril. Skry ho a skús znova.": "Das Terminal konnte nicht geöffnet werden. Blende es aus und versuche es erneut.",
+  "Terminál": "Terminal",
+  "Nové okno terminálu": "Neues Terminalfenster",
+  "Ukončiť vybrané okno terminálu": "Ausgewähltes Terminalfenster beenden",
+  "Počet otvorených terminálov dosiahol limit.": "Die Höchstzahl offener Terminalfenster ist erreicht.",
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Das Schließen des Fensters konnte nicht bestätigt werden. Versuche es erneut."
 }

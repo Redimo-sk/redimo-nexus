@@ -45,6 +45,26 @@ def public_identity(config):
     return hostname(config["hostname"]) if "hostname" in config else str(ip)
 
 
+def terminal_identity(config, cert):
+    """Only an administrator-selected alternate name on the enrolled TLS socket."""
+    alternate=config.get("terminal_host")
+    if not alternate or config.get("mode")!="vault" or alternate==public_identity(config):
+        return None
+    try:
+        if alternate==config["address"]:
+            kind="IP Address"
+        else:
+            hostname(alternate)
+            addresses={row[4][0] for row in socket.getaddrinfo(alternate,PORT,type=socket.SOCK_STREAM)}
+            if addresses!={config["address"]}:
+                return None
+            kind="DNS"
+        names=ssl._ssl._test_decode_cert(str(cert)).get("subjectAltName", ())
+        return alternate if (kind,alternate) in names else None
+    except (OSError,ValueError):
+        return None
+
+
 def fingerprint(pem):
     match = re.search(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
     if not match:
@@ -117,9 +137,26 @@ def make_servers(handler, config, cert, key):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.set_alpn_protocols(["http/1.1"])
     ctx.load_cert_chain(cert, key, password=lambda: b"")
+    # The terminal is a second web origin on the same socket, never another
+    # address/port listener. Both identities must be covered by the same cert.
+    alternate=terminal_identity(config,cert)
+    terminal_origin=f"https://{alternate}:{PORT}" if alternate else None
+    if alternate:
+        def remember_name(tls,name,context):
+            tls.nexus_sni=name
+        ctx.set_servername_callback(remember_name)
     class Handler(handler):
+        def correct_sni(self,name):
+            # Browsers omit SNI for an IP literal.
+            return not alternate or getattr(self.connection,"nexus_sni",None)==(None if name==str(ip) else name)
+
+        def terminal_host(self):
+            return (terminal_origin and self.headers.get_all("Host") == [terminal_origin[8:]]
+                    and self.correct_sni(alternate)
+                    and not any(k.lower() == "forwarded" or k.lower().startswith("x-forwarded-")
+                                for k in self.headers.keys()))
         def local_host(self):
-            return (self.headers.get_all("Host") == [authority]
+            return (self.headers.get_all("Host") == [authority] and self.correct_sni(public_identity(config))
                     and self.headers.get_all("Origin") in (None, ["https://" + authority])
                     and not any(k.lower() == "forwarded" or k.lower().startswith("x-forwarded-")
                                 for k in self.headers.keys()))
@@ -134,11 +171,15 @@ def make_servers(handler, config, cert, key):
             super().end_headers()
 
         def do_GET(self):
+            if self.terminal_host():
+                return self.terminal_request("https://"+authority,terminal_origin)
             if self.local_host():
                 return super().do_GET()
             self.send_error(403)
 
         def do_POST(self):
+            if self.terminal_host():
+                return self.terminal_request("https://"+authority,terminal_origin)
             if self.local_host():
                 return super().do_POST()
             self.send_error(403)
@@ -191,6 +232,7 @@ def make_servers(handler, config, cert, key):
     def bind(vpn_peer=None, reuse=False):
         server = Server((str(ip), PORT), Handler, bind_and_activate=False)
         server.capacity = capacity
+        server.terminal_origin = terminal_origin
         server.vpn_peer = vpn_peer[0] if vpn_peer else None
         server.vpn_policy = vpn_peer
         server.secondary = None

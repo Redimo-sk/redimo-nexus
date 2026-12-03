@@ -570,5 +570,17 @@
   "Príkaz je skopírovaný.": "Příkaz byl zkopírován.",
   "Označený príkaz skopíruj ručne.": "Označený příkaz zkopíruj ručně.",
   "Otvoriť pripojené relácie Claude Code": "Otevřít připojené relace Claude Code",
-  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "Ve Windows otevři Open-ClaudeCode.vbs z rozbaleného ověřeného balíčku. V Linuxu nebo macOS se přihlas k serveru přes SSH a spusť uvedený příkaz. V Claude Code zvol účet Pro nebo Max. Pro Team nebo Enterprise přijmi pozvánku organizace a použij SSO, pokud je vyžadováno. Úkol zadej v terminálu. Je-li povoleno vzdálené ovládání, zadej v relaci /remote-control a nech terminál otevřený. Ukončení odstraní dočasný profil."
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "Ve Windows otevři Open-ClaudeCode.vbs z rozbaleného ověřeného balíčku. V Linuxu nebo macOS se přihlas k serveru přes SSH a spusť uvedený příkaz. V Claude Code zvol účet Pro nebo Max. Pro Team nebo Enterprise přijmi pozvánku organizace a použij SSO, pokud je vyžadováno. Úkol zadej v terminálu. Je-li povoleno vzdálené ovládání, zadej v relaci /remote-control a nech terminál otevřený. Ukončení odstraní dočasný profil.",
+  "Terminál Ubuntu": "Terminál Ubuntu",
+  "Otvoriť terminál Ubuntu": "Otevřít terminál Ubuntu",
+  "Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.": "Terminál není dostupný. Požádej správce o nastavení Cockpitu a přístupu pro tvůj účet Ubuntu.",
+  "Skryť terminál": "Skrýt terminál",
+  "Ak si Cockpit vyžiada prihlásenie, použi svoj osobný účet Ubuntu.": "Pokud Cockpit vyžaduje přihlášení, použij svůj osobní účet Ubuntu.",
+  "Overiť prihlásenie v termináli Ubuntu": "Ověřit přihlášení v terminálu Ubuntu",
+  "Terminál sa neotvoril. Skry ho a skús znova.": "Terminál se neotevřel. Skryj ho a zkus to znovu.",
+  "Terminál": "Terminál",
+  "Nové okno terminálu": "Nové okno terminálu",
+  "Ukončiť vybrané okno terminálu": "Ukončit vybrané okno terminálu",
+  "Počet otvorených terminálov dosiahol limit.": "Počet otevřených terminálů dosáhl limitu.",
+  "Ukončenie okna sa nepodarilo overiť. Skús znova.": "Ukončení okna se nepodařilo ověřit. Zkus to znovu."
 }
