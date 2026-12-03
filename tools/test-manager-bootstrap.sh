@@ -57,6 +57,10 @@ if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
     exit 0
 fi
+if [[ $2 = l0-decisions ]]; then
+    python3 -B tools/test_l0_decisions.py "$B" "$D/db.sock"
+    exit 0
+fi
 if [[ $2 = cold-recovery ]]; then
     # The fixture has one MariaDB datadir and no external tablespaces or log files.
     # Record node targets using the real owner procedure; none constitute proof of membership.

@@ -78,6 +78,7 @@ db < design-catalog.sql
 db < project-import.sql
 db < organization-register.sql
 db < m3-task-ledger.sql
+db < l0-decisions.sql
 db -e "CREATE USER '$service_user'@'localhost' IDENTIFIED VIA unix_socket;
 GRANT nexus_owner_console TO '$service_user'@'localhost';
 SET DEFAULT ROLE nexus_owner_console FOR '$service_user'@'localhost';"
