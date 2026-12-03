@@ -209,6 +209,7 @@ project_membership.py
 provider-access.json
 provider-catalog.sql
 provider-mode.sql
+provider_adapter.py
 provider_observations.py
 provider_prepare.py
 provider_requests.py
