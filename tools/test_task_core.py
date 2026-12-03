@@ -216,6 +216,75 @@ try:
     else:
         note("9) systemd-analyze not in this image; required directives present, no EnvironmentFile, own account and group")
 
+    # ------------------------------------------------------------------ 10) refusals before any GRANT
+    install = ["bash", RELEASE + "/install-task-core.sh", SOCKET, "--no-systemd"]
+    accounts = {path: path.read_text() for path in (Path("/etc/passwd"), Path("/etc/shadow"), Path("/etc/group"))}
+
+    def swap(path, old, new):
+        text = accounts[Path(path)]
+        assert old in text, (path, old)
+        Path(path).write_text(text.replace(old, new, 1))
+
+    def restore():
+        for path, text in accounts.items():
+            path.write_text(text)
+
+    def login_state():
+        return db(f"SELECT CONCAT_WS(':',(SELECT COUNT(*) FROM mysql.user WHERE User='{ACCOUNT}'),"
+                  f"(SELECT COUNT(*) FROM mysql.roles_mapping WHERE User='{ACCOUNT}'))")
+
+    def refused(expected, env=None):
+        before = login_state()
+        result = subprocess.run(install, capture_output=True, text=True, env=env)
+        assert result.returncode == 1 and expected in result.stderr, (result.returncode, result.stdout, result.stderr)
+        assert "ready" not in result.stdout, result.stdout
+        assert login_state() == before, (before, login_state())
+        assert int(before.split(":")[1]) == 0
+        return result
+
+    entry = f"{ACCOUNT}:x:51833:51833:fixture:/nonexistent:/usr/sbin/nologin"
+    sudo_line = next(line for line in accounts[Path("/etc/group")].splitlines() if line.startswith("sudo:"))
+    mismatches = [
+        ("/etc/passwd", entry, entry[:-len("/usr/sbin/nologin")] + "/bin/bash", "must not have a login shell"),
+        ("/etc/shadow", f"{ACCOUNT}:!:", f"{ACCOUNT}:$6$synthetic$synthetic:", "must have a locked password"),
+        ("/etc/group", sudo_line, sudo_line + ("," if not sudo_line.endswith(":") else "") + ACCOUNT,
+         "in its own group only"),
+        ("/etc/passwd", entry, entry.replace(":/nonexistent:", ":/tmp:"), "must not exist or be a root directory"),
+    ]
+    try:
+        assert login_state() == "0:0"
+        for path, old, new, expected in mismatches:
+            swap(path, old, new)
+            refused(expected)
+            restore()
+        # The same /bin/bash account with an existing bare login: still no GRANT and no other change.
+        db(f"CREATE USER '{ACCOUNT}'@'localhost' IDENTIFIED VIA unix_socket")
+        swap("/etc/passwd", entry, entry[:-len("/usr/sbin/nologin")] + "/bin/bash")
+        refused("must not have a login shell")
+        restore()
+        assert login_state() == "1:0"
+        note("10) existing account with /bin/bash, an unlocked password, the sudo group or a writable home: "
+             "refused before CREATE USER or GRANT; login and role grants unchanged")
+
+        # SHOW GRANTS of the existing login fails or returns nothing: the step ends before any GRANT.
+        real = shutil.which("mariadb") or prefix + "/bin/mariadb"
+        shim = work / "shim"
+        shim.mkdir()
+        wrapper = shim / "mariadb"
+        for behaviour in ("echo 'synthetic failure' >&2; exit 1", "exit 0"):
+            wrapper.write_text("#!/bin/bash\nfor a in \"$@\"; do case $a in *'SHOW GRANTS'*) %s ;; esac; done\n"
+                               "exec %s \"$@\"\n" % (behaviour, shlex.quote(real)))
+            wrapper.chmod(0o755)
+            env = dict(os.environ, PATH=f"{shim}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+            refused("grants of the existing task core login cannot be read", env)
+        shutil.rmtree(shim)
+        assert login_state() == "1:0"
+        note("11) SHOW GRANTS of an existing login fails or is empty: refused, no GRANT, role grants unchanged")
+    finally:
+        restore()
+        db(f"DROP USER IF EXISTS '{ACCOUNT}'@'localhost'")
+    assert login_state() == "0:0"
+
     # ------------------------------------------------------------------ 1) clean installation of the core login
     install = ["bash", RELEASE + "/install-task-core.sh", SOCKET, "--no-systemd"]
     first_run = subprocess.run(install, capture_output=True, text=True)

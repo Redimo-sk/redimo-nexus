@@ -106,8 +106,13 @@ if [[ $2 = task-core ]]; then
     printf '%s\n' nexus-task-core:x:51833:51833:fixture:/nonexistent:/usr/sbin/nologin \
         nexus-k1g-agent:x:51834:51834:fixture:/nonexistent:/usr/sbin/nologin >> "$D/passwd-core"
     printf '%s\n' nexus-task-core:x:51833: nexus-k1g-agent:x:51834: >> "$D/group-core"
+    grep -v -E '^(nexus-task-core|nexus-k1g-agent):' /etc/shadow > "$D/shadow-core"
+    printf '%s\n' 'nexus-task-core:!:20000::::::' 'nexus-k1g-agent:!:20000::::::' >> "$D/shadow-core"
+    chown --reference=/etc/shadow "$D/shadow-core"
+    chmod --reference=/etc/shadow "$D/shadow-core"
     mount --bind "$D/passwd-core" /etc/passwd
     mount --bind "$D/group-core" /etc/group
+    mount --bind "$D/shadow-core" /etc/shadow
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
     install -d -m 0700 /var/lib/redimo-nexus-setup
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
