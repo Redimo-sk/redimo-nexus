@@ -242,11 +242,26 @@ function workspaceBoxes(){
   const logoutItem=document.querySelector('.rd-header__toolbar-item--logout');
   const logoutButton=document.querySelector('#nx-logout');
   if(logoutItem && logoutButton){
-    // Restore only once neither focus nor the pointer is on the item (a stray pointerleave
-    // while the button keeps focus, or a blur while pointed at, keeps the dismissal).
-    const restore=()=>{delete logoutItem.dataset.tipDismissed;};
-    logoutItem.addEventListener('pointerleave',()=>{if(document.activeElement!==logoutButton)restore();});
-    logoutButton.addEventListener('blur',()=>{if(!logoutItem.matches(':hover'))restore();});
+    // A dismissed label takes no pointer input, so hover cannot tell whether the pointer left.
+    // Track the pointer position instead: the dismissal ends only once the pointer is outside
+    // the icon and the label area (with its bridge) and focus has left the button.
+    const logoutTip=logoutItem.querySelector('.nx-logout-tip');
+    let pointer=null;
+    const within=(r,x,y)=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom;
+    const pointed=()=>{
+      if(!pointer)return false;
+      const t=logoutTip ? logoutTip.getBoundingClientRect() : null;
+      return within(logoutItem.getBoundingClientRect(),pointer.x,pointer.y) ||
+        (!!t && t.width>0 && within({left:t.left,right:t.right,top:t.top-8,bottom:t.bottom},pointer.x,pointer.y));
+    };
+    const restore=()=>{
+      if('tipDismissed' in logoutItem.dataset && document.activeElement!==logoutButton && !pointed())
+        delete logoutItem.dataset.tipDismissed;
+    };
+    document.addEventListener('pointermove',event=>{pointer={x:event.clientX,y:event.clientY};restore();},{passive:true});
+    document.addEventListener('pointerout',event=>{if(!event.relatedTarget){pointer=null;restore();}},{passive:true});
+    // During blur the button is no longer document.activeElement, so restore can run at once.
+    logoutButton.addEventListener('blur',restore);
     // Capture phase: an open composer panel stops Escape from bubbling, the label must still close.
     document.addEventListener('keydown',event=>{
       if(event.key==='Escape' && (logoutItem.matches(':hover') || logoutButton.matches(':focus-visible')))
