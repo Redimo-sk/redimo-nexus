@@ -60,7 +60,7 @@ def grant_backend(jail, prefix):
                 time.sleep(.1)
             sql=jail.parent/"sql"
             sql.mkdir()
-            for src in [*dist.glob("*.sql"),dist/"init-owner-db.sh"]:shutil.copyfile(src,sql/src.name)
+            for src in [*dist.glob("*.sql"),dist/"init-owner-db.sh",dist/"nexus_migrate.py",dist/"schema-migrations.json"]:shutil.copyfile(src,sql/src.name)
             (sql/"SHA256SUMS").write_text("".join(hashlib.sha256(src.read_bytes()).hexdigest()+"  "+src.name+"\n" for src in sql.iterdir()))
             sp.run(["sh",sql/"init-owner-db.sh",sock,"nexus-console"],env=env,stdout=sp.DEVNULL,check=True)
             with pymysql.connect(unix_socket=str(sock),user="root",database="nexus",autocommit=True) as conn:

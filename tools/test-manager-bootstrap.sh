@@ -19,6 +19,7 @@ pid=
 cleanup() {
   if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
   umount /etc/passwd
+  if mountpoint -q /usr/bin; then umount -l /usr/bin; fi
   rm -rf -- "$D"
 }
 trap cleanup EXIT
@@ -27,6 +28,13 @@ echo 'nexus-update:x:51832:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/
 mount --bind "$D/passwd" /etc/passwd
 chmod 0711 "$D"
 getent passwd nexus-update >/dev/null
+# The packaged runner pins Ubuntu's real executable path. Expose the distribution
+# client there only in this test's private mount namespace when testing a prefix.
+if [[ ! -x /usr/bin/mariadb && "$B" != /usr ]]; then
+    mkdir "$D/bin-upper" "$D/bin-work"
+    mount -t overlay overlay -o "lowerdir=/usr/bin,upperdir=$D/bin-upper,workdir=$D/bin-work" /usr/bin
+    ln -s "$B/bin/mariadb" /usr/bin/mariadb
+fi
 $B/bin/mariadb-install-db --no-defaults --basedir="$B" --datadir="$D/data" --user=root --auth-root-authentication-method=normal >"$D/install.log" 2>&1 || { tail -20 "$D/install.log"; exit 1; }
 db() { "$B/bin/mariadb" --no-defaults -uroot --socket="$D/db.sock" "$@"; }
 start_private_db() {
@@ -41,13 +49,32 @@ start_private_db() {
 }
 start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
-cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$D/pkg/"
-(cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
+cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
+(cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = historical ]]; then
     # The topic catalogue references the handbook, which did not yet exist.
-    sed -i -e '/^db < manager-bootstrap[.]sql$/d' -e '/^db < start-knowledge[.]sql$/d' "$D/pkg/init-owner-db.sh"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));m["units"]=[u for u in m["units"] if u["file"] not in ("manager-bootstrap.sql","start-knowledge.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
-(cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
+(cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+if [[ $2 = k3-legacy-hold ]]; then
+    # Export an immutable 90de4117:foundation tree to this directory before running.
+    : "${K3_LEGACY_DIR:?expected 90de4117 foundation export}"
+    sh "$K3_LEGACY_DIR/init-owner-db.sh" "$D/db.sock" nobody
+    db < tools/test_manager_bootstrap.sql
+    proof="SELECT CONCAT_WS(':',t.id,m.id,u.id,SHA2(m.body,256),SHA2(u.content,256)) FROM owner_thread t JOIN owner_message m ON m.thread_id=t.id JOIN owner_message_upload u ON u.message_id=m.id WHERE m.body='SYNTHETIC_PRIVATE_MESSAGE'"
+    before=$(db -Ns nexus -e "$proof")
+    [[ -n $before ]]
+    if python3 -B "$D/pkg/nexus_migrate.py" adopt --socket "$D/db.sock" --installed "$K3_LEGACY_DIR" >"$D/adoption" 2>&1; then
+        echo 'Unexpected acceptance of an unfenced pre-register installation' >&2
+        exit 1
+    fi
+    grep -q 'unit 0026 requires a separately approved fenced upgrade' "$D/adoption"
+    [[ $(db -Ns nexus -e "$proof") = "$before" ]]
+    [[ $(db -Ns -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='schema_migration'") = 0 ]]
+    [[ $(db -Ns -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='seat_limit_window' AND COLUMN_NAME='native_at'") = 0 ]]
+    echo 'PASS: original owner message/attachment preserved; no register, change of schema or implicit contract approval.'
+    exit
+fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
 ip link set lo up

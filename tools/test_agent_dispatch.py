@@ -234,7 +234,8 @@ def exercise(prefix):
                     time.sleep(.1)
                 def sql(text):subprocess.run([prefix/'bin/mariadb','--no-defaults','--socket='+str(sock),'--user=root'],input=text,text=True,env=env,check=True,stdout=subprocess.DEVNULL)
                 import re
-                names=re.findall(r'^db < ([\w-]+\.sql)$',(F/'init-owner-db.sh').read_text(),re.M)
+                import json
+                names=[u['file'] for u in json.loads((F/'schema-migrations.json').read_text())['units'] if u['kind']=='baseline']
                 for name in dict.fromkeys(names+['agent-readiness.sql']): sql((F/name).read_text())
                 sql("CREATE USER nobody@localhost IDENTIFIED VIA unix_socket; GRANT nexus_owner_console TO nobody@localhost; SET DEFAULT ROLE nexus_owner_console FOR nobody@localhost;")
                 sql("USE nexus; INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal) SELECT 1,UUID(),owner_id,'unix:65534:nobody' FROM owner_thread WHERE thread_key='first'")
