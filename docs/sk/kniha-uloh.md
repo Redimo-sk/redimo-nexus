@@ -161,30 +161,16 @@ keď príčina zmizne. Ten istý spracovateľ beží aj na konci `task_book_impo
 
 ## Spúšťanie spracovateľa
 
-Prvý plán je v knihe až po behu spracovateľa, nie okamžite.
+Spracovateľ beží v každom takte služby jadra knihy úloh (`foundation/task_core_service.py`,
+jednotka `redimo-nexus-task-core.service`), najneskôr 5 s po zmene pokusu onboardingu; pozri
+[sluzba-jadra.md](sluzba-jadra.md). Beží aj na konci `task_book_import_m3()`, teda pri každom
+aplikovaní jednotky `task-book.sql`.
 
-1. **Kto ho dnes spúšťa.** Volajú ho len tieto miesta:
-   - koniec `task_book_import_m3()` (`foundation/task-book.sql`), teda pri každom aplikovaní
-     jednotky `task-book.sql`, na čistej inštalácii aj pri aktualizácii;
-   - `CoreTasks.reconcile_plans()` (`foundation/task_book.py`), ktorá volá
-     `task_plan_reconcile`; nič v základe túto metódu automaticky nevolá;
-   - skúšky (`tools/test_task_book.py` a režim `fresh` skriptu `tools/test-manager-bootstrap.sh`
-     po skutočnom toku onboardingu).
-   Automaticky ho nespúšťa žiadna služba, časovač, požiadavka konzoly ani `task_dispatcher.py`.
-2. **Keď nebeží.** Onboarding to neovplyvní: pokus, odpoveď aj prehľad onboardingu pre
-   vlastníka fungujú ako doteraz. Rad pribúda o jeden riadok za každý pokus a zmenu stavu.
-   Pohľad vlastníka na knihu (`owner_console_task_book`) neukáže úlohu prvého plánu alebo ukáže
-   starý stav, kým spracovateľ nebeží. Nič sa nestratí: ďalší beh (alebo ďalšie aplikovanie
-   jednotky) spracuje rad v poradí a dorovnanie dá každý plán do stavu posledného pokusu.
-3. **Návrh najmenšieho spúšťača (neimplementované).** Volať `CoreTasks(...).reconcile_plans()`
-   v existujúcom takte `task_dispatcher.py` vedľa `Dispatcher.run_once` a `sweep`, pod identitou
-   jadra, vo vlastnom spojení a transakcii. Rozsah: niekoľko riadkov v `task_dispatcher.py`
-   a rozhodnutie o identite jadra a o behu odosielača ako služby (už otvorený bod). Riziká:
-   kým odosielač nebeží ako služba, plán je stále odložený; chyba spracovateľa sa musí zapísať
-   do logu a nesmie zastaviť budenie; oneskorenie určuje perióda taktu. Alternatíva je volanie
-   po skončení požiadavky onboardingu mimo jej transakcie v `foundation/onboarding.py`. Plán by
-   bol v knihe hneď, ale zasahuje do často meneného súboru a proces konzoly by potreboval rolu
-   jadra.
+Keď služba stojí, onboarding to neovplyvní: pokus, odpoveď aj prehľad onboardingu pre vlastníka
+fungujú ako doteraz. Rad pribúda o jeden riadok za každý pokus a zmenu stavu. Pohľad vlastníka na
+knihu (`owner_console_task_book`) neukáže úlohu prvého plánu alebo ukáže starý stav, kým služba
+znova nebeží. Nič sa nestratí: ďalší takt spracuje rad v poradí a dorovnanie dá každý plán do stavu
+posledného pokusu.
 
 ## Zaradenie do migrácií
 
