@@ -600,5 +600,6 @@
   "Členstvo spravuje iný zdroj.": "A tagságot másik rendszer kezeli.",
   "Odobrať z projektu": "Eltávolítás a projektből",
   "Priradiť k projektu": "Hozzárendelés a projekthez",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "A tagság nem ellenőrizhető. Frissítsd a listát."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "A tagság nem ellenőrizhető. Frissítsd a listát.",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "Az adatbázis nincs ellenőrizve a Nexus ezen kiadásához. Az olvasás és az írás szünetel, amíg a rendszergazda be nem fejezi a frissítést."
 }

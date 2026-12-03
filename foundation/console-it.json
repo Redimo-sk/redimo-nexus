@@ -600,5 +600,6 @@
   "Členstvo spravuje iný zdroj.": "L’appartenenza è gestita altrove.",
   "Odobrať z projektu": "Rimuovi dal progetto",
   "Priradiť k projektu": "Assegna al progetto",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossibile verificare l’appartenenza. Ricarica l’elenco."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Impossibile verificare l’appartenenza. Ricarica l’elenco.",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "Il database non è verificato per questa versione di Nexus. Lettura e scrittura sono sospese finché l’amministratore non completa l’aggiornamento."
 }

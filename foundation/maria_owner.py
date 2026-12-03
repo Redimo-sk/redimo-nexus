@@ -6,6 +6,8 @@ import json
 import os
 import pwd
 import subprocess
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 import contextvars
@@ -65,6 +67,22 @@ class RecipientUnavailable(Exception):
 class RequestConflict(Exception):
     pass
 
+class SchemaNotVerified(DatabaseUnavailable):
+    """The schema register does not show that the database matches this release, so the service neither
+    reads nor writes. state is the decision of OwnerStore.schema_status() ('unavailable', 'unverifiable',
+    'unregistered', 'upgrade_pending' or 'incompatible')."""
+    def __init__(self, state):
+        super().__init__(state["state"])
+        self.state = state
+
+
+# Seconds between two checks of the schema register: while the service is closed it looks again soon,
+# while it is open it still notices a register that stopped matching (for example a contract unit applied
+# by a newer release).
+SCHEMA_RETRY = 5.0
+SCHEMA_REFRESH = 60.0
+
+
 class OwnerStore:
     def __init__(self, socket):
         import pymysql
@@ -73,9 +91,39 @@ class OwnerStore:
         self.user = pwd.getpwuid(os.getuid()).pw_name
         if os.getuid() == 0:
             raise ValueError("Služba potrebuje vlastný neprivilegovaný účet systému.")
+        self._schema = {"state": "unavailable", "reasons": ["schema register not checked yet"]}
+        self._schema_at = None
+        self._schema_lock = threading.Lock()
+
+    def schema_status(self):
+        """The service's decision on the database: only 'ok' opens reads and writes. Every other state keeps
+        them closed: a database that cannot be reached ('unavailable'), a register this account cannot read
+        ('unverifiable'), a schema without a register ('unregistered', made before the runner), missing units
+        ('upgrade_pending') or a register that contradicts this release ('incompatible')."""
+        with self._schema_lock:
+            now = time.monotonic()
+            wait = SCHEMA_REFRESH if self._schema["state"] == "ok" else SCHEMA_RETRY
+            if self._schema_at is None or now - self._schema_at >= wait:
+                try:
+                    self._schema = self.schema_state()
+                except DatabaseUnavailable:
+                    self._schema = {"state": "unavailable", "reasons": ["database not reachable"]}
+                self._schema_at = time.monotonic()
+            return {"state": self._schema["state"], "reasons": list(self._schema["reasons"])}
+
+    def require_schema(self):
+        state = self.schema_status()
+        if state["state"] != "ok":
+            raise SchemaNotVerified(state)
 
     @contextmanager
     def cursor(self):
+        self.require_schema()
+        with self._session() as cur:
+            yield cur
+
+    @contextmanager
+    def _session(self):
         driver = self.driver
         try:
             connection = driver.connect(unix_socket=self.socket, user=self.user, database="nexus",
@@ -114,15 +162,20 @@ class OwnerStore:
             raise DatabaseUnavailable from None
 
     def schema_state(self):
-        """Compare the schema register with the units of this release (nexus_migrate.py).
-        An installation made before the register reports 'unregistered' and keeps working."""
+        """Compare the schema register with the units of this release (nexus_migrate.py). A register that
+        this account may not read (1142) is 'unverifiable'. MariaDB gives the same answer for a table the account
+        has no grant on even when it does not exist, so an installation made before the runner is 'unverifiable'
+        too; 'unregistered' (1146) appears only when the account may read a register that is missing. None of them
+        proves a schema this release supports. Raises DatabaseUnavailable when the database cannot be reached."""
         import nexus_migrate
-        with self.cursor() as cur:
+        with self._session() as cur:
             try:
                 cur.execute("SELECT unit_id,seq,file_name,sha256,kind,state FROM schema_migration")
             except self.driver.MySQLError as err:
-                if err.args and err.args[0] in (1142, 1146):
-                    return {"state": "unregistered", "reasons": ["schema register not readable"]}
+                if err.args and err.args[0] == 1142:
+                    return {"state": "unverifiable", "reasons": ["schema register not readable by this account"]}
+                if err.args and err.args[0] == 1146:
+                    return {"state": "unregistered", "reasons": ["schema register missing: adopt the installation"]}
                 raise
             rows = cur.fetchall()
         doc, _ = nexus_migrate.load_manifest()

@@ -45,7 +45,12 @@ async function request(path,data) {
     const why=(await response.json()).error;
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
   }
-  if(response.status===503) throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
+  if(response.status===503){
+    const closed=await response.clone().json().catch(()=>({}));
+    if(closed.error==='schema_unverified' && closed.state!=='unavailable')
+      throw Error('Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.');
+    throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
+  }
   if(response.status===409){
     const code=(await response.json().catch(()=>({}))).error;
     throw Object.assign(Error('Tento identifikátor už patrí požiadavke s iným obsahom.'),{status:409,code});

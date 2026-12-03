@@ -600,5 +600,6 @@
   "Členstvo spravuje iný zdroj.": "Členství spravuje jiný zdroj.",
   "Odobrať z projektu": "Odebrat z projektu",
   "Priradiť k projektu": "Přiřadit k projektu",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Členství se nepodařilo ověřit. Obnov seznam manažerů."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Členství se nepodařilo ověřit. Obnov seznam manažerů.",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "Databáze není ověřena pro toto vydání Nexusu. Čtení i zápis jsou zastaveny, dokud správce nedokončí aktualizaci."
 }

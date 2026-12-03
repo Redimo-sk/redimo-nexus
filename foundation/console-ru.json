@@ -600,5 +600,6 @@
   "Členstvo spravuje iný zdroj.": "Участием управляет другой источник.",
   "Odobrať z projektu": "Удалить из проекта",
   "Priradiť k projektu": "Назначить в проект",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Не удалось проверить участие. Обновите список."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Не удалось проверить участие. Обновите список.",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "База данных не проверена для этой версии Nexus. Чтение и запись остановлены, пока администратор не завершит обновление."
 }

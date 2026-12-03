@@ -4,8 +4,12 @@
 -- Maintenance and health of the audit chain (finding B-13). No data, no secrets. Safe to run again; only adds.
 -- audit_verify_incremental() checks only the rows after the last verified checkpoint and records a new one, so the
 --   health check stays cheap on a long chain; a broken chain records nothing and reports the first bad row.
--- audit_clear_client_ip() removes client addresses whose 14 days have passed (audit_log_ip, data class T3, profile
---   ip_14d) and records the removal in the chain. audit_log itself is never changed; the address is outside the hash.
+-- audit_clear_client_ip() removes client addresses whose 14 days have passed (data class T3, profile ip_14d) and
+--   records the removal in the chain. New addresses live in audit_log_ip (audit-chain.sql). Rows written before that
+--   unit may still carry an address in audit_log.client_ip: migration 0003 keeps that column outside the hash and
+--   empties it after the retention period, so the procedure sets it to NULL once 14 days have passed. That is the only
+--   change ever made to an audit_log row; the chain and its hashes stay as they are, and the count of emptied rows is
+--   recorded in the chain. No role may write audit_log directly, so no current writer fills the column again.
 --   Only the role nexus_audit_retention may call it; the console role may not.
 -- Inherit the instance replication policy.
 USE nexus;
@@ -15,6 +19,8 @@ CREATE TABLE IF NOT EXISTS audit_checkpoint (
   PRIMARY KEY (id), KEY ix_audit_checkpoint_to (verified_to_id),
   CONSTRAINT ck_audit_checkpoint_hash CHECK (verified_hash COLLATE utf8mb4_bin REGEXP '^[0-9a-f]{64}$')
 ) ENGINE=InnoDB;
+-- finds the remaining old addresses without reading the whole chain; empty once they have expired
+CREATE INDEX IF NOT EXISTS ix_audit_client_ip ON audit_log (client_ip);
 DELIMITER //
 CREATE OR REPLACE PROCEDURE audit_verify_incremental()
   MODIFIES SQL DATA SQL SECURITY DEFINER
@@ -68,16 +74,21 @@ CREATE OR REPLACE PROCEDURE audit_clear_client_ip()
 BEGIN
   DECLARE v_own INT DEFAULT 0;
   DECLARE v_n BIGINT UNSIGNED DEFAULT 0;
+  DECLARE v_legacy BIGINT UNSIGNED DEFAULT 0;
   DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN IF v_own THEN ROLLBACK; END IF; RESIGNAL; END;
   IF @@in_transaction = 0 THEN START TRANSACTION; SET v_own = 1; END IF;
   DELETE FROM audit_log_ip WHERE expires_at < UTC_TIMESTAMP(3);
   SET v_n = ROW_COUNT();
-  IF v_n > 0 THEN
+  -- addresses of rows written before audit-chain.sql (outside the hash since migration 0003)
+  UPDATE audit_log SET client_ip = NULL
+    WHERE client_ip IS NOT NULL AND occurred_at < UTC_TIMESTAMP(3) - INTERVAL 14 DAY;
+  SET v_legacy = ROW_COUNT();
+  IF v_n + v_legacy > 0 THEN
     CALL audit_append('core', LEFT(SESSION_USER(), 190), NULL, 'audit.client_ip.expire', 'audit_log_ip', NULL, NULL,
-                      'ok', CONCAT('{"removed":', v_n, '}'), NULL);
+                      'ok', CONCAT('{"removed":', v_n, ',"removed_in_audit_log":', v_legacy, '}'), NULL);
   END IF;
   IF v_own THEN COMMIT; END IF;
-  SELECT v_n AS cleared;
+  SELECT v_n + v_legacy AS cleared;
 END//
 -- The owner acknowledges a gap after reading it; the acknowledgement itself is a row of the chain.
 CREATE OR REPLACE PROCEDURE audit_gap_acknowledge(p_id BIGINT UNSIGNED, p_actor VARCHAR(190))

@@ -127,14 +127,13 @@ def main():
     os.umask(0o077)
     store = OwnerStore(args.mariadb_socket) if args.mariadb_socket else None
     if store:
-        # The service stops before any write when the database does not match this release.
-        try:
-            schema = store.schema_state()
-        except DatabaseUnavailable:
-            schema = None  # the database is not reachable yet; the existing paths report it
-        if schema and schema["state"] in ("incompatible", "upgrade_pending"):
-            sys.exit("Databáza nezodpovedá tomuto vydaniu (" + schema["state"] + "). Služba sa zastavila pred zápisom: "
-                     + "; ".join(schema["reasons"][:3]))
+        # Reads and writes stay closed until the schema register shows that the database matches this
+        # release (OwnerStore.require_schema). The service keeps running closed, tells the owner why, and
+        # checks again, so a database that comes up later or an upgrade that finishes later opens it.
+        schema = store.schema_status()
+        if schema["state"] != "ok":
+            print("Databáza nie je overená pre toto vydanie (" + schema["state"] + "): čítanie aj zápis sú zastavené. "
+                  + "; ".join(schema["reasons"][:3]), file=sys.stderr, flush=True)
     onboarding = None
     if store and args.owner_socket:
         from onboarding import Onboarding
@@ -235,6 +234,12 @@ def main():
             path=self.path.partition("?")[0]
             if method=="GET" and (path in files or self.path in ("/source", "/guide-source.html")):
                 return False
+            if store and not (self.path == "/browser/status" and method == "GET"):
+                schema = store.schema_status()
+                if schema["state"] != "ok":
+                    # closed until the schema register matches this release; the console names the reason
+                    self.respond(503, json.dumps({"error": "schema_unverified", "state": schema["state"]}).encode("ascii"))
+                    return True
             if self.path.startswith("/browser/"):
                 if not self.https() or not access:
                     self.respond(403, b"{}")

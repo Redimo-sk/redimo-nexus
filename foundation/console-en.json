@@ -600,5 +600,6 @@
   "Členstvo spravuje iný zdroj.": "Membership is managed elsewhere.",
   "Odobrať z projektu": "Remove from project",
   "Priradiť k projektu": "Assign to project",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Membership could not be verified. Reload the manager list."
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Membership could not be verified. Reload the manager list.",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "The database is not verified for this Nexus release. Reading and writing are stopped until the administrator finishes the upgrade."
 }

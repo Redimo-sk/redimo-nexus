@@ -163,10 +163,11 @@ def statements(sql):
 
 def trigger_findings(unit, stmts):
     """(a) A trigger on a table the unit creates is additive. (b) A trigger on an existing table that can refuse a
-    write (SIGNAL) belongs to a contract unit with a fenced upgrade. (c) One that cannot refuse a write stays an
-    expand unit only with an allowance and its reason; it should catch every SQL error (RESIGNAL only passes on an
-    error that already ended the write), otherwise the finding names the missing handler and the reason must say
-    why the trigger cannot fail."""
+    write (SIGNAL) belongs to a contract unit with a fenced upgrade. (c) One that raises no SIGNAL stays an expand
+    unit only with an allowance whose reason says when the original write can still fail. With an error handler the
+    original write passes on an ordinary SQL error; deadlock, lock-wait, interruption and rolled-back-transaction
+    errors may be returned to the caller (RESIGNAL). Without a handler the finding names the missing handler, and the
+    reason must say which errors of the trigger end the write and why that is acceptable."""
     created = {m.group(1).lower() for s in stmts for m in [CREATED_TABLE.match(s)] if m}
     found = []
     for s in stmts:

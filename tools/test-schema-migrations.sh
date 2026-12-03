@@ -46,6 +46,18 @@ owner_state() {  # $1 foundation dir, $2 socket: the application of that release
 app_schema() {  # $1 foundation dir, $2 socket: the service's own verdict on the schema
     runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;print(OwnerStore(sys.argv[2]).schema_state()["state"])' "$1" "$2"
 }
+app_gate() {  # $1 foundation dir, $2 socket: "<state> open|closed" as the service decides before any read or write
+    runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -c '
+import sys; sys.path.insert(0, sys.argv[1])
+from maria_owner import OwnerStore, SchemaNotVerified
+s = OwnerStore(sys.argv[2]); state = s.schema_status()["state"]
+try:
+    with s.cursor() as cur:
+        cur.execute("SELECT 1")
+    print(state, "open")
+except SchemaNotVerified:
+    print(state, "closed")' "$1" "$2"
+}
 fp_equal() {  # $1 $2 fingerprint JSON
     python3 -c 'import json,sys;a,b=json.loads(sys.argv[1]),json.loads(sys.argv[2]);d=[k for k in sorted(set(a["parts"])|set(b["parts"])) if a["parts"].get(k)!=b["parts"].get(k)];print(" ".join(d) or "same");sys.exit(1 if d else 0)' "$1" "$2"
 }
@@ -102,7 +114,32 @@ out=$(python3 -I -B "$N2/nexus_migrate.py" check --previous "$NEW/schema-migrati
 out=$(python3 -I -B "$N2/nexus_migrate.py" apply --socket "$SB" --release "$(sha256sum "$N2/SHA256SUMS" | cut -c1-64)" 2>&1) && [[ $out = "applied 1 units: "* ]] && ok "upgrade applies only the new expand unit" || bad "upgrade: $out"
 [[ $(mig status --socket "$SB") = '{"reasons": [], "state": "ok"}' ]] && ok "previous release sees a compatible newer schema" || bad "older status: $(mig status --socket "$SB")"
 [[ $(app_schema "$NEW" "$SB") = ok ]] && ok "the previous service accepts the newer expand-only schema" || bad "previous service verdict: $(app_schema "$NEW" "$SB" 2>&1 | tail -1)"
-[[ $(app_schema "$N2" "$SA") = unregistered ]] && ok "a newer service on an installation without the register reports it unregistered and keeps working" || bad "newer service on the unregistered installation: $(app_schema "$N2" "$SA" 2>&1 | tail -1)"
+# MariaDB answers 1142, not 1146, for a table the account has no grant on, also when it does not exist: the service
+# cannot tell a missing register from a hidden one, so both are 'unverifiable' and neither opens the store.
+[[ $(app_schema "$N2" "$SA") = unverifiable ]] && ok "a newer service on an installation without the register cannot verify it" || bad "newer service on the unregistered installation: $(app_schema "$N2" "$SA" 2>&1 | tail -1)"
+# The service opens reads and writes only when the register proves a schema of this release (review of 866118972).
+[[ $(app_gate "$NEW" "$SB") = "ok open" ]] && ok "service gate: a registered schema of this release opens the store" || bad "gate on the registered schema: $(app_gate "$NEW" "$SB" 2>&1 | tail -1)"
+[[ $(app_gate "$NEW" "$SA") = "unverifiable closed" ]] && ok "service gate: the installation of the release before the runner (32 units, no register) stays closed" || bad "gate on the old schema: $(app_gate "$NEW" "$SA" 2>&1 | tail -1)"
+mariadb --no-defaults --socket="$SB" -e "REVOKE SELECT ON nexus.schema_migration FROM nexus_owner_console"
+[[ $(app_gate "$NEW" "$SB") = "unverifiable closed" ]] && ok "service gate: a register the service may not read keeps it closed (not taken for an old schema)" || bad "gate without SELECT: $(app_gate "$NEW" "$SB" 2>&1 | tail -1)"
+mariadb --no-defaults --socket="$SB" -e "GRANT SELECT ON nexus.schema_migration TO nexus_owner_console"
+late=$(mktemp -u /tmp/gate-late-XXXXXX.sock)
+out=$(runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -c '
+import os, sys; sys.path.insert(0, sys.argv[1])
+import maria_owner
+maria_owner.SCHEMA_RETRY = 0
+s = maria_owner.OwnerStore(sys.argv[3]); first = s.schema_status()["state"]
+try:
+    with s.cursor() as cur:
+        cur.execute("SELECT 1")
+    first += " open"
+except maria_owner.SchemaNotVerified:
+    first += " closed"
+os.symlink(sys.argv[2], sys.argv[3])  # the database becomes reachable after the start
+with s.cursor() as cur:
+    cur.execute("SELECT 1")
+print(first, "->", s.schema_status()["state"], "open")' "$NEW" "$SB" "$late" 2>&1); rm -f "$late"
+[[ $out = "unavailable closed -> ok open" ]] && ok "service gate: unreachable at the start keeps it closed, the later check opens it" || bad "gate across a late database: $out"
 owner_state "$NEW" "$SB" && ok "previous release reads the owner state over the newer schema" || bad "previous release over newer schema"
 owner_state "$OLD" "$SB" && ok "release before the runner reads the owner state over the newer schema" || bad "oldest release over newer schema"
 
@@ -165,9 +202,21 @@ cq "CALL audit_verify_incremental()" >/dev/null && ok "the console health check 
 q "SET timestamp = UNIX_TIMESTAMP() - 20*86400; CALL audit_append('gateway_lan','fixture-owner',NULL,'probe.old','fixture','2',NULL,'ok',NULL,'192.0.2.9'); SET timestamp = DEFAULT"
 cq "CALL audit_clear_client_ip()" 2>/dev/null && bad "the console role empties client_ip" || ok "the console role cannot run the client_ip retention"
 [[ $(q "SELECT COUNT(*) FROM audit_log WHERE client_ip IS NOT NULL") = 0 && $(q "SELECT COUNT(*) FROM audit_log_ip") = 2 ]] && ok "client_ip is stored outside audit_log (audit_log_ip)" || bad "client_ip placement"
-[[ $(q "CALL audit_clear_client_ip()") = 1 && $(q "SELECT COUNT(*) FROM audit_log_ip WHERE client_ip='192.0.2.9'") = 0 && $(q "SELECT COUNT(*) FROM audit_log_ip WHERE client_ip='192.0.2.7'") = 1 ]] && ok "client_ip older than 14 days is removed, newer kept; audit_log is not changed" || bad "client_ip retention"
-[[ $(q "SELECT detail_json FROM audit_log WHERE action='audit.client_ip.expire' ORDER BY id DESC LIMIT 1") = '{"removed":1}' ]] && ok "the removal is recorded in the chain" || bad "removal record"
+[[ $(q "CALL audit_clear_client_ip()") = 1 && $(q "SELECT COUNT(*) FROM audit_log_ip WHERE client_ip='192.0.2.9'") = 0 && $(q "SELECT COUNT(*) FROM audit_log_ip WHERE client_ip='192.0.2.7'") = 1 ]] && ok "client_ip older than 14 days is removed, newer kept" || bad "client_ip retention"
+[[ $(q "SELECT detail_json FROM audit_log WHERE action='audit.client_ip.expire' ORDER BY id DESC LIMIT 1") = '{"removed":1,"removed_in_audit_log":0}' ]] && ok "the removal is recorded in the chain" || bad "removal record"
 v=$(q "CALL audit_verify()"); [[ $(cut -f2 <<<"$v") = 1 ]] && ok "the chain stays valid after the retention (client_ip is outside the hash)" || bad "chain after retention: $v"
+# Addresses a writer before audit-chain.sql left in audit_log.client_ip (outside the hash since 0003): one from 2020,
+# one from 5 days ago. Synthetic documentation addresses only.
+for probe in "2020-03-01 10:00:00|192.0.2.20|probe.legacy.old" "$(date -u -d '5 days ago' '+%F %T')|192.0.2.21|probe.legacy.new"; do
+    IFS='|' read -r at ip action <<<"$probe"
+    q "SET timestamp = UNIX_TIMESTAMP('$at'); CALL audit_append('gateway_lan','fixture-legacy',NULL,'$action','fixture','3',NULL,'ok',NULL,NULL); SET timestamp = DEFAULT"
+    q "UPDATE audit_log SET client_ip='$ip' WHERE action='$action'"
+done
+v=$(q "CALL audit_verify()"); [[ $(cut -f2 <<<"$v") = 1 ]] && ok "legacy addresses in audit_log leave the chain valid" || bad "chain with legacy addresses: $v"
+[[ $(q "CALL audit_clear_client_ip()") = 1 && $(q "SELECT COUNT(*) FROM audit_log WHERE client_ip IS NOT NULL") = 1 && $(q "SELECT client_ip FROM audit_log WHERE action='probe.legacy.new'") = 192.0.2.21 && $(q "SELECT client_ip IS NULL FROM audit_log WHERE action='probe.legacy.old'") = 1 ]] && ok "a legacy audit_log.client_ip older than 14 days is emptied, a newer one kept" || bad "legacy client_ip: $(q "SELECT action, client_ip FROM audit_log WHERE client_ip IS NOT NULL")"
+[[ $(q "SELECT detail_json FROM audit_log WHERE action='audit.client_ip.expire' ORDER BY id DESC LIMIT 1") = '{"removed":0,"removed_in_audit_log":1}' ]] && ok "emptying the legacy column is recorded in the chain" || bad "legacy removal record"
+v=$(q "CALL audit_verify()"); [[ $(cut -f2 <<<"$v") = 1 ]] && ok "the chain stays valid after emptying the legacy column" || bad "chain after the legacy retention: $v"
+[[ $(q "SELECT COUNT(*) FROM audit_log WHERE client_ip IS NOT NULL AND occurred_at < UTC_TIMESTAMP(3) - INTERVAL 14 DAY") = 0 && $(q "CALL audit_clear_client_ip()") = 0 ]] && ok "nothing expired remains; a second run removes nothing" || bad "second retention run"
 out=$(python3 -I "$TOOLS/audit_chain_cross.py" "$SD" | tail -1)
 [[ $out = "RESULT AUDIT CHAIN PASS" ]] && ok "the SQL chain equals the reference algorithm of migration 0003 (13 synthetic rows, tampering found)" || bad "cross-check: $out"
 [[ $(q "SELECT CONCAT(COUNT(*), MAX(source)) FROM instance_identity") = 1installed ]] && ok "the instance identity is created with the schema" || bad "instance identity: $(q 'SELECT COUNT(*) FROM instance_identity')"

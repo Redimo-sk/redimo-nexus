@@ -39,6 +39,7 @@ class TestHTTP(unittest.TestCase):
         class Store:
             def __init__(self,*_):pass
             def schema_state(self):return {"state":"ok","reasons":[]}
+            def schema_status(self):return {"state":"ok","reasons":[]}
             @contextlib.contextmanager
             def cursor(self):
                 cur=Mock()

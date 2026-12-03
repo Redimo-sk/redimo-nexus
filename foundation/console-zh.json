@@ -600,5 +600,6 @@
   "Členstvo spravuje iný zdroj.": "成员资格由其他来源管理。",
   "Odobrať z projektu": "从项目移除",
   "Priradiť k projektu": "分配到项目",
-  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。"
+  "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "数据库尚未针对此 Nexus 版本完成验证。在管理员完成升级之前，读取和写入均已停止。"
 }
