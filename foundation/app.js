@@ -237,6 +237,21 @@ function workspaceBoxes(){
   },true);
   document.addEventListener('nexus:navigated',showBox);
   const root=document.documentElement;
+  // Sign-out label (WCAG 1.4.13): Escape dismisses it without moving focus; it stays
+  // dismissed until the pointer and focus have left and the control is reached again.
+  const logoutItem=document.querySelector('.rd-header__toolbar-item--logout');
+  const logoutButton=document.querySelector('#nx-logout');
+  if(logoutItem && logoutButton){
+    const restore=()=>{delete logoutItem.dataset.tipDismissed;};
+    logoutItem.addEventListener('pointerenter',restore);
+    logoutItem.addEventListener('pointerleave',restore);
+    logoutButton.addEventListener('blur',restore);
+    // Capture phase: an open composer panel stops Escape from bubbling, the label must still close.
+    document.addEventListener('keydown',event=>{
+      if(event.key==='Escape' && (logoutItem.matches(':hover') || logoutButton.matches(':focus-visible')))
+        logoutItem.dataset.tipDismissed='';
+    },true);
+  }
   const measure=()=>{
     for(const [name,node] of [['--nx-header-h',document.querySelector('header.rd-header')],['--nx-footer-h',document.querySelector('footer.rd-footer')]])
       if(node)root.style.setProperty(name,Math.ceil(node.getBoundingClientRect().height)+'px');
@@ -245,6 +260,9 @@ function workspaceBoxes(){
   new ResizeObserver(measure).observe(document.querySelector('footer.rd-footer'));
   measure();showBox();
 }
+// Element that received focus when a switch hid the focused control; when a later render
+// replaces it, focus follows into the shown box again instead of falling to the page body.
+let boxFocus=null;
 function showBox(){
   const chat=Boolean(pane.querySelector('.first-conversation'));
   const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
@@ -253,6 +271,20 @@ function showBox(){
     choice.setAttribute('aria-pressed',String(choice.dataset.nxBox===shown));
     if(choice.dataset.nxBox==='chat')choice.hidden=!chat;
   }
+  // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
+  if(!boxSwitch.checkVisibility())return;
+  const active=document.activeElement;
+  const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !active.checkVisibility();
+  if(lost)focusBox(shown);
+}
+function focusBox(shown){
+  const box=shown==='nav' ? workspaceMain.querySelector(':scope > .sidebar') :
+    shown==='chat' ? pane.querySelector('.first-conversation') : pane;
+  const heading=[...(box?.querySelectorAll('h1, h2, h3') || [])].find(node=>node.checkVisibility());
+  const target=heading || boxSwitch.querySelector(`button[data-nx-box="${shown}"]`);
+  if(heading && !heading.hasAttribute('tabindex'))heading.tabIndex=-1;
+  boxFocus=target;
+  target.focus();
 }
 const pairScreen=document.querySelector('#browser-pair-screen');
 const pairForm=document.querySelector('#browser-pair-form');
@@ -497,6 +529,8 @@ async function openWorkspace(){
     const logout=document.querySelector('#nx-logout');
     logout.hidden=false;
     logout.onclick=async()=>{
+      // A hidden, disabled or consent-covered control must not act, even when activated by script.
+      if(logout.hidden || logout.disabled || !logout.checkVisibility() || document.body.hasAttribute('data-risk-pending'))return;
       logout.disabled=true;
       try{
         const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
