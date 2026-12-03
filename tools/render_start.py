@@ -40,6 +40,24 @@ def render(files):
     delegate = starts("Ak tým")
     targets = {"VAULT.md": "VAULT.html", "VECTOR.md": "VECTOR.html"}
     products = {}
+    # Historical release trees predate the public notice and retain their original shell.
+    if b"#public-risk-actions" in files["app.js"]:
+        # Render the first paint from exactly the text the personal consent API signs.
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
+        try:
+            from risk_consent import public_terms
+        finally:
+            sys.path.pop(0)
+        statement, _ = public_terms(files["START.md"].decode("utf-8-sig"))
+        paragraphs = "".join('<p><span class="rd-text-underlay">' + escape(part) + '</span></p>'
+                             for part in re.split(r"\n\s*\n", statement))
+        index, count = re.subn(r"(<!-- nexus:public-risk -->).*?(<!-- /nexus:public-risk -->)",
+                               lambda match: match[1] + paragraphs + match[2],
+                               files["index.html"].decode(), flags=re.S)
+        if count != 1:
+            raise ValueError("Missing or repeated first-use warning")
+        products["index.html"] = index.encode()
 
     route_notes = {
         "START-PC.html": "Použi vyhradený počítač s prázdnym diskom.",

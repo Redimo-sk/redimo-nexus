@@ -259,7 +259,31 @@ async function finishBrowserPair(session,tabOnly=false) {
   checkingPair=false;
   await verifyRisk();
 }
+const publicRisk=document.querySelector('#public-risk');
+const publicChoices=document.querySelector('#public-risk-actions');
+let readWarning=false;
+function presentWarning(next){
+  riskText.replaceChildren();
+  lockScreen('');
+  pairScreen.hidden=true;document.querySelector('#risk-screen').hidden=false;
+  publicRisk.hidden=false;publicChoices.hidden=false;
+  const proceed=document.querySelector('#public-risk-next'),exit=document.querySelector('#public-risk-exit');
+  proceed.disabled=false;exit.disabled=false;
+  function dismiss(){
+    publicRisk.hidden=true;publicChoices.hidden=true;proceed.disabled=true;exit.disabled=true;
+    proceed.onclick=null;exit.onclick=null;
+  }
+  proceed.onclick=()=>{
+    dismiss();readWarning=true;
+    next().catch(error=>lockScreen(error.message));
+  };
+  exit.onclick=()=>{
+    dismiss();leftRisk=true;
+    lockScreen('Odišiel si bez súhlasu. Ak sa budeš chcieť vrátiť, otvor konzolu znova cez svoj spúšťač.');
+  };
+}
 async function showBrowserPair(expired=false){
+  if(!readWarning && !verifyingAccess()){presentWarning(()=>showBrowserPair(expired));return;}
   if(checkingPair)return;
   checkingPair=true;
   const opening=pairScreen.hidden;
@@ -424,4 +448,7 @@ async function openWorkspace(){
   }
   openItem(db.first ?? 2);
 }
-start().catch(e=>lockScreen(e.message));
+if(token || verifyingAccess()){
+  publicRisk.hidden=true;publicChoices.hidden=true;
+  start().catch(e=>lockScreen(e.message));
+}else presentWarning(start);

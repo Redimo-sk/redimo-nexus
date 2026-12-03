@@ -75,7 +75,12 @@
 </article>
 <article id="risk-screen" class="nx-reading" lang="sk" translate="no" data-user-content aria-labelledby="risk-title">
 <h1 id="risk-title" tabindex="-1"><span class="rd-kristal">Pred vstupom do Nexusu</span></h1>
-<p role="status"><span id="risk-progress" class="rd-text-underlay">Overuje sa prístup vlastníka…</span></p>
+<p role="status"><span id="risk-progress" class="rd-text-underlay"></span></p>
+<div id="public-risk"><!-- nexus:public-risk --><p><span class="rd-text-underlay">Prvý štart urob v oddelenom prostredí. Chyba Nexusu alebo agenta môže prepísať či vymazať tvoje údaje. Strata môže byť nevratná.</span></p><p><span class="rd-text-underlay">Pre VM vytvor nový virtuálny disk. Na PC použi prázdny disk, ktorý môžeš prepísať. Ostatné disky a sieťové priečinky odpoj. Začni s vymyslenými údajmi. Pred pripojením skutočných dát over obnovu súboru zo zálohy mimo dosahu Nexusu.</span></p><!-- /nexus:public-risk --></div>
+<div id="public-risk-actions">
+<button class="rd-btn" type="button" id="public-risk-next" disabled>Pokračovať k prihláseniu</button>
+<button class="rd-btn rd-btn--secondary" type="button" id="public-risk-exit" disabled>Odísť</button>
+</div>
 <div id="risk-text" data-user-content></div>
 <details id="risk-details" hidden><summary><span class="rd-text-underlay">Verzia upozornenia</span></summary><p><span id="risk-version" class="rd-text-underlay" data-user-content></span></p></details>
 <div id="risk-actions" hidden>

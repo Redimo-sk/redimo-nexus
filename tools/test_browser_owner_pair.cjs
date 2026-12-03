@@ -65,7 +65,7 @@ async function run(browser,origin,width,available=true,personal=false){
       try{return await r.fulfill({body:await fs.readFile(path.join(assets,filename)),contentType:mime[path.extname(filename)]||'application/octet-stream'});}
       catch{return body(404,{});}
     });
-    await tab.goto(origin);
+    await tab.goto(origin);await tab.locator('#public-risk-next').click();
     if(personal){
       const remember=tab.getByRole('checkbox',{name:/Povoliť návrat po reštarte/});
       await remember.waitFor();assert(!await remember.isChecked());
@@ -82,7 +82,7 @@ async function run(browser,origin,width,available=true,personal=false){
       await tab.waitForTimeout(300);
       assert.equal(claims,2);assert.equal(await tab.evaluate(()=>performance.timeOrigin),originStamp);
       assert.equal(await tab.locator('#browser-pair-form').isVisible(),false);
-      await tab.reload();await tab.locator('#browser-pair-form').waitFor();
+      await tab.reload();await tab.locator('#public-risk-next').click();await tab.locator('#browser-pair-form').waitFor();
       assert.equal(claims,2);assert(!await remember.isChecked());
       return;
     }
@@ -91,7 +91,7 @@ async function run(browser,origin,width,available=true,personal=false){
       await tab.locator('#pair-retry').waitFor();
       assert(!(await input.isVisible()));assert.equal(pairs,0);return;
     }
-    await form.waitFor();await input.fill(code);await tab.reload();await form.waitFor();assert.equal(await input.inputValue(),'');
+    await form.waitFor();await input.fill(code);await tab.reload();await tab.locator('#public-risk-next').click();await form.waitFor();assert.equal(await input.inputValue(),'');
     assert(await form.evaluate(f=>f.getBoundingClientRect().right<=innerWidth));
     if(width>1000){
       const picker=tab.locator('redimo-page-language');
@@ -110,10 +110,10 @@ async function run(browser,origin,width,available=true,personal=false){
     const storage=await tab.evaluate(()=>[JSON.stringify(localStorage),JSON.stringify(sessionStorage)]);
     assert(!storage.join('').includes(code));assert(!storage[0].includes(token));
     await tab.locator('#risk-accept').click();await tab.locator('#content h1').waitFor();assert.equal(stateReads,1);
-    await tab.getByRole('button',{name:'Odpojiť prehliadač'}).click();await form.waitFor();
-    await tab.goto(origin+'/#ticket=fixture');await tab.reload();await tab.locator('#content h1').waitFor();
+    await tab.getByRole('button',{name:'Odpojiť prehliadač'}).click();await tab.locator('#public-risk-next').click();await form.waitFor();
+    await tab.goto(origin+'/#ticket=fixture');await tab.reload();await tab.locator('#public-risk-next').click();await tab.locator('#content h1').waitFor();await tab.reload();await tab.locator('#content h1').waitFor();
     assert.equal(tickets,1);assert.equal(pairs,5);
-    authorized=false;await tab.reload();await form.waitFor();assert.equal(await tab.evaluate(()=>sessionStorage.getItem('access')),null);
+    authorized=false;await tab.reload();await tab.locator('#public-risk-next').click();await form.waitFor();assert.equal(await tab.evaluate(()=>sessionStorage.getItem('access')),null);
   } finally {await ctx.close();}
 }
 (async()=>{

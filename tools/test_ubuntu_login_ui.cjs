@@ -15,9 +15,11 @@ async function scenario(browser,origin,capability,alternate=false,bootstrap=null
   let serverStatus=401;
   const secret=randomBytes(24).toString('hex'),session=randomBytes(32).toString('base64url');
   try{
+    const protectedCalls=[];
     await ctx.route('**/*',async r=>{
       const req=r.request(),url=new URL(req.url()),p=url.pathname;
       if(url.origin!==origin)return r.abort();
+      if(p.startsWith('/browser/') || ['/state','/pair','/consent','/setup'].includes(p))protectedCalls.push(p);
       const json=(status,obj)=>r.fulfill({status,contentType:'application/json',body:JSON.stringify(obj)});
       assert(!req.url().includes(secret));
       if(p==='/browser/status')return json(200,{available:true,transport:'https',ubuntu_login:capability});
@@ -66,6 +68,17 @@ async function scenario(browser,origin,capability,alternate=false,bootstrap=null
       catch{return json(404,{});}
     });
     const page=await ctx.newPage();await page.goto(origin);
+    const first=page.locator('#public-risk-next');
+    const md=await fs.readFile(path.join(sources,'START.md'),'utf8');
+    const expected=md.split(/\r?\n/).filter(line=>line.startsWith('>')).map(line=>line.replace(/^> ?/,'').replaceAll('**','')).join('\n').trim().split(/\n\s*\n/);
+    assert.deepEqual(await page.locator('#public-risk p').allTextContents(),expected);
+    assert(await page.locator('#public-risk').getByText(/Prvý štart urob v oddelenom prostredí/).isVisible());
+    assert(await page.locator('#ubuntu-login-form').isHidden());
+    await page.locator('#public-risk-exit').click();
+    assert.equal(protectedCalls.length,0);
+    assert(await page.locator('#public-risk-actions').isHidden());
+    assert(await page.locator('#ubuntu-login-form').isHidden());
+    await page.reload();await first.click();
     const form=page.locator('#ubuntu-login-form');
     if(origin==='http://nexus.example'){
       await page.locator('#pair-retry').waitFor();

@@ -77,6 +77,7 @@ async function test(){
       }}));
       const other=await ctx.newPage();
       await Promise.all([tab.goto(origin),other.goto(origin)]);
+      await Promise.all([tab,other].map(page=>page.locator('#public-risk-next').click()));
       async function card(page){
         await page.getByRole('button',{name:/Skop.*verejn/}).click();
         const value=await page.evaluate(()=>window.testCopiedCard);
@@ -96,6 +97,7 @@ async function test(){
       return;
     }
     await tab.goto(origin);
+    if(!serveLegacy)await tab.locator('#public-risk-next').click();
     const stamp=await tab.evaluate(()=>performance.timeOrigin);
     if(legacy){
       assert(fixture.legacy_service,"provide verified c06 release archive to the isolated Ubuntu fixture");
@@ -119,7 +121,7 @@ async function test(){
       const nextOwner=await call({command:'cutover-with-synthetic-owner-code'});
       assert.equal((await call({method:'GET',path:'/state',headers:{},body:null})).status,403);
       await tab.evaluate(()=>window.dispatchEvent(new Event('focus')));
-      await tab.locator('#browser-pair-form').waitFor();
+      await tab.locator('#public-risk-next').click();await tab.locator('#browser-pair-form').waitFor();
       assert.notEqual(await tab.evaluate(()=>performance.timeOrigin),stamp);
       await pair(fixture.code);
       await tab.getByText('Kód je neplatný alebo už použitý. Zadaj nový kód.',{exact:true}).waitFor();
@@ -269,15 +271,16 @@ async function test(){
       assert.notEqual(await tab.evaluate(()=>performance.timeOrigin),stamp);
       assert.equal(await tab.evaluate(()=>sessionStorage.getItem('fixture-departure')),'true');
       await tab.goto(origin);
+      await tab.locator('#public-risk-next').click();
       await tab.locator('#browser-pair-form').waitFor();
       console.log('PASS real document departure discarded the tab grant and returning requires pairing.');
       return;
     }
     await call({command:'rotate'});
     await tab.evaluate(()=>window.dispatchEvent(new Event('focus')));
-    await tab.locator('#browser-pair-form').waitFor();
+    await tab.locator('#public-risk-next').click();await tab.locator('#browser-pair-form').waitFor();
     assert.equal(resumes,2);
-    await tab.reload();await tab.locator('#browser-pair-form').waitFor();assert(!await remember.isChecked());
+    await tab.reload();await tab.locator('#public-risk-next').click();await tab.locator('#browser-pair-form').waitFor();assert(!await remember.isChecked());
     console.log('PASS real MariaDB + Nexus process restarts + Chrome same document, fresh signatures, consent before/after, TLS rotation requires new personal pairing');
   } finally{
     if(browser)await browser.close();

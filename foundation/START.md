@@ -228,6 +228,8 @@ Ak SSH odmietne identitu, hostiteľ sa zmenil alebo `sudo -n` chýba, správca n
 
 ## 4. Otvor Nexus na NB/PC
 
+Nová konzola najprv zobrazí **Pred vstupom do Nexusu** s odporúčaním izolácie a overenia zálohy. Po prečítaní zvoľ **Pokračovať k prihláseniu** alebo **Odísť**. Až po overení osobného účtu môže vlastník tlačidlom **Odsúhlasiť riziko** uložiť rozhodnutie pre zobrazené podmienky a otvoriť sprievodcu. Ak už vlastník tieto podmienky prijal, pokračuje rovno do svojho pracovného priestoru.
+
 ### Prvý vstup cez súkromnú LAN
 
 1. **Inštaloval si z notebooku cez Install-Nexus.vbs?** Prehliadač sa otvorí automaticky. Pokračuj druhým krokom. Ak si inštaloval priamo na serveri, na notebooku s Windows dvakrát klikni na **Open-Nexus.vbs** v rozbalenom vydaní. Spusti ho bez parametrov. Otvorí predvolený prehliadač Windows alebo osobitne zvolený Chrome. Do vstupného okna spojenia vlož celý údaj `https://IP:8443/#sha256=…` z konzoly Ubuntu a potvrď. Tento údaj je verejná adresa a odtlačok certifikátu servera. Pomocník ním overí druhú stranu a otvorí konzolu Nexus.

@@ -19,7 +19,11 @@ class RiskStale(Exception):
 
 
 def terms(path):
-    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    return public_terms(path.read_text(encoding="utf-8-sig"))
+
+
+def public_terms(markdown):
+    lines = markdown.splitlines()
     start = next((idx for idx,line in enumerate(lines) if line.startswith(">")), None)
     if start is None or not lines[start].startswith("> **Prvý štart"):
         raise ValueError("missing_risk_terms")

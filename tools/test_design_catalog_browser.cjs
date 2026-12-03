@@ -24,6 +24,7 @@ async function run(){
       catch(e){if(i>=9)throw e;await new Promise(resolve=>setTimeout(resolve,300));}
     }
     await page.goto(url,{waitUntil:'domcontentloaded'});
+    await page.locator('#public-risk-next').click();
     await page.locator('#risk-accept').click();
     if(process.env.NEXUS_PROJECT_IMPORT_TEST==='1'){
       await page.getByRole('button',{name:'Projekty',exact:true}).click();
