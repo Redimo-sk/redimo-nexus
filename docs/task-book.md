@@ -20,7 +20,10 @@ dispatcher in `foundation/task_dispatcher.py`. MariaDB 10.11, Python standard li
 | `task_delivery` | one row per delivery attempt: `delivered`, `rejected`, `timeout`, `unknown`, `error` |
 | `task_state_transition` | every permitted transition with the actor that may make it |
 | `task_agent_binding`, `task_agent_scope` | which local SQL login is which agent, its wake channel and its threads |
-| `task_mirror_failure` | append-only record of a first-plan mirror that failed: time, thread, provider, `request_id`, attempt status, error code |
+| `task_mirror_event` | append-only first-plan mirror queue written by the onboarding triggers: thread, provider, `request_id`, attempt status, answer digest, new attempt or status change |
+| `task_mirror_applied` | the processor's progress: one row per handled queue event (`mirrored`, `skipped`, `failed`) |
+| `task_mirror_processor` | one row on which processors serialise |
+| `task_mirror_failure` | append-only record of a first-plan queue write or mirror that failed: time, thread, provider, `request_id`, attempt status, error code |
 
 ## States
 
@@ -106,20 +109,82 @@ different ones, is no recipient.
   no account yet.
 - The first migration plan from onboarding is a regular task: each `owner_migration_attempt`
   is one attempt of the task for its thread and provider, `uncertain` becomes `unknown_result`
-  and `answered` becomes `done` with the reply's SHA-256 as evidence.
+  and `answered` becomes `done` with the reply's SHA-256 as evidence, once the processor has
+  run (see "Running the processor").
 
-## First-plan mirror failures
+## First-plan mirror queue
 
-The triggers on `owner_migration_attempt` belong to the older onboarding writer, so the
-mirror must never fail that write. They call `task_plan_mirror_guarded`, which sets a savepoint,
-runs the mirror and, on any error, undoes the mirror's own changes to the savepoint and
-appends one row to `task_mirror_failure`. The trigger path contains no `START TRANSACTION`,
-`COMMIT` or `ROLLBACK`; MariaDB permits savepoints in triggers.
+The triggers on `owner_migration_attempt` belong to the older onboarding writer, so they may
+neither refuse that write nor make it wait. Each trigger makes exactly one write: it calls
+`task_mirror_enqueue`, which appends one row (thread, provider, `request_id`, attempt status,
+SHA-256 of an answer, new attempt or status change) to the append-only queue
+`task_mirror_event`. The trigger never reads, locks or changes a task book row.
 
-`task_plan_reconcile` (role `nexus_task_core`, `CoreTasks.reconcile_plans`) repairs missing and
-lagging mirrors from the latest attempt per thread and provider, one transaction per plan, and
-returns how many it repaired. `task_book_import_m3()` runs the same repair at its end. A plan
-that still fails is recorded again and the others proceed.
+- The queue has only an auto-increment primary key: no unique key, no foreign key and no
+  locking reader, so an append never waits for or conflicts with another row.
+- A deadlock (1213, SQLSTATE 40001) and the other conditions that mean the server has rolled
+  back the statement or the transaction (1205, 1317, 1927, 1969) are re-raised with `RESIGNAL`
+  by a handler for those error numbers, which takes precedence over the `SQLEXCEPTION`
+  handler. After a deadlock MariaDB has already rolled back the whole transaction; consuming
+  the error would make the onboarding statement look successful while its write is gone. The
+  statement therefore fails visibly and the caller can repeat it, exactly as without the
+  trigger.
+- Any other error of the append is caught and one row is appended to `task_mirror_failure`
+  instead (inside its own continue handler); if even that fails, onboarding still proceeds.
+  Reconciliation restores the lost event from the attempt itself.
+- No `START TRANSACTION`, `COMMIT`, `ROLLBACK` or savepoint on the trigger path.
+
+The existing `task_outbox` is not used for this: it is a wake queue whose rows the dispatcher
+updates and locks (`FOR UPDATE SKIP LOCKED`), its key and payload are tied to task events, and
+it carries no attempt data. A separate append-only queue keeps the trigger free of any lock the
+dispatcher takes.
+
+The processor is `task_plan_reconcile` (role `nexus_task_core`, `CoreTasks.reconcile_plans`;
+internally `task_plan_reconcile_run`):
+
+1. `task_mirror_drain_run` reads the queue in id order with consistent (non-locking) reads and
+   records every handled event in its own progress table `task_mirror_applied` (`mirrored`,
+   `skipped` or `failed`). It never uses `FOR UPDATE` or range locks on the queue.
+2. `task_plan_reconcile_attempts` then reads the latest attempt of every (thread, provider)
+   from `owner_migration_attempt`, also without locks, and brings the book to it.
+
+Both apply one plan per transaction through `task_plan_apply`, serialised on the single row of
+`task_mirror_processor`, which the onboarding writer never touches. A new attempt that is already
+in the book, from the queue or from reconciliation, or that a later attempt of the same plan has
+superseded, is only advanced and never started twice (`task_plan_attempt_mirrored`). Therefore
+the queue and reconciliation can carry the same event in any order and any number of times: one
+plan per (thread, provider), in the state of its latest attempt. A failure in the processor is
+rolled back and recorded in `task_mirror_failure`; the event is marked `failed`, and the next
+reconciliation repairs the plan once the cause is gone. `task_book_import_m3()` runs the same
+processor at its end.
+
+## Running the processor
+
+The first plan is in the book only after the processor has run, not at once.
+
+1. **Who runs it today.** Only these places call it:
+   - `task_book_import_m3()` at its end (`foundation/task-book.sql`), that is whenever the unit
+     `task-book.sql` is applied, on a clean installation or an upgrade;
+   - `CoreTasks.reconcile_plans()` (`foundation/task_book.py`), which calls
+     `task_plan_reconcile`; nothing in the foundation calls this method automatically;
+   - the tests (`tools/test_task_book.py`, and the `fresh` mode of
+     `tools/test-manager-bootstrap.sh` after the real onboarding flow).
+   No service, timer, console request or `task_dispatcher.py` runs it automatically.
+2. **When it does not run.** Onboarding is unaffected: the attempt, its answer and the owner's
+   view of onboarding work as before. The queue grows by one row per attempt and status change,
+   and the owner's task book view (`owner_console_task_book`) shows no first-plan task, or a
+   stale state, until the processor runs. Nothing is lost: the next run (or the next application
+   of the unit) mirrors the queue in order and reconciliation brings every plan to its latest
+   attempt.
+3. **Proposed smallest trigger (not implemented).** Call `CoreTasks(...).reconcile_plans()` in
+   the existing cycle of `task_dispatcher.py`, next to `Dispatcher.run_once` and `sweep`, under
+   the core identity, with its own connection and transaction. Scope: a few lines in
+   `task_dispatcher.py`, plus the decision on the core identity and on running the dispatcher as
+   a service (an open point already). Risks: until the dispatcher runs as a service the plan is
+   still deferred; a processor error must be logged and must not stop the wake cycle; the cycle
+   period bounds the delay. An alternative is a call after the onboarding request has finished,
+   outside its transaction, in `foundation/onboarding.py`; it gives the plan at once but touches
+   a file that changes often and needs the core role in the console process.
 
 ## Schema migration unit
 
@@ -132,41 +197,38 @@ additive tables, routines, grants and the first-plan mirror triggers stay.
 The unit lists `"allow": ["blocking trigger"]`. The offline check flags every trigger with
 `SIGNAL` in its body; this unit has two kinds:
 
-- The `append_only` triggers on `task_event`, `task_delivery` and `task_mirror_failure` refuse
-  updates and deletes of tables that this unit creates (migration rule a: no exception needed).
+- The `append_only` triggers on `task_event`, `task_delivery`, `task_mirror_failure` and
+  `task_mirror_event` refuse updates and deletes of tables that this unit creates (migration
+  rule a: no exception needed).
 - `task_book_plan_insert` and `task_book_plan_update` are triggers on the existing table
   `owner_migration_attempt`, which the onboarding writer of the previous release keeps writing.
-  They are allowed under migration rule c (non-refusing trigger on an existing table):
-  - Neither trigger can refuse that write. Both only call `task_plan_mirror_guarded`, which sets a
-    savepoint, runs the mirror and, on any SQL exception of the mirror (including a `SIGNAL` of
-    the task book), rolls back to the savepoint and appends one row to `task_mirror_failure`.
-    The exit handler consumes the exception, so the onboarding statement and its transaction
-    proceed unchanged.
-  - Appending the failure row has its own continue handler. If even that row cannot be
-    written, the onboarding write still proceeds and `task_plan_reconcile` later finds the
-    missing or lagging mirror from the attempt itself.
-  - The path has no `START TRANSACTION`, `COMMIT` or `ROLLBACK` (only `SAVEPOINT`,
-    `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT`), so the caller's transaction boundaries
-    never change.
-  - Residual cases, where MariaDB returns an error regardless of any handler:
-    - A deadlock or lock wait timeout inside the mirror. MariaDB rolls back the whole
-      transaction (deadlock) or the statement (timeout) and does not run handlers inside a
-      trigger for them. This is acceptable: nothing is left half-written, in the book or in
-      onboarding. The onboarding statement can hit the same transient errors on its own row
-      locks and already handles a failed write: a failed insert is reported to the owner, and a
-      failed update leaves the attempt `sending`, which becomes uncertain. The mirror only locks
-      rows of the same plan, so such contention needs a concurrent reconciliation of that plan.
-    - A lost connection or server stop. The server rolls back the open transaction as a whole,
-      exactly as it would without the trigger; nothing partial remains.
-  - Proof: the checks "onboarding: a forced mirror failure keeps the onboarding write ...",
-    "onboarding: a failing failure row still keeps the onboarding write and its transaction ..."
-    and "onboarding: lock wait timeout in the mirror ..." of `tools/test_task_book.py` in the
-    `task-book` mode of `tools/test-manager-bootstrap.sh`. Its `fresh` mode runs the real
-    onboarding flow over the same triggers.
+  They are allowed under migration rule c (non-refusing trigger on an existing table), and
+  only because of the properties above:
+  - What they do: one append to `task_mirror_event`, nothing else.
+  - Why they do not refuse the write: the append cannot conflict, and any other error of it is
+    caught and recorded; reconciliation restores the event.
+  - What they do on 1213: `RESIGNAL`. The server has rolled back the transaction, so the
+    onboarding statement must fail visibly instead of looking successful without its write.
+  - Why they never wait for task book locks: they touch no task book row, and the processor
+    reads the queue only without locks.
+  - Proof (`tools/test_task_book.py`, `task-book` mode of `tools/test-manager-bootstrap.sh`):
+    "mirror queue: a held task book lock does not delay onboarding ..." (writes under a held
+    task row lock with the default `innodb_lock_wait_timeout`, each measured below 2 s), "mirror
+    queue: a deadlock (1213) in the queue write fails the onboarding statement visibly ...",
+    "mirror queue: another queue write error keeps the onboarding write ...", "mirror queue: a
+    failing failure row still keeps the onboarding write ...", "onboarding: a forced mirror
+    failure in the processor ..." and "mirror queue: queue and reconciliation in both orders,
+    twice, give one plan ...". The `fresh` mode runs the real onboarding flow and then the
+    processor.
+  - Residual cases, plainly: the first plan is deferred until the processor runs, and nothing
+    runs it automatically yet; a lost connection or server stop rolls back the open transaction
+    with its queue row, exactly as without the trigger; events that commit out of id order may
+    be handled in a later run, while reconciliation enforces the latest attempt in every run;
+    the queue and the progress table only grow (pruning is a later decision).
 
 The offline check skips the whole trigger scan for this unit once the exception is listed, so
 the reasoning above, not the check, is what keeps these triggers non-refusing. A change of either
-trigger or of `task_plan_mirror_guarded` needs the same review.
+trigger or of `task_mirror_enqueue` needs the same review.
 
 ## Upgrade
 
@@ -182,8 +244,8 @@ latest first-plan attempt per thread and provider. The m3 shadow procedures keep
   `import:m3:<id>:<provider_id>`, `recipient_provider_id` set). A thread-only lease never proved
   delivery to such a provider, so `reported` becomes `waiting_human` with the kept
   `evidence_ref`, and the owner decides.
-- A plan whose live mirror failed is not imported; the repair above recreates it as a regular
-  task.
+- A plan whose mirror failed, or that has queued events, is not imported; the processor
+  mirrors it as a regular task.
 
 ## Tests
 
@@ -192,7 +254,9 @@ task-book-upgrade` run `tools/test_task_book.py` against a private MariaDB built
 manifest runner: every transition row, a refused transition per state, idempotency,
 concurrent claims, leases, evidence and review, rollback, dispatcher backoff, the chat to
 `done` flow with rights, named recipients (both forms, owner and core, one and two
-recipients, repeats), the first plan and a forced mirror failure with its repair, dependency
+recipients, repeats), the first plan through the queue and the processor, a held task book
+lock, a forced deadlock, queue and mirror failures with their repair, no duplicates between the
+queue and reconciliation, dependency
 cycles, the hash chain and the upgrade with an addressed shadow task. The upgrade mode installs
 the manifest up to the unit before `m3-task-recipient-scope.sql`, writes historical m3 and
 first-plan data (also a lease and report that the recipient contract would refuse today), checks

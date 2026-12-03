@@ -20,7 +20,10 @@ v `foundation/task_dispatcher.py`. MariaDB 10.11, Python len so štandardnou kni
 | `task_delivery` | jeden riadok na pokus doručenia: `delivered`, `rejected`, `timeout`, `unknown`, `error` |
 | `task_state_transition` | každý povolený prechod a kto ho smie urobiť |
 | `task_agent_binding`, `task_agent_scope` | ktoré miestne prihlásenie SQL patrí ktorému agentovi, jeho kanál budenia a jeho vlákna |
-| `task_mirror_failure` | len na pridávanie: zlyhané zrkadlo prvého plánu (čas, vlákno, poskytovateľ, `request_id`, stav pokusu, kód chyby) |
+| `task_mirror_event` | len na pridávanie: rad zrkadla prvého plánu, ktorý píšu spúšťače onboardingu (vlákno, poskytovateľ, `request_id`, stav pokusu, odtlačok odpovede, nový pokus alebo zmena stavu) |
+| `task_mirror_applied` | postup spracovateľa: riadok za každú spracovanú udalosť radu (`mirrored`, `skipped`, `failed`) |
+| `task_mirror_processor` | jeden riadok, na ktorom sa spracovatelia radia |
+| `task_mirror_failure` | len na pridávanie: zlyhaný zápis do radu alebo zlyhané zrkadlo prvého plánu (čas, vlákno, poskytovateľ, `request_id`, stav pokusu, kód chyby) |
 
 ## Stavy
 
@@ -109,20 +112,79 @@ s dvoma rôznymi nie je adresát.
   nedáva žiadnemu účtu.
 - Prvý plán migrácie z onboardingu je bežná úloha. Každý `owner_migration_attempt` je jeden
   pokus úlohy pre svoje vlákno a poskytovateľa. `uncertain` sa zmení na `unknown_result`
-  a `answered` na `done` s odtlačkom SHA-256 odpovede ako dôkazom.
+  a `answered` na `done` s odtlačkom SHA-256 odpovede ako dôkazom, a to po behu spracovateľa
+  (pozri „Spúšťanie spracovateľa“).
 
-## Zlyhanie zrkadla prvého plánu
+## Rad udalostí zrkadla prvého plánu
 
-Spúšťače nad `owner_migration_attempt` patria staršiemu zapisovateľovi onboardingu, preto
-zrkadlo nesmie zrušiť jeho zápis. Volajú `task_plan_mirror_guarded`: nastaví savepoint, spustí
-zrkadlo a pri akejkoľvek chybe vráti len zmeny zrkadla po savepoint a pridá jeden riadok do
-`task_mirror_failure`. Cesta zo spúšťača neobsahuje `START TRANSACTION`, `COMMIT` ani
-`ROLLBACK`. MariaDB savepoint v spúšťači povoľuje.
+Spúšťače nad `owner_migration_attempt` patria staršiemu zapisovateľovi onboardingu. Jeho zápis
+preto nesmú odmietnuť ani ho nechať čakať. Každý spúšťač urobí presne jeden zápis: zavolá
+`task_mirror_enqueue` a ten pridá jeden riadok do radu `task_mirror_event`, do ktorého sa len
+pripisuje (vlákno, poskytovateľ, `request_id`, stav pokusu, SHA-256 odpovede, nový pokus alebo
+zmena stavu). Spúšťač nikdy nečíta, nezamyká ani nemení riadok knihy úloh.
 
-`task_plan_reconcile` (rola `nexus_task_core`, `CoreTasks.reconcile_plans`) dorovná chýbajúce
-a zaostalé zrkadlá podľa posledného pokusu pre každé vlákno a poskytovateľa, každý plán
-v samostatnej transakcii, a vráti počet opravených. To isté dorovnanie spustí aj koniec
-`task_book_import_m3()`. Plán, ktorý zlyhá znova, sa znova zapíše a ostatné pokračujú.
+- Rad má len primárny kľúč s automatickým číslovaním. Nemá jedinečný ani cudzí kľúč a nikto ho
+  nečíta so zámkom, takže zápis nikdy nečaká na iný riadok a nekoliduje s ním.
+- Deadlock (1213, SQLSTATE 40001) a ďalšie stavy, pri ktorých server už vrátil príkaz alebo
+  transakciu (1205, 1317, 1927, 1969), posunie handler pre tieto čísla chýb ďalej cez
+  `RESIGNAL`. Handler na číslo chyby má prednosť pred handlerom `SQLEXCEPTION`. Po deadlocku
+  MariaDB už vrátila celú transakciu. Keby sa chyba zhltla, príkaz onboardingu by vyzeral
+  úspešne, ale jeho zápis by bol preč. Príkaz preto viditeľne zlyhá a volajúci ho môže
+  zopakovať, presne ako bez spúšťača.
+- Inú chybu zápisu do radu handler zachytí a namiesto udalosti pridá jeden riadok do
+  `task_mirror_failure` (vo vlastnom handleri typu continue). Ak zlyhá aj ten, onboarding aj
+  tak prejde. Stratenú udalosť obnoví dorovnanie zo samotného pokusu.
+- Na ceste zo spúšťača nie je `START TRANSACTION`, `COMMIT`, `ROLLBACK` ani savepoint.
+
+Existujúca fronta `task_outbox` sa na to nepoužíva. Je to fronta budenia, ktorej riadky
+odosielač mení a zamyká (`FOR UPDATE SKIP LOCKED`), jej kľúč a náklad patria k udalostiam úloh
+a údaje pokusu nenesie. Samostatný rad len na pripisovanie drží spúšťač mimo všetkých zámkov
+odosielača.
+
+Spracovateľ je `task_plan_reconcile` (rola `nexus_task_core`, `CoreTasks.reconcile_plans`,
+vnútorne `task_plan_reconcile_run`):
+
+1. `task_mirror_drain_run` číta rad podľa čísla len konzistentným čítaním bez zámku a každú
+   spracovanú udalosť zapíše do vlastnej tabuľky postupu `task_mirror_applied` (`mirrored`,
+   `skipped` alebo `failed`). Na rade nikdy nepoužije `FOR UPDATE` ani rozsahové zámky.
+2. `task_plan_reconcile_attempts` potom prečíta posledný pokus každého (vlákno, poskytovateľ)
+   z `owner_migration_attempt`, tiež bez zámku, a knihu k nemu dorovná.
+
+Oba zapisujú jeden plán v jednej transakcii cez `task_plan_apply`. Spracovatelia sa radia na
+jedinom riadku `task_mirror_processor`, ktorý zapisovateľ onboardingu nikdy nepoužíva. Nový pokus,
+ktorý už v knihe je (z radu alebo z dorovnania), alebo ktorý nahradil neskorší pokus toho istého
+plánu, sa len posunie, nikdy sa nespustí druhýkrát (`task_plan_attempt_mirrored`). Rad
+a dorovnanie preto môžu niesť tú istú udalosť v ľubovoľnom poradí a koľkokoľvek ráz: vždy je
+jeden plán na (vlákno, poskytovateľ) v stave posledného pokusu. Zlyhanie v spracovateľovi sa
+vráti a zapíše do `task_mirror_failure`, udalosť dostane `failed` a ďalšie dorovnanie plán opraví,
+keď príčina zmizne. Ten istý spracovateľ beží aj na konci `task_book_import_m3()`.
+
+## Spúšťanie spracovateľa
+
+Prvý plán je v knihe až po behu spracovateľa, nie okamžite.
+
+1. **Kto ho dnes spúšťa.** Volajú ho len tieto miesta:
+   - koniec `task_book_import_m3()` (`foundation/task-book.sql`), teda pri každom aplikovaní
+     jednotky `task-book.sql`, na čistej inštalácii aj pri aktualizácii;
+   - `CoreTasks.reconcile_plans()` (`foundation/task_book.py`), ktorá volá
+     `task_plan_reconcile`; nič v základe túto metódu automaticky nevolá;
+   - skúšky (`tools/test_task_book.py` a režim `fresh` skriptu `tools/test-manager-bootstrap.sh`
+     po skutočnom toku onboardingu).
+   Automaticky ho nespúšťa žiadna služba, časovač, požiadavka konzoly ani `task_dispatcher.py`.
+2. **Keď nebeží.** Onboarding to neovplyvní: pokus, odpoveď aj prehľad onboardingu pre
+   vlastníka fungujú ako doteraz. Rad pribúda o jeden riadok za každý pokus a zmenu stavu.
+   Pohľad vlastníka na knihu (`owner_console_task_book`) neukáže úlohu prvého plánu alebo ukáže
+   starý stav, kým spracovateľ nebeží. Nič sa nestratí: ďalší beh (alebo ďalšie aplikovanie
+   jednotky) spracuje rad v poradí a dorovnanie dá každý plán do stavu posledného pokusu.
+3. **Návrh najmenšieho spúšťača (neimplementované).** Volať `CoreTasks(...).reconcile_plans()`
+   v existujúcom takte `task_dispatcher.py` vedľa `Dispatcher.run_once` a `sweep`, pod identitou
+   jadra, vo vlastnom spojení a transakcii. Rozsah: niekoľko riadkov v `task_dispatcher.py`
+   a rozhodnutie o identite jadra a o behu odosielača ako služby (už otvorený bod). Riziká:
+   kým odosielač nebeží ako služba, plán je stále odložený; chyba spracovateľa sa musí zapísať
+   do logu a nesmie zastaviť budenie; oneskorenie určuje perióda taktu. Alternatíva je volanie
+   po skončení požiadavky onboardingu mimo jej transakcie v `foundation/onboarding.py`. Plán by
+   bol v knihe hneď, ale zasahuje do často meneného súboru a proces konzoly by potreboval rolu
+   jadra.
 
 ## Zaradenie do migrácií
 
@@ -135,42 +197,37 @@ tabuľky, procedúry, práva aj spúšťače zrkadla prvého plánu ostávajú.
 Jednotka má `"allow": ["blocking trigger"]`. Offline kontrola označí každý spúšťač so `SIGNAL`
 v tele. Táto jednotka má dva druhy:
 
-- Spúšťače `append_only` na `task_event`, `task_delivery` a `task_mirror_failure` odmietnu zmenu
-  a mazanie v tabuľkách, ktoré vytvára táto jednotka (pravidlo migrácií a, výnimka netreba).
+- Spúšťače `append_only` na `task_event`, `task_delivery`, `task_mirror_failure`
+  a `task_mirror_event` odmietnu zmenu a mazanie v tabuľkách, ktoré vytvára táto jednotka
+  (pravidlo migrácií a, výnimka netreba).
 - `task_book_plan_insert` a `task_book_plan_update` sú spúšťače na existujúcej tabuľke
   `owner_migration_attempt`, do ktorej ďalej zapisuje zapisovateľ onboardingu predchádzajúceho
   vydania. Povoľuje ich pravidlo migrácií c (spúšťač na existujúcej tabuľke, ktorý zápis
-  neodmietne):
-  - Ani jeden spúšťač ten zápis odmietnuť nemôže. Oba len volajú `task_plan_mirror_guarded`.
-    Ten nastaví savepoint, spustí zrkadlo a pri akejkoľvek chybe SQL v zrkadle (aj pri `SIGNAL`
-    knihy úloh) vráti zmeny po savepoint a pridá jeden riadok do `task_mirror_failure`. Chybu
-    spotrebuje handler typu exit, takže príkaz onboardingu aj jeho transakcia pokračujú bez
-    zmeny.
-  - Zápis riadku zlyhania má vlastný handler typu continue. Ak sa nedá zapísať ani ten riadok,
-    zápis onboardingu aj tak prejde a `task_plan_reconcile` neskôr nájde chýbajúce alebo
-    zaostalé zrkadlo podľa samotného pokusu.
-  - Na ceste nie je `START TRANSACTION`, `COMMIT` ani `ROLLBACK` (len `SAVEPOINT`,
-    `ROLLBACK TO SAVEPOINT` a `RELEASE SAVEPOINT`), takže hranice transakcie volajúceho sa
-    nikdy nemenia.
-  - Zvyškové prípady, keď MariaDB vráti chybu bez ohľadu na handler:
-    - Deadlock alebo vypršanie čakania na zámok v zrkadle. MariaDB vráti celú transakciu
-      (deadlock) alebo príkaz (vypršanie) a handlery v spúšťači pre ne nespustí. Je to
-      prijateľné: nič neostane zapísané napoly, ani v knihe, ani v onboardingu. Príkaz
-      onboardingu môže dostať tie isté prechodné chyby aj na vlastných zámkoch riadkov
-      a zlyhaný zápis už rieši: zlyhané vloženie sa ukáže vlastníkovi a zlyhaná zmena nechá
-      pokus v stave `sending`, ktorý sa zmení na neurčitý. Zrkadlo zamyká len riadky toho istého
-      plánu, takže taký súboj vyžaduje súbežné dorovnanie práve tohto plánu.
-    - Prerušené spojenie alebo zastavenie servera. Server vráti otvorenú transakciu ako celok,
-      presne ako bez spúšťača. Nič čiastočné neostane.
-  - Dôkaz: kontroly „onboarding: a forced mirror failure keeps the onboarding write …“,
-    „onboarding: a failing failure row still keeps the onboarding write and its transaction …“
-    a „onboarding: lock wait timeout in the mirror …“ v `tools/test_task_book.py`, režim
-    `task-book` skriptu `tools/test-manager-bootstrap.sh`. Jeho režim `fresh` spustí skutočný
-    tok onboardingu nad tými istými spúšťačmi.
+  neodmietne), a to len vďaka vlastnostiam opísaným vyššie:
+  - Čo robia: jeden zápis do `task_mirror_event`, nič iné.
+  - Prečo zápis neodmietnu: zápis do radu nemôže kolidovať a každú inú jeho chybu handler
+    zachytí a zapíše. Udalosť obnoví dorovnanie.
+  - Čo robia pri 1213: `RESIGNAL`. Server transakciu už vrátil, preto musí príkaz onboardingu
+    viditeľne zlyhať a nesmie vyzerať úspešne bez svojho zápisu.
+  - Prečo nečakajú na zámky knihy: nedotknú sa žiadneho riadku knihy a spracovateľ číta rad len
+    bez zámku.
+  - Dôkaz (`tools/test_task_book.py`, režim `task-book` skriptu `tools/test-manager-bootstrap.sh`):
+    „mirror queue: a held task book lock does not delay onboarding …“ (zápisy pri držanom zámku
+    riadku úlohy s predvoleným `innodb_lock_wait_timeout`, každý zmeraný pod 2 s), „mirror queue:
+    a deadlock (1213) in the queue write fails the onboarding statement visibly …“, „mirror
+    queue: another queue write error keeps the onboarding write …“, „mirror queue: a failing
+    failure row still keeps the onboarding write …“, „onboarding: a forced mirror failure in the
+    processor …“ a „mirror queue: queue and reconciliation in both orders, twice, give one plan
+    …“. Režim `fresh` spustí skutočný tok onboardingu a potom spracovateľa.
+  - Zvyškové prípady, poctivo: prvý plán je odložený, kým spracovateľ nebeží, a automaticky ho
+    zatiaľ nespúšťa nič; prerušené spojenie alebo zastavenie servera vráti otvorenú transakciu
+    aj s riadkom radu, presne ako bez spúšťača; udalosti potvrdené mimo poradia čísel sa môžu
+    spracovať až pri ďalšom behu, dorovnanie však v každom behu vynúti posledný pokus; rad
+    a tabuľka postupu len rastú (čistenie je neskoršie rozhodnutie).
 
 Keď je výnimka uvedená, offline kontrola pri tejto jednotke spúšťače vôbec neprehľadáva. To, že
 spúšťače zápis neodmietnu, preto drží zdôvodnenie vyššie, nie kontrola. Každá zmena spúšťačov
-alebo `task_plan_mirror_guarded` potrebuje rovnaké posúdenie.
+alebo `task_mirror_enqueue` potrebuje rovnaké posúdenie.
 
 ## Aktualizácia
 
@@ -186,8 +243,8 @@ plánu pre každé vlákno a poskytovateľa. Tieňové procedúry m3 fungujú ď
   `import:m3:<id>:<provider_id>`, `recipient_provider_id`). Prenájom len cez vlákno nikdy
   nepreukázal doručenie takému poskytovateľovi, preto sa `reported` prenesie ako
   `waiting_human` so zachovaným `evidence_ref` a rozhodne vlastník.
-- Plán, ktorého živé zrkadlo zlyhalo, sa neprenáša importom. Dorovnanie vyššie ho založí ako
-  bežnú úlohu.
+- Plán, ktorého zrkadlo zlyhalo alebo ktorý má udalosti v rade, sa neprenáša importom.
+  Spracovateľ ho založí ako bežnú úlohu.
 
 ## Skúšky
 
@@ -196,8 +253,9 @@ task-book-upgrade` spustia `tools/test_task_book.py` nad súkromnou MariaDB, kto
 bežec manifestu. Overia každý riadok prechodov, odmietnutý prechod pre každý stav,
 idempotenciu, súbežné prevzatie, prenájmy, dôkaz a kontrolu, návrat transakcie, odstup
 odosielača, tok od správy po `done` aj s právami, pomenovaných adresátov (obe formy, vlastník
-aj jadro, jeden aj dvaja adresáti, opakovanie), prvý plán a vynútené zlyhanie zrkadla s jeho
-dorovnaním, cykly závislostí, reťaz hashov a aktualizáciu s adresovanou tieňovou úlohou. Režim
+aj jadro, jeden aj dvaja adresáti, opakovanie), prvý plán cez rad a spracovateľa, držaný zámok
+knihy, vynútený deadlock, zlyhanie radu aj zrkadla s dorovnaním, bez duplicít medzi radom
+a dorovnaním, cykly závislostí, reťaz hashov a aktualizáciu s adresovanou tieňovou úlohou. Režim
 aktualizácie nainštaluje manifest po jednotku pred `m3-task-recipient-scope.sql` a zapíše
 historické údaje m3 a prvého plánu (aj prenájom a hlásenie, ktoré by dnešný kontrakt adresátov
 odmietol). Potom overí, že bežec neoplotený kontrakt odmietne, aplikuje a zapíše kontrakt ako
