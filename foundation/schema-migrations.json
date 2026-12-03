@@ -219,8 +219,8 @@
    "id": "0042",
    "file": "task-book-mcp.sql",
    "kind": "expand",
-   "sha256": "6137e87080c8703f3dd08c134d0ea5ac750134cd970b9687f1e6ba011bab0efd",
-   "rollback": "Earlier applications ignore the MCP procedures. Retain task_agent_presence; revoke the manager grants if the MCP server is withdrawn.",
+   "sha256": "c7ace40b99a836f690481310d0771565803432cff33ac0011f4d61bc96f27898",
+   "rollback": "Earlier applications ignore the MCP routines. Retain task_agent_presence and mcp_launch_lease; revoke the manager grants if the MCP server is withdrawn.",
    "rerunnable": true
   }
  ]

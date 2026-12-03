@@ -6,8 +6,15 @@
 Transport: stdio, JSON-RPC 2.0, one message per line. Standard library plus the system PyMySQL.
 The official application starts this process under the manager's OS account; the database login
 is that account over the local Unix socket (unix_socket authentication). The configuration holds
-no secret and no reference to one; the environment carries only the non-secret session UUID
+no secret and no reference to one; the environment carries only the non-secret launch lease UUID
 NEXUS_LEASE_SESSION. stdout carries the protocol only; stderr carries fixed codes only.
+
+Launch scope (claude_manager_scope.py of the launcher): the process serves tools only when it was
+started with --expect-thread, --expect-generation and --expect-epoch and a lease UUID, and only
+after mcp_lease_attach confirmed exactly that lease for this login. Otherwise it exits with a
+non-zero code before it reads any request. Every routine a tool calls checks the lease again in
+the database, also after each wake-up of a waiting next_event; a revoked or superseded lease
+returns a tool error and ends the process.
 
 A tool error is a tool result with isError and a JSON body {"error","retry","hint"}; the text of a
 MariaDB error is never returned. Tasks are read through the mcp_* procedures of task-book-mcp.sql,
@@ -24,7 +31,6 @@ import signal
 import sys
 import threading
 import time
-import uuid
 
 VERSION = "0.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,38 +41,48 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 CONTENT_PATH = "withheld"
 DEFAULT_WAIT, MAX_WAIT = 55, 100        # below the application's 2 min automatic backgrounding
 POLL_STEPS = (0.2, 0.4, 0.8, 1.5)       # empty wait: growing interval, capped for a 2 s reaction
-BEAT_SECONDS = 30                       # liveness of a waiting session (task_agent_presence)
+BEAT_SECONDS = 30                       # liveness of a session (task_agent_presence), at most every 30 s
 PAGE = 50                               # keeps results far below the application's 50 000 characters
 SIGNAL_ERRNO = 1644
 CODE = re.compile(r"[a-z_]{1,64}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{7,63}")
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 LOGIN = re.compile(r"[a-zA-Z0-9_-]{1,80}")
+MAX_ID = 4294967295
+# The lease is gone or no longer current: the tool call fails and the server ends.
+TERMINAL = {"scope_revoked", "session_superseded", "scope_mismatch", "not_bound"}
 WITHHELD_HINT = ("The content of this task awaits an approved export. Work with its identifier only, "
                  "or ask the owner in the conversation.")
 
-MANAGER_PROCEDURES = ("mcp_task_inbox", "mcp_task_read", "mcp_next_event", "mcp_presence_beat",
-                      "mcp_manager_assign", "mcp_agents_available", "agent_task_claim", "agent_task_heartbeat",
-                      "agent_task_submit", "agent_task_release", "agent_task_ask_human", "agent_task_review",
-                      "agent_task_create")
+LAUNCH_PROCEDURE = "mcp_claude_launch_scope"
+MANAGER_PROCEDURES = ("mcp_lease_attach", "mcp_wait_head", "mcp_task_inbox", "mcp_task_read", "mcp_next_event",
+                      "mcp_presence_beat", "mcp_task_claim", "mcp_task_heartbeat", "mcp_task_submit",
+                      "mcp_task_release", "mcp_task_ask_human", "mcp_task_review", "mcp_task_create",
+                      "mcp_manager_assign", "mcp_agents_available", "mcp_l0_propose", "mcp_l0_vote",
+                      "mcp_proposal_read")
 
 
 def manager_grant_statements(login):
-    """Explicit grants for one manager login (installer, as administrator). Deliberately without
-    agent_task_inbox and agent_task_read, which return chat content, and without agent_task_cancel,
-    which no tool uses. A binding row is still needed."""
+    """Explicit grants for one manager login (installer, as administrator): EXECUTE on the launch
+    procedure and on the mcp_* routines only. Every one of them checks the launch lease. No
+    agent_task_* procedure, no table or view and no role: the launcher reads no owner table, and
+    a binding row is still needed. L0 rights come from l0_decision_voter, not from these grants."""
     if not isinstance(login, str) or not LOGIN.fullmatch(login):
         raise ValueError("invalid_login")
     who = f"'{login}'@'localhost'"
-    return ([f"GRANT EXECUTE ON PROCEDURE nexus.{name} TO {who}" for name in MANAGER_PROCEDURES]
-            + [f"GRANT SELECT ON nexus.mcp_event_head TO {who}",
-               f"GRANT nexus_l0_manager TO {who}", f"SET DEFAULT ROLE nexus_l0_manager FOR {who}"])
+    return [f"GRANT EXECUTE ON PROCEDURE nexus.{name} TO {who}" for name in (LAUNCH_PROCEDURE, *MANAGER_PROCEDURES)]
 
 
 # ---------------------------------------------------------------------------- errors
 RETRY = {"version_conflict", "version_unknown", "stale_version", "fingerprint_mismatch", "nexus_unavailable"}
 HINTS = {
     "not_bound": "Your manager binding is missing or has ended. Stop using the task book and tell the owner.",
+    "scope_revoked": "This session's launch scope has ended (new generation, thread reset or membership change). "
+                     "Stop using the task book; the owner starts a new session.",
+    "session_superseded": "A newer session of this manager replaced this one. Stop using the task book here.",
+    "scope_mismatch": "The session does not match its launch scope. Stop using the task book.",
+    "owner_approval_required": "Text for an agent of another model family is sent only by the owner through the "
+                               "approved path. Keep it as a local draft and tell the owner.",
     "scope_unavailable": "The task is not yours or not in your threads.",
     "lease_lost": "Another holder has the lease or it expired. Stop working on this task.",
     "version_conflict": "Call read and repeat with the current version.",
@@ -305,6 +321,7 @@ class Tools:
     def __init__(self, db, session, shutdown):
         self.db, self.session, self.shutdown = db, session, shutdown
         self.lock = threading.Lock()
+        self.last_beat = None   # monotonic time of the last presence beat of this process
         self.cursor = Cursor()
         self.seen = {}      # task_id -> (row_version, lease_epoch) last seen in this process
 
@@ -332,11 +349,23 @@ class Tools:
         return "mcp:" + args["request_key"]
 
     def run(self, procedure, args):
+        """Every routine takes the launch lease first and checks it in the database."""
         conn = self.db.connect()
         try:
-            return self.db.call(conn, procedure, args)
+            return self.db.call(conn, procedure, [self.session, *args])
         finally:
             conn.close()
+
+    def touch(self, name):
+        """G3: a presence beat at most every BEAT_SECONDS on any tool call; next_event beats itself."""
+        if name == "next_event":
+            return
+        with self.lock:
+            due = self.last_beat is None or time.monotonic() - self.last_beat >= BEAT_SECONDS
+            if due:
+                self.last_beat = time.monotonic()
+        if due:
+            self.run("mcp_presence_beat", [0])
 
     def write(self, procedure, args):
         return self.remember(_one(self.run(procedure, args)))
@@ -351,17 +380,15 @@ class Tools:
 
     def claim(self, args, cancel):
         version, _ = self.version(args)
-        return self.write("agent_task_claim", [args["task_id"], version, self.session, self.key(args)])
+        return self.write("mcp_task_claim", [args["task_id"], version, self.key(args)])
 
     def heartbeat(self, args, cancel):
         version, epoch = self.version(args, True)
-        return self.write("agent_task_heartbeat", [args["task_id"], version, epoch, self.session,
-                                                   self.key(args), args.get("progress")])
+        return self.write("mcp_task_heartbeat", [args["task_id"], version, epoch, self.key(args), args.get("progress")])
 
     def submit(self, args, cancel):
         version, epoch = self.version(args, True)
-        return self.write("agent_task_submit", [args["task_id"], version, epoch, self.session,
-                                                self.key(args), args["evidence_ref"]])
+        return self.write("mcp_task_submit", [args["task_id"], version, epoch, self.key(args), args["evidence_ref"]])
 
     def release(self, args, cancel):
         version, epoch = self.version(args, True)
@@ -376,20 +403,18 @@ class Tools:
             if when.tzinfo is not None:
                 when = when.astimezone(datetime.timezone.utc).replace(tzinfo=None)
             stamp = when.strftime("%Y-%m-%d %H:%M:%S.%f")
-        return self.write("agent_task_release", [args["task_id"], version, epoch, self.session,
-                                                 self.key(args), args["reason"], stamp])
+        return self.write("mcp_task_release", [args["task_id"], version, epoch, self.key(args), args["reason"], stamp])
 
     def ask_human(self, args, cancel):
         version, epoch = self.version(args, True)
-        return self.write("agent_task_ask_human", [args["task_id"], version, epoch, self.session,
-                                                   self.key(args)])
+        return self.write("mcp_task_ask_human", [args["task_id"], version, epoch, self.key(args)])
 
     def review(self, args, cancel):
         version, _ = self.version(args)
-        return self.write("agent_task_review", [args["task_id"], version, self.key(args), args["verdict"]])
+        return self.write("mcp_task_review", [args["task_id"], version, self.key(args), args["verdict"]])
 
     def create(self, args, cancel):
-        return self.write("agent_task_create", [
+        return self.write("mcp_task_create", [
             "mcp:" + args["request_key"], args["thread_id"], args["title"], args.get("description"),
             args.get("trust", "D2"), args.get("assignee"), int(args.get("review", False)),
             int(args.get("side_effects", True)), args.get("after_task")])
@@ -415,21 +440,17 @@ class Tools:
             content = l0_decisions.canonical_content(args["kind"], args["production"], args["summary"], args["body"])
         except ValueError:
             raise ToolError("invalid_content") from None
-        row = _one(self.run("l0_propose", [args["request_key"], content, args["deadline_seconds"]]))
+        row = _one(self.run("mcp_l0_propose", [args["request_key"], content, args["deadline_seconds"]]))
         if row.get("fingerprint") != l0_decisions.fingerprint(content):
             raise ToolError("fingerprint_mismatch")
         return row
 
     def vote(self, args, cancel):
-        return _one(self.run("l0_vote", [args["proposal_id"], args["version_no"], args["fingerprint"],
-                                         args["choice"], args["reason"]]))
+        return _one(self.run("mcp_l0_vote", [args["proposal_id"], args["version_no"], args["fingerprint"],
+                                             args["choice"], args["reason"]]))
 
     def proposal_read(self, args, cancel):
-        conn = self.db.connect()
-        try:
-            rows = self.db.query(conn, "SELECT * FROM l0_manager_proposals WHERE proposal_id=%s", (args["proposal_id"],))
-        finally:
-            conn.close()
+        rows = self.run("mcp_proposal_read", [args["proposal_id"]])
         if not rows:
             raise ToolError("proposal_unavailable")
         row = rows[0]
@@ -439,9 +460,12 @@ class Tools:
     # -- next_event
     def beat(self, conn, wait):
         self.db.call(conn, "mcp_presence_beat", [self.session, int(wait)])
+        with self.lock:
+            self.last_beat = time.monotonic()
 
     def head(self, conn):
-        return tuple(_one(self.db.query(conn, "SELECT task_head,proposal_head FROM mcp_event_head")).values())
+        # The lease is checked on every wake-up of a wait, not only at its start.
+        return tuple(_one(self.db.call(conn, "mcp_wait_head", [self.session])).values())
 
     def next_event(self, args, cancel):
         wait = args.get("timeout_seconds", DEFAULT_WAIT)
@@ -483,15 +507,19 @@ class Tools:
             conn.close()
 
     def poll(self, conn, cursor):
-        row = _one(self.db.call(conn, "mcp_next_event", [cursor.task, cursor.l0_us, cursor.l0_pid, cursor.l0_ver]))
+        row = _one(self.db.call(conn, "mcp_next_event", [self.session, cursor.task, cursor.l0_us, cursor.l0_pid,
+                                                          cursor.l0_ver]))
         if row["kind"] == "none":
             return None
         new = Cursor(int(row["c_task"]), int(row["c_l0_us"]), int(row["c_l0_pid"]), int(row["c_l0_ver"]))
         kind, ref = row["kind"], int(row["ref_id"])
         if kind in ("task", "review"):
             try:
-                event = {"kind": kind, "task": self.remember(task_view(_one(self.db.call(conn, "mcp_task_read", [ref]))))}
-            except ToolError:
+                event = {"kind": kind, "task": self.remember(task_view(_one(self.db.call(conn, "mcp_task_read",
+                                                                                        [self.session, ref]))))}
+            except ToolError as err:
+                if err.code in TERMINAL:
+                    raise
                 event = {"kind": kind, "task": {"task_id": ref, "thread_id": row["thread_id"]}}
         elif kind == "proposal":
             event = {"kind": kind, "proposal_id": ref, "version_no": int(row["version_no"]),
@@ -606,7 +634,9 @@ class Server:
         worker.start()
 
     def work(self, rid, key, name, arguments, cancel):
+        failed = False
         try:
+            self.tools.touch(name)
             body, failed = getattr(self.tools, name)(arguments, cancel), False
         except Cancelled:
             body = None
@@ -618,14 +648,29 @@ class Server:
         finally:
             with self.inflight_lock:
                 self.inflight.pop(key, None)
-        if body is None or cancel.is_set() or self.tools.shutdown.is_set():
-            return                                           # a cancelled request gets no response
-        result = {"content": [{"type": "text", "text": json.dumps(body, ensure_ascii=False, separators=(",", ":"))}]}
-        if failed:
-            result["isError"] = True
-        elif self.protocol != "2024-11-05" and self.protocol != "2025-03-26":
-            result["structuredContent"] = body
-        self.reply(rid, result)
+        terminal = failed and body.get("error") in TERMINAL
+        if not (body is None or cancel.is_set() or self.tools.shutdown.is_set()):
+            result = {"content": [{"type": "text", "text": json.dumps(body, ensure_ascii=False, separators=(",", ":"))}]}
+            if failed:
+                result["isError"] = True
+            elif self.protocol != "2024-11-05" and self.protocol != "2025-03-26":
+                result["structuredContent"] = body
+            self.reply(rid, result)                          # a cancelled request gets no response
+        if terminal:
+            self.end(body["error"])
+
+    def end(self, code):
+        """The launch scope is gone: no further tool call is served. The reply is already flushed."""
+        self.tools.shutdown.set()
+        with self.inflight_lock:
+            for cancel in self.inflight.values():
+                cancel.set()
+        sys.stderr.write("scope_ended:%s\n" % code)
+        try:
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+        os._exit(3)
 
     def stop(self):
         self.tools.shutdown.set()
@@ -648,13 +693,40 @@ def _tool_entry(name, text, schema):
 
 
 def lease_session():
+    """The launch lease from the launcher, or None. There is no generated fallback (R29)."""
     value = os.environ.get("NEXUS_LEASE_SESSION", "")
-    return value if UUID_RE.fullmatch(value) else str(uuid.uuid4())
+    return value if UUID_RE.fullmatch(value) else None
+
+
+def expectations(args):
+    """The three fixed expectations of the launcher, or None when one is missing or malformed."""
+    thread, generation, epoch = args.expect_thread, args.expect_generation, args.expect_epoch
+    if (thread is None or epoch is None or generation is None or not 1 <= thread <= MAX_ID
+            or not 1 <= epoch <= MAX_ID or not UUID_RE.fullmatch(generation)):
+        return None
+    return thread, generation, epoch
+
+
+def attach(db, lease, expected):
+    """mcp_lease_attach must return exactly the expected scope; returns a fixed error code or None."""
+    try:
+        conn = db.connect()
+        try:
+            row = _one(db.call(conn, "mcp_lease_attach", [lease, *expected]))
+        finally:
+            conn.close()
+    except ToolError as err:
+        return err.code
+    got = (row.get("protocol"), row.get("thread_id"), row.get("generation"), row.get("epoch"))
+    return None if got == (1, *expected) else "scope_mismatch"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Local MCP server nexus (stdio).")
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock")
+    parser.add_argument("--expect-thread", type=int)
+    parser.add_argument("--expect-generation")
+    parser.add_argument("--expect-epoch", type=int)
     args = parser.parse_args(argv)
     if os.getuid() == 0:
         sys.stderr.write("refused_root\n")
@@ -663,8 +735,18 @@ def main(argv=None):
     if not LOGIN.fullmatch(user):
         sys.stderr.write("invalid_login\n")
         return 2
+    lease, expected = lease_session(), expectations(args)
+    if lease is None or expected is None:
+        # R29: without the launcher's lease and its three expectations no tool is served.
+        sys.stderr.write("scope_required\n")
+        return 2
+    database = Database(args.socket, user)
+    problem = attach(database, lease, expected)
+    if problem is not None:
+        sys.stderr.write("scope_refused:%s\n" % problem)
+        return 3
     shutdown = threading.Event()
-    server = Server(Tools(Database(args.socket, user), lease_session(), shutdown))
+    server = Server(Tools(database, lease, shutdown))
 
     def on_signal(signum, frame):
         raise SystemExit(0)

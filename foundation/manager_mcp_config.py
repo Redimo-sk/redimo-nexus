@@ -8,7 +8,9 @@ official application with:
     --mcp-config <profile>/nexus/mcp.json --strict-mcp-config --allowedTools "mcp__nexus__*"
 The file holds no secret and no reference to one: the database login is the manager's OS account
 over the local Unix socket, and the session UUID comes from the launcher's environment through
-${NEXUS_LEASE_SESSION}. Idempotent: identical content is not rewritten. Atomic: a temporary file
+${NEXUS_LEASE_SESSION}. The server serves tools only with the launcher's three expectations
+(--expect-thread, --expect-generation, --expect-epoch) and a launch lease; the scoped launcher
+appends them to config(). Idempotent: identical content is not rewritten. Atomic: a temporary file
 in the same directory replaces the old one. Mode 0600, directory 0700. Prints the path.
 """
 import argparse
