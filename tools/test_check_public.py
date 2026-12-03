@@ -59,6 +59,11 @@ class Tree(unittest.TestCase):
         with open(self.root / "tools" / "public-binaries.txt", "a") as f:
             f.write(lines)
 
+    def exact(self, rel, no, rule="deny-list", sha=None):
+        sha = sha or hashlib.sha256((self.root / rel).read_bytes()).hexdigest()
+        with open(self.root / "tools" / "check-public-allow.txt", "a") as f:
+            f.write("file %s %s:%d %s (reviewed example)\n" % (sha, rel, no, rule))
+
     def run_check(self, *extra, deny=None):
         args = ["--root", str(self.root), "--json", *extra]
         if deny is not None:
@@ -111,6 +116,38 @@ class Markers(Tree):
         self.write("src/a.py", line.replace("NET", "NET2") + "\n")
         rc, f = self.run_check()
         self.assertEqual(self.rules(f), ["allow-marker", "allow-stale", "private-ip"])
+
+    def test_exact_exception_needs_path_line_and_file_digest(self):
+        deny = "acme-intranet\n"
+
+        def rules():  # the deny list itself lies in the tree of the test and is always a finding
+            return sorted({f["rule"] for f in self.run_check(deny=deny)[1] if f["file"] != "deny.txt"})
+        sql = "-- one\n-- module acme-intranet\n"
+        self.write("db/a.sql", sql)
+        self.assertEqual(rules(), ["deny-list"])
+        self.exact("db/a.sql", 2)
+        self.assertEqual(rules(), [])
+        with self.subTest("changed file"):
+            self.write("db/a.sql", sql + "-- two\n")
+            self.assertEqual(rules(), ["allow-stale", "deny-list"])
+            self.write("db/a.sql", sql)
+        with self.subTest("same content on another path"):
+            self.write("db/b.sql", sql)
+            self.assertEqual(rules(), ["deny-list"])
+            os.remove(self.root / "db" / "b.sql")
+        with self.subTest("another line"):
+            self.write("db/a.sql", "-- module acme-intranet\n-- one\n")
+            self.write("tools/check-public-allow.txt", "")
+            self.exact("db/a.sql", 2)
+            self.assertEqual(rules(), ["allow-stale", "deny-list"])
+
+    def test_exact_exception_only_for_deny_list(self):
+        self.write("src/a.py", "to = '%s'\n" % MAIL)
+        for rule in ("email", "private-ip", "token"):
+            with self.subTest(rule=rule):
+                self.write("tools/check-public-allow.txt", "")
+                self.exact("src/a.py", 1, rule=rule)
+                self.assertEqual(self.run_check()[0], 2)
 
     def test_stale_allow_entry(self):
         self.allow("gone = 1  # %s private-ip (old)" % MARK)

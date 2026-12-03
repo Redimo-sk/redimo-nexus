@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Reviewed lines on which tools/check_public.py excuses the rule private-ip (and nothing else).
-# One line per reviewed source line: SHA-256 of the stripped line, then the file it was reviewed in.
+# Reviewed lines on which tools/check_public.py excuses a finding.
+# A line "<sha256> <path>": SHA-256 of a stripped line with a private-ip marker, then the file it was reviewed in;
+# it excuses the rule private-ip (and nothing else) on that line.
+# A line "file <sha256> <path>:<line> deny-list (reason)": SHA-256 of a whole file that cannot carry a marker;
+# it excuses the rule deny-list on that one line of exactly that file version (and nothing else).
 # A changed line needs a new review here; a release pins the digest of this file outside the tree.
 ae39b4398fd3a8ef3d07624bdc725ce0c93bc9b100979133ceb7271f091c8c37 foundation/browser_owner.py
 ce37687d00cd2b31aa3ef5635e16eef736006139430e924ac265dd3a30b75620 foundation/lan_tls.py
@@ -13,3 +16,4 @@ dcd1d3bb506396883dbc08b994e319562a3b9bab6fe7002f813c44f1aa06f596 tools/test_lan_
 99ead64cdf917fdfa8e7495a92c1584589d9628f01cabdec6e7b6ebd452f3f9c tools/test_ssh_owner_terminal.py
 c9fd01f0be3e7b6d4391daa00390d57f7ee326ea2471598d2179b50ba84e272c tools/test_ssh_owner_terminal.py
 910f57e3ffc451cac68c106196636ffcb80d8ddb2a5ad2b56625f3139c663a4d tools/test_windows_lan_relay.py
+file cc21952e41732e01b27377a95536a7f851c0bfcfe39f59cd2daec6f2d73e85ef foundation/notifications.sql:4 deny-list (a public product named as an example of a module; pinned unit of the foundation)

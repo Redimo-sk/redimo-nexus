@@ -28,6 +28,11 @@ tools/check-public-allow.txt. A marker for any other rule, a marker on a line th
 listed line that no longer exists are findings. Any change of an excused line therefore needs a new
 review of the list, and a release pins the digest of that list (--pin) outside the public tree.
 
+A file that cannot carry a marker (a pinned unit of the foundation) can have one exact exception for a
+deny-list finding: a line "file <sha256 of the whole file> <path>:<line> deny-list (reason)" in the same
+list. It excuses that rule on that line of that exact file version and nothing else; any change of the
+file, another line or another path is a finding again, and an exception that excuses nothing is stale.
+
 A release is published as one new commit without the development history (a commit of the reviewed
 tree), so that nothing ever deleted during development becomes public. --release runs in the
 repository that is going to be published and reads every version reachable there.
@@ -74,6 +79,8 @@ REVIEWED_EXE = "foundation/NexusSshAskpass.exe"
 MARKER_ANY = re.compile(r"check-public:\s*allow\b")
 MARKER_OK = re.compile(r"check-public:\s*allow\s+private-ip\s*\([^)]{3,}\)")
 EXCUSABLE = "private-ip"
+EXACT_RULES = {"deny-list"}
+EXACT_LINE = re.compile(r"file ([0-9a-f]{64}) (\S+):([1-9]\d*) (\S+) \(([^)]{3,})\)")
 EXEC_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
               b"\xca\xfe\xba\xbe", b"\x00asm", b"dex\n")
 B64 = re.compile(r"[A-Za-z0-9+/]{48,}={0,2}")
@@ -132,13 +139,35 @@ def load_allow(path=ALLOW_FILE):
             if not line or line.startswith("#"):
                 continue
             fields = line.split(None, 1)
+            if fields[0] == "file":
+                continue  # exact exceptions, see load_exact
             if not re.fullmatch(r"[0-9a-f]{64}", fields[0]) or fields[0] in allow:
                 raise SystemExit("allow list %s line %d: expected '<sha256> <path>' once per line" % (path, i))
             allow[fields[0]] = fields[1] if len(fields) > 1 else ""
     return allow
 
 
+def load_exact(path=ALLOW_FILE):
+    """Exact exceptions: {(path, line, rule): sha256 of the whole file}. Only rules in EXACT_RULES."""
+    exact = {}
+    if not os.path.exists(path):
+        return exact
+    with open(path, encoding="utf-8") as f:
+        for i, line in enumerate(f, 1):
+            line = line.strip()
+            if not line.startswith("file "):
+                continue
+            m = EXACT_LINE.fullmatch(line)
+            key = m and (m.group(2), int(m.group(3)), m.group(4))
+            if not m or m.group(4) not in EXACT_RULES or key in exact:
+                raise ValueError("allow list %s line %d: expected 'file <sha256> <path>:<line> deny-list (reason)' "
+                                 "once per line" % (path, i))
+            exact[key] = m.group(1)
+    return exact
+
+
 ALLOW = None
+EXACT = None
 
 
 def default_allow():
@@ -146,6 +175,13 @@ def default_allow():
     if ALLOW is None:
         ALLOW = load_allow()
     return ALLOW
+
+
+def default_exact():
+    global EXACT
+    if EXACT is None:
+        EXACT = load_exact()
+    return EXACT
 
 
 def load_deny(paths):
@@ -207,8 +243,9 @@ def decoded_runs(line):
         yield "\n".join(s.decode("ascii") for s in STRINGS.findall(data)), True
 
 
-def check_text(path, text, deny, findings, allow=None, used=None, decode=True):
+def check_text(path, text, deny, findings, allow=None, used=None, decode=True, exact=None, eused=None, file_sha=None):
     allow = default_allow() if allow is None else allow
+    exact = default_exact() if exact is None else exact
     for no, line in enumerate(text.splitlines(), 1):
         excused = False
         if MARKER_ANY.search(line):
@@ -222,6 +259,11 @@ def check_text(path, text, deny, findings, allow=None, used=None, decode=True):
                 if used is not None:
                     used.add(digest)
         for rule, what in line_hits(line, deny):
+            key = (path, no, rule)
+            if file_sha is not None and exact.get(key) == file_sha:
+                if eused is not None:
+                    eused.add(key)
+                continue
             if not (excused and rule == EXCUSABLE):
                 report(findings, path, no, rule, what)
         if decode:
@@ -273,7 +315,7 @@ def reviewed_binary(rel, data, findings, binaries, bused):
     report(findings, rel, 0, "unreviewed-binary", "binary file not listed with this path and SHA-256 in tools/public-binaries.txt")
 
 
-def check_blob(rel, data, deny, findings, used=None, binaries=frozenset(), bused=None):
+def check_blob(rel, data, deny, findings, used=None, binaries=frozenset(), bused=None, eused=None):
     """One file version. Returns True when it was read."""
     ext = os.path.splitext(rel)[1].lower()
     if data.startswith(b"MZ") or ext == ".exe" or any(data.startswith(m) for m in EXEC_MAGIC):
@@ -291,7 +333,8 @@ def check_blob(rel, data, deny, findings, used=None, binaries=frozenset(), bused
         report(findings, rel, 0, "binary-in-text", "NUL byte in a text file")
         check_binary(rel, data, deny, findings)
         return True
-    check_text(rel, data.decode("utf-8", "replace"), deny, findings, used=used)
+    check_text(rel, data.decode("utf-8", "replace"), deny, findings, used=used, eused=eused,
+               file_sha=hashlib.sha256(data).hexdigest())
     return True
 
 
@@ -329,7 +372,7 @@ def check_git(root, deny, findings):
         for who, mail in (("author", ae), ("committer", ce)):
             if not EMAIL_OK.search(mail.split("@")[-1]):
                 findings.append({"file": "commit " + sha[:12], "line": 0, "rule": "commit-identity", "match": who + " e-mail is not a noreply address"})
-        check_text("commit " + sha[:12], "\n".join((an, cn, body)), deny, findings, allow={})
+        check_text("commit " + sha[:12], "\n".join((an, cn, body)), deny, findings, allow={}, exact={})
 
 
 def check_history(root, deny, findings, skip=(), binaries=frozenset()):
@@ -414,10 +457,11 @@ def main(argv=None):
         a.history = True
     if a.history:
         a.git = True
-    global ALLOW
+    global ALLOW, EXACT
     try:
         deny = load_deny(a.deny_file)
         ALLOW = load_allow(os.path.join(a.root, "tools", "check-public-allow.txt"))
+        EXACT = load_exact(os.path.join(a.root, "tools", "check-public-allow.txt"))
         binaries = load_binaries(os.path.join(a.root, "tools", "public-binaries.txt"))
         files = list_files(a.root, a.git)
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
@@ -437,6 +481,7 @@ def main(argv=None):
     checked = 0
     used = set()
     bused = set()
+    eused = set()
     for rel, is_link in files:
         full = os.path.join(a.root, rel)
         if is_link or os.path.islink(full):
@@ -450,7 +495,7 @@ def main(argv=None):
         except OSError as e:
             print("check_public: cannot read %s: %s" % (rel, e), file=sys.stderr)
             return 2
-        check_blob(rel, data, deny, findings, used, binaries, bused)
+        check_blob(rel, data, deny, findings, used, binaries, bused, eused)
         checked += 1
     for rel, sha in sorted(binaries - bused):
         findings.append({"file": "tools/public-binaries.txt", "line": 0, "rule": "binaries-stale",
@@ -460,6 +505,10 @@ def main(argv=None):
         if digest not in used and not where.startswith("history:"):
             findings.append({"file": "tools/check-public-allow.txt", "line": 0, "rule": "allow-stale",
                              "match": "reviewed line no longer present: %s %s" % (digest[:12], where)})
+    for (rel, no, rule), sha in sorted(EXACT.items()):
+        if (rel, no, rule) not in eused:
+            findings.append({"file": "tools/check-public-allow.txt", "line": 0, "rule": "allow-stale",
+                             "match": "exact exception excuses nothing: %s %s:%d %s" % (sha[:12], rel, no, rule)})
     history = 0
     if a.git:
         try:
