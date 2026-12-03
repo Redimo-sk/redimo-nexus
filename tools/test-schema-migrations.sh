@@ -220,7 +220,7 @@ v=$(q "CALL audit_verify()"); [[ $(cut -f2 <<<"$v") = 1 ]] && ok "the chain stay
 out=$(python3 -I "$TOOLS/audit_chain_cross.py" "$SD" | tail -1)
 [[ $out = "RESULT AUDIT CHAIN PASS" ]] && ok "the SQL chain equals the reference algorithm of migration 0003 (13 synthetic rows, tampering found)" || bad "cross-check: $out"
 [[ $(q "SELECT CONCAT(COUNT(*), MAX(source)) FROM instance_identity") = 1installed ]] && ok "the instance identity is created with the schema" || bad "instance identity: $(q 'SELECT COUNT(*) FROM instance_identity')"
-out=$(python3 -I "$TOOLS/gen_data_class.py" "$SD" --check --file "$NEW/data-class.sql") && ok "data-class.sql matches the installed schema" || bad "data class generator: $out"
+out=$(python3 -I "$TOOLS/check_data_class_units.py" "$SD" "$NEW") && ok "data-class.sql and team-data-class.sql match the installed schema" || bad "data class units: $out"
 out=$(mig classes --socket "$SD") && ok "every column of every table has a data class" || bad "classes: $(echo "$out" | head -3)"
 q "CREATE TABLE probe_unclassified (id INT PRIMARY KEY, note TEXT) ENGINE=InnoDB"
 out=$(mig classes --socket "$SD"); [[ $? = 1 && $out = *"UNCLASSIFIED probe_unclassified.id"* ]] && ok "a table without a data class is reported and refused" || bad "unclassified table: $out"
