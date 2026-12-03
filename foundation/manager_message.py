@@ -179,7 +179,7 @@ def _codex_receipts(cur, thread, message, target=None):
     if not cur.fetchone():
         return []
     query = """SELECT assignment_id,connection_id,state FROM owner_pair_dispatch_status
-               WHERE thread=%s AND message=%s AND state IN ('uncertain','sent')"""
+               WHERE thread=%s AND message=%s AND BINARY state IN ('uncertain','sent')"""
     if target is None:
         cur.execute(query + " ORDER BY connection_id", (thread, message))
     else:

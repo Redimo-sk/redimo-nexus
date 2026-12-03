@@ -98,7 +98,7 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_manager_pair_candidate AS
  JOIN manager_export_reporter_scope issuer ON issuer.project_id=e.project AND issuer.connection_id=e.connection_id AND issuer.db_login=r.db_login
  JOIN risk_console_latest consent ON consent.accepted=1
  WHERE r.valid_until>UTC_TIMESTAMP(6) AND r.export_sha256=BINARY SHA2(r.export_text,256)
- AND e.provider='codex' AND e.mode IN ('subscription','api');
+ AND e.provider='codex' AND e.mode='subscription' AND BINARY e.method=BINARY 'chatgpt_device';
 CREATE TABLE IF NOT EXISTS manager_pair_effect (
  message_id BIGINT UNSIGNED NOT NULL,
  connection_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,

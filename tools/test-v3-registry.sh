@@ -31,6 +31,10 @@ run status | grep -F '"state": "ok"'
 run apply | grep -F 'applied 0 units'
 [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration WHERE state='applied'") = "$registry_units" ]]
 [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM team_pilot_setting WHERE enabled") = 0 ]]
+pilot_type=$(db -Ns nexus -e "SELECT CONCAT(COLUMN_TYPE, ':', CHARACTER_SET_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='team_pilot_setting' AND COLUMN_NAME='mode'")
+[[ $pilot_type = "enum('codex','claude','grok'):utf8mb4" ]]
+echo "Pilot mode: $pilot_type"
+
 [[ $(db -Ns nexus -e "SELECT (SELECT COUNT(*) FROM manager_pair_effect)+(SELECT COUNT(*) FROM manager_public_pickup)") = 0 ]]
 echo "Verified $registry_units applied migrations, no new pilot activation, dispatch or pickup."
 if [[ -n ${K1_PREVIOUS_CODEX_SQL:-} ]]; then
@@ -48,8 +52,18 @@ if [[ $rc != 0 ]]; then
     awk '/^UNCLASSIFIED / {split($2, a, "."); n[a[1]]++} END {for (table in n) print table, n[table]}' "$D/classes" | sort
     tail -1 "$D/classes"
 fi
-if db -Ns nexus -e "SHOW CREATE VIEW owner_codex_k1_pilot" | grep -q openai_api; then
-    echo 'Release check failed: final Codex eligibility view includes the retired API method.'
-    rc=1
-fi
+# Inspect the actual installed views. Reading a missing view must fail the check.
+for view in owner_manager_pair_candidate owner_codex_k1_pilot owner_public_pickup_candidate; do
+    definition=$(db -Ns nexus -e "SHOW CREATE VIEW $view")
+    case "$view" in
+        owner_public_pickup_candidate) method=claude_manager_terminal ;;
+        *) method=chatgpt_device ;;
+    esac
+    grep -Fq "'subscription'" <<< "$definition"
+    grep -Fq "'$method'" <<< "$definition"
+    if grep -Eq "'(api|openai_api|anthropic_api)'" <<< "$definition"; then
+        echo "Release check failed: $view admits an API method."
+        rc=1
+    fi
+done
 exit "$rc"

@@ -212,3 +212,18 @@ docker run --rm --privileged -v "$PWD":/src:ro -w /src nexus-zaklad-test:noble \
 
 With `-e NEXUS_SCOPE_CLIENT=<copy of claude_manager_scope.py>` and that file mounted, the test
 also drives the launcher client against this server.
+
+## Administrator enrollment for a local Claude terminal
+
+The owner selects the manager and nominates the current subscription connection (`claude_manager_terminal`) for the intended project. Verify that the individual Ubuntu account has the corresponding MariaDB `unix_socket` login, current project membership, trust level and authorized thread. Record the expiring connection nomination in `mcp_terminal_account` with an initially empty `account_pin`. The user confirms the actual account in the official client.
+
+Grant only routine-level `EXECUTE ON PROCEDURE nexus.<name>` to that exact localhost principal for the capabilities approved for it:
+
+| Approved capability | Procedures |
+| --- | --- |
+| Confirm the account and obtain the scoped terminal session | `mcp_terminal_confirm`, `mcp_terminal_launch_scope`, `mcp_terminal_binding_matches` |
+| Resume the personally confirmed session | `mcp_terminal_offer`, `mcp_terminal_confirm_offer`, `mcp_terminal_resume_scope` |
+| Collect one personally approved public pilot task | `agent_public_pickup` |
+| Record a reply for its collected task while the bound lease is valid | `agent_reply_public` |
+
+Grant the reply procedure only to an individually enrolled worker already authorized for pickup. The pilot also requires personal approval of the preview for that message, project and connection. On withdrawal, revoke the corresponding routine grants from the same principal, suspend the connection and verify access under that login. Leave internal lease issuance, direct table access and owner-console privileges outside these grants.

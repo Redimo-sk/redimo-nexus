@@ -89,16 +89,11 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
-if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
-    db < tools/pending-migrations/first-team-plan.sql
-    db < tools/pending-migrations/first-team-plan.sql
-    if [[ $2 = first-team-plan ]]; then
-        python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
-        exit 0
-    fi
-    for unit in manager-pair-export codex-k1-pilot grok-k1-pilot first-team-addressed; do
-        db < "tools/pending-migrations/$unit.sql"
-    done
+if [[ $2 = first-team-plan ]]; then
+    # Exercise the historical plan before adding addressed tasks, using registered SQL.
+    db < foundation/first-team-plan.sql
+    python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
+    exit
 fi
 if [[ $2 = grok-k1-pilot ]]; then
     bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker review checkout}"
