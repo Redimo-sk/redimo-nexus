@@ -237,6 +237,66 @@
      "reason": "the triggers on readiness_selected raise no SIGNAL; they end the derived project membership when the selected connection is removed or rotated, in the same statement, so a failure of that update keeps the revocation atomic with the change"
     }
    ]
+  },
+  {
+   "id": "0033",
+   "file": "schema-register-grants.sql",
+   "kind": "expand",
+   "sha256": "4dabe2a71cbc73bca31215893905837abab0b5f58ff69cab0bfba20b1dccd3d2",
+   "rollback": "an older release ignores the grant; the register stays readable",
+   "rerunnable": true
+  },
+  {
+   "id": "0034",
+   "file": "audit-chain.sql",
+   "kind": "expand",
+   "sha256": "a0f249316d8e812aa7ef058fb80792e54387278ce21050de4e52ea1c39d1b4bc",
+   "rollback": "an older release never calls audit_append or audit_seal and ignores the new audit tables; the new unique key on prev_hash only refuses a forked chain",
+   "rerunnable": true
+  },
+  {
+   "id": "0035",
+   "file": "instance-identity.sql",
+   "kind": "expand",
+   "sha256": "e29a9146ea9507a3d457a44cc354bde6b18aead1a8460499cdf856cc0c9a158b",
+   "rollback": "an older release ignores instance_identity; bind-risk-owner.sh of the older release creates its own UUID as before",
+   "rerunnable": true
+  },
+  {
+   "id": "0036",
+   "file": "audit-triggers.sql",
+   "kind": "expand",
+   "sha256": "b95f10a823e5304be71058ec0dc53ef6472139e7c89152c18426738365f02e55",
+   "rollback": "an older release keeps writing; its writes are audited too and never refused. Removing: drop the audit_* triggers",
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "trigger on an existing table",
+     "reason": "the audit triggers only insert a pending audit row; every SQL error except the concurrency and interruption errors (1213, 1205, 1317, 1927, 1969, SQLSTATE 40001, which already end the write and are re-raised) is caught, recorded in audit_gap and the write commits; tools/test-schema-migrations.sh forces both cases"
+    }
+   ]
+  },
+  {
+   "id": "0037",
+   "file": "data-class.sql",
+   "kind": "expand",
+   "sha256": "534a2a5c6bbbe0618af03f11ac22004ef54dd31ceb1babe91ade249200bfa289",
+   "rollback": "an older release ignores data_class rows; nothing reads them at run time",
+   "rerunnable": true,
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "the upsert refreshes only the rows of data_class that this unit itself writes (class, retention profile and purpose shipped with the release)"
+    }
+   ]
+  },
+  {
+   "id": "0038",
+   "file": "audit-maintenance.sql",
+   "kind": "expand",
+   "sha256": "e2e65bcd896dd65710735b1ff8a6fc6a0507499e42c485ce8389f9e55940578a",
+   "rollback": "an older release ignores audit_checkpoint, audit_health and the maintenance procedures",
+   "rerunnable": true
   }
  ]
 }
