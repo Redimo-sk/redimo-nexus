@@ -170,5 +170,29 @@ class TerminalTests(unittest.TestCase):
         with patch("socket.getaddrinfo",side_effect=get),patch("ssl._ssl._test_decode_cert",return_value={"subjectAltName":[("DNS","*.test")]}):
             self.assertIsNone(lan_tls.terminal_identity(cfg,"cert"))
 
+class ManagerLauncherPinTests(unittest.TestCase):
+    """The pinned launcher digests must name the exact bytes the installer copies into a release.
+
+    setup-ubuntu.sh installs every public foundation file unchanged (install -m 0644), so the
+    SHA-256 of the source file is the SHA-256 of the installed file. A change to the launcher
+    without a reviewed update of MANAGER_FILES fails here instead of silently disabling the
+    claude_manager purpose on the installed system."""
+
+    def test_pins_match_release_files(self):
+        import hashlib
+        foundation=Path(term.__file__).resolve().parent
+        public=set((foundation.parent/"tools"/"public-foundation-files.txt").read_text(encoding="utf-8").split())
+        self.assertEqual(set(term.MANAGER_FILES),{"claude-manager.sh","claude_manager.py"})
+        for name,expected in term.MANAGER_FILES.items():
+            self.assertIn(name,public,name+" is not shipped in the release")
+            actual=hashlib.sha256((foundation/name).read_bytes()).hexdigest()
+            self.assertEqual(actual,expected,"%s changed: review it and update MANAGER_FILES in terminal_access.py"%name)
+
+    def test_launcher_runs_through_bash(self):
+        # Release files are 0644; the terminal never executes the launcher directly.
+        import claude_manager
+        self.assertTrue(claude_manager.COMMAND.startswith("bash /opt/redimo-nexus/current/claude-manager.sh"))
+
+
 if __name__=="__main__":
     unittest.main()
