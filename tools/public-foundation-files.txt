@@ -192,6 +192,7 @@ owner_overview.py
 owner_password.py
 owner_setup.py
 personal_sudo.py
+project-import-revert.sql
 project-import.js
 project-import.sql
 project_import.py

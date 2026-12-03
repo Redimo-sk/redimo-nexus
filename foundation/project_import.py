@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
-"""One owner-confirmed, atomic project tree per UTF-8 JSON document."""
+"""One owner-confirmed, atomic project tree per UTF-8 JSON document, revertible while unused."""
 import hashlib
 import json
 import re
@@ -80,8 +80,32 @@ def check_target(doc, fingerprint, existing):
     return None
 
 
+def revert(tx, maria, data):
+    # Undo exactly one accepted import run while none of its projects is in use.
+    checked(set(data) == {"op","confirmed","sha256"} and data["confirmed"] is True
+            and isinstance(data["sha256"], str) and re.fullmatch("[a-f0-9]{64}", data["sha256"]))
+    fingerprint = data["sha256"]
+    with tx.transaction(True) as q:
+        if maria:
+            q("CALL owner_lock_project_import()")
+        present = [r for r in records(q, maria) if r["digest"] == fingerprint]
+        if present:
+            if maria:
+                q("CALL owner_revert_project_import(?)", (fingerprint,))
+            else:
+                items = [r["item_id"] for r in q("SELECT item_id FROM owner_imported_project WHERE accepted_digest=?",
+                                                 (fingerprint,)).fetchall()]
+                q("DELETE FROM owner_imported_project WHERE accepted_digest=?", (fingerprint,))
+                q("DELETE FROM item WHERE kind='project' AND id IN (%s)" % ",".join("?"*len(items)), items)
+            if any(r["digest"] == fingerprint for r in records(q, maria)):
+                raise RequestConflict()
+        return {"sha256": fingerprint, "reverted": len(present), "already_absent": not present}
+
+
 def execute(tx, maria, data):
     checked(isinstance(data, dict))
+    if data.get("op") == "revert":
+        return revert(tx, maria, data)
     apply = data.get("op") == "import"
     checked(apply or data.get("op") == "preview")
     checked(set(data) == ({"op","document","confirmed","sha256"} if apply else {"op","document"}))
