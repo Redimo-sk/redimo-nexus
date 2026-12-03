@@ -34,9 +34,6 @@
         "https://code.claude.com/docs/en/authentication",
         "https://code.claude.com/docs/en/headless",
         "https://code.claude.com/docs/en/overview",
-        "https://code.claude.com/docs/en/amazon-bedrock",
-        "https://code.claude.com/docs/en/microsoft-foundry",
-        "https://code.claude.com/docs/en/claude-platform-on-aws",
         "https://code.claude.com/docs/en/legal-and-compliance",
         "https://www.anthropic.com/legal/consumer-terms",
         "https://www.anthropic.com/legal/commercial-terms",
@@ -66,39 +63,6 @@
           "guide_url": "https://code.claude.com/docs/en/authentication",
           "guide_sk": "Prihlás sa osobne v aplikácii Claude Code. Prvýkrát môže terminál vyžiadať prihlásenie do Ubuntu.",
           "guide_en": "Sign in personally in Claude Code. The terminal may first ask you to sign in to Ubuntu."
-        },
-        {
-          "id": "bedrock",
-          "billing": "cloud_account",
-          "flow": "cloud_identity",
-          "nexus_mode": null,
-          "label_sk": "Amazon Bedrock",
-          "guide_sk": "V podnikovom účte AWS over prístup k modelu, región a zvolenú identitu IAM podľa návodu pre Claude Code.",
-          "guide_url": "https://code.claude.com/docs/en/amazon-bedrock",
-          "label_en": "Amazon Bedrock",
-          "guide_en": "Ask your AWS administrator to confirm the model, region and IAM identity for Claude Code."
-        },
-        {
-          "id": "foundry",
-          "billing": "cloud_account",
-          "flow": "cloud_identity",
-          "nexus_mode": null,
-          "label_sk": "Microsoft Foundry",
-          "guide_sk": "V organizácii over svoj projekt, nasadenie modelu a prístup k zdroju Foundry pre oficiálny Claude Code.",
-          "guide_url": "https://code.claude.com/docs/en/microsoft-foundry",
-          "label_en": "Microsoft Foundry",
-          "guide_en": "Verify the Foundry project, model deployment and resource access with your organization."
-        },
-        {
-          "id": "claude_aws",
-          "billing": "cloud_account",
-          "flow": "cloud_identity",
-          "nexus_mode": null,
-          "label_sk": "Claude Platform on AWS",
-          "guide_sk": "Pre účet Claude Platform on AWS použi postup výrobcu pre túto službu a over pracovný priestor a identitu.",
-          "guide_url": "https://code.claude.com/docs/en/claude-platform-on-aws",
-          "label_en": "Claude Platform on AWS",
-          "guide_en": "Follow the separate Claude Platform on AWS setup and verify your workspace and identity."
         }
       ],
       "note_en": "Open the manager terminal and sign in with a personal or work account that includes Claude Code access. The official application shows your sign-in status."
