@@ -128,6 +128,7 @@ install-meta.sh
 install-mistral-chat.sh
 install-mistral.sh
 install-qwen.sh
+install-task-core.sh
 install-vault.sh
 install-vector.sh
 install.sh
@@ -227,6 +228,7 @@ redimo-nexus-owner-password.socket
 redimo-nexus-owner.pam
 redimo-nexus-prepare-worker.service
 redimo-nexus-prepare.socket
+redimo-nexus-task-core.service
 redimo-nexus-update.service
 redimo-nexus-update.timer
 redimo-nexus-vault-health.service
@@ -280,7 +282,9 @@ svetlo-tien-svetly.webp e2074554ad9c38ff49c563bdef2b40e45b11b140c5d563260a77ba07
 svetlo-tien-tmavy.webp f2424bfb43463f7ad03875af9278c5928f0edbf59219de58f831943b7f2f0f64
 task-book.sql
 task_book.py
+task_core_service.py
 task_dispatcher.py
+task_wake_adapters.py
 terminal-appearance.css
 terminal-appearance.js
 terminal_access.py

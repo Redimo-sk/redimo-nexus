@@ -150,6 +150,7 @@ if [[ ! -f $state/db-ready ]]; then
 fi
 sh "$target/bind-risk-owner.sh" "$socket"
 runuser -u nexus-console -- /usr/bin/python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;OwnerStore(sys.argv[2]).state()' "$target" "$socket"
+bash "$target/install-task-core.sh" "$socket"
 echo "4/4  Vektorové vyhľadávanie a prvý vstup"
 bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi

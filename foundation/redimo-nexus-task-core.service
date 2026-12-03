@@ -1,0 +1,25 @@
+[Unit]
+Description=REDIMO Nexus task book core (dispatcher, sweep, first-plan processor)
+After=mariadb.service
+Requires=mariadb.service
+
+[Service]
+User=nexus-task-core
+Group=nexus-task-core
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/task_core_service.py --socket /run/mysqld/mysqld.sock
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=75
+KillSignal=SIGTERM
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
