@@ -38,6 +38,7 @@ class TestHTTP(unittest.TestCase):
             def close(self):pass
         class Store:
             def __init__(self,*_):pass
+            def schema_state(self):return {"state":"ok","reasons":[]}
             @contextlib.contextmanager
             def cursor(self):
                 cur=Mock()
