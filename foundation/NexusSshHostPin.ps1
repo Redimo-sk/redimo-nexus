@@ -119,3 +119,97 @@ function Set-NexusSshPin([string]$Directory,[string]$Address,[string]$ServerName
              '-o',("UserKnownHostsFile='"+$pinFile.Replace('\','/')+"'"),'-o','GlobalKnownHostsFile=none',
              '-o','KnownHostsCommand=none','-o','VerifyHostKeyDNS=no','-o','CheckHostIP=no')
 }
+
+function Get-NexusRouteHelp {
+    return 'Zo svojho notebooku sa teraz nevieš pripojiť na zadaný server. Over, že Ubuntu server je zapnutý a jeho adresa z konzoly a port SSH súhlasia so zadaným cieľom. Pripoj notebook do rovnakej LAN alebo do schválenej súkromnej siete a skús znova s rovnakým cieľom.'
+}
+
+function Assert-NexusSelectedRoute([Net.IPAddress]$Address,[int]$Port) {
+    # Probe only the literal endpoint selected by the user, before a credential prompt
+    # or any remote operation. A successful connection proves only TCP reachability.
+    $client=[Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetwork)
+    try {
+        $connect=$client.BeginConnect($Address,$Port,$null,$null)
+        try {
+            if (!$connect.AsyncWaitHandle.WaitOne(4000)) {throw 'SSH_ROUTE_UNAVAILABLE'}
+            $client.EndConnect($connect)
+        } finally {$connect.AsyncWaitHandle.Close()}
+    } catch [Net.Sockets.SocketException] {throw 'SSH_ROUTE_UNAVAILABLE'}
+    finally {$client.Close()}
+}
+
+# Drain SSH diagnostics independently of the ticket channel. Retain only a category.
+function Initialize-OwnerSshDiagnostics {
+    if ('NexusOwnerSshDiagnostic' -as [type]) { return }
+    Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+public sealed class NexusOwnerSshDiagnostic {
+    volatile int category;
+    Task completion;
+    bool acceptedOffer;
+    bool authenticated;
+    public int Result { get { return category; } }
+    public bool Wait(int milliseconds) { return completion.Wait(milliseconds); }
+
+    void Record(string line) {
+        if (line.StartsWith("debug1: Offering public key: ")) acceptedOffer = false;
+        if (line.StartsWith("debug1: Server accepts key: ")) {
+            acceptedOffer = true;
+            if (!authenticated) category = Math.Max(category, 42);
+        }
+        if (acceptedOffer && !authenticated) {
+            if (line.StartsWith("sign_and_send_pubkey: signing failed"))
+                category = Math.Max(category, line.Contains("agent refused operation") ? 46 : 43);
+            if (line.StartsWith("Load key ") && (line.EndsWith(": invalid format") ||
+                                                  line.EndsWith(": error in libcrypto")))
+                category = Math.Max(category, 47);
+        }
+        if (line.StartsWith("Authenticated to ") && line.Contains(" using ")) {
+            authenticated = true;
+            category = Math.Max(category, 48);
+        }
+        category = Math.Max(category, Classify(line));
+    }
+    static int Classify(string value) {
+        string s = value.ToLowerInvariant();
+        if (s.Contains("remote host identification has changed") || s.Contains("revoked host key detected")) return 70;
+        if (s.StartsWith("no ") && s.Contains(" host key is known for ") && s.Contains("strict checking")) return 65;
+        if (s == "host key verification failed.") return 60;
+        if (s.StartsWith("ssh: could not resolve hostname ")) return 55;
+        if (s.StartsWith("ssh: connect to host ") && (s.EndsWith("connection refused") ||
+            s.EndsWith("connection timed out") || s.EndsWith("operation timed out") ||
+            s.EndsWith("no route to host") || s.EndsWith("network is unreachable"))) return 50;
+        if (s.StartsWith("sign_and_send_pubkey: signing failed") && s.Contains("agent refused operation")) return 45;
+        if (s.StartsWith("no such identity:") && s.EndsWith("no such file or directory")) return 40;
+        if (s.Contains(": permission denied (") && s.EndsWith(").")) return 30;
+        return 0;
+    }
+    public static NexusOwnerSshDiagnostic Drain(StreamReader reader) {
+        var observation = new NexusOwnerSshDiagnostic();
+        observation.completion = Task.Run(() => {
+            int count;
+            char[] chunk = new char[512];
+            var line = new StringBuilder(256);
+            bool overflow = false;
+            try {
+                while ((count = reader.Read(chunk, 0, chunk.Length)) > 0) {
+                    for (int i = 0; i < count; ++i) {
+                        char c = chunk[i];
+                        if (c == '\n') {
+                            if (!overflow) observation.Record(line.ToString().TrimEnd('\r'));
+                            line.Clear(); overflow = false;
+                        } else if (line.Length < 4096) line.Append(c);
+                        else overflow = true;
+                    }
+                }
+            } catch (IOException) {} catch (ObjectDisposedException) {}
+            if (!overflow) observation.Record(line.ToString().TrimEnd('\r'));
+        });
+        return observation;
+    }
+}
+"@
+}

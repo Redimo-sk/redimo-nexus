@@ -20,6 +20,7 @@ function Start-NexusInstallation($Values) {
     $worker=[PowerShell]::Create()
     try {
         [void]$worker.AddCommand((Join-Path $PSScriptRoot 'Install-NexusSsh.ps1'))
+        [void]$worker.AddParameter('CheckRoute',$true)
         if ($Values.Personal) {
             [void]$worker.AddParameter('Personal',$true)
             [void]$worker.AddParameter('Graphical',$true)
@@ -58,10 +59,14 @@ function Complete-NexusInstallation($Job) {
     } catch {
         $failure=$_.Exception.ToString()+[string]$Job.Worker.InvocationStateInfo.Reason+($Job.Worker.Streams.Error | Out-String)
         switch -Regex ($failure) {
+            'SSH_ROUTE_UNAVAILABLE' {
+                . (Join-Path $PSScriptRoot 'NexusSshHostPin.ps1')
+                throw (Get-NexusRouteHelp)
+            }
             'SSH_REOPEN_OWNER' {throw 'Ubuntu nepotvrdilo pôvodného osobného vlastníka inštalácie.'}
             'SSH_REOPEN_STATUS' {throw 'Nepodarilo sa overiť aktuálnu HTTPS adresu. Over stav služby Nexus na Ubuntu.'}
             'SSH_REOPEN_CODE' {throw 'Server nevydal osobný kód. Over účet vlastníka, povolenú sieť a osobnú SSH reláciu.'}
-            'SSH_PERSONAL_AUTH' {throw 'SSH nepotvrdilo osobný účet. Over meno, povolené prihlasovanie heslom a odtlačok servera.'}
+            'SSH_PERSONAL_AUTH' {throw 'SSH nepotvrdilo osobný účet. Over meno používateľa, heslo a povolený spôsob prihlásenia na Ubuntu.'}
             'SSH_PERSONAL_CONSOLE|SSH_PERSONAL_CLOSED' {throw 'Osobný terminál sa zatvoril. Pred opakovaním over stav inštalácie na Ubuntu.'}
             'SSH_PERSONAL_OWNER' {throw 'Pri osobnej inštalácii sa prihlás vlastným používateľským účtom Ubuntu s právom sudo.'}
             'SSH_PERSONAL_UPLOAD' {throw 'Server nepotvrdil prijatie celého balíka cez SSH. Skontroluj spojenie a voľné miesto na serveri.'}
@@ -76,6 +81,8 @@ function Complete-NexusInstallation($Job) {
             'SSH_CPU_UNSUPPORTED' {throw 'Server potrebuje CPU x86-64-v2. Vo vypnutej VM nastav podporovaný typ procesora s touto úrovňou alebo použi vhodný fyzický server a kontrolu zopakuj.'}
             'SSH_CPU_UNKNOWN' {throw 'Na Ubuntu sa cez SSH nepodarilo overiť procesor. Skontroluj dostupnosť Pythonu 3 a spojenie so serverom.'}
             'SSH_PIN_FORMAT' {throw 'Skopíruj celý odtlačok SSH zo serverovej konzoly vrátane predpony SHA256:.'}
+            'SSH_PIN_UNKNOWN' {throw 'Pre tento cieľ ešte nemáš uložený overený SSH kľúč. Doplň odtlačok z dôveryhodnej konzoly Ubuntu.'}
+            'SSH_PIN_VERIFY' {throw 'SSH nedokázalo overiť kľúč servera. Porovnaj odtlačok s údajom na dôveryhodnej konzole Ubuntu.'}
             'SSH_PIN_CONFLICT' {throw 'Uložený kľúč tohto servera je odlišný. Over zmenu so správcom servera.'}
             'SSH_PIN_MISMATCH' {throw 'Odtlačok SSH servera nesúhlasí. Over cieľ, port a odtlačok na dôveryhodnej konzole Ubuntu.'}
             'SSH_PIN_NO_RESPONSE' {throw 'Server neposkytol verejný SSH kľúč. Skontroluj adresu, port a dostupnosť služby SSH.'}
@@ -252,7 +259,10 @@ function Show-NexusInstaller([switch]$ExistingMode) {
                     $status.Text='Kód bol zobrazený v súkromnom okne. Párovanie dokonči v otvorenej karte Nexusu.'
                 }
             } catch {
-                $status.Text=if ($state.ReturnType -eq 'code') {'Server nepotvrdil vydanie kódu. Over vlastníka, sieť a osobnú SSH reláciu.'} else {$_.Exception.Message}
+                $status.Text=if ($state.ReturnType -eq 'code' -and $_.Exception.ToString().Contains('SSH_ROUTE_UNAVAILABLE')) {
+                    . (Join-Path $PSScriptRoot 'NexusSshHostPin.ps1')
+                    Get-NexusRouteHelp
+                } elseif ($state.ReturnType -eq 'code') {'Server nepotvrdil vydanie kódu. Over vlastníka, sieť a osobnú SSH reláciu.'} else {$_.Exception.Message}
             } finally {
                 $state.Job=$null;$state.ReturnType=$null;$state.PendingRoute=$null
                 foreach ($el in $action,$reopen,$code,$card) {$el.Enabled=$true}

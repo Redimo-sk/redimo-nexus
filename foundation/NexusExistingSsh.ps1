@@ -138,7 +138,7 @@ exec(read)
     $channel=Start-NexusGraphicalSsh -RemoteArguments @('-T',$destination,$command)
     try {
         $proc=$channel.Process
-        $event=Read-NexusSudoEvent $proc 240000
+        $event=Read-NexusSudoEvent $proc 240000 -ReadOnlyReturn
         if ($event -ceq "NEXUS-SUDO/1 PASSWORD $nonce") {
             if (!('NexusSudoDialog' -as [type])) {Add-Type -Path (Join-Path $PSScriptRoot 'NexusSudoDialog.cs')}
             if (![NexusSudoDialog]::Confirm($proc,$Owner,$address,$guiPort,'profile')) {throw 'SSH_PERSONAL_CANCELLED'}

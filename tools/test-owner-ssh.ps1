@@ -7,10 +7,12 @@ $path = Join-Path $root 'Open-Nexus.ps1'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw 'Launcher parse failed' }
-foreach ($name in 'Initialize-OwnerSshDiagnostics','Get-OwnerSshIssue','Read-OwnerTicket','New-OwnerIssue') {
+foreach ($name in 'Get-OwnerSshIssue','Read-OwnerTicket','New-OwnerIssue') {
     $def = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     . ([ScriptBlock]::Create($def.Extent.Text))
 }
+. (Join-Path $root 'NexusSshHostPin.ps1')
+. (Join-Path $root 'NexusGuiSudo.ps1')
 Initialize-OwnerSshDiagnostics
 function Check-Category([string]$diagnostic, [int]$expected) {
     $bytes = [Text.Encoding]::UTF8.GetBytes($diagnostic)
@@ -18,6 +20,10 @@ function Check-Category([string]$diagnostic, [int]$expected) {
     try {
         $task = [NexusOwnerSshDiagnostic]::Drain($reader)
         if (!$task.Wait(3000) -or $task.Result -ne $expected) { throw "Unexpected category (expected $expected)" }
+        $wanted=@{70='SSH_PIN_CONFLICT';65='SSH_PIN_UNKNOWN';60='SSH_PIN_VERIFY';55='SSH_ROUTE_UNAVAILABLE';50='SSH_ROUTE_UNAVAILABLE';30='SSH_PERSONAL_AUTH'}
+        if ($wanted.ContainsKey($expected) -and (Get-NexusConnectionFailure ([pscustomobject]@{NexusDiagnostic=$task})) -cne $wanted[$expected]) {
+            throw 'Graphical SSH failure incorrectly classified'
+        }
         $issue = Get-OwnerSshIssue ([pscustomobject]@{NexusDiagnostic=$task})
         if (!$issue -or $issue.Contains('synthetic-sensitive-marker')) { throw 'Unsafe issue text' }
     } finally { $reader.Dispose() }
@@ -59,6 +65,13 @@ try {
 $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $probe.Start()
 try { $port = $probe.LocalEndpoint.Port } finally { $probe.Stop() }
+try {
+    Assert-NexusSelectedRoute ([Net.IPAddress]::Loopback) $port
+    throw 'Closed fixture port accepted'
+} catch {if ($_.Exception.Message -cne 'SSH_ROUTE_UNAVAILABLE') {throw}}
+$second=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$port)
+$second.Start()
+try {Assert-NexusSelectedRoute ([Net.IPAddress]::Loopback) $port} finally {$second.Stop()}
 $ssh = [Diagnostics.ProcessStartInfo]::new()
 $ssh.FileName = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
 $ssh.Arguments = "-F NUL -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=2 -o IdentityAgent=none -o IdentitiesOnly=yes -o IdentityFile=none -o UserKnownHostsFile=NUL -p $port fixture@127.0.0.1"
@@ -70,7 +83,7 @@ $p = [Diagnostics.Process]::Start($ssh)
 try {
     Add-Member -InputObject $p -NotePropertyName NexusDiagnostic -NotePropertyValue ([NexusOwnerSshDiagnostic]::Drain($p.StandardError))
     try { Read-OwnerTicket $p; throw 'Missing refusal' } catch {
-        if (!$_.Exception.Message.StartsWith('SSH spojenie so serverom')) { throw }
+        if ($_.Exception.Message -cne (Get-NexusRouteHelp)) { throw }
     }
     if (!$p.WaitForExit(3000) -or $p.ExitCode -ne 255) { throw 'Unexpected SSH exit' }
 } finally { if (!$p.HasExited) { $p.Kill() }; $p.Dispose() }

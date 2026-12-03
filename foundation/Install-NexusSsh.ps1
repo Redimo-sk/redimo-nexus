@@ -10,6 +10,7 @@ param(
     [string]$SshConfig,
     [string]$HostFingerprint,
     [switch]$NoBrowser,
+    [switch]$CheckRoute,
     [switch]$Personal,
     [switch]$Graphical,
     [Parameter(ParameterSetName='Install')][switch]$CheckOnly,
@@ -57,11 +58,13 @@ if ($hostname.Count -ne 1 -or !(Test-PrivateIPv4 $hostname[0])) {
     throw 'Use an RFC 1918 IPv4 address or an approved OpenSSH alias with a private IPv4 HostName.'
 }
 $address=$hostname[0]
-if ($Graphical) {
+if ($Graphical -or $CheckRoute) {
     $ports=@($effective | Where-Object {$_ -cmatch '^port [0-9]{1,5}$'})
     if ($ports.Count -ne 1) {throw 'SSH_PIN_PROFILE'}
     $guiPort=[int]$ports[0].Substring(5)
     if ($guiPort -lt 1 -or $guiPort -gt 65535) {throw 'SSH_PIN_PROFILE'}
+}
+if ($Graphical) {
     $options=@('-o','NumberOfPasswordPrompts=1','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3')+$options
 }
 $options+=@('-o',('Hostname='+$address))
@@ -116,6 +119,10 @@ try {
 }
 $pinDirectory=$null
 try {
+if ($CheckRoute -or $Graphical) {
+    . (Join-Path $PSScriptRoot 'NexusSshHostPin.ps1')
+    Assert-NexusSelectedRoute ([Net.IPAddress]::Parse($address)) $guiPort
+}
 if ($HostFingerprint) {
     . (Join-Path $PSScriptRoot 'NexusSshHostPin.ps1')
     $pinDirectory=New-NexusSshPinDirectory

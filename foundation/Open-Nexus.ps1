@@ -5,81 +5,7 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'Open-NexusBrowser.ps1')
 
-# Drain SSH diagnostics independently of the ticket channel. Retain only a category.
-function Initialize-OwnerSshDiagnostics {
-    if ('NexusOwnerSshDiagnostic' -as [type]) { return }
-    Add-Type -TypeDefinition @"
-using System;
-using System.IO;
-using System.Text;
-using System.Threading.Tasks;
-public sealed class NexusOwnerSshDiagnostic {
-    volatile int category;
-    Task completion;
-    bool acceptedOffer;
-    bool authenticated;
-    public int Result { get { return category; } }
-    public bool Wait(int milliseconds) { return completion.Wait(milliseconds); }
-
-    void Record(string line) {
-        if (line.StartsWith("debug1: Offering public key: ")) acceptedOffer = false;
-        if (line.StartsWith("debug1: Server accepts key: ")) {
-            acceptedOffer = true;
-            if (!authenticated) category = Math.Max(category, 42);
-        }
-        if (acceptedOffer && !authenticated) {
-            if (line.StartsWith("sign_and_send_pubkey: signing failed"))
-                category = Math.Max(category, line.Contains("agent refused operation") ? 46 : 43);
-            if (line.StartsWith("Load key ") && (line.EndsWith(": invalid format") ||
-                                                  line.EndsWith(": error in libcrypto")))
-                category = Math.Max(category, 47);
-        }
-        if (line.StartsWith("Authenticated to ") && line.Contains(" using ")) {
-            authenticated = true;
-            category = Math.Max(category, 48);
-        }
-        category = Math.Max(category, Classify(line));
-    }
-    static int Classify(string value) {
-        string s = value.ToLowerInvariant();
-        if (s.Contains("remote host identification has changed") || s.Contains("revoked host key detected")) return 70;
-        if (s.StartsWith("no ") && s.Contains(" host key is known for ") && s.Contains("strict checking")) return 65;
-        if (s == "host key verification failed.") return 60;
-        if (s.StartsWith("ssh: could not resolve hostname ")) return 55;
-        if (s.StartsWith("ssh: connect to host ") && (s.EndsWith("connection refused") ||
-            s.EndsWith("connection timed out") || s.EndsWith("operation timed out") ||
-            s.EndsWith("no route to host") || s.EndsWith("network is unreachable"))) return 50;
-        if (s.StartsWith("sign_and_send_pubkey: signing failed") && s.Contains("agent refused operation")) return 45;
-        if (s.StartsWith("no such identity:") && s.EndsWith("no such file or directory")) return 40;
-        if (s.Contains(": permission denied (") && s.EndsWith(").")) return 30;
-        return 0;
-    }
-    public static NexusOwnerSshDiagnostic Drain(StreamReader reader) {
-        var observation = new NexusOwnerSshDiagnostic();
-        observation.completion = Task.Run(() => {
-            int count;
-            char[] chunk = new char[512];
-            var line = new StringBuilder(256);
-            bool overflow = false;
-            try {
-                while ((count = reader.Read(chunk, 0, chunk.Length)) > 0) {
-                    for (int i = 0; i < count; ++i) {
-                        char c = chunk[i];
-                        if (c == '\n') {
-                            if (!overflow) observation.Record(line.ToString().TrimEnd('\r'));
-                            line.Clear(); overflow = false;
-                        } else if (line.Length < 4096) line.Append(c);
-                        else overflow = true;
-                    }
-                }
-            } catch (IOException) {} catch (ObjectDisposedException) {}
-            if (!overflow) observation.Record(line.ToString().TrimEnd('\r'));
-        });
-        return observation;
-    }
-}
-"@
-}
+. (Join-Path $PSScriptRoot 'NexusSshHostPin.ps1')
 
 function Get-OwnerSshIssue($Process) {
     $category = 0
@@ -89,7 +15,7 @@ function Get-OwnerSshIssue($Process) {
         65 { return 'Pre túto adresu chýba overený odtlačok servera. Porovnaj ho s odtlačkom na dôveryhodnej konzole a podľa návodu ho pridaj do známych serverov.' }
         60 { return 'SSH nedokázalo overiť kľúč servera. Over adresu a odtlačok podľa návodu.' }
         55 { return 'SSH nevie nájsť názov servera. Over zadaný alias, adresu a pripojenie k schválenej sieti.' }
-        50 { return 'SSH spojenie so serverom sa nepodarilo nadviazať. Over schválenú sieť, adresu, port a dostupnosť služby SSH na serveri.' }
+        50 { return (Get-NexusRouteHelp) }
         48 { return 'OpenSSH potvrdilo prihlásenie. Potvrdenie vstupu do Nexusu zatiaľ neprišlo. Over službu a právo vlastníka na serveri.' }
         47 { return 'Server prijal ponúknutý verejný kľúč. OpenSSH následne nedokázalo načítať lokálnu identitu na podpis. Ak súkromnú časť drží trezor, over jeho podpisovacieho agenta podľa návodu na párovanie.' }
         46 { return 'Server prijal ponúknutý verejný kľúč a osobný podpisovací agent následne odmietol podpis. Over výzvu v trezore alebo na podpisovacom zariadení.' }

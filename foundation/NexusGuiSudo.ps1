@@ -10,7 +10,9 @@ function Start-NexusGraphicalSsh([string[]]$RemoteArguments) {
     $proc=$null
     try {
         $proc=[Diagnostics.Process]::Start($start)
-        $drain=$proc.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        Initialize-OwnerSshDiagnostics
+        $drain=[NexusOwnerSshDiagnostic]::Drain($proc.StandardError)
+        Add-Member -InputObject $proc -NotePropertyName NexusDiagnostic -NotePropertyValue $drain
         return [pscustomobject]@{Process=$proc;Lease=$lease;Drain=$drain}
     } catch {
         if ($proc) {$proc.Dispose()}
@@ -27,13 +29,28 @@ function Close-NexusGraphicalSsh($Channel) {
         $Channel.Lease.Dispose()
     }
 }
-function Read-NexusSudoEvent($Process,[int]$TimeoutMs) {
+function Get-NexusConnectionFailure($Process) {
+    $observed=$Process.NexusDiagnostic
+    if ($observed -and $observed.Wait(1000)) {
+        switch ($observed.Result) {
+            70 {return 'SSH_PIN_CONFLICT'}
+            65 {return 'SSH_PIN_UNKNOWN'}
+            60 {return 'SSH_PIN_VERIFY'}
+            55 {return 'SSH_ROUTE_UNAVAILABLE'}
+            50 {return 'SSH_ROUTE_UNAVAILABLE'}
+            30 {return 'SSH_PERSONAL_AUTH'}
+        }
+    }
+    return 'SSH_PERSONAL_UNCERTAIN'
+}
+function Read-NexusSudoEvent($Process,[int]$TimeoutMs,[switch]$ReadOnlyReturn) {
     $line=$Process.StandardOutput.ReadLineAsync()
     if (!$line.Wait($TimeoutMs)) {throw 'SSH_PERSONAL_UNCERTAIN'}
     $text=$line.Result
     if ($null -eq $text) {
         if ($Process.WaitForExit(1500)) {
             if ($Process.ExitCode -eq 1223) {throw 'SSH_PERSONAL_CANCELLED'}
+            if ($ReadOnlyReturn -and $Process.ExitCode -eq 255) {throw (Get-NexusConnectionFailure $Process)}
             # After this channel started, lack of a receipt has an uncertain outcome.
             # Never repeat a possibly started installation automatically.
         }

@@ -121,7 +121,10 @@ finally:
                     if ($Graphical -and $channel.ExitCode -eq 1223) {throw 'SSH_PERSONAL_CANCELLED'}
                     if ($channel.ExitCode -eq 42) {throw 'SSH_CPU_UNSUPPORTED'}
                     if ($channel.ExitCode -eq 43) {throw 'SSH_CPU_UNKNOWN'}
-                    if ($channel.ExitCode -eq 255) {throw 'SSH_PERSONAL_AUTH'}
+                    if ($channel.ExitCode -eq 255) {
+                        if ($Graphical) {throw (Get-NexusConnectionFailure $channel)}
+                        throw 'SSH_PERSONAL_AUTH'
+                    }
                 }
                 throw 'SSH_PERSONAL_STAGE'
             }

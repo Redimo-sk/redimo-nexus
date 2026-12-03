@@ -45,9 +45,13 @@ try {
         Copy-Item (Join-Path $PSScriptRoot ('../foundation/'+$helper)) $base
     }
     Set-Content (Join-Path $base 'Install-NexusSsh.ps1') @"
-param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$Personal,[switch]`$Graphical,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
+param([string]`$Archive,[string]`$Sha256,[string]`$Server,[string]`$Admin,[string]`$Owner,[string]`$HostFingerprint,[switch]`$NoBrowser,[switch]`$CheckRoute,[switch]`$Personal,[switch]`$Graphical,[string]`$ApproveCard,[switch]`$Reopen,[switch]`$IssueCode)
 if (`$Reopen) {
     if (!`$Graphical -or !`$Personal -or `$IssueCode -or `$Archive -or `$Sha256 -or `$Admin -ne 'owner' -or `$Owner -ne 'owner' -or `$HostFingerprint -ne ('SHA256:'+('A'*43))) {throw 'Expected existing installation only'}
+    if (!(Test-Path (Join-Path `$PSScriptRoot 'route-try'))) {
+        Set-Content (Join-Path `$PSScriptRoot 'route-try') 'once'
+        throw 'SSH_ROUTE_UNAVAILABLE'
+    }
     Add-Content (Join-Path `$PSScriptRoot 'reopens') 'once'
     'https://nexus.example:8443/'
     return
@@ -130,16 +134,21 @@ function Open-NexusPage([string]`$Url) {
                 $table.Controls['Server'].Text='fixture';$table.Controls['Admin'].Text='owner'
                 $table.Controls['HostFingerprint'].Text='SHA256:'+('A'*43)
                 $returnTest.Phase=1;$table.Controls['ReopenExisting'].PerformClick()
-            } elseif ($table.Controls['ReopenExisting'].Enabled) {
+            } elseif ($returnTest.Phase -eq 1 -and $table.Controls['ReopenExisting'].Enabled) {
+                if ($table.Controls['InstallStatus'].Text -notlike '*rovnakej LAN*' -or
+                    $table.Controls['Server'].Text -ne 'fixture' -or $table.Controls['Admin'].Text -ne 'owner' -or
+                    $table.Controls['HostFingerprint'].Text -ne ('SHA256:'+('A'*43))) {throw 'Network retry lost context'}
+                $returnTest.Phase=2;$table.Controls['ReopenExisting'].PerformClick()
+            } elseif ($returnTest.Phase -eq 2 -and $table.Controls['ReopenExisting'].Enabled) {
                 if (!$table.Controls['PersonalPairingCode'].Visible -or !(Test-Path (Join-Path $base 'reopens')) -or
                     @(Get-Content (Join-Path $base 'calls')).Count -ne 2) {throw 'Return retriggered installation or failed'}
-                $returnTest.Phase=2;$window.Close()
+                $returnTest.Phase=3;$window.Close()
             }
         } catch {$returnTest.Error=$_.Exception.Message;$window.Close()}
     })
     $timer.Start()
     try {Show-NexusInstaller -ExistingMode} finally {$timer.Dispose()}
-    if ($returnTest.Error -or $returnTest.Phase -ne 2) {throw 'Existing installation GUI flow failed'}
+    if ($returnTest.Error -or $returnTest.Phase -ne 3) {throw 'Existing installation GUI flow failed'}
     . (Join-Path $base 'Confirm-NexusCard.ps1')
     foreach ($isPersonal in @($false,$true)) {
     $cardTest=@{Phase=0;Error=$null;Count=1+[int]$isPersonal}
