@@ -120,6 +120,48 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await account.locator('a').evaluateAll((links,url)=>links.filter(a=>a.href===url).length,method.guide_url),1);
       if(method.id.startsWith('qwen_cloud_'))assert.equal(await account.getByRole('link',{name:'Otvoriť konzolu poskytovateľa'}).count(),0);
     }
+    if(process.argv.includes('--prepare-login')){
+      for(const [key,access] of Object.entries(catalogue))for(const route of access.methods.filter(method=>method.nexus_mode)){
+        const methodId=route.id;
+        const slot=slots.find(row=>row.provider_key===key);
+        let prepared=false,deviceState='idle',logins=0,installs=0;
+        const method=slot.access.methods.find(m=>m.id===methodId);
+        const device=method.flow!=='api_key';
+        const probe=async route=>{
+          const req=route.request().postDataJSON();if(req.provider!==key)return route.fallback();
+          assert(!req.credential && !req.api_consent && !req.send_brief);
+          if(req.action==='status')return route.fulfill({json:{ready:deviceState==='ready',login_state:deviceState}});
+          if(req.action==='login'){
+            assert.equal(req.access_method,methodId);assert(prepared && device);logins++;deviceState='pending';
+            return route.fulfill({json:{url:'https://example.invalid/fixture',code:'QA-TEST'}});
+          }
+          if(req.action==='prepare'){
+            assert.equal(req.install_consent,true);assert.equal(req.access_method,methodId);installs++;
+            method.prepare_state='pending';
+          }else if(req.action==='access'){
+            prepared=true;method.app_installed=true;method.prepare_state=null;slot.modes=[method.nexus_mode];
+          }else throw Error('unexpected provider operation');
+          return route.fulfill({json:slot});
+        };
+        await page.route('**/provider',probe);
+        await provider.selectOption(key);
+        await mode.selectOption({label:method.label_sk});
+        const prepare=account.getByRole('button',{name:/Nainštalovať/});
+        if(device)assert.match(await prepare.innerText(),/Prihlásiť/);
+        await prepare.click();
+        if(device){
+          await account.getByRole('link',{name:'Otvoriť prihlásenie'}).waitFor();
+          assert.equal(await account.getByRole('button',{name:/Prihlásiť/}).count(),0);
+          deviceState='ready';
+          await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+          await account.getByText('Relácia je pripravená.',{exact:true}).waitFor();
+        }else await account.locator('input[name=credential]').waitFor();
+        assert.equal(installs,1);assert.equal(logins,device?1:0);
+        await page.unroute('**/provider',probe);
+        console.log('PASS',key,methodId,'prepare/login',installs,logins);
+      }
+      assert.deepEqual(errors,[]);return;
+    }
     if(deviceFlow){
       await page.locator('#risk-accept').click();
       await provider.selectOption('codex');
@@ -516,6 +558,24 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
   if(process.argv.includes('--terminal'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
-  try{if(process.argv.includes('--terminal')){for(const [width,height] of [[320,700],[390,480],[390,900],[1440,900]])await check(browser,width,true,catalogue,false,height);return;}if(process.argv.includes('--codex-flow')){await check(browser,390,true,catalogue,true);return;}for(const width of [390,1440])for(const installed of [false,true])await check(browser,width,installed,catalogue);}
+  try {
+    if (process.argv.includes('--prepare-login')) {
+      await check(browser,390,false,catalogue);
+      return;
+    }
+    if (process.argv.includes('--terminal')) {
+      for (const [width,height] of [[320,700],[390,480],[390,900],[1440,900]]) {
+        await check(browser,width,true,catalogue,false,height);
+      }
+      return;
+    }
+    if (process.argv.includes('--codex-flow')) {
+      await check(browser,390,true,catalogue,true);
+      return;
+    }
+    for (const width of [390,1440]) {
+      for (const installed of [false,true]) await check(browser,width,installed,catalogue);
+    }
+  }
   finally{await browser.close();terminalFixture?.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
