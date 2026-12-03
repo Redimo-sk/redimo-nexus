@@ -414,8 +414,9 @@ html body.nexus-console header.rd-header .nx-guide-nav { margin-inline-start: cl
 .rd-header__toolbar-item--logout:is(:hover, :has(> #nx-logout:focus-visible)):not([data-tip-dismissed]) > .nx-logout-tip {
   opacity: 1; pointer-events: auto;
 }
-/* A dismissed label keeps its hit area while pointed at, so Escape does not move the pointer off the item. */
-.rd-header__toolbar-item--logout[data-tip-dismissed]:hover > .nx-logout-tip { pointer-events: auto; }
+/* A dismissed label and its bridge take no pointer input; app.js ends the dismissal by pointer position. */
+.rd-header__toolbar-item--logout[data-tip-dismissed] > .nx-logout-tip,
+.rd-header__toolbar-item--logout[data-tip-dismissed] > .nx-logout-tip::before { pointer-events: none; }
 #nx-logout[hidden] + .nx-logout-tip, body[data-risk-pending] .nx-logout-tip { display: none; }
 @media (prefers-reduced-motion: no-preference) { .nx-logout-tip { transition: opacity .15s ease; } }
 @media (forced-colors: active) {

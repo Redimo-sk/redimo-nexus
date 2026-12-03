@@ -226,6 +226,25 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       await shot(page,`a1-${themeName}-${width}${level2?'-l2':''}${forced?'-fc':''}-odhlasit.png`);
       await page.keyboard.press('Escape');
       await tipOpacity('0','Escape does not hide the hovered sign-out label');
+      // R7 (V2c round 1): the hidden label takes no pointer input. A click where it was reaches the
+      // element under it, and the label stays hidden. Default actions are stopped so the fixture stays put.
+      const ux=(t.left+t.right)/2,uy=(t.top+t.bottom)/2;
+      const under=await page.evaluate(([x,y])=>{
+        const item=document.querySelector('.rd-header__toolbar-item--logout'),hit=document.elementFromPoint(x,y);
+        const stop=ev=>{ev.preventDefault();ev.stopImmediatePropagation();};
+        window.__nxUnder={hit,got:null};
+        for(const type of ['pointerdown','mousedown','pointerup','mouseup'])window.addEventListener(type,stop,{capture:true,once:true});
+        window.addEventListener('click',ev=>{window.__nxUnder.got=ev.target;stop(ev);},{capture:true,once:true});
+        return {inItem:!!hit && item.contains(hit),hit:hit?hit.tagName+(hit.className?'.'+String(hit.className).split(' ')[0]:''):null};
+      },[ux,uy]);
+      check(!under.inItem,`Escape: the hidden sign-out label still catches the pointer (${under.hit})`);
+      await page.mouse.click(ux,uy);
+      await frames();
+      const reached=await page.evaluate(()=>{const u=window.__nxUnder,item=document.querySelector('.rd-header__toolbar-item--logout');
+        delete window.__nxUnder;return !!u.got && u.got===u.hit && !item.contains(u.got);});
+      check(reached,`Escape: a click on the hidden sign-out label did not reach the element under it (${under.hit})`);
+      await frames();await page.waitForTimeout(80);
+      check(!(await tip()).shown,'Escape: the sign-out label came back after the click under it');
       await page.mouse.move(width/2,height/2);
       await tipOpacity('0','label stays after the pointer left');
       await page.mouse.move(iconBox.x+iconBox.width/2,iconBox.y+iconBox.height/2);
