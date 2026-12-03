@@ -97,6 +97,35 @@ if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
     exit 0
 fi
+if [[ $2 = task-core ]]; then
+    # No systemd: the release is laid out as setup-ubuntu.sh does and tools/test_task_core.py runs
+    # the unit's ExecStart under its own account. Accounts, owner binding and paths are private.
+    for f in passwd group; do
+        grep -v -E '^(nexus-task-core|nexus-k1g-agent):' "/etc/$f" > "$D/$f-core"
+    done
+    printf '%s\n' nexus-task-core:x:51833:51833:fixture:/nonexistent:/usr/sbin/nologin \
+        nexus-k1g-agent:x:51834:51834:fixture:/nonexistent:/usr/sbin/nologin >> "$D/passwd-core"
+    printf '%s\n' nexus-task-core:x:51833: nexus-k1g-agent:x:51834: >> "$D/group-core"
+    mount --bind "$D/passwd-core" /etc/passwd
+    mount --bind "$D/group-core" /etc/group
+    mount -t tmpfs -o mode=0755 tmpfs /var/lib
+    install -d -m 0700 /var/lib/redimo-nexus-setup
+    printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
+    sh foundation/bind-risk-owner.sh "$D/db.sock"
+    mount -t tmpfs -o mode=0755 tmpfs /opt
+    release=/opt/redimo-nexus/releases/test
+    install -d -m 0755 "$release"
+    while read -r hash file; do install -m 0644 "foundation/$file" "$release/$file"; done < foundation/SHA256SUMS
+    install -m 0644 foundation/SHA256SUMS "$release/SHA256SUMS"
+    (cd "$release" && sha256sum --strict -c SHA256SUMS >/dev/null)
+    ln -s "$release" /opt/redimo-nexus/current
+    install -d -m 0755 /run/mysqld
+    mount -t tmpfs -o mode=0755 tmpfs /run/mysqld
+    ln -s "$D/db.sock" /run/mysqld/mysqld.sock
+    install -d -m 0700 -o nexus-task-core -g nexus-task-core "$D/wake"
+    python3 -B tools/test_task_core.py "$B" "$D"
+    exit
+fi
 if [[ $2 = task-book || $2 = task-book-upgrade ]]; then
     python3 -B tools/test_task_book.py "$B" "$D/db.sock" "$2"
     exit 0
