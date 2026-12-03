@@ -94,7 +94,19 @@ class Onboarding:
                     query = query.replace("a."+missing, "NULL AS "+missing)
 
             attempts = list(cur.fetchall())
+            ledger = {}
+            if attempts:
+                try:
+                    cur.execute("""SELECT l.plan_request_id,l.task_id FROM owner_console_task_ledger l
+                        JOIN owner_console_threads t ON t.id=l.thread_id AND t.thread_key='first'
+                        WHERE l.plan_request_id IS NOT NULL""")
+                    ledger = {entry['plan_request_id']: entry['task_id'] for entry in cur.fetchall()}
+                except self.store.driver.MySQLError as err:
+                    if err.args[0] != 1146 or 'owner_console_task_ledger' not in err.args[1]:
+                        raise
             for row in attempts:
+                if row['request_id'] in ledger:
+                    row['task_id'] = ledger[row['request_id']]
                 revision=row.pop("handbook_revision")
                 guide,task,saved_hash=(row.pop(k) for k in ("guide","migration_task","brief_sha256"))
                 original=BRIEF if revision is None else guide+"\n\n"+task

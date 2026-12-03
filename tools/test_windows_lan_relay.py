@@ -95,7 +95,7 @@ def test(ip, tmp):
                             "/notifications":{"items":[],"unread":0},"/transcribe/status":{"available":False,"state":"absent"}}
                     data=json.dumps(sample[stem]).encode()
                 elif self.path=="/browser/status":
-                    data=b'{"available":true,"transport":"https"}'
+                    data=json.dumps({"available":True,"transport":"https","ubuntu_login":state.get("login",False)}).encode()
                 elif self.path=="/consent":
                     if self.headers.get("X-Nexus-Key")!=state["session"]:
                         self.send_error(403)
@@ -115,9 +115,32 @@ def test(ip, tmp):
             self.send_header("Content-Security-Policy","default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'")
             self.send_header("Content-Length",str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except (ssl.SSLEOFError, ConnectionResetError, BrokenPipeError):
+                # Closing the disposable browser may cancel pending asset requests.
+                if not state.get("product") or not is_asset:
+                    raise
         def do_POST(self):
+            if self.client_address[0] != ip:
+                self.send_error(403)
+                return
             body=self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/browser/login":
+                state["login_posts"] = state.get("login_posts", 0) + 1
+                supplied = json.loads(body)
+                if (not state.get("login") or supplied != {"username":"fixture-owner", "password":state["proof"]}
+                        or self.headers.get("Origin") != "https://"+ip+":8443"):
+                    self.send_error(401)
+                    return
+                state["session"] = secrets.token_urlsafe(32)
+                data = json.dumps({"session":state["session"]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if state.get("product") and self.path in ("/consent","/setup") and self.headers.get("X-Nexus-Key")==state["session"]:
                 saved=json.loads(body)
                 if self.path=="/consent":
@@ -227,6 +250,26 @@ def test(ip, tmp):
             assert "X-Forwarded-User" not in target and "Cookie" not in target
             assert request("/browser/pair","POST",b"{}",{"Cookie":cookie,"Origin":"http://example.invalid"})[0]==403
             assert request("//wrong.invalid",headers={"Cookie":cookie})[0] in (400,403)
+            if "--owner-login" in sys.argv:
+                state.update(product=True, login=True, proof=secrets.token_urlsafe(24))
+                run_chrome(tmp,origin,ip,pin,None,product=True,login_proof=state["proof"])
+                assert state["login_posts"] == 1 and state["accepted"]
+                session_header={"X-Nexus-Key":state["session"],"Origin":origin}
+                before=len(received)
+                assert request("/consent",headers={**session_header,"Cookie":cookie})[0]==403
+                assert request("/consent",headers=session_header)[0]==404
+                assert len(received)==before
+                body=json.dumps({"username":"fixture-owner","password":state["proof"]})
+                headers={"Cookie":cookie,"Origin":origin,"Content-Type":"application/json"}
+                state["ctx"],_=certificate(tmp,ip)
+                assert request("/browser/login","POST",body,headers)[0]==502
+                assert state["login_posts"]==1
+                state["ctx"],wrong_server_pin=certificate(tmp,"127.0.0.1")
+                assert connect(wrong_server_pin)[0]==502
+                assert request("/browser/login","POST",body,headers)[0]==502
+                assert state["login_posts"]==1 and len(received)==before
+                print("PASS Windows Schannel: current seat login and consent; other seat denied before upstream; changed cert and wrong IP SAN received zero login bodies")
+                return
             def rotate():
                 state["ctx"],new_pin=certificate(tmp,ip)
                 state["session"]="Y"*43
@@ -285,7 +328,7 @@ def test(ip, tmp):
         endpoint.shutdown();worker.join(3);endpoint.server_close()
 
 
-def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contact=None):
+def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contact=None,login_proof=None):
     import json
     import os
     from urllib.request import urlopen
@@ -333,6 +376,16 @@ def run_chrome(tmp, origin, ip, pin, rotate,product=False,approve=None,no_contac
                     if evaluate(expression)==value:return
                     time.sleep(.1)
                 raise AssertionError((expression,evaluate("document.querySelector('#pair-status')?.textContent"),evaluate("document.querySelector('#risk-progress')?.textContent"),evaluate("document.querySelector('#content')?.innerText.slice(0,350)")))
+            if login_proof:
+                until("document.querySelector('#ubuntu-login-form')?.hidden",False)
+                evaluate("const f=document.querySelector('#ubuntu-login-form');f.elements.username.value='fixture-owner';"
+                         "f.elements.password.value="+json.dumps(login_proof)+";f.requestSubmit()")
+                until("document.querySelector('#risk-text')?.innerText","Synthetic owner consent.")
+                assert evaluate("document.querySelector('#ubuntu-login-form').elements.password.value")== ""
+                evaluate("document.querySelector('#risk-accept').click()")
+                until("document.body.hasAttribute('data-risk-pending')",False)
+                until("!!document.querySelector('select[name=manager_count]')",True)
+                return
             until("document.querySelector('#browser-pair-form')?.hidden",False)
             if approve:
                 until("document.querySelector('#device-pair dl')?.hidden",False)

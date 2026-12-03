@@ -186,6 +186,10 @@ function renderFirstChat(item, heading, detail) {
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
         const answer=entry(content,row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at);
         answer.dataset.eventId=event.key;
+        if(Number.isSafeInteger(row.task_id) && row.task_id>0){
+          const label=add(answer,'small');
+          add(label,'span','Úloha');label.append(' #'+row.task_id);
+        }
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');
       } else {
@@ -312,7 +316,6 @@ function renderStartGuide(chat){
   const topics=add(startGuide,'div');
   topics.lang='sk';
   topics.dataset.userContent='';
-  const labels={rule:'Pravidlo',available:'V základe',partial:'Čiastočne dostupné',planned:'Plánované'};
   let topicsState='idle';
   startGuide.ontoggle=async()=>{
     if(!startGuide.open || topicsState!=='idle')return;
@@ -322,12 +325,8 @@ function renderStartGuide(chat){
       const data=await request('/handbook');
       if(!Array.isArray(data.topics) || !data.topics.length)throw Error('empty handbook');
       topics.replaceChildren();
-      for(const row of data.topics){
-        const chapter=add(topics,'details');
-        add(chapter,'summary',row.title);
-        add(chapter,'small',labels[row.kind]+' · revízia '+row.topic_revision);
-        add(chapter,'p',row.guidance);
-      }
+      const {renderTopics}=await import('/owner-overview.js');
+      renderTopics(topics,data.topics,add);
       topicsState='loaded';
     }catch{
       topicsState='idle';

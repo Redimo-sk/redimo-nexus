@@ -6,6 +6,7 @@ from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, Recipien
 import vault_health
 from owner_access import OwnerAccess
 from browser_owner import BrowserSessions
+from bootstrap_access import BootstrapAccess
 from first_device import FirstDevice
 from notifications import Notifications
 from chat_goal import ChatGoal, GoalSchemaUnavailable
@@ -27,6 +28,7 @@ import provider_requests
 import message_uploads
 import attachment_reader
 import vector_documents
+import owner_overview
 import subscription_calendar
 import design_catalog
 import project_import
@@ -148,6 +150,7 @@ def main():
         except (DatabaseUnavailable,InactiveOwner,risk_consent.RiskOwnerRequired,OSError):
             return False
     browser_sessions = BrowserSessions(installed_owner,device_binding)
+    bootstrap = BootstrapAccess(store,browser_sessions) if store else None
     first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)
@@ -207,7 +210,10 @@ def main():
                 if not self.https() or not access:
                     self.respond(403, b"{}")
                 elif self.path == "/browser/status" and method == "GET":
-                    self.respond(200, b'{"available":true,"transport":"https"}')
+                    self.respond(200, json.dumps({"available":True,"transport":"https",
+                                 "ubuntu_login":bool(bootstrap and bootstrap.available())}).encode("ascii"))
+                elif self.path == "/browser/login" and method == "POST" and bootstrap:
+                    bootstrap.login(self)
                 elif self.path in ("/browser/device/request","/browser/device/claim") and method == "POST" and first_device:
                     try:
                         first_device.http(self)
@@ -276,6 +282,8 @@ def main():
         def do_GET(self):
             if self.guard_owner("GET"):
                 return
+            if self.path == "/bootstrap-access" and bootstrap:
+                return bootstrap.manage(self,False)
             if self.path == "/design-catalog":
                 try:
                     return catalog.handle(self,False)
@@ -285,6 +293,28 @@ def main():
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
             if not self.local_host():
                 return self.respond(403,b"{}")
+            if self.path == "/organization":
+                if not access or not store or not self.permitted():
+                    return self.respond(403,b"{}")
+                try:
+                    with store.cursor() as cur:
+                        require_active_owner(cur)
+                        cur.execute("SELECT kind,id,parent,label,thread_id FROM owner_console_organization ORDER BY kind,label,id")
+                        rows=cur.fetchall()
+                        for row in rows:
+                            if row['thread_id'] is not None:
+                                row['thread_id']=int(row['thread_id'])
+                    return self.respond(200,json.dumps(rows).encode())
+                except InactiveOwner:
+                    return self.respond(403,b"{}")
+                except DatabaseUnavailable:
+                    return self.respond(503,b'{"error":"organization_unavailable"}')
+            if self.path == "/owner-overview":
+                if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                try:
+                    return self.respond(200,json.dumps(owner_overview.snapshot(store)).encode())
+                except InactiveOwner:return self.respond(403,b"{}")
+                except DatabaseUnavailable:return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/subscription-calendar":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
                 return subscription_calendar.handle(self,store,False)
@@ -389,6 +419,8 @@ def main():
         def do_POST(self):
             if self.guard_owner('POST'):
                 return
+            if self.path == "/bootstrap-access" and bootstrap:
+                return bootstrap.manage(self,True)
             if self.path == "/project-import":
                 return project_import.handle(self,catalog)
             if self.path == "/design-catalog":

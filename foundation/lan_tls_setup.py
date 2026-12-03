@@ -121,7 +121,9 @@ def status():
             peer.sendall(f"GET /browser/status HTTP/1.1\r\nHost: {name}:{lan.PORT}\r\nConnection: close\r\n\r\n".encode("ascii"))
             response = http.client.HTTPResponse(peer)
             response.begin()
-            if response.status != 200 or json.loads(response.read(1024)) != {"available":True,"transport":"https"}:
+            capability = json.loads(response.read(1024))
+            if (response.status != 200 or not isinstance(capability, dict)
+                    or capability.get("available") is not True or capability.get("transport") != "https"):
                 raise ValueError("Párovanie prehliadača ešte nie je dostupné.")
     if config["mode"] == "temporary":
         print("Spojovací údaj pre Open-Nexus na notebooku:")

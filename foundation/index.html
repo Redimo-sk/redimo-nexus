@@ -52,6 +52,14 @@
 <article id="browser-pair-screen" class="nx-reading" aria-labelledby="pair-title" hidden>
 <h1 id="pair-title" tabindex="-1"><span class="rd-kristal">Pripojiť tento prehliadač</span></h1>
 <p><span id="pair-status" class="rd-text-underlay" role="status" aria-live="polite"></span></p>
+<form id="ubuntu-login-form" method="post" action="/browser/login" autocomplete="on" hidden>
+<label for="ubuntu-username">Používateľské meno Ubuntu</label>
+<input id="ubuntu-username" name="username" autocomplete="username" maxlength="256" autocapitalize="none" spellcheck="false" required>
+<label for="ubuntu-password">Heslo Ubuntu</label>
+<input id="ubuntu-password" name="password" type="password" autocomplete="current-password" required>
+<button class="rd-btn" type="submit">Prihlásiť sa</button>
+</form>
+<button id="pair-alternative" class="rd-btn rd-btn--secondary" type="button" hidden>Použiť kód alebo spárovanie cez správcu</button>
 <form id="browser-pair-form" method="post" autocomplete="off" hidden>
 <label for="pair-proof"><span class="rd-text-underlay">Jednorazový párovací kód</span></label>
 <input id="pair-proof" type="password" maxlength="26" minlength="26" pattern="[A-Za-z2-7]{26}" autocapitalize="none" spellcheck="false" autocomplete="off" required>
@@ -61,6 +69,7 @@
 <p role="status" aria-live="polite"></p>
 <dl hidden><dt>Číslo žiadosti</dt><dd data-request></dd><dt>Odtlačok verejného kľúča prehliadača (SHA-256)</dt><dd data-fingerprint></dd></dl>
 <button type="button" class="rd-btn rd-btn--secondary" hidden>Vytvoriť novú žiadosť</button></section>
+<button id="bootstrap-return" class="rd-btn rd-btn--secondary" type="button" hidden>Vrátiť sa k nastaveniu</button>
 <button class="rd-btn rd-btn--secondary" type="button" id="pair-retry" hidden>Overiť pripojenie znova</button>
 <p><a href="/KLUCE.html" class="rd-text-underlay">Kľúče a párovanie</a></p>
 </article>

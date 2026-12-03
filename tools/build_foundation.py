@@ -44,6 +44,11 @@ def build(revision, deny=()):
         expected[name] = digest
     if expected != actual:
         raise ValueError("Committed installer manifest does not match the files")
+    if git("ls-tree", "--name-only", commit, "--", "tools/render_m1_register.py"):
+        from render_m1_register import BASELINE, render as render_register
+
+        if files[BASELINE] != render_register(lambda path: git("show", commit + ":" + path)):
+            raise ValueError("Installer register differs from M1 sources. Run tools/render_m1_register.py.")
     verify_studio_library(files)
     if "RedimoStudioWindow.ps1" in files:
         native_pin = json.loads(git("show", commit + ":tools/redimo-studio-windows.lock.json"))

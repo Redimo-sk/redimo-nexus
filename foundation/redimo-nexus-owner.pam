@@ -1,0 +1,7 @@
+#%PAM-1.0
+# Verify ordinary Ubuntu authentication policy, its cached personal password and account state.
+auth substack common-auth
+auth required pam_unix.so use_first_pass
+account requisite pam_nologin.so
+account substack common-account
+account required pam_unix.so

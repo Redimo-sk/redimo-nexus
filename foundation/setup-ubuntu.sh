@@ -69,7 +69,7 @@ exec 9>/run/lock/redimo-nexus-setup.lock
 flock -x 9
 revision=$(sha256sum SHA256SUMS); revision=${revision%% *}
 if [[ ! -f $state/owner ]]; then
-    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service}; do
+    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
         [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
     done
     if getent passwd nexus-console >/dev/null || getent group nexus-owners >/dev/null || getent passwd nexus-update >/dev/null || getent group nexus-update >/dev/null; then
@@ -85,6 +85,7 @@ fi
 printf '%s\n' "$revision" >"$state/revision"
 echo "1/4  Závislosti Ubuntu"
 chat_packages=()
+if [[ $lan_mode != off ]]; then chat_packages+=(pamtester); fi
 if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-client python3-pymysql python3-cryptography python3-venv libseccomp2 openssh-server ca-certificates openssl iproute2 curl gnupg sudo acl util-linux "${chat_packages[@]}"
@@ -163,6 +164,9 @@ for file in updates.json publisher-ed25519.pem; do
 done
 install -m 0755 "$target/nexus-pripojit" /usr/local/bin/nexus-pripojit
 if [[ $lan_mode != off ]]; then
+    install -o root -g root -m 0644 "$target/redimo-nexus-owner.pam" /etc/pam.d/redimo-nexus-owner
+    install -o root -g root -m 0644 "$target/redimo-nexus-owner-password.socket" /etc/systemd/system/redimo-nexus-owner-password.socket
+    install -o root -g root -m 0644 "$target/redimo-nexus-owner-password-worker.service" /etc/systemd/system/redimo-nexus-owner-password@.service
     lan_args=(install-defaults)
     if [[ -n $lan_interface ]]; then lan_args+=(--interface "$lan_interface"); fi
     python3 -B "$target/lan_tls_setup.py" "${lan_args[@]}"
@@ -174,6 +178,10 @@ elif [[ -e $config/lan.json ]]; then
     exit 1
 fi
 systemctl daemon-reload
+if [[ $lan_mode != off ]]; then
+    systemctl enable --now redimo-nexus-owner-password.socket
+    [[ -S /run/redimo-nexus-owner-password.sock ]] || exit 1
+fi
 systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service

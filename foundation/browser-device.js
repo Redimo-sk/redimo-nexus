@@ -153,9 +153,9 @@ function setupDevicePairing(onPaired) {
     } catch(error) { failed(error); }
   }
   retry.onclick=begin;
-  function show(available) {
+  function show(available,adminPairing=true) {
     void personalOptions(available);
-    panel.hidden = !available || !window.isSecureContext || !window.crypto?.subtle;
+    panel.hidden = !available || !adminPairing || !window.isSecureContext || !window.crypto?.subtle;
     if (panel.hidden) cancel();
     else if (!active && retry.hidden) void begin();
   }

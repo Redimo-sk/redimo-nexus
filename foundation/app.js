@@ -202,7 +202,24 @@ const pairForm=document.querySelector('#browser-pair-form');
 const pairProof=document.querySelector('#pair-proof');
 const pairStatus=document.querySelector('#pair-status');
 const pairRetry=document.querySelector('#pair-retry');
+const loginForm=document.querySelector('#ubuntu-login-form');
+const alternative=document.querySelector('#pair-alternative');
+const returnSetup=document.querySelector('#bootstrap-return');
+const verificationKey='nx-verify-ordinary-access';
+function verifyingAccess(){return sessionStorage.getItem(verificationKey)==='1';}
+function beginAccessVerification(){
+  sessionStorage.setItem(verificationKey,'1');
+  location.replace('/');
+}
+returnSetup.onclick=()=>{
+  sessionStorage.removeItem(verificationKey);location.replace('/');
+};
 let checkingPair=false;
+function clearLogin(){
+  loginForm.hidden=true;
+  loginForm.elements.password.value='';
+  alternative.hidden=true;
+}
 
 function allowPairOrigin(){
   return window.isSecureContext && (location.protocol==='https:' ||
@@ -223,6 +240,13 @@ window.addEventListener('pageshow',event=>{if(event.persisted && abandonedTab)lo
 
 async function finishBrowserPair(session,tabOnly=false) {
   if(typeof session!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(session)) throw Error();
+  if(verifyingAccess()){
+    sessionStorage.removeItem(verificationKey);
+    returnSetup.hidden=true;
+    if(token && token!==session)void fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
+      redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'}).catch(()=>{});
+  }
+  clearLogin();
   devicePair.hide();
   token=session;
   if(tabOnly){
@@ -246,18 +270,51 @@ async function showBrowserPair(expired=false){
   if(opening)document.querySelector('#pair-title').focus();
   pairForm.hidden=true;pairProof.value='';pairRetry.hidden=true;
   pairStatus.textContent='Overuje sa pripojenie…';
-  let usable=false;
+  clearLogin();devicePair.hide();
+  returnSetup.hidden=!verifyingAccess();
+  let usable=false, login=false;
   try{
     if(allowPairOrigin()){
       const res=await fetch('/browser/status',{cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
       const state=res.ok && await res.json();
       usable=state.available===true && state.transport==='https';
+      login=usable && state.ubuntu_login===true && !verifyingAccess();
     }
-    pairStatus.textContent=usable ? (expired?'Prístup vypršal. Zadaj nový kód z konzoly svojho servera.':'Zadaj kód z konzoly svojho servera Nexus.') :
+    pairStatus.textContent=login ? 'Prihlás sa osobným účtom vlastníka tohto servera Ubuntu.' : usable ? (expired?'Prístup vypršal. Zadaj nový kód z konzoly svojho servera.':'Zadaj kód z konzoly svojho servera Nexus.') :
       'Otvor overenú adresu Nexusu alebo použi spúšťač SSH.';
   }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}
-  finally{checkingPair=false;pairForm.hidden=!usable;pairRetry.hidden=usable;devicePair.show(usable);}
+  finally{
+    checkingPair=false;loginForm.hidden=!login;alternative.hidden=!login;
+    pairForm.hidden=!usable || login;pairRetry.hidden=usable;
+    if(usable && !login)devicePair.show(true,!verifyingAccess());else devicePair.hide();
+  }
 }
+alternative.onclick=()=>{
+  if(checkingPair || pairScreen.hidden || alternative.hidden || !allowPairOrigin())return;
+  clearLogin();pairForm.hidden=false;pairRetry.hidden=false;
+  pairStatus.textContent='Zadaj kód z konzoly svojho servera Nexus.';
+  devicePair.show(true);pairProof.focus();
+};
+loginForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(checkingPair || pairScreen.hidden || loginForm.hidden || !allowPairOrigin())return;
+  checkingPair=true;
+  loginForm.querySelector('button').disabled=true;alternative.disabled=true;
+  try{
+    const body=JSON.stringify({username:loginForm.elements.username.value,password:loginForm.elements.password.value});
+    loginForm.elements.password.value='';
+    const res=await fetch('/browser/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
+    if(res.status===200){await finishBrowserPair((await res.json()).session);return;}
+    if(res.status===429)pairStatus.textContent='Príliš veľa pokusov. Počkaj a skús znova.';
+    else if(res.status===401 || res.status===403)pairStatus.textContent='Prihlásenie sa nepodarilo. Skontroluj meno a heslo alebo použi párovanie.';
+    else pairStatus.textContent='Prihlásenie heslom je dočasne nedostupné. Skús znova alebo použi párovanie.';
+  }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}
+  finally{
+    checkingPair=false;loginForm.querySelector('button').disabled=false;alternative.disabled=false;
+    if(!pairScreen.hidden && !loginForm.hidden)loginForm.elements.password.focus();
+  }
+});
 pairRetry.onclick=()=>showBrowserPair();
 pairForm.addEventListener('submit',async event=>{
   event.preventDefault();
@@ -285,9 +342,10 @@ pairForm.addEventListener('submit',async event=>{
     const result=await response.json();
     await finishBrowserPair(result.session);
   }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}
-  finally{checkingPair=false;pairForm.querySelector('button').disabled=false;if(!pairScreen.hidden && !pairForm.hidden){pairProof.focus();devicePair.show(true);}}
+  finally{checkingPair=false;pairForm.querySelector('button').disabled=false;if(!pairScreen.hidden && !pairForm.hidden){pairProof.focus();devicePair.show(true,!verifyingAccess());}}
 });
 async function start(){
+  if(verifyingAccess() && !fragment){await showBrowserPair();return;}
   if(fragment.startsWith('ticket=')){
     const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':fragment.slice(7)}});
     if(!response.ok && !token){await showBrowserPair(true);return;}
@@ -319,6 +377,25 @@ async function openWorkspace(){
   db=await request('/state');
   for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
   if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Kalendár platieb',()=>openCalendar());
+  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Organizácia',async()=>{
+    title('Organizácia');
+    const panel=add(pane,'section');
+    try{
+      const {showOrganization}=await import('/organization-register.js');
+      if(panel.isConnected)await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
+        try{
+          const latest=await request('/state');
+          if(!panel.isConnected)return;
+          if(!latest.item.some(item=>item.id===id))throw Error();
+          db=latest;openItem(id);
+        }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
+      }});
+    }catch{if(panel.isConnected)add(panel,'p','Register sa nepodarilo načítať.');}
+  });
+  if(db.mode==='owner-mariadb')button(document.querySelector('#nav'),'Prehľad ekosystému',async()=>{
+    const {overview}=await import('/owner-overview.js');
+    overview({pane,title,add,button,request});
+  });
   if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Agenti',()=>{
     title('Agenti');
     showAgentReadiness(add(pane,'div'));

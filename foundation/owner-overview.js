@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
+export function renderTopics(parent,rows,add){
+  const labels={rule:'Pravidlo',available:'V základe',partial:'Čiastočne dostupné',planned:'Plánované'};
+  for(const row of rows){
+    const chapter=add(parent,'details');
+    add(chapter,'summary',row.title);
+    add(chapter,'small',labels[row.kind]+' · revízia '+row.topic_revision);
+    add(chapter,'p',row.guidance);
+  }
+}
+
+export function overview({pane,title,add,button,request}){
+  title('Prehľad ekosystému');
+  const box=add(pane,'section');
+  const freshness=add(box,'p');freshness.setAttribute('role','status');
+  const refresh=button(box,'Obnoviť stav',load);
+  const measures=add(box,'div');
+  const handbook=add(box,'section');
+  add(handbook,'h2','Návody a znalosti');
+  const label=add(handbook,'label');
+  add(label,'span','Hľadať v pravidlách a návodoch');
+  const search=add(label,'input');search.type='search';
+  const matches=add(handbook,'div');
+  matches.lang='sk';matches.dataset.userContent='';
+  const empty=add(handbook,'p','Zatiaľ bez záznamov.');empty.hidden=true;
+  const guideStatus=add(handbook,'p');guideStatus.setAttribute('role','status');
+  let topics=null;
+  function filter(){
+    matches.replaceChildren();
+    if(!topics)return;
+    const term=search.value.trim().toLocaleLowerCase('sk');
+    const found=topics.filter(row=>(row.title+' '+row.guidance).toLocaleLowerCase('sk').includes(term));
+    renderTopics(matches,found,add);empty.hidden=found.length!==0;
+  }
+  search.oninput=filter;
+  function metric(parent,name,value){
+    const pair=add(parent,'div');add(pair,'dt',name);
+    add(pair,'dd',String(value)).dataset.userContent='';
+  }
+  function paint(data){
+    measures.replaceChildren();
+    add(measures,'h2','Prevádzka');
+    const notices=add(measures,'dl');
+    const levels={info:'Informácie',warning:'Upozornenia',critical:'Kritické upozornenia'};
+    for(const [key,name] of Object.entries(levels))metric(notices,name,data.notifications[key]);
+    add(measures,'h3','Aktualizácie jadra');
+    const state=data.release;
+    const releaseLabels={never:'Kontrola vydania ešte neprebehla.',unconfigured:'Oficiálny zdroj aktualizácií ešte nie je nastavený.',
+      unavailable:'Zdroj vydaní je momentálne nedostupný.',invalid:'Posledná kontrola vydania neprešla overením.',
+      verified:state?.update_available?'Je dostupná nová verzia jadra.':'Novšia overená verzia nie je dostupná.'};
+    add(measures,'p',releaseLabels[state?.check_state] || 'Bez údaja');
+    const times=add(measures,'dl');
+    if(state?.checked_at)metric(times,'Posledná kontrola',new Date(state.checked_at).toLocaleString(document.documentElement.lang || 'sk'));
+    if(state?.verified_at)metric(times,'Posledné overenie',new Date(state.verified_at).toLocaleString(document.documentElement.lang || 'sk'));
+    add(measures,'h2','Kontrola podkladov indexu');
+    add(measures,'p','Projektové prílohy TXT a MD od 1 do 8 192 bajtov.');
+    const docs=add(measures,'dl');
+    const labels={indexed:'Zhoda so schválenou verziou',approved:'Schválené, čakajú na index',changed:'Zmenené po schválení',
+      unapproved:'Bez schválenia',revoked_cleanup_pending:'Čakajú na odstránenie z indexu'};
+    if(!Object.keys(data.documents).length)add(measures,'p','Zatiaľ bez záznamov.');
+    else for(const [key,name] of Object.entries(labels))metric(docs,name,data.documents[key] || 0);
+    metric(times,'Čas merania',new Date(data.measured).toLocaleString(document.documentElement.lang || 'sk'));
+  }
+  async function load(){
+    if(refresh.disabled)return;
+    refresh.disabled=true;
+    freshness.textContent=guideStatus.textContent='Načítava sa…';
+    measures.replaceChildren();topics=null;matches.replaceChildren();empty.hidden=true;search.disabled=true;
+    await Promise.all([
+      request('/owner-overview').then(data=>{if(box.isConnected){paint(data);freshness.textContent='';}})
+        .catch(()=>{freshness.textContent='Stav sa nepodarilo načítať.';}),
+      request('/handbook').then(data=>{if(box.isConnected){topics=data.topics;search.disabled=false;filter();guideStatus.textContent='';}})
+        .catch(()=>{guideStatus.textContent='Stav sa nepodarilo načítať.';})
+    ]);
+    refresh.disabled=false;
+  }
+  load();
+}

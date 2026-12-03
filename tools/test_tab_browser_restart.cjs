@@ -54,7 +54,7 @@ async function test(){
         assert.equal(req.headers().cookie,undefined);
         assert.equal(req.headers().referer,undefined);
       }
-      if((legacy && p==='/change') || p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding'].includes(p)){
+      if((legacy && p==='/change') || p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding','/organization','/handbook','/owner-overview'].includes(p)){
         const headers={};
         for(const n of ['content-type','x-nexus-key'])if(req.headers()[n])headers[n]=req.headers()[n];
         const res=await call({method:req.method(),path:p,body:req.postData(),headers});
@@ -146,6 +146,45 @@ async function test(){
     console.log('PASS first restart in the original document');
     await tab.locator('#risk-accept').click();await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
     console.log('PASS effective consent and open workspace');
+    if(process.env.NEXUS_ORGANIZATION_UI==='1'){
+      for(const width of [390,1440]){
+        await tab.setViewportSize({width,height:800});
+        const action=name=>tab.getByRole('button',{name,exact:true});
+        await action('Organizácia').click();
+        for(const label of ['Fixture main','Fixture child','Fixture project']){
+          const summary=tab.locator('#content summary').filter({hasText:label});
+          await summary.focus();await summary.press('Enter');
+        }
+        await tab.getByText('Fixture agent',{exact:true}).waitFor();
+        assert.equal(await tab.locator('#content').getByText(/Invisible/).count(),0);
+        assert(await tab.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await action('Otvoriť projektový rozhovor').click();
+        await tab.getByRole('heading',{name:'Fixture chat',exact:true}).waitFor();
+        await action('Organizácia').click();
+        await action('Prejsť na rozhovor').click();
+        await tab.locator('#first-setup').waitFor();
+      }
+      console.log('PASS real Chrome and MariaDB: 390px/1440px, keyboard tree, project agent, project conversation, return to first conversation.');
+      return;
+    }
+    if(process.env.NEXUS_OVERVIEW_UI==='1'){
+      await tab.getByRole('button',{name:'Prehľad ekosystému',exact:true}).click();
+      const scope=tab.locator('#content');
+      await scope.getByRole('heading',{name:'Kontrola podkladov indexu'}).waitFor();
+      const search=scope.getByRole('searchbox');
+      const first=scope.locator('details summary').first();
+      await first.waitFor();
+      const name=await first.innerText();
+      await search.fill('synthetic-no-topic-257');
+      assert.equal(await scope.locator('details').count(),0);
+      await search.fill(name);
+      await first.click();
+      assert(await scope.locator('details[open] p').first().isVisible());
+      await scope.getByRole('button',{name:'Obnoviť stav'}).click();
+      await first.waitFor();
+      console.log('PASS real Chrome: authorized operations and handbook search, absence, expansion and refresh');
+      return;
+    }
     if(process.env.NEXUS_CALENDAR_UI==='1'){
       await tab.getByRole('button',{name:'Agenti',exact:true}).click();
       const worker=tab.locator('#content article').filter({has:tab.getByRole('heading',{name:'Fixture worker'})});

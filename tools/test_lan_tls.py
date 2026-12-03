@@ -38,7 +38,7 @@ class Application(BaseHTTPRequestHandler):
         self.send_response(200 if self.path in ("/", "/browser/status") else 403)
         self.end_headers()
         if self.path == "/browser/status":
-            self.wfile.write(b'{"available":true,"transport":"https"}')
+            self.wfile.write(b'{"available":true,"transport":"https","ubuntu_login":true}')
 
 
 def request(extra=b""):

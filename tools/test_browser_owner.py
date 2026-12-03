@@ -91,7 +91,9 @@ def check(db, work):
     try:
         for i in range(100):
             try:
-                assert api("/browser/status") == {"available":True,"transport":"https"}
+                status = api("/browser/status")
+                assert status["available"] is True and status["transport"] == "https"
+                assert status.get("ubuntu_login", False) is False
                 break
             except ConnectionRefusedError:
                 assert proc.is_alive()

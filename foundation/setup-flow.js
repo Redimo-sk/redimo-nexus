@@ -147,6 +147,36 @@ function showSetupFlow(host, actions) {
     if(managing)openAccount();
     showRequests(panel);
     button(group(panel),'Zmeniť nastavenia',()=>{managing=false;goto('manager_count');});
+    const accessStep=add(body,'section');
+    accessStep.hidden=true;
+    async function showAccess(){
+      let state;
+      try{state=await request('/bootstrap-access');}
+      catch(error){
+        if(!accessStep.isConnected || [403,404].includes(error.status))return;
+        accessStep.hidden=false;accessStep.replaceChildren();
+        add(accessStep,'p','Stav prístupu sa nepodarilo overiť.');
+        button(accessStep,'Obnoviť stav',showAccess);
+        return;
+      }
+      if(!accessStep.isConnected || typeof state.open!=='boolean' || typeof state.verified_device!=='boolean')return;
+      accessStep.hidden=false;accessStep.replaceChildren();
+      add(accessStep,'h3','Prístup z tohto zariadenia');
+      if(!state.open){add(accessStep,'p','Prvotné prihlásenie heslom je ukončené.');return;}
+      if(!state.verified_device){
+        add(accessStep,'p','Pred ukončením prvotného prihlasovania over bežný vstup z tejto karty.');
+        button(accessStep,'Overiť bežný vstup',beginAccessVerification);
+        return;
+      }
+      add(accessStep,'p','Bežný vstup z tejto karty je overený. Dokončením vypneš prvotné prihlásenie heslom.');
+      const finish=button(accessStep,'Dokončiť nastavenie prístupu',async()=>{
+        finish.disabled=true;
+        try{await request('/bootstrap-access',{confirm:true});}
+        catch{if(accessStep.isConnected)notice.textContent='Stav prístupu sa nepodarilo overiť.';}
+        if(accessStep.isConnected)await showAccess();
+      });
+    }
+    void showAccess();
     const buttons=group();
     if(saved.path==='new')button(buttons,'Vytvoriť nový projekt',actions.project);
     else button(buttons,'Prejsť k zadaniu migrácie',()=>{

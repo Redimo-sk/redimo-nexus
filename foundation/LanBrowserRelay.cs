@@ -331,11 +331,14 @@ public sealed class NexusLanRelay : IDisposable {
                 req.Headers["X-Nexus-Key"]=key;
             }
             if(r.HttpMethod=="POST") {
-                byte[] body=ReadBody(r,1600000);
+                bool login=r.RawUrl=="/browser/login";
+                byte[] body=ReadBody(r,login ? 8192 : 1600000);
                 if(body==null) { Error(c,413,"Neplatná veľkosť požiadavky."); return; }
                 req.Headers["Origin"]="https://"+seat.Ip+":8443";
                 req.ContentType=r.ContentType; req.ContentLength=body.Length;
-                if(body.Length>0)using(var output=req.GetRequestStream())output.Write(body,0,body.Length);
+                try {
+                    if(body.Length>0)using(var output=req.GetRequestStream())output.Write(body,0,body.Length);
+                } finally { if(login) Array.Clear(body,0,body.Length); }
             }
             HttpWebResponse response;
             try { response=(HttpWebResponse)req.GetResponse(); }
@@ -348,7 +351,7 @@ public sealed class NexusLanRelay : IDisposable {
                     if(response.Headers[h]!=null)c.Response.Headers[h]=response.Headers[h];
                 long len=response.ContentLength;
                 if(len>67108864)throw new InvalidDataException();
-                if(r.HttpMethod=="POST" && (r.RawUrl=="/browser/pair" || r.RawUrl=="/browser/device/claim") && status==200) {
+                if(r.HttpMethod=="POST" && (r.RawUrl=="/browser/pair" || r.RawUrl=="/browser/login" || r.RawUrl=="/browser/device/claim") && status==200) {
                     if(len<=0 || len>4096)throw new InvalidDataException();
                     byte[] data=new byte[(int)len]; int count=0;
                     using(var body=response.GetResponseStream()) {

@@ -14,12 +14,14 @@ LICENSE
 LanBrowserRelay.cs
 NOTICE
 NexusExistingSsh.ps1
+NexusGuiSudo.ps1
 NexusPersonalSsh.ps1
 NexusPrivatePairCode.cs
 NexusSshAskpass.cpp 59ad3166371959fedd9ed133ca4377ee3d595e94f9776b037815edb8887e4777
 NexusSshAskpass.exe 6c2e44a9dafa0bb0c55b1cb117f62b3586c4647b9918d819a8bcf2b3e92ffb91
 NexusSshHostPin.ps1
 NexusSshPasswordPrompt.ps1
+NexusSudoDialog.cs
 OFL-InstrumentSans.txt
 Open-ExistingNexus.vbs
 Open-Nexus.ps1
@@ -44,9 +46,8 @@ VAULT.md
 VECTOR.html
 VECTOR.md
 VERSION
-subscription-calendar.js
-subscription-calendar.sql
-subscription_calendar.py
+Verify-UbuntuIso.ps1
+Verify-UbuntuIso.vbs
 agent-readiness.js
 agent-readiness.sql
 agent_dispatch.py
@@ -56,6 +57,8 @@ approve-first-device.py
 attachment-readers.sql
 attachment_reader.py
 bind-risk-owner.sh
+bootstrap-access.sql
+bootstrap_access.py
 browser-device.js
 browser-first.sql
 browser_owner.py
@@ -87,9 +90,6 @@ deepseek_native.py
 design-catalog.js
 design-catalog.sql
 design_catalog.py
-project-import.js
-project-import.sql
-project_import.py
 distribution_archive.py
 first-chat.css
 first-chat.js
@@ -102,7 +102,6 @@ groq_chat.py
 groq_native.py
 guide-controls.js
 guide-navigation.js
-workspace-guide.js
 guide-scene-offline.js
 guide-scene.js
 guide-source.html
@@ -144,6 +143,7 @@ lan_tls.py
 lan_tls_setup.py
 link-navigation.js
 local_vault.py
+m3-task-ledger.sql
 manager-bootstrap.sql
 manager_bootstrap.py
 maria_owner.py
@@ -176,10 +176,19 @@ opticke-vlakna-svetle-lesk.webp ab005932bd0d4a401e9972ba6304aea2264a7c89e5ec68a1
 opticke-vlakna-svetle-v3.webp 73181ae25350c3ab3a4ce179f64a34faf775ae8de0546433fab8d451f4b609e8
 opticke-vlakna-v3.webp fac6b840aeed774d92f7945c76a6247f04ff79e9f2bd8fbf39a0dc7fac333944
 opticky-znak-kontrast.svg
+organization-register.js
+organization-register.sql
 owner-chat.sql
+owner-overview.js
 owner-setup.sql
 owner_access.py
+owner_overview.py
+owner_password.py
 owner_setup.py
+personal_sudo.py
+project-import.js
+project-import.sql
+project_import.py
 provider-access.json
 provider-catalog.sql
 provider-mode.sql
@@ -192,6 +201,9 @@ qwen_subscription.py
 redimo-nazov-svetly.svg
 redimo-nazov-tmavy.svg
 redimo-nexus-connect
+redimo-nexus-owner-password-worker.service
+redimo-nexus-owner-password.socket
+redimo-nexus-owner.pam
 redimo-nexus-prepare-worker.service
 redimo-nexus-prepare.socket
 redimo-nexus-update.service
@@ -234,6 +246,9 @@ ssh_install_stage.py
 start-guide.css
 start-knowledge.sql
 style.css
+subscription-calendar.js
+subscription-calendar.sql
+subscription_calendar.py
 svetlo-mapy-svetly.webp 9caa07889bd3a1017deb04c5970e1736ae3dc33ab074223d43f02efbe7e5f5ff
 svetlo-mapy-tmavy.webp fa1fde950df5ac8619d42bff91916f7884562d61587f7686a1a93e276300f56f
 svetlo-pozadie-svetly.webp 9e09bad68f69e3fba2d67f2e2e1d5433c930a6339548d2ada9ba9fc047590eb1
@@ -248,6 +263,7 @@ theme-toggle.js
 thread-recipients.sql
 ticho-v1.wav 55006117b5f1c40e8a7f00497ea6bfb14a433eb19c32cb74fd09d853c1aa81ee
 transcription.py
+ubuntu-server-iso.json
 ubuntu_cpu.py
 ubuntu_identity.py
 update_checker.py
@@ -262,10 +278,5 @@ vector_documents.py
 vector_index.py
 vlakna-pokracovanie-svetle.webp a87dae81ced04911441b2f58e389bde37bd03193a49721dff00c9c5bdd26cb12
 vlakna-pokracovanie-tmave.webp 1c040ed4ae2b434b251dcd6a33f6c3c899373a1315997dde40e5a0feb9b20e19
+workspace-guide.js
 ziva-hudba.js
-NexusGuiSudo.ps1
-NexusSudoDialog.cs
-Verify-UbuntuIso.ps1
-Verify-UbuntuIso.vbs
-personal_sudo.py
-ubuntu-server-iso.json

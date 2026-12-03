@@ -149,6 +149,8 @@ class BrowserSessions:
         self.lock = threading.Lock()
         self.pending = None
         self.sessions = {}
+        self.setup_sessions = set()
+        self.setup_allowed = None
         self.remembered = None  # Installed by the database-backed personal device service.
         self.failures = 0
         self.window = 0
@@ -204,8 +206,20 @@ class BrowserSessions:
         with self.lock:
             return self._session(uid,elapsed(),instance)
 
+    def setup_session(self,uid,instance):
+        with self.lock:
+            token = self._session(uid, elapsed(), instance)
+            if token:
+                self.setup_sessions.add(digest(token))
+            return token
+
+    def is_setup_session(self,token):
+        with self.lock:
+            return digest(token) in self.setup_sessions
+
     def _session(self,uid,now,instance=None):
         self.sessions = {key: pair for key,pair in self.sessions.items() if pair[0] > now}
+        self.setup_sessions.intersection_update(self.sessions)
         self.device_bindings = {k:v for k,v in self.device_bindings.items() if k in self.sessions}
         if len(self.sessions) >= 16:
             return None
@@ -225,14 +239,18 @@ class BrowserSessions:
             if entry is None:
                 return None
             instance=self.device_bindings.get(key)
+            bootstrap = key in self.setup_sessions
             if revoke or entry[0] <= elapsed():
                 del self.sessions[key]
                 self.device_bindings.pop(key,None)
+                self.setup_sessions.discard(key)
             if revoke and entry[0]>elapsed() and isinstance(instance,tuple) and self.remembered:
                 if not self.remembered.valid(entry[1],instance):
                     return None
                 self.remembered.forget(entry[1],instance[1])
                 return entry[1]
+        if bootstrap and (not self.setup_allowed or not self.setup_allowed(entry[1],instance)):
+            return None
         if isinstance(instance,tuple):
             if not self.remembered or not self.remembered.valid(entry[1],instance):
                 return None
