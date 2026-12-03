@@ -161,7 +161,9 @@ const server=http.createServer((req,res)=>{
       assert.equal(evidence.lighting,true);assert.equal(evidence.music,'true');assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
       assert.deepEqual(evidence.decoded.map(x=>x[0]).sort((a,b)=>a-b),[751431,935437]);
       if (mode === 'file' || mode === 'http') {
-        await page.getByRole('link', {name:'Kľúče a párovanie', exact:true}).click();
+        // The handbook header no longer repeats the console's guide links; follow the article's own link.
+        await page.locator('article#obsah a[href="KLUCE.html"]').first().click();
+        await page.waitForURL(/KLUCE\.html/);
         assert.equal(ctx.pages().length, 1);
         await page.locator('a.rd-header__logo').focus();
         await page.keyboard.press('Enter');
