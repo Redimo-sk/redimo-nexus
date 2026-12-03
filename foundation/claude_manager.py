@@ -327,7 +327,7 @@ def begin():
     Nothing is started, stored or changed here, so a cancelled sign-in needs no cleanup.
     """
     if not claude_native.installed():
-        raise claude_native.ProviderError('OverenĂˇ aplikĂˇcia Claude Code nie je dostupnĂˇ.')
+        raise claude_native.ProviderError('Overená aplikácia Claude Code nie je dostupná.')
     return {'flow': 'official_terminal', 'command': COMMAND, 'profile': 'memory'}
 
 

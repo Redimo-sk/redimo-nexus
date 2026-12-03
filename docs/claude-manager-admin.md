@@ -29,7 +29,8 @@ The console cannot do these steps yet. Run them once per seat, in one transactio
 2. Grants: the statements of `nexus_mcp.manager_grant_statements('<login>')`, and `EXECUTE` on
    `mcp_terminal_offer`, `mcp_terminal_confirm_offer`, `mcp_terminal_confirm`,
    `mcp_terminal_launch_scope` and `mcp_terminal_resume_scope`. No table, view, role or
-   `agent_task_*` procedure.
+   `agent_task_*` procedure. Only when the owner enables the public pickup for this seat, also
+   `EXECUTE` on `agent_public_pickup` and `agent_reply_public` for the same login.
 3. Identity of the agent of `<cid>` (`readiness_connection.agent_id`): trust level `D2`, one
    `task_agent_binding` row for `<login>`, and `task_agent_scope` rows only for the threads of
    `<project>`.

@@ -28,7 +28,8 @@ Konzola tieto kroky zatiaľ nevie. Urob ich raz pre každé miesto, podľa možn
 2. Oprávnenia: príkazy z `nexus_mcp.manager_grant_statements('<login>')` a `EXECUTE` na
    `mcp_terminal_offer`, `mcp_terminal_confirm_offer`, `mcp_terminal_confirm`,
    `mcp_terminal_launch_scope` a `mcp_terminal_resume_scope`. Žiadna tabuľka, pohľad, rola ani
-   procedúra `agent_task_*`.
+   procedúra `agent_task_*`. Len keď vlastník pre toto miesto zapne verejné prevzatie, aj `EXECUTE`
+   na `agent_public_pickup` a `agent_reply_public` pre ten istý login.
 3. Identita agenta pripojenia `<cid>` (`readiness_connection.agent_id`): úroveň dôvery `D2`, jeden
    riadok `task_agent_binding` pre `<login>` a riadky `task_agent_scope` len pre vlákna projektu
    `<project>`.

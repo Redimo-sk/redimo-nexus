@@ -92,7 +92,7 @@ MANAGER_FILES={
     "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
     "claude_manager_scope.py":"e5a938ff03f8f61438d40216b1e4b8c721d1bcae35a1d85452ee208228ecf68a",
     "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
-    "claude_manager.py":"e392dd7d92d37b3f13a7003783252a46c8b0c9399339ce691d10e21220917854",
+    "claude_manager.py":"f79ab45b9fe443e2434f3c8db202ece4e4c15d2a1ac9475a82ec80692ad32bee",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")
