@@ -36,7 +36,7 @@ class ProfileError(RuntimeError):
 
 
 def _memory_backed(path):
-    kind = subprocess.run(['/usr/bin/findmnt', '-n', '-o', 'FSTYPE', '-T', str(path)], capture_output=True,
+    kind = subprocess.run(['/usr/bin/stat', '--file-system', '--format=%T', '--', str(path)], capture_output=True,
                           timeout=5, env={'PATH': '/usr/bin:/bin'})
     return kind.returncode == 0 and kind.stdout.strip() == b'tmpfs'
 
