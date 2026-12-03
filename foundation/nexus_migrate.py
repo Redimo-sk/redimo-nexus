@@ -348,7 +348,7 @@ def ensure_register(db):
     db.apply_file(HERE / REGISTER)
 
 
-def apply(db, clean=False, release=None):
+def apply(db, clean=False, release=None, fenced=False):
     doc, manifest_sha = load_manifest()
     problems = check_files(doc)
     if problems:
@@ -361,7 +361,7 @@ def apply(db, clean=False, release=None):
         if not db.schema_exists() or not db.register_exists():
             raise Refused("no registered installation: use --clean or adopt")
         reg = register(db)
-        require_upgrade_path(doc, reg)
+        require_upgrade_path(doc, reg, fenced)
         missing, problems = compare(doc, reg)
         if problems:
             raise Refused("; ".join(problems))
@@ -404,13 +404,69 @@ def apply(db, clean=False, release=None):
     return applied
 
 
-def require_upgrade_path(doc, reg):
+FENCE = "/run/lock/redimo-nexus-migrate.fence"
+ADMIN = ("root", "mysql", "mariadb.sys", "")
+
+
+def application_accounts(db):
+    """Login accounts other than the administrator: the services and agents that may write."""
+    # JSON_VALUE renders a JSON true as 1 (the PUBLIC role has is_role 1), older records may hold 'true'
+    rows = db.rows("SELECT User, Host, IF(COALESCE(JSON_VALUE(Priv, '$.account_locked'), 'false') IN ('true', '1'), "
+                   "'true', 'false') FROM mysql.global_priv WHERE User NOT IN (%s) "
+                   "AND COALESCE(JSON_VALUE(Priv, '$.is_role'), 'false') NOT IN ('true', '1') ORDER BY 1, 2"
+                   % ",".join("'%s'" % a for a in ADMIN))
+    for user, host, _ in rows:
+        if not (re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", user) and re.fullmatch(r"[A-Za-z0-9_.%:-]{1,255}", host)):
+            raise Refused("unexpected account name")
+    return rows
+
+
+def fence(db):
+    """A fenced upgrade runs only while no application account can write: their logins are locked for its
+    duration and none of their sessions may still be open (the services were stopped). The locked accounts are
+    listed in FENCE until unfence() unlocks them, also after an interruption ('nexus_migrate.py unfence')."""
+    if os.path.exists(FENCE):
+        raise Refused("a previous fenced run left accounts locked: run unfence first")
+    if db.value("SELECT @@event_scheduler") == "ON" and db.value(
+            "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='%s'" % SCHEMA) != "0":
+        raise Refused("scheduled events of the schema may write: stop the event scheduler first")
+    accounts = [(u, h) for u, h, locked in application_accounts(db) if locked != "true"]
+    with open(FENCE, "x", encoding="ascii") as out:
+        json.dump(accounts, out)
+    for user, host in accounts:
+        db.run("ALTER USER '%s'@'%s' ACCOUNT LOCK" % (user, host))
+    users = {u for u, _, _ in application_accounts(db)}
+    sessions = [r for r in db.rows("SELECT USER FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID()")
+                if r and r[0] in users]
+    if sessions:
+        unfence(db)
+        raise Refused("%d sessions of application accounts are still open: stop the services before a fenced "
+                      "upgrade" % len(sessions))
+    return accounts
+
+
+def unfence(db):
+    if not os.path.exists(FENCE):
+        return []
+    with open(FENCE, encoding="ascii") as f:
+        accounts = json.load(f)
+    known = {(u, h) for u, h, _ in application_accounts(db)}
+    for user, host in accounts:
+        if (user, host) in known:
+            db.run("ALTER USER '%s'@'%s' ACCOUNT UNLOCK" % (user, host))
+    os.unlink(FENCE)
+    return accounts
+
+
+def require_upgrade_path(doc, reg, fenced=False):
+    if fenced:
+        return  # the caller stopped the writers and fence() locked their accounts
     for unit in doc["units"]:
         if unit["id"] not in reg and unit.get("requires_fenced_upgrade"):
             raise Refused("unit %s requires a separately approved fenced upgrade; existing writers must be stopped before installing its contract" % unit["id"])
 
 
-def adopt(db, installed, release=None):
+def adopt(db, installed, release=None, fenced=False):
     """An installation made before the register existed. A unit is adopted only when the installed
     release carries the same bytes; a rerunnable unit with other bytes is applied again; anything
     else needs a reviewed migration and stops here."""
@@ -421,7 +477,7 @@ def adopt(db, installed, release=None):
         raise Refused("no installation to adopt")
     if db.register_exists() and register(db):
         raise Refused("the installation already has a register")
-    require_upgrade_path(doc, {})
+    require_upgrade_path(doc, {}, fenced)
     now = time.time()
     result = {"adopted": [], "applied": [], "skipped": []}
     plan = []
@@ -437,6 +493,9 @@ def adopt(db, installed, release=None):
             raise Refused("unit %s has no execution record and cannot be safely replayed" % unit["id"])
         elif same:
             plan.append((unit, "adopted"))
+        elif fenced and unit.get("requires_fenced_upgrade"):
+            # the writers are stopped and locked out (fence()), which is what installing this contract requires
+            plan.append((unit, "apply"))
         elif unit.get("rerunnable") or unit["kind"] == "expand":
             plan.append((unit, "apply"))
         else:
@@ -536,9 +595,12 @@ def take_lock():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes"))
+    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes", "unfence"))
     parser.add_argument("--socket")
     parser.add_argument("--clean", action="store_true")
+    parser.add_argument("--fenced", action="store_true",
+                        help="apply or adopt units that need a fenced upgrade: locks the application accounts for the "
+                             "run and refuses while any of their sessions is open (stop the services first)")
     parser.add_argument("--release")
     parser.add_argument("--installed")
     parser.add_argument("--previous")
@@ -572,13 +634,22 @@ def main(argv=None):
             return 0 if not missing else 1
         lock = take_lock()
         try:
-            if args.command == "apply":
-                done = apply(db, args.clean, args.release)
-                print("applied %d units%s" % (len(done), (": " + " ".join(done)) if done else ""))
-            else:
-                if not args.installed:
-                    parser.error("--installed is required")
-                print(json.dumps(adopt(db, args.installed, args.release), sort_keys=True))
+            if args.command == "unfence":
+                print("unlocked %d accounts" % len(unfence(db)))
+                return 0
+            if args.command == "adopt" and not args.installed:
+                parser.error("--installed is required")
+            if args.fenced:
+                fence(db)
+            try:
+                if args.command == "apply":
+                    done = apply(db, args.clean, args.release, args.fenced)
+                    print("applied %d units%s" % (len(done), (": " + " ".join(done)) if done else ""))
+                else:
+                    print(json.dumps(adopt(db, args.installed, args.release, args.fenced), sort_keys=True))
+            finally:
+                if args.fenced:
+                    unfence(db)
         finally:
             os.close(lock)
         return 0

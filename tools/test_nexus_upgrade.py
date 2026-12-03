@@ -55,7 +55,10 @@ class ReleaseClass(unittest.TestCase):
         self.assertEqual(release_class(SUMS, changed(**{"fixture.sql": B}), UNITS, UNITS)["class"], 2)
 
     def test_release_before_the_runner_is_class_3(self):
-        self.assertEqual(release_class(SUMS, SUMS, None, UNITS)["class"], 3)
+        v = release_class(SUMS, SUMS, None, UNITS + [unit("0002", "clean_only"), unit("0003")])
+        self.assertEqual((v["class"], v["refused"]), (3, []))  # its baseline was installed: adopted, not new
+        self.assertNotIn("new clean_only unit 0002 (u0002.sql)", v["reasons"])
+        self.assertIn("new expand unit 0003 (u0003.sql)", v["reasons"])
 
     def test_changed_or_missing_unit_is_refused(self):
         edited = [dict(UNITS[0], sha256=B)]

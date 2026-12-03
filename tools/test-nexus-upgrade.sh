@@ -3,7 +3,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # foundation/nexus_upgrade.py on a simulated node (root, no systemd, no network): systemctl and the service are
 # stand-ins (tools/nexus_upgrade_fixture.py), the releases are real copies of foundation/ with small edits.
-# Checks: class 1 there and back, a failing class 1 switches back, class 2 and 3 are refused before any change,
+# Checks: class 1 there and back, a failing class 1 switches back, class 2 without a database fails before any
+# database change, changed system files stay refused (classes 2 and 3 with MariaDB: tools/test-nexus-upgrade-db.sh),
 # an interrupted upgrade is recovered, the same release twice changes nothing, the tool deploys from the unpacked
 # archive onto a release that does not have it yet, a held lock refuses.
 #   bash tools/test-nexus-upgrade.sh [FOUNDATION_DIR]      (run inside a container started with --init)
@@ -74,9 +75,9 @@ up "$W/opt/current" apply --archive "$W/C.zip" --approve-manifest "$RC"
 up "$W/opt/current" plan --archive "$W/D.zip" --approve-manifest "$RD"
 [[ $(j 'locals()["class"]') = 2 && $(j 'reasons[0]') = *"new expand unit"* ]] && ok "plan B->D: a new expand unit is class 2" || bad "plan class 2: $out"
 up "$W/opt/current" apply --archive "$W/D.zip" --approve-manifest "$RD"
-[[ $RC_UP = 1 && $(j 'result') = refused && $(cur) = "$RB" && ! -e "$W/opt/releases/$RD" ]] && ok "class 2 is refused by this tool version before any change" || bad "class 2 apply: $out"
-up "$W/opt/current" apply --archive "$W/E.zip" --approve-manifest "$RE"
-[[ $RC_UP = 1 && $(j 'locals()["class"]') = 3 && $(j 'reasons[0]') = *redimo-nexus.service* && $(cur) = "$RB" ]] && ok "a changed service unit is class 3 and refused" || bad "class 3: $out"
+[[ $RC_UP = 2 && $(j 'result') = failed_rolled_back && $(j '[s["step"] for s in steps if s["step"] == "restore"]') = '[]' && $(cur) = "$RB" && $(served) = "$RB" && ! -e "$W/state/upgrade-pending.json" ]] && ok "class 2 without a database fails before any database change, restores nothing and B runs again (database path: test-nexus-upgrade-db.sh)" || bad "class 2 apply: $out"
+up "$W/opt/current" apply --archive "$W/E.zip" --approve-manifest "$RE" --fenced
+[[ $RC_UP = 1 && $(j 'locals()["class"]') = 3 && $(j 'reasons[0]') = *redimo-nexus.service* && $(j 'steps[-1]["detail"]') = *"installation step"* && $(cur) = "$RB" ]] && ok "a changed service unit is class 3 and refused even with --fenced" || bad "class 3: $out"
 # an upgrade B->C interrupted after the switch: the journal is written, current points to C, C runs
 printf '{"prev": "%s", "new": "%s", "class": 1, "services": ["redimo-nexus.service"]}' "$RB" "$RC" > "$W/state/upgrade-pending.json"
 ln -sfn "$W/opt/releases/$RC" "$W/opt/current.tmp" && mv -T "$W/opt/current.tmp" "$W/opt/current"; "$W/ctl" restart redimo-nexus.service

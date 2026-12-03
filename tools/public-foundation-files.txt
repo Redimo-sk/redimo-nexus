@@ -179,6 +179,7 @@ navigation-focus.css
 nexus-browser-login.sh
 nexus-pripojit
 nexus.py
+nexus_backup.py
 nexus_migrate.py
 nexus_upgrade.py
 notifications.css

@@ -8,8 +8,16 @@ that manifest and every file it names. The starting point is the release that ru
 the change comes from the two manifests (release_class, a pure function the operator's build calls too):
   1  no new schema unit and no changed .sql, .service, .timer or .socket file: stage, switch, restart, health;
      on a failure switch back and verify the previous release (no database backup is needed);
-  2  only expand units: backup, runner, switch, health; on a failure restore and switch back;
-  3  fenced units, contract units or changed system files: refused without --fenced and stopped writers.
+  2  only expand units: stop the Nexus services, backup and verify it, runner, switch, start, health; on a failure
+     restore the backup (only when the runner had started) and switch back;
+  3  fenced units, contract units or an installation from before the runner: as class 2, but only with --fenced
+     (the runner locks the application accounts and refuses while any of their sessions is open). Changed system
+     files (.service, .timer, .socket and the files setup-ubuntu.sh installs) need the installation step and stay
+     refused.
+Classes 2 and 3 use nexus_backup.py and nexus_migrate.py of the new release. Every step of them is written to
+STATE/upgrade-pending.json before it runs, so recover knows whether the database changed and restores the backup
+only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
+writes made after the upgrade leave the running database (the replaced data directory is kept aside).
 The tool runs as root from an installed release or straight from the unpacked archive of the new release: it uses
 only the standard library and the archive it deploys, nothing of the installed release. One JSON document goes to
 stdout and is appended to STATE/releases.jsonl. Exit status: 0 done, planned or unchanged; 1 refused (nothing
@@ -42,7 +50,8 @@ MAIN = "redimo-nexus.service"
 # Installed outside the release directory by setup-ubuntu.sh; a change needs that installation step, not a switch.
 SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
 SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
-SUPPORTED = (1,)  # classes this version of the tool applies; 2 and 3 follow with the backup path
+DB_TOOLS = ("nexus_backup.py", "nexus_migrate.py")  # classes 2 and 3 run these from the new release
+CHANGED_DB = ("migrating", "switching")  # journal phases after which a failure restores the backup
 
 
 class Refused(RuntimeError):
@@ -104,6 +113,8 @@ def release_class(old_sums, new_sums, old_units, new_units):
         cls = 3
         reasons.append("the previous release has no unit manifest: the installation is adopted on the fenced path")
     for unit in added:
+        if old_units is None and unit.get("kind") in ("baseline", "clean_only"):
+            continue  # the installation was made from them; the runner adopts it (nexus_migrate.py adopt)
         if unit.get("kind") == "baseline":
             refused.append("new baseline unit %s runs only on a clean installation" % unit["id"])
         elif unit.get("requires_fenced_upgrade"):
@@ -127,6 +138,11 @@ def release_class(old_sums, new_sums, old_units, new_units):
     elif cls == 1:
         reasons.append("%d files changed, none of them schema or system files" % len(changed))
     return {"class": cls, "reasons": reasons, "refused": refused}
+
+
+def system_changes(old_sums, new_sums):
+    return sorted(n for n in set(old_sums) | set(new_sums) if old_sums.get(n) != new_sums.get(n)
+                  and (n.endswith(SYSTEM_SUFFIXES) or n in SYSTEM_FILES))
 
 
 # ---------------------------------------------------------------- releases on disk
@@ -210,6 +226,9 @@ class Node:
         self.port = args.port
         self.lock = args.lock
         self.wait = args.health_seconds
+        self.socket = args.socket
+        self.db_unit = args.db_unit
+        self.backups = args.backups
 
     # releases -------------------------------------------------------
     def current(self):
@@ -270,6 +289,47 @@ class Node:
     def restart(self, services):
         for name in services:
             self.systemctl("restart", name)
+
+    def stop(self, services):
+        for name in reversed(services):
+            self.systemctl("stop", name)
+
+    def start(self, services):
+        for name in services:
+            self.systemctl("start", name)
+
+    # database tools of a release (classes 2 and 3) -------------------
+    def tool(self, rev, name, *args):
+        """Runs nexus_backup.py or nexus_migrate.py of an installed, verified release; returns (code, last line)."""
+        require(name in DB_TOOLS, "unknown tool")
+        script = self.base / "releases" / rev / name
+        require(script.is_file(), "release %s carries no %s" % (rev[:12], name))
+        done = subprocess.run([sys.executable, "-I", "-B", str(script), *args], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=6 * 3600, check=False)
+        lines = (done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")).strip().splitlines()
+        return done.returncode, lines[-1] if lines else ""
+
+    def backup_tool(self, rev, command, *args):
+        code, line = self.tool(rev, "nexus_backup.py", command, *args, "--root", self.backups, "--socket",
+                               self.socket, "--systemctl", self.ctl, "--unit", self.db_unit)
+        try:
+            out = json.loads(line)
+        except ValueError:
+            raise Failed("nexus_backup.py %s: %s" % (command, line[:300])) from None
+        checks = (out.get("check") or out).get("checks") or {}
+        differ = sorted(name for name, check in checks.items() if not check.get("ok"))
+        require(code == 0 and out.get("result") != "refused", "nexus_backup.py %s: %s"
+                % (command, out.get("error") or ("checks differ: " + ", ".join(differ) if differ else None)
+                   or out.get("result") or code), Failed)
+        return out
+
+    def runner(self, rev, *args):
+        code, line = self.tool(rev, "nexus_migrate.py", *args, "--socket", self.socket)
+        require(code == 0, "nexus_migrate.py %s: %s" % (args[0], line[:300]), Failed)
+        return line
+
+    def db_state(self, rev):
+        return json.loads(self.runner(rev, "status"))["state"]
 
     def health(self, rev, services):
         """The running process serves this release (/source) and its owner boundary answers (403 on /state,
@@ -389,6 +449,95 @@ def apply_class1(node, report, prev, new, files):
     return "ok"
 
 
+def write_journal(node, pending):
+    atomic(node.state / "upgrade-pending.json", json.dumps(pending, sort_keys=True).encode("ascii"))
+
+
+def apply_db(node, report, prev, new, files, cls, fenced):
+    """Classes 2 and 3: the services stop, a verified backup is taken, the runner of the new release applies (or
+    adopts) the units, the new release starts. A failure after the runner started restores the backup."""
+    node.stage(files, new)
+    report.step("stage", new)
+    for name in DB_TOOLS:
+        require((node.base / "releases" / new / name).is_file(), "the new release carries no " + name)
+    services = node.services()
+    pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
+               "backup_id": None, "fenced": fenced}
+    write_journal(node, pending)
+    try:
+        node.stop(services)
+        report.step("stop", services)
+        state = node.db_state(new)
+        report.step("database", state)
+        require(state in ("ok", "upgrade_pending", "unregistered"), "database state %s: nothing is applied" % state,
+                Failed)
+        require(state != "unregistered" or fenced, "an installation without a register is adopted only on the "
+                "fenced path", Failed)
+        made = node.backup_tool(new, "backup", "--release", prev)
+        pending.update(phase="backed_up", backup_id=made["id"])
+        write_journal(node, pending)
+        report.doc["backup_id"] = made["id"]
+        checked = node.backup_tool(new, "verify", "--id", made["id"])
+        require(checked["result"] == "ok", "backup %s failed its verification" % made["id"], Failed)
+        report.step("backup", {"id": made["id"], "quiescent": made["quiescent"], "verified": True})
+        pending["phase"] = "migrating"
+        write_journal(node, pending)
+        fence = ["--fenced"] if fenced else []
+        if state == "unregistered":
+            line = node.runner(new, "adopt", "--installed", str(node.base / "releases" / prev), "--release", new,
+                               *fence)
+        else:
+            line = node.runner(new, "apply", "--release", new, *fence)
+        report.step("migrate", line[:500])
+        require(node.db_state(new) == "ok", "the runner left the database short of the new release", Failed)
+        pending["phase"] = "switching"
+        write_journal(node, pending)
+        node.point(new)
+        report.step("switch", new)
+        node.start(services)
+        report.step("start", services)
+        report.doc["health"] = node.health(new, services)
+        report.step("health", new)
+    except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        report.step("failed", str(exc))
+        ok = return_to(node, report, pending)
+        if ok:
+            (node.state / "upgrade-pending.json").unlink()
+            atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+        return "failed_rolled_back" if ok else "failed"
+    atomic(node.state / "revision", (new + "\n").encode("ascii"))
+    (node.state / "upgrade-pending.json").unlink()
+    sync_dir(node.state)
+    return "ok"
+
+
+def return_to(node, report, pending):
+    """Brings the node back to pending["prev"] with the database it had then: the services stop, the backup is
+    restored when the journal says the database may have changed, the fence is lifted, prev starts and is verified.
+    The tools come from pending["new"], the release the journal was written for. True when prev passed health."""
+    try:
+        node.stop(pending["services"])
+        if pending["phase"] in CHANGED_DB:
+            require(pending.get("backup_id"), "no backup recorded for a changed database", Failed)
+            out = node.backup_tool(pending["new"], "restore", "--id", pending["backup_id"], "--server", "systemd")
+            require(out.get("check", {}).get("result") == "ok", "the restored database differs from backup %s"
+                    % pending["backup_id"], Failed)
+            report.step("restore", {"id": pending["backup_id"], "kept_aside": out.get("kept_aside")})
+            if pending.get("fenced"):
+                report.step("unfence", node.runner(pending["new"], "unfence"))
+        node.point(pending["prev"])
+        report.step("switch", pending["prev"])
+        node.start(pending["services"])
+        report.step("start", pending["services"])
+        report.doc["health"] = node.health(pending["prev"], pending["services"])
+        report.step("health", pending["prev"])
+        report.doc["rolled_back"] = True
+        return True
+    except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        report.step("rollback_failed", str(exc))
+        return False
+
+
 def last_receipt(node):
     path = node.state / "releases.jsonl"
     if not path.is_file():
@@ -419,7 +568,8 @@ def run(args, report):
             files, new = read_archive(args.archive)
             report.doc["new"] = new
             require(new == args.approve_manifest, "the archive carries release %s, not the approved one" % new[:12])
-            verdict = release_class(old_entries, parse_sums(files["SHA256SUMS"]),
+            new_entries = parse_sums(files["SHA256SUMS"])
+            verdict = release_class(old_entries, new_entries,
                                     units_of(node.base / "releases" / prev), units_of(files) or [])
             report.doc.update({"class": verdict["class"], "reasons": verdict["reasons"], "refused": verdict["refused"]})
             report.step("classify", verdict["class"])
@@ -431,20 +581,31 @@ def run(args, report):
                 report.doc["health"] = node.health(prev, node.services())
                 report.step("health", prev)
                 return "unchanged"
-            require(verdict["class"] in SUPPORTED, "class %d needs the backup path of a later tool version"
-                    % verdict["class"])
-            return apply_class1(node, report, prev, new, files)
+            if verdict["class"] == 1:
+                return apply_class1(node, report, prev, new, files)
+            system = system_changes(old_entries, new_entries)
+            require(not system, "system files changed (%s): they need the installation step of setup-ubuntu.sh"
+                    % ", ".join(system))
+            require(verdict["class"] == 2 or args.fenced, "class 3 runs only with --fenced: the writers are stopped "
+                    "and the application accounts locked for the runner")
+            return apply_db(node, report, prev, new, files, verdict["class"], verdict["class"] == 3)
         if args.mode == "recover":
             require(journal.exists(), "no interrupted upgrade")
             pending = json.loads(journal.read_text(encoding="ascii"))
-            report.doc.update({"new": pending["new"], "class": pending["class"]})
+            report.doc.update({"new": pending["new"], "class": pending["class"],
+                               "backup_id": pending.get("backup_id")})
             require(args.approve_manifest == pending["prev"], "recover returns to %s: approve that release"
                     % pending["prev"][:12])
             require(prev in (pending["prev"], pending["new"]), "current release is neither side of the pending upgrade")
-            require(pending["class"] == 1, "class %d recovery needs the backup path" % pending["class"])
             check_release(node.base / "releases" / pending["prev"], pending["prev"])
             report.doc["prev"] = pending["new"]
-            if not back_to(node, report, pending["prev"], pending["services"]):
+            if pending["class"] == 1:
+                ok = back_to(node, report, pending["prev"], pending["services"])
+            else:
+                check_release(node.base / "releases" / pending["new"], pending["new"])
+                report.step("journal", pending["phase"])
+                ok = return_to(node, report, pending)
+            if not ok:
                 return "failed"
             journal.unlink()
             atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
@@ -455,8 +616,22 @@ def run(args, report):
         require(receipt is not None and receipt["new"] == prev, "the running release was not installed by this tool")
         require(args.approve_manifest == receipt["prev"], "rollback returns to %s: approve that release"
                 % receipt["prev"][:12])
-        require(receipt["class"] == 1, "class %d rollback needs the backup path" % receipt["class"])
         check_release(node.base / "releases" / receipt["prev"], receipt["prev"])
+        if receipt["class"] != 1:
+            require(args.restore_backup, "class %d rollback restores backup %s taken before that upgrade: writes made "
+                    "since leave the running database (kept aside); confirm with --restore-backup"
+                    % (receipt["class"], receipt.get("backup_id")))
+            require(receipt.get("backup_id"), "the upgrade recorded no backup")
+            report.doc.update({"new": receipt["prev"], "class": receipt["class"], "backup_id": receipt["backup_id"]})
+            # the journal is written as for an upgrade that changed the database: recover finishes the return
+            pending = {"prev": receipt["prev"], "new": prev, "class": receipt["class"], "services": node.services(),
+                       "phase": "migrating", "backup_id": receipt["backup_id"], "fenced": receipt["class"] == 3}
+            write_journal(node, pending)
+            if not return_to(node, report, pending):
+                return "failed"
+            journal.unlink()
+            atomic(node.state / "revision", (receipt["prev"] + "\n").encode("ascii"))
+            return "ok"
         report.doc.update({"new": receipt["prev"], "class": 1})
         services = node.services()
         atomic(journal, json.dumps({"prev": prev, "new": receipt["prev"], "class": 1, "services": services}).encode("ascii"))
@@ -478,7 +653,11 @@ def main(argv=None):
     parser.add_argument("mode", choices=("plan", "apply", "rollback", "recover"))
     parser.add_argument("--archive", type=Path, help="release ZIP (plan, apply)")
     parser.add_argument("--approve-manifest", required=True, help="SHA-256 of the target release's SHA256SUMS")
-    parser.add_argument("--fenced", action="store_true", help="class 3: writers are stopped (later tool version)")
+    parser.add_argument("--fenced", action="store_true",
+                        help="class 3: the runner locks the application accounts and refuses while any of their "
+                             "sessions is open (the tool stops the Nexus services; stop other writers first)")
+    parser.add_argument("--restore-backup", action="store_true",
+                        help="rollback of class 2 or 3: restore the backup taken before that upgrade")
     parser.add_argument("--owner-session", action="store_true",
                         help="public installations: require the original installation owner through sudo")
     parser.add_argument("--base", default="/opt/redimo-nexus")
@@ -487,6 +666,9 @@ def main(argv=None):
     parser.add_argument("--systemctl", default="/usr/bin/systemctl")
     parser.add_argument("--port", type=int, default=18745)
     parser.add_argument("--health-seconds", type=float, default=30.0)
+    parser.add_argument("--socket", default="/run/mysqld/mysqld.sock", help="database socket (classes 2 and 3)")
+    parser.add_argument("--db-unit", default="mariadb.service", help="database service restarted by a restore")
+    parser.add_argument("--backups", default="/var/backups/redimo-nexus", help="backup root of nexus_backup.py")
     args = parser.parse_args(argv)
     report = Report(args.mode)
     os.umask(0o022)
@@ -499,7 +681,7 @@ def main(argv=None):
         report.step("refused", str(exc))
         report.finish("refused", node)
         return 1
-    except (Failed, OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+    except (Failed, OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         report.step("failed", str(exc))
         report.finish("failed", node)
         return 3
