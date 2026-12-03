@@ -634,8 +634,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     for(let i=0;i<keys.length;i++){
       await provider.focus();await provider.press(i?'ArrowDown':'Home');
       const key=keys[i];assert.equal(await provider.inputValue(),key);
-      assert.equal(await mode.inputValue(),key==='claude'?'claude_manager_terminal':'');
-      if(key==='claude')await mode.selectOption('');
+      assert.equal(await mode.inputValue(),key==='claude'?'claude_manager_terminal':key==='codex'?'subscription':'');
+      if(key==='claude' || key==='codex')await mode.selectOption('');
       assert(!/API má vlastnú fakturáciu|0,10 USD/.test(await account.innerText()));
       await provider.press('Tab');assert(await mode.evaluate(el=>document.activeElement===el));
       const methods=catalogue[key].methods;

@@ -50,7 +50,7 @@ function showOnboarding(parent,chat,providerKey) {
       for(const [id,method] of entries)vendorText(group,'option',method,'label').value=id;
     }
     modeLabel.hidden=!methods.size;
-    mode.value=methods.has(previous)?previous:defaultMethod?.id || '';
+    mode.value=methods.has(previous)?previous:defaultMethod?.id || (providerKey==='codex' && methods.has('subscription')?'subscription':'');
   }
   const help = add(panel,'div');
   const controls = add(panel,'div'), results = add(panel,'div');
@@ -399,7 +399,6 @@ function showOnboarding(parent,chat,providerKey) {
       if(method.model_example)model.placeholder=method.model_example;
       if(method.guide_sk)vendorText(controls,'p',method,'guide');
       add(controls,'p',method.billing==='subscription'?'Kľúč používa členský plán. Overenie modelu a vypracovanie plánu môžu čerpať jeho limit.':'API má vlastnú fakturáciu. Overenie modelu a vypracovanie plánu môžu spotrebovať kredit. Po reštarte služby treba účet znovu pripojiť.');
-      if(name==='claude')add(controls,'p','Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.');
       action(actions,method.billing==='subscription'?'Pripojiť členský kľúč a overiť model':'Súhlasím s použitím API a pripájam účet',async()=>{
         const credential=key.value; key.value='';
         await call({action:'connect',api_consent:true,...selected,credential,model:model.value.trim()});

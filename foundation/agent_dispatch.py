@@ -18,12 +18,13 @@ import manager_bootstrap
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
 from provider_observations import collect
+from l0_catalog import retired_api
 
 DURATIONS = {300: "five_hour", 1440: "daily", 10080: "weekly"}
 # Each listed native connect/finish requires a model reply to the authorized test prompt.
 # A login, API model list or an unknown future billing route gives no inference evidence.
 PROBED_API_METHODS = {
-    "codex":"openai_api", "claude":"anthropic_api", "meta":"meta_api", "kimi":"moonshot_api",
+    "meta":"meta_api", "kimi":"moonshot_api",
     "deepseek":"deepseek_headless_api", "mistral":"mistral_agents_api", "groq":"groq_mcp_api",
     "cerebras":"cerebras_sdk_api", "qwen":"qwen_cloud_intl_standard", "grok":"xai_api"
 }
@@ -278,6 +279,8 @@ class AgentDispatch:
                 return  # At most one bounded native observation per tick.
 
     def require(self,thread_id,provider,mode,method,ready,expected=None,*,own_request_id=None):
+        if retired_api(provider, mode, method):
+            raise SetupConflict("unsupported_mode")
         session = self.sessions.get(provider)
         if not session or not session.confirmed_action or (session.mode,session.method)!=(mode,method):
             raise SetupConflict("agent_readiness_required")

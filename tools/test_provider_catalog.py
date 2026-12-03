@@ -13,13 +13,14 @@ from urllib.parse import urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
 from maria_owner import OwnerStore
 from onboarding import Onboarding
-from owner_setup import OwnerSetup
+from owner_setup import OwnerSetup, SetupConflict
+from agent_dispatch import Session
 
 
 def main():
     owner = OwnerStore(sys.argv[1])
     service, setup = Onboarding(owner), OwnerSetup(owner)
-    with patch("codex_adapter.available",return_value=False), patch("claude_native.available",return_value=False):
+    with patch("codex_adapter.available",return_value=False), patch("claude_native.installed",return_value=False):
         slots = owner.state()["l0_providers"]
         assert {slot["provider_key"] for slot in slots} == {
             "codex","claude","qwen","grok","meta","mistral","deepseek","kimi","groq","cerebras"}
@@ -37,7 +38,7 @@ def main():
                     try:
                         service.invoke(request)
                     except ValueError as exc:
-                        assert str(exc) == "official_application_unavailable"
+                        assert str(exc) in ("official_application_unavailable", "unsupported_mode", "only_fixed_migration_brief_supported")
                     else:
                         raise AssertionError((name,mode,action))
         assert not service.status()["attempts"]
@@ -81,22 +82,43 @@ def main():
         assert service.invoke({"provider":"qwen","action":"prepare","install_consent":True})["prepare_state"]=="pending"
         install.assert_called_once_with("qwen")
 
-    # A running Console session cannot stand in for the owner's personal Claude terminal.
-    with patch('claude_native.available',return_value=True), patch('claude_native.ready',return_value=True), \
-            patch('claude_native.finish') as connect, patch('claude_native.plan') as plan:
-        assert service.invoke(dict(provider='claude', action='status', mode='api',
-                                   access_method='anthropic_api'))['ready']
-        for mode in ('subscription','api'):
-            for action in ('status','login','connect','assign'):
+    # Even a ready legacy official API client cannot become a new Nexus manager.
+    with ExitStack() as stack:
+        stack.enter_context(patch("claude_native.installed", return_value=True))
+        stack.enter_context(patch("codex_adapter.available", return_value=True))
+        blocked = [stack.enter_context(patch(target, side_effect=AssertionError(target))) for target in
+                   ("claude_native.ready", "claude_native.finish", "claude_native.plan",
+                    "codex_adapter.connect_api", "codex_adapter.plan", "provider_prepare.request_install")]
+        for provider, removed in (("codex", "openai_api"), ("claude", "anthropic_api")):
+            slot = service.invoke(dict(provider=provider, action="access"))
+            assert removed not in [method["id"] for method in slot["access"]["methods"]]
+            assert "api" not in slot["modes"] and not slot.get("console_url")
+            generation = str(uuid.uuid4())
+            session = Session("api", removed, generation, True)
+            session.confirmed_action = True
+            service.dispatch.sessions[provider] = session
+            try:
+                service.dispatch.require(1, provider, "api", removed, lambda *args: True, expected=generation)
+            except SetupConflict as exc:
+                assert str(exc) == "unsupported_mode"
+            else:
+                raise AssertionError("Retired healthy seat admitted new work")
+            assert service.ready(provider, "api", removed) is False
+            request = dict(provider=provider, mode="api", access_method=removed)
+            assert not service.invoke(dict(request, action="status"))["ready"]
+            for payload in [dict(request, action=action) for action in ("login", "finish", "assign")] + [
+                    dict(request, action="connect", credential="fixture", model="fixture", api_consent=True),
+                    dict(provider=provider, action="prepare", access_method=removed, install_consent=True),
+                    dict(provider=provider, action="connect", mode="api", api_consent=True),
+                    dict(request, action="connect", mode="subscription", api_consent=True)]:
                 try:
-                    service.invoke(dict(provider='claude',mode=mode,action=action,access_method='claude_personal',
-                                        api_consent=True,send_brief=True,request_id=str(uuid.uuid4())))
+                    service.invoke(payload)
                 except ValueError as exc:
-                    assert str(exc) in ('unsupported_mode','select_access_method'), str(exc)
+                    assert str(exc) == "unsupported_mode", str(exc)
                 else:
-                    raise AssertionError((mode,action,'Personal method inherited Console session'))
-        connect.assert_not_called()
-        plan.assert_not_called()
+                    raise AssertionError((provider, payload["action"]))
+        for adapter in blocked:
+            adapter.assert_not_called()
 
     # Two Kimi membership methods share a billing type but never share account state.
     with ExitStack() as stack:

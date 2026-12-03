@@ -43,15 +43,18 @@ def access_catalogue():
     return release["providers"]
 
 
+def retired_api(provider, mode, method=None):
+    removed = {"codex": "openai_api", "claude": "anthropic_api"}
+    return provider in removed and (mode == "api" or method == removed[provider])
+
+
 def application(name, method=None):
     detail = METHOD_APPS.get(method)
     if detail and detail[0] == name and name in API_APPS:
         return detail[3], API_APPS[name].available(), ["api"]
     if name == "codex":
-        return "OpenAI Codex", codex_adapter.available(), ["subscription", "api"]
+        return "OpenAI Codex", codex_adapter.available(), ["subscription"]
     if name == "claude":
-        if claude_native.available():
-            return "Claude Code", True, ["api"]
         return "Claude Code", claude_native.installed(), []
     if name == "kimi":
         return "Kimi Code CLI", kimi_native.available(), ["subscription", "api"]
@@ -82,16 +85,13 @@ def catalogue(cur, key=None):
         modes = [mode for mode in modes if mode != "subscription" or row["subscription_mode"]]
         provider = row["provider_key"]
         access = dict(access_catalogue().get(provider, {}))
+        if provider in ("codex", "claude"):
+            row["console_url"] = None
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)
             if method["flow"] in ("hosted_app", "hosted_service") and method["nexus_mode"] is None:
                 method.update(application=None, app_installed=False, prepare_allowed=False,
-                              prepare_state="unavailable", install_flag=None)
-                methods.append(method)
-                continue
-            if provider == "claude" and method["id"] == "anthropic_api" and installed and "api" not in modes:
-                method.update(application=name, app_installed=False, prepare_allowed=False,
                               prepare_state="unavailable", install_flag=None)
                 methods.append(method)
                 continue

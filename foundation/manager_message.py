@@ -10,6 +10,7 @@ import agent_readiness
 import codex_adapter
 import manager_bootstrap
 import risk_consent
+from l0_catalog import retired_api
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
 
@@ -22,7 +23,7 @@ def _review(cur, thread, message):
     cur.execute("SELECT * FROM owner_manager_export_candidate WHERE thread=%s AND message=%s FOR UPDATE",
                 (thread, message))
     row = cur.fetchone()
-    if not row:
+    if not row or retired_api(row["provider"], row["mode"], row["method"]):
         return None
     reviewed = dict(row, deadline=row["deadline"].isoformat())
     binding = json.dumps(reviewed, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
