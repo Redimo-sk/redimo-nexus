@@ -638,10 +638,12 @@ BEGIN
    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='invalid_request';
  END IF;
  -- The message lock comes before the first plain read: a repeat that waited for it then reads a
- -- snapshot that already holds the earlier request. Without a message, the unique task key
- -- serialises repeats.
+ -- snapshot that already holds the earlier request. Without a message the thread row is that
+ -- lock: concurrent inserts of one unique task key could otherwise deadlock.
  IF msg IS NOT NULL THEN
    SELECT m.body INTO body_text FROM owner_message m WHERE m.id=msg AND m.thread_id=scope_id FOR UPDATE;
+ ELSE
+   SELECT COUNT(*) INTO found_thread FROM owner_thread WHERE id=scope_id FOR UPDATE;
  END IF;
  SELECT t.id INTO found_thread FROM owner_console_threads t WHERE t.id=scope_id;
  IF found_thread IS NULL OR (msg IS NOT NULL AND body_text IS NULL) THEN
