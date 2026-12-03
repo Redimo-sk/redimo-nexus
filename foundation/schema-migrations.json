@@ -179,6 +179,14 @@
    "sha256": "0c2934070354e6301bb3c7856cba8c7a889894a31510929b93cba75b1c176563",
    "rollback": "Stop the optional local peer worker and revoke its recovery role. Existing lease epochs and uncertain outcomes remain fenced.",
    "rerunnable": true
+  },
+  {
+   "id": "0029",
+   "file": "l0-decisions.sql",
+   "kind": "contract",
+   "sha256": "bddf5e799b55da971910972102c5e6616561b419ba4a98b9c8520e98f82f5515",
+   "rollback": "Retain decision versions, votes, evidence and audit history. Earlier applications do not expose this ledger.",
+   "requires_fenced_upgrade": true
   }
  ]
 }

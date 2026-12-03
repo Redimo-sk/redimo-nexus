@@ -11,6 +11,7 @@ from first_device import FirstDevice
 from notifications import Notifications
 from chat_goal import ChatGoal, GoalSchemaUnavailable
 from owner_setup import OwnerSetup, SetupConflict, SetupSchemaUnavailable
+import l0_decisions
 import re
 import argparse
 from distribution_archive import installed_distribution
@@ -332,6 +333,16 @@ def main():
                     return self.respond(403,b"{}")
                 except DatabaseUnavailable:
                     return self.respond(503,b'{"error":"organization_unavailable"}')
+            if self.path == "/l0-decisions":
+                # Read-only list of L0+ proposals awaiting the owner. Decisions use owner_l0_decide.
+                if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                try:
+                    with store.cursor() as cur:
+                        require_active_owner(cur)
+                        pending=l0_decisions.owner_pending(cur)
+                    return self.respond(200,json.dumps(pending).encode())
+                except InactiveOwner:return self.respond(403,b"{}")
+                except DatabaseUnavailable:return self.respond(503,b'{"error":"decisions_unavailable"}')
             if self.path == "/owner-overview":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
                 try:
