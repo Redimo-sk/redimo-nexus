@@ -30,6 +30,7 @@ TABLES = {
     "instance_identity": ("T1", "installation", "identity of this installation"),
     "audit_log": ("T1", "audit_chain", "append-only audit chain of owner decisions, access and configuration"),
     "audit_head": ("T1", "audit_chain", "serialisation point of the audit chain"),
+    "audit_checkpoint": ("T1", "audit_chain", "verified checkpoints of the audit chain"),
     # people, organisation, access
     "person": ("T3", "while_active", "persons known to the installation"),
     "identity": ("T1", "while_active", "credentials of persons, agents, bots and devices; secrets only as vault references"),

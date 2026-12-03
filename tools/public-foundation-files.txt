@@ -57,6 +57,7 @@ approve-first-device.py
 attachment-readers.sql
 attachment_reader.py
 audit-chain.sql
+audit-maintenance.sql
 audit-triggers.sql
 bind-risk-owner.sh
 bootstrap-access.sql

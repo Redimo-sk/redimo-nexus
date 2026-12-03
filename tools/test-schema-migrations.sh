@@ -160,6 +160,13 @@ cq "UPDATE audit_log SET action='changed'" 2>/dev/null && bad "the console role 
 cq "CALL audit_append('console','fixture-owner',NULL,'access.denied','fixture','1',NULL,'denied',NULL,'192.0.2.7')" && ok "the console role records a denial through audit_append" || bad "console audit_append"
 v=$(q "CALL audit_verify()")
 [[ $(cut -f2 <<<"$v") = 1 && $(cut -f5 <<<"$v") = 1 ]] && ok "audit_verify: chain and head intact ($(cut -f1 <<<"$v") rows)" || bad "audit_verify: $v"
+i1=$(q "CALL audit_verify_incremental()"); i2=$(q "CALL audit_verify_incremental()")
+[[ $(cut -f3 <<<"$i1") = 1 && $(cut -f5 <<<"$i1") = $(q "SELECT MAX(id) FROM audit_log") && $(cut -f2 <<<"$i2") = 0 ]] && ok "incremental verification records a checkpoint and then checks only new rows" || bad "incremental: $i1 / $i2"
+cq "CALL audit_verify_incremental()" >/dev/null && ok "the console health check may run the incremental verification" || bad "console incremental verify"
+q "SET timestamp = UNIX_TIMESTAMP() - 20*86400; CALL audit_append('gateway_lan','fixture-owner',NULL,'probe.old','fixture','2',NULL,'ok',NULL,'192.0.2.9'); SET timestamp = DEFAULT"
+cq "CALL audit_clear_client_ip()" 2>/dev/null && bad "the console role empties client_ip" || ok "the console role cannot run the client_ip retention"
+[[ $(q "CALL audit_clear_client_ip()") -ge 1 && $(q "SELECT COUNT(*) FROM audit_log WHERE client_ip='192.0.2.9'") = 0 && $(q "SELECT COUNT(*) FROM audit_log WHERE client_ip='192.0.2.7'") = 1 ]] && ok "client_ip older than 14 days is emptied, newer kept" || bad "client_ip retention"
+v=$(q "CALL audit_verify()"); [[ $(cut -f2 <<<"$v") = 1 ]] && ok "the chain stays valid after the retention (client_ip is outside the hash)" || bad "chain after retention: $v"
 out=$(python3 -I "$TOOLS/audit_chain_cross.py" "$SD" | tail -1)
 [[ $out = "RESULT AUDIT CHAIN PASS" ]] && ok "the SQL chain equals the reference algorithm of migration 0003 (13 synthetic rows, tampering found)" || bad "cross-check: $out"
 [[ $(q "SELECT CONCAT(COUNT(*), MAX(source)) FROM instance_identity") = 1installed ]] && ok "the instance identity is created with the schema" || bad "instance identity: $(q 'SELECT COUNT(*) FROM instance_identity')"

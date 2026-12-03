@@ -17,6 +17,7 @@ INSERT INTO data_class (table_name, column_name, class, retention_profile, purpo
   ('app_client', 'created_by', 'T3', 'while_active', 'identifies a person or an account', '0030'),
   ('attachment_reader_request', '', 'T1', 'while_active', 'requests to read attachments and their decisions', '0030'),
   ('attachment_reader_request', 'specification', 'T3', 'while_active', 'free text; may contain personal data', '0030'),
+  ('audit_checkpoint', '', 'T1', 'audit_chain', 'verified checkpoints of the audit chain', '0030'),
   ('audit_head', '', 'T1', 'audit_chain', 'serialisation point of the audit chain', '0030'),
   ('audit_log', '', 'T1', 'audit_chain', 'append-only audit chain of owner decisions, access and configuration', '0030'),
   ('audit_log', 'actor_ref', 'T3', 'audit_chain', 'identifies a person or an account', '0030'),

@@ -195,8 +195,16 @@
    "id": "0030",
    "file": "data-class.sql",
    "kind": "expand",
-   "sha256": "c6b8553ebf18275454abec347819e310f45274699b1527ae8787c3649b2023bd",
+   "sha256": "2bd2fbf7d54734debfd2f9096bbef2af49742030125473d6cb324dcbd4323bd4",
    "rollback": "an older release ignores data_class rows; nothing reads them at run time",
+   "rerunnable": true
+  },
+  {
+   "id": "0031",
+   "file": "audit-maintenance.sql",
+   "kind": "expand",
+   "sha256": "5d8a449aeeb89e94353e4f42eeda4ed4beda25286853bacc80a172126fd8609c",
+   "rollback": "an older release ignores audit_checkpoint and the maintenance procedures",
    "rerunnable": true
   }
  ]
