@@ -225,6 +225,13 @@ out=$(mig classes --socket "$SD") && ok "every column of every table has a data 
 q "CREATE TABLE probe_unclassified (id INT PRIMARY KEY, note TEXT) ENGINE=InnoDB"
 out=$(mig classes --socket "$SD"); [[ $? = 1 && $out = *"UNCLASSIFIED probe_unclassified.id"* ]] && ok "a table without a data class is reported and refused" || bad "unclassified table: $out"
 q "DROP TABLE probe_unclassified"
+# A unit after team-data-class.sql classifies its own new table in the cumulative register.
+q "CREATE TABLE probe_later (id INT PRIMARY KEY) ENGINE=InnoDB"
+out=$(python3 -I "$TOOLS/check_data_class_units.py" "$SD" "$NEW"); [[ $? = 1 && $out = *"table probe_later has no data class"* ]] && ok "a later table without its own classification is refused" || bad "later table without class: $out"
+q "INSERT INTO data_class (table_name, column_name, class, retention_profile, purpose, unit_id) VALUES ('probe_later', '', 'T1', 'installation', 'probe', '9999')"
+out=$(python3 -I "$TOOLS/check_data_class_units.py" "$SD" "$NEW") && [[ $out = *"1 classified by later units"* ]] && ok "a later unit may classify its own new table" || bad "later table with its own class: $out"
+q "DELETE FROM data_class WHERE table_name = 'probe_later'"
+q "DROP TABLE probe_later"
 [[ $(q "SELECT CONCAT(class, ' ', retention_profile) FROM data_class WHERE table_name='audit_log_ip' AND column_name='client_ip'") = "T3 ip_14d" ]] && ok "client_ip is personal data with the 14-day profile" || bad "client_ip class"
 [[ $(q "SELECT class FROM data_class WHERE table_name='identity' AND column_name='secret_ref'") = T4 ]] && ok "secret_ref is class T4 (vault reference only)" || bad "secret_ref class"
 [ "$fail" = 0 ] && echo "RESULT SCHEMA MIGRATIONS PASS" || echo "RESULT SCHEMA MIGRATIONS FAIL"
