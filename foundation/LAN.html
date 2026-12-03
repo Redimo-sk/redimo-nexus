@@ -40,7 +40,20 @@
     </svg>
   </div>
 </redimo-optics>
-<article id="obsah" class="nx-guide-article nx-reading" lang="sk"><h1><span class="rd-kristal">Otvor svoj Nexus</span></h1><p><span class="rd-text-underlay">Po dokončení inštalácie Ubuntu zobrazí spojovací údaj. Skopíruj celý riadok začínajúci https:// z konzoly svojho servera.</span></p><form action="/connect" method="post"><label for="lan-profile">Spojovací údaj zo servera</label> <input id="lan-profile" name="profile" type="text" required maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false"> <button class="rd-btn" type="submit">Otvoriť Nexus</button></form><p><a href="START.html">Návod pre PC, notebook a VM</a></p></article>
+<article id="obsah" class="nx-guide-article nx-reading" lang="sk"><h1><span class="rd-kristal">Pred vstupom do Nexusu</span></h1>
+<p><span class="rd-text-underlay">Prvý štart urob v oddelenom prostredí. Chyba Nexusu alebo agenta môže prepísať či vymazať tvoje údaje. Strata môže byť nevratná.</span></p><p><span class="rd-text-underlay">Pre VM vytvor nový virtuálny disk. Na PC použi prázdny disk, ktorý môžeš prepísať. Ostatné disky a sieťové priečinky odpoj. Začni s vymyslenými údajmi. Pred pripojením skutočných dát over obnovu súboru zo zálohy mimo dosahu Nexusu.</span></p>
+<details id="lan-entry">
+  <summary class="rd-btn">Pokračovať</summary>
+  <h2><span class="rd-kristal">Otvor svoj Nexus</span></h2>
+  <p>Na konzole Ubuntu skopíruj celý verejný spojovací údaj. Má tvar <code>https://IP:8443/#sha256=ODTLAČOK</code>. IP je súkromná IPv4 servera a ODTLAČOK má 64 šestnástkových znakov. Heslo do tohto poľa nezadávaj.</p>
+  <form action="/connect" method="post">
+    <label for="lan-profile">Spojovací údaj zo servera</label>
+    <input id="lan-profile" name="profile" type="text" required maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button class="rd-btn" type="submit">Otvoriť Nexus</button>
+  </form>
+</details>
+<p><a href="START.html">Návod pre PC, notebook a VM</a></p>
+</article>
 </main>
 <p id="status" role="status"></p>
 </div>

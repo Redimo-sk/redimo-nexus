@@ -139,6 +139,7 @@ kurzor-sklo-akcia.svg
 kurzor-sklo.svg
 l0_catalog.py
 lan-tls.conf
+lan-entry.template
 lan_tls.py
 lan_tls_setup.py
 lan_vpn_peer.py
