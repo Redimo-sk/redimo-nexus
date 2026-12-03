@@ -1,7 +1,7 @@
 /* Živá hudba Redimo
    Hudbu skladá návštevník: pohyb myši alebo prsta hrá melódiu na klavíri, kliknutie pridá rozklad akordu na gitare,
    skrolovanie hrá stúpajúce a klesajúce tóny. Keď zastane, hudba mu jeho melódiu potichu zopakuje a upokojí sa.
-   Základ je v štýle skladby „Tichá krajina“ (Arealis): mäkký klavír, teplé plochy, gitara, vietor a vtáky,
+   Základ je pokojná krajinná nálada: mäkký klavír, teplé plochy, gitara, vietor a vtáky,
    64 úderov za minútu, D dur s lydickým nádychom.
    Plochy, vietor a vtáky sú vždy vypočítané. Klavír môže znieť z nahratých tónov (banka MP3) a gitara je na výber: počítaná, alebo nahratá harfa či strumstick
    (každá z vlastnej banky MP3; ak sa banka nenačíta, gitara ostane počítaná). Bez závislostí, bez AudioWorklet, bez eval.

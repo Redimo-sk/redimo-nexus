@@ -2,7 +2,7 @@ REDIMO Nexus · Redimo.sk interface and audio notices
 
 The single-owner console includes local copies of the Redimo.sk visual shell, theme controller, language picker, optical trace, tilt and procedural audio controls. The original interface and artwork identify Ing. Mgr. Milan Pleško – REDIMO. Trademark conditions are in TRADEMARKS.md. The console uses its own task, project and owner navigation.
 
-The original shell and compiled visual controllers were taken from https://redimo.sk/kontakt/ on 2026-12-02. Local adaptations bind the optical trace to a stable console element, resolve asset paths inside this edition, apply the selected console language and retain a fixed console footer. The shared stylesheet omits font faces unused by this edition. The site source revision for the included audio engine, sample banks and optical assets is 86200894830dabb29cae4fbdf5677b6c505cbaf8.
+The original shell and compiled visual controllers were taken from https://redimo.sk/kontakt/ on 2026-12-02. Local adaptations bind the optical trace to a stable console element, resolve asset paths inside this edition, apply the selected console language and retain a fixed console footer. The shared stylesheet omits font faces unused by this edition. The included audio engine, sample banks and optical assets are the versions published on https://redimo.sk/ on 2026-12-02.
 
 Instrument Sans is distributed under the SIL Open Font License. See OFL-InstrumentSans.txt for copyright and full terms. Both the upright and italic variants are included.
 
@@ -10,4 +10,4 @@ The harp bank uses Folk Harp (Etherealwinds Harp) recordings from the Versilian 
 
 The piano bank uses recordings of the Splendid Grand Piano by AKAI, described by the upstream sample repository as released to the public domain. Upstream documentation: https://github.com/sfzinstruments/SplendidGrandPiano. This edition uses the recorded notes in the Redimo sound banks, with their playback index. It does not include the upstream SFZ mapping.
 
-The shared background uses the Redimo.sk home page OptickaScena component and sklo-svetlo renderer from redimo-web 86200894830dabb29cae4fbdf5677b6c505cbaf8. The images are shipped locally under the original REDIMO graphic and mark notices.
+The shared background uses the Redimo.sk home page OptickaScena component and sklo-svetlo renderer as published on https://redimo.sk/ on 2026-12-02. The images are shipped locally under the original REDIMO graphic and mark notices.

@@ -20,6 +20,9 @@
     "sosovka-noc-tien.webp": "2ebccdd510cd487d798e650fec47dc925f5d0705d14684c256e65714f135bdca",
     "sosovka-noc.webp": "cb8acf41863ca2e6c823cec302e85bea46743819ce4808301ebd2b2f6a344b53",
     "text-underlay.css": "992c4b4ac68ed3fa2071ccadd67cbb5e289c9b76c00d78698db541a96c1dac51",
-    "ziva-hudba.js": "f8cf7b696ea73605971c13b849263589bd03b667e7ee2aba9d8ab00f59b55e0b"
+    "ziva-hudba.js": "4c27991db35bb81e60d7747601aa3b30a00b4163b07bba4b9e150f1fdaef36b8"
+  },
+  "local_changes": {
+    "ziva-hudba.js": "Comment of the score describes the mood only, without the name of another project."
   }
 }

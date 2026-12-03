@@ -1,11 +1,11 @@
 {
-  "sourceRevision": "4649b948dd37e86b56b628f402505ce282f58f53",
+  "source": "Redimo Studio windows-forms component as published with https://redimo.sk/ on 2026-12-02",
   "library": "redimo-studio",
   "component": "windows-forms",
   "version": "1.0.0-rc.1",
   "webBaseline": "1.0.0-rc.10",
   "sourceArtwork": {
-    "path": "public/obraz/redimo-vyvoj/redimo-icon-512.png",
+    "path": "redimo-icon-512.png",
     "sha256": "aaa9e632be2b35030fa767af85025759814ae48983c97ca81b28979c92346187"
   },
   "files": {

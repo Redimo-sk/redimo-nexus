@@ -43,14 +43,14 @@ Návrat odstráni overenú novú podmienku na vkladanie migračných zadaní, ob
 
 ## Vetva rc.7 s voliteľným dizajnovým katalógom
 
-Východiskom je jednouzlová inštalácia z vydania `95dbac7103cc` a jej manifest `c3a0f81ac26b34dcc051d0d4171e1d9988f92b5bb1d463e9f244ef9ccd20694d`. Cieľom je `904442cf6d0ecc6b69f825eac543967fab799d6e`. Archív ZIP má SHA-256 `655cea88090f6f2c32b20be5b8fd5b229ff32fdc031f3212fc1b16ec2b9045d5` a jeho manifest má SHA-256 `7971e8e32082fee84f4c9fdd07d85cdc45745f810b663c242cc567a86b9e8c7a`. Pred spustením over samostatný nástroj brány aj archív podľa schváleného vydania.
+Východiskom je jednouzlová inštalácia z predchádzajúceho vydania a jej manifest. Cieľom je revízia vydania rc.7. Odtlačky SHA-256 archívu ZIP a jeho manifestu sú v oznámení schváleného vydania; pred spustením over samostatný nástroj brány aj archív podľa neho.
 
 1. Pôvodný osobný vlastník sa prihlási svojou obvyklou SSH cestou. Pred zmenou si cez `id -u` a `cat /proc/self/loginuid` overí, že ide o jeho osobnú reláciu s rovnakým nenulovým UID. Zaznamená aktívnu revíziu, overí obnoviteľnosť aktuálnej zálohy, ukončí rozpracované zápisy/prihlasovania a upozorní používateľov na krátky výpadok konzoly. Tunel môže zostať otvorený. Overí, že nepotrebuje žiadne poverenie poskytovateľa uchované iba v pamäti procesu. Po reštarte treba také konto znovu pripojiť. Počas zmeny nespúšťa ďalšie inštalátory.
 2. Zo zdroja správcom overenej brány vykoná:
 
 ```sh
 sudo /usr/bin/python3 -I ./tools/upgrade-single-node.py apply \
-  --archive ./nexus-foundation-904442cf6d0e.zip \
+  --archive ./nexus-foundation-<revízia>.zip \
   --approve-manifest 7971e8e32082fee84f4c9fdd07d85cdc45745f810b663c242cc567a86b9e8c7a \
   --owner-confirms-idle
 ```
