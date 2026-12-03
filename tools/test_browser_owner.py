@@ -190,6 +190,11 @@ def output_boundary():
         stack.enter_context(patch.object(socket,"socket",return_value=fake_socket))
         browser_owner.main()
         assert opened.call_count==1 and fake in terminal.getvalue()
+        terminal.seek(0); terminal.truncate()
+        fake_socket.__enter__.return_value.makefile.return_value.__enter__.return_value.readline.return_value=b"PASSWORD_LOGIN\n"
+        browser_owner.main()
+        hint=terminal.getvalue()
+        assert 'heslo Ubuntu' in hint and 'nexus-pripojit' in hint and fake not in hint
     assert not out.getvalue() and not err.getvalue()
 
 
@@ -204,6 +209,15 @@ def unit():
         with patch.object(browser_owner, "local_owner_terminal", return_value=False):
             assert offer() is None
         assert manager.console_action(b"BROWSER_OFFER\n", 4, 13) is None
+        manager.password_login_available=lambda:True
+        assert offer()=="PASSWORD_LOGIN" and manager.pending is None
+        assert manager.console_action(b"BROWSER_OFFER\n",4,13) is None
+        explicit=issue()
+        assert browser_owner.ALPHABET.fullmatch(explicit) and offer()=="SKIP"
+        ordinary=manager.exchange(explicit)
+        assert manager.uid(ordinary)==12 and manager.uid(ordinary,revoke=True)==12
+        assert offer()=="PASSWORD_LOGIN" and manager.pending is None
+        manager.password_login_available=lambda:False
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             responses=list(pool.map(lambda _:offer(),range(8)))

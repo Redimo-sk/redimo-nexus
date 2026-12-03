@@ -28,6 +28,7 @@ class BootstrapAccess:
         self.store = store
         self.sessions = sessions
         sessions.setup_allowed = self.allowed
+        sessions.password_login_available = self.available
 
     def window(self):
         with self.store.cursor() as cur:

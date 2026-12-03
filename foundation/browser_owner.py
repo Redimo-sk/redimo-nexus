@@ -150,6 +150,7 @@ class BrowserSessions:
         self.pending = None
         self.sessions = {}
         self.setup_sessions = set()
+        self.password_login_available = None
         self.setup_allowed = None
         self.remembered = None  # Installed by the database-backed personal device service.
         self.failures = 0
@@ -158,6 +159,8 @@ class BrowserSessions:
     def console_action(self, mode, pid, uid):
         if not eligible_terminal(pid, uid, mode == b"BROWSER_ISSUE\n") or not self.owner_check(uid):
             return None
+        offer = mode == b"BROWSER_OFFER\n"
+        use_password = offer and self.password_login_available and self.password_login_available()
         with self.lock:
             if mode == b"BROWSER_REVOKE\n":
                 self.pending = None
@@ -166,13 +169,14 @@ class BrowserSessions:
                 if self.remembered:
                     self.remembered.forget(uid, None)
                 return "OK"
-            offer = mode == b"BROWSER_OFFER\n"
             if offer:
                 now = elapsed()
                 if ((self.pending and self.pending[1] > now)
                         or any(expiry > now for expiry, _ in self.sessions.values())
                         or (now - self.window < 60 and self.failures >= 15)):
                     return "SKIP"
+                if use_password:
+                    return "PASSWORD_LOGIN"
             elif mode != b"BROWSER_ISSUE\n":
                 return None
             code = base64.b32encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
@@ -298,7 +302,11 @@ def main():
                             "revoke":b"BROWSER_REVOKE\n"}[action])
             with client.makefile("rb") as wire:
                 value = wire.readline(100).decode("ascii").strip()
-            if action != "revoke" and ALPHABET.fullmatch(value):
+            if offer and value == "PASSWORD_LOGIN":
+                print("Nexus · V overenom prehliadači na notebooku zadajte používateľské meno vlastníka a jeho heslo Ubuntu.",
+                      "Ak používate účet bez hesla, na tejto konzole si vyžiadajte kód príkazom nexus-pripojit.",
+                      sep="\n", file=terminal)
+            elif action != "revoke" and ALPHABET.fullmatch(value):
                 print("Nexus · Do poľa Jednorazový párovací kód v prehliadači zadajte (platí 5 minút):",
                       value, file=terminal)
             elif action == "revoke" and value == "OK":
