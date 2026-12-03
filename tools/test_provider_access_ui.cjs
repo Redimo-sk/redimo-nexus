@@ -59,6 +59,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     '/vault/status':{state:'awaiting_owner'},'/transcribe/status':{available:false}
   };
   const expand=process.argv.includes('--expand-managers'),legacy=process.argv.includes('--previous-manager-flow');
+  const revisit=process.argv.includes('--revisit-manager');
+  if(revisit){
+    Object.assign(data['/setup'],{revision:8,manager_draft:{target:3,providers:['codex']},ready_providers:['codex']});
+  }
   if(expand || legacy){
     Object.assign(data['/setup'],{revision:8,manager_providers:['codex'],managers_target:1,
       nodes_target:1,path:'migration',manager_draft:null,ready_providers:['codex']});
@@ -69,6 +73,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     const page=await ctx.newPage(),mutations=[],errors=[];
     let loginState=deviceFlow?'reconnect_required':'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
+    const opened=[];
     page.on('pageerror',e=>errors.push(e.message));
     let initialTerminal;
     const firstStatus=new Promise(resolve=>{initialTerminal=resolve;});
@@ -77,15 +82,21 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(terminalFixture && ((u.origin===origin && u.pathname==='/') ||
         (u.origin===terminalFixture.peer && u.pathname==='/terminal/enter')))return r.continue();
       if(u.origin!==origin)return r.abort();
-      if(u.pathname==='/terminal/status'){await r.fulfill({json:official?{available:true,origin:'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
+      if(revisit && u.pathname==='/terminal/open'){
+        const request=r.request().postDataJSON();opened.push(request);
+        const proof=crypto.randomBytes(32).toString('base64url');terminalFixture.proofs.add(proof);
+        return r.fulfill({json:{entry:terminalFixture.peer+'/terminal/enter',
+          window:opened.length.toString(16).padStart(16,'0'),proof}});
+      }
+      if(u.pathname==='/terminal/status'){await r.fulfill({json:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
       if(deviceFlow && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
       }
-      if((expand || legacy) && u.pathname==='/setup' && r.request().method()==='POST'){
+      if((expand || legacy || revisit) && u.pathname==='/setup' && r.request().method()==='POST'){
         const setup=data['/setup'],change=r.request().postDataJSON();mutations.push(change.step);
         assert.equal(change.expected_revision,setup.revision);
-        if(legacy){
+        if(legacy || revisit){
           if(change.step==='manager_count')setup.manager_draft={target:change.value,providers:[]};
           else if(change.step==='manager_slot'){
             setup.manager_draft.providers.push(change.provider);
@@ -137,6 +148,45 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }}));
     await ctx.addInitScript(s=>sessionStorage.setItem('access',s),crypto.randomBytes(32).toString('base64url'));
     await page.goto(origin);
+    if(revisit){
+      const setup=page.locator('#first-setup'), b=(name)=>setup.getByRole('button',{name,exact:true});
+      const provider=setup.locator('[name=manager_provider]');
+      const step=n=>setup.getByRole('heading',{name:'Manažér '+n+' / 3',exact:true});
+      const next=b('Pripojiť neskôr a pokračovať');
+      await step(2).waitFor();
+      assert.equal(await provider.inputValue(),'claude');
+      await next.click();await step(3).waitFor();
+      await provider.selectOption('grok');
+      await page.reload();await step(3).waitFor();
+      assert.equal(await provider.inputValue(),'grok');
+      const draft=page.locator('.first-composer textarea');await draft.fill('Rozpísaná skúšobná správa');
+      const manage=b('Spravovať účet · claude');
+      assert.equal(await manage.isVisible(),true,'Saved second manager must be reachable from the third slot');
+      await manage.press('Enter');
+      const back=b('Späť k nastaveniu · Manažér 3 / 3');
+      assert.equal(await setup.locator('.first-provider:visible select[name=mode]').inputValue(),'claude_manager_terminal');
+      const open=b('Otvoriť Claude Code');
+      assert.equal(opened.some(request=>request.purpose),false);
+      await open.click();
+      await page.frameLocator('#nx-terminal [role=tabpanel]:visible iframe').getByRole('button',{name:'Fixture'}).waitFor({timeout:8000});
+      assert.deepEqual(opened.filter(request=>request.purpose),[{purpose:'claude_manager'}]);
+      reported=true;
+      await page.getByRole('button',{name:'Skryť terminál',exact:true}).click();
+      assert.equal(await open.evaluate(e=>document.activeElement===e),true);
+      await setup.locator('.first-provider:visible').getByRole('button',{name:'Obnoviť stav',exact:true}).click();
+      await setup.getByText('Osobný profil Ubuntu hlási prihlásenie v Claude Code.',{exact:true}).waitFor();
+      assert.deepEqual(mutations,['manager_slot']);
+      await back.press('Enter');
+      assert.equal(await provider.inputValue(),'grok');
+      assert.equal(await provider.evaluate(e=>document.activeElement===e),true);
+      assert.equal(await draft.inputValue(),'Rozpísaná skúšobná správa');
+      await next.click();await setup.locator('[name=nodes]').waitFor();
+      assert.deepEqual(data['/setup'].manager_providers,['codex','claude','grok']);
+      assert.deepEqual(data['/setup'].ready_providers,['codex']);
+      assert.deepEqual(mutations,['manager_slot','manager_slot']);
+      assert.deepEqual(errors,[]);
+      console.log(width,'skipped Claude accessible in one action, return to Grok in one, existing draft and roster retained');return;
+    }
     if(expand || legacy){
       const b=name=>page.getByRole('button',{name,exact:true});
       const providers=()=>page.locator('#first-setup [name=manager_account]');
@@ -157,6 +207,12 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           await select.selectOption(key);await b('Potvrdiť manažéra').evaluate(b=>{b.click();b.click();});
           await page.waitForFunction(k=>document.querySelector('[name=manager_account]')?.value===k,key);
           await page.reload();
+          if(key==='claude'){
+            await b('Spravovať nepripojený účet').click();
+            assert.equal(await providers().inputValue(),'claude');
+            assert.equal(await page.locator('#first-setup .first-provider:visible select[name=mode]').inputValue(),'claude_manager_terminal');
+            await b('Pridať manažéra').waitFor();
+          }
         }
         assert.equal(await b('Pridať manažéra').count(),0);
         await b('Spravovať nepripojený účet').click();assert.equal(await providers().inputValue(),'claude');
@@ -176,8 +232,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(new URL(req.url()).pathname==='/provider')requests.push(req.postDataJSON());
       });
       await provider.selectOption('claude');
-      assert.equal(await mode.inputValue(),'claude_personal');
-      await mode.selectOption('claude_manager_terminal');
+      assert.equal(await mode.inputValue(),'claude_manager_terminal');
+      await mode.selectOption('claude_personal');
+      await account.getByRole('button',{name:'Použiť účet pre manažéra'}).click();
+      assert.equal(await mode.inputValue(),'claude_manager_terminal');
       const info=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
       await info.waitFor();
       assert.equal(await account.locator('input,[data-challenge]').count(),0);
@@ -185,11 +243,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(!installed){
         await account.getByText('Claude Code zatiaľ nie je pripravený.',{exact:true}).waitFor();
         await account.getByRole('button',{name:'Nainštalovať oficiálnu aplikáciu',exact:true}).waitFor();
-        assert.equal(await account.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).count(),0);
+        assert.equal(await account.getByRole('button',{name:'Otvoriť Claude Code'}).count(),0);
         assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
         console.log(width,'absent Claude executable, install only PASS');return;
       }
-      await account.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).click();
+      await account.getByRole('button',{name:'Otvoriť Claude Code'}).click();
       await page.locator('#nx-terminal:visible').waitFor();
       await page.locator('body > .nx-terminal-tab').click();
       assert.equal(await mode.inputValue(),'claude_manager_terminal');
@@ -308,7 +366,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const hits=[],closed=[],opened=[];
       let id=0;
       let available=false,wrong=false;
-      let chosen=terminalFixture.peer;
+      let chosen=terminalFixture.peer,reason='terminal_origin_unavailable';
       const before=terminalFixture.receipts.length;
       let holdOpen,revoked=false;
       const access=await page.evaluate(()=>sessionStorage.getItem('access'));
@@ -322,7 +380,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
         const proof=crypto.randomBytes(32).toString('base64url');
         if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.add(proof);}
-        await r.fulfill({json:route.endsWith('/status')?{available,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
+        await r.fulfill({json:route.endsWith('/status')?{available,reason,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
           {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
       });
 
@@ -338,10 +396,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await panel.locator('iframe').count(),0);
       assert.deepEqual(hits,['/terminal/status']);
       await tab.focus();await tab.press('Enter');
+      await panel.getByText(/vlastnú HTTPS adresu/).waitFor();
+      reason='cockpit_unavailable';
+      await panel.getByRole('button',{name:'Obnoviť stav'}).click();
+      await panel.getByText(/Služba terminálu Cockpit/).waitFor();
+      reason='unknown';
+      await panel.getByRole('button',{name:'Obnoviť stav'}).click();
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits,['/terminal/status','/terminal/status']);
+      assert.deepEqual(hits,Array(4).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){
@@ -570,12 +634,13 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     for(let i=0;i<keys.length;i++){
       await provider.focus();await provider.press(i?'ArrowDown':'Home');
       const key=keys[i];assert.equal(await provider.inputValue(),key);
-      assert.equal(await mode.inputValue(),key==='claude'?'claude_personal':'');
+      assert.equal(await mode.inputValue(),key==='claude'?'claude_manager_terminal':'');
       if(key==='claude')await mode.selectOption('');
       assert(!/API má vlastnú fakturáciu|0,10 USD/.test(await account.innerText()));
       await provider.press('Tab');assert(await mode.evaluate(el=>document.activeElement===el));
       const methods=catalogue[key].methods;
-      const ordered=[...methods.filter(m=>m.id==='claude_personal'),...methods.filter(m=>m.nexus_mode),...methods.filter(m=>!m.nexus_mode && m.id!=='claude_personal')];
+      const forManager=m=>Boolean(m.nexus_mode) || m.flow==='official_terminal';
+      const ordered=[...methods.filter(forManager),...methods.filter(m=>!forManager(m))];
       const labels=await mode.locator('optgroup').evaluateAll(nodes=>nodes.map(n=>n.label));
       assert(labels.includes('Pripojenie manažéra k Nexusu'));
       assert.equal(labels.includes('Samostatné použitie u poskytovateľa'),methods.some(m=>!m.nexus_mode));
@@ -668,11 +733,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
 }
 (async()=>{
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
-  if(process.argv.includes('--terminal'))terminalFixture=await terminalServer();
+  if(process.argv.includes('--terminal') || process.argv.includes('--revisit-manager'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
     if(process.argv.includes('--official-terminal')){
       await check(browser,390,true,catalogue);await check(browser,1440,false,catalogue);return;
+    }
+    if(process.argv.includes('--revisit-manager')){
+      for(const width of [320,1440])await check(browser,width,true,catalogue);return;
     }
     if(process.argv.includes('--expand-managers') || process.argv.includes('--previous-manager-flow')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;

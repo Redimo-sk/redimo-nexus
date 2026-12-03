@@ -214,6 +214,14 @@
    "sha256": "81fcf7e9231dc955e6e40821fddafa664ceb719484eae6ae1e8e3ca9a20ec7c2",
    "rollback": "Preserve explicit project membership and connection revocation. An older console cannot edit these assignments.",
    "rerunnable": true
+  },
+  {
+   "id": "0042",
+   "file": "task-book-mcp.sql",
+   "kind": "expand",
+   "sha256": "c7ace40b99a836f690481310d0771565803432cff33ac0011f4d61bc96f27898",
+   "rollback": "Earlier applications ignore the MCP routines. Retain task_agent_presence and mcp_launch_lease; revoke the manager grants if the MCP server is withdrawn.",
+   "rerunnable": true
   }
  ]
 }

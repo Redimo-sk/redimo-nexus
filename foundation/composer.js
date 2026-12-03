@@ -118,6 +118,7 @@ function displayLocalRecipients(parent,row){
   add(line,'span','Adresát');line.append(' · ');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   add(line,'strong',keys.map(key=>names.get(key) || key).join(', ')).dataset.userContent='';
+  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
   const delivery=row.manager_delivery;
   if(delivery?.state==='sent'){
     add(parent,'small','Doručenie potvrdené');
@@ -130,59 +131,285 @@ function displayLocalRecipients(parent,row){
   }else add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
 }
 function managerMessageAction(parent,item,row,onRefresh){
-  if(item.archived!==false || row.manager_delivery || row.recipients?.length!==1 ||
-      row.recipients[0]!=='codex' || !row.body || row.attachments?.length ||
-      !item.recipients?.some(person=>person.provider_key==='codex'))return;
-  const area=add(parent,'div'), status=add(area,'div');
-  status.setAttribute('aria-live','polite');
-  const controls=add(area,'div');
-  const previewButton=button(controls,'Náhľad pre manažéra',preview);
+  if(!item || item.archived || !Array.isArray(row.recipients))return;
   const scope={thread:item.id,message:row.id};
+  if(row.recipients.length>1){
+    teamMessageActions(parent,scope,row.recipients);
+  }else if(item.archived===false && !row.manager_delivery && row.recipients.length===1 &&
+    row.recipients[0]==='codex' && row.body && !row.attachments?.length &&
+    item.recipients?.some(person=>person.provider_key==='codex')){
+    managerReview(parent,scope,null,async area=>{
+      const latest=await request('/state');
+      if(area.isConnected)onRefresh(latest);
+    });
+  }
+}
+
+// Only this reviewed native request format has a matching owner-facing explanation.
+const grokEnvelopeVersion='grok-build-1.0.98-device-title-and-answer-v1';
+function matchesGrokDisclosure(data,target){
+  const env=data.native_envelope;
+  const context=['native_system_instruction','os','shell','temporary_working_directory','date','native_rules','built_in_workflows'];
+  const fields=['version','client','method','model','billing','operations','brief_in_both_requests','may_consume_allowance','additional_context'];
+  return data.task_id===target.task_id && data.assignment_id===target.assignment_id &&
+    data.mode==='subscription' && data.method==='grok_device' && data.billable===false &&
+    typeof data.digest==='string' && data.requires_allowance_confirmation===true && env?.version===grokEnvelopeVersion &&
+    Object.keys(env).length===fields.length && fields.every(key=>Object.hasOwn(env,key)) &&
+    env.client==='Grok Build 1.0.98' && env.model==='grok-build' && env.method===data.method &&
+    env.billing==='provider_plan' && env.brief_in_both_requests===true && env.may_consume_allowance===true &&
+    Array.isArray(env.operations) && env.operations.length===2 && env.operations[0]==='session_title' && env.operations[1]==='answer' &&
+    Array.isArray(env.additional_context) && env.additional_context.length===context.length && context.every(key=>env.additional_context.includes(key));
+}
+
+function grokAvailability(roster){
+  const managers=Array.isArray(roster?.agents)?roster.agents.filter(agent=>agent?.provider==='grok' && agent.role==='L0+'):[];
+  if(managers.length===1){
+    const manager=managers[0];
+    const quotas={quota_unknown:'Aktuálnu kvótu Groka sa nepodarilo overiť.',quota_stale:'Údaj o kvóte Groka už nie je aktuálny.',quota_exhausted:'Kvóta Groka je vyčerpaná.'};
+    if(Object.hasOwn(quotas,manager.reason))return quotas[manager.reason];
+    if(manager.state==='quota_exhausted')return quotas.quota_exhausted;
+    if(manager.eligible===true && manager.state==='ready')return '';
+  }
+  return 'Potvrdenie pre tohto adresáta nie je dostupné.';
+}
+
+const pickupLeaseReason='public_pickup_project_lease_required';
+
+function teamMessageActions(parent,scope,recipients){
+  const details=add(parent,'details');details.className='nx-team-review';
+  const heading=add(details,'summary','Adresáti zadania');
+  const body=add(details,'div');
+  const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
+  let revision=0;
+  async function readTargets(){
+    const data=await request('/manager-message',{...scope,action:'team_targets'});
+    if(data.thread!==scope.thread || data.message!==scope.message || !Array.isArray(data.targets))throw Error();
+    const targets=new Map(recipients.map(provider=>[provider,[]]));
+    for(const target of data.targets){
+      if(!target || !targets.has(target.provider))throw Error();
+      targets.get(target.provider).push(target);
+    }
+    const claude=targets.get('claude');
+    if(claude && Array.isArray(data.blocked)){
+      for(const row of data.blocked){
+        if(row?.provider!=='claude' || row.reason!==pickupLeaseReason || !Number.isSafeInteger(row.task_id) ||
+          row.task_id<=0 || typeof row.connection_id!=='string' || !row.connection_id)continue;
+        const index=claude.findIndex(target=>target.task_id===row.task_id && target.connection_id===row.connection_id);
+        const waiting={provider:'claude',task_id:row.task_id,connection_id:row.connection_id,reason:pickupLeaseReason};
+        if(index<0)claude.push(waiting);
+        else if(claude[index].state==='pickup')claude[index]=waiting;
+      }
+    }
+    return targets;
+  }
+  async function load(){
+    const seq=++revision;
+    body.replaceChildren();add(body,'p','Načítava sa…');
+    try{
+      const targets=await readTargets();
+      if(seq!==revision || !details.isConnected || !details.open)return;
+      body.replaceChildren();
+      const list=add(body,'ul');
+      for(const [provider,entries] of targets)renderProvider(add(list,'li'),provider,entries);
+    }catch{
+      if(seq!==revision || !details.isConnected || !details.open)return;
+      body.replaceChildren();
+      add(body,'p','Náhľad sa nepodarilo overiť.');
+      button(body,'Obnoviť stav',()=>{heading.focus();void load();});
+    }
+  }
+  function renderProvider(row,provider,entries,restoreTarget=null){
+    row.replaceChildren();
+    const name=add(row,'strong',names.get(provider)||provider);
+    name.dataset.userContent='';name.id='team-recipient-'+crypto.randomUUID();
+    let readiness;
+    if(provider==='grok' && (!entries.length || entries.some(target=>target.state==='review'))){
+      readiness=request('/agent-readiness').then(grokAvailability,()=>grokAvailability(null));
+    }
+    if(!entries.length){
+      const note=add(row,'p','Potvrdenie pre tohto adresáta nie je dostupné.');
+      readiness?.then(reason=>{if(reason && note.isConnected)note.textContent=reason;});
+    }
+    let focusBox=null;
+    for(const target of entries){
+      const box=add(row,'div');
+      if(restoreTarget && target.task_id===restoreTarget.task_id && target.connection_id===restoreTarget.connection_id)focusBox=box;
+      box.setAttribute('role','group');
+      const labels=[name.id];
+      if(entries.length>1){
+        const account=add(box,'code',[target.connection_id,target.task_id].filter(Boolean).join(' · '));
+        account.dataset.userContent='';account.id='team-target-'+crypto.randomUUID();labels.push(account.id);
+      }
+      box.setAttribute('aria-labelledby',labels.join(' '));
+      showTarget(box,target,readiness);
+    }
+    if(restoreTarget){
+      const destination=focusBox?.querySelector('button') || name;
+      if(destination===name)name.tabIndex=-1;
+      destination.focus();
+    }
+    function showLeaseNotice(box,target,focus){
+      box.replaceChildren();
+      if(entries.length===1){
+        const line=add(box,'p');add(line,'span','Úloha');line.append(' #'+target.task_id);
+      }
+      add(box,'p','Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.');
+      const status=add(box,'span');status.setAttribute('role','status');
+      const retry=button(box,'Obnoviť stav',async()=>{
+        if(retry.getAttribute('aria-disabled')==='true')return;
+        retry.setAttribute('aria-disabled','true');status.textContent='Načítava sa…';
+        try{
+          const targets=await readTargets();
+          if(!retry.isConnected || !details.open)return;
+          renderProvider(row,provider,targets.get(provider),document.activeElement===retry?target:null);
+        }catch{
+          if(retry.isConnected){status.textContent='Stav sa nepodarilo načítať.';retry.removeAttribute('aria-disabled');}
+        }
+      });
+      if(focus)retry.focus();
+    }
+    async function showTarget(box,target,readiness){
+      if(target.provider==='claude' && target.reason===pickupLeaseReason && !target.state){
+        showLeaseNotice(box,target,false);return;
+      }
+      const labels={sent:'Doručenie potvrdené',uncertain:'Doručenie je neisté. Správu neposielaj znova.',
+        approved_for_pickup:'Lokálne prevzatie podkladu povolené',picked_up:'Podklad prevzatý v Nexuse'};
+      if(Object.hasOwn(labels,target.state)){
+        add(box,'p',labels[target.state]);
+        if(target.state==='sent' && typeof target.reply==='string' && target.reply)add(box,'p',target.reply).dataset.userContent='';
+        return;
+      }
+      const codex=target.provider==='codex' && target.state==='review';
+      const claude=target.provider==='claude' && target.state==='pickup' && Number.isSafeInteger(target.task_id) && target.task_id>0;
+      const grok=target.provider==='grok' && target.state==='review';
+      if(grok){
+        if(!Number.isSafeInteger(target.assignment_id) || target.assignment_id<=0 || !Number.isSafeInteger(target.task_id) || target.task_id<=0){
+          add(box,'p','Platné pridelenie pre túto úlohu sa nepodarilo overiť.');return;
+        }
+        const note=add(box,'p','Načítava sa…');
+        const reason=await readiness;
+        if(!box.isConnected || !details.open)return;
+        if(reason){note.textContent=reason;return;}
+        note.remove();
+      }
+      if((codex || claude || grok) && typeof target.connection_id==='string' && target.connection_id){
+        managerReview(box,scope,target,async()=>{
+          if(details.open && details.isConnected){heading.focus();await load();}
+        },claude?focus=>showLeaseNotice(box,target,focus):null);
+      }else add(box,'p','Potvrdenie pre tohto adresáta nie je dostupné.');
+    }
+  }
+  details.ontoggle=()=>{
+    if(details.open)void load();
+    else {revision++;body.replaceChildren();}
+  };
+}
+
+function managerReview(parent,scope,target,refresh,onMissingLease){
+  const pickup=target?.provider==='claude';
+  const grok=target?.provider==='grok';
+  const binding=target?{target_connection_id:target.connection_id}:{};
+  const actionScope=pickup?{task:target.task_id,...binding}:{...scope,...binding};
+  const area=add(parent,'div');area.className='nx-manager-review';
+  const status=add(area,'div');status.setAttribute('aria-live','polite');
+  const previewButton=button(area,pickup?'Náhľad prevzatia podkladu':'Náhľad pre manažéra',preview);
   let busy=false;
   async function preview(){
     if(busy)return;
     busy=true;previewButton.disabled=true;status.replaceChildren();
     try{
-      const data=await request('/manager-message',{...scope,action:'preview'});
+      const data=await request('/manager-message',{...actionScope,action:pickup?'preview_pickup':'preview'});
       if(!area.isConnected)return;
-      if(data.thread!==scope.thread || data.message!==scope.message)throw Error();
-      if(['sent','uncertain'].includes(data.state)){await refresh();return;}
-      if(data.state==='saved_local'){status.textContent='Správa zostáva uložená vo vlákne.';return;}
-      if(data.state!=='needs_approval' || data.provider!=='codex' ||
-          !['api','subscription'].includes(data.mode) || typeof data.billable!=='boolean' ||
-          !data.preview || typeof data.preview!=='string' || !/^[0-9a-f]{64}$/.test(data.digest) ||
-          !data.connection_id || !data.method)throw Error();
+      if(data.thread!==scope.thread || data.message!==scope.message ||
+        (target && data.connection_id!==target.connection_id))throw Error();
+      if(['sent','uncertain'].includes(data.state)){await refresh(area);return;}
+      if(data.state==='saved_local'){
+        status.textContent=grok?'Platné pridelenie pre túto úlohu sa nepodarilo overiť.':'Správa zostáva uložená vo vlákne.';return;
+      }
+      if(typeof data.preview!=='string' || !data.preview || data.provider!==(target?.provider || 'codex'))throw Error();
+      let confirmation,label,allowance;
+      if(pickup){
+        if(data.state!=='needs_pickup_approval' || data.task_id!==target.task_id || !/^[0-9a-f]{64}$/.test(data.approval))throw Error();
+        confirmation={...actionScope,action:'approve_pickup',confirm:true,digest:data.approval};
+        label='Povoliť lokálne prevzatie podkladu';
+      }else{
+        if(target?.assignment_id!=null && target.assignment_id!==data.assignment_id)throw Error();
+        if(data.state!=='needs_approval' || !['api','subscription'].includes(data.mode) || typeof data.billable!=='boolean' ||
+          !/^[0-9a-f]{64}$/.test(data.digest) || !data.connection_id || !data.method)throw Error();
+        confirmation={...actionScope,action:'send',connection_id:data.connection_id,digest:data.digest,
+          confirm:true,accept_charges:data.billable};
+        if(data.assignment_id!=null){
+          if(!Number.isSafeInteger(data.assignment_id) || data.assignment_id<=0)throw Error();
+          confirmation.assignment_id=data.assignment_id;
+        }
+        if(grok){
+          if(!matchesGrokDisclosure(data,target))throw Error();
+          confirmation.accepted_envelope=data.native_envelope.version;
+          label='Odoslať Grokovi';
+        }else label=data.billable?'Schváliť odoslanie a poplatok':'Schváliť odoslanie';
+      }
       previewButton.hidden=true;
-      add(status,'strong','Codex').dataset.userContent='';
-      add(status,'p',[data.mode,data.method,data.project].filter(Boolean).join(' · ')).dataset.userContent='';
+      const title=add(status,grok?'h4':'strong',grok?'Grok':pickup?'Claude':'Codex');
+      title.dataset.userContent='';
+      if(grok)title.tabIndex=-1;
+      const route=[data.mode,data.method,data.project].filter(Boolean).join(' · ');
+      if(route)add(status,'p',route).dataset.userContent='';
+      if(grok){
+        const env=data.native_envelope;
+        add(status,'p',[env.client,env.model].join(' · ')).dataset.userContent='';
+        for(const [key,value] of [['Úloha',data.task_id],['Pridelenie',data.assignment_id],['Aktuálne pripojenie',data.connection_id]]){
+          const line=add(status,'div');add(line,'span',key);line.append(' · ');
+          add(line,'bdi',String(value)).dataset.userContent='';
+        }
+        add(status,'p','Grok dostane celé zadanie dvakrát. Najprv vytvorí názov relácie, potom odpoveď.');
+        add(status,'p','Pri odpovedi klient pridá systémové pokyny, údaje o operačnom systéme a príkazovom prostredí, cestu k dočasnému pracovnému priečinku, dátum, vlastné pravidlá a opis vstavaných pracovných postupov.');
+      }
       add(status,'pre',data.preview).dataset.userContent='';
-      if(data.billable)add(status,'p','Odoslanie môže byť účtované.');
-      const approve=button(status,data.billable?'Schváliť odoslanie a poplatok':'Schváliť odoslanie',async()=>{
-        if(busy)return;
+      if(grok){
+        const choice=add(status,'label');choice.className='nx-grok-allowance';
+        allowance=add(choice,'input');allowance.type='checkbox';
+        add(choice,'span','Súhlasím s čerpaním kvóty tohto predplatného pre obe požiadavky.');
+      }
+      if(!pickup && data.billable)add(status,'p','Odoslanie môže byť účtované.');
+      const approve=button(status,label,async()=>{
+        if(busy || (allowance && !allowance.checked))return;
+        if(allowance)allowance.disabled=true;
         busy=true;approve.disabled=true;cancel.disabled=true;
         try{
-          const result=await request('/manager-message',{...scope,action:'send',digest:data.digest,
-            connection_id:data.connection_id,confirm:true,accept_charges:data.billable});
-          if(!['sent','uncertain'].includes(result.state))throw Error();
-          await refresh();
-        }catch{await recover();}
-        finally{busy=false;}
+          const result=await request('/manager-message',grok?{...confirmation,accept_charges:allowance.checked}:confirmation);
+          if(!area.isConnected)return;
+          if(pickup){
+            if(result.state!=='approved_for_pickup' || result.task!==target.task_id || result.connection_id!==target.connection_id)throw Error();
+          }else if(!['sent','uncertain'].includes(result.state) || result.thread!==scope.thread || result.message!==scope.message ||
+            (target && result.connection_id!==target.connection_id) || result.assignment_id!==confirmation.assignment_id ||
+            (grok && result.accepted_envelope!==confirmation.accepted_envelope))throw Error();
+          await refresh(area);
+        }catch(error){
+          if(!area.isConnected)return;
+          if(pickup && error.status===409 && error.code===pickupLeaseReason){onMissingLease(area.contains(document.activeElement) || document.activeElement===document.body);return;}
+          status.replaceChildren();
+          let message=pickup?'Stav povolenia treba overiť.':'Stav odoslania treba overiť.';
+          if(grok && error.code==='grok_pilot_assignment_changed')message='Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.';
+          if(grok && error.code==='agent_readiness_required')message='Over dostupnosť Groka a aktuálnu kvótu jeho účtu.';
+          add(status,'p',message);
+          const retry=button(status,'Obnoviť stav',async()=>{
+            retry.disabled=true;try{await refresh(area);}catch{retry.disabled=false;}
+          });
+          retry.focus();
+        }finally{busy=false;}
       });
       const cancel=button(status,'Zrušiť',()=>{status.replaceChildren();previewButton.hidden=false;previewButton.focus();});
-      approve.focus();
-    }catch{status.textContent='Náhľad sa nepodarilo overiť.';}
+      if(allowance){
+        approve.disabled=true;
+        allowance.onchange=()=>{approve.disabled=!allowance.checked;};
+        title.focus();
+      }else approve.focus();
+    }catch(error){
+      if(!area.isConnected)return;
+      if(pickup && error.status===409 && error.code===pickupLeaseReason)onMissingLease(area.contains(document.activeElement) || document.activeElement===document.body);
+      else status.textContent='Náhľad sa nepodarilo overiť.';
+    }
     finally{busy=false;previewButton.disabled=false;}
-  }
-  async function refresh(){
-    const latest=await request('/state');
-    if(!area.isConnected)return;
-    onRefresh(latest);
-  }
-  async function recover(){
-    if(!area.isConnected)return;
-    status.replaceChildren();
-    add(status,'p','Stav odoslania treba overiť.');
-    button(status,'Obnoviť stav',()=>refresh().catch(()=>{}));
   }
 }
 function composeChat(form,thread,onSent){

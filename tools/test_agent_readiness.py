@@ -3,6 +3,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Exercise real MariaDB Unix socket identities in a disposable, unnetworked database."""
 from datetime import datetime, timedelta, timezone
+from contextlib import ExitStack
 import argparse
 import json
 import os
@@ -18,10 +19,10 @@ DDL=("foundation-mariadb.sql","owner-chat.sql","message-uploads.sql","attachment
      "provider-catalog.sql","provider-mode.sql","chat-goal.sql","notifications.sql","owner-setup.sql","thread-recipients.sql","agent-readiness.sql")
 
 
-def run(prefix, rotation_delay=0, personal_thread_check=None):
+def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_service=None):
     env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/"lib/x86_64-linux-gnu"),
              PYTHONPATH=os.pathsep.join((str(FOUNDATION),str(prefix/"lib/python3/dist-packages"))))
-    with tempfile.TemporaryDirectory() as work:
+    with tempfile.TemporaryDirectory() as work, ExitStack() as services:
         root=Path(work);root.chmod(0o755)
         dbdir=root/"db";sock=root/"db.sock"
         with (root/"db.log").open("wb") as stream:
@@ -47,6 +48,8 @@ def run(prefix, rotation_delay=0, personal_thread_check=None):
                 for name in (*DDL,"agent-readiness.sql","manager-threads.sql"):
                     d=sql((FOUNDATION/name).read_text(),check=False)
                     assert d.returncode==0,(name,d.stderr)
+                if start_fixture_service:
+                    services.enter_context(start_fixture_service(root, sock, env))
                 cid=str(uuid.uuid4());other=str(uuid.uuid4())
                 sql("""USE nexus;
 CREATE USER nobody@localhost IDENTIFIED VIA unix_socket; GRANT nexus_owner_console TO nobody@localhost; SET DEFAULT ROLE nexus_owner_console FOR nobody@localhost;

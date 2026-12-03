@@ -160,6 +160,7 @@ manager-bootstrap.sql
 manager-message.sql
 manager-threads.sql
 manager_bootstrap.py
+manager_mcp_config.py
 manager_message.py
 maria_owner.py
 message-uploads.sql
@@ -176,6 +177,7 @@ navigation-focus.css
 nexus-browser-login.sh
 nexus-pripojit
 nexus.py
+nexus_mcp.py
 nexus_migrate.py
 notifications.css
 notifications.js
@@ -280,6 +282,7 @@ svetlo-pozadie-svetly.webp 9e09bad68f69e3fba2d67f2e2e1d5433c930a6339548d2ada9ba9
 svetlo-pozadie-tmavy.webp 897f1e67dbbf32badbb808ccd7ca991b8c3dc23667aab9392bc9d7989a1cb8ce
 svetlo-tien-svetly.webp e2074554ad9c38ff49c563bdef2b40e45b11b140c5d563260a77ba076983423c
 svetlo-tien-tmavy.webp f2424bfb43463f7ad03875af9278c5928f0edbf59219de58f831943b7f2f0f64
+task-book-mcp.sql
 task-book.sql
 task_book.py
 task_dispatcher.py

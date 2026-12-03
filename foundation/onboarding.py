@@ -42,6 +42,37 @@ class Onboarding:
         self.activity_lock = threading.Lock()
         self.dispatch = agent_dispatch.AgentDispatch(store)
 
+    # Presence of a pending migration alone never enables a team pilot.
+    public_team_brief_only = True
+
+    def _pilot_enabled(self, mode):
+        from owner_setup import SetupSchemaUnavailable
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("""SELECT 1 AS present FROM information_schema.TABLES
+                           WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_team_pilot_settings'""")
+            if not cur.fetchone():
+                return False
+            cur.execute("SELECT enabled,schema_ready FROM owner_team_pilot_settings WHERE mode=%s", (mode,))
+            record=cur.fetchone()
+            if record is None and mode == "grok":
+                return False  # Earlier control unit has no Grok setting.
+            if record is None or (record["enabled"] and not record["schema_ready"]):
+                raise SetupSchemaUnavailable()
+            return bool(record["enabled"])
+
+    @property
+    def pair_export_enabled(self):
+        return self._pilot_enabled("codex")
+
+    @property
+    def public_pickup_enabled(self):
+        return self._pilot_enabled("claude")
+
+    @property
+    def grok_pilot_enabled(self):
+        return self._pilot_enabled("grok")
+
     def roster(self):
         # Keep other observations responsive while a provider is processing a request.
         with self.store.cursor() as cur:

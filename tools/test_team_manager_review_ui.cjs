@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+const root=path.resolve(__dirname,'../foundation');
+const origin='https://owner.invalid';
+const scope={thread:17,message:29};
+const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
+const claude='85bffc8c-cf63-489e-a10c-bb0783293eca';
+const grok='ca8231af-76c1-4ead-b151-b8904624637f';
+const envelope={version:'grok-build-1.0.98-device-title-and-answer-v1',client:'Grok Build 1.0.98',
+  method:'grok_device',model:'grok-build',billing:'provider_plan',operations:['session_title','answer'],
+  brief_in_both_requests:true,may_consume_allowance:true,additional_context:['native_system_instruction',
+    'os','shell','temporary_working_directory','date','native_rules','built_in_workflows']};
+const text='Exact reviewed text.\n<em>Owner review</em>   Two spaces.';
+const grokText=text+'\n'+Array.from({length:18},(_,i)=>'Brief paragraph '+(i+1)+'.').join('\n');
+const leaseReason='public_pickup_project_lease_required';
+const leaseText='Claude čaká na pracovné spojenie v pridelenom projekte. Keď bude pripravené, obnov stav.';
+const digest='a'.repeat(64),approval='b'.repeat(64);
+const expectedDraft='A different, unfinished message.';
+const mime={html:'text/html',js:'application/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml',webp:'image/webp',woff2:'font/woff2'};
+
+async function check(browser,width){
+  const page=await browser.newPage({viewport:{width,height:width===320?640:900},reducedMotion:'reduce'});
+  page.setDefaultTimeout(7500);
+  try{
+    const members=['codex','claude','grok'];
+    const slots=members.map(key=>({provider_key:key,display_name:key[0].toUpperCase()+key.slice(1),modes:[]}));
+    const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
+      item:[{id:17,name:'Team fixture',detail:'',kind:'chat',recipients:slots}],link:[],subscription:[],
+      message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:members}],l0_providers:slots};
+    const states={codex:'review',claude:'pickup'};
+    const calls=[],writes=[],errors=[];
+    let grokTarget=null,grokReason='unknown',assignment=81,previewOverride={},grokEffects=0;
+    const leaseCheck=process.argv.includes('--blocked-lease');
+    let missingLease=leaseCheck,blockedReason=leaseReason;
+    let crossed=!leaseCheck,codexReassigned=!leaseCheck,failRead=false;
+    if(leaseCheck)grokTarget={provider:'grok',connection_id:grok,task_id:72,assignment_id:81,state:'sent'};
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.addInitScript(()=>sessionStorage.setItem('access','synthetic'));
+    await page.route('**/*',async r=>{
+      const req=r.request(),url=new URL(req.url());
+      if(url.origin!==origin)return r.abort();
+      function ok(value){return r.fulfill({json:value});}
+      if(url.pathname==='/manager-message'){
+        const q=req.postDataJSON();calls.push(q);
+        if(q.action==='team_targets'){
+          if(failRead){failRead=false;return r.fulfill({status:503,json:{}});}
+          const target={provider:'claude',connection_id:claude,task_id:53};
+          return ok({...scope,targets:[{provider:'codex',connection_id:codex,state:states.codex,assignment_id:46},
+            ...(missingLease?[]:[{...target,state:states.claude}]),...(grokTarget?[grokTarget]:[])],
+            ...(missingLease?{blocked:[{...target,reason:blockedReason}]}:{})});
+        }
+        if(q.target_connection_id===grok){
+          if(q.action==='preview')return ok({...scope,provider:'grok',state:'needs_approval',mode:'subscription',
+            method:'grok_device',task_id:72,assignment_id:assignment,connection_id:grok,preview:grokText,digest,
+            requires_allowance_confirmation:true,native_envelope:envelope,billable:false,...previewOverride});
+          if(q.action==='send'){
+            if(q.assignment_id!==assignment)return r.fulfill({status:409,json:{error:'grok_pilot_assignment_changed'}});
+            assert.equal(q.accepted_envelope,envelope.version);assert.equal(q.accept_charges,true);
+            grokEffects++;grokTarget.state=width===320?'uncertain':'sent';
+            return ok({...scope,state:grokTarget.state,accepted_envelope:envelope.version,assignment_id:assignment,connection_id:grok});
+          }
+        }
+        if(q.action==='preview')return ok({...scope,provider:'codex',state:'needs_approval',mode:'api',
+          method:'fixture',project:'Test',connection_id:codex,assignment_id:codexReassigned?47:46,billable:true,preview:text,digest});
+        if(q.action==='send'){states.codex='sent';return ok({...scope,state:'sent',connection_id:codex,assignment_id:q.assignment_id});}
+        if(missingLease && ['preview_pickup','approve_pickup'].includes(q.action)){
+          assert.equal(q.task,53);assert.equal(q.target_connection_id,claude);
+          return r.fulfill({status:409,json:{error:leaseReason}});
+        }
+        if(q.action==='preview_pickup')return ok({...scope,provider:'claude',state:'needs_pickup_approval',
+          connection_id:claude,task_id:crossed?54:53,preview:text,approval});
+        if(q.action==='approve_pickup'){
+          states.claude='approved_for_pickup';
+          return width===320?r.fulfill({status:503,json:{}}):ok({task:53,connection_id:claude,state:'approved_for_pickup'});
+        }
+      }
+      if(req.method()!=='GET'){writes.push(url.pathname);return r.fulfill({status:403,json:{}});}
+      if(url.pathname==='/agent-readiness'){
+        return ok({agents:[{provider:'grok',role:'L0+',reason:grokReason,state:grokReason?'unknown':'ready',eligible:!grokReason}]});
+      }
+      const fixture={'/state':initial,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
+        '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:members,ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
+        '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture brief',attempts:[]},
+        '/goal':{revision:1,phase:'direction',text:'Fixture goal',tasks:[]},
+        '/vault/status':{state:'ready'},'/terminal/status':{available:false},
+        '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/handbook':{topics:[]}};
+      if(Object.hasOwn(fixture,url.pathname))return ok(fixture[url.pathname]);
+      const name=url.pathname.slice(1)||'index.html';
+      if(/^[a-z0-9._-]+$/i.test(name)){
+        try{return await r.fulfill({contentType:mime[name.split('.').at(-1)]||'application/octet-stream',
+          body:await fs.readFile(path.join(root,name))});}catch{}
+      }
+      return r.fulfill({status:404,json:{}});
+    });
+    await page.goto(origin);
+    const team=page.locator('.first-transcript .nx-team-review'), editor=page.locator('.first-composer textarea');
+    await editor.fill(expectedDraft);assert.equal(calls.length,0);
+    const summary=team.locator('summary');
+    await summary.focus();await summary.press('Enter');
+    const target=key=>team.getByRole('listitem').filter({has:page.getByText(key,{exact:true})});
+    const btn=(p,label)=>p.getByRole('button',{name:label,exact:true});
+    if(leaseCheck){
+      const cl=target('Claude'),cx=target('Codex'),gr=target('Grok');
+      const retry=btn(cl,'Obnoviť stav'),preview=btn(cl,'Náhľad prevzatia podkladu');
+      const approve=btn(cl,'Povoliť lokálne prevzatie podkladu');
+      await cl.getByText(leaseText,{exact:true}).waitFor();
+      await cl.getByText('Úloha #53',{exact:true}).waitFor();
+      assert.equal(await cl.getByRole('button').count(),1);
+      await btn(cx,'Náhľad pre manažéra').click();
+      await gr.getByText('Doručenie potvrdené').waitFor();
+      const language=width===320?'ar':'en';
+      const dictionary=JSON.parse(await fs.readFile(path.join(root,'console-'+language+'.json'),'utf8'));
+      await page.locator('[data-page-language='+language+']').evaluate(a=>a.click());
+      await cl.getByText(dictionary[leaseText],{exact:true}).waitFor();
+      assert.equal(await page.locator('html').getAttribute('dir'),language==='ar'?'rtl':'ltr');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+      assert.equal(await editor.inputValue(),expectedDraft);
+      await page.locator('[data-page-language=sk]').evaluate(a=>a.click());await cl.getByText(leaseText).waitFor();
+      failRead=true;await retry.press('Enter');
+      await cl.getByText('Stav sa nepodarilo načítať.').waitFor();
+      await retry.press('Enter');await cl.getByText(leaseText).waitFor();
+      missingLease=false;
+      await retry.press('Enter');await preview.waitFor();
+      assert.equal(await preview.evaluate(e=>document.activeElement===e),true);
+      assert.equal(await cx.locator('pre').textContent(),text);
+      assert.equal(await editor.inputValue(),expectedDraft);
+      assert.equal(calls.filter(q=>['approve_pickup','send'].includes(q.action)).length,0);
+      missingLease=true;await preview.press('Enter');await cl.getByText(leaseText).waitFor();
+      assert.equal(await approve.count(),0);
+      missingLease=false;await retry.press('Enter');await preview.press('Enter');
+      assert.equal(await cl.locator('pre').textContent(),text);
+      missingLease=true;await approve.press('Enter');await cl.getByText(leaseText).waitFor();
+      assert.equal(await cl.getByText('Podklad prevzatý v Nexuse').count(),0);
+      assert.equal(await approve.count(),0);assert.equal(await cl.locator('pre').count(),0);
+      assert.equal(await cx.locator('pre').textContent(),text);await gr.getByText('Doručenie potvrdené').waitFor();
+      blockedReason='unknown_fixture_reason';await retry.press('Enter');
+      await cl.getByText('Potvrdenie pre tohto adresáta nie je dostupné.').waitFor();
+      assert.equal(await cl.getByText(leaseText).count(),0);
+      missingLease=false;states.claude='approved_for_pickup';await summary.press('Enter');await summary.press('Enter');
+      await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
+      assert.equal(await cl.getByText('Podklad prevzatý v Nexuse').count(),0);
+      states.claude='picked_up';await summary.press('Enter');await summary.press('Enter');
+      await cl.getByText('Podklad prevzatý v Nexuse').waitFor();
+      assert.equal(await editor.inputValue(),expectedDraft);
+      assert.equal(calls.filter(q=>q.action==='approve_pickup').length,1);assert.equal(calls.filter(q=>q.action==='send').length,0);
+      assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
+      console.log('PASS',width,'blocked Claude, refresh/retry, lease loss on preview and approval, sibling preview and draft intact');return;
+    }
+    await target('Grok').getByText('Potvrdenie pre tohto adresáta nie je dostupné.').waitFor();
+    assert.equal(await target('Grok').getByRole('button').count(),0);
+    assert.deepEqual(calls,[{...scope,action:'team_targets'}]);
+    const cx=target('Codex'),cl=target('Claude');
+    await btn(cl,'Náhľad prevzatia podkladu').click();
+    await cl.getByText('Náhľad sa nepodarilo overiť.').waitFor();
+    assert.equal(await btn(cl,'Povoliť lokálne prevzatie podkladu').count(),0);
+    crossed=false;
+    await btn(cl,'Náhľad prevzatia podkladu').click();
+    assert.equal(await cl.locator('pre').textContent(),text);
+    await btn(cl,'Zrušiť').click();
+    assert.equal(await btn(cl,'Náhľad prevzatia podkladu').evaluate(e=>e===document.activeElement),true);
+    await btn(cx,'Náhľad pre manažéra').click();
+    await cx.getByText('Náhľad sa nepodarilo overiť.').waitFor();
+    assert.equal(await btn(cx,'Schváliť odoslanie a poplatok').count(),0);
+    codexReassigned=false;
+    await btn(cx,'Náhľad pre manažéra').click();
+    assert.equal(await cx.locator('pre').textContent(),text);
+    assert.equal(await cx.locator('pre em').count(),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    await cx.getByText('Odoslanie môže byť účtované.').waitFor();
+    await btn(cx,'Schváliť odoslanie a poplatok').evaluate(e=>{e.click();e.click();});
+    await cx.getByText('Doručenie potvrdené').waitFor();
+    assert.equal(await editor.inputValue(),expectedDraft);
+    await btn(cl,'Náhľad prevzatia podkladu').click();
+    await btn(cl,'Povoliť lokálne prevzatie podkladu').press('Enter');
+    if(width===320){await cl.getByText('Stav povolenia treba overiť.').waitFor();await btn(cl,'Obnoviť stav').click();}
+    await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
+    assert.equal(await editor.inputValue(),expectedDraft);
+    failRead=true;await summary.click();await summary.click();
+    await btn(team,'Obnoviť stav').click();
+    await cx.getByText('Doručenie potvrdené').waitFor();
+    await page.reload();await summary.click();
+    await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
+    assert.equal(await team.getByRole('button').count(),0);
+    states.claude='picked_up';
+    await summary.click();await summary.click();await cl.getByText('Podklad prevzatý v Nexuse').waitFor();
+    assert.deepEqual(calls.filter(q=>q.action==='send'),[{...scope,target_connection_id:codex,action:'send',connection_id:codex,digest,confirm:true,accept_charges:true,assignment_id:46}]);
+    assert.deepEqual(calls.filter(q=>q.action==='approve_pickup'),[{task:53,target_connection_id:claude,action:'approve_pickup',confirm:true,digest:approval}]);
+    for(const q of calls.filter(q=>q.action==='preview_pickup'))assert.deepEqual(q,{task:53,target_connection_id:claude,action:'preview_pickup'});
+    for(const q of calls.filter(q=>q.action==='preview'))assert.deepEqual(q,{...scope,target_connection_id:codex,action:'preview'});
+    const gr=target('Grok');
+    const review=btn(gr,'Náhľad pre manažéra'),send=btn(gr,'Odoslať Grokovi');
+    async function reopen(){await summary.press('Enter');await summary.press('Enter');}
+    grokReason='quota_unknown';
+    await reopen();await gr.getByText('Aktuálnu kvótu Groka sa nepodarilo overiť.').waitFor();
+    assert.equal(await review.count(),0);
+    grokTarget={provider:'grok',connection_id:grok,state:'review',task_id:72,assignment_id:assignment};
+    for(const [reason,message] of [['quota_stale','Údaj o kvóte Groka už nie je aktuálny.'],['quota_exhausted','Kvóta Groka je vyčerpaná.']]){
+      grokReason=reason;await reopen();await gr.getByText(message).waitFor();assert.equal(await review.count(),0);
+    }
+    grokReason=null;grokTarget.assignment_id=null;
+    await reopen();await gr.getByText('Platné pridelenie pre túto úlohu sa nepodarilo overiť.').waitFor();
+    assert.equal(await review.count(),0);
+    grokTarget.assignment_id=assignment;await reopen();
+    for(const bad of [{assignment_id:84},{task_id:77},{native_envelope:{...envelope,operations:['answer']}},
+      {native_envelope:{...envelope,additional_context:[...envelope.additional_context,'other']}},
+      {requires_allowance_confirmation:false},{digest:[digest]}]){
+      previewOverride=bad;await review.press('Enter');
+      await gr.getByText('Náhľad sa nepodarilo overiť.').waitFor();assert.equal(await send.count(),0);
+    }
+    previewOverride={};await editor.fill(expectedDraft);await review.press('Enter');
+    const consent=gr.getByRole('checkbox');
+    assert.equal(await gr.locator('pre').textContent(),grokText);
+    assert.equal(await gr.locator('pre em').count(),0);
+    await gr.getByText('Grok dostane celé zadanie dvakrát. Najprv vytvorí názov relácie, potom odpoveď.').waitFor();
+    await gr.getByText(/opis vstavaných pracovných postupov/).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    assert.equal(await consent.isChecked(),false);assert.equal(await send.isDisabled(),true);
+    const title=gr.getByRole('heading',{name:'Grok'});
+    assert.equal(await title.evaluate(e=>{
+      const r=e.getBoundingClientRect(),log=e.closest('.first-log').getBoundingClientRect();
+      return document.activeElement===e && r.top>=Math.max(0,log.top) && r.bottom<=Math.min(innerHeight,log.bottom);
+    }),true,'Keyboard review starts at the visible heading');
+    await page.keyboard.press('Tab');
+    assert.equal(await consent.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      return document.activeElement===e && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;
+    }),true,'Consent receives keyboard focus in view');
+    await consent.press('Space');await btn(gr,'Zrušiť').press('Enter');
+    await review.press('Enter');assert.equal(await consent.isChecked(),false);
+    assert.equal(calls.filter(q=>q.target_connection_id===grok && q.action==='send').length,0);
+    await consent.press('Space');await page.keyboard.press('Tab');
+    assert.equal(await send.evaluate(e=>document.activeElement===e),true);
+    assignment++;grokTarget.assignment_id=assignment;await page.keyboard.press('Enter');
+    await gr.getByText('Pridelenie sa zmenilo. Obnov stav a skontroluj nové zadanie.').waitFor();
+    assert.equal(grokEffects,0);
+    await btn(gr,'Obnoviť stav').press('Enter');await review.press('Enter');
+    assert.equal(await consent.isChecked(),false);
+    await consent.press('Space');await page.keyboard.press('Tab');await page.keyboard.press('Enter');
+    const stateLabel=width===320?'Doručenie je neisté. Správu neposielaj znova.':'Doručenie potvrdené';
+    await gr.getByText(stateLabel).waitFor();assert.equal(await editor.inputValue(),expectedDraft);
+    grokReason='quota_exhausted';
+    await reopen();await gr.getByText(stateLabel).waitFor();assert.equal(await review.count(),0);
+    await page.reload();await summary.press('Enter');await gr.getByText(stateLabel).waitFor();
+    const grokSends=calls.filter(q=>q.target_connection_id===grok && q.action==='send');
+    assert.deepEqual(grokSends,[81,82].map(id=>({...scope,action:'send',target_connection_id:grok,connection_id:grok,
+      confirm:true,accept_charges:true,digest,assignment_id:id,accepted_envelope:envelope.version})));
+    for(const q of calls.filter(q=>q.target_connection_id===grok && q.action==='preview'))
+      assert.deepEqual(q,{...scope,action:'preview',target_connection_id:grok});
+    assert.equal(grokEffects,1);
+    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+    console.log('PASS',width,'first conversation, scoped exact previews, separate approvals, draft, reload and retry');
+  }finally{await page.close();}
+}
+(async()=>{const browser=await chromium.launch({channel:'chrome',headless:true});
+  try{for(const width of [320,1440])await check(browser,width);}finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

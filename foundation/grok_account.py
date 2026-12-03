@@ -158,3 +158,26 @@ def plan(prompt):
         if not ready():
             raise RuntimeError('grok_account_unavailable')
         return grok._run(None,'grok-build',prompt,account_home=_account.home.name)
+
+
+PILOT_ENVELOPE = "grok-build-1.0.98-device-title-and-answer-v1"
+PILOT_DISCLOSURE = {
+    "version": PILOT_ENVELOPE, "client": "Grok Build 1.0.98", "method": "grok_device",
+    "model": "grok-build", "billing": "provider_plan", "operations": ["session_title", "answer"],
+    "brief_in_both_requests": True, "may_consume_allowance": True,
+    "additional_context": ["native_system_instruction", "os", "shell", "temporary_working_directory",
+                           "date", "native_rules", "built_in_workflows"],
+}
+
+
+def execute_public_pilot(prompt, mode, method):
+    from manager_bootstrap import is_public_brief
+    if (mode, method) != ("subscription", "grok_device") or not is_public_brief(prompt):
+        raise ValueError("invalid_grok_pilot")
+    with _lock:
+        if not ready():
+            raise RuntimeError("grok_account_unavailable")
+        reply = grok._run(None, "grok-build", prompt, account_home=_account.home.name, public_pilot=True)
+        if not reply.strip() or len(reply.encode("utf-8")) > 12000 or any(ord(char) < 32 and char not in "\n\t" for char in reply):
+            raise RuntimeError("invalid_grok_pilot_reply")
+        return reply

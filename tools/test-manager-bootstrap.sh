@@ -93,6 +93,18 @@ if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
         exit 0
     fi
 fi
+if [[ $2 = grok-k1-pilot ]]; then
+    bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker review checkout}"
+    exit 0
+fi
+if [[ $2 = codex-k1-pilot ]]; then
+    : "${K1_CODEX_BINARY:?expected pinned official Linux Codex executable}"
+    printf '%s  %s\n' fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63 "$K1_CODEX_BINARY" | sha256sum --strict -c -
+    mount -t tmpfs -o mode=0755 tmpfs /opt
+    install -D -m 0755 "$K1_CODEX_BINARY" /opt/redimo-nexus/providers/codex-0.173.0
+    python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected verified worker review checkout}"
+    exit 0
+fi
 if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
     exit 0
@@ -103,6 +115,10 @@ if [[ $2 = task-book || $2 = task-book-upgrade ]]; then
 fi
 if [[ $2 = l0-decisions ]]; then
     python3 -B tools/test_l0_decisions.py "$B" "$D/db.sock"
+    exit 0
+fi
+if [[ $2 = nexus-mcp ]]; then
+    python3 -B tools/test_nexus_mcp.py "$B" "$D/db.sock"
     exit 0
 fi
 if [[ $2 = cold-recovery ]]; then

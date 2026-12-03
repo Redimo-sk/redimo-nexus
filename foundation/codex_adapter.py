@@ -420,6 +420,50 @@ def disconnect(mode='subscription'):
         _state = 'idle'
 
 
+def execute_public_pilot(prompt, mode, method):
+    """The B1 sender calls this only after committing its owner-approved recipient effect."""
+    from manager_bootstrap import is_public_brief
+    if (mode, method) not in {("subscription", "chatgpt_device"), ("api", "openai_api")}:
+        raise ValueError("invalid_codex_pilot_method")
+    if not is_public_brief(prompt):
+        raise ValueError("invalid_codex_pilot_digest")
+    reply = plan(prompt, mode, single_attempt=True)
+    if len(reply.encode("utf-8")) > 12000 or any(ord(char) < 32 and char not in "\n\t" for char in reply):
+        raise RuntimeError("invalid_codex_pilot_reply")
+    return reply
+
+
+def _bounded_turn(proc, prompt, limit=256*1024):
+    """Stream stdin/stdout concurrently and stop the native process on a deadline or size limit."""
+    remaining = memoryview(prompt.encode("utf-8"))
+    output = bytearray()
+    deadline = time.monotonic() + 120
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("codex_turn_timeout")
+            readable, writable, _ = select.select([proc.stdout], [proc.stdin] if remaining else [], [], left)
+            if writable:
+                count = os.write(proc.stdin.fileno(), remaining[:4096])
+                remaining = remaining[count:]
+                if not remaining:
+                    proc.stdin.close()
+            if readable:
+                chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(output)))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > limit:
+                    raise RuntimeError("codex_turn_too_large")
+        proc.wait(timeout=max(0,deadline-time.monotonic()))
+        if remaining:
+            raise RuntimeError("codex_turn_input_incomplete")
+        return output
+    finally:
+        _stop(proc)
+
+
 def plan(prompt,mode='subscription',*,single_attempt=False):
     _check_mode(mode)
     if not isinstance(prompt, str) or not 1 <= len(prompt) <= 12000:
@@ -452,7 +496,10 @@ def _run_plan(prompt,mode,root,model,*,single_attempt=False):
     with subprocess.Popen(command, env=_context(root), cwd=root / "work", stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True) as proc:
         try:
-            output, _ = proc.communicate(prompt.encode(), timeout=120)
+            if single_attempt:
+                output = _bounded_turn(proc,prompt)
+            else:
+                output, _ = proc.communicate(prompt.encode(), timeout=120)
         except subprocess.TimeoutExpired:
             _stop(proc)
             raise RuntimeError("Codex prekročil čas na odpoveď.") from None
@@ -463,9 +510,13 @@ def _run_plan(prompt,mode,root,model,*,single_attempt=False):
     for line in output.splitlines():
         event = json.loads(line)
         item = event.get("item", {})
+        if single_attempt and event.get("type")=="turn.failed":
+            raise RuntimeError("codex_turn_invalid")
         if item and item.get("type") not in {"agent_message", "reasoning", "error"}:
             raise RuntimeError("Codex nepoužil režim textového plánu.")
         if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            if single_attempt:
+                parts.clear()  # The last completed assistant response is the one returned to the owner.
             parts.append(item["text"])
         if event.get("type") == "turn.completed":
             completed = True

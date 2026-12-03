@@ -85,7 +85,7 @@ def environment(home):
     return env
 
 
-def _run(key, model, prompt, *, account_home=None):
+def _run(key, model, prompt, *, account_home=None, public_pilot=False):
     if (key is None) != (account_home is not None):
         raise ValueError('ambiguous_grok_billing')
     if not available():
@@ -100,6 +100,8 @@ def _run(key, model, prompt, *, account_home=None):
             (config/'config.toml').write_text('[models]\nsession_summary='+json.dumps(model)+'\n',encoding='utf-8')
             env = environment(account_home or home)
             env.update(TMPDIR=home,GROK_SESSION_SUMMARY_MODEL=model)
+            if public_pilot:
+                env.update(GROK_MAX_RETRIES='1', GROK_TURN_TRANSIENT_RETRY='0', GROK_TITLE_REFRESH='0')
             if key is not None:
                 env.update(XAI_API_KEY=key,GROK_XAI_API_BASE_URL=ENDPOINT)
             cmd = [str(BINARY),'--verbatim','--model',model,'--tools','','--disallowed-tools',DENIED,

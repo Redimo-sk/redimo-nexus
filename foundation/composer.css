@@ -64,3 +64,8 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-reader-result pre {white-space:pre-wrap;max-block-size:12rem;overflow:auto}
 .nx-reader-result dd {margin-inline-start:1rem}
 .nx-reader-result button {margin:.2rem}
+.nx-team-review li {margin-block:.5rem;overflow-wrap:anywhere;}
+.nx-manager-review pre {white-space:pre-wrap;overflow-wrap:anywhere;max-inline-size:100%;}
+.nx-manager-review button {margin-inline-end:.4rem;margin-block:.2rem;}
+.nx-manager-review .nx-grok-allowance {display:flex;align-items:flex-start;gap:.55rem;margin-block:.6rem;cursor:pointer;}
+#content .nx-grok-allowance input[type=checkbox] {flex:none;inline-size:1.15rem;block-size:1.15rem;min-height:0;margin:.15rem 0 0;}
