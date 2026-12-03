@@ -7,6 +7,11 @@
 // has its address and aria-current), icon names meet WCAG 2.1 SC 1.4.13 (they stay under the
 // pointer, Escape hides them with focus kept, they cover no control) and below 900 px focus
 // follows a record chosen in the menu into the shown box.
+// A2d: level 2 has the twelve items of G.22 (icons only, names on hover and focus), the kinds
+// skill, rule, guide, source, quality and security have their own places, a kind without a place
+// stays under Prehľad, Prehľad shows one tile per level-2 item with its count and link, Domov (#/)
+// and Prehľad (#/nexus/prehlad) have their own addresses and aria-current, and at 390 px the band
+// scrolls sideways inside the window with every item reachable by keyboard.
 // Run with the same Playwright and installed Chrome as check_layout_a1.cjs.
 // Every request is answered by the fixture below; no external host is contacted.
 // Screenshots are written only when NEXUS_SHOTS names a directory.
@@ -20,19 +25,27 @@ const shot=(page,name)=>shots ? page.screenshot({path:path.join(shots,name)}) : 
 const origin='https://nexus.invalid';
 const text='Syntetický odsek na overenie menu. '.repeat(10);
 const message=Array.from({length:6},(_,i)=>({id:i+1,thread:37,body:'Skúšobná správa '+(i+1),created_at:'2026-02-01 09:00:00',attachments:[]}));
-// Records: enough conversations to overflow the left box, two tasks, two projects and a kind
-// outside kindPlace (rule), which stays a group under Prehľad.
+// Records: enough conversations to overflow the left box, two tasks, two projects, one record of
+// each kind placed in A2d and a kind without a place (event), which stays a group under Prehľad.
 const chats=Array.from({length:30},(_,i)=>({id:100+i,kind:'chat',name:'Syntetický rozhovor '+(i+1),detail:'Vlákno '+(i+1)+'.',recipients:[]}));
 const records=[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.'},
   {id:38,kind:'chat',name:'Syntetický projekt',detail:'Projektové vlákno.',project:true,recipients:[]},
   ...chats,
   {id:60,kind:'task',name:'Úloha zálohovanie',detail:'Syntetická úloha.'},{id:61,kind:'task',name:'Úloha kontrola',detail:'Syntetická úloha.'},
   {id:70,kind:'project',name:'Projekt Alfa',detail:'Syntetický projekt.'},{id:71,kind:'project',name:'Projekt Beta',detail:'Syntetický projekt.'},
-  {id:80,kind:'rule',name:'Syntetické pravidlo',detail:'Syntetický text.'}];
+  {id:80,kind:'rule',name:'Syntetické pravidlo',detail:'Syntetický text.'},
+  {id:81,kind:'skill',name:'Syntetická schopnosť',detail:'Syntetický text.'},
+  {id:82,kind:'guide',name:'Syntetický návod',detail:'Syntetický text.'},{id:83,kind:'guide',name:'Syntetická znalosť',detail:'Syntetický text.'},
+  {id:84,kind:'source',name:'Syntetický zdroj',detail:'Syntetický text.'},
+  {id:85,kind:'quality',name:'Syntetická kontrola kvality',detail:'Syntetický text.'},
+  {id:86,kind:'security',name:'Syntetické bezpečnostné opatrenie',detail:'Syntetický text.'},
+  {id:87,kind:'event',name:'Syntetická udalosť',detail:'Syntetický text.'}];
 const data={
  '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
  '/state':{mode:'owner-mariadb',first:37,onboarding:true,
-   kind:[{code:'chat',label:'Rozhovory'},{code:'task',label:'Úlohy'},{code:'project',label:'Projekty'},{code:'rule',label:'DNA Redimo.sk'}],
+   kind:[{code:'chat',label:'Rozhovory'},{code:'task',label:'Úlohy'},{code:'project',label:'Projekty'},{code:'rule',label:'DNA Redimo.sk'},
+     {code:'skill',label:'Schopnosti a nástroje'},{code:'guide',label:'Návody a znalosti'},{code:'source',label:'Zdroje indexu'},
+     {code:'quality',label:'Kvalita a súlad'},{code:'security',label:'Bezpečnosť'},{code:'event',label:'Syntetický druh'}],
    item:records,l0_providers:[],message,link:[],subscription:[]},
  '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
  '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
@@ -45,8 +58,15 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json
 const themes=[['svetly','light','light'],['tmavy','dark','dark'],['kontrast','hc','light']];
 const widths=[1440,1024,390];
 const height=820;
-const level2=[['prehlad','Prehľad'],['rozhovory','Rozhovory a úlohy'],['projekty','Projekty'],['organizacia','Organizácia'],
-  ['zariadenia','Zariadenia'],['limity','Limity a platby'],['prevadzka','Prevádzka']];
+// G.22, in this order.
+const level2=[['prehlad','Prehľad'],['rozhovory','Rozhovory a úlohy'],['organizacia','Organizácia'],['zariadenia','Zariadenia'],
+  ['projekty','Projekty'],['schopnosti','Schopnosti'],['limity','Limity a platby'],['pamat','Pamäť a znalosti'],
+  ['zasady','Zásady a pravidlá'],['kvalita','Kvalita a súlad'],['bezpecnost','Bezpečnosť'],['prevadzka','Prevádzka']];
+// The tiles of Prehľad from the fixture: [level 2, count label, count]; Organizácia, Zariadenia,
+// Limity a platby and Prevádzka have no kind of record in the fixture, so they count their entries.
+const tiles=[['rozhovory','Počet záznamov',34],['organizacia','Počet položiek',2],['zariadenia','Počet položiek',2],
+  ['projekty','Počet záznamov',3],['schopnosti','Počet záznamov',1],['limity','Počet položiek',1],['pamat','Počet záznamov',3],
+  ['zasady','Počet záznamov',1],['kvalita','Počet záznamov',1],['bezpecnost','Počet záznamov',1],['prevadzka','Počet položiek',3]];
 
 // Relative luminance contrast of two computed CSS colours (rgb/rgba; alpha over the second colour).
 function contrastIn(fg,bg){
@@ -75,11 +95,12 @@ async function context(browser,[,stored,scheme],width,extra={}){
   },[session,stored]);
   return ctx;
 }
-// Ready: the menu is painted, the band is measured, fonts are loaded and two frames have passed.
+// Ready: the menu is painted (Domov marks only level 1), the band is measured, fonts are loaded and two frames have passed.
 const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 async function settled(page){
-  await page.waitForFunction(()=>document.querySelector('#nx-level2 a[aria-current="location"]') &&
-    document.querySelector('#nav a[aria-current="page"]') && document.fonts.status==='loaded' &&
+  await page.waitForFunction(()=>(location.hash==='#/' ? document.querySelector('.nx-level1 a[href="#/"][aria-current="location"]') &&
+      document.querySelector('#content .nx-tiles') : document.querySelector('#nx-level2 a[aria-current="location"]') &&
+    document.querySelector('#nav a[aria-current="page"]')) && document.fonts.status==='loaded' &&
     document.documentElement.style.getPropertyValue('--nx-level2-h'));
   await frames(page);
 }
@@ -89,6 +110,7 @@ async function open(page,hash=''){
 }
 const state=page=>page.evaluate(()=>({
   hash:location.hash,
+  level1:[...document.querySelectorAll('.nx-level1 a[aria-current]')].map(a=>[a.getAttribute('aria-label'),a.getAttribute('aria-current')]),
   level2:[...document.querySelectorAll('#nx-level2 a[aria-current]')].map(a=>[a.dataset.nxLevel2,a.getAttribute('aria-current')]),
   level3:[...document.querySelectorAll('#nav a[aria-current]')].map(a=>[a.dataset.nxLevel3,a.getAttribute('aria-current')]),
   heading:document.querySelector('#content h1')?.textContent.trim()
@@ -133,7 +155,8 @@ async function run(browser,theme,width,failures){
     check(JSON.stringify(s.level2)==='[["rozhovory","location"]]',`landing level 2 ${JSON.stringify(s.level2)}`);
     check(JSON.stringify(s.level3)==='[["rozhovory","page"]]',`landing level 3 ${JSON.stringify(s.level3)}`);
     // Clicking each level-2 item marks it and its first entry.
-    const first={prehlad:'ekosystem',rozhovory:'rozhovory',projekty:'projekty',organizacia:'organizacia',zariadenia:'kluce',limity:'kalendar',prevadzka:'instalacia'};
+    const first={prehlad:'agenda',rozhovory:'rozhovory',organizacia:'organizacia',zariadenia:'kluce',projekty:'projekty',schopnosti:'schopnosti',
+      limity:'kalendar',pamat:'navody',zasady:'pravidla',kvalita:'kvalita',bezpecnost:'bezpecnost',prevadzka:'instalacia'};
     if(width<900)await page.locator('.nx-box-switch button[data-nx-box="nav"]').click();
     for(const [slug] of level2){
       await page.locator(`#nx-level2 a[data-nx-level2="${slug}"]`).click();
@@ -141,7 +164,7 @@ async function run(browser,theme,width,failures){
       s=await state(page);
       check(JSON.stringify(s.level2)===JSON.stringify([[slug,'location']]),`${slug}: level 2 ${JSON.stringify(s.level2)}`);
       check(JSON.stringify(s.level3)===JSON.stringify([[first[slug],'page']]),`${slug}: level 3 ${JSON.stringify(s.level3)}`);
-      check(s.hash.startsWith('#/nexus/'+slug),`${slug}: address ${s.hash}`);
+      check(slug==='prehlad' ? s.hash==='#/nexus/prehlad' : s.hash.startsWith('#/nexus/'+slug),`${slug}: address ${s.hash}`);
       if(width>=900){
         const scroll=await page.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
         check(scroll<=0,`${slug}: page scrolls by ${scroll}px`);
@@ -161,7 +184,7 @@ async function run(browser,theme,width,failures){
     // Opening an address (new load and reload) opens the right items.
     for(const [hash,l2,l3,heading] of [['#/nexus/prevadzka/zdroj','prevadzka','zdroj','Zdroj tejto verzie'],
       ['#/nexus/projekty/38','projekty','projekty','Syntetický projekt'],['#/nexus/zariadenia/pristup','zariadenia','pristup','Prístup z tohto zariadenia'],
-      ['#/','prehlad','ekosystem',null],['#/nexus/neznama','rozhovory','rozhovory','Prvý rozhovor']]){
+      ['#/nexus/neznama','rozhovory','rozhovory','Prvý rozhovor']]){
       await open(page,hash);
       if(hash==='#/nexus/prevadzka/zdroj'){await page.reload();await settled(page);}
       s=await state(page);
@@ -172,11 +195,11 @@ async function run(browser,theme,width,failures){
     // Roving tabindex and arrows in level 2.
     await open(page,'#/nexus/projekty');
     const stops=await page.evaluate(()=>[...document.querySelectorAll('#nx-level2 a')].map(a=>a.tabIndex));
-    check(stops.filter(t=>t===0).length===1 && stops[2]===0,`level 2 tab stops ${stops}`);
+    check(stops.filter(t=>t===0).length===1 && stops[4]===0,`level 2 tab stops ${stops}`);
     const focused=()=>page.evaluate(()=>document.activeElement?.dataset.nxLevel2);
     await page.locator('#nx-level2 a[data-nx-level2="projekty"]').focus();
-    await page.keyboard.press('ArrowRight');check(await focused()==='organizacia','ArrowRight does not move to Organizácia');
-    await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');check(await focused()==='rozhovory','ArrowLeft does not move back');
+    await page.keyboard.press('ArrowRight');check(await focused()==='schopnosti','ArrowRight does not move to Schopnosti');
+    await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');check(await focused()==='zariadenia','ArrowLeft does not move back');
     await page.keyboard.press('End');check(await focused()==='prevadzka','End does not reach Prevádzka');
     await page.keyboard.press('ArrowRight');check(await focused()==='prehlad','ArrowRight does not wrap to Prehľad');
     await page.keyboard.press('Home');await page.keyboard.press('ArrowLeft');check(await focused()==='prevadzka','ArrowLeft does not wrap to Prevádzka');
@@ -209,7 +232,7 @@ async function run(browser,theme,width,failures){
     check(ratio>=4.5,`level 2 open item contrast ${ratio.toFixed(2)} (${colours.fg} on ${colours.bg})`);
     const ratioBar=contrastIn(colours.bar,colours.face);
     check(ratioBar>=3,`level 3 open marker contrast ${ratioBar.toFixed(2)} (${colours.bar} on ${colours.face})`);
-    // Captions: on hover at 900 px and more; always for the open item below 900 px.
+    // Captions: level 2 shows only icons (G.22), names on hover; below 900 px the open level-1 agenda keeps its name.
     if(width>=900){
       const target=page.locator('#nx-level2 a[data-nx-level2="zariadenia"]');
       await page.mouse.move(0,0);
@@ -218,9 +241,12 @@ async function run(browser,theme,width,failures){
       check(await page.waitForFunction(t=>getComputedStyle(t).opacity==='1',await target.locator('.nx-menu-caption').elementHandle(),{timeout:5000}).then(()=>true,()=>false),'caption hidden on hover');
       await page.mouse.move(0,0);
     }else{
-      const shown=await page.evaluate(()=>[...document.querySelectorAll('#nx-level2 a[aria-current] .nx-menu-caption, .nx-level1 a[aria-current] .nx-menu-caption')]
+      await page.mouse.move(0,height-1);await page.locator('#search').focus();
+      const shown=await page.evaluate(()=>[...document.querySelectorAll('.nx-level1 a[aria-current] .nx-menu-caption')]
         .map(c=>{const r=c.getBoundingClientRect(),st=getComputedStyle(c);return st.opacity==='1' && r.width>8 && r.right<=innerWidth && r.left>=0;}));
-      check(shown.length===2 && shown.every(Boolean),`open item names not visible below 900 px ${shown}`);
+      check(shown.length===1 && shown.every(Boolean),`open agenda name not visible below 900 px ${shown}`);
+      const band=await page.evaluate(()=>getComputedStyle(document.querySelector('#nx-level2 a[aria-current] .nx-menu-caption')).opacity);
+      check(band==='0',`open level 2 item shows its name without hover or focus (opacity ${band})`);
     }
     const header=await page.evaluate(()=>[...document.querySelectorAll('header .rd-header__inner a, header .rd-header__inner button, header .rd-header__inner summary')]
       .filter(e=>e.checkVisibility()).map(e=>e.getBoundingClientRect()).every(r=>r.right<=innerWidth+.5 && r.left>=-.5));
@@ -237,6 +263,8 @@ async function run(browser,theme,width,failures){
     await open(page,'#/nexus/organizacia/agenti');
     await shot(page,`a2-${themeName}-${width}-organizacia.png`);
     await levelThree(page,themeName,width,check);
+    await homeAndOverview(page,themeName,width,check);
+    await band390(page,themeName,width,check);
     await iconNames(page,themeName,width,check);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
@@ -254,7 +282,7 @@ async function forced(browser,failures){
     }finally{await ctx.close();}
   }
 }
-// A touch screen at full width: the open item still shows its name.
+// A touch screen at full width: level 2 stays icons only (G.22); the open agenda in level 1 shows its name.
 async function touch(browser,failures){
   const theme=themes[0];
   const ctx=await context(browser,theme,1440,{hasTouch:true,isMobile:true});
@@ -262,9 +290,15 @@ async function touch(browser,failures){
     const page=await ctx.newPage();
     await open(page,'#/nexus/projekty');
     const hover=await page.evaluate(()=>matchMedia('(hover: none)').matches);
-    const shown=await page.locator('#nx-level2 a[aria-current] .nx-menu-caption').evaluate(c=>{const r=c.getBoundingClientRect();return getComputedStyle(c).opacity==='1' && r.width>8;});
+    const visible=sel=>page.locator(sel).evaluate(c=>{const r=c.getBoundingClientRect();return getComputedStyle(c).opacity==='1' && r.width>8;});
+    const band=await visible('#nx-level2 a[aria-current] .nx-menu-caption'),agenda=await visible('.nx-level1 a[aria-current] .nx-menu-caption');
+    const named=await page.locator('#nx-level2 a[aria-current]').getAttribute('aria-label');
     if(!hover)failures.push('touch 1440: (hover: none) is not emulated');
-    else if(!shown)failures.push('touch 1440: open level 2 item has no visible name');
+    else{
+      if(band)failures.push('touch 1440: open level 2 item shows its name (icons only)');
+      if(!agenda)failures.push('touch 1440: open agenda has no visible name');
+      if(named!=='Projekty')failures.push(`touch 1440: open level 2 item named ${named}`);
+    }
     await shot(page,'a2-svetly-1440-dotyk.png');
   }finally{await ctx.close();}
 }
@@ -353,11 +387,24 @@ async function levelThree(page,themeName,width,check){
   await page.waitForFunction(()=>location.hash==='#/nexus/projekty/70' && document.querySelector('#nav a[data-nx-record="70"][aria-current="page"]'));
   b=await leftBox(page);
   check(JSON.stringify(b.current)==='[["projekty","70","page"]]' && b.heading==='Projekt Alfa',`project record: ${JSON.stringify(b)}`);
-  // A kind outside kindPlace stays a group under Prehľad; the overview stays an entry.
-  await open(page,'#/nexus/prehlad');
+  // A2d places: each kind under its level-2 item, guide and source as two groups; a kind without
+  // a place stays a group under Prehľad, after the dashboard and the overview entries.
+  for(const [l2,groups,kinds] of [['schopnosti','Schopnosti a nástroje',['skill']],['pamat','Návody a znalosti,Zdroje indexu',['guide','source']],
+    ['zasady','DNA Redimo.sk',['rule']],['kvalita','Kvalita a súlad',['quality']],['bezpecnost','Bezpečnosť',['security']],
+    ['prehlad','Syntetický druh',['event']]]){
+    await open(page,'#/nexus/'+l2);
+    b=await leftBox(page);
+    const want=kinds.flatMap(k=>names(r=>r.kind===k));
+    check(b.groups.join()===groups && JSON.stringify(b.records)===JSON.stringify(want),`${l2}: groups ${b.groups} records ${b.records}`);
+  }
+  check(JSON.stringify(await page.evaluate(()=>[...document.querySelectorAll('#nav a[data-nx-level3]:not([data-nx-record]):not(h2 a)')].map(a=>a.dataset.nxLevel3)))===
+    '["agenda","ekosystem"]','Prehľad entries are not Prehľad agendy and Prehľad ekosystému');
+  await open(page,'#/nexus/pamat');
+  await menu();
+  await page.locator('#nav a[data-nx-record="84"]').click();
+  await page.waitForFunction(()=>location.hash==='#/nexus/pamat/84' && document.querySelector('#nav a[data-nx-record="84"][aria-current="page"]'));
   b=await leftBox(page);
-  check(b.groups.join()==='DNA Redimo.sk' && b.records.join()==='Syntetické pravidlo',`Prehľad: ${JSON.stringify(b)}`);
-  check(await page.locator('#nav a[data-nx-level3="ekosystem"]:not([data-nx-record])').count()===1,'Prehľad ekosystému is not an entry');
+  check(JSON.stringify(b.current)==='[["zdroje","84","page"]]' && b.heading==='Syntetický zdroj',`source record: ${JSON.stringify(b)}`);
   // Below 900 px the keyboard choice of a record moves focus into the shown box.
   if(narrow){
     await open(page,'#/nexus/rozhovory/37');
@@ -372,6 +419,86 @@ async function levelThree(page,themeName,width,check){
   await open(page,'#/nexus/rozhovory/37');
   await menu();
   await shot(page,`a2b-${themeName}-${width}-uroven3.png`);
+}
+// Domov (#/) and Prehľad (#/nexus/prehlad): the same dashboard, own addresses, own aria-current;
+// one tile per level-2 item except Prehľad with its icon, name, count from the fixture and a working link.
+const dashboard=page=>page.evaluate(()=>[...document.querySelectorAll('#content .nx-tiles > li > a.nx-tile')].map(a=>({
+  slug:a.dataset.nxTile,href:a.getAttribute('href'),name:a.querySelector('.nx-tile-name')?.textContent.trim(),
+  what:a.querySelector('.nx-tile-count > span')?.textContent.trim()||null,count:a.querySelector('[data-nx-count]')?.textContent.trim()||null,
+  icon:Boolean(a.querySelector('svg.nx-icon path,svg.nx-icon rect,svg.nx-icon circle,svg.nx-icon ellipse')),label:a.textContent.replace(/\s+/g,' ').trim()})));
+async function homeAndOverview(page,themeName,width,check){
+  const narrow=width<900;
+  const content=async()=>{if(narrow && await page.evaluate(()=>document.querySelector('main').dataset.nxBox)!=='context')
+    await page.locator('.nx-box-switch button[data-nx-box="context"]').click();};
+  const want=tiles.map(([slug,what,count])=>({slug,href:'#/nexus/'+slug,name:level2.find(l=>l[0]===slug)[1],what,count:String(count)}));
+  for(const [hash,level1,level2Now,level3Now] of [['#/','Domov','[]','[]'],['#/nexus/prehlad','Nexus','[["prehlad","location"]]','[["agenda","page"]]']]){
+    await open(page,hash);
+    let s=await state(page);
+    check(s.hash===hash,`${hash}: address became ${s.hash}`);
+    check(JSON.stringify(s.level1)===JSON.stringify([[level1,'location']]),`${hash}: level 1 aria-current ${JSON.stringify(s.level1)}`);
+    check(JSON.stringify(s.level2)===level2Now,`${hash}: level 2 aria-current ${JSON.stringify(s.level2)}`);
+    check(JSON.stringify(s.level3)===level3Now,`${hash}: level 3 aria-current ${JSON.stringify(s.level3)}`);
+    check(s.heading==='Prehľad',`${hash}: heading ${s.heading}`);
+    const got=await dashboard(page);
+    check(JSON.stringify(got.map(({slug,href,name,what,count})=>({slug,href,name,what,count})))===JSON.stringify(want),`${hash}: tiles ${JSON.stringify(got)}`);
+    check(got.every(t=>t.icon && t.label.startsWith(t.name)),`${hash}: a tile has no icon or name`);
+    if(hash==='#/'){await page.reload();await settled(page);s=await state(page);
+      check(s.hash==='#/' && JSON.stringify(s.level2)==='[]' && JSON.stringify(s.level1)==='[["Domov","location"]]',`reload of Domov: ${JSON.stringify(s)}`);}
+    await shot(page,`a2d-${themeName}-${width}-${hash==='#/'?'domov':'prehlad'}.png`);
+  }
+  // Every tile opens its level-2 item; Back returns to Prehľad.
+  for(const t of want){
+    await content();
+    await page.locator(`#content a.nx-tile[data-nx-tile="${t.slug}"]`).click();
+    await page.waitForFunction(slug=>document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2===slug && location.hash.startsWith('#/nexus/'+slug),t.slug,{timeout:5000})
+      .catch(()=>check(false,`tile ${t.slug} does not open its item (${t.href})`));
+    await page.goBack();
+    await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content .nx-tiles'),null,{timeout:5000})
+      .catch(()=>check(false,`Back after tile ${t.slug} does not return to Prehľad`));
+  }
+  // Domov and Prehľad swap aria-current through their own links.
+  await page.locator('.nx-level1 a[href="#/"]').click();
+  await page.waitForFunction(()=>location.hash==='#/' && !document.querySelector('#nx-level2 a[aria-current]') && document.querySelector('.nx-level1 a[href="#/"][aria-current]'),null,{timeout:5000})
+    .catch(()=>check(false,'Domov link does not open #/ without Prehľad marked'));
+  await page.locator('#nx-level2 a[data-nx-level2="prehlad"]').click();
+  await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#nx-level2 a[data-nx-level2="prehlad"][aria-current]') &&
+    !document.querySelector('.nx-level1 a[href="#/"][aria-current]') && document.querySelector('.nx-level1 a[href="#/nexus"][aria-current]'),null,{timeout:5000})
+    .catch(()=>check(false,'Prehľad link does not mark Prehľad and Nexus instead of Domov'));
+}
+// The band never runs past the window; below 900 px it scrolls sideways and every item is reached
+// by the arrows, shown whole in the band with a visible focus outline.
+async function band390(page,themeName,width,check){
+  await open(page,'#/nexus/rozhovory/37');
+  const m=await page.evaluate(()=>{const nav=document.querySelector('#nx-level2'),ul=nav.querySelector('ul'),r=nav.getBoundingClientRect();
+    return {left:r.left,right:r.right,doc:document.scrollingElement.scrollWidth,win:innerWidth,scroll:ul.scrollWidth>ul.clientWidth,
+      links:[...ul.querySelectorAll('a')].filter(a=>a.checkVisibility()).length};});
+  check(m.left>=0 && m.right<=m.win+.5 && m.doc<=m.win,`band outside the window ${JSON.stringify(m)}`);
+  check(m.links===12,`band shows ${m.links} of 12 items`);
+  if(width===390)check(m.scroll,'band at 390 px does not scroll sideways');
+  await page.locator('#nx-level2 a[tabindex="0"]').focus();await page.keyboard.press('Home');
+  const seen=[];
+  for(let i=0;i<12;i++){
+    if(i)await page.keyboard.press('ArrowRight');
+    await frames(page);
+    const f=await page.evaluate(()=>{const a=document.activeElement,ul=document.querySelector('#nx-level2 ul');
+      if(!a?.dataset.nxLevel2)return null;const r=a.getBoundingClientRect(),b=ul.getBoundingClientRect();
+      return {slug:a.dataset.nxLevel2,whole:r.left>=b.left-.5 && r.right<=b.right+.5 && r.left>=0 && r.right<=innerWidth+.5,outline:getComputedStyle(a).outlineStyle};});
+    if(!f){check(false,`item ${i+1} not reached by the arrows`);break;}
+    seen.push(f.slug);
+    check(f.whole,`${f.slug}: focused item not shown whole in the band`);
+    check(f.outline!=='none',`${f.slug}: focused item has no outline`);
+  }
+  check(seen.join()===level2.map(l=>l[0]).join(),`arrows reach ${seen}`);
+  if(width===390){
+    await shot(page,`a2d-${themeName}-390-pas-koniec.png`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>location.hash.startsWith('#/nexus/prevadzka'));
+    const visible=await page.evaluate(()=>{const a=document.querySelector('#nx-level2 a[aria-current]'),b=document.querySelector('#nx-level2 ul').getBoundingClientRect(),r=a.getBoundingClientRect();
+      return r.left>=b.left-.5 && r.right<=b.right+.5;});
+    check(visible,'open item at the end of the band is scrolled out of view');
+  }
+  // Leave no band item focused: the icon-name checks start without focus in the band.
+  await page.evaluate(()=>document.activeElement?.blur());
 }
 // Where keyboard focus is relative to the shown box and the switcher (as in check_layout_a1.cjs).
 function focusState(){
@@ -464,7 +591,8 @@ async function iconNames(page,themeName,width,check){
   const opacity=(sel,v,what)=>page.waitForFunction(([sel,v])=>getComputedStyle(document.querySelector(sel).querySelector('.nx-tip')).opacity===v,[sel,v],{timeout:5000})
     .then(()=>true,()=>{check(false,what);return false;});
   const hosts=[['Domov','.nx-level1 a[aria-label="Domov"]'],['Hľadať','#nx-search-trigger'],['Odhlásiť','.rd-header__toolbar-item--logout'],
-    ['Prehľad','#nx-level2 a[data-nx-level2="prehlad"]'],['Zariadenia','#nx-level2 a[data-nx-level2="zariadenia"]'],['Prevádzka','#nx-level2 a[data-nx-level2="prevadzka"]']];
+    ['Prehľad','#nx-level2 a[data-nx-level2="prehlad"]'],['Zariadenia','#nx-level2 a[data-nx-level2="zariadenia"]'],
+    ['Pamäť a znalosti','#nx-level2 a[data-nx-level2="pamat"]'],['Bezpečnosť','#nx-level2 a[data-nx-level2="bezpecnost"]'],['Prevádzka','#nx-level2 a[data-nx-level2="prevadzka"]']];
   const tipCheck=(t,what)=>{
     check(t.shown,`${what}: name hidden`);
     check(t.left>=0 && t.right<=width,`${what}: name outside the window ${Math.round(t.left)}..${Math.round(t.right)}`);
@@ -473,9 +601,16 @@ async function iconNames(page,themeName,width,check){
   };
   // Pointer: point at the icon, move onto its name; the name stays. Escape hides it with focus kept.
   for(const [name,sel] of hosts){
+    // A band item scrolled out of view at 390 px is first scrolled into the band.
+    await page.locator(sel).evaluate(h=>{const ul=h.closest('#nx-level2 ul');if(!ul)return;const r=h.getBoundingClientRect(),b=ul.getBoundingClientRect();
+      if(r.left<b.left+8)ul.scrollLeft-=b.left+8-r.left;else if(r.right>b.right-8)ul.scrollLeft+=r.right-b.right+8;});
+    await frames(page);
     const icon=await page.locator(sel).boundingBox();
     await page.mouse.move(icon.x+icon.width/2,icon.y+icon.height/2);
-    if(!await opacity(sel,'1',`${name} hover: name not shown`))continue;
+    if(!await opacity(sel,'1',`${name} hover: name not shown`)){
+      if(process.env.DEBUG_TIP)console.log(name,await page.evaluate(([sel,x,y])=>{const h=document.querySelector(sel),e=document.elementFromPoint(x,y);
+        return {hover:h.matches(':hover'),dismissed:h.dataset.tipDismissed,at:e?.outerHTML.slice(0,120),focus:document.activeElement?.outerHTML.slice(0,80)};},[sel,icon.x+icon.width/2,icon.y+icon.height/2]));
+      continue;}
     let t=await page.evaluate(tipState,sel);tipCheck(t,`${name} hover`);
     await page.mouse.move((t.left+t.right)/2,(t.top+t.bottom)/2,{steps:10});
     await frames(page);
@@ -496,7 +631,8 @@ async function iconNames(page,themeName,width,check){
     ['Hľadať','#nx-search-trigger',()=>viaTab('.nx-level1 a[aria-label="Nexus"]','#nx-search-trigger')],
     ['Odhlásiť','.rd-header__toolbar-item--logout',()=>viaTab('[data-rd-theme-trigger]','.rd-header__toolbar-item--logout')],
     ['Projekty','#nx-level2 a[data-nx-level2="projekty"]',async()=>{
-      await page.locator('#nx-level2 a[aria-current]').focus();await page.keyboard.press('ArrowRight');
+      await page.locator('#nx-level2 a[aria-current]').focus();
+      for(let i=0;i<12 && !await page.evaluate(()=>document.activeElement?.dataset.nxLevel2==='projekty');i++)await page.keyboard.press('ArrowRight');
       return page.evaluate(()=>document.activeElement?.dataset.nxLevel2==='projekty');}]];
   for(const [name,sel,reach] of keyboard){
     if(!await reach()){check(false,`${name}: not reached by keyboard`);continue;}
@@ -506,15 +642,17 @@ async function iconNames(page,themeName,width,check){
     await opacity(sel,'0',`${name}: Escape does not hide the focused name`);
     check((await page.evaluate(tipState,sel)).focus,`${name}: Escape moved focus away from the icon`);
   }
-  if(narrow)check(await page.evaluate(()=>getComputedStyle(document.querySelector('#nx-level2 a[aria-current] .nx-tip')).opacity)==='1','open item name hidden after Escape');
+  if(narrow)check(await page.evaluate(()=>getComputedStyle(document.querySelector('.nx-level1 a[aria-current] .nx-tip')).opacity)==='1','open agenda name hidden after Escape');
   // Focus and pointer together (R7, WCAG 1.4.13), as in check_layout_a1.cjs for sign out: a name
   // dismissed with Escape stays hidden until focus and the pointer have both left the host.
+  // Tab into the band lands on its roving stop; the arrows then reach the item.
+  const viaArrows=slug=>async()=>{
+    await page.locator('#nx-level2 a[tabindex="0"]').focus();await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');
+    for(let i=0;i<12 && !await page.evaluate(s=>document.activeElement?.dataset.nxLevel2===s,slug);i++)await page.keyboard.press('ArrowRight');
+    return page.evaluate(s=>document.activeElement?.dataset.nxLevel2===s,slug);};
   const combined=[['Domov','.nx-level1 a[aria-label="Domov"]',()=>viaTab('.rd-header__logo','.nx-level1 a[aria-label="Domov"]')],
-    ['Projekty','#nx-level2 a[data-nx-level2="projekty"]',async()=>{
-      // Tab into the band lands on its roving stop; the arrows then reach Projekty.
-      await page.locator('#nx-level2 a[tabindex="0"]').focus();await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');
-      for(let i=0;i<12 && !await page.evaluate(()=>document.activeElement?.dataset.nxLevel2==='projekty');i++)await page.keyboard.press('ArrowRight');
-      return page.evaluate(()=>document.activeElement?.dataset.nxLevel2==='projekty');}]];
+    ['Projekty','#nx-level2 a[data-nx-level2="projekty"]',viaArrows('projekty')],
+    ['Kvalita a súlad','#nx-level2 a[data-nx-level2="kvalita"]',viaArrows('kvalita')]];
   for(const [name,sel,reach] of combined){
     const away=[width/2,height-120];
     const stays=async what=>{await frames(page);await page.waitForTimeout(80);await frames(page);
@@ -557,5 +695,5 @@ async function iconNames(page,themeName,width,check){
     await touch(browser,failures);
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} menu checks`);process.exitCode=1;}
-  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, G.22 band of 12, kind places, Prehľad tiles, Domov and Prehľad, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

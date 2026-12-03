@@ -541,12 +541,16 @@ function openDeviceAccess(){
 //   #/nexus/<level 2>            the only entry of a level-2 item, or its first entry
 //   #/nexus/<level 2>/<entry>    an entry; for a kind, its import and "Pridať záznam" form
 //   #/nexus/<level 2>/<id>       a record of a kind listed there
-// #/ (Domov) opens Prehľad and #/nexus the start of the workspace. The earlier start without an
-// address (the first or last open conversation) stays the landing page.
+// #/ (Domov) and #/nexus/prehlad open the same dashboard of the agenda, each with its own address
+// and its own aria-current (Domov in level 1, Prehľad in level 2). #/nexus opens the start of the
+// workspace. The earlier start without an address (the first or last open conversation) stays the landing page.
+// A kind of record has a place [level 2, entry, icon]; a kind the backend sends without one stays under Prehľad.
 const kindPlace={chat:['rozhovory','rozhovory','message'],task:['rozhovory','ulohy','listclock'],
   project:['projekty','projekty','folder'],org:['organizacia','organizacia','users'],agent:['organizacia','agenti','user'],
-  device:['zariadenia','zariadenia','monitor'],subscription:['limity','predplatne','wallet'],limit:['limity','limity','sliders'],
-  ops:['prevadzka','prevadzka','gear']};
+  device:['zariadenia','zariadenia','monitor'],skill:['schopnosti','schopnosti','zap'],
+  subscription:['limity','predplatne','wallet'],limit:['limity','limity','sliders'],
+  guide:['pamat','navody','book'],source:['pamat','zdroje','database'],rule:['zasady','pravidla','scale'],
+  quality:['kvalita','kvalita','clipcheck'],security:['bezpecnost','bezpecnost','lock'],ops:['prevadzka','prevadzka','gear']};
 const menuLevel2=window.NexusMenu?.level2 || [];
 let menuGroups=null,route=null,pushRoute=true,paintedKey=null,paintedDb=null,menuQuery='',routing=false;
 function buildMenuGroups(){
@@ -559,6 +563,8 @@ function buildMenuGroups(){
     while(groups[l2].some(other=>other.slug===slug))slug=base+'-'+(++n);
     groups[l2].push({...entry,slug});
   };
+  // The dashboard is the first entry of Prehľad; its address is the level-2 address itself (bare).
+  place('prehlad',{slug:'agenda',label:'Prehľad agendy',icon:'apps',open:openDashboard,bare:true});
   if(owner)place('prehlad',{slug:'ekosystem',label:'Prehľad ekosystému',icon:'home',open:openOverview});
   if(owner){
     place('organizacia',{slug:'organizacia',label:'Organizácia',icon:'users',open:openOrganization});
@@ -595,7 +601,7 @@ function parseRoute(hash){
   if(!hash.startsWith('#/'))return null;
   let parts;
   try{parts=hash.slice(2).split('/').filter(Boolean).map(decodeURIComponent);}catch{return null;}
-  if(!parts.length)return {l2:'prehlad'};
+  if(!parts.length)return {l2:'prehlad',home:true};
   if(parts[0]!=='nexus' || parts.length<2 || !Object.hasOwn(menuGroups,parts[1]))return null;
   const [,l2,part]=parts;
   if(part===undefined)return {l2};
@@ -611,12 +617,14 @@ function resolveRoute(next){
     const item=db.item.find(i=>i.id===next.id);
     return {l2:next.l2,id:next.id,l3:item && entryFor(next.l2,item)?.slug};
   }
+  if(next.home)return {l2:next.l2,l3:group[0]?.slug,home:true};
   return {l2:next.l2,l3:group.some(entry=>entry.slug===next.l3) ? next.l3 : group[0]?.slug};
 }
 function routeHash(r){
+  if(r.home)return '#/';
   const base='#/nexus/'+r.l2,group=menuGroups[r.l2];
   if(r.id!=null)return base+'/'+r.id;
-  if(!r.l3 || (group.length===1 && group[0].slug===r.l3))return base;
+  if(!r.l3 || (group.length===1 && group[0].slug===r.l3) || group.find(entry=>entry.slug===r.l3)?.bare)return base;
   return base+'/'+encodeURIComponent(r.l3);
 }
 function commitRoute(next,state=null){
@@ -643,6 +651,26 @@ function go(next){
     else{title(menuLevel2.find(l=>l.slug===next.l2).label);add(pane,'p','Zatiaľ bez obsahu.');}
   }finally{pushRoute=true;}
 }
+// Prehľad: one tile per level-2 item with its icon, name and count, linking to that item. An item
+// with kinds of record counts their records (the loaded state lists them all); an item with entries
+// only counts its entries; an item with neither shows no number, so no unknown zero is claimed.
+function openDashboard(){
+  title('Prehľad');
+  const tiles=newList(pane);tiles.className='nx-tiles';
+  for(const l of menuLevel2){
+    if(l.slug==='prehlad')continue;
+    const entries=menuGroups[l.slug] || [],kinds=entries.filter(e=>e.kind);
+    const link=add(add(tiles,'li'),'a');
+    link.className='nx-tile';link.href='#/nexus/'+l.slug;link.dataset.nxTile=l.slug;
+    if(window.NexusMenu)link.append(NexusMenu.icon(l.icon));
+    add(link,'span',l.label).className='nx-tile-name';
+    const [what,count]=kinds.length ? ['Počet záznamov',new Set(kinds.flatMap(e=>kindItems(e.kind).map(i=>i.id))).size]
+      : entries.length ? ['Počet položiek',entries.length] : [];
+    if(!what)continue;
+    const line=add(link,'span');line.className='nx-tile-count';
+    add(line,'span',what);line.append(' ');add(line,'strong',String(count)).dataset.nxCount='';
+  }
+}
 function kindItems(kind){return db.item.filter(x=>x.kind===kind || (kind==='project' && x.project));}
 function menuLink(list,href,slug,icon,label){
   const link=add(add(list,'li'),'a');
@@ -656,7 +684,9 @@ function newList(parent){const list=document.createElement('ul');list.setAttribu
 // so a link that has focus keeps it; a rebuilt list returns focus to the same entry or record.
 function paintMenu(){
   if(!route)return;
-  window.NexusMenu?.paintLevel2(route.l2);
+  // Domov is level 1: it marks neither Prehľad in level 2 nor an entry in level 3.
+  window.NexusMenu?.paintLevel1(route.home ? 'domov' : 'nexus');
+  window.NexusMenu?.paintLevel2(route.home ? null : route.l2);
   const nav=document.querySelector('#nav');
   const key=route.l2+'\n'+menuQuery;
   if(paintedKey!==key || paintedDb!==db){
@@ -695,7 +725,7 @@ function paintMenu(){
     }
   }
   for(const link of nav.querySelectorAll('a[data-nx-level3]')){
-    const on=link.dataset.nxLevel3===route.l3 && (route.id!=null ? link.dataset.nxRecord===String(route.id) : !link.dataset.nxRecord);
+    const on=!route.home && link.dataset.nxLevel3===route.l3 && (route.id!=null ? link.dataset.nxRecord===String(route.id) : !link.dataset.nxRecord);
     if(on)link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
   }

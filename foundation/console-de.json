@@ -643,5 +643,10 @@
   "Prvotné prihlásenie heslom sa na tomto serveri nepoužíva.": "First sign-in with a password is not used on this server.",
   "Zatiaľ bez obsahu.": "No content yet.",
   "Záznam otvoríš v zozname vľavo.": "Open a record in the list on the left.",
-  "Hľadaniu nezodpovedá žiadny záznam.": "No record matches the search."
+  "Hľadaniu nezodpovedá žiadny záznam.": "No record matches the search.",
+  "Schopnosti": "Capabilities",
+  "Pamäť a znalosti": "Memory and knowledge",
+  "Zásady a pravidlá": "Principles and rules",
+  "Prehľad agendy": "Agenda overview",
+  "Počet záznamov": "Number of records"
 }
