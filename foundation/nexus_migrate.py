@@ -54,7 +54,24 @@ def sha256(data):
 
 # ---------------------------------------------------------------- manifest and offline rules
 
-def load_manifest(directory=HERE, name=MANIFEST):
+def previous_allowances(unit_id, allow):
+    """Read the allowances of a manifest that was already released. Releases before the rule-and-reason form list a
+    rule name ("blocking trigger") or an object with a rule and a short or missing reason. They are normalised for
+    the comparison only; nothing is run with them. Any other form stops the check."""
+    out = []
+    for a in allow if isinstance(allow, list) else [None]:
+        if isinstance(a, str) and a:
+            a = {"rule": a}
+        if not (isinstance(a, dict) and set(a) <= {"rule", "reason"} and isinstance(a.get("rule"), str) and a["rule"]
+                and isinstance(a.get("reason", ""), str)):
+            raise Refused("previous manifest: unit %s: unknown form of an allowance" % unit_id)
+        out.append({"rule": a["rule"], "reason": a.get("reason", "")})
+    return out
+
+
+def load_manifest(directory=HERE, name=MANIFEST, previous=False):
+    """Load and validate a manifest. The candidate is always strict; previous=True reads the manifest of the
+    running release for check --previous and accepts its allowances in their old form."""
     raw = (Path(directory) / name).read_bytes()
     doc = json.loads(raw.decode("utf-8"))
     if doc.get("format") != 1 or doc.get("schema") != SCHEMA or not isinstance(doc.get("units"), list):
@@ -73,7 +90,9 @@ def load_manifest(directory=HERE, name=MANIFEST):
         if unit["kind"] in ("expand", "contract") and not unit.get("rollback"):
             raise Refused("manifest: unit %s has no rollback note" % unit["id"])
         allow = unit.get("allow", [])
-        if not isinstance(allow, list) or not all(
+        if previous:
+            unit["allow"] = previous_allowances(unit["id"], allow)
+        elif not isinstance(allow, list) or not all(
                 isinstance(a, dict) and set(a) == {"rule", "reason"} and isinstance(a["rule"], str) and a["rule"]
                 and isinstance(a["reason"], str) and len(a["reason"].split()) >= 5 for a in allow):
             raise Refused("manifest: unit %s: every allowance needs a rule and a reason" % unit["id"])
@@ -243,7 +262,7 @@ def offline_check(directory=HERE, previous=None, allow_prerelease=False):
             for rule in lint_unit(unit, path.read_text(encoding="utf-8")):
                 problems.append("%s: %s" % (unit["file"], rule))
     if previous is not None:
-        prev_doc, _ = load_manifest(Path(previous).parent, Path(previous).name)
+        prev_doc, _ = load_manifest(Path(previous).parent, Path(previous).name, previous=True)
         problems += compatibility(prev_doc, doc, allow_prerelease)
     return problems
 

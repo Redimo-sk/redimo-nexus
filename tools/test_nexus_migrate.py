@@ -227,6 +227,70 @@ class Compatibility(unittest.TestCase):
         self.assertTrue(nm.compatibility(self.base, new))
 
 
+class PreviousRelease(unittest.TestCase):
+    """check --previous reads the running release's manifest; allowances in their old form are read, not refused."""
+    OLD_FORMS = (["blocking trigger"], [{"rule": "blocking trigger"}], [{"rule": "rename", "reason": "ok"}],
+                 [{"rule": "rename", "reason": ""}])
+
+    def check(self, previous):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "previous.json"
+            path.write_text(json.dumps(previous), encoding="utf-8")
+            return nm.offline_check(ROOT / "foundation", str(path))
+
+    def write(self, tmp, later):
+        doc = manifest(unit("0001", "baseline"), later)
+        for u in doc["units"]:
+            u.pop("seq")
+        (Path(tmp) / nm.MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+
+    def repository(self):
+        doc, _ = nm.load_manifest(ROOT / "foundation")
+        for u in doc["units"]:
+            u.pop("seq", None)
+        return doc
+
+    def test_previous_manifest_in_the_old_form_is_read(self):
+        strict = self.repository()
+        for allow in self.OLD_FORMS:
+            old = copy.deepcopy(strict)
+            for u in old["units"]:
+                if "allow" in u:
+                    u["allow"] = allow
+            self.assertEqual(self.check(old), self.check(strict), repr(allow))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, unit("0002", allow=["blocking trigger", {"rule": "rename"}]))
+            doc, _ = nm.load_manifest(tmp, previous=True)
+        self.assertEqual(doc["units"][1]["allow"],
+                         [{"rule": "blocking trigger", "reason": ""}, {"rule": "rename", "reason": ""}])
+
+    def test_candidate_in_the_old_form_is_still_refused(self):
+        for allow in self.OLD_FORMS:
+            with tempfile.TemporaryDirectory() as tmp:
+                self.write(tmp, unit("0002", allow=allow))
+                for load in (nm.load_manifest, nm.offline_check):
+                    with self.assertRaisesRegex(nm.Refused, "unit 0002: every allowance needs a rule and a reason",
+                                                msg=repr(allow)):
+                        load(tmp)
+
+    def test_unknown_form_in_the_previous_manifest_is_an_error(self):
+        for allow in ([None], [3], [""], [["blocking trigger"]], [{"reason": "a reason of five words"}], [{"rule": ""}],
+                      [{"rule": 1}], [{"rule": "rename", "reason": 5}], [{"rule": "rename", "by": "x"}],
+                      "blocking trigger", {"rule": "rename"}):
+            old = self.repository()
+            old["units"][-1]["allow"] = allow
+            with self.assertRaises(nm.Refused, msg=repr(allow)) as caught:
+                self.check(old)
+            self.assertIn("previous manifest: unit %s: unknown form" % old["units"][-1]["id"], str(caught.exception))
+
+    def test_previous_manifest_in_the_strict_form_is_unchanged(self):
+        self.assertEqual(self.check(self.repository()), [])
+        older = self.repository()
+        older["units"] = [u for u in older["units"] if u["id"] <= "0032"]
+        self.assertEqual(self.check(older), ["unit 0033: contract unit was not announced by the previous release",
+                                             "unit 0034: contract unit was not announced by the previous release"])
+
+
 class RegisterComparison(unittest.TestCase):
     doc = manifest(unit("0001", "baseline", name="a.sql"), unit("0002", "expand", name="b.sql"))
 
