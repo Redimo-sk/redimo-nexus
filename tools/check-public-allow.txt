@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Reviewed lines on which tools/check_public.py excuses the rule private-ip (and nothing else).
+# One line per reviewed source line: SHA-256 of the stripped line, then the file it was reviewed in.
+# A changed line needs a new review here; a release pins the digest of this file outside the tree.
+ae39b4398fd3a8ef3d07624bdc725ce0c93bc9b100979133ceb7271f091c8c37 foundation/browser_owner.py
+ce37687d00cd2b31aa3ef5635e16eef736006139430e924ac265dd3a30b75620 foundation/lan_tls.py
+84cc2e90c94a85b406a868a0c641fdf8939c2b96372e040a1a032f99a553ad63 tools/check_public.py
+df4125eb632aecfcb4483a7ab3be9131cd0007e02ea2e683f0a0ae13bc4afdb3 tools/test-lan-tls.sh
+3bea9be91b4af039ba066ae291e4f1c2b6f0253fc6907dec57b5c1190dfb7b5e tools/test_https_pam_bootstrap.py
+1148d1400fff6bb24c42969ef21f5298af216dbe61d7c593261daad601470efd tools/test_lan_tls.py
+dcd1d3bb506396883dbc08b994e319562a3b9bab6fe7002f813c44f1aa06f596 tools/test_lan_tls.py
+65c56f9e88c9b84e794df3a43342adb5b0dbad64c0c7a768c955c7a98a121b63 tools/test_ssh_install_native.py
+99ead64cdf917fdfa8e7495a92c1584589d9628f01cabdec6e7b6ebd452f3f9c tools/test_ssh_owner_terminal.py
+c9fd01f0be3e7b6d4391daa00390d57f7ee326ea2471598d2179b50ba84e272c tools/test_ssh_owner_terminal.py
+910f57e3ffc451cac68c106196636ffcb80d8ddb2a5ad2b56625f3139c663a4d tools/test_windows_lan_relay.py

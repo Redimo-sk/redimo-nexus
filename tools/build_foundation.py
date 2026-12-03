@@ -13,8 +13,8 @@ import subprocess
 import tarfile
 
 from studio_library import verify_studio_library
-from check_distribution import INVENTORY, distribution_bytes, verify_archive
-from check_public import load_deny
+from check_distribution import distribution_bytes, verify_archive
+from check_public import load_deny, read_pin
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,8 +24,10 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args])
 
 
-def build(revision, deny=()):
-    commit = git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
+def build(revision, deny, pin):
+    if not deny:
+        raise ValueError("A release needs the private deny list (--deny-file)")
+    commit =git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
     # Archive the committed LF bytes even when building from a Windows checkout.
     tree = git("-c", "core.autocrlf=false", "archive", "--format=tar", commit + ":foundation")
     files = {}
@@ -68,11 +70,22 @@ def build(revision, deny=()):
         if files["guide-scene-offline.js"] != build_scene(files):
             raise ValueError("Offline scene differs from its Studio assets")
     result = distribution_bytes(files)
-    # Older commits predate the public inventory and can contain a subset of its files.
-    # Their own committed SHA256SUMS still has to match every byte.
-    inventoried = git("ls-tree", "--name-only", commit, "--", "tools/public-foundation-files.txt")
-    inventory = git("show", commit + ":tools/public-foundation-files.txt").decode("ascii") if inventoried else INVENTORY
-    verify_archive(io.BytesIO(result), deny, inventory, exact_inventory=bool(inventoried))
+    # The inventory and the reviewed allow list come from the commit, so the commit alone cannot vouch for
+    # them: their digests must equal the release pin the release owner keeps outside the public tree.
+    # A commit without an inventory or an allow list is not releasable.
+    reviewed = {}
+    for key, rel in (("inventory", "tools/public-foundation-files.txt"), ("allow", "tools/check-public-allow.txt")):
+        if not git("ls-tree", "--name-only", commit, "--", rel):
+            raise ValueError(f"The commit has no {rel}; it cannot be released")
+        reviewed[key] = git("show", commit + ":" + rel)
+        if hashlib.sha256(reviewed[key]).hexdigest() != pin[key]:
+            raise ValueError(f"{rel} differs from the release pin")
+    allow = {}
+    for line in reviewed["allow"].decode("utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            digest, _, where = line.strip().partition(" ")
+            allow[digest] = where
+    verify_archive(io.BytesIO(result), deny, reviewed["inventory"].decode("ascii"), allow=allow)
     return commit, result
 
 
@@ -80,10 +93,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--revision", default="HEAD")
-    parser.add_argument("--deny-file", type=Path, action="append", default=[],
-                        help="Private term list used for release review, kept outside the ZIP")
+    parser.add_argument("--deny-file", type=Path, action="append", required=True,
+                        help="Private term list used for release review, kept outside the public tree")
+    parser.add_argument("--pin", type=Path, required=True,
+                        help="Release pin kept outside the public tree: 'inventory <sha256>' and 'allow <sha256>'")
     args = parser.parse_args()
-    commit, data = build(args.revision, load_deny(args.deny_file))
+    commit, data = build(args.revision, load_deny(args.deny_file), read_pin(args.pin))
     with args.output.open("xb") as target:
         target.write(data)
     print(f"{commit}  {hashlib.sha256(data).hexdigest()}  {args.output}")

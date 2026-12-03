@@ -10,7 +10,7 @@ import stat
 import sys
 import zipfile
 
-from check_public import check_text, load_deny
+from check_public import check_binary, check_text, load_deny
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
 from distribution_archive import distribution_bytes
 
@@ -34,7 +34,8 @@ def public_inventory(contents):
     return allowed
 
 
-def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
+def verify_archive(source, deny=(), inventory=INVENTORY, allow=None):
+    """allow: reviewed lines of tools/check-public-allow.txt ({sha256: path}); None reads the file next to this one."""
     if isinstance(inventory, Path):
         inventory = inventory.read_text(encoding="ascii")
     allowed = public_inventory(inventory)
@@ -43,7 +44,7 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
     binary_count = 0
     if isinstance(source, Path):
         with source.open("rb") as stream:
-            return verify_archive(stream, deny, inventory, exact_inventory)
+            return verify_archive(stream, deny, inventory, allow)
     source.seek(0)
     original = source.read(LIMIT + 1)
     if len(original) > LIMIT:
@@ -70,13 +71,15 @@ def verify_archive(source, deny=(), inventory=INVENTORY, exact_inventory=True):
                 raise ValueError("Changed reviewed source or media asset: " + name)
             if allowed[name] and name != "NexusSshAskpass.cpp":
                 binary_count += 1
+                if not data.startswith(b"MZ"):
+                    check_binary(name, data, deny, findings)
             else:
                 if b"\0" in data:
                     raise ValueError("Binary data in a public text entry: " + name)
-                check_text(name, data.decode("utf-8-sig"), deny, findings)
+                check_text(name, data.decode("utf-8-sig"), deny, findings, allow=allow)
             if name == "SHA256SUMS":
                 manifest = data
-    if exact_inventory and set(files) != set(allowed):
+    if set(files) != set(allowed):
         raise ValueError("Missing files required by this release inventory")
     if "NexusSshAskpass.exe" in files:
         if (not allowed.get("NexusSshAskpass.cpp") or "NexusSshAskpass.cpp" not in files or

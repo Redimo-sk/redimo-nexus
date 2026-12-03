@@ -14,6 +14,8 @@ fail=0
 step() { printf '== %s\n' "$1"; }
 run() { if "$@"; then echo "   ok"; else echo "   FAILED: $*"; fail=1; fi; }
 
+step "public tree check: its own tests"
+run python3 -I -B tools/test_check_public.py
 step "public tree check"
 if [ "$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" = "$ROOT" ]; then
   run python3 -I -B tools/check_public.py --root . --git "${DENY[@]}"
