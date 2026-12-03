@@ -25,5 +25,18 @@ db -NBe "UPDATE nexus.data_class SET class='T4' WHERE table_name='manager_pair_r
 if db < "$D/test-class.sql" >"$D/conflict" 2>&1; then exit 1; fi
 grep -F 'conflicting pre-existing classification' "$D/conflict"
 [[ $(db -NBe "SELECT class FROM nexus.data_class WHERE table_name='manager_pair_review' AND column_name='export_text'") == T4 ]]
+# Retry on the same connection after a classification conflict. The error handler
+# and preamble also tolerate an interrupted caller leaving a temporary table.
+{
+    cat "$D/test-class.sql"
+    echo "UPDATE nexus.data_class SET class='T3' WHERE table_name='manager_pair_review' AND column_name='export_text';"
+    echo "CREATE TEMPORARY TABLE k3_team_class_delta (sentinel INT);"
+    cat "$D/test-class.sql"
+    echo "SELECT 'verified_same_connection',COUNT(*) FROM nexus.data_class WHERE unit_id='0055';"
+} > "$D/same-session.sql"
+db --force -NB nexus < "$D/same-session.sql" > "$D/same-session.out" 2> "$D/same-session.err"
+[[ $(grep -c '^ERROR ' "$D/same-session.err") = 1 ]]
+grep -F 'conflicting pre-existing classification' "$D/same-session.err"
+grep -Fx $'verified_same_connection\t44' "$D/same-session.out"
 if db < "$src" >"$D/unassigned" 2>&1; then exit 1; fi
 grep -F 'unassigned classification unit' "$D/unassigned"

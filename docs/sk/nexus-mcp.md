@@ -207,3 +207,18 @@ docker run --rm --privileged -v "$PWD":/src:ro -w /src nexus-zaklad-test:noble \
 
 S `-e NEXUS_SCOPE_CLIENT=<kópia claude_manager_scope.py>` a pripojeným súborom skúška spustí aj
 klienta spúšťača proti tomuto serveru.
+
+## Správcovské pridelenie osobného terminálu Claude
+
+Vlastník vyberie manažéra a pre daný projekt nominuje aktuálne pripojenie cez predplatné (`claude_manager_terminal`). Overte, že osobný účet Ubuntu má zodpovedajúce prihlásenie MariaDB cez `unix_socket`, členstvo v projekte, úroveň dôvery a oprávnenie na príslušné vlákno. Časovo obmedzenú nomináciu spojenia evidujte v `mcp_terminal_account` s počiatočnou hodnotou `account_pin` nastavenou na NULL. Používateľ osobne potvrdí účet v oficiálnej aplikácii.
+
+Konkrétnemu účtu na localhost prideľte `EXECUTE ON PROCEDURE nexus.<názov>` iba pre schválené úkony.
+
+| Schválený úkon | Procedúry |
+| --- | --- |
+| Potvrdiť účet a získať terminálovú reláciu pre daný rozsah | `mcp_terminal_confirm`, `mcp_terminal_launch_scope`, `mcp_terminal_binding_matches` |
+| Obnoviť osobne potvrdenú reláciu | `mcp_terminal_offer`, `mcp_terminal_confirm_offer`, `mcp_terminal_resume_scope` |
+| Prevziať osobne schválenú verejnú pilotnú úlohu | `agent_public_pickup` |
+| Zaznamenať odpoveď pre prevzatú úlohu počas platnosti viazanej relácie | `agent_reply_public` |
+
+Oprávnenie na odpoveď prideľte iba konkrétnemu pracovníkovi s oprávnením na prevzatie. Pilot vyžaduje aj osobné schválenie náhľadu pre tú istú správu, projekt a spojenie. Pri odvolaní odoberte príslušné oprávnenia tomu istému účtu, pozastavte spojenie a overte výsledok pod jeho identitou. Interné vydávanie relácií, priamy prístup k tabuľkám a práva konzoly vlastníka majú samostatnú správu.

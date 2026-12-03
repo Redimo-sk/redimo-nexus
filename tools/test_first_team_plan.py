@@ -82,11 +82,13 @@ def run(prefix,socket):
     sql("""UPDATE agent a JOIN owner_manager_identity m ON m.agent_id=a.id SET a.trust_level_code='D2'""")
     step=a["ordered_steps"][0]
     bad=a["ordered_steps"][1]["agent"]
+    state_before=sql(f"SELECT state FROM task WHERE id={step['task_id']}")
     ver=sql(f"SELECT row_version FROM task WHERE id={step['task_id']}")
     err=sql(f"CALL owner_task_assign({step['task_id']},{ver},UUID(),'{bad}')","nobody",False)
     assert "first_team_identity_changed" in err,err
-    sql(f"CALL owner_task_assign({step['task_id']},{ver},UUID(),'{step['agent']}')","nobody")
-    assert sql(f"SELECT state FROM task WHERE id={step['task_id']}")=="assigned"
+    err=sql(f"CALL owner_task_assign({step['task_id']},{ver},UUID(),'{step['agent']}')","nobody",False)
+    assert "first_team_connection_unavailable" in err,err
+    assert sql(f"SELECT state FROM task WHERE id={step['task_id']}")==state_before
     change(3,"managers",3,["grok","claude","codex"])
     assert call(rid,1)["goal_task_id"]==a["goal_task_id"]
     assert "request_conflict" in call(rid,4,False)
@@ -107,7 +109,7 @@ def run(prefix,socket):
         sql(f"CALL readiness_local_report('{name}','{mode}','{method}','{cid}',UTC_TIMESTAMP(3),1,'ready','{evidence}',NULL,NULL)","nobody")
         sql(f"START TRANSACTION;CALL owner_manager_thread('{name}','{mode}','{method}','{cid}',NULL,NULL);COMMIT","nobody")
     for unit in ("manager-pair-export","codex-k1-pilot","grok-k1-pilot","first-team-addressed","first-team-addressed"):
-        sql((ROOT/f"tools/pending-migrations/{unit}.sql").read_text(encoding="utf-8"))
+        sql((ROOT/f"foundation/{unit}.sql").read_text(encoding="utf-8"))
     upgraded=read()["prepared_local"]
     assert upgraded["goal_task_id"]==three["goal_task_id"] and upgraded["addressed_message_id"] is None
     sql("CALL owner_create_project(UUID(),'Public fixture')","nobody")

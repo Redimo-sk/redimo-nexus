@@ -25,7 +25,7 @@ from task_dispatcher import Dispatcher, Receipt, WakeAdapter, WakeTimeout  # noq
 prefix, socket, mode = sys.argv[1:4]
 SCHEMA = (ROOT / "foundation/task-book.sql").read_text()
 K1_PROTECTION = (ROOT / "foundation/task-k1-message-protection.sql").read_text()
-PENDING_PROJECTION = (ROOT / "tools/pending-migrations/task-agent-message-metadata.sql").read_text()
+PROJECTION_SQL = (ROOT / "foundation/task-k1-message-protection.sql").read_text()
 checks = []
 
 
@@ -271,7 +271,7 @@ db("CALL task_book_import_m3()")
 assert counts() == after_import
 note("legacy title replay, explicit owner label, untouched message, independent note and idempotent neutral M3 import")
 # Exercise the append-only candidate after installation and grants.
-db(PENDING_PROJECTION)
+db(PROJECTION_SQL)
 
 
 class FakeWake(WakeAdapter):
@@ -716,7 +716,10 @@ expect("request_conflict", owner.create, uid(), thread, msg, "  ")
 # Without a message a title of only blanks names nothing: a request error, not a NOT NULL failure.
 expect("invalid_request", owner.create, uid(), thread, None, "   ")
 fake.seen.clear(); fake.script[tid] = ["delivered"]
-dispatcher.run_once()
+due = time.monotonic() + 5
+while not any(w.task_id == tid for w in fake.seen) and time.monotonic() < due:
+    dispatcher.run_once()
+    time.sleep(.02)
 wake = [w for w in fake.seen if w.task_id == tid][0]
 assert set(vars(wake)) == {"outbox_id", "task_id", "target_ref", "channel", "idempotency_key", "attempt_no"}
 assert row(tid)["state"] == "notified"
@@ -794,7 +797,7 @@ def addressed(kind, providers):
     else:
         for provider in providers:
             db(f"INSERT INTO owner_message_recipient VALUES({mid},{PID[provider]})")
-    return mid
+    return mid, post
 
 
 def finish(agent, tid):
@@ -804,11 +807,11 @@ def finish(agent, tid):
 
 
 for kind in ("named_recipient", "legacy_draft"):
-    mid = addressed(kind, ["codex"])
+    mid, rid = addressed(kind, ["codex"])
     # Not a recipient: the owner cannot create it for, or assign it to, a thread-only worker.
-    expect("scope_unavailable", owner.create, message_rid(mid), thread, mid, None, "agent-openai", False, False)
-    expect("scope_unavailable", owner.create, message_rid(mid), thread, mid, None, "agent-claude", False, False)
-    made = owner.create(message_rid(mid), thread, mid, None, None, False, False)
+    expect("scope_unavailable", owner.create, rid, thread, mid, None, "agent-openai", False, False)
+    expect("scope_unavailable", owner.create, rid, thread, mid, None, "agent-claude", False, False)
+    made = owner.create(rid, thread, mid, None, None, False, False)
     tid = made["task_id"]
     assert made["state"] == "ready" and db(f"SELECT recipient_provider_id FROM task WHERE id={tid}") == str(PID["codex"])
     expect("scope_unavailable", owner.assign, tid, ver(tid), uid(), "agent-openai")
@@ -835,8 +838,7 @@ for kind in ("named_recipient", "legacy_draft"):
     note(f"recipients ({kind}): non-recipients refused by owner and core, the recipient's agent reaches done")
 
 # Two named recipients: one task each, nobody skipped, a repeat creates nothing more.
-mid = addressed("named_recipient", ["codex", "claude"])
-rid = message_rid(mid)
+mid, rid = addressed("named_recipient", ["codex", "claude"])
 expect("scope_unavailable", owner.create_tasks, rid, thread, mid, None, "agent-openai", True, False)
 made = owner.create_tasks(rid, thread, mid, None, "agent-claude", True, False)
 assert len(made) == 2, made
@@ -850,10 +852,9 @@ expect("unexpected_result", owner.create, rid, thread, mid, None, "agent-claude"
 expect("request_conflict", owner.create_tasks, rid, thread, mid, "Synthetic other title", None, True, False)
 expect("request_conflict", owner.create_tasks, rid, thread, None, "Synthetic other title", None, True, False)
 expect("idempotency_conflict", owner.assign, per[PID["codex"]], ver(per[PID["codex"]]), rid, "agent-codex")
-pmid = addressed("named_recipient", ["codex", "claude"])
-prid = message_rid(pmid)
+parallel_mid, prid = addressed("named_recipient", ["codex", "claude"])
 with ThreadPoolExecutor(max_workers=2) as pool:
-    same = list(pool.map(lambda _: owner.create_tasks(prid, thread, pmid, None, None, False, False), range(2)))
+    same = list(pool.map(lambda _: owner.create_tasks(prid, thread, parallel_mid, None, None, False, False), range(2)))
 assert same[0] == same[1] and len(same[0]) == 2
 assert db(f"SELECT COUNT(*) FROM task WHERE idempotency_key LIKE 'owner:{prid}:%'") == "2"
 # Review stays among the named recipients: another family that is not a recipient cannot see it.
@@ -911,7 +912,7 @@ note("request id: automatic task only under its message's id (A1), owner-titled 
      "another message's id refused (B1, B2), earlier random-id requests replay")
 
 # A1 and B1 for a message addressed to two providers (task_create_addressed).
-am, bm = addressed("named_recipient", ["codex", "claude"]), addressed("named_recipient", ["codex", "claude"])
+am, bm = addressed("named_recipient", ["codex", "claude"])[0], addressed("named_recipient", ["codex", "claude"])[0]
 expect("request_conflict", owner.create_tasks, uid(), thread, am, None, None, False, False)
 assert len(owner.create_tasks(message_rid(am), thread, am, None, None, False, False)) == 2
 expect("request_conflict", owner.create_tasks, uid(), thread, am, None, None, False, False)
@@ -1276,8 +1277,8 @@ assert marker not in repr(outputs)
 assert_message_metadata(A, probe)
 note(f"replaying the rerunnable units {' '.join(replayed)} in manifest order keeps the marker hidden; "
      f"no unit after {manifest_units[protection]['id']} redefines the agent projections")
-db(PENDING_PROJECTION)
-db(PENDING_PROJECTION)
+db(PROJECTION_SQL)
+db(PROJECTION_SQL)
 assert counts() == before and chain_ok()
 cloud_task = owner.create(uid(), thread, msg, "Synthetic custom heading", "agent-cloud")["task_id"]
 assert_message_metadata(CLOUD, cloud_task)

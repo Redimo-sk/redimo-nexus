@@ -326,7 +326,7 @@
    "id": "0041",
    "file": "manager-pair-export.sql",
    "kind": "contract",
-   "sha256": "d0498a5a1437fee314bec34788b8b49b9b2e41b37080a520845e1ae2dd14e02f",
+   "sha256": "ee7ad042bd80d6716d654ea43f89094608766ae5ef093d227c4b1bc9c03d1a1c",
    "rerunnable": true,
    "rollback": "Retain the review ledger and effects. Restore the original snapshot before resuming earlier writers.",
    "requires_fenced_upgrade": true
@@ -448,13 +448,13 @@
    "id": "0055",
    "file": "team-data-class.sql",
    "kind": "expand",
-   "sha256": "5f2cf7a644a5a3e438031daa063573e45b4c415f3d8faefe75bb0a9d28642a85",
+   "sha256": "d1b4dbeed1c8db3f3d585638bbcba1a2c4d9b81455179304d5b8d90bfead7116",
    "rerunnable": true,
    "rollback": "Preserve stricter classifications. Restore the consistent snapshot before admitting earlier writers.",
    "allow": [
     {
      "rule": "CREATE TABLE without IF NOT EXISTS",
-     "reason": "k3_team_class_delta is a connection-local temporary table; the block drops it after use. Each migration attempt opens a new connection."
+     "reason": "k3_team_class_delta is a session-local temporary table. Its preamble, exception handler and successful completion clean it up; the runner uses a new connection per unit."
     }
    ]
   }

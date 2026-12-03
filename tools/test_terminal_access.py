@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Deterministic tests of the proof, grant and public origin policy."""
 from email.message import Message
+import hashlib
 import ipaddress
 from pathlib import Path
 import socket
@@ -20,6 +21,12 @@ class TerminalTests(unittest.TestCase):
     def setUp(self):
         self.owners={b"one",b"two"}
         self.authority=term.Terminal(self.owners.__contains__)
+
+    def test_packaged_manager_pins(self):
+        release = Path(term.__file__).resolve().parent
+        for name, expected in term.MANAGER_FILES.items():
+            with self.subTest(name=name):
+                self.assertEqual(hashlib.sha256((release / name).read_bytes()).hexdigest(), expected)
 
     def test_isolation_close_and_replay(self):
         first,slot=self.authority.open(b"one")

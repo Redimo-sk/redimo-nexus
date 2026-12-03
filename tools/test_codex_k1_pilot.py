@@ -82,8 +82,11 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
         content=(Path(worker_root)/filename).read_bytes();assert hashlib.sha256(content).hexdigest()==digest
         sql(content.decode())
     sql((ROOT/"foundation/task-book-mcp.sql").read_text())
-    for name in ("task-agent-message-metadata","manager-pair-export","manager-public-pickup","codex-k1-pilot","codex-k1-pilot","grok-k1-pilot","grok-k1-pilot"):
-        unit = ROOT/"tools/pending-migrations"/(name+".sql")
+    for name in ("task-k1-message-protection","manager-pair-export","manager-public-pickup","codex-k1-pilot","codex-k1-pilot","grok-k1-pilot","grok-k1-pilot"):
+        unit = ROOT/"foundation"/(name+".sql")
+        if previous_sql and name=="manager-pair-export":
+            unit = Path(os.environ["K1_PREVIOUS_PAIR_SQL"])
+            assert hashlib.sha256(unit.read_bytes()).hexdigest()=="d0498a5a1437fee314bec34788b8b49b9b2e41b37080a520845e1ae2dd14e02f"
         if previous_sql and name=="codex-k1-pilot":
             unit=Path(previous_sql)
             assert hashlib.sha256(unit.read_bytes()).hexdigest()=="9c0dc5165c8cc82e3cbf09ae73d7097fe5ff1b14d20e591943dd96468b0171ca"
@@ -164,8 +167,8 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
         assignment = own(f"SELECT assignment_id FROM {view} WHERE message={mid}")
         own(f"INSERT INTO manager_pair_effect(message_id,connection_id,approval,task_assignment_id) VALUES({mid},'{cid}',REPEAT('a',64),{assignment})")
         own(f"UPDATE manager_pair_effect SET reply='Historical fixture reply' WHERE message_id={mid} AND connection_id='{cid}'")
-        unit_dir=ROOT/"tools/pending-migrations"
-        for name in ("codex-k1-pilot","grok-k1-pilot","team-pilot-control","first-team-addressed",
+        unit_dir=ROOT/"foundation"
+        for name in ("manager-pair-export","codex-k1-pilot","grok-k1-pilot","team-pilot-control","first-team-addressed",
                      "claude-terminal-account","claude-terminal-resume"):
             sql((unit_dir/(name+".sql")).read_text())
         assert own(query)=="0"

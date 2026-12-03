@@ -5,9 +5,10 @@ USE nexus;
 DELIMITER //
 BEGIN NOT ATOMIC
  DECLARE unit CHAR(4);
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; DROP TEMPORARY TABLE IF EXISTS k3_team_class_delta; RESIGNAL; END;
  IF '0055' NOT REGEXP '^[0-9]{4}$' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='unassigned classification unit'; END IF;
  SET unit='0055';
+ DROP TEMPORARY TABLE IF EXISTS k3_team_class_delta;
  CREATE TEMPORARY TABLE k3_team_class_delta LIKE data_class;
  INSERT INTO k3_team_class_delta(table_name,column_name,class,retention_profile,purpose,unit_id)
  SELECT v.*,unit FROM (VALUES

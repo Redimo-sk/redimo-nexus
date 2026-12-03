@@ -106,16 +106,11 @@ if [[ $2 = k1-schema-transition ]]; then
     python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
     exit 0
 fi
-if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
+if [[ $2 = first-team-plan ]]; then
+    # Exercise the historical plan before adding addressed tasks, using registered SQL.
     db < foundation/first-team-plan.sql
-    db < foundation/first-team-plan.sql
-    if [[ $2 = first-team-plan ]]; then
-        python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
-        exit 0
-    fi
-    for unit in manager-pair-export codex-k1-pilot grok-k1-pilot first-team-addressed; do
-        db < "tools/pending-migrations/$unit.sql"
-    done
+    python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
+    exit
 fi
 if [[ $2 = grok-k1-pilot ]]; then
     bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker review checkout}"

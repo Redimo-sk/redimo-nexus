@@ -365,7 +365,7 @@ class OwnerStore:
                 rev=guard["revision"]
                 if targets!=[provider] or type(rev) is not int or not 1<=rev<2**63:
                     raise ValueError("invalid_preference")
-                # The confirmed terminal account is checked inside the INSERT transaction by 0052.
+                # The confirmed terminal account is checked inside the INSERT transaction by thread-primary (0054).
                 if provider=="claude":
                     online=[provider]
                 cur.execute("CALL owner_post_primary(%s,%s,%s,%s,%s,%s,%s,%s)",
