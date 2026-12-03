@@ -23,8 +23,8 @@ proc: BEGIN
  BEGIN
    GET DIAGNOSTICS CONDITION 1 err=MYSQL_ERRNO;
    IF saved AND @@in_transaction THEN
-     ROLLBACK TO SAVEPOINT nexus_k5_revert_own;
-     RELEASE SAVEPOINT nexus_k5_revert_own;
+     ROLLBACK TO SAVEPOINT project_import_revert_own;
+     RELEASE SAVEPOINT project_import_revert_own;
    END IF;
    IF err=1451 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='request_conflict'; END IF;
    RESIGNAL;
@@ -40,7 +40,7 @@ proc: BEGIN
  IF run_state='reverted' THEN LEAVE proc; END IF;
  SET finished=FALSE;
  -- Reserve this savepoint name for this operation. Application work preceding the call survives.
- SAVEPOINT nexus_k5_revert_own;
+ SAVEPOINT project_import_revert_own;
  SET saved=TRUE;
  OPEN imported;
  collect_ids: LOOP
@@ -58,7 +58,7 @@ proc: BEGIN
  DELETE FROM owner_imported_project WHERE accepted_digest=digest_in;
  DELETE p FROM project p JOIN JSON_TABLE(projects,'$[*]' COLUMNS(id BIGINT UNSIGNED PATH '$')) ids ON ids.id=p.id;
  UPDATE owner_project_import_run SET state='reverted',reverted_at=UTC_TIMESTAMP(6),reverted_by=SESSION_USER() WHERE id=run_in;
- RELEASE SAVEPOINT nexus_k5_revert_own;
+ RELEASE SAVEPOINT project_import_revert_own;
 END//
 DELIMITER ;
 GRANT EXECUTE ON PROCEDURE nexus.owner_revert_project_import TO nexus_owner_console;
