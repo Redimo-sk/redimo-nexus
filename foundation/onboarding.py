@@ -268,6 +268,12 @@ class Onboarding:
                 name == 'claude' and action in ('connect', 'login') and 'mode' not in data):
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
+            if action == 'disconnect' and set(data) == {'action','provider','mode','access_method','connection_id'}:
+                if not isinstance(data['connection_id'], str):
+                    raise ValueError('invalid_connection_id')
+                generation = str(uuid.UUID(data['connection_id']))
+                removed = self.dispatch.revoke_local(name, mode, data['access_method'], generation)
+                return {'provider': name, 'ready': False, 'removed': removed}
             raise ValueError('unsupported_mode')
         if action == 'access' and set(data) == {'action', 'provider'}:
             return slot

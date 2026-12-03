@@ -17,6 +17,51 @@ from owner_setup import OwnerSetup, SetupConflict
 from agent_dispatch import Session
 
 
+def check_retired_cleanup(service, setup):
+    from agent_readiness import transition
+    store = service.store
+    setup.change(dict(step="managers", value=2, expected_revision=0, request_id=str(uuid.uuid4()),
+                      manager_providers=["codex","claude"]))
+    def bind(provider, mode, method):
+        generation = str(uuid.uuid4())
+        with store.cursor() as cur:
+            assert transition(cur, provider, mode, method, generation)
+        return generation
+    def remove(provider, method, generation):
+        return service.invoke(dict(provider=provider, mode="api", access_method=method,
+                                   connection_id=generation, action="disconnect"))["removed"]
+    with ExitStack() as stack:
+        for target in ("codex_adapter.disconnect", "claude_native.disconnect", "codex_adapter.begin",
+                       "codex_adapter.connect_api", "claude_native.finish"):
+            stack.enter_context(patch(target, side_effect=AssertionError(target)))
+        first = bind("codex", "api", "openai_api")
+        other = bind("claude", "api", "anthropic_api")
+        slot = service.invoke(dict(action="access",provider="codex"))
+        assert slot["retired_connection"]["connection_id"] == first
+        assert remove("codex","openai_api",other) is False
+        assert remove("codex","openai_api",first) is True
+        assert remove("codex","openai_api",first) is False
+        assert "retired_connection" not in service.invoke(dict(action="access",provider="codex"))
+        assert service.invoke(dict(action="access",provider="claude"))["retired_connection"]["connection_id"] == other
+        old = bind("codex","api","openai_api")
+        # A separate app finishes its new login after restart took its snapshot and
+        # before it acquires the provider lock. Exercise both branches on real SQL.
+        revoke = service.dispatch.revoke_local
+        new = []
+        def rotate(provider, mode, method, generation):
+            if provider == "codex":
+                new.append(bind("codex", "subscription", "chatgpt_device"))
+            return revoke(provider, mode, method, generation)
+        with patch.object(service.dispatch, "revoke_local", rotate):
+            service.dispatch.restart()
+        assert len(new) == 1
+        assert not remove("codex","openai_api",old)
+        with store.cursor() as cur:
+            from l0_catalog import selected_local_connections
+            active = selected_local_connections(cur)
+        assert set(active) == {"codex"} and active["codex"]["connection_id"] == new[0]
+    print("PASS local owner cleanup, no vendor call, retry, wrong provider generation, startup vs newer login")
+
 def main():
     owner = OwnerStore(sys.argv[1])
     service, setup = Onboarding(owner), OwnerSetup(owner)
@@ -167,6 +212,7 @@ def main():
                             credential='fixture', model='qwen-test'))
         connect.assert_called_with('fixture','qwen-test',qwen_native.DEFAULT_METHOD)
     assert not service.status()['attempts']
+    check_retired_cleanup(service, setup)
     print("PASS official-application gate: catalogue preserved, no fallback, no dispatch or recorded attempts")
 
 

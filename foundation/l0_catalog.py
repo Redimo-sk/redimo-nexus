@@ -48,6 +48,13 @@ def retired_api(provider, mode, method=None):
     return provider in removed and (mode == "api" or method == removed[provider])
 
 
+def selected_local_connections(cur):
+    cur.execute("""SELECT s.provider_key,s.access_mode,s.access_method,s.connection_id
+                   FROM owner_readiness_scope s JOIN owner_console_threads t ON t.id=s.thread_id
+                   WHERE t.thread_key='first' AND s.local_manager AND s.connection_id IS NOT NULL""")
+    return {row['provider_key']: row for row in cur.fetchall()}
+
+
 def application(name, method=None):
     detail = METHOD_APPS.get(method)
     if detail and detail[0] == name and name in API_APPS:
@@ -79,7 +86,9 @@ def catalogue(cur, key=None):
     else:
         cur.execute(query + " WHERE provider_key=%s", (key,))
     slots = []
-    for record in cur.fetchall():
+    records = cur.fetchall()
+    connections = selected_local_connections(cur) if any(r["provider_key"] in ("claude", "codex") for r in records) else {}
+    for record in records:
         row = dict(record)
         name, installed, modes = application(row["provider_key"])
         modes = [mode for mode in modes if mode != "subscription" or row["subscription_mode"]]
@@ -87,6 +96,9 @@ def catalogue(cur, key=None):
         access = dict(access_catalogue().get(provider, {}))
         if provider in ("codex", "claude"):
             row["console_url"] = None
+        old = connections.get(provider)
+        if old and retired_api(provider, old["access_mode"], old["access_method"]):
+            row["retired_connection"] = {k: old[k] for k in ("access_mode","access_method","connection_id")}
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)

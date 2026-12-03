@@ -515,6 +515,18 @@ function showOnboarding(parent,chat,providerKey) {
     try{sessionStorage.setItem(modeKey,mode.value);}catch{}
     refreshMode();
   };
+  const retired=slot.retired_connection;
+  if(retired){
+    const oldAccount=add(panel,'div');
+    add(oldAccount,'strong',slot.display_name+' · API');
+    vendorText(oldAccount,'p',{label_sk:'Odpojenie zruší starú väzbu v Nexuse. Samotný API kľúč môžeš odvolať u poskytovateľa.',
+      label_en:'Disconnecting removes the old connection from Nexus. You can revoke the API key with the provider.'},'label');
+    action(oldAccount,'Odpojiť účet',async()=>{
+      await call({action:'disconnect',provider:providerKey,mode:retired.access_mode,
+        access_method:retired.access_method,connection_id:retired.connection_id});
+      oldAccount.remove();
+    });
+  }
   setModes();
   try{
     const previous=sessionStorage.getItem(modeKey);
