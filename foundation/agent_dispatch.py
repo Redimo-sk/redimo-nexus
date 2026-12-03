@@ -193,7 +193,19 @@ class AgentDispatch:
             # the higher-resolution local sampling time only for a matching read.
             stamp=observation.get("observed_at")
             sampled=observed.replace(tzinfo=timezone.utc).timestamp()
-            if observation["status"]=="observed" and type(stamp) is int and sampled-1 <= stamp <= time.time()+1:
+            if provider == "meta" and observation["status"] == "observed":
+                observed = utcnow()
+                native_ms = observation.get("observed_at_ms")
+                if type(native_ms) is int and sampled - 120 < native_ms / 1000 <= time.time():
+                    native_at = datetime.fromtimestamp(native_ms / 1000,timezone.utc).replace(tzinfo=None)
+                    for item in observation["windows"]:
+                        used = item["used_percent"]
+                        # Muse can exceed 100%. The database represents this as
+                        # proven exhaustion with an unspecified numeric percentage.
+                        windows.append(dict(kind=DURATIONS[item["window_minutes"]], native_at=native_at,
+                            used_pct=used if used <= 100 else None, source="device_app",
+                            resets_at=datetime.fromtimestamp(item["resets_at"],timezone.utc).replace(tzinfo=None)))
+            elif observation["status"]=="observed" and type(stamp) is int and sampled-1 <= stamp <= time.time()+1:
                 windows = convert_windows(observation["windows"])
             # Missing/failed windows remain unknown. The native session alone proves no quota.
         with self.store.cursor() as cur:

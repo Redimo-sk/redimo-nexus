@@ -200,6 +200,7 @@ function showOnboarding(parent,chat,providerKey) {
       add(controls,'p',isSDK()?'Na uzle treba pripraviť oficiálne Python SDK Cerebras.':'Na pripojenie manažéra treba pripraviť oficiálnu aplikáciu na uzle.');
     }
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
+    if(!method.nexus_mode && method.personal_app_url)guideLink(controls,method.personal_app_url,'Otvoriť osobnú aplikáciu');
     if(method.command)add(controls,'code',method.command);
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }

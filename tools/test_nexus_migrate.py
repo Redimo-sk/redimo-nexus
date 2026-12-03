@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Offline tests of the schema runner: manifest, unit rules and release compatibility. No database."""
+import copy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "foundation"))
+import nexus_migrate as nm  # noqa: E402
+
+H = "a" * 64
+
+
+def unit(uid, kind="expand", sha=H, name=None, **extra):
+    u = {"id": uid, "file": name or "u%s.sql" % uid, "kind": kind, "sha256": sha}
+    if kind in ("expand", "contract"):
+        u["rollback"] = "old release ignores the new object"
+    u.update(extra)
+    return u
+
+
+def manifest(*units, **extra):
+    doc = {"format": 1, "schema": "nexus", "units": [dict(u, seq=i) for i, u in enumerate(units, 1)]}
+    doc.update(extra)
+    return doc
+
+
+class RepositoryManifest(unittest.TestCase):
+    def test_repository_manifest_is_consistent(self):
+        self.assertEqual(nm.offline_check(ROOT / "foundation"), [])
+
+    def test_units_follow_the_clean_installation_order(self):
+        doc, _ = nm.load_manifest(ROOT / "foundation")
+        kinds = [u["kind"] for u in doc["units"]]
+        self.assertEqual(doc["units"][0]["file"], "foundation-mariadb.sql")
+        # every baseline unit precedes every later unit
+        first_later = next((i for i, k in enumerate(kinds) if k in ("expand", "contract")), len(kinds))
+        self.assertTrue(all(k in ("baseline", "clean_only") for k in kinds[:first_later]))
+        self.assertTrue(all(k in ("expand", "contract") for k in kinds[first_later:]))
+
+    def test_every_sql_file_of_the_installer_is_a_unit(self):
+        doc, _ = nm.load_manifest(ROOT / "foundation")
+        listed = {u["file"] for u in doc["units"]}
+        on_disk = {p.name for p in (ROOT / "foundation").glob("*.sql")} - {"schema.sql", nm.REGISTER}
+        self.assertEqual(on_disk - listed, set())
+
+
+class ManifestValidation(unittest.TestCase):
+    def load(self, doc):
+        with tempfile.TemporaryDirectory() as tmp:
+            for u in doc["units"]:
+                u.pop("seq", None)
+            (Path(tmp) / nm.MANIFEST).write_text(json.dumps(doc), encoding="utf-8")
+            return nm.load_manifest(tmp)
+
+    def test_rejects_duplicate_ids(self):
+        with self.assertRaises(nm.Refused):
+            self.load(manifest(unit("0001", "baseline"), unit("0001", "expand", name="x.sql")))
+
+    def test_rejects_unit_without_rollback_note(self):
+        bad = unit("0002")
+        del bad["rollback"]
+        with self.assertRaises(nm.Refused):
+            self.load(manifest(unit("0001", "baseline"), bad))
+
+    def test_rejects_unknown_kind_and_bad_names(self):
+        for bad in (unit("0002", kind="drop"), unit("0002", name="../x.sql"), unit("12", kind="baseline"),
+                    unit("0002", sha="A" * 64)):
+            with self.assertRaises(nm.Refused):
+                self.load(manifest(unit("0001", "baseline"), bad))
+
+    def test_rejects_unknown_field(self):
+        with self.assertRaises(nm.Refused):
+            self.load(manifest(unit("0001", "baseline", note="x")))
+
+
+class UnitRules(unittest.TestCase):
+    def rules(self, sql, kind="expand", **extra):
+        return nm.lint_unit(unit("0030", kind, **extra), sql)
+
+    def test_additive_repeatable_unit_passes(self):
+        sql = """USE nexus;
+-- DROP TABLE in a comment is ignored
+CREATE TABLE IF NOT EXISTS t (id INT PRIMARY KEY, note VARCHAR(20) DEFAULT 'DROP TABLE x');
+ALTER TABLE owner_thread ADD COLUMN IF NOT EXISTS archived TINYINT(1) NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS ix_t ON t (note);
+CREATE ROLE IF NOT EXISTS nexus_reader;
+DELIMITER //
+CREATE OR REPLACE PROCEDURE p() BEGIN SELECT 1; END//
+CREATE OR REPLACE TRIGGER t_ai AFTER INSERT ON t FOR EACH ROW BEGIN SET @x = 1; END//
+DELIMITER ;
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW v AS SELECT id FROM t;"""
+        self.assertEqual(self.rules(sql), [])
+
+    def test_removing_or_narrowing_is_refused(self):
+        cases = {
+            "drop table or column": "ALTER TABLE t DROP COLUMN note;",
+            "rename": "RENAME TABLE t TO u;",
+            "change of an existing column": "ALTER TABLE t MODIFY COLUMN note VARCHAR(10);",
+            "data removal": "DELETE FROM t WHERE id = 1;",
+            "revoke": "REVOKE SELECT ON nexus.t FROM r;",
+        }
+        for rule, sql in cases.items():
+            self.assertIn(rule, self.rules(sql), sql)
+
+    def test_binary_log_must_stay_on_in_every_unit(self):
+        for kind in ("baseline", "clean_only", "expand", "contract"):
+            self.assertIn("binary log switched off", self.rules("SET SESSION sql_log_bin = 0;", kind))
+
+    def test_blocking_trigger_is_refused(self):
+        sql = ("CREATE OR REPLACE TRIGGER t_bi BEFORE INSERT ON t FOR EACH ROW BEGIN "
+               "IF NEW.id IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='x'; END IF; END")
+        self.assertIn("blocking trigger", self.rules(sql))
+
+    def test_not_repeatable_statements_are_refused(self):
+        for sql in ("CREATE TABLE t (id INT);", "CREATE ROLE r;", "CREATE PROCEDURE p() SELECT 1;",
+                    "ALTER TABLE t ADD COLUMN c INT;", "CREATE UNIQUE INDEX i ON t (id);",
+                    "CREATE DEFINER=root@localhost TRIGGER x AFTER INSERT ON t FOR EACH ROW SET @a=1;"):
+            self.assertTrue(self.rules(sql), sql)
+
+    def test_explicit_allowance_is_recorded_in_the_manifest(self):
+        sql = "ALTER TABLE t MODIFY COLUMN state ENUM('a','b','c');"
+        self.assertEqual(self.rules(sql, allow=["change of an existing column"]), [])
+
+    def test_contract_unit_may_remove(self):
+        self.assertEqual(self.rules("ALTER TABLE t DROP COLUMN old;", "contract"), [])
+
+
+class Compatibility(unittest.TestCase):
+    base = manifest(unit("0001", "baseline", name="a.sql"), unit("0002", "clean_only", name="b.sql"))
+
+    def test_appending_expand_units_is_compatible(self):
+        new = copy.deepcopy(self.base)
+        new["units"].append(dict(unit("0003"), seq=3))
+        self.assertEqual(nm.compatibility(self.base, new), [])
+
+    def test_changed_or_dropped_unit_is_incompatible(self):
+        changed = copy.deepcopy(self.base)
+        changed["units"][0]["sha256"] = "b" * 64
+        self.assertTrue(nm.compatibility(self.base, changed))
+        self.assertEqual(nm.compatibility(self.base, changed, allow_prerelease=True), [])
+        dropped = manifest(unit("0001", "baseline", name="a.sql"))
+        self.assertTrue(nm.compatibility(self.base, dropped))
+        reordered = manifest(unit("0002", "clean_only", name="b.sql"), unit("0001", "baseline", name="a.sql"))
+        self.assertTrue(nm.compatibility(self.base, reordered))
+
+    def test_contract_needs_announcement_one_release_earlier(self):
+        new = copy.deepcopy(self.base)
+        new["units"].append(dict(unit("0003", "contract"), seq=3))
+        self.assertTrue(nm.compatibility(self.base, new))
+        announced = dict(copy.deepcopy(self.base), announced_contracts=["0003"])
+        self.assertEqual(nm.compatibility(announced, new), [])
+
+    def test_upgrade_cannot_add_baseline(self):
+        new = copy.deepcopy(self.base)
+        new["units"].append(dict(unit("0003", "baseline"), seq=3))
+        self.assertTrue(nm.compatibility(self.base, new))
+
+
+class RegisterComparison(unittest.TestCase):
+    doc = manifest(unit("0001", "baseline", name="a.sql"), unit("0002", "expand", name="b.sql"))
+
+    def row(self, u, state="applied"):
+        return {"seq": u["seq"], "file": u["file"], "sha256": u["sha256"], "kind": u["kind"], "state": state}
+
+    def test_states(self):
+        u1, u2 = self.doc["units"]
+        self.assertEqual(nm.compare(self.doc, {"0001": self.row(u1), "0002": self.row(u2)}), ([], []))
+        missing, problems = nm.compare(self.doc, {"0001": self.row(u1)})
+        self.assertEqual(([u["id"] for u in missing], problems), (["0002"], []))
+        _, problems = nm.compare(self.doc, {"0001": self.row(u1), "0002": self.row(u2, "failed")})
+        self.assertTrue(problems)
+        _, problems = nm.compare(self.doc, {"0001": dict(self.row(u1), sha256="c" * 64)})
+        self.assertTrue(problems)
+
+    def test_newer_expand_unit_keeps_older_release_working(self):
+        u1, u2 = self.doc["units"]
+        newer = {"0001": self.row(u1), "0002": self.row(u2),
+                 "0003": {"seq": 3, "file": "c.sql", "sha256": H, "kind": "expand", "state": "applied"}}
+        self.assertEqual(nm.compare(self.doc, newer), ([], []))
+        newer["0003"]["kind"] = "contract"
+        self.assertTrue(nm.compare(self.doc, newer)[1])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

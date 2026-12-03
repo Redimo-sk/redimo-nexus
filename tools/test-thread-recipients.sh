@@ -33,8 +33,8 @@ pid=$!
 db() { "$B/bin/mariadb" --no-defaults -uroot --socket="$D/db.sock" "$@"; }
 for i in {1..70}; do if db -N -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep .2; done
 mkdir -m 755 "$D/pkg"
-cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$D/pkg/"
-(cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
+cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
+(cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 db nexus -e "CALL owner_change_setup_roster(UUID(),0,'managers','3','[\"codex\",\"claude\",\"qwen\"]');"
 chmod 0777 "$D/db.sock"

@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,7 +153,32 @@ SELECT '{rid}',{thread},id,1,UUID(),'{status}',{reply},1,'synthetic' FROM provid
         return db("CHECKSUM TABLE " + ",".join(legacy) + " EXTENDED")
     before, m3_counts = snapshot(), db("SELECT CONCAT((SELECT COUNT(*) FROM m3_task),':',(SELECT COUNT(*) FROM m3_task_event))")
     assert m3_counts.startswith("4:"), m3_counts
-    db(SCHEMA)
+    # Upgrade to this release through the manifest runner, as an administrator would.
+    import nexus_migrate  # noqa: E402
+    foundation = ROOT / "foundation"
+    release = nexus_migrate.sha256((foundation / "SHA256SUMS").read_bytes())
+    runner = [sys.executable, "-I", "-B", str(foundation / "nexus_migrate.py"), "apply", "--socket", socket,
+              "--release", release, "--client", prefix + "/bin/mariadb"]
+    units = nexus_migrate.load_manifest(foundation)[0]["units"]
+    files = [u["file"] for u in units]
+    contract = units[files.index("m3-task-recipient-scope.sql")]
+    book = units[files.index("task-book.sql")]
+    registry = nexus_migrate.Database(socket, prefix + "/bin/mariadb")
+    assert not {u["id"] for u in units[contract["seq"] - 1:]} & set(nexus_migrate.register(registry))
+    refused = subprocess.run(runner, capture_output=True, text=True)
+    assert refused.returncode == 1 and "requires a separately approved fenced upgrade" in refused.stderr, refused.stderr
+    assert snapshot() == before
+    # Stand-in for the separately approved fenced transition of the recipient contract (writers
+    # stopped): it applies and records that unit only. The runner then applies the task book.
+    started = time.time()
+    registry.apply_file(foundation / contract["file"])
+    nexus_migrate.record(registry, contract, "applied", release, started, time.time())
+    upgraded = subprocess.run(runner, capture_output=True, text=True)
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert upgraded.stdout.startswith("applied ") and book["id"] in upgraded.stdout.split(), upgraded.stdout
+    assert db(f"SELECT state FROM schema_migration WHERE unit_id='{book['id']}'") == "applied"
+    assert db("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='nexus' "
+              "AND TRIGGER_NAME IN ('m3_shadow_recipient_scope','task_book_plan_insert','task_book_plan_update')") == "3"
     assert snapshot() == before and db("SELECT COUNT(*) FROM task") == "5"
     imported = db(f"SELECT state FROM task WHERE legacy_source='m3_task' AND legacy_id='{shadow_task}' AND message_id={msg}")
     assert imported == "waiting_human", imported
@@ -166,9 +192,13 @@ WHERE t.legacy_source='m3_task' AND t.legacy_id='{addressed_shadow}' AND t.messa
     assert got == ";".join(f"{k},waiting_human,sha256:{'b' * 64},1" for k in ("claude", "codex")), got
     assert db(f"SELECT recipient_provider_id IS NULL FROM task WHERE legacy_id='{shadow_task}' AND legacy_source='m3_task'") == "1"
     first_counts = counts()
+    again = subprocess.run(runner, capture_output=True, text=True)
+    assert again.returncode == 0 and again.stdout.strip() == "applied 0 units", (again.stdout, again.stderr)
     db(SCHEMA)
     assert counts() == first_counts and snapshot() == before
     assert chain_ok()
+    note("j) historical data before unit %s, runner refuses the unfenced contract, then upgrades to unit %s"
+         % (contract["id"], book["id"]))
     note("j) m3 rows and checksums unchanged, 1 shadow task + 2 plans imported once, reapply adds nothing")
     note("j) addressed reported shadow task -> waiting_human per named provider (codex, claude) with its evidence")
 

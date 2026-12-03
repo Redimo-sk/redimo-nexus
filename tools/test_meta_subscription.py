@@ -20,6 +20,22 @@ class Membership(unittest.TestCase):
                      {"schemaVersion": 1, "allowance": dict(allowance, asOfMs=0)}):
             self.assertFalse(sub.paid_allowance(data))
 
+    def test_native_windows_are_independent_and_minimized(self):
+        stamp = int(time.time() * 1000)
+        window = {"usedPercent":0, "resetsAtMs":stamp+3600000, "windowDurationMins":300}
+        weekly = {"usedPercent":135, "resetsAtMs":stamp+86400000}
+        report = {"asOfMs":stamp, "tier":"private", "window":window, "weekly":weekly}
+        observed = sub.subscription_windows(report)
+        self.assertNotIn("private", str(observed))
+        self.assertEqual(observed["observed_at_ms"],stamp)
+        self.assertEqual([w["used_percent"] for w in observed["windows"]],[0,135])
+        self.assertEqual([w["window_minutes"] for w in observed["windows"]],[300,10080])
+        for bad in ({"usedPercent":True},{"usedPercent":-1},{"resetsAtMs":stamp},
+                    {"resetsAtMs":stamp+604800001},{"windowDurationMins":1440}):
+            broken = sub.subscription_windows(dict(report,window=dict(window,**bad)))
+            self.assertEqual([w["window_minutes"] for w in broken["windows"]],[10080])
+        self.assertEqual(sub.subscription_windows({"asOfMs":stamp})["windows"],[])
+
     def test_login_is_not_membership_and_dispatch_rechecks_it(self):
         with patch.object(sub, "_login", Mock(returncode=0, poll=lambda: 0)), patch.object(sub, "_timer", Mock()), \
                 patch.object(sub, "_state", "pending"), patch.object(sub, "_account", False), \

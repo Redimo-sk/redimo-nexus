@@ -25,12 +25,14 @@ import uuid
 parser=argparse.ArgumentParser()
 parser.add_argument("--mariadb-prefix",type=Path,default=Path("/usr"))
 parser.add_argument("--pamtester",type=Path,default=Path("/usr/bin/pamtester"))
+parser.add_argument("--firefox-prefix",type=Path,help="Unpacked Firefox/NSS test tools for a browser-only first-use scenario")
 parser.add_argument("--inside",action="store_true")
 args=parser.parse_args()
 if not args.inside:
     os.execvp("unshare",["unshare","--mount","--net","--pid","--fork","--mount-proc","--",sys.executable,
                          __file__,"--inside","--mariadb-prefix",str(args.mariadb_prefix.resolve()),
-                         "--pamtester",str(args.pamtester.resolve())])
+                         "--pamtester",str(args.pamtester.resolve()),
+                         *(["--firefox-prefix",str(args.firefox_prefix.resolve())] if args.firefox_prefix else [])])
 assert os.geteuid()==0
 src=Path(__file__).resolve().parents[1]/"foundation"
 prefix=args.mariadb_prefix
@@ -175,6 +177,9 @@ else:
         finally:
             os.close(master)
             (tmp/"tty-session.json").unlink(missing_ok=True)
+    if args.firefox_prefix:
+        from test_direct_browser_pam import prepare_tls, exercise
+        prepare_tls(tmp,conf,ip,driver)
     def start_app():
         receipt.unlink(missing_ok=True)
         proc=sp.Popen(["/usr/bin/python3","-B",driver,"--mariadb-socket",dbsock,
@@ -198,6 +203,9 @@ else:
             res=con.getresponse();data=res.read();assert res.status==expected,(path,res.status,expected)
             return json.loads(data)
         finally: con.close()
+    if args.firefox_prefix:
+        exercise(args.firefox_prefix,tmp,ip,pw,count)
+        sys.exit(0)
     assert api("/browser/status")["ubuntu_login"]
     api("/browser/login",{"username":"other-person","password":pw},expected=403)
     api("/browser/login",{"username":"synthetic-owner","password":pw+"x"},expected=403)

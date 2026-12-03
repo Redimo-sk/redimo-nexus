@@ -54,7 +54,7 @@ async function test(){
         assert.equal(req.headers().cookie,undefined);
         assert.equal(req.headers().referer,undefined);
       }
-      if((legacy && p==='/change') || p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding','/organization','/handbook','/owner-overview'].includes(p)){
+      if((legacy && p==='/change') || (process.env.NEXUS_META_USAGE_UI==='1' && ['/agent-readiness','/provider'].includes(p)) || p.startsWith('/browser/') || ['/state','/consent','/setup','/onboarding','/organization','/handbook','/owner-overview'].includes(p)){
         const headers={};
         for(const n of ['content-type','x-nexus-key'])if(req.headers()[n])headers[n]=req.headers()[n];
         const res=await call({method:req.method(),path:p,body:req.postData(),headers});
@@ -148,6 +148,10 @@ async function test(){
     console.log('PASS first restart in the original document');
     await tab.locator('#risk-accept').click();await tab.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'));
     console.log('PASS effective consent and open workspace');
+    if(process.env.NEXUS_META_USAGE_UI==='1'){
+      await require('./check_meta_usage.cjs')(tab,call);
+      return;
+    }
     if(process.env.NEXUS_ORGANIZATION_UI==='1'){
       for(const width of [390,1440]){
         await tab.setViewportSize({width,height:800});
