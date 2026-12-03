@@ -601,6 +601,7 @@
   "Odobrať z projektu": "Quitar del proyecto",
   "Priradiť k projektu": "Asignar al proyecto",
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "No se pudo verificar la pertenencia. Actualiza la lista.",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "La base de datos no está verificada para esta versión de Nexus. La lectura y la escritura están detenidas hasta que el administrador complete la actualización.",
   "Pridať manažéra": "Añadir un gestor",
   "Aktuálna zostava": "Gestores actuales",
   "Spravovať nepripojený účet": "Gestionar una cuenta desconectada",

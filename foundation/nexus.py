@@ -2,7 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
-from maria_owner import DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
+from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
 import vault_health
 from owner_access import OwnerAccess
 from browser_owner import BrowserSessions
@@ -168,6 +168,14 @@ def main():
     if args.owner_socket == Path('/run/redimo-nexus/owner.sock'):
         prepare_manager_reports(args.owner_socket.parent)
     store = OwnerStore(args.mariadb_socket) if args.mariadb_socket else None
+    if store:
+        # Reads and writes stay closed until the schema register shows that the database matches this
+        # release (OwnerStore.require_schema). The service keeps running closed, tells the owner why, and
+        # checks again, so a database that comes up later or an upgrade that finishes later opens it.
+        schema = store.schema_status()
+        if schema["state"] != "ok":
+            print("Databáza nie je overená pre toto vydanie (" + schema["state"] + "): čítanie aj zápis sú zastavené. "
+                  + "; ".join(schema["reasons"][:3]), file=sys.stderr, flush=True)
     onboarding = None
     if store and args.owner_socket:
         from onboarding import Onboarding
@@ -261,12 +269,19 @@ def main():
             return self.headers.get("Host")==host and secrets.compare_digest(
                 self.headers.get("X-Nexus-Key","").encode(),key.encode())
         def guard_owner(self, method):
+            AUDIT_ACTOR.set(None)  # HTTPServer may reuse this thread for the next request
             if not self.local_host():
                 self.respond(403,b'{}')
                 return True
             path=self.path.partition("?")[0]
             if method=="GET" and (path in files or self.path in ("/source", "/guide-source.html")):
                 return False
+            if store and not (self.path == "/browser/status" and method == "GET"):
+                schema = store.schema_status()
+                if schema["state"] != "ok":
+                    # closed until the schema register matches this release; the console names the reason
+                    self.respond(503, json.dumps({"error": "schema_unverified", "state": schema["state"]}).encode("ascii"))
+                    return True
             if self.path.startswith("/browser/"):
                 if not self.https() or not access:
                     self.respond(403, b"{}")
@@ -320,6 +335,7 @@ def main():
                     actor=local_principal if self.permitted() else None
                 if not actor:
                     raise risk_consent.RiskOwnerRequired()
+                AUDIT_ACTOR.set(actor)  # audit rows of this request name the owner principal
                 if self.path=="/consent" and method=="POST":
                     size=int(self.headers.get("Content-Length","0"))
                     if self.headers.get_content_type()!="application/json" or not 1<=size<=1024:

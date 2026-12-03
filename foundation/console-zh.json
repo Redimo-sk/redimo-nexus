@@ -601,6 +601,7 @@
   "Odobrať z projektu": "从项目移除",
   "Priradiť k projektu": "分配到项目",
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。",
+  "Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.": "数据库尚未针对此 Nexus 版本完成验证。在管理员完成升级之前，读取和写入均已停止。",
   "Pridať manažéra": "添加管理者",
   "Aktuálna zostava": "当前管理者",
   "Spravovať nepripojený účet": "管理未连接的账户",

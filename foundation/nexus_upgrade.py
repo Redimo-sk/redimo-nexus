@@ -1,0 +1,693 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Deploy a Redimo Nexus release on a single node: plan, apply, rollback, recover.
+
+The caller approves the target by the SHA-256 of its SHA256SUMS (--approve-manifest); the archive must carry exactly
+that manifest and every file it names. The starting point is the release that runs now (BASE/current). The class of
+the change comes from the two manifests (release_class, a pure function the operator's build calls too):
+  1  no new schema unit and no changed .sql, .service, .timer or .socket file: stage, switch, restart, health;
+     on a failure switch back and verify the previous release (no database backup is needed);
+  2  only expand units: stop the Nexus services, backup and verify it, runner, switch, start, health; on a failure
+     restore the backup (only when the runner had started) and switch back;
+  3  fenced units, contract units or an installation from before the runner: as class 2, but only with --fenced
+     (the runner locks the application accounts and refuses while any of their sessions is open). Changed system
+     files (.service, .timer, .socket and the files setup-ubuntu.sh installs) need the installation step and stay
+     refused.
+Classes 2 and 3 use nexus_backup.py and nexus_migrate.py of the new release. Every step of them is written to
+STATE/upgrade-pending.json before it runs, so recover knows whether the database changed and restores the backup
+only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
+writes made after the upgrade leave the running database (the replaced data directory is kept aside).
+The tool runs as root from an installed release or straight from the unpacked archive of the new release: it uses
+only the standard library and the archive it deploys, nothing of the installed release. One JSON document goes to
+stdout and is appended to STATE/releases.jsonl. Exit status: 0 done, planned or unchanged; 1 refused (nothing
+changed); 2 failed and the previous release verified; 3 failed and the previous release not verified.
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+HEX64 = re.compile(r"[0-9a-f]{64}")
+LINE = re.compile(rb"([0-9a-f]{64})  ([a-zA-Z0-9_-][a-zA-Z0-9._-]*)\n")
+MAX_FILES = 2048
+CAP = 64 * 1024 * 1024
+UNITS = "schema-migrations.json"
+MAIN = "redimo-nexus.service"
+# Installed outside the release directory by setup-ubuntu.sh; a change needs that installation step, not a switch.
+SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
+SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
+DB_TOOLS = ("nexus_backup.py", "nexus_migrate.py")  # classes 2 and 3 run these from the new release
+CHANGED_DB = ("migrating", "switching")  # journal phases after which a failure restores the backup
+
+
+class Refused(RuntimeError):
+    """Nothing was changed."""
+
+
+class Failed(RuntimeError):
+    """A change was made and did not pass its check."""
+
+
+def require(ok, message, kind=Refused):
+    if not ok:
+        raise kind(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_sums(raw):
+    """{file name: sha256} of a SHA256SUMS manifest."""
+    entries = {}
+    for line in raw.splitlines(keepends=True):
+        match = LINE.fullmatch(line)
+        require(match, "invalid manifest line")
+        sha, name = (part.decode("ascii") for part in match.groups())
+        require(name != "SHA256SUMS" and name not in entries, "duplicate manifest entry")
+        entries[name] = sha
+    require(bool(entries), "empty manifest")
+    return entries
+
+
+# ---------------------------------------------------------------- class of a change (pure)
+
+def release_class(old_sums, new_sums, old_units, new_units):
+    """Class of the change from one release to another, from their manifests only.
+
+    old_sums, new_sums: {file name: sha256} of SHA256SUMS. old_units, new_units: the "units" lists of
+    schema-migrations.json; old_units is None for a release made before the runner. Returns
+    {"class": 1|2|3, "reasons": [...], "refused": [...]}; refused lists changes that no class deploys."""
+    reasons, refused = [], []
+    cls = 1
+    changed = sorted(n for n in set(old_sums) | set(new_sums) if old_sums.get(n) != new_sums.get(n))
+    system = [n for n in changed if n.endswith(SYSTEM_SUFFIXES) or n in SYSTEM_FILES]
+    new_ids = {u["id"] for u in new_units}
+    old_by_id = {u["id"]: u for u in (old_units or [])}
+    added = []
+    for unit in new_units:
+        old = old_by_id.get(unit["id"])
+        if old is None:
+            added.append(unit)
+        elif (old["file"], old["sha256"], old.get("kind")) != (unit["file"], unit["sha256"], unit.get("kind")):
+            refused.append("unit %s (%s) differs from the previous release" % (unit["id"], unit["file"]))
+    for unit_id, old in sorted(old_by_id.items()):
+        if unit_id not in new_ids:
+            refused.append("unit %s (%s) is missing from the new release" % (unit_id, old["file"]))
+    unit_files = {u["file"] for u in new_units} | {u["file"] for u in (old_units or [])}
+    if old_units is None:
+        cls = 3
+        reasons.append("the previous release has no unit manifest: the installation is adopted on the fenced path")
+    for unit in added:
+        if old_units is None and unit.get("kind") in ("baseline", "clean_only"):
+            continue  # the installation was made from them; the runner adopts it (nexus_migrate.py adopt)
+        if unit.get("kind") == "baseline":
+            refused.append("new baseline unit %s runs only on a clean installation" % unit["id"])
+        elif unit.get("requires_fenced_upgrade"):
+            cls = 3
+            reasons.append("unit %s requires a fenced upgrade" % unit["id"])
+        elif unit.get("kind") == "contract":
+            cls = 3
+            reasons.append("contract unit %s" % unit["id"])
+        else:
+            cls = max(cls, 2)
+            reasons.append("new %s unit %s (%s)" % (unit.get("kind"), unit["id"], unit["file"]))
+    if system:
+        cls = 3
+        reasons.append("system files changed: " + ", ".join(system))
+    loose_sql = [n for n in changed if n.endswith(".sql") and n not in unit_files]
+    if loose_sql:
+        cls = max(cls, 2)
+        reasons.append("SQL files outside the unit manifest changed: " + ", ".join(loose_sql))
+    if not changed:
+        reasons.append("same release")
+    elif cls == 1:
+        reasons.append("%d files changed, none of them schema or system files" % len(changed))
+    return {"class": cls, "reasons": reasons, "refused": refused}
+
+
+def system_changes(old_sums, new_sums):
+    return sorted(n for n in set(old_sums) | set(new_sums) if old_sums.get(n) != new_sums.get(n)
+                  and (n.endswith(SYSTEM_SUFFIXES) or n in SYSTEM_FILES))
+
+
+# ---------------------------------------------------------------- releases on disk
+
+def read_archive(path):
+    """Verified {name: bytes} of a release ZIP and its revision (SHA-256 of SHA256SUMS)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= CAP, "provide a regular bounded ZIP")
+        blob = source.read(CAP + 1)
+    require(len(blob) <= CAP, "archive exceeds limits")
+    with zipfile.ZipFile(io.BytesIO(blob)) as bundle:
+        infos = bundle.infolist()
+        require(len(infos) <= MAX_FILES and sum(i.file_size for i in infos) <= CAP, "archive exceeds limits")
+        names = {i.filename for i in infos}
+        require(len(names) == len(infos) and "SHA256SUMS" in names, "incomplete archive")
+        raw = bundle.read("SHA256SUMS")
+        entries = parse_sums(raw)
+        require(names == set(entries) | {"SHA256SUMS"}, "archive differs from its manifest")
+        files = {"SHA256SUMS": raw}
+        for name, sha in entries.items():
+            body = bundle.read(name)
+            require(digest(body) == sha, "archive file differs from its manifest: " + name)
+            files[name] = body
+    return files, digest(raw)
+
+
+def secure(path, kind):
+    info = path.lstat()
+    require(kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022,
+            "unsafe installation path " + str(path))
+
+
+def check_release(path, rev):
+    """The installed release directory holds exactly its manifest's files with their bytes."""
+    secure(path, stat.S_ISDIR)
+    raw = (path / "SHA256SUMS").read_bytes()
+    require(digest(raw) == rev, "installed manifest differs from revision " + rev[:12])
+    entries = parse_sums(raw)
+    require({p.name for p in path.iterdir()} == set(entries) | {"SHA256SUMS"}, "unexpected installed files")
+    for name, sha in entries.items():
+        file = path / name
+        secure(file, stat.S_ISREG)
+        require(digest(file.read_bytes()) == sha, "installed bytes differ from the manifest: " + name)
+    return entries
+
+
+def units_of(files_or_dir):
+    raw = files_or_dir.get(UNITS) if isinstance(files_or_dir, dict) else (
+        (files_or_dir / UNITS).read_bytes() if (files_or_dir / UNITS).is_file() else None)
+    return None if raw is None else json.loads(raw.decode("utf-8"))["units"]
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            os.chmod(out.name, 0o644)
+            os.replace(out.name, path)
+            sync_dir(path.parent)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+class Node:
+    def __init__(self, args):
+        self.base = Path(args.base)
+        self.state = Path(args.state)
+        self.ctl = args.systemctl
+        self.port = args.port
+        self.lock = args.lock
+        self.wait = args.health_seconds
+        self.socket = args.socket
+        self.db_unit = args.db_unit
+        self.backups = args.backups
+
+    # releases -------------------------------------------------------
+    def current(self):
+        link = self.base / "current"
+        require(link.is_symlink() and link.lstat().st_uid == os.geteuid(), "invalid current link")
+        path = link.resolve(strict=True)
+        require(path.parent == (self.base / "releases").resolve() and HEX64.fullmatch(path.name), "unmanaged release")
+        return path.name
+
+    def stage(self, files, rev):
+        releases = self.base / "releases"
+        target = releases / rev
+        if not target.exists():
+            with tempfile.TemporaryDirectory(dir=releases) as tmp:
+                directory = Path(tmp) / "release"
+                directory.mkdir(mode=0o755)
+                for name, data in files.items():
+                    with (directory / name).open("xb") as out:
+                        out.write(data)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.chmod(directory / name, 0o644)
+                sync_dir(directory)
+                check_release(directory, rev)
+                directory.rename(target)
+                sync_dir(releases)
+        check_release(target, rev)
+
+    def point(self, rev):
+        if self.current() != rev:
+            with tempfile.TemporaryDirectory(dir=self.base) as folder:
+                temp = Path(folder) / "current"
+                temp.symlink_to(self.base / "releases" / rev)
+                os.replace(temp, self.base / "current")
+                sync_dir(self.base)
+
+    # services -------------------------------------------------------
+    def systemctl(self, *args, check=True):
+        done = subprocess.run([self.ctl, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90,
+                              check=False)
+        if check and done.returncode != 0:
+            raise Failed("systemctl %s failed" % args[0])
+        return done.returncode, done.stdout.decode("utf-8", "replace")
+
+    def services(self):
+        """Long-running Nexus services that run now; the main service always belongs to them."""
+        _, out = self.systemctl("list-units", "--type=service", "--state=active", "--plain", "--no-legend",
+                                "--no-pager", "redimo-nexus*.service", check=False)
+        names = {MAIN}
+        for line in out.splitlines():
+            name = line.split()[0] if line.split() else ""
+            if re.fullmatch(r"redimo-nexus[a-z0-9-]*\.service", name):
+                _, kind = self.systemctl("show", "-p", "Type", "--value", name, check=False)
+                if kind.strip() != "oneshot":
+                    names.add(name)
+        return sorted(names)
+
+    def restart(self, services):
+        for name in services:
+            self.systemctl("restart", name)
+
+    def stop(self, services):
+        for name in reversed(services):
+            self.systemctl("stop", name)
+
+    def start(self, services):
+        for name in services:
+            self.systemctl("start", name)
+
+    # database tools of a release (classes 2 and 3) -------------------
+    def tool(self, rev, name, *args):
+        """Runs nexus_backup.py or nexus_migrate.py of an installed, verified release; returns (code, last line)."""
+        require(name in DB_TOOLS, "unknown tool")
+        script = self.base / "releases" / rev / name
+        require(script.is_file(), "release %s carries no %s" % (rev[:12], name))
+        done = subprocess.run([sys.executable, "-I", "-B", str(script), *args], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=6 * 3600, check=False)
+        lines = (done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")).strip().splitlines()
+        return done.returncode, lines[-1] if lines else ""
+
+    def backup_tool(self, rev, command, *args):
+        code, line = self.tool(rev, "nexus_backup.py", command, *args, "--root", self.backups, "--socket",
+                               self.socket, "--systemctl", self.ctl, "--unit", self.db_unit)
+        try:
+            out = json.loads(line)
+        except ValueError:
+            raise Failed("nexus_backup.py %s: %s" % (command, line[:300])) from None
+        checks = (out.get("check") or out).get("checks") or {}
+        differ = sorted(name for name, check in checks.items() if not check.get("ok"))
+        require(code == 0 and out.get("result") != "refused", "nexus_backup.py %s: %s"
+                % (command, out.get("error") or ("checks differ: " + ", ".join(differ) if differ else None)
+                   or out.get("result") or code), Failed)
+        return out
+
+    def runner(self, rev, *args):
+        code, line = self.tool(rev, "nexus_migrate.py", *args, "--socket", self.socket)
+        require(code == 0, "nexus_migrate.py %s: %s" % (args[0], line[:300]), Failed)
+        return line
+
+    def db_state(self, rev):
+        return json.loads(self.runner(rev, "status"))["state"]
+
+    def health(self, rev, services):
+        """The running process serves this release (/source) and its owner boundary answers (403 on /state,
+        so the schema gate of the store is open), and every restarted service is active."""
+        deadline = time.monotonic() + self.wait
+        last = "no answer"
+        while True:
+            try:
+                for name in services:
+                    require(self.systemctl("is-active", "--quiet", name, check=False)[0] == 0, name + " inactive",
+                            Failed)
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+                try:
+                    conn.request("GET", "/source", headers={"Host": "127.0.0.1:%d" % self.port})
+                    resp = conn.getresponse()
+                    body = resp.read(CAP + 1)
+                    require(resp.status == 200 and len(body) <= CAP, "source unavailable (%d)" % resp.status, Failed)
+                    with zipfile.ZipFile(io.BytesIO(body)) as served:
+                        served_rev = digest(served.read("SHA256SUMS"))
+                    require(served_rev == rev, "the running process serves release " + served_rev[:12], Failed)
+                    conn.request("GET", "/state", headers={"Host": "127.0.0.1:%d" % self.port})
+                    resp = conn.getresponse()
+                    resp.read()
+                    require(resp.status == 403, "owner boundary answered %d" % resp.status, Failed)
+                finally:
+                    conn.close()
+                return {"served": served_rev, "state": 403, "services": services}
+            except (OSError, http.client.HTTPException, zipfile.BadZipFile, KeyError, Failed) as exc:
+                last = str(exc)
+            if time.monotonic() >= deadline:
+                raise Failed("health of %s: %s" % (rev[:12], last))
+            time.sleep(.4)
+
+
+# ---------------------------------------------------------------- report
+
+class Report:
+    def __init__(self, mode):
+        self.doc = {"tool": "nexus_upgrade", "version": 1, "mode": mode, "prev": None, "new": None, "class": None,
+                    "reasons": [], "refused": [], "steps": [], "health": None, "rolled_back": False,
+                    "backup_id": None, "result": None, "started_at": now(), "finished_at": None}
+
+    def step(self, name, detail=None):
+        self.doc["steps"].append({"step": name, "at": now(), "detail": detail})
+
+    def finish(self, result, node=None):
+        self.doc["result"] = result
+        self.doc["finished_at"] = now()
+        text = json.dumps(self.doc, sort_keys=True, ensure_ascii=False)
+        if node is not None and self.doc["mode"] != "plan" and node.state.is_dir():
+            with open(node.state / "releases.jsonl", "a", encoding="utf-8") as log:
+                log.write(text + "\n")
+                log.flush()
+                os.fsync(log.fileno())
+        print(text)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@contextlib.contextmanager
+def locked(path):
+    Path(path).parent.mkdir(mode=0o755, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1, "unsafe lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("another installation or upgrade is running") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+# ---------------------------------------------------------------- modes
+
+def switch_and_verify(node, report, target, services):
+    node.point(target)
+    report.step("switch", target)
+    node.restart(services)
+    report.step("restart", services)
+    report.doc["health"] = node.health(target, services)
+    report.step("health", target)
+
+
+def back_to(node, report, prev, services):
+    """Switch back to prev and verify it; True when the previous release passed its health check."""
+    try:
+        switch_and_verify(node, report, prev, services)
+        report.doc["rolled_back"] = True
+        return True
+    except (Failed, Refused, OSError, subprocess.SubprocessError) as exc:
+        report.step("rollback_failed", str(exc))
+        return False
+
+
+def apply_class1(node, report, prev, new, files):
+    journal = node.state / "upgrade-pending.json"
+    node.stage(files, new)
+    report.step("stage", new)
+    services = node.services()
+    atomic(journal, json.dumps({"prev": prev, "new": new, "class": 1, "services": services}).encode("ascii"))
+    try:
+        switch_and_verify(node, report, new, services)
+    except (Failed, Refused, OSError, subprocess.SubprocessError) as exc:
+        report.step("failed", str(exc))
+        ok = back_to(node, report, prev, services)
+        if ok:
+            journal.unlink()
+        return "failed_rolled_back" if ok else "failed"
+    atomic(node.state / "revision", (new + "\n").encode("ascii"))
+    journal.unlink()
+    sync_dir(node.state)
+    return "ok"
+
+
+def write_journal(node, pending):
+    atomic(node.state / "upgrade-pending.json", json.dumps(pending, sort_keys=True).encode("ascii"))
+
+
+def apply_db(node, report, prev, new, files, cls, fenced):
+    """Classes 2 and 3: the services stop, a verified backup is taken, the runner of the new release applies (or
+    adopts) the units, the new release starts. A failure after the runner started restores the backup."""
+    node.stage(files, new)
+    report.step("stage", new)
+    for name in DB_TOOLS:
+        require((node.base / "releases" / new / name).is_file(), "the new release carries no " + name)
+    services = node.services()
+    pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
+               "backup_id": None, "fenced": fenced}
+    write_journal(node, pending)
+    try:
+        node.stop(services)
+        report.step("stop", services)
+        state = node.db_state(new)
+        report.step("database", state)
+        require(state in ("ok", "upgrade_pending", "unregistered"), "database state %s: nothing is applied" % state,
+                Failed)
+        require(state != "unregistered" or fenced, "an installation without a register is adopted only on the "
+                "fenced path", Failed)
+        made = node.backup_tool(new, "backup", "--release", prev)
+        pending.update(phase="backed_up", backup_id=made["id"])
+        write_journal(node, pending)
+        report.doc["backup_id"] = made["id"]
+        checked = node.backup_tool(new, "verify", "--id", made["id"])
+        require(checked["result"] == "ok", "backup %s failed its verification" % made["id"], Failed)
+        report.step("backup", {"id": made["id"], "quiescent": made["quiescent"], "verified": True})
+        pending["phase"] = "migrating"
+        write_journal(node, pending)
+        fence = ["--fenced"] if fenced else []
+        if state == "unregistered":
+            line = node.runner(new, "adopt", "--installed", str(node.base / "releases" / prev), "--release", new,
+                               *fence)
+        else:
+            line = node.runner(new, "apply", "--release", new, *fence)
+        report.step("migrate", line[:500])
+        require(node.db_state(new) == "ok", "the runner left the database short of the new release", Failed)
+        pending["phase"] = "switching"
+        write_journal(node, pending)
+        node.point(new)
+        report.step("switch", new)
+        node.start(services)
+        report.step("start", services)
+        report.doc["health"] = node.health(new, services)
+        report.step("health", new)
+    except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        report.step("failed", str(exc))
+        ok = return_to(node, report, pending)
+        if ok:
+            (node.state / "upgrade-pending.json").unlink()
+            atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+        return "failed_rolled_back" if ok else "failed"
+    atomic(node.state / "revision", (new + "\n").encode("ascii"))
+    (node.state / "upgrade-pending.json").unlink()
+    sync_dir(node.state)
+    return "ok"
+
+
+def return_to(node, report, pending):
+    """Brings the node back to pending["prev"] with the database it had then: the services stop, the backup is
+    restored when the journal says the database may have changed, the fence is lifted, prev starts and is verified.
+    The tools come from pending["new"], the release the journal was written for. True when prev passed health."""
+    try:
+        node.stop(pending["services"])
+        if pending["phase"] in CHANGED_DB:
+            require(pending.get("backup_id"), "no backup recorded for a changed database", Failed)
+            out = node.backup_tool(pending["new"], "restore", "--id", pending["backup_id"], "--server", "systemd")
+            require(out.get("check", {}).get("result") == "ok", "the restored database differs from backup %s"
+                    % pending["backup_id"], Failed)
+            report.step("restore", {"id": pending["backup_id"], "kept_aside": out.get("kept_aside")})
+            if pending.get("fenced"):
+                report.step("unfence", node.runner(pending["new"], "unfence"))
+        node.point(pending["prev"])
+        report.step("switch", pending["prev"])
+        node.start(pending["services"])
+        report.step("start", pending["services"])
+        report.doc["health"] = node.health(pending["prev"], pending["services"])
+        report.step("health", pending["prev"])
+        report.doc["rolled_back"] = True
+        return True
+    except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        report.step("rollback_failed", str(exc))
+        return False
+
+
+def last_receipt(node):
+    path = node.state / "releases.jsonl"
+    if not path.is_file():
+        return None
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        entry = json.loads(line)
+        if entry.get("mode") == "apply" and entry.get("result") == "ok" and entry.get("prev") != entry.get("new"):
+            return entry
+    return None
+
+
+def run(args, report):
+    node = Node(args)
+    require(HEX64.fullmatch(args.approve_manifest or ""), "--approve-manifest takes the 64-digit SHA-256 of SHA256SUMS")
+    if args.owner_session:
+        owner = node.state / "owner"
+        secure(owner, stat.S_ISREG)
+        require(os.environ.get("SUDO_USER") == owner.read_text().strip(), "requires the original installation owner")
+    for folder in (node.base, node.base / "releases", node.state):
+        secure(folder, stat.S_ISDIR)
+    with locked(node.lock):
+        prev = node.current()
+        report.doc["prev"] = prev
+        old_entries = check_release(node.base / "releases" / prev, prev)
+        journal = node.state / "upgrade-pending.json"
+        if args.mode in ("plan", "apply"):
+            require(args.archive, "provide the release archive (--archive)")
+            files, new = read_archive(args.archive)
+            report.doc["new"] = new
+            require(new == args.approve_manifest, "the archive carries release %s, not the approved one" % new[:12])
+            new_entries = parse_sums(files["SHA256SUMS"])
+            verdict = release_class(old_entries, new_entries,
+                                    units_of(node.base / "releases" / prev), units_of(files) or [])
+            report.doc.update({"class": verdict["class"], "reasons": verdict["reasons"], "refused": verdict["refused"]})
+            report.step("classify", verdict["class"])
+            if args.mode == "plan":
+                return "planned"
+            require(not journal.exists(), "an interrupted upgrade is pending: run recover first")
+            require(not verdict["refused"], "refused: " + "; ".join(verdict["refused"]))
+            if new == prev:
+                report.doc["health"] = node.health(prev, node.services())
+                report.step("health", prev)
+                return "unchanged"
+            if verdict["class"] == 1:
+                return apply_class1(node, report, prev, new, files)
+            system = system_changes(old_entries, new_entries)
+            require(not system, "system files changed (%s): they need the installation step of setup-ubuntu.sh"
+                    % ", ".join(system))
+            require(verdict["class"] == 2 or args.fenced, "class 3 runs only with --fenced: the writers are stopped "
+                    "and the application accounts locked for the runner")
+            return apply_db(node, report, prev, new, files, verdict["class"], verdict["class"] == 3)
+        if args.mode == "recover":
+            require(journal.exists(), "no interrupted upgrade")
+            pending = json.loads(journal.read_text(encoding="ascii"))
+            report.doc.update({"new": pending["new"], "class": pending["class"],
+                               "backup_id": pending.get("backup_id")})
+            require(args.approve_manifest == pending["prev"], "recover returns to %s: approve that release"
+                    % pending["prev"][:12])
+            require(prev in (pending["prev"], pending["new"]), "current release is neither side of the pending upgrade")
+            check_release(node.base / "releases" / pending["prev"], pending["prev"])
+            report.doc["prev"] = pending["new"]
+            if pending["class"] == 1:
+                ok = back_to(node, report, pending["prev"], pending["services"])
+            else:
+                check_release(node.base / "releases" / pending["new"], pending["new"])
+                report.step("journal", pending["phase"])
+                ok = return_to(node, report, pending)
+            if not ok:
+                return "failed"
+            journal.unlink()
+            atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+            return "ok"
+        # rollback of the last completed apply
+        require(not journal.exists(), "an interrupted upgrade is pending: run recover first")
+        receipt = last_receipt(node)
+        require(receipt is not None and receipt["new"] == prev, "the running release was not installed by this tool")
+        require(args.approve_manifest == receipt["prev"], "rollback returns to %s: approve that release"
+                % receipt["prev"][:12])
+        check_release(node.base / "releases" / receipt["prev"], receipt["prev"])
+        if receipt["class"] != 1:
+            require(args.restore_backup, "class %d rollback restores backup %s taken before that upgrade: writes made "
+                    "since leave the running database (kept aside); confirm with --restore-backup"
+                    % (receipt["class"], receipt.get("backup_id")))
+            require(receipt.get("backup_id"), "the upgrade recorded no backup")
+            report.doc.update({"new": receipt["prev"], "class": receipt["class"], "backup_id": receipt["backup_id"]})
+            # the journal is written as for an upgrade that changed the database: recover finishes the return
+            pending = {"prev": receipt["prev"], "new": prev, "class": receipt["class"], "services": node.services(),
+                       "phase": "migrating", "backup_id": receipt["backup_id"], "fenced": receipt["class"] == 3}
+            write_journal(node, pending)
+            if not return_to(node, report, pending):
+                return "failed"
+            journal.unlink()
+            atomic(node.state / "revision", (receipt["prev"] + "\n").encode("ascii"))
+            return "ok"
+        report.doc.update({"new": receipt["prev"], "class": 1})
+        services = node.services()
+        atomic(journal, json.dumps({"prev": prev, "new": receipt["prev"], "class": 1, "services": services}).encode("ascii"))
+        try:
+            switch_and_verify(node, report, receipt["prev"], services)
+        except (Failed, Refused, OSError, subprocess.SubprocessError) as exc:
+            report.step("failed", str(exc))
+            ok = back_to(node, report, prev, services)
+            if ok:
+                journal.unlink()
+            return "failed_rolled_back" if ok else "failed"
+        journal.unlink()
+        atomic(node.state / "revision", (receipt["prev"] + "\n").encode("ascii"))
+        return "ok"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("mode", choices=("plan", "apply", "rollback", "recover"))
+    parser.add_argument("--archive", type=Path, help="release ZIP (plan, apply)")
+    parser.add_argument("--approve-manifest", required=True, help="SHA-256 of the target release's SHA256SUMS")
+    parser.add_argument("--fenced", action="store_true",
+                        help="class 3: the runner locks the application accounts and refuses while any of their "
+                             "sessions is open (the tool stops the Nexus services; stop other writers first)")
+    parser.add_argument("--restore-backup", action="store_true",
+                        help="rollback of class 2 or 3: restore the backup taken before that upgrade")
+    parser.add_argument("--owner-session", action="store_true",
+                        help="public installations: require the original installation owner through sudo")
+    parser.add_argument("--base", default="/opt/redimo-nexus")
+    parser.add_argument("--state", default="/var/lib/redimo-nexus-setup")
+    parser.add_argument("--lock", default="/run/lock/redimo-nexus-setup.lock")
+    parser.add_argument("--systemctl", default="/usr/bin/systemctl")
+    parser.add_argument("--port", type=int, default=18745)
+    parser.add_argument("--health-seconds", type=float, default=30.0)
+    parser.add_argument("--socket", default="/run/mysqld/mysqld.sock", help="database socket (classes 2 and 3)")
+    parser.add_argument("--db-unit", default="mariadb.service", help="database service restarted by a restore")
+    parser.add_argument("--backups", default="/var/backups/redimo-nexus", help="backup root of nexus_backup.py")
+    args = parser.parse_args(argv)
+    report = Report(args.mode)
+    os.umask(0o022)
+    node = None
+    try:
+        require(os.geteuid() == 0, "run as root")
+        node = Node(args)
+        result = run(args, report)
+    except Refused as exc:
+        report.step("refused", str(exc))
+        report.finish("refused", node)
+        return 1
+    except (Failed, OSError, ValueError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        report.step("failed", str(exc))
+        report.finish("failed", node)
+        return 3
+    report.finish(result, node)
+    return {"ok": 0, "planned": 0, "unchanged": 0, "refused": 1, "failed_rolled_back": 2}.get(result, 3)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
