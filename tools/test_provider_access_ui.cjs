@@ -70,6 +70,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
       }
       return r.fulfill({status:404,json:{}});
     });
+    await ctx.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+      writeText:async text=>{if(window.denyCopy)throw Error('denied');window.copiedCommand=text;}
+    }}));
     await ctx.addInitScript(s=>sessionStorage.setItem('access',s),crypto.randomBytes(32).toString('base64url'));
     await page.goto(origin);
     const provider=page.locator('select[name=manager_provider]');
@@ -138,11 +141,12 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
     for(let i=0;i<keys.length;i++){
       await provider.focus();await provider.press(i?'ArrowDown':'Home');
       const key=keys[i];assert.equal(await provider.inputValue(),key);
-      assert.equal(await mode.inputValue(),'');
+      assert.equal(await mode.inputValue(),key==='claude'?'claude_personal':'');
+      if(key==='claude')await mode.selectOption('');
       assert(!/API má vlastnú fakturáciu|0,10 USD/.test(await account.innerText()));
       await provider.press('Tab');assert(await mode.evaluate(el=>document.activeElement===el));
       const methods=catalogue[key].methods;
-      const ordered=[...methods.filter(m=>m.nexus_mode),...methods.filter(m=>!m.nexus_mode)];
+      const ordered=[...methods.filter(m=>m.id==='claude_personal'),...methods.filter(m=>m.nexus_mode),...methods.filter(m=>!m.nexus_mode && m.id!=='claude_personal')];
       const labels=await mode.locator('optgroup').evaluateAll(nodes=>nodes.map(n=>n.label));
       assert(labels.includes('Pripojenie manažéra k Nexusu'));
       assert.equal(labels.includes('Samostatné použitie u poskytovateľa'),methods.some(m=>!m.nexus_mode));
@@ -155,9 +159,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
         }
         if(key==='claude' && m.id==='claude_personal'){
           assert.equal(m.billing,'subscription');
-          assert.match(m.label_sk,/Predplatné/);
+          assert.equal(m.label_sk,'Osobný alebo pracovný účet Claude (Claude Code)');
           assert.equal(m.nexus_mode,null);
-          const direct=account.getByRole('link',{name:'Otvoriť osobnú aplikáciu'});
+          const direct=account.getByRole('link',{name:'Otvoriť pripojené relácie Claude Code'});
           assert.equal(await direct.getAttribute('href'),'https://claude.ai/code');
           assert.equal(await direct.getAttribute('target'),'_blank');
           assert.equal(await direct.getAttribute('rel'),'noopener noreferrer');
@@ -186,18 +190,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
         }
         await checkHelp(m);
         if(key==='claude' && m.id==='claude_personal'){
-          const before=mutations.length;
-          await account.getByRole('button',{name:'Pripojenie manažéra k Nexusu · Anthropic Console API'}).click();
-          assert.equal(await mode.evaluate(el=>el.selectedOptions[0].textContent),'Anthropic Console API');
-          if(installed){
-            await account.locator('input[name=credential]').waitFor();
-            await account.getByRole('button',{name:'Súhlasím s použitím API a pripájam účet'}).waitFor();
-          }else{
-            await account.getByRole('button',{name:/Nainštalovať/}).waitFor();
-          }
-          assert.equal(mutations.length,before);
-          await mode.selectOption('claude_personal');
-          await account.getByRole('link',{name:'Otvoriť osobnú aplikáciu'}).waitFor();
+          assert.equal(await account.getByRole('button',{name:/Anthropic Console API/}).count(),0);
+          const copy=account.getByRole('button',{name:'Skopírovať príkaz',exact:true});
+          await copy.click();
+          await account.getByText('Príkaz je skopírovaný.').waitFor();
+          assert.equal(await page.evaluate(()=>window.copiedCommand),m.command);
+          await page.evaluate(()=>{window.denyCopy=true;});
+          await copy.click();
+          await account.getByText('Označený príkaz skopíruj ručne.').waitFor();
+          assert.equal(await page.evaluate(()=>window.getSelection().toString()),m.command);
+          assert.match(await account.innerText(),/Open-ClaudeCode\.vbs/);
           await mode.focus();
         }
       }
@@ -220,7 +222,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
       if(lang==='ar')assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
       await provider.selectOption('claude');
       await mode.selectOption('claude_personal');
-      await account.getByRole('button',{name:expected+' · Anthropic Console API',exact:true}).waitFor();
+      const dict=lang==='sk'?{}:JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'));
+      const label='Otvoriť pripojené relácie Claude Code';
+      await account.getByRole('link',{name:dict[label] || label,exact:true}).waitFor();
+      const personal=catalogue.claude.methods[0];
+      await account.getByText(dict[personal.guide_sk] || personal.guide_sk,{exact:true}).waitFor();
       await provider.selectOption('qwen');
       await mode.selectOption(docMethod);
     }

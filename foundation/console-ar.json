@@ -564,5 +564,11 @@
   "Dokončiť nastavenie prístupu": "إنهاء إعداد الوصول",
   "Stav prístupu sa nepodarilo overiť.": "تعذّر التحقّق من حالة الوصول.",
   "Úloha": "مهمة",
-  "Otvoriť osobnú aplikáciu": "فتح التطبيق الشخصي"
+  "Otvoriť osobnú aplikáciu": "فتح التطبيق الشخصي",
+  "Osobný alebo pracovný účet Claude (Claude Code)": "حساب Claude شخصي أو للعمل (Claude Code)",
+  "Skopírovať príkaz": "نسخ الأمر",
+  "Príkaz je skopírovaný.": "تم نسخ الأمر.",
+  "Označený príkaz skopíruj ručne.": "انسخ الأمر المحدد يدويًا.",
+  "Otvoriť pripojené relácie Claude Code": "فتح جلسات Claude Code المتصلة",
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "في Windows، افتح Open-ClaudeCode.vbs من الحزمة بعد التحقق منها وفك ضغطها. في Linux أو macOS، ادخل إلى الخادم عبر SSH وشغّل الأمر الموضح. في Claude Code اختر حساب Pro أو Max. عند استخدام Team أو Enterprise اقبل دعوة مؤسستك واستخدم SSO إذا كان مطلوبًا. أدخل المهمة في الطرفية. إذا كان التحكم عن بُعد مفعّلًا فأدخل /remote-control في الجلسة الحالية واترك الطرفية مفتوحة. يُحذف الملف الشخصي المؤقت عند الخروج."
 }

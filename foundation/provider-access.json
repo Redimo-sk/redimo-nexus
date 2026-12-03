@@ -52,9 +52,23 @@
         "https://code.claude.com/docs/en/claude-platform-on-aws",
         "https://code.claude.com/docs/en/legal-and-compliance",
         "https://www.anthropic.com/legal/consumer-terms",
-        "https://www.anthropic.com/legal/commercial-terms"
+        "https://www.anthropic.com/legal/commercial-terms",
+        "https://code.claude.com/docs/en/remote-control"
       ],
       "methods": [
+        {
+          "id": "claude_personal",
+          "billing": "subscription",
+          "flow": "browser",
+          "nexus_mode": null,
+          "label_sk": "Osobný alebo pracovný účet Claude (Claude Code)",
+          "personal_app_url": "https://claude.ai/code",
+          "guide_sk": "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "command": "bash /opt/redimo-nexus/current/claude-personal.sh",
+          "label_en": "Personal or work Claude account (Claude Code)",
+          "guide_en": "On Windows, open Open-ClaudeCode.vbs from the verified, extracted release. On Linux or macOS, sign in to the server over SSH and run the command shown. In Claude Code, choose your Pro or Max account. For Team or Enterprise, accept your organization’s invitation and use SSO if required. Enter the task in the terminal. If Remote Control is enabled, enter /remote-control in the current session and keep the terminal open. Exiting clears the temporary profile."
+        },
         {
           "id": "anthropic_api",
           "billing": "api",
@@ -66,19 +80,6 @@
           "label_en": "Anthropic Console API",
           "guide_en": "Enter an Anthropic Console API key and the exact model ID. Check the budget before approving the verification request.",
           "console_url": "https://platform.claude.com/settings/keys"
-        },
-        {
-          "id": "claude_personal",
-          "billing": "subscription",
-          "flow": "browser",
-          "nexus_mode": null,
-          "label_sk": "Predplatné Claude v osobnej aplikácii",
-          "personal_app_url": "https://claude.ai/code",
-          "guide_sk": "Otvor Claude Code v prehliadači a pracuj priamo u Anthropic. Na prácu v termináli Ubuntu spusti uvedený príkaz. Pri prvom otvorení vyber svoj účet Claude, prihlásenie potvrď na stránke Anthropic a vráť sa do terminálu. Príkazy /status a /usage ukážu účet a jeho spotrebu. Úlohu zadávaš priamo v Claude Code. Po ukončení príkazu sa jeho dočasný terminálový profil odstráni.",
-          "guide_url": "https://code.claude.com/docs/en/authentication",
-          "command": "bash /opt/redimo-nexus/current/claude-personal.sh",
-          "label_en": "Claude subscription in the personal app",
-          "guide_en": "Open Claude Code in your browser to work directly with Anthropic. To work in your Ubuntu terminal, run the command below. Select your Claude account, complete sign-in on Anthropic’s site and return to the terminal. Use /status and /usage to check the account and its usage. Enter your task directly in Claude Code. Exiting the command clears its temporary terminal profile."
         },
         {
           "id": "bedrock",

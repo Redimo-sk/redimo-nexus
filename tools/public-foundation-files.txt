@@ -24,6 +24,8 @@ NexusSshPasswordPrompt.ps1
 NexusSudoDialog.cs
 OFL-InstrumentSans.txt
 Open-ExistingNexus.vbs
+Open-ClaudeCode.ps1
+Open-ClaudeCode.vbs
 Open-Nexus.ps1
 Open-Nexus.vbs
 Open-NexusBrowser.ps1

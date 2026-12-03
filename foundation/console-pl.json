@@ -564,5 +564,11 @@
   "Dokončiť nastavenie prístupu": "Zakończ konfigurację dostępu",
   "Stav prístupu sa nepodarilo overiť.": "Nie udało się sprawdzić stanu dostępu.",
   "Úloha": "Zadanie",
-  "Otvoriť osobnú aplikáciu": "Otwórz aplikację osobistą"
+  "Otvoriť osobnú aplikáciu": "Otwórz aplikację osobistą",
+  "Osobný alebo pracovný účet Claude (Claude Code)": "Osobiste lub służbowe konto Claude (Claude Code)",
+  "Skopírovať príkaz": "Kopiuj polecenie",
+  "Príkaz je skopírovaný.": "Skopiowano polecenie.",
+  "Označený príkaz skopíruj ručne.": "Skopiuj zaznaczone polecenie ręcznie.",
+  "Otvoriť pripojené relácie Claude Code": "Otwórz połączone sesje Claude Code",
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "W Windows otwórz Open-ClaudeCode.vbs z rozpakowanego, zweryfikowanego pakietu. W Linuksie lub macOS zaloguj się na serwer przez SSH i wykonaj podane polecenie. W Claude Code wybierz konto Pro lub Max. W przypadku Team lub Enterprise przyjmij zaproszenie organizacji i użyj SSO, jeśli jest wymagane. Wprowadź zadanie w terminalu. Jeśli dostępne jest sterowanie zdalne, wpisz /remote-control w sesji i pozostaw terminal otwarty. Po zakończeniu profil tymczasowy zostanie usunięty."
 }

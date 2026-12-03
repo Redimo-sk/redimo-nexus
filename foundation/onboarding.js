@@ -35,20 +35,23 @@ function showOnboarding(parent,chat,providerKey) {
     mode.replaceChildren();
     const placeholder=add(mode,'option','Vyber spôsob pripojenia');
     placeholder.value='';
+    const personal=providerKey==='claude' && methods.get('claude_personal');
+    if(personal)vendorText(mode,'option',personal,'label').value=personal.id;
     const groups=new Map();
     for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
-      if(!offered.some(method=>Boolean(method.nexus_mode)===connected))continue;
+      if(!offered.some(method=>method!==personal && Boolean(method.nexus_mode)===connected))continue;
       const group=document.createElement('optgroup');
       group.label=label;
       mode.append(group);
       groups.set(connected,group);
     }
     for(const [id,method] of methods){
+      if(method===personal)continue;
       const option=vendorText(groups.get(Boolean(method.nexus_mode)),'option',method,'label');
       option.value=id;
     }
     modeLabel.hidden=!methods.size;
-    mode.value=methods.has(previous)?previous:'';
+    mode.value=methods.has(previous)?previous:personal?personal.id:'';
   }
   const help = add(panel,'div');
   const controls = add(panel,'div'), results = add(panel,'div');
@@ -200,23 +203,30 @@ function showOnboarding(parent,chat,providerKey) {
       add(controls,'p',isSDK()?'Na uzle treba pripraviť oficiálne Python SDK Cerebras.':'Na pripojenie manažéra treba pripraviť oficiálnu aplikáciu na uzle.');
     }
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
-    if(!method.nexus_mode && method.personal_app_url)guideLink(controls,method.personal_app_url,'Otvoriť osobnú aplikáciu');
-    if(method.command)add(controls,'code',method.command);
-    if(providerKey==='claude' && method.id==='claude_personal'){
-      const manager=[...methods].find(([,candidate])=>candidate.id==='anthropic_api' && candidate.nexus_mode==='api');
-      if(manager){
-        const [choice,api]=manager;
-        const switchMode=button(controls,'',()=>{
-          mode.value=choice;
-          mode.dispatchEvent(new Event('change',{bubbles:true}));
-          mode.focus();
-        });
-        add(switchMode,'span','Pripojenie manažéra k Nexusu');
-        switchMode.append(document.createTextNode(' · '));
-        vendorText(switchMode,'span',api,'label');
-      }
+    if(providerKey==='claude' && method.id==='claude_personal' && method.command){
+      const code=add(controls,'code',method.command);
+      code.tabIndex=-1;
+      const feedback=add(controls,'p');
+      feedback.setAttribute('role','status');
+      button(controls,'Skopírovať príkaz',async()=>{
+        try{
+          await navigator.clipboard.writeText(code.textContent);
+          feedback.textContent='Príkaz je skopírovaný.';
+        }catch{
+          code.focus();
+          const range=document.createRange();
+          range.selectNodeContents(code);
+          const selection=window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          feedback.textContent='Označený príkaz skopíruj ručne.';
+        }
+      });
+      guideLink(controls,method.personal_app_url,'Otvoriť pripojené relácie Claude Code');
+    }else{
+      if(!method.nexus_mode && method.personal_app_url)guideLink(controls,method.personal_app_url,'Otvoriť osobnú aplikáciu');
+      if(method.command)add(controls,'code',method.command);
     }
-
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
@@ -419,7 +429,7 @@ function showOnboarding(parent,chat,providerKey) {
   setModes();
   try{
     const previous=sessionStorage.getItem(modeKey);
-    if([...mode.options].some(option=>option.value===previous))mode.value=previous;
+    if(previous && methods.has(previous))mode.value=previous;
   }catch{}
   refreshMode();
   return {

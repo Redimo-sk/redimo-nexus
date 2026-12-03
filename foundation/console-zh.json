@@ -564,5 +564,11 @@
   "Dokončiť nastavenie prístupu": "完成访问设置",
   "Stav prístupu sa nepodarilo overiť.": "无法验证访问状态。",
   "Úloha": "任务",
-  "Otvoriť osobnú aplikáciu": "打开个人应用"
+  "Otvoriť osobnú aplikáciu": "打开个人应用",
+  "Osobný alebo pracovný účet Claude (Claude Code)": "Claude 个人或工作账户（Claude Code）",
+  "Skopírovať príkaz": "复制命令",
+  "Príkaz je skopírovaný.": "命令已复制。",
+  "Označený príkaz skopíruj ručne.": "请手动复制选中的命令。",
+  "Otvoriť pripojené relácie Claude Code": "打开已连接的 Claude Code 会话",
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "在 Windows 上，从已验证并解压的软件包中打开 Open-ClaudeCode.vbs。在 Linux 或 macOS 上，通过 SSH 登录服务器并运行所示命令。在 Claude Code 中选择你的 Pro 或 Max 账户。使用 Team 或 Enterprise 时，请接受组织的邀请，并按要求使用 SSO。在终端中输入任务。如果已启用远程控制，请在当前会话中输入 /remote-control 并保持终端打开。退出时会删除临时配置。"
 }

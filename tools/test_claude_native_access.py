@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 import sys
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
@@ -15,6 +16,31 @@ class ClaudeAccess(unittest.TestCase):
         self.addCleanup(claude.disconnect)
         self.key = "-".join(("sk", "ant", "api03", uuid.uuid4().hex))
         self.model = "claude-sonnet-4-6"
+
+    def test_existing_or_dangling_policy_blocks_only_automated_route(self):
+        import l0_catalog
+        import provider_prepare
+        from unittest.mock import Mock
+        cur = Mock()
+        cur.fetchall.return_value = [dict(provider_key="claude", subscription_mode=True)]
+        with tempfile.TemporaryDirectory() as work, patch.object(claude, "installed", return_value=True):
+            policy = Path(work) / "managed"
+            with patch.object(claude, "MANAGED", policy):
+                self.assertTrue(claude.available())
+                policy.symlink_to(Path(work) / "missing")
+                self.assertFalse(claude.available())
+                row = l0_catalog.catalogue(cur, "claude")[0]
+                methods = {m["id"]: m for m in row["access"]["methods"]}
+                self.assertTrue(row["app_installed"])
+                self.assertTrue(methods["claude_personal"]["app_installed"])
+                self.assertFalse(methods["anthropic_api"]["app_installed"])
+                self.assertFalse(methods["anthropic_api"]["prepare_allowed"])
+                self.assertEqual(row["modes"], [])
+                self.assertEqual(provider_prepare.APPS["claude"][-1], "installed")
+                with patch.object(claude, "_session", ("synthetic", self.model)):
+                    self.assertFalse(claude.ready())
+                    with self.assertRaises(claude.ProviderError):
+                        claude.plan("synthetic")
 
     @patch.object(claude, "_run", return_value="OK")
     def test_only_explicit_console_billing_can_authorize_work(self, run):

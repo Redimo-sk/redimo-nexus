@@ -12,7 +12,7 @@ package=$(cd -- "$(dirname -- "$0")" && pwd -P)
 /usr/bin/python3 -IB -c 'import sys
 sys.path.insert(0,sys.argv[1])
 import claude_native
-sys.exit(0 if claude_native.available() else "The verified Claude Code installation is unavailable.")' "$package"
+sys.exit(0 if claude_native.installed() else "The verified Claude Code installation is unavailable.")' "$package"
 runtime=/run/user/$EUID
 if [[ ! -d $runtime || -L $runtime || $(stat -c '%u:%a' -- "$runtime") != "$EUID:700" ||
       $(stat -f -c %T -- "$runtime") != tmpfs ]]; then

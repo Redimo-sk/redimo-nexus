@@ -50,7 +50,9 @@ def application(name, method=None):
     if name == "codex":
         return "OpenAI Codex", codex_adapter.available(), ["subscription", "api"]
     if name == "claude":
-        return "Claude Code", claude_native.available(), ["api"]
+        if claude_native.available():
+            return "Claude Code", True, ["api"]
+        return "Claude Code", claude_native.installed(), []
     if name == "kimi":
         return "Kimi Code CLI", kimi_native.available(), ["subscription", "api"]
     if name == "groq":
@@ -85,6 +87,11 @@ def catalogue(cur, key=None):
             method = dict(entry)
             if method["flow"] in ("hosted_app", "hosted_service") and method["nexus_mode"] is None:
                 method.update(application=None, app_installed=False, prepare_allowed=False,
+                              prepare_state="unavailable", install_flag=None)
+                methods.append(method)
+                continue
+            if provider == "claude" and method["id"] == "anthropic_api" and installed and "api" not in modes:
+                method.update(application=name, app_installed=False, prepare_allowed=False,
                               prepare_state="unavailable", install_flag=None)
                 methods.append(method)
                 continue

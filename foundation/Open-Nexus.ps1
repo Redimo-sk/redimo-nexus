@@ -28,16 +28,6 @@ function Get-OwnerSshIssue($Process) {
     }
 }
 
-function Get-OwnerSshProfile([string]$Destination) {
-    if ($Destination -cnotmatch '^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?(?<alias>[A-Za-z0-9][A-Za-z0-9_-]{0,62})$') { return }
-    $path = Join-Path $env:LOCALAPPDATA ("REDIMO/Nexus/ssh-config/" + $Matches.alias + ".conf")
-    try { $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop }
-    catch [System.Management.Automation.ItemNotFoundException] { return }
-    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Over miestny spravovaný SSH profil pre tento alias.'
-    }
-    return $item.FullName
-}
 
 function Set-OwnerProgress([string]$Phase, [string]$SafeDetail) {
     if (!$Desktop -or !$progressFile) { return }

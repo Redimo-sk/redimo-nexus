@@ -564,5 +564,11 @@
   "Dokončiť nastavenie prístupu": "Hozzáférés beállításának befejezése",
   "Stav prístupu sa nepodarilo overiť.": "Nem sikerült ellenőrizni a hozzáférés állapotát.",
   "Úloha": "Feladat",
-  "Otvoriť osobnú aplikáciu": "Személyes alkalmazás megnyitása"
+  "Otvoriť osobnú aplikáciu": "Személyes alkalmazás megnyitása",
+  "Osobný alebo pracovný účet Claude (Claude Code)": "Személyes vagy munkahelyi Claude-fiók (Claude Code)",
+  "Skopírovať príkaz": "Parancs másolása",
+  "Príkaz je skopírovaný.": "Parancs kimásolva.",
+  "Označený príkaz skopíruj ručne.": "Másold ki kézzel a kijelölt parancsot.",
+  "Otvoriť pripojené relácie Claude Code": "Kapcsolódó Claude Code-munkamenetek megnyitása",
+  "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "Windows alatt nyisd meg az Open-ClaudeCode.vbs fájlt az ellenőrzött, kicsomagolt csomagból. Linuxon vagy macOS-en jelentkezz be SSH-val a szerverre, és futtasd a megadott parancsot. A Claude Code-ban válaszd a Pro vagy Max fiókodat. Team vagy Enterprise esetén fogadd el a szervezet meghívóját, és ha szükséges, használd az SSO-t. A feladatot a terminálba írd. Ha elérhető a távoli vezérlés, írd be az aktív munkamenetbe a /remote-control parancsot, és hagyd nyitva a terminált. Kilépéskor az ideiglenes profil törlődik."
 }
