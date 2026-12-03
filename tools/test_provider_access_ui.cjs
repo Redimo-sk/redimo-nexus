@@ -78,6 +78,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const ctx=await browser.newContext({viewport:{width,height},hasTouch:width===390,reducedMotion:'reduce',serviceWorkers:'block'});
   try{
     const page=await ctx.newPage(),mutations=[],errors=[];
+    // Below 900 px the workspace shows one box at a time. After each concrete navigation the
+    // scenario opens the box it drives; a missing workspace or switcher fails the check.
+    const showBox=async box=>{
+      await page.locator('.first-conversation').waitFor({state:'attached'});
+      const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');
+      if(width>=900){assert.equal(await choice.isVisible(),false,'Box switcher must stay hidden at '+width+' px');return;}
+      await choice.click();
+      await page.waitForFunction(b=>document.querySelector('main')?.dataset.nxBox===b,box);
+    };
+    const revealContext=()=>showBox('context');
     let loginState=deviceFlow?'reconnect_required':'idle', outage=false;
     const counts={login:0,confirmed:0,consent:0};
     const opened=[];
@@ -212,6 +222,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       console.log(width,'same HTTPS IP tab; provider status and proposal handled 4 denied responses and in-tab consent, draft, selection and form preserved');return;
     }
     if(revisit){
+      await revealContext();
       const setup=page.locator('#first-setup'), b=(name)=>setup.getByRole('button',{name,exact:true});
       const provider=setup.locator('[name=manager_provider]');
       const step=n=>setup.getByRole('heading',{name:'Manažér '+n+' / 3',exact:true});
@@ -220,9 +231,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await provider.inputValue(),'claude');
       await next.click();await step(3).waitFor();
       await provider.selectOption('grok');
-      await page.reload();await step(3).waitFor();
+      await page.reload();await revealContext();await step(3).waitFor();
       assert.equal(await provider.inputValue(),'grok');
+      await showBox('chat');
       const draft=page.locator('.first-composer textarea');await draft.fill('Rozpísaná skúšobná správa');
+      await showBox('context');
       const manage=b('Spravovať účet · claude');
       assert.equal(await manage.isVisible(),true,'Saved second manager must be reachable from the third slot');
       await manage.press('Enter');
@@ -251,6 +264,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       console.log(width,'skipped Claude accessible in one action, return to Grok in one, existing draft and roster retained');return;
     }
     if(expand || legacy){
+      await revealContext();
       const b=name=>page.getByRole('button',{name,exact:true});
       const providers=()=>page.locator('#first-setup [name=manager_account]');
       if(legacy){
@@ -261,7 +275,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         for(const key of ['claude','qwen']){
           await page.locator('[name=manager_provider]').selectOption(key);await b('Pripojiť neskôr a pokračovať').click();
         }
-        await page.locator('[name=nodes]').waitFor();await page.reload();
+        await page.locator('[name=nodes]').waitFor();await page.reload();await revealContext();
       }else{
         await b('Pridať manažéra').click();await b('Späť').click();assert.deepEqual(mutations,[]);
         for(const key of ['claude','qwen']){
@@ -269,7 +283,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           assert.equal(await select.locator('option[value=codex]').count(),0);
           await select.selectOption(key);await b('Potvrdiť manažéra').evaluate(b=>{b.click();b.click();});
           await page.waitForFunction(k=>document.querySelector('[name=manager_account]')?.value===k,key);
-          await page.reload();
+          await page.reload();await revealContext();
           if(key==='claude'){
             await b('Spravovať nepripojený účet').click();
             assert.equal(await providers().inputValue(),'claude');
@@ -300,6 +314,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       console.log(width,'retired seat: one local generation-specific cleanup, subscription still selected');return;
     }
     if(official){
+      await revealContext();
       const requests=[];
       page.on('request',req=>{
         if(new URL(req.url()).pathname==='/provider')requests.push(req.postDataJSON());
@@ -348,6 +363,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(method.id.startsWith('qwen_cloud_'))assert.equal(await account.getByRole('link',{name:'Otvoriť konzolu poskytovateľa'}).count(),0);
     }
     if(process.argv.includes('--prepare-login')){
+      await revealContext();
       for(const [key,access] of Object.entries(catalogue))for(const route of access.methods.filter(method=>method.nexus_mode)){
         const methodId=route.id;
         const slot=slots.find(row=>row.provider_key===key);
@@ -390,7 +406,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.deepEqual(errors,[]);return;
     }
     if(deviceFlow){
-      await page.locator('#risk-accept').click();
+      await page.locator('#risk-accept').click();await revealContext();
       await provider.selectOption('codex');
       await mode.selectOption({label:'Účet ChatGPT'});
       const login=account.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
@@ -413,7 +429,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         await checkHelp(method);
         if(end==='ready'){
           outage=true;
-          await page.reload();await provider.waitFor();
+          await page.reload();await revealContext();await provider.waitFor();
           assert.equal(await provider.inputValue(),'codex');
           assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');
           // No manual refresh, focus event or second login to trigger recovery.
@@ -458,10 +474,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       });
 
       await page.route('**/consent',r=>revoked?r.fulfill({json:{accepted:false,text:'fixture',version:'a'.repeat(64),sequence:2}}):r.fallback());
-      await page.reload();
+      await page.reload();await revealContext();
       const tab=page.getByRole('button',{name:'Terminál Ubuntu',exact:true});
       const panel=page.locator('#nx-terminal');
       await tab.waitFor();
+      await showBox('chat');
       const draft=page.locator('.first-composer textarea').first();
       await draft.fill('Draft 123');
       const log=page.locator('.first-log');
@@ -499,7 +516,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       hits.length=0;
       let resume;
       holdOpen=new Promise(resolve=>{resume=resolve;});
-      await page.reload();
+      await page.reload();await revealContext();
       await tab.waitFor();
       await tab.click();
       const hide=page.getByRole('button',{name:'Skryť terminál'});
@@ -701,6 +718,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       console.log(width,'terminal PASS',hits);
       return;
     }
+    // Below 900 px the provider setup lives in the context box.
+    await revealContext();
     await provider.waitFor();
     const keys=await provider.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));
     assert.deepEqual(new Set(keys),new Set(Object.keys(catalogue)));

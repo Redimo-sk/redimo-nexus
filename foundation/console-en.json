@@ -669,5 +669,10 @@
   "Hlavného adresáta sa nepodarilo overiť.": "The default recipient could not be verified.",
   "Hlavný adresát je uložený.": "The default recipient setting was saved.",
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "The change could not be confirmed. Check the current selection.",
-  "Zrušiť predvýber pre túto správu": "Clear the default for this message"
+  "Zrušiť predvýber pre túto správu": "Clear the default for this message",
+  "Odhlásiť": "Sign out",
+  "Zobrazená časť": "Visible section",
+  "Menu": "Menu",
+  "Obsah": "Content",
+  "Rozhovor": "Conversation"
 }
