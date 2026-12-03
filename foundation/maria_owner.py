@@ -154,6 +154,8 @@ class OwnerStore:
                 if err.args[1] in ('setup_step_required','setup_migration_required','provider_not_selected',
                                    'manager_thread_archived','manager_thread_changed','manager_connection_inactive'):
                     raise SetupConflict(err.args[1]) from None
+                if err.args[1] == "primary_owner_required":
+                    raise InactiveOwner from None
                 if err.args[1] == "recipient_unavailable":
                     raise RecipientUnavailable from None
                 if err.args[1] == "request_conflict":
@@ -204,6 +206,18 @@ class OwnerStore:
                 if acquired:
                     cur.execute("SELECT RELEASE_LOCK(%s)",(lock_name,))
 
+    def terminal_address(self, cur, thread):
+        try:
+            cur.execute("CALL owner_first_terminal_scope(%s)", (thread,))
+            row = cur.fetchone()
+            while cur.nextset():
+                pass
+        except self.driver.MySQLError as exc:
+            if exc.args[0] in (1142, 1146, 1305, 1356, 1370):
+                return None, "terminal_scope_unavailable"
+            raise
+        return (row["connection_id"], None) if row else (None, "terminal_project_session_required")
+
     def state(self, participants=False):
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")
@@ -236,10 +250,15 @@ class OwnerStore:
                 rows_by_thread = cur.fetchall()
                 eligible = {entry["provider_key"] for entry in rows_by_thread}
                 connected = connected_recipients([slot for slot in slots if slot["provider_key"] in eligible])
+                terminal_id = self.terminal_address(cur, first)[0] if "claude" in eligible else None
                 for entry in rows_by_thread:
-                    if entry["provider_key"] in connected:
-                        members.setdefault(entry["thread_id"], []).append(
-                            {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
+                    if entry["thread_id"] == first and entry["provider_key"] == "claude":
+                        if terminal_id is None:
+                            continue
+                    elif entry["provider_key"] not in connected:
+                        continue
+                    members.setdefault(entry["thread_id"], []).append(
+                        {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
@@ -289,8 +308,41 @@ class OwnerStore:
             mid = cur.fetchone()["message_id"]
         return {"message_id":mid,"provider":provider,"delivery_state":"local_draft","agent_received":False}
 
+    def thread_primary(self, thread, data=None):
+        if type(thread) is not int or not 1 <= thread <= 4294967295:
+            raise ValueError("invalid_thread")
+        with self.cursor() as cur:
+            require_active_owner(cur)
+            if data is not None:
+                if set(data) != {"thread","expected_revision","confirm","preferred","request_id"} or data["confirm"] is not True:
+                    raise ValueError("invalid_preference")
+                revision = data["expected_revision"]
+                if type(revision) is not int or not 0 <= revision < 2**63:
+                    raise ValueError("invalid_revision")
+                provider, cid = self.primary_identity(data["preferred"]) if data["preferred"] is not None else (None,None)
+                cur.execute("CALL owner_thread_primary_choose(%s,%s,%s,%s,%s,1)",
+                            (thread,revision,str(uuid.UUID(str(data["request_id"]))),provider,cid))
+            cur.execute("CALL owner_thread_primary_read(%s)",(thread,))
+            saved = cur.fetchone()
+            cur.nextset()
+            choices = [{"provider":row["provider_key"],"connection_id":row["connection_id"]} for row in cur.fetchall()]
+            preferred = {"provider":saved["provider_key"],"connection_id":saved["connection_id"]} if saved and saved["provider_key"] else None
+            return {"thread":thread,"revision":saved["revision"] if saved else 0,"preferred":preferred,
+                    "state":("available" if preferred in choices else "unavailable") if preferred else "unset","choices":choices}
+
+    @staticmethod
+    def primary_identity(target):
+        if not isinstance(target,dict) or set(target)!={"provider","connection_id"}:
+            raise ValueError("invalid_preference")
+        provider = target["provider"]
+        if not isinstance(provider,str) or not provider.isascii() or not provider.isalnum() or len(provider)>16:
+            raise ValueError("invalid_provider")
+        if not isinstance(target["connection_id"],str):
+            raise ValueError("invalid_connection")
+        return provider,str(uuid.UUID(target["connection_id"]))
+
     def post_addressed(self, data):
-        if set(data)-{"action","request_id","thread","body","attachments","recipients"} or data.get("action")!="message":
+        if set(data)-{"action","request_id","thread","body","attachments","recipients","primary_preference"} or data.get("action")!="message":
             raise ValueError("invalid_message")
         targets = data["recipients"]
         dest = data["thread"]
@@ -305,8 +357,22 @@ class OwnerStore:
             require_active_owner(cur)
             slots = [slot for slot in catalogue(cur) if slot["provider_key"] in targets] if targets else []
             online = sorted(connected_recipients(slots))
-            cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
-                        (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))
+            if "primary_preference" in data:
+                guard=data["primary_preference"]
+                if not isinstance(guard,dict) or set(guard)!={"revision","connection_id","provider"}:
+                    raise ValueError("invalid_preference")
+                provider,cid=self.primary_identity({key:guard[key] for key in ("provider","connection_id")})
+                rev=guard["revision"]
+                if targets!=[provider] or type(rev) is not int or not 1<=rev<2**63:
+                    raise ValueError("invalid_preference")
+                # The confirmed terminal account is checked inside the INSERT transaction by 0052.
+                if provider=="claude":
+                    online=[provider]
+                cur.execute("CALL owner_post_primary(%s,%s,%s,%s,%s,%s,%s,%s)",
+                            (dest,rid,body,files,provider,cid,rev,json.dumps(online)))
+            else:
+                cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
+                            (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))
             mid = cur.fetchone()["message_id"]
         return {"id":dest,"message_id":mid,"recipients":sorted(targets),
                 "delivery_state":"local_receipt" if targets else "thread_local","agent_received":False}

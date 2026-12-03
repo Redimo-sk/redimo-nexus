@@ -24,6 +24,7 @@ from task_dispatcher import Dispatcher, Receipt, WakeAdapter, WakeTimeout  # noq
 prefix, socket, mode = sys.argv[1:4]
 SCHEMA = (ROOT / "foundation/task-book.sql").read_text()
 K1_PROTECTION = (ROOT / "foundation/task-k1-message-protection.sql").read_text()
+PENDING_PROJECTION = (ROOT / "tools/pending-migrations/task-agent-message-metadata.sql").read_text()
 checks = []
 
 
@@ -268,6 +269,8 @@ after_import = counts()
 db("CALL task_book_import_m3()")
 assert counts() == after_import
 note("legacy title replay, explicit owner label, untouched message, independent note and idempotent neutral M3 import")
+# Exercise the append-only candidate after installation and grants.
+db(PENDING_PROJECTION)
 
 
 class FakeWake(WakeAdapter):
@@ -1215,6 +1218,9 @@ assert marker not in repr(outputs)
 assert_message_metadata(A, probe)
 note(f"replaying the rerunnable units {' '.join(replayed)} in manifest order keeps the marker hidden; "
      f"no unit after {manifest_units[protection]['id']} redefines the agent projections")
+db(PENDING_PROJECTION)
+db(PENDING_PROJECTION)
+assert counts() == before and chain_ok()
 cloud_task = owner.create(uid(), thread, msg, "Synthetic custom heading", "agent-cloud")["task_id"]
 assert_message_metadata(CLOUD, cloud_task)
 assert [r["title"] for r in CLOUD.inbox() if r["task_id"] == cloud_task] == [None]
@@ -1229,4 +1235,5 @@ assert (projection["title"], projection["description"], projection["message_body
 finish(A, standalone)
 assert A.read(standalone)["evidence_ref"] == f"test:addressed-{standalone}"
 note("message-linked tasks disclose workflow metadata only to scoped workers/reviewers, standalone fields preserved")
+three_worker_scenario()
 print("PASS task book:", len(checks), "checks")

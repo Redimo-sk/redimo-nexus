@@ -19,9 +19,11 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
 import codex_adapter as cli
 import provider_observations
+import re
+import manager_bootstrap
 
 
-def test():
+def test(approved_pilot=None):
     assert [line.split(':',1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines() if ':' in line]==['lo']
     assert cli.available()
     requests=[]
@@ -171,7 +173,31 @@ def test():
                     observed=requests[count:]
                     assert len(observed)==3, (mode,len(observed))
                     assert all(r[1]==(mode=="api") and r[2]==(mode=="subscription") and r[3].get("tools",[])==[] for r in observed)
+                seed=Path(cli.__file__).with_name("manager-bootstrap.sql").read_text()
+                guide,task=re.search(r"VALUES \(1,'([^']*)','([^']*)','[0-9a-f]{64}'",seed).groups()
+                pilot=guide+"\n\n"+task
+                assert manager_bootstrap.is_public_brief(pilot)
+                count=len(requests)
+                assert cli.execute_public_pilot(pilot,"subscription","chatgpt_device")=="Local plan."
+                sent=requests[-1][3]
+                assert any(part.get("text")==pilot for entry in sent["input"] for part in entry.get("content",[]) if isinstance(part,dict))
+                assert not sent.get("tools")
+                for text,mode,method in ((pilot+" ","subscription","chatgpt_device"),(pilot,"api","openai_api"),
+                                         (pilot,"api","chatgpt_device"),(pilot,"subscription","openai_api")):
+                    try: cli.execute_public_pilot(text,mode,method)
+                    except ValueError: pass
+                    else: raise AssertionError("invalid pilot accepted")
+                assert len(requests)==count+1
+                print("PASS pinned public pilot exact wire bytes, subscription only, one request, zero tools")
                 print("PASS both routes: successful turn, incomplete stream, and 503, one request per turn.",flush=True)
+                if approved_pilot:
+                    before=len(requests)
+                    approved_pilot()
+                    assert len(requests)==before+1
+                    route,api,subscription,body=requests[-1]
+                    assert subscription and not api and not body.get("tools")
+                    assert any(part.get("text")==pilot for entry in body["input"] for part in entry.get("content",[]) if isinstance(part,dict))
+                    print("PASS one wire request for the committed K1 attempt via official subscription CLI")
                 for rejected in ("fixture-denied","fixture-quota","fixture-unconfirmed"):
                     try: cli.connect_api(rejected,'gpt-5.4',api_consent=True)
                     except RuntimeError as err: assert rejected not in str(err)

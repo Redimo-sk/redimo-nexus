@@ -20,8 +20,16 @@ def server(db_socket, ticket_socket, port, calls, slow):
     from contextlib import ExitStack
     import meta_api_native
     import codex_adapter
+    import grok_account
+    import grok_native
     import nexus
     from manager_bootstrap import is_public_brief
+
+    grok_connected = False
+    def grok_connect(key, model):
+        nonlocal grok_connected
+        assert key=="fixture-local" and model=="grok-fixture"
+        grok_connected=True
 
     connected = False
     device = False
@@ -64,6 +72,14 @@ def server(db_socket, ticket_socket, port, calls, slow):
                                                       for key,minutes in [('primary',300),('secondary',10080)]]
         }.items():
             stack.enter_context(patch.object(codex_adapter,name,value))
+        for name,value in {"available":lambda:True,"ready":lambda:grok_connected,"connect":grok_connect}.items():
+            stack.enter_context(patch.object(grok_native,name,value))
+        grok_device = [False]
+        def grok_login():
+            grok_device[0] = True
+            return {"ready":True}
+        for name,value in {"begin":grok_login,"ready":lambda: grok_device[0],"status":lambda:{"ready":grok_device[0],"login_state":"ready" if grok_device[0] else "idle"}}.items():
+            stack.enter_context(patch.object(grok_account,name,value))
         nexus.main()
 
 
@@ -133,6 +149,101 @@ def test(db_socket, work):
             body = dict(request_id=str(uuid.uuid4()),expected_revision=revision,step=step,value=value,**fields)
             result = api("/setup",body,expected=expected)
             return body,result
+
+        if sys.argv[2:] == ["first-team"]:
+            team = ["codex","claude","grok"]
+            choice(0,"managers",3,manager_providers=team)
+            choice(1,"nodes",1)
+            choice(2,"path","migration")
+            api("/provider",login)
+            api("/provider",{"action":"login","provider":"grok","mode":"subscription","access_method":"grok_device"})
+            flight = api("/onboarding")["first_assignment"]
+            request = {"request_id":str(uuid.uuid4()),"expected_roster_revision":flight["roster_revision"],
+                       "brief_digest":assignment["brief_digest"],"address_selected":True}
+            assert not flight["can_address_local"] and flight["prepared_local"] is None
+            assert flight["members"][1]["address_reason"]=="terminal_project_session_required"
+            assert api("/first-assignment/prepare",request,expected=409)["error"]=="first_assignment_managers_unavailable"
+            signals = Path(os.environ["NEXUS_TEST_TERMINAL_SIGNALS"])
+            def signal_and_wait(trigger,done):
+                (signals/trigger).touch()
+                until = time.monotonic()+15
+                while not (signals/done).exists() and time.monotonic()<until:
+                    time.sleep(.1)
+                assert (signals/done).exists(), "Personal terminal fixture transition timed out"
+            signal_and_wait("start","ready")
+            until=time.monotonic()+10
+            while True:
+                readiness=api("/agent-readiness")
+                flight=api("/onboarding")["first_assignment"]
+                if flight["can_address_local"] or time.monotonic()>=until:
+                    break
+                time.sleep(.2)
+            assert flight["can_address_local"],(flight,readiness)
+            assert flight["members"][1]=={"provider":"claude","state":"unknown","eligible":False,
+                                          "addressable":True,"address_reason":None}
+            api("/first-assignment/prepare",request,key="invalid",expected=403)
+            with ThreadPoolExecutor(2) as pool:
+                one,two=pool.map(lambda _:api("/first-assignment/prepare",request),range(2))
+            assert one==two and [s["provider"] for s in one["ordered_steps"]]==team
+            mid=one["addressed_message_id"]
+            rows=[m for m in api("/state")["message"] if m["id"]==mid]
+            assert len(rows)==1 and rows[0]["body"]==api("/onboarding")["brief"] and sorted(rows[0]["recipients"])==sorted(team)
+            assert api("/manager-message",{"action":"team_targets","thread":rows[0]["thread"],"message":mid})["targets"]==[]
+            first=rows[0]["thread"]
+            route=f"/thread-primary?thread={first}"
+            api(route,key="invalid",expected=403)
+            api("/thread-primary?thread=4294967295",expected=403)
+            initial=api(route)
+            assert initial["state"]=="unset" and initial["revision"]==0
+            claude=next(x for x in initial["choices"] if x["provider"]=="claude")
+            save=dict(thread=first,expected_revision=0,request_id=str(uuid.uuid4()),confirm=True,preferred=claude)
+            api("/thread-primary",dict(save,confirm=False),expected=400)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(lambda rid:api("/thread-primary",dict(save,request_id=rid),expected=(200,409)),
+                                      (save["request_id"],str(uuid.uuid4()))))
+            assert sum(r.get("state")=="available" for r in results)==1
+            saved=api(route)
+            assert saved["preferred"]==claude and saved["revision"]==1
+            def current_recipients():
+                chat=next(i for i in api("/state")["item"] if i["id"]==first and i["kind"]=="chat")
+                return {r["provider_key"] for r in chat["recipients"]}
+            assert "claude" in current_recipients()
+            guard=dict(claude,revision=1)
+            message=dict(thread=first,action="message",body="Synthetic local primary receipt",request_id=str(uuid.uuid4()),
+                         recipients=["claude"],primary_preference=guard)
+            api("/change",{k:v for k,v in message.items() if k!="recipients"},expected=400)
+            receipt=api("/change",message)
+            assert receipt["delivery_state"]=="local_receipt" and receipt["agent_received"] is False
+            api("/change",dict(message,recipients=["codex"]),expected=400)
+            api("/change",dict(message,primary_preference=dict(guard,revision=2)),expected=409)
+            signal_and_wait("revoke","revoked")
+            assert api(route)["state"]=="unavailable" and api(route)["preferred"]==claude
+            assert "claude" not in current_recipients()
+            api("/change",dict(message,request_id=str(uuid.uuid4())),expected=409)
+            assert api("/change",message)==receipt
+            clear=dict(save,preferred=None,expected_revision=1,request_id=str(uuid.uuid4()))
+            assert api("/thread-primary",clear)["state"]=="unset"
+            assert api("/thread-primary",clear)["revision"]==2
+            assert api(route)["revision"]==2
+            print("PASS per-thread confirmed preference, stale generation and replayed local receipt, CAS and clear")
+
+            flight = api("/onboarding")["first_assignment"]
+            assert not flight["members"][1]["addressable"] and flight["prepared_local"]["addressed_message_id"]==mid
+            assert api("/first-assignment/prepare",request)==one
+            children[-1].terminate()
+            children[-1].join(5)
+            _, token = launch(False)
+            assert api(route)["revision"]==2 and api(route)["state"]=="unset"
+            after_restart=api("/onboarding")["first_assignment"]
+            assert after_restart["prepared_local"]==dict(one,request_id=None) and not after_restart["members"][1]["addressable"]
+            choice(3,"managers",3,manager_providers=list(reversed(team)))
+            newflight=api("/onboarding")["first_assignment"]
+            again={**request,"request_id":str(uuid.uuid4()),"expected_roster_revision":newflight["roster_revision"]}
+            assert api("/first-assignment/prepare",again,expected=409)["error"]=="first_assignment_managers_unavailable"
+            assert api("/onboarding")["first_assignment"]["prepared_local"] is None
+            assert not calls.exists() or calls.read_bytes()==b""
+            print("PASS one owner HTTP click in one DB, concurrent same receipt, three personal methods, retained graph after revocation, zero model calls")
+            return
 
         api("/setup", key="wrong", expected=403)
         fresh = api("/setup")
@@ -253,21 +364,6 @@ def test(db_socket, work):
         with ThreadPoolExecutor(max_workers=2) as workers:
             assert list(workers.map(attempt,range(2))) == ["first_assignment_managers_unavailable"] * 2
         assert api("/onboarding")["attempts"] == before and calls.read_text().splitlines() == ["delivered"]*2
-        if sys.argv[2:] == ["first-team"]:
-            assert flight["can_prepare_local"] and flight["prepared_local"] is None
-            request = {"request_id":str(uuid.uuid4()),"expected_roster_revision":flight["roster_revision"],
-                       "brief_digest":assignment["brief_digest"]}
-            api("/first-assignment/prepare",request,key="invalid",expected=403)
-            receipt = api("/first-assignment/prepare",request)
-            assert receipt == api("/first-assignment/prepare",request)
-            assert [step["provider"] for step in receipt["ordered_steps"]] == team
-            children[-1].terminate()
-            children[-1].join(5)
-            _, token = launch(False)
-            stored = api("/onboarding")["first_assignment"]["prepared_local"]
-            assert stored == dict(receipt,request_id=None) and not stored["coordinated"]
-            assert api("/onboarding")["attempts"] == before and calls.read_text().splitlines() == ["delivered"]*2
-            print("PASS personal HTTP owner, local team plan, idempotent POST, durable read after relaunch, zero additional sends")
         print("PASS group roster in saved order, missing Grok, historical replay, two concurrent same-ID claims, zero new calls")
         print("PASS owner pairing, pre-consent 403, personal consent, persisted ordered setup, topology and provider targets, "
               "concurrent revisions, migration consent, historical replays, restart and explicit retry")

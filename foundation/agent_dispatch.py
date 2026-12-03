@@ -124,9 +124,9 @@ class AgentDispatch:
             require_active_owner(cur)
             registered = selected_local_connections(cur)
         for provider, row in registered.items():
-            self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"])
+            self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"], on_restart=True)
 
-    def revoke_local(self, provider, mode, method, generation):
+    def revoke_local(self, provider, mode, method, generation, *, on_restart=False):
         # The same per-provider lock covers all application login and rotation paths.
         with self.store.provider_lock(provider):
             with self.store.cursor() as cur:
@@ -135,7 +135,18 @@ class AgentDispatch:
                 if (current is None or current["connection_id"] != generation or
                         (current["access_mode"], current["access_method"]) != (mode, method)):
                     return False
-                agent_readiness.transition(cur, provider, mode, method, None)
+                if on_restart and (provider, mode, method) == ("claude", "subscription", "claude_manager_terminal"):
+                    try:
+                        # The CLI belongs to the Ubuntu user. Revoke its work lease and require a fresh account check.
+                        cur.execute("CALL owner_terminal_suspend(%s)", (generation,))
+                        cur.fetchone()
+                    except Exception as exc:
+                        if not exc.args or exc.args[0] not in (1305, 1370):
+                            raise
+                        # Installations without terminal recovery must require a new personal login.
+                        agent_readiness.transition(cur, provider, mode, method, None)
+                else:
+                    agent_readiness.transition(cur, provider, mode, method, None)
             session = self.sessions.get(provider)
             if session and session.generation == generation:
                 self.sessions.pop(provider, None)

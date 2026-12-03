@@ -86,6 +86,10 @@ if [[ $2 = k3-legacy-hold ]]; then
     echo 'PASS: original owner message/attachment preserved; no register, change of schema or implicit contract approval.'
     exit
 fi
+if [[ $2 = v3-registry-* ]]; then
+    source tools/test-v3-registry.sh
+    exit
+fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
 ip link set lo up
@@ -107,6 +111,25 @@ if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
         python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
         exit 0
     fi
+    for unit in manager-pair-export codex-k1-pilot grok-k1-pilot first-team-addressed; do
+        db < "tools/pending-migrations/$unit.sql"
+    done
+fi
+if [[ $2 = grok-k1-pilot ]]; then
+    bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker review checkout}"
+    exit 0
+fi
+if [[ $2 = codex-k1-retired ]]; then
+    python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker source}" codex "${K1_PREVIOUS_CODEX_SQL:?exact 6ae9bbd codex-k1-pilot.sql}"
+    exit
+fi
+if [[ $2 = codex-k1-pilot ]]; then
+    : "${K1_CODEX_BINARY:?expected pinned official Linux Codex executable}"
+    printf '%s  %s\n' fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63 "$K1_CODEX_BINARY" | sha256sum --strict -c -
+    mount -t tmpfs -o mode=0755 tmpfs /opt
+    install -D -m 0755 "$K1_CODEX_BINARY" /opt/redimo-nexus/providers/codex-0.173.0
+    python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected verified worker review checkout}"
+    exit 0
 fi
 if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
@@ -152,6 +175,10 @@ if [[ $2 = task-book || $2 = task-book-upgrade ]]; then
 fi
 if [[ $2 = l0-decisions ]]; then
     python3 -B tools/test_l0_decisions.py "$B" "$D/db.sock"
+    exit 0
+fi
+if [[ $2 = nexus-mcp ]]; then
+    python3 -B tools/test_nexus_mcp.py "$B" "$D/db.sock"
     exit 0
 fi
 if [[ $2 = cold-recovery ]]; then
@@ -212,7 +239,22 @@ if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || 
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
     if [[ $2 = first-team-http ]]; then
-        owner foundation/test-first-task.py "$D/db.sock" first-team
+        db < foundation/task-book-mcp.sql
+        for unit in task-agent-message-metadata manager-public-pickup claude-terminal-account claude-terminal-resume first-terminal-address first-terminal-address; do
+            db < "tools/pending-migrations/$unit.sql"
+        done
+        db < tools/pending-migrations/thread-primary.sql
+        runuser -u nobody -- mariadb --no-defaults --socket="$D/db.sock" nexus -e "CALL owner_first_terminal_scope(1)"
+        export NEXUS_TEST_TERMINAL_SIGNALS="$D/terminal-fixture"
+        install -d -m 0700 -o nobody "$NEXUS_TEST_TERMINAL_SIGNALS"
+        python3 -B tools/test_first_terminal_address.py "$D/db.sock" "$NEXUS_TEST_TERMINAL_SIGNALS" &
+        nomination=$!
+        if ! owner foundation/test-first-task.py "$D/db.sock" first-team; then
+            kill "$nomination" 2>/dev/null || true
+            wait "$nomination" || true
+            exit 1
+        fi
+        wait "$nomination"
     elif [[ $2 = calendar || $2 = calendar-browser ]]; then
         db < tools/test_calendar_fixture.sql
         if [[ $2 = calendar-browser ]]; then

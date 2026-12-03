@@ -1,0 +1,219 @@
+{
+ "format": 1,
+ "schema": "nexus",
+ "note": "Only ordered source of the nexus schema. Clean installation and upgrades run these units through nexus_migrate.py. Baseline units are the schema before the register; every later change is a new expand unit (contract only when announced one release earlier).",
+ "announced_contracts": [],
+ "units": [
+  {
+   "id": "0001",
+   "file": "foundation-mariadb.sql",
+   "kind": "baseline",
+   "sha256": "82bf6073674aa561906e9f94406d7c97b925c366e4cf41d3a332c136a55e71de"
+  },
+  {
+   "id": "0002",
+   "file": "owner-chat.sql",
+   "kind": "baseline",
+   "sha256": "2b2a821ccce8bd1a78c55bb07d0208080d8465cf46d1c4cbabab9dd94d1a9814"
+  },
+  {
+   "id": "0003",
+   "file": "message-uploads.sql",
+   "kind": "baseline",
+   "sha256": "4812826d3bf6f6345d9b0d306f706f28247acdb576c6a0beb902d5336d891248"
+  },
+  {
+   "id": "0004",
+   "file": "attachment-readers.sql",
+   "kind": "baseline",
+   "sha256": "976be9d686b72374281e249af49091911c895603e5bd1128d0cbb213a81863ea"
+  },
+  {
+   "id": "0005",
+   "file": "migration-task.sql",
+   "kind": "baseline",
+   "sha256": "9749878927b0f7cba5bee26ec7e939dd39781cfd1038198e9c39c456116a0d7d"
+  },
+  {
+   "id": "0006",
+   "file": "provider-catalog.sql",
+   "kind": "baseline",
+   "sha256": "5c7c512daabbb104fecb2aba2899691fc1aab26ef99d10e89ce31eccc43b9222"
+  },
+  {
+   "id": "0007",
+   "file": "provider-mode.sql",
+   "kind": "baseline",
+   "sha256": "e5acb7f449bc2c50c2b95854c9fac5db8e6b3a9a502afbac9692e73b9d8f254d"
+  },
+  {
+   "id": "0008",
+   "file": "chat-goal.sql",
+   "kind": "baseline",
+   "sha256": "c78ea3846702ae44b3124f5d0491ebb4afb3246d22b2a16874c77c944b84e8e1"
+  },
+  {
+   "id": "0009",
+   "file": "notifications.sql",
+   "kind": "baseline",
+   "sha256": "cc21952e41732e01b27377a95536a7f851c0bfcfe39f59cd2daec6f2d73e85ef"
+  },
+  {
+   "id": "0010",
+   "file": "owner-setup.sql",
+   "kind": "baseline",
+   "sha256": "6a4165057f92bb7cdd909c9a4e2a6d6d1132cd482acd8bb37a06d5b4caed69b8"
+  },
+  {
+   "id": "0011",
+   "file": "thread-recipients.sql",
+   "kind": "baseline",
+   "sha256": "b0d6efd4d0e9ee1d3aae3dd572dc1079e107b413ca985de83e864a5a6c336d42"
+  },
+  {
+   "id": "0012",
+   "file": "agent-readiness.sql",
+   "kind": "baseline",
+   "sha256": "b5347da7492c24947e4d9e102acb086dc87ff3fbc0175e6dede9cbf855a20a8c"
+  },
+  {
+   "id": "0013",
+   "file": "subscription-calendar.sql",
+   "kind": "baseline",
+   "sha256": "c12e7f4081507aa3bcaef6d6ef925db53eded2b9ee878bfdd406a70b195fb866"
+  },
+  {
+   "id": "0014",
+   "file": "manager-bootstrap.sql",
+   "kind": "baseline",
+   "sha256": "694a8f4dd2be2d24e66b2ab67fabf68f2a74825c33f6b43a9060f4e0b442a9a1"
+  },
+  {
+   "id": "0015",
+   "file": "start-knowledge.sql",
+   "kind": "baseline",
+   "sha256": "f9d5622c1ba0d4963f3e7f51dac6d5fb31d24fe68175788797994e609d08cb9b"
+  },
+  {
+   "id": "0016",
+   "file": "vector-documents.sql",
+   "kind": "baseline",
+   "sha256": "46ccf723e149e34a3b01e7d37c79fddb6c6d179de85f16c1fd47f7fc35fb5c90"
+  },
+  {
+   "id": "0017",
+   "file": "risk-consent.sql",
+   "kind": "baseline",
+   "sha256": "3fb1d2cec4ed07c06bf9ac28aaa89985f2dec3af2f5d9fd74a893473cb639635"
+  },
+  {
+   "id": "0018",
+   "file": "browser-first.sql",
+   "kind": "baseline",
+   "sha256": "be235723ca25a96afdce0d753ddf54041b5ce20df01c539693aa238c5833c456"
+  },
+  {
+   "id": "0019",
+   "file": "bootstrap-access.sql",
+   "kind": "baseline",
+   "sha256": "5260e46e9384351e9d986779e77b7e60f8e71a96aada304d27085540d094181f"
+  },
+  {
+   "id": "0020",
+   "file": "clean-install-seed.sql",
+   "kind": "clean_only",
+   "sha256": "f7ba8dc6005ce2fa043df4102f01a0fb5e1b33fdcd7e3e87fbcf7bd8d1f49128"
+  },
+  {
+   "id": "0021",
+   "file": "design-catalog.sql",
+   "kind": "baseline",
+   "sha256": "a055985b0bbc6386241d868973b3d66532ee5f54e18791a89c2011ade8b75048"
+  },
+  {
+   "id": "0022",
+   "file": "project-import.sql",
+   "kind": "baseline",
+   "sha256": "bd494dc2c4978ccef55fb29a205c04fbd00e2a0f8011bbd1d694bd05abaf05e7"
+  },
+  {
+   "id": "0023",
+   "file": "organization-register.sql",
+   "kind": "baseline",
+   "sha256": "389b13b7391a445e920ca25895a06a43be79910f19cb12aa2d0339acbcd7cd78"
+  },
+  {
+   "id": "0024",
+   "file": "m3-task-ledger.sql",
+   "kind": "baseline",
+   "sha256": "e4271f9ec2e29b611c9e4c6eab4ebc0282eac7f926771d295304442eab578cc3"
+  },
+  {
+   "id": "0025",
+   "file": "meta-readiness-windows.sql",
+   "kind": "expand",
+   "sha256": "04dd42e5686275f05ce8ef2727f11e940b20b44a19b98973beea9984b8671298",
+   "rollback": "Earlier applications ignore native measurement timestamps; retain the additive column, scoped procedure and compatible views.",
+   "rerunnable": true
+  },
+  {
+   "id": "0026",
+   "file": "m3-task-recipient-scope.sql",
+   "kind": "contract",
+   "sha256": "78965eec05337321c9be8017d130bc9623c20e76376e16deafd9fed932fc22c2",
+   "rollback": "Keep the recipient guard on a clean installation. Upgrading older workers requires a separately approved and verified fenced transition.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0027",
+   "file": "manager-threads.sql",
+   "kind": "contract",
+   "sha256": "6c029beadc70a143492c94be504c3d65ba54f2522d9078ac5fd283ac45a27a01",
+   "rollback": "Keep conversation epochs and messages. A return to older application code requires a fenced transition; archives remain write protected.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0028",
+   "file": "m3-peer-recovery.sql",
+   "kind": "expand",
+   "sha256": "0c2934070354e6301bb3c7856cba8c7a889894a31510929b93cba75b1c176563",
+   "rollback": "Stop the optional local peer worker and revoke its recovery role. Existing lease epochs and uncertain outcomes remain fenced.",
+   "rerunnable": true
+  },
+  {
+   "id": "0029",
+   "file": "l0-decisions.sql",
+   "kind": "contract",
+   "sha256": "bddf5e799b55da971910972102c5e6616561b419ba4a98b9c8520e98f82f5515",
+   "rollback": "Retain decision versions, votes, evidence and audit history. Earlier applications do not expose this ledger.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0030",
+   "file": "manager-message.sql",
+   "kind": "expand",
+   "sha256": "1322660564a2a49b90dc08d8c47c76747af0bd1a26585f7aa486f26dbf72e13d",
+   "rollback": "Retain export reviews and consumed effects on rollback. Earlier consoles do not send reviewed conversations.",
+   "rerunnable": true
+  },
+  {
+   "id": "0031",
+   "file": "task-book.sql",
+   "kind": "expand",
+   "sha256": "879c2edb84830948d321f1bc8ef359210c98ab8036c2906623dbfcc1eb4bc5ae",
+   "rollback": "Earlier applications ignore the task book. Retain its tables, grants and first-plan queue triggers. A database deadlock is reported to the original writer.",
+   "rerunnable": true,
+   "allow": [
+    "blocking trigger"
+   ]
+  },
+  {
+   "id": "0032",
+   "file": "project-manager-membership.sql",
+   "kind": "expand",
+   "sha256": "81fcf7e9231dc955e6e40821fddafa664ceb719484eae6ae1e8e3ca9a20ec7c2",
+   "rollback": "Preserve explicit project membership and connection revocation. An older console cannot edit these assignments.",
+   "rerunnable": true
+  }
+ ]
+}

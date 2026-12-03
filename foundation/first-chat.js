@@ -207,7 +207,10 @@ function renderFirstChat(item, heading, detail) {
           add(ownerEntry,'strong',names[row.draft_for] || row.draft_for);
           add(ownerEntry,'p','Koncept je uložený v tomto Nexuse. Agent ho zatiaľ nedostal.');
         }
-        if(event.kind==='note')displayChatFiles(ownerEntry,row);
+        if(event.kind==='note'){
+          displayChatFiles(ownerEntry,row);
+          managerMessageAction(ownerEntry,item,row);
+        }
       }
     }
     if(!events.length)add(content,'p',latest?'Zatiaľ bez správ.':'Načítava sa…');
@@ -298,7 +301,7 @@ function renderFirstChat(item, heading, detail) {
     active.ui.migration(false);parking.append(active.node);active=null;
   }
   const wizard=showSetupFlow(setupPanel,{
-    park,snapshot,
+    park,snapshot,messagePrepared:sync,
     mount(parent,key,migration=false){
       park();
       let account=accounts.get(key);

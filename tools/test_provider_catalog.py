@@ -48,10 +48,10 @@ def check_retired_cleanup(service, setup):
         # before it acquires the provider lock. Exercise both branches on real SQL.
         revoke = service.dispatch.revoke_local
         new = []
-        def rotate(provider, mode, method, generation):
+        def rotate(provider, mode, method, generation, *, on_restart=False):
             if provider == "codex":
                 new.append(bind("codex", "subscription", "chatgpt_device"))
-            return revoke(provider, mode, method, generation)
+            return revoke(provider, mode, method, generation, on_restart=on_restart)
         with patch.object(service.dispatch, "revoke_local", rotate):
             service.dispatch.restart()
         assert len(new) == 1

@@ -799,6 +799,8 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
 #content .nx-composer [hidden] {display:none!important;}
 #content .nx-address-panel legend {padding:0 .25rem;}
 .nx-address-panel > div {display:flex;gap:.15rem .65rem;flex-wrap:wrap;}
+.nx-address-panel .nx-primary-choice {flex-wrap:wrap;}
+.nx-primary-choice select {min-inline-size:0;max-inline-size:100%;}
 #content .nx-address-panel label {display:inline-flex;gap:.4rem;align-items:center;min-height:44px;
   max-inline-size:100%;margin:0;overflow-wrap:anywhere;cursor:pointer;}
 #content .nx-address-panel input[type=checkbox] {width:1.05rem;height:1.05rem;min-height:0;margin:0;}
@@ -823,8 +825,8 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
 /* Keep space for a readable 18-character draft beside three touch targets. */
 @container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-address-toggle.has-selection > span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
-  .nx-address-toggle.has-selection > strong {display:inline;}
+  .nx-address-toggle.has-selection:not(.single-primary) > span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+  .nx-address-toggle.has-selection:not(.single-primary) > strong {display:inline;}
   .nx-compose-row > textarea {grid-column:1/-1;}
   .nx-compose-actions {
     grid-column:1/-1;grid-row:2;justify-content:center;
@@ -839,6 +841,12 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-reader-result pre {white-space:pre-wrap;max-block-size:12rem;overflow:auto}
 .nx-reader-result dd {margin-inline-start:1rem}
 .nx-reader-result button {margin:.2rem}
+.nx-team-review li {margin-block:.5rem;overflow-wrap:anywhere;}
+.nx-manager-reply {white-space:pre-wrap;overflow-wrap:anywhere;}
+.nx-manager-review pre {white-space:pre-wrap;overflow-wrap:anywhere;max-inline-size:100%;}
+.nx-manager-review button {margin-inline-end:.4rem;margin-block:.2rem;}
+.nx-manager-review .nx-grok-allowance {display:flex;align-items:flex-start;gap:.55rem;margin-block:.6rem;cursor:pointer;}
+#content .nx-grok-allowance input[type=checkbox] {flex:none;inline-size:1.15rem;block-size:1.15rem;min-height:0;margin:.15rem 0 0;}
 
 /* Direction and distance come from Osvetlenie, including scroll inside panels. */
 @media screen and (prefers-reduced-motion:no-preference) and (forced-colors:none) {

@@ -1,0 +1,7 @@
+# Local reply to a collected Claude assignment
+
+Unnumbered candidate for a MariaDB installation with the reviewed Claude terminal-account, public-pickup and team-pilot units. Apply `claude-public-reply.sql` after those dependencies. A repeated application preserves the replies. For a personally enrolled worker that already has the specific public-pickup privilege, the installation administrator may additionally grant EXECUTE on `nexus.agent_reply_public` to that same localhost Unix-socket principal. No other grant is needed. The unit grants no worker privileges, registers no identity and leaves the pilot setting alone.
+
+After the owner approves the public brief, the personal terminal session can call `pickup_public(task_id)` and then `reply_public(task_id,reply)` on its local stdio MCP. Only that collecting lease can write, while its scope, account generation, assignment, approval and project are still valid. The local reply is at most 4000 characters. An identical retry is safe. A different second text is refused. Pre-upgrade pickups have no recorded collecting lease and cannot be answered through this operation.
+
+The owner's existing authenticated `POST /manager-message` action `team_targets` returns the reply for the original thread and message with provider, task_id, connection_id, state `answered` and plain reply text. Render it as text. It remains readable after the lease ends or the pilot is disabled. The reply does not change task-book state, approve arbitrary user text, or transfer an output to another manager.

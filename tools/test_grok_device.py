@@ -29,7 +29,11 @@ class Issuer(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if 'models' in self.path:
+        if getattr(self.server,"trace_usage",False):
+            print("Official fixture GET",self.path.split("?")[0])
+        if 'billing' in self.path:
+            body={"config":{"type":"individual","includedLimit":{"val":"10000"},"planUsage":{"usagePercent":15.0}}}
+        elif 'models' in self.path:
             body={'object':'list','data':[{'id':'grok-build','object':'model','owned_by':'xai'}]}
         else:
             body={}
@@ -48,6 +52,10 @@ class Issuer(BaseHTTPRequestHandler):
         elif self.path.endswith('/chat/completions'):
             req=json.loads(self.rfile.read(int(self.headers['content-length'])))
             self.server.tasks.append(req)
+            if getattr(self.server, 'failure', False) and not req.get('tools'):
+                self.server.failure = False
+                self.send(b'{"error":{"message":"unavailable"}}',code=503)
+                return
             self.send(b'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"}}]}\n\n'
                       b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
                       'text/event-stream')
@@ -57,7 +65,61 @@ class Issuer(BaseHTTPRequestHandler):
         self.send(json.dumps(body).encode())
 
 
-def main(directory):
+def pilot(account, issuer, scratch):
+    """Measure what an owner would actually approve, against the offline issuer only."""
+    import hashlib
+    import re
+    from manager_bootstrap import DIGEST
+    seed = (Path(__file__).resolve().parents[1]/'foundation'/'manager-bootstrap.sql').read_text()
+    guide, task = re.search(r"VALUES \(1,'([^']+)','([^']+)','"+DIGEST+"'", seed).groups()
+    prompt = guide+'\n\n'+task
+    assert hashlib.sha256(prompt.encode()).hexdigest() == DIGEST
+    for _ in range(2):
+        issuer.tasks.clear()
+        assert account.plan(prompt) == 'OK'
+        titles = [r for r in issuer.tasks if [t['function']['name'] for t in r.get('tools',[])]==['session_title']]
+        main = [r for r in issuer.tasks if not r.get('tools')]
+        assert len(titles)==len(main)==1 and len(issuer.tasks)==2
+        roles = [m['role'] for m in main[0]['messages']]
+        assert roles==['system','user','user','user']
+        context, workflows, body = [m['content'] for m in main[0]['messages'][1:]]
+        assert body == prompt and prompt in titles[0]['messages'][1]['content']
+        assert all(word in context for word in ('<user_info>', 'OS Version:', 'Shell:', 'Workspace Path:', "Today's date:", '<rules>'))
+        assert str(Path(scratch)) in context and 'workflow' in workflows.lower()
+        print('pilot metadata: requests=2; user blocks=3; runtime tags='+','.join(sorted(set(re.findall(r'<([a-zA-Z_][a-zA-Z0-9_-]*)>', context)))))
+    # One main request fails after the issuer has received its body. A second call by Nexus
+    # would be forbidden after a consumed approval; measure retries inside the native client.
+    from unittest.mock import patch
+    base = grok.environment
+    def restricted(home):
+        return dict(base(home), GROK_MAX_RETRIES='1', GROK_TURN_TRANSIENT_RETRY='0',
+                    GROK_TITLE_REFRESH='0')
+    for label, factory in [('normal', base), ('bounded trial', restricted)]:
+        with patch.object(grok, 'environment', factory):
+            issuer.tasks.clear()
+            issuer.failure = True
+            try:
+                try:
+                    answer = account.plan(prompt)
+                except RuntimeError:
+                    answer = None
+                main = [r for r in issuer.tasks if not r.get('tools')]
+                title_count = sum([t['function']['name'] for t in row.get('tools',[])] == ['session_title']
+                                  for row in issuer.tasks)
+                assert title_count + len(main) == len(issuer.tasks)
+                assert all(row['messages'][-1]['content'] == prompt for row in main)
+                if label == 'normal':
+                    assert len(main) >= 2 and answer == 'OK'
+                else:
+                    assert len(main) == title_count == 1 and answer is None
+                print('single HTTP 503 ('+label+'): main requests='+str(len(main))+
+                      ', title requests='+str(len(issuer.tasks)-len(main))+
+                      ', app returned success='+str(answer is not None), flush=True)
+            finally:
+                issuer.failure = False
+
+
+def main(directory, approved_turn=None):
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(directory/'leaf.crt',directory/'leaf.key')
     with ThreadingHTTPServer(('127.0.0.1',443),Issuer) as issuer:
@@ -80,10 +142,14 @@ def main(directory):
                 assert len(issuer.tasks)==0
                 if not refused:
                     assert account.plan(BRIEF)=='OK'
-                    assert any(BRIEF in str(q['messages']) for q in issuer.tasks)
+                    assert any(m.get('content') == BRIEF for q in issuer.tasks for m in q['messages'])
                     for q in issuer.tasks:
                         assert q['model']=='grok-build'
                         assert [i['function']['name'] for i in q.get('tools',[])] in ([],['session_title'])
+                    if approved_turn:
+                        approved_turn(issuer)
+                    else:
+                        pilot(account, issuer, tmp)
                 account.disconnect()
                 assert not list(Path(tmp).iterdir())
         issuer.shutdown()

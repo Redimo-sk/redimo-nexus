@@ -66,6 +66,8 @@ def check(source, socket_path=None, warning=None):
                 def choose(state,choice):
                     return call("POST","/consent",key,{"version":state["version"],"sequence":state["sequence"],"decision":choice})
                 assert call("GET","/consent")[0]==403
+                for route in ("/provider","/provider-requests"):
+                    assert call("POST",route,payload={})==(403,{"error":"personal_owner_required"})
                 assert call("GET","/source")[1][:2]==b"PK"
                 assert call("GET","/start")[0]==200
                 rc,state=get("/consent")
@@ -82,6 +84,10 @@ def check(source, socket_path=None, warning=None):
                 assert choose(state,"accept")[0]==409
                 rc,accepted=choose(declined,"accept")
                 assert rc==200 and accepted["accepted"] and get("/state")[0]==200
+                if socket_path is None:
+                    # An authorized owner can still hit a disabled provider route on the SQLite edition.
+                    for route in ("/provider","/provider-requests"):
+                        assert call("POST",route,key,{})==(403,{})
                 assert choose(declined,"accept")== (200,accepted)
                 guide.write_text(original.replace("> **Prvý štart","> **Prvý štart (test revízie)",1),encoding="utf-8")
                 assert call("GET","/source") == (503, {"error":"release_source_unavailable"})

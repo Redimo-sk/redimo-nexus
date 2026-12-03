@@ -321,6 +321,111 @@
    "sha256": "4054b6d13b52b23cb3858233e21e434e592eff38a29842b28ea3aa1af05c0ba3",
    "rollback": "an older release ignores audit_checkpoint, audit_health and the maintenance procedures",
    "rerunnable": true
+  },
+  {
+   "id": "0041",
+   "file": "manager-pair-export.sql",
+   "kind": "contract",
+   "sha256": "d0498a5a1437fee314bec34788b8b49b9b2e41b37080a520845e1ae2dd14e02f",
+   "rerunnable": true,
+   "rollback": "Retain the review ledger and effects. Restore the original snapshot before resuming earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0042",
+   "file": "task-book-mcp.sql",
+   "kind": "expand",
+   "sha256": "c7ace40b99a836f690481310d0771565803432cff33ac0011f4d61bc96f27898",
+   "rollback": "Earlier applications ignore the MCP routines. Retain task_agent_presence and mcp_launch_lease; revoke the manager grants if the MCP server is withdrawn.",
+   "rerunnable": true
+  },
+  {
+   "id": "0043",
+   "file": "first-team-worker-binding.sql",
+   "kind": "contract",
+   "sha256": "ed26448447964ae69acdf8187a76ad018f282e72358f19a4b155e23d11b612ae",
+   "rerunnable": true,
+   "rollback": "Retain assignments and their worker identities. Restore the snapshot before resuming earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0044",
+   "file": "manager-pair-public-scope.sql",
+   "kind": "contract",
+   "sha256": "560c2e12b431a09b51097cab6c116bc34db7616b0bef38ab0a7cd64188bde397",
+   "rerunnable": true,
+   "rollback": "Retain existing recipient snapshots. Restore only on an isolated copy before reopening writes.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0045",
+   "file": "manager-public-pickup.sql",
+   "kind": "contract",
+   "sha256": "d5265227e1df03cb96dc8424beec41c873e1997a0628c86932f175735878f107",
+   "rerunnable": true,
+   "rollback": "Retain all prior owner approvals and worker pickup receipts. Restore the snapshot before admitting earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0046",
+   "file": "codex-k1-pilot.sql",
+   "kind": "contract",
+   "sha256": "274d68ba2a5d1dba4dad2c2e6d4ba40884f6bf3cf99588c3682d40d010426db6",
+   "rerunnable": true,
+   "rollback": "Keep recorded dispatch outcomes. Earlier clients must not repeat confirmed or uncertain work.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0047",
+   "file": "grok-k1-pilot.sql",
+   "kind": "contract",
+   "sha256": "f07d9dc5efe3b8c28378cf58348da42c04e68dc391444a779ed17b4d00846eed",
+   "rerunnable": true,
+   "rollback": "Keep recorded dispatch outcomes and the authorized envelope. Earlier clients must not repeat confirmed or uncertain work.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0048",
+   "file": "team-pilot-control.sql",
+   "kind": "contract",
+   "sha256": "9ee32a75a8ba49a0868e46dff4e18511cbb7e6c18e5369f88c7746c5c653ebdd",
+   "rerunnable": true,
+   "rollback": "Keep all dispatch receipts and pilot settings. Restore on an isolated copy before admitting earlier writers.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0049",
+   "file": "first-team-addressed.sql",
+   "kind": "expand",
+   "sha256": "d642c47c56789fdb54439cec41ae974b2e42fbcc94f14f690d99bb4262c43489",
+   "rollback": "Retain addressed messages, recipients, graph links and all prior receipts. Disable new addressed creation on old clients. Restore this expansion only on an isolated rollback copy before admitting further writes.",
+   "rerunnable": true
+  },
+  {
+   "id": "0050",
+   "file": "claude-terminal-account.sql",
+   "kind": "contract",
+   "sha256": "b3ddaa935851ff48fe51bff8dd6dc91e0d22bb82d8dda62609291e2a3e626ad6",
+   "rerunnable": true,
+   "rollback": "Retain scoped account bindings and leases. Earlier clients require their earlier lease checks on a restored snapshot.",
+   "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0051",
+   "file": "claude-terminal-resume.sql",
+   "kind": "expand",
+   "sha256": "2cc5e41d3b09a926c53eb69b6d62dc6d6fecf73daea304595a2584216d38b05d",
+   "rerunnable": true,
+   "rollback": "Retain suspension and binding evidence. Restore the snapshot before admitting earlier clients."
+  },
+  {
+   "id": "0052",
+   "file": "first-terminal-address.sql",
+   "kind": "contract",
+   "sha256": "67da1d06c617c3015872a5a7c50c47dced914496e01b7ac7c252a2ce7381662f",
+   "rerunnable": true,
+   "rollback": "Retain owner nominations, addressed messages and task identifiers. Restore the consistent snapshot before readmitting previous writers.",
+   "requires_fenced_upgrade": true
   }
  ]
 }

@@ -27,7 +27,7 @@ STATUS_TIMEOUT = 15
 THREAD_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}')
 INSTANT = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z')
 LOGIN_STATES = ('idle', 'ready', 'expired', 'unverified', 'unknown', 'unavailable')
-ACTIONS = ('open', 'new', 'status')
+ACTIONS = ('open', 'new', 'status', 'confirm-account')
 NO_THREAD = {'exists': False, 'started': False, 'resets': 0}
 
 
@@ -106,7 +106,7 @@ def _stop(process):
         pass
 
 
-def _sign_in(profile):
+def _sign_in(profile, *, binding=False):
     """Ask the unmodified application. Only three fields of its answer are ever used."""
     if not profile.usable():
         return 'idle', None
@@ -130,6 +130,9 @@ def _sign_in(profile):
         return 'idle', None
     if report.get('authMethod') != 'claude.ai':
         return 'unverified', None
+    if binding:
+        import claude_manager_scope
+        return (claude_manager_scope.account_pin(report) if process.returncode == 0 else None), None
     ends = report.get('loginExpiresAt')
     if not isinstance(ends, str) or not INSTANT.fullmatch(ends):
         return 'ready', None
@@ -324,7 +327,7 @@ def begin():
     Nothing is started, stored or changed here, so a cancelled sign-in needs no cleanup.
     """
     if not claude_native.installed():
-        raise claude_native.ProviderError('Overená aplikácia Claude Code nie je dostupná.')
+        raise claude_native.ProviderError('OverenĂˇ aplikĂˇcia Claude Code nie je dostupnĂˇ.')
     return {'flow': 'official_terminal', 'command': COMMAND, 'profile': 'memory'}
 
 
@@ -396,11 +399,53 @@ def _foreground(argv, profile, shared):
     return 1 if code is None else code if code >= 0 else 128 - code
 
 
+def _authorized_scope(profile, pin=None):
+    import claude_manager_scope as bridge
+    if pin is None:
+        pin, _ = _sign_in(profile, binding=True)
+    if not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin):
+        return None
+    scope = bridge.read_scope(pin)
+    if scope:
+        return scope
+    offer = bridge.nominated_project()
+    if not offer:
+        print('Osobný účet je prihlásený. Správca môže overiť priradenie miesta a projektu; zatiaľ sa otvorí osobná aplikácia.',flush=True)
+        return None
+    print(f'Pripojiť tento osobný účet Claude k projektu „{offer[4]}“ ako manažéra?')
+    try:
+        accepted = input('Stlač A a Enter pre pripojenie. Samotný Enter ponechá osobnú aplikáciu: ').strip().lower() == 'a'
+    except (EOFError,KeyboardInterrupt):
+        return None
+    if accepted:
+        current, _ = _sign_in(profile, binding=True)
+        if current == pin and bridge.accept_nomination(offer,pin):
+            return bridge.read_scope(pin)
+    return None
+
+
+def _launch_args(profile, scope, key, renew):
+    if scope is None and key is None and (profile.root / 'mcp-thread.json').exists():
+        # A previous manager conversation exists. Without a fresh scope start the ordinary
+        # vendor sign-in UI without resuming either that transcript or an unrelated personal one.
+        return [str(claude_native.BINARY)]
+    if scope:
+        import claude_manager_scope
+        thread_id,generation,epoch,_ = scope
+        key = f'm7:{thread_id}:{generation}:{epoch}'
+        profile.state = profile.root / 'mcp-thread.json'
+    record = bind(profile,key,renew=renew)
+    argv = command(profile,record)
+    if scope:
+        argv.extend(claude_manager_scope.arguments(scope))
+    return argv
+
+
 def main(arguments):
     action = arguments[0] if arguments else 'open'
     key = arguments[1] if len(arguments) == 2 else None
     if action not in ACTIONS or len(arguments) > 2 or (action == 'status' and key is not None):
-        print('Usage: claude-manager.sh [open|new|status] [THREAD]', file=sys.stderr)
+        print('Usage: claude-manager.sh [open|new|status|confirm-account] [THREAD_OR_GENERATION]', file=sys.stderr)
         return 2
     if os.geteuid() == 0:
         print('Open this command in your personal, non-root Ubuntu terminal.', file=sys.stderr)
@@ -423,12 +468,27 @@ def main(arguments):
         return 1
     try:
         profile = Profile().prepare()
+        if action == 'confirm-account':
+            if not key or not re.fullmatch(r'[0-9a-f-]{36}', key):
+                return 2
+            print('Confirm this generation only if it matches the assignment you accepted: ' + key)
+            if input('Bind the currently signed-in personal Claude account to it? Type YES: ') != 'YES':
+                return 1
+            import claude_manager_scope
+            observed, _ = _sign_in(profile, binding=True)
+            if claude_manager_scope.confirm_account(key, observed):
+                print('Confirmed for this connection. The project still requires a valid work lease.')
+                return 0
+            print('No matching assignment or verified personal sign-in.',file=sys.stderr)
+            return 1
         lock = _single(profile)
         if lock is None:
             print('Claude Code is already open with this manager profile in another terminal.', file=sys.stderr)
             return 1
-        record = bind(profile, key, renew=action == 'new')
-        argv = command(profile, record)
+        pin = _sign_in(profile, binding=True)[0] if key is None else None
+        signed_out_at_open = key is None and (not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin))
+        scope = _authorized_scope(profile,pin) if key is None and not signed_out_at_open else None
+        argv = _launch_args(profile, scope, key, action == 'new')
     except (ProfileError, OSError) as problem:
         print(problem if isinstance(problem, ProfileError) else 'The manager profile cannot be prepared.',
               file=sys.stderr)
@@ -441,4 +501,11 @@ def main(arguments):
           'Ubuntu session ends, run this command and sign in again.'
           + ('' if shared else '\nNexus will not show this sign-in state: its shared status directory is unavailable.'),
           flush=True)
-    return _foreground(argv, profile, shared)
+    if signed_out_at_open:
+        print('Po osobnom prihlásení zavri Claude Code. V tomto termináli potom môžeš potvrdiť pridelený projekt.',flush=True)
+    result = _foreground(argv, profile, shared)
+    if result == 0 and signed_out_at_open:
+        scope = _authorized_scope(profile)
+        if scope:
+            return _foreground(_launch_args(profile,scope,None,False),profile,shared)
+    return result

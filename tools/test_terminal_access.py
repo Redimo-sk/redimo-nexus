@@ -203,7 +203,8 @@ class ManagerLauncherPinTests(unittest.TestCase):
         import hashlib
         foundation=Path(term.__file__).resolve().parent
         public=set((foundation.parent/"tools"/"public-foundation-files.txt").read_text(encoding="utf-8").split())
-        self.assertEqual(set(term.MANAGER_FILES),{"claude-manager.sh","claude_manager.py"})
+        self.assertEqual(set(term.MANAGER_FILES),{"claude-manager.sh","claude_manager.py","nexus_mcp.py",
+                                                 "manager_mcp_config.py","claude_manager_scope.py"})
         for name,expected in term.MANAGER_FILES.items():
             self.assertIn(name,public,name+" is not shipped in the release")
             actual=hashlib.sha256((foundation/name).read_bytes()).hexdigest()

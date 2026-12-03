@@ -72,7 +72,7 @@ def seeded(local,sock,env,thread,cid):
         local("root",(ROOT/"foundation"/name).read_text(encoding="utf-8").rstrip(";\n"))
     _,digest=terms(ROOT/"foundation/START.md")
     local("root",f"""SET @o=(SELECT id FROM person WHERE person_key='foundation-owner');
-        INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'fixture');
+        INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'unix:65534:nobody');
         INSERT INTO risk_owner_terms VALUES ('{digest}','fixture');
         INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
         SELECT instance_id,owner_id,'{digest}',1 FROM risk_owner_install;

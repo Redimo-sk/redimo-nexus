@@ -23,7 +23,8 @@ import claude_native
 
 def main():
     assert {name for _, name in socket.if_nameindex()} == {"lo"} and os.getuid() == 65534
-    managed = sys.argv[1:] == ["--managed"]
+    manager = "--manager" in sys.argv[1:]
+    managed = "--managed" in sys.argv[1:]
     assert claude_native.installed() and claude_native.available() == (not managed)
     assert not claude_native.ready()
     if managed:
@@ -57,7 +58,7 @@ def main():
         os.setsid()
         fcntl.ioctl(0,termios.TIOCSCTTY,0)
     env=dict(os.environ, TERM="xterm-256color", ANTHROPIC_API_KEY="synthetic-marker",CLAUDE_CODE_USE_BEDROCK="1")
-    launcher = subprocess.Popen(["bash",foundation/"claude-personal.sh"], env=env,
+    launcher = subprocess.Popen(["bash",foundation/("claude-manager.sh" if manager else "claude-personal.sh")], env=env,
         stdin=slave,stdout=slave,stderr=slave,preexec_fn=controlling_terminal)
     os.close(slave)
     child=None
@@ -67,6 +68,8 @@ def main():
             for pid in Path(f"/proc/{launcher.pid}/task/{launcher.pid}/children").read_text().split():
                 try:
                     if (Path("/proc")/pid/"exe").resolve()==claude_native.BINARY:
+                        if manager and b"--session-id" not in (Path("/proc")/pid/"cmdline").read_bytes().split(b"\0"):
+                            continue
                         child=Path("/proc")/pid
                         break
                 except FileNotFoundError:
@@ -87,6 +90,9 @@ def main():
         variables=dict(item.split(b"=",1) for item in (child/"environ").read_bytes().split(b"\0") if item)
         assert b"ANTHROPIC_API_KEY" not in variables and b"CLAUDE_CODE_USE_BEDROCK" not in variables
         assert Path(os.fsdecode(variables[b"CLAUDE_CONFIG_DIR"])).parent.parent==runtime
+        if manager:
+            argv=(child/"cmdline").read_bytes().split(b"\0")
+            assert b"--session-id" in argv and b"--mcp-config" not in argv
         assert select.select([master],[],[],12)[0], "No output from the vendor terminal"
     finally:
         if child:
@@ -97,7 +103,11 @@ def main():
             os.killpg(launcher.pid,signal.SIGKILL)
             launcher.wait(5)
         os.close(master)
-    assert not list(runtime.iterdir()) and not claude_native.ready()
+    if manager:
+        assert (runtime/"nexus-claude-manager/thread.json").is_file()
+        print("PASS official interactive manager PTY without a bound account; no MCP authority")
+    else:
+        assert not list(runtime.iterdir()) and not claude_native.ready()
     print("Signed CLI: logged out, personal print denied, isolated personal terminal, no inherited API/cloud, clean exit.")
 
 

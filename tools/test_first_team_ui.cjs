@@ -14,6 +14,7 @@ const labels={codex:'Codex',claude:'Claude',grok:'Grok'};
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2'};
 
 async function scenario(browser,catalog,individual,width){
+  let addressed=null;
   const roster=individual?['grok']:['codex','claude','grok'];
   const slots=roster.map(key=>({
     provider_key:key,display_name:labels[key],selector_label:labels[key],app_installed:true,
@@ -29,6 +30,16 @@ async function scenario(browser,catalog,individual,width){
       if(url.origin!==origin)return r.abort();
       if(req.method()!=='GET'){
         const data=req.postDataJSON();posts.push([p,data?.action]);
+        if(p==='/first-assignment/prepare'){
+          assert.equal(missing.length,0);
+          assert.deepEqual(Object.keys(data).sort(),['address_selected','brief_digest','expected_roster_revision','request_id']);
+          assert.equal(data.address_selected,true);
+          assert.equal(data.expected_roster_revision,7);
+          assert.equal(data.brief_digest,'b'.repeat(64));
+          assert.match(data.request_id,/^[0-9a-f-]{36}$/);
+          addressed={state:'prepared_local',addressed_message_id:123,result_state:'new',ordered_steps:[]};
+          return r.fulfill({json:addressed});
+        }
         if(p==='/provider' && data.action==='status'){
           const ready=roster.includes(data.provider) && !missing.includes(data.provider);
           return r.fulfill({json:{ready,login_state:ready?'ready':'idle'}});
@@ -44,7 +55,7 @@ async function scenario(browser,catalog,individual,width){
           nodes_target:1,path:'migration',ready_providers:roster.filter(k=>!missing.includes(k))},
         '/onboarding':{guide_revision:1,guide:'Fixture',brief,brief_digest:'b'.repeat(64),attempts:[],first_assignment:{
           state:individual?'individual':missing.length?'waiting_for_managers':'coordination_unavailable',
-          missing,coordinated:false,members:roster.map(provider=>({provider,state:missing.includes(provider)?'unknown':'ready',eligible:!missing.includes(provider)}))}},
+          missing,coordinated:false,roster_revision:7,can_prepare_local:!individual && !missing.length,can_address_local:!individual && !missing.length,prepared_local:addressed,members:roster.map(provider=>({provider,state:missing.includes(provider)?'unknown':'ready',eligible:!missing.includes(provider)}))}},
         '/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},'/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},
         '/handbook':{topics:[]},'/vault/status':{state:'awaiting_owner'},'/transcribe/status':{available:false},'/terminal/status':{available:false}
       };
@@ -99,12 +110,14 @@ async function scenario(browser,catalog,individual,width){
       assert.deepEqual(await team.locator('li span').allTextContents(),roster.map(()=>'Pripravený'));
       assert.equal(await team.getByRole('button',{name:/^Spravovať účet/}).count(),0);
       assert.equal(await direct.count(),0);
+      await button(team,'Pripraviť úlohy a uložiť správu pre vybraných manažérov').click();
+      await team.getByText('Čiastkové úlohy sú pripravené v Nexuse.').waitFor();
       assert.equal(await team.getByRole('button').count(),0);
     }
     assert.equal(await editor.inputValue(),draft);
-    assert.deepEqual(posts.filter(([p,a])=>p!=='/provider' || a!=='status'),[]);
+    assert.deepEqual(posts.filter(([p,a])=>p!=='/provider' || a!=='status'),individual?[]:[['/first-assignment/prepare',undefined]]);
     assert.deepEqual(errors,[]);
-    console.log('PASS',width,individual?'individual Grok preview':'team order, manage, CTA, outage and retry','draft retained; no mutations');
+    console.log('PASS',width,individual?'individual Grok preview':'team order, manage, CTA, outage and retry','draft retained; no provider dispatch');
   }finally{await ctx.close();}
 }
 (async()=>{

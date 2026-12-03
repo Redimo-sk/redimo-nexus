@@ -98,6 +98,58 @@ def run(prefix,socket):
     three=call(uuid4(),4)
     check(three,3)
     assert [s["provider"] for s in three["ordered_steps"]]==["grok","claude","codex"]
+    # Use three actual scoped DB generations; no provider execution.
+    gens={name:uuid4() for name in ("grok","claude","codex")}
+    for name,mode,method in [("grok","subscription","grok_device"),("claude","api","anthropic_api"),("codex","subscription","chatgpt_device")]:
+        cid=gens[name]
+        sql(f"CALL readiness_personal_transition('{name}','{mode}','{method}','{cid}')","nobody")
+        evidence="official_api" if mode=="api" else "official_app"
+        sql(f"CALL readiness_local_report('{name}','{mode}','{method}','{cid}',UTC_TIMESTAMP(3),1,'ready','{evidence}',NULL,NULL)","nobody")
+        sql(f"START TRANSACTION;CALL owner_manager_thread('{name}','{mode}','{method}','{cid}',NULL,NULL);COMMIT","nobody")
+    for unit in ("manager-pair-export","codex-k1-pilot","grok-k1-pilot","first-team-addressed","first-team-addressed"):
+        sql((ROOT/f"tools/pending-migrations/{unit}.sql").read_text(encoding="utf-8"))
+    upgraded=read()["prepared_local"]
+    assert upgraded["goal_task_id"]==three["goal_task_id"] and upgraded["addressed_message_id"] is None
+    sql("CALL owner_create_project(UUID(),'Public fixture')","nobody")
+    project=int(sql("SELECT id FROM project WHERE display_name='Public fixture'"))
+    thread=int(sql("SELECT id FROM owner_thread WHERE thread_key='first'"))
+    sql(f"""INSERT INTO manager_export_policy VALUES({project},'fixture',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
+      INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until) VALUES({thread},{project},'fixture',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
+      CREATE USER IF NOT EXISTS bin@localhost IDENTIFIED VIA unix_socket;
+      GRANT nexus_manager_export_reporter TO bin@localhost; SET DEFAULT ROLE nexus_manager_export_reporter FOR bin@localhost""")
+    for cid in gens.values():
+        sql(f"""INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
+          SELECT {project},agent_id,'lead','fixture','fixture' FROM readiness_connection WHERE connection_id='{cid}';
+          INSERT INTO manager_export_reporter_scope VALUES({project},'{cid}','bin')""")
+    def addressed(rid,gen,ok=True):
+        return sql(f"CALL owner_prepare_addressed_team('{rid}',4,'{DIGEST}','{json.dumps(gen)}')","nobody",ok)
+    count=sql("SELECT COUNT(*) FROM owner_message")
+    assert "first_assignment_managers_unavailable" in addressed(uuid4(),dict(gens,grok=uuid4()),False)
+    assert sql("SELECT COUNT(*) FROM owner_message")==count
+    key=uuid4()
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda req:addressed(req,gens),[key,key,uuid4()]))
+    latest=read()["prepared_local"]
+    mid=latest["addressed_message_id"]
+    assert mid and latest["goal_task_id"]==three["goal_task_id"]
+    assert sql(f"SELECT GROUP_CONCAT(p.provider_key ORDER BY p.provider_key) FROM owner_message_recipient r JOIN provider p ON p.id=r.provider_id WHERE r.message_id={mid}")=="claude,codex,grok"
+    assert sql(f"SELECT COUNT(*) FROM task WHERE parent_task_id={three['goal_task_id']} AND message_id={mid} AND recipient_provider_id IS NOT NULL")=="3"
+    assert sql(f"SELECT SHA2(body,256) FROM owner_message WHERE id={mid}")==DIGEST
+    assert int(sql("SELECT COUNT(*) FROM owner_message"))==int(count)+1
+    actual=set(sql(f"SELECT connection_id FROM manager_pair_target WHERE message_id={mid}").splitlines())
+    assert actual==set(gens.values()),actual
+    eligible=set(sql(f"SELECT connection_id FROM manager_pair_eligible WHERE message={mid}").splitlines())
+    assert eligible==actual,(eligible,actual,sql(f"SELECT (SELECT COUNT(*) FROM manager_pair_scope),(SELECT COUNT(*) FROM owner_manager_thread_live),(SELECT COUNT(*) FROM owner_message_recipient WHERE message_id={mid}),(SELECT COUNT(*) FROM project_member WHERE project_id={project}),(SELECT COUNT(*) FROM manager_pair_target WHERE message_id={mid} AND source_sha256='{DIGEST}')"))
+    assert sql(f"SELECT COUNT(*) FROM manager_pair_review WHERE message_id={mid}")=="0"
+    for cid in gens.values():
+        stmt=f"CALL manager_review_pair_export({mid},'{cid}',{project},'fixture','{DIGEST}',@brief,UTC_TIMESTAMP()+INTERVAL 5 MINUTE)"
+        assert "denied" in sql(stmt,"nobody",False)
+        public_hex=sql("SELECT HEX(CONCAT(guide,CHAR(10),CHAR(10),migration_task)) FROM owner_public_handbook WHERE revision=1")
+        sql("SET ROLE nexus_manager_export_reporter;SET @brief=CONVERT(UNHEX('"+public_hex+"') USING utf8mb4);"+stmt,"bin")
+    assert sql(f"SELECT COUNT(*) FROM manager_pair_review WHERE message_id={mid}")=="3"
+    assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={mid}")=="0"
+    addressed(key,{})  # lost receipt, then account becomes unavailable
+    assert read()["prepared_local"]==latest
     assert sql("SELECT COUNT(*) FROM task_agent_binding")=="0"
     assert sql("SELECT COUNT(*) FROM task_outbox WHERE task_id<>"+str(step["task_id"]))=="0" and sql("SELECT COUNT(*) FROM owner_migration_attempt")=="0"
     err=sql("UPDATE task SET title='forbidden' LIMIT 0","nobody",False)

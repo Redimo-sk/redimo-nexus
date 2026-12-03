@@ -270,15 +270,17 @@ function showSetupFlow(host, actions) {
         if(typeof data.brief==='string'){
           for(const paragraph of data.brief.split('\n\n'))add(content,'p',paragraph).dataset.userContent='';
         }
-        if(plan.can_prepare_local===true && !prepared && Number.isInteger(plan.roster_revision) && data.brief_digest){
-          const prepare=button(content,'Pripraviť čiastkové úlohy v Nexuse',async()=>{
+        const address=plan.can_address_local===true && !prepared?.addressed_message_id;
+        if(plan.can_prepare_local===true && (!prepared || address) && Number.isInteger(plan.roster_revision) && data.brief_digest){
+          const prepare=button(content,address?'Pripraviť úlohy a uložiť správu pre vybraných manažérov':'Pripraviť čiastkové úlohy v Nexuse',async()=>{
             if(preparing)return;
             preparing=true;prepare.disabled=true;
-            const key=plan.roster_revision+'/'+data.brief_digest;
+            const key=plan.roster_revision+'/'+data.brief_digest+'/'+address;
             if(prepareKey!==key){prepareKey=key;prepareRequest=crypto.randomUUID();}
             try{
-              await request('/first-assignment/prepare',{request_id:prepareRequest,
-                expected_roster_revision:plan.roster_revision,brief_digest:data.brief_digest});
+              const receipt=await request('/first-assignment/prepare',{request_id:prepareRequest,
+                expected_roster_revision:plan.roster_revision,brief_digest:data.brief_digest,...(address?{address_selected:true}:{})});
+              if(receipt?.addressed_message_id)await actions.messagePrepared?.();
             }catch{
               if(team.isConnected && team.open){
                 notice.dataset.teamError='true';notice.textContent='Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.';
