@@ -51,7 +51,8 @@ a prihlás sa v nej“ a stav z hlásenia. Pozorované s Claude Code 2.1.331 v �
 
 - Pri prvom spustení sa aplikácia opýta na štýl textu a potom zobrazí `Select login method`
   s tromi možnosťami: účet Claude s predplatným (osobný, Team alebo Enterprise), účet Anthropic
-  Console alebo platforma tretej strany. V už nastavenom profile vlastník zadá `/login`.
+  Console alebo platforma tretej strany. Vlastník vyberie účet Claude s predplatným; iné
+  prihlásenie pre Claude Nexus neponúka. V už nastavenom profile vlastník zadá `/login`.
 - Samotné prihlásenie vypíše `Opening browser to sign in…`, odkaz na `claude.ai`, ktorý sa
   otvorí v prehliadači na ľubovoľnom zariadení, a výzvu `Paste code here if prompted >`. Kód
   patrí do tejto výzvy aplikácie, nikdy do Nexusu.

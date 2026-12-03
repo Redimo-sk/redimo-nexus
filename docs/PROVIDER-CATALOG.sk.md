@@ -8,12 +8,12 @@ Verejný súbor `foundation/provider-access.json` mapuje stabilné DB identifik�
 
 ## Čo môže prevziať prvé zadanie
 
-Katalóg tohto vydania obsahuje 10 poskytovateľov a 30 spôsobov prístupu. Pre 19 spôsobov existuje cesta na odoslanie schváleného zadania. Zvyšných 11 poskytuje návod na osobné použitie, inú oblasť alebo hosťovanú službu. Všetky čísla opisujú možnosti balíka. Pripravenosť konkrétneho účtu ukáže až pripojenie na vybranom uzle.
+Katalóg tohto vydania obsahuje 10 poskytovateľov a 29 spôsobov prístupu. Pre 17 spôsobov existuje cesta na odoslanie schváleného zadania. Zvyšných 12 poskytuje návod na osobné použitie, inú oblasť alebo hosťovanú službu. Všetky čísla opisujú možnosti balíka. Pripravenosť konkrétneho účtu ukáže až pripojenie na vybranom uzle.
 
 | Poskytovateľ | Cez Nexus po pripojení účtu | Samostatný postup u výrobcu |
 |---|---|---|
-| OpenAI | Codex cez účet ChatGPT alebo OpenAI API | — |
-| Anthropic | Claude Code cez Anthropic Console API | Osobný Claude, Amazon Bedrock, Microsoft Foundry, Claude Platform on AWS |
+| OpenAI | Codex cez predplatné ChatGPT | — |
+| Anthropic | Claude Code v termináli manažéra cez predplatné Claude | Osobný Claude, Amazon Bedrock, Microsoft Foundry, Claude Platform on AWS |
 | Qwen | Účet Qwen Plus/Pro, štandardné API alebo Token Plan v regióne International a Čína | — |
 | xAI | Grok Build cez kód zariadenia alebo xAI API | Osobné prihlásenie Grok Build v prehliadači, Cloud Agents |
 | Meta | Muse Code cez účet s overeným nárokom alebo Meta API | — |
@@ -29,8 +29,8 @@ Pri hosťovaných službách sa otvára návod výrobcu. Samostatnú miestnu apl
 
 | Poskytovateľ | Aplikácia | Prihlásenie v Nexuse |
 |---|---|---|
-| OpenAI | Inštalátor overí distribúciu Codex CLI. Prihlasovanie a vykonanie zadania zabezpečuje táto binárka. | Predplatné ChatGPT cez potvrdenie zariadenia v prehliadači alebo vlastná API fakturácia. Režimy používajú oddelené relácie. Pri výslovnom pripojení API sa vykoná krátka platená skúška zvoleného modelu cez Codex. [Oficiálny protokol OpenAI](https://developers.openai.com/codex/app-server/) |
-| Anthropic | Bežný inštalátor predvolene stiahne oficiálny Claude Code. Voľbu môže vlastník vypnúť. Pred spustením sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Kľúč Anthropic Console sa odovzdá procesu Claude Code. Krátka platená skúška overí, či zvolený model odpovedá. [Dokumentácia Claude Code](https://code.claude.com/docs/en/headless) |
+| OpenAI | Inštalátor overí distribúciu Codex CLI. Prihlasovanie a vykonanie zadania zabezpečuje táto binárka. | Predplatné ChatGPT cez potvrdenie zariadenia v prehliadači. Prístup cez API pre Codex Nexus neponúka. [Oficiálny protokol OpenAI](https://developers.openai.com/codex/app-server/) |
+| Anthropic | Bežný inštalátor predvolene stiahne oficiálny Claude Code. Voľbu môže vlastník vypnúť. Pred spustením sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Vlastník sa prihlási svojím predplatným Claude v oficiálnej aplikácii Claude Code v termináli manažéra. Prístup cez API pre Claude Nexus neponúka. [Autentifikácia Claude Code](https://code.claude.com/docs/en/authentication) |
 
 Claude Code má aj samostatný osobný prihlasovací postup cez účet Claude a podnikové postupy Amazon Bedrock, Claude Platform on AWS a Microsoft Foundry. Každý mieri na vlastnú identitu a fakturáciu. Sprievodca otvorí príslušný návod výrobcu. Osobné prihlásenie v CLI zostane osobným prihlásením. Pre konkrétny účet a použitie treba zohľadniť príslušné podmienky. [Autentifikácia Claude Code](https://code.claude.com/docs/en/authentication), [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Claude Platform on AWS](https://code.claude.com/docs/en/claude-platform-on-aws), [Microsoft Foundry](https://code.claude.com/docs/en/microsoft-foundry), [podmienky Claude Code](https://code.claude.com/docs/en/legal-and-compliance), [spotrebiteľské podmienky](https://www.anthropic.com/legal/consumer-terms), [obchodné podmienky](https://www.anthropic.com/legal/commercial-terms).
 
