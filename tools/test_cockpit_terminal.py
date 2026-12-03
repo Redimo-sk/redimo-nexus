@@ -111,6 +111,34 @@ def main():
                 break
         raise AssertionError("Missing synthetic terminal result")
 
+    # Exercise the issued-purpose channel under the same real PAM identity.
+    # This process-local fixture pin is never installed or registered in Nexus.
+    if len(sys.argv)==1:
+        import hashlib
+        from unittest.mock import patch
+        from wsproto.events import TextMessage
+        sys.path.insert(0,"/opt/qa-core")
+        import terminal_access as term
+        import tempfile
+        private=tempfile.TemporaryDirectory(dir="/opt")
+        program=Path(private.name)/"test-purpose"
+        program.write_text('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = open ] && exec /usr/bin/id\n')
+        program.chmod(0o755)
+        program.parent.chmod(0o755)
+        with patch.object(term,"CLAUDE_MANAGER_LAUNCHER",(program,hashlib.sha256(program.read_bytes()).hexdigest())):
+            conn=ws(cookie,"http://localhost")
+            try:
+                assert json.loads(conn.recv()[1:])["command"]=="init"
+                control(conn,command="init",version=1,host="localhost")
+                window=term.Window("fixture",0,"claude_manager")
+                op={"command":"open","payload":"stream","channel":"qapurpose","pty":True,"spawn":["/bin/sh"]}
+                event=term.LocalControls(window).event(TextMessage(data="\n"+json.dumps(op)))
+                conn.send(event.data)
+                read_marker(conn,"qapurpose",r"uid=\d+\(qa-cockpit\)")
+                print("PASS dedicated fixed application PTY under signed-in Ubuntu account",flush=True)
+            finally:
+                conn.close();private.cleanup()
+
     def terminal(channel, cwd, var):
         conn=ws(cookie,"http://localhost")
         hello=conn.recv()

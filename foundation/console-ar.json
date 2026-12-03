@@ -603,5 +603,22 @@
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "تعذّر التحقق من العضوية. أعد تحميل قائمة المديرين.",
   "Pridať manažéra": "إضافة مدير",
   "Aktuálna zostava": "المديرون الحاليون",
-  "Spravovať nepripojený účet": "إدارة حساب غير متصل"
+  "Spravovať nepripojený účet": "إدارة حساب غير متصل",
+  "Prvé spoločné zadanie": "المهمة المشتركة الأولى",
+  "Stav spoločného zadania sa nepodarilo overiť.": "تعذّر التحقق من حالة المهمة المشتركة.",
+  "Čaká na pripojenie": "بانتظار الاتصال",
+  "Spoločné odovzdanie práce zatiaľ nie je dostupné.": "تسليم العمل بين المديرين غير متاح بعد.",
+  "Dokonči výber manažérov pre toto zadanie.": "أكمل اختيار المديرين لهذه المهمة.",
+  "Čaká na predchádzajúci krok": "بانتظار الخطوة السابقة",
+  "Čaká na prevzatie": "بانتظار الاستلام",
+  "Prevzaté": "تم الاستلام",
+  "Odovzdané": "تم التسليم",
+  "Čaká na kontrolu": "بانتظار المراجعة",
+  "Dokončené": "مكتمل",
+  "Zlyhalo": "فشل",
+  "Zrušené": "ملغى",
+  "Čiastkové úlohy sú pripravené v Nexuse.": "المهام الفرعية جاهزة في Nexus.",
+  "Spoločný výsledok": "النتيجة المشتركة",
+  "Pripraviť čiastkové úlohy v Nexuse": "إعداد المهام الفرعية في Nexus",
+  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "تعذّر تأكيد إعداد المهام. حدّث حالة المهمة."
 }

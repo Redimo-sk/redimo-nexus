@@ -237,6 +237,38 @@ def test(db_socket, work):
                 return 200
             assert sorted(workers.map(competing_choice,(2,3)))==[200,409]
         assert api("/setup")["revision"]==10
+        # Editing the manager roster must not reinterpret a historical single-provider plan as a team result.
+        team = ["codex","claude","grok"]
+        choice(10,"managers",3,manager_providers=team)
+        choice(11,"path","migration")
+        flight = api("/onboarding")["first_assignment"]
+        assert [m["provider"] for m in flight["members"]] == team and not flight["coordinated"]
+        assert flight["state"] == "waiting_for_managers" and "grok" in flight["missing"], flight
+        assert api("/provider", assignment)["request_id"] == rid
+        before = api("/onboarding")["attempts"]
+        claim = dict(assignment,request_id=str(uuid.uuid4()))
+        assert api("/provider",dict(claim,provider="grok"),expected=409)["error"]=="first_assignment_managers_unavailable"
+        def attempt(_):
+            return api("/provider",claim,expected=409)["error"]
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert list(workers.map(attempt,range(2))) == ["first_assignment_managers_unavailable"] * 2
+        assert api("/onboarding")["attempts"] == before and calls.read_text().splitlines() == ["delivered"]*2
+        if sys.argv[2:] == ["first-team"]:
+            assert flight["can_prepare_local"] and flight["prepared_local"] is None
+            request = {"request_id":str(uuid.uuid4()),"expected_roster_revision":flight["roster_revision"],
+                       "brief_digest":assignment["brief_digest"]}
+            api("/first-assignment/prepare",request,key="invalid",expected=403)
+            receipt = api("/first-assignment/prepare",request)
+            assert receipt == api("/first-assignment/prepare",request)
+            assert [step["provider"] for step in receipt["ordered_steps"]] == team
+            children[-1].terminate()
+            children[-1].join(5)
+            _, token = launch(False)
+            stored = api("/onboarding")["first_assignment"]["prepared_local"]
+            assert stored == dict(receipt,request_id=None) and not stored["coordinated"]
+            assert api("/onboarding")["attempts"] == before and calls.read_text().splitlines() == ["delivered"]*2
+            print("PASS personal HTTP owner, local team plan, idempotent POST, durable read after relaunch, zero additional sends")
+        print("PASS group roster in saved order, missing Grok, historical replay, two concurrent same-ID claims, zero new calls")
         print("PASS owner pairing, pre-consent 403, personal consent, persisted ordered setup, topology and provider targets, "
               "concurrent revisions, migration consent, historical replays, restart and explicit retry")
     finally:
@@ -247,7 +279,7 @@ def test(db_socket, work):
 
 
 if __name__ == "__main__":
-    if os.getuid() == 0 or len(sys.argv) != 2:
+    if os.getuid() == 0 or len(sys.argv) not in (2,3):
         sys.exit("Run as the console service account with a disposable DB socket.")
     with tempfile.TemporaryDirectory() as work:
         test(sys.argv[1], Path(work))

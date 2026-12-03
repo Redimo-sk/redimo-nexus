@@ -85,8 +85,37 @@ def pam_is_active(pam):
                 raise OSError("Cannot check local PAM session")
             return response.status==200
 
+# Only an independently reviewed release can populate this (canonical path, SHA256).
+# No path or command is discovered from the network, user environment or request.
+CLAUDE_MANAGER_LAUNCHER = None
+
+def manager_launcher():
+    if CLAUDE_MANAGER_LAUNCHER is None:
+        return None
+    path,expected=CLAUDE_MANAGER_LAUNCHER
+    path=Path(path)
+    try:
+        if not path.is_absolute() or path.resolve(strict=True)!=path:
+            return None
+        for directory in path.parents:
+            meta=directory.stat()
+            if meta.st_uid!=0 or meta.st_mode&0o022:
+                return None
+        with path.open("rb") as stream:
+            meta=os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid or stat.S_IMODE(meta.st_mode)!=0o755:
+                return None
+            if hashlib.file_digest(stream,"sha256").hexdigest()!=expected:
+                return None
+    except (OSError,RuntimeError):
+        return None
+    return str(path)
+
+
 class Window:
-    def __init__(self,proof,now):
+    def __init__(self,proof,now,purpose=None):
+        self.purpose=purpose
+        self.program_claim=threading.Lock()
         self.id=secrets.token_hex(8)
         self.proof=sha(proof)
         self.enter_until=now+60
@@ -144,7 +173,7 @@ class Terminal:
                 self.discard(lease.owner)
             return active
 
-    def open(self,owner):
+    def open(self,owner,purpose=None):
         proof=secrets.token_urlsafe(32)
         with self.lock:
             now=time.monotonic()
@@ -162,7 +191,7 @@ class Terminal:
             lease=self.leases.setdefault(owner,Lease(owner))
             if len(lease.windows)>=6 or sum(len(e.windows) for e in self.leases.values())>=16:
                 raise ValueError("terminal_capacity")
-            w=Window(proof,time.monotonic())
+            w=Window(proof,time.monotonic(),purpose)
             lease.windows[w.id]=w
             return proof,w.id
 
@@ -205,6 +234,7 @@ class Terminal:
             value={"available":available}
             if available:
                 value["origin"]=origin
+                value["purposes"]=["claude_manager"] if manager_launcher() else []
             else:
                 value["reason"]="terminal_origin_unavailable" if not origin else "cockpit_unavailable"
             return h.respond(200,json.dumps(value).encode())
@@ -218,7 +248,8 @@ class Terminal:
             return h.respond(400,b"{}")
         try:
             data=json.loads(h.rfile.read(int(size)))
-            if data!={} and (path!="/terminal/close" or not isinstance(data,dict)
+            purpose=data=={"purpose":"claude_manager"} and path=="/terminal/open"
+            if data!={} and not purpose and (path!="/terminal/close" or not isinstance(data,dict)
                     or set(data)!={"window"} or not isinstance(data["window"],str)
                     or not re.fullmatch(r"[a-f0-9]{16}",data["window"])):
                 raise ValueError()
@@ -231,7 +262,9 @@ class Terminal:
         if not available:
             return h.respond(503,b'{"error":"cockpit_unavailable"}')
         try:
-            proof,ident=self.open(owner)
+            if purpose and not manager_launcher():
+                return h.respond(503,b'{"error":"purpose_unavailable"}')
+            proof,ident=self.open(owner,"claude_manager" if purpose else None)
         except ValueError:
             return h.respond(429,b"{}")
         return h.respond(200,json.dumps({"entry":origin+"/terminal/enter","proof":proof,"window":ident}).encode())
@@ -434,7 +467,8 @@ class Terminal:
 
 class LocalControls:
     """Check only Cockpit channel-zero metadata; terminal input/output bypasses JSON."""
-    def __init__(self):
+    def __init__(self,window=None):
+        self.window=window
         self.inside=False
         self.text=None
 
@@ -475,6 +509,21 @@ class LocalControls:
                 raise ValueError("Unsupported terminal channel")
             if any(k in op for k in ("address","port","unix","user","host-key")):
                 raise ValueError("Alternative transport is unavailable")
+            if payload=="stream" and self.window and self.window.purpose is not None:
+                # Cockpit starts this exact program under its own PAM login. Ignore all
+                # client spawn options, notably argv, environ, directory and privilege.
+                program=manager_launcher() if self.window.purpose=="claude_manager" else None
+                channel=op.get("channel")
+                if not program or op.get("pty") is not True or not isinstance(channel,str) or not re.fullmatch(r"[a-zA-Z0-9:_.-]{1,120}",channel):
+                    raise ValueError("Unsupported application terminal")
+                if not self.window.program_claim.acquire(blocking=False):
+                    raise ValueError("Application already launched in this window")
+                geometry=op.get("window")
+                op={"command":"open","channel":channel,"payload":"stream","spawn":[program,"open"],"pty":True,
+                    "environ":["TERM=xterm-256color"]}
+                if isinstance(geometry,dict):
+                    op["window"]={k:geometry.get(k) for k in ("cols","rows")}
+                self.text="\n"+json.dumps(op,separators=(",",":"))
         if op["command"] in ("options","open") and "window" in op:
             # An offscreen xterm can report a negative geometry while resizing.
             # Ubuntu Cockpit 314 packs it as unsigned short; an exception there
@@ -497,7 +546,7 @@ def pump(h,remote,window,authorized,logout,initial):
     client=h.connection
     client.settimeout(3)
     protocol={client:Connection(ConnectionType.SERVER),remote:Connection(ConnectionType.CLIENT)}
-    local=LocalControls()
+    local=LocalControls(window)
     def transfer(sock,buf):
         other=remote if sock is client else client
         protocol[sock].receive_data(buf)

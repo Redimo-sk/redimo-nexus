@@ -72,6 +72,8 @@ function showSetupFlow(host, actions) {
   let saved=null, step=null, busy=false, fetchPromise=null, retry=null, lastKey='', editRevision=0;
   let paintLive=null,lastLoad=0;
   let managing=false,managedKey=null;
+  let teamPanel=null,updateTeam=null;
+  function hasTeam(){return (saved?.managers_target || 0)>1;}
   const providerRequests=add(host,'div');
   providerRequests.hidden=true;
   const parking=add(host,'div');parking.hidden=true;parking.append(providerRequests);
@@ -205,6 +207,101 @@ function showSetupFlow(host, actions) {
     void showAccess();
     const buttons=group();
     if(saved.path==='new')button(buttons,'Vytvoriť nový projekt',actions.project);
+    else if(hasTeam()){
+      const team=add(body,'details');
+      teamPanel=team;
+      add(team,'summary','Prvé spoločné zadanie');
+      const content=add(team,'div','Načítava sa…');
+      const memberState={ready:'Pripravený',unbound:'Čaká na pripojenie',disconnected:'Offline',
+        stale:'Zastarané',busy:'Pracuje',quota_exhausted:'Limit vyčerpaný',unknown:'Stav neznámy'};
+      const taskState={new:'Čaká na predchádzajúci krok',ready:'Čaká na prevzatie',assigned:'Čaká na prevzatie',notified:'Čaká na prevzatie',
+        claimed:'Prevzaté',in_progress:'Pracuje',submitted:'Odovzdané',in_review:'Čaká na kontrolu',done:'Dokončené',
+        waiting_limit:'Limit vyčerpaný',waiting_human:'Čaká na vlastníka',unknown_result:'Výsledok nepotvrdený',
+        failed:'Zlyhalo',cancelled:'Zrušené'};
+      let rendered=null,prepareKey=null,prepareRequest=null,preparing=false;
+      updateTeam=data=>{
+        if(!team.open || !team.isConnected)return;
+        const plan=data?.first_assignment;
+        const key=JSON.stringify([plan,data?.brief]);
+        if(rendered===key)return;
+        const focused=content.contains(document.activeElement)?document.activeElement:null;
+        rendered=key;content.replaceChildren();
+        if(!plan || !Array.isArray(plan.members)){
+          add(content,'p','Stav spoločného zadania sa nepodarilo overiť.');
+          const retry=button(content,'Obnoviť stav',readTeam);
+          if(focused)retry.focus();
+          return;
+        }
+        const prepared=plan.prepared_local;
+        if(prepared){
+          add(content,'p','Čiastkové úlohy sú pripravené v Nexuse.');
+          if(notice.dataset.teamError){notice.textContent='';delete notice.dataset.teamError;}
+        }
+        const members=add(content,'ul');
+        for(const member of plan.members){
+          const item=add(members,'li');
+          const name=add(item,'strong',names[member.provider] || member.provider);
+          name.dataset.userContent='';
+          item.append(' · ');
+          add(item,'span',member.eligible?'Pripravený':memberState[member.state] || 'Stav neznámy');
+          const step=prepared?.ordered_steps?.find(s=>s.provider===member.provider);
+          if(step){
+            item.append(' · ');
+            add(item,'span',taskState[step.task_state] || 'Stav neznámy');
+          }
+          if(!member.eligible && roster.includes(member.provider)){
+            item.append(' ');
+            const manage=button(item,'Spravovať účet',()=>{
+              control.value=member.provider;details.open=true;managing=true;
+              openAccount();control.focus();
+            });
+            manage.id='nx-team-manage-'+member.provider;
+            name.id='nx-team-name-'+member.provider;
+            manage.setAttribute('aria-labelledby',manage.id+' '+name.id);
+          }
+        }
+        if(prepared){
+          const result=add(content,'p');
+          add(result,'strong','Spoločný výsledok');result.append(' · ');
+          add(result,'span',taskState[prepared.result_state] || 'Stav neznámy');
+        }
+        if(plan.state==='coordination_unavailable')add(content,'p','Spoločné odovzdanie práce zatiaľ nie je dostupné.');
+        else if(plan.state==='roster_incomplete' || plan.state==='setup_required')add(content,'p','Dokonči výber manažérov pre toto zadanie.');
+        if(typeof data.brief==='string'){
+          for(const paragraph of data.brief.split('\n\n'))add(content,'p',paragraph).dataset.userContent='';
+        }
+        if(plan.can_prepare_local===true && !prepared && Number.isInteger(plan.roster_revision) && data.brief_digest){
+          const prepare=button(content,'Pripraviť čiastkové úlohy v Nexuse',async()=>{
+            if(preparing)return;
+            preparing=true;prepare.disabled=true;
+            const key=plan.roster_revision+'/'+data.brief_digest;
+            if(prepareKey!==key){prepareKey=key;prepareRequest=crypto.randomUUID();}
+            try{
+              await request('/first-assignment/prepare',{request_id:prepareRequest,
+                expected_roster_revision:plan.roster_revision,brief_digest:data.brief_digest});
+            }catch{
+              if(team.isConnected && team.open){
+                notice.dataset.teamError='true';notice.textContent='Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.';
+              }
+            }finally{
+              preparing=false;rendered=null;
+              if(team.isConnected && team.open)await readTeam();
+            }
+          });
+          prepare.id='nx-team-prepare';
+          prepare.disabled=preparing;
+        }
+        if(focused){
+          const next=focused.id && document.getElementById(focused.id);
+          (next && !next.disabled?next:team.querySelector('summary')).focus();
+        }
+      };
+      async function readTeam(){
+        try{const data=await actions.snapshot();if(team.isConnected && team.open)updateTeam?.(data);}
+        catch{if(team.isConnected && team.open)updateTeam?.(null);}
+      }
+      team.ontoggle=()=>{if(team.open)void readTeam();};
+    }
     else button(buttons,'Prejsť k zadaniu migrácie',()=>{
       const ready=readyIn(roster);
       if(ready.length && !ready.includes(control.value))control.value=ready[0];
@@ -218,6 +315,7 @@ function showSetupFlow(host, actions) {
   }
   function render() {
     if(!saved)return;
+    teamPanel=null;updateTeam=null;
     actions.park();parking.append(providerRequests);providerRequests.hidden=true;
     body.replaceChildren();paintLive=null;
     titleText.textContent=step==='summary'?'Správa manažérov L0+':'Úvodné nastavenie';
@@ -363,5 +461,10 @@ function showSetupFlow(host, actions) {
       } else notice.textContent=e.message;
     } finally {busy=false;controls.forEach(node=>node.disabled=false);}
   }
-  return {reload,allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);}};
+  return {
+    reload,hasTeam,
+    openTeam(){if(teamPanel){teamPanel.open=true;teamPanel.querySelector('summary').focus();}},
+    updateTeam(data){updateTeam?.(data);},
+    allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);}
+  };
 }

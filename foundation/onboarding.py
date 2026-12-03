@@ -5,6 +5,8 @@ from pathlib import Path
 import manager_bootstrap
 import risk_consent
 from owner_setup import SetupConflict
+import json
+import re
 import uuid
 import threading
 import time
@@ -58,6 +60,101 @@ class Onboarding:
             raw = agent_readiness.roster(cur)
         return agent_dispatch.public_roster(raw,set(self.active),self.dispatch.sessions)
 
+    def first_assignment(self, cur, thread):
+        cur.execute("SELECT * FROM owner_console_setup")
+        config = cur.fetchone() or {}
+        providers = json.loads(config.get("manager_providers") or "[]")
+        members = []
+        for provider in providers:
+            session = self.dispatch.sessions.get(provider)
+            state = "unbound"
+            if session and session.bound and session.confirmed_action:
+                row = agent_readiness.manager_gate(cur, thread, provider, session.mode,
+                                                  session.method, session.generation)
+                if row and row["connection_id"] == session.generation:
+                    reasons = set(row["reasons"])
+                    if row["dispatchable"]:
+                        state = "ready"
+                    elif "stale" in reasons or "quota_stale" in reasons:
+                        state = "stale"
+                    elif not row["authenticated"] and row["measured_at"] and row["availability"] == "offline":
+                        state = "disconnected"
+                    elif row["availability"] == "busy":
+                        state = "busy"
+                    elif row["quota"] == "exhausted":
+                        state = "quota_exhausted"
+                    else:
+                        state = "unknown"
+            members.append({"provider":provider, "state":state, "eligible":state=="ready"})
+        missing = [m["provider"] for m in members if not m["eligible"]]
+        if not config.get("managers_target"):
+            state = "setup_required"
+        elif config.get("draft_target") or len(members) != config["managers_target"]:
+            state = "roster_incomplete"
+        elif len(members) == 1:
+            state = "individual"
+        else:
+            state = "waiting_for_managers" if missing else "coordination_unavailable"
+        return {"members":members, "missing":missing, "state":state, "coordinated":False,
+                "can_prepare_local":False,"prepared_local":None,"roster_revision":config.get("roster_revision")}
+
+    def prepare_first_team(self, data):
+        if not isinstance(data, dict) or set(data) != {"request_id","expected_roster_revision","brief_digest"}:
+            raise ValueError("invalid_first_team_request")
+        rid = str(uuid.UUID(data["request_id"])) if isinstance(data["request_id"],str) else None
+        revision, digest = data["expected_roster_revision"], data["brief_digest"]
+        if (rid is None or rid != data["request_id"] or type(revision) is not int or not 1<=revision<2**63
+                or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest)):
+            raise ValueError("invalid_first_team_request")
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            if digest != manager_bootstrap.read(cur)["digest"]:
+                raise SetupConflict("brief_preview_changed")
+            _, plan = self.local_team_plan(cur, rid, revision, digest)
+            if plan is None:
+                raise SetupConflict("first_team_prepare_unavailable")
+            return plan
+
+    def local_team_plan(self, cur, rid, revision, digest):
+        try:
+            cur.execute("CALL owner_prepare_first_team(%s,%s,%s)", (rid,revision,digest))
+            capable = bool(cur.fetchone()["can_prepare_local"])
+            cur.nextset()
+            rows = list(cur.fetchall())
+            while cur.nextset():
+                pass
+        except self.store.driver.MySQLError as err:
+            if err.args[0] in (1305,1370,1142) and "owner_prepare_first_team" in str(err.args[1]):
+                if rid is None:
+                    return False, None
+                raise SetupConflict("first_team_prepare_unavailable") from None
+            if err.args[0] == 1644:
+                raise SetupConflict(str(err.args[1])) from None
+            raise
+        if not rows:
+            return capable, None
+        result = next(row for row in rows if row["kind"]=="result")
+        return capable, {"state":"prepared_local","coordinated":False,"request_id":rid,"roster_revision":revision,
+                "goal_task_id":result["goal_task_id"],"goal_state":result["goal_state"],
+                "ordered_steps":[row for row in rows if row["kind"]=="step"],
+                "result_task_id":result["task_id"],"result_state":result["task_state"],
+                "result_depends_on":result["depends_on_task_id"]}
+
+    def require_individual(self, cur, thread, provider):
+        # The database setup lock acquired by this procedure serializes the decision
+        # with roster edits. It is released before any potentially external observation.
+        cur.execute("CALL owner_require_migration()")
+        preflight = self.first_assignment(cur, thread)
+        state = preflight["state"]
+        if state != "individual":
+            if state == "waiting_for_managers":
+                raise SetupConflict("first_assignment_managers_unavailable")
+            if state == "coordination_unavailable":
+                raise SetupConflict("first_assignment_coordination_unavailable")
+            raise SetupConflict("first_assignment_roster_incomplete")
+        if preflight["members"][0]["provider"] != provider:
+            raise SetupConflict("provider_not_selected")
+
     def effective_attempt_status(self, row):
         # Caller holds the lock shared with worker registration/removal.
         if row['status']=='sending' and (row['run_id']!=self.run_id or self.active.get(row['provider'])!=row['request_id']):
@@ -75,6 +172,18 @@ class Onboarding:
         with self.activity_lock, self.store.cursor() as cur:
             require_active_owner(cur)
             public = manager_bootstrap.read(cur)
+            cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'")
+            thread = cur.fetchone()["id"]
+            try:
+                preflight = self.first_assignment(cur, thread)
+                if preflight["roster_revision"]:
+                    preflight["can_prepare_local"],preflight["prepared_local"] = self.local_team_plan(
+                        cur,None,preflight["roster_revision"],public["digest"])
+            except self.store.driver.MySQLError as err:
+                # A partially upgraded installation can still display its original attempts.
+                if err.args[0] not in (1054, 1146):
+                    raise
+                preflight = {"state":"roster_incomplete","members":[],"missing":[],"coordinated":False,"roster_revision":None,"can_prepare_local":False,"prepared_local":None}
             query = """SELECT a.request_id, p.provider_key AS provider, a.attempt_no,
                 a.handbook_revision, h.guide, h.migration_task, h.brief_sha256, a.access_mode AS mode, a.access_method, a.runtime_app, a.status, a.run_id, a.reply, a.submitted_at, a.answered_at
                 FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
@@ -118,7 +227,7 @@ class Onboarding:
                 del row['run_id']
                 row['submitted_at'] = row['submitted_at'].isoformat(sep=' ')
                 row['answered_at'] = row['answered_at'].isoformat(sep=' ') if row['answered_at'] else None
-        return {'brief':public['brief'],'brief_digest':public['digest'],'guide':public['guide'],'guide_revision':public['revision'],'attempts':attempts}
+        return {'brief':public['brief'],'brief_digest':public['digest'],'guide':public['guide'],'guide_revision':public['revision'],'attempts':attempts,'first_assignment':preflight}
 
     @staticmethod
     def default_mode(name):
@@ -172,6 +281,20 @@ class Onboarding:
             elif not application(name)[1]:
                 slot['prepare_state'] = provider_prepare.request_install(name)
             return slot
+        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of','brief_digest','review_id','approve_new_assignment'}:
+            raise ValueError('only_fixed_migration_brief_supported')
+        if action == "assign" and data.get("send_brief") is True:
+            # Even a client aimed at a missing application gets the roster decision.
+            rid = str(uuid.UUID(data["request_id"]))
+            with self.store.cursor() as cur:
+                cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' LOCK IN SHARE MODE")
+                thread = cur.fetchone()["id"]
+                if self.saved_assignment(cur, thread, rid, name, mode, data.get("access_method")):
+                    return {"request_id":rid}
+                cur.execute("SELECT managers_target,draft_target FROM owner_console_setup")
+                settings = cur.fetchone()
+                if settings and (settings["draft_target"] or (settings["managers_target"] or 0) > 1):
+                    self.require_individual(cur, thread, name)
         if not slot["app_installed"] or not slot["modes"]:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
@@ -191,8 +314,6 @@ class Onboarding:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
             raise ValueError('official_application_unavailable')
-        if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of','brief_digest','review_id','approve_new_assignment'}:
-            raise ValueError('only_fixed_migration_brief_supported')
         if action == 'status':
             if name == 'kimi':
                 return {'provider': name, 'mode': mode, **kimi_native.status(method)}
@@ -255,19 +376,23 @@ class Onboarding:
                 return result
         return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
 
+    def saved_assignment(self, cur, thread, rid, provider, mode, method):
+        cur.execute("""SELECT p.provider_key,a.access_mode,a.access_method FROM owner_migration_attempt a
+                       JOIN provider p ON p.id=a.provider_id WHERE a.thread_id=%s AND a.request_id=%s""",
+                    (thread,rid))
+        saved = cur.fetchone()
+        if saved and (saved['provider_key'] != provider or (saved['access_mode'] or self.default_mode(provider)) != mode
+                      or (method is not None and saved['access_method'] is not None and saved['access_method'] != method)):
+            raise ValueError('request_mode_conflict')
+        return bool(saved)
+
     def assign(self, name, mode, method, data):
         rid = str(uuid.UUID(data['request_id']))
         with self.store.cursor() as cur:
             cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' LOCK IN SHARE MODE")
             thread = cur.fetchone()['id']
-            cur.execute("""SELECT p.provider_key,a.access_mode,a.access_method FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
-                           WHERE a.thread_id=%s AND a.request_id=%s""",(thread,rid))
-            saved = cur.fetchone()
-            if saved:
-                if (saved['provider_key']!=name or (saved['access_mode'] or self.default_mode(name))!=mode
-                        or (saved['access_method'] is not None and saved['access_method']!=method)):
-                    raise ValueError('request_mode_conflict')
-                return {'request_id':rid}
+            if self.saved_assignment(cur, thread, rid, name, mode, method):
+                return {"request_id":rid}
             cluster = agent_dispatch.first_plan_cluster(cur,name,mode,method)
             public=manager_bootstrap.read(cur)
             if data.get("brief_digest")!=public["digest"]:
@@ -287,7 +412,7 @@ class Onboarding:
                     (last['run_id']!=self.run_id or name not in self.active))
                 if not uncertain or data.get('retry_of') != last['request_id']:
                     raise ValueError('review_previous_attempt')
-            cur.execute("CALL owner_require_migration()")
+            self.require_individual(cur, thread, name)
         # No SQL row lock is held during the native evidence read. The caller
         # still has the cross-process provider lock; recheck setup before recording.
         cid=self.dispatch.require(thread,name,mode,method,self.ready)
@@ -308,7 +433,7 @@ class Onboarding:
             raise SetupConflict('assignment_review_changed')
         with self.store.cursor() as cur:
             require_active_owner(cur)
-            cur.execute("CALL owner_require_migration()")
+            self.require_individual(cur, thread, name)
             if manager_bootstrap.read(cur)['digest'] != public['digest']:
                 raise SetupConflict('brief_preview_changed')
             if agent_dispatch.first_plan_cluster(cur,name,mode,method) != cluster:
@@ -342,7 +467,7 @@ class Onboarding:
                 _,digest=risk_consent.terms(Path(__file__).with_name('START.md'))
                 with self.store.cursor() as cur:
                     require_active_owner(cur)
-                    cur.execute("CALL owner_require_migration()")
+                    self.require_individual(cur, thread_id, name)
                     cur.execute("""SELECT a.request_id,a.plan_cluster_uuid FROM owner_migration_attempt a JOIN provider p ON p.id=a.provider_id
                                    WHERE a.request_id=%s AND a.thread_id=%s AND a.run_id=%s AND a.status='sending'
                                    AND a.connection_id=%s AND p.provider_key=%s AND a.access_mode=%s
@@ -361,6 +486,7 @@ class Onboarding:
                     # Only a successfully committed, permanent CAS grants permission.
                     # Neither a lost COMMIT response nor a crash transfers that permission.
                     with self.store.cursor() as cur:
+                        self.require_individual(cur, thread_id, name)
                         if agent_dispatch.first_plan_cluster(cur,name,mode,method) != cluster:
                             raise agent_dispatch.ClusterDispatchUnavailable('cluster_dispatch_unavailable')
                         cur.execute("""UPDATE owner_migration_attempt SET plan_claimed=TRUE
@@ -376,7 +502,7 @@ class Onboarding:
                         # A paused worker must observe a committed revocation on another
                         # member before using its permit. The consumed permit stays spent.
                         require_active_owner(cur)
-                        cur.execute("CALL owner_require_migration()")
+                        self.require_individual(cur, thread_id, name)
                         cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s",(digest,))
                         if not cur.fetchone():
                             raise SetupConflict('owner_consent_required')
@@ -384,6 +510,11 @@ class Onboarding:
                                                         own_request_id=rid)
                         if not row or not row["dispatchable"]:
                             raise SetupConflict('agent_readiness_required')
+                else:
+                    # Re-read the selected roster after any potentially slow native observation.
+                    with self.store.cursor() as cur:
+                        require_active_owner(cur)
+                        self.require_individual(cur, thread_id, name)
                 # From here a failed provider call may have reached its destination.
                 status = 'uncertain'
                 if name == 'kimi':

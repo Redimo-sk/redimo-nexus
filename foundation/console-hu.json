@@ -603,5 +603,22 @@
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "A tagság nem ellenőrizhető. Frissítsd a listát.",
   "Pridať manažéra": "Vezető hozzáadása",
   "Aktuálna zostava": "Jelenlegi vezetők",
-  "Spravovať nepripojený účet": "Nem kapcsolódó fiók kezelése"
+  "Spravovať nepripojený účet": "Nem kapcsolódó fiók kezelése",
+  "Prvé spoločné zadanie": "Első közös feladat",
+  "Stav spoločného zadania sa nepodarilo overiť.": "A közös feladat állapotát nem sikerült ellenőrizni.",
+  "Čaká na pripojenie": "Kapcsolódásra vár",
+  "Spoločné odovzdanie práce zatiaľ nie je dostupné.": "A feladatok átadása a menedzserek között még nem érhető el.",
+  "Dokonči výber manažérov pre toto zadanie.": "Fejezd be a feladathoz tartozó menedzserek kiválasztását.",
+  "Čaká na predchádzajúci krok": "Várakozás az előző lépésre",
+  "Čaká na prevzatie": "Átvételre vár",
+  "Prevzaté": "Átvéve",
+  "Odovzdané": "Leadva",
+  "Čaká na kontrolu": "Ellenőrzésre vár",
+  "Dokončené": "Befejezve",
+  "Zlyhalo": "Sikertelen",
+  "Zrušené": "Megszakítva",
+  "Čiastkové úlohy sú pripravené v Nexuse.": "A részfeladatok elő vannak készítve a Nexusban.",
+  "Spoločný výsledok": "Közös eredmény",
+  "Pripraviť čiastkové úlohy v Nexuse": "Részfeladatok előkészítése a Nexusban",
+  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "A feladatok előkészítését nem sikerült megerősíteni. Frissítsd a feladat állapotát."
 }

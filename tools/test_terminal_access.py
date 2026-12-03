@@ -96,6 +96,55 @@ class TerminalTests(unittest.TestCase):
         ordinary=BytesMessage(data=b"1:2\nlocal terminal data")
         self.assertIs(term.LocalControls().event(ordinary),ordinary)
 
+    def test_purpose_must_be_enabled_at_control_route(self):
+        import io
+        from types import SimpleNamespace
+        def request(data=None):
+            h=SimpleNamespace(path="/terminal/status" if data is None else "/terminal/open",
+                              command="GET" if data is None else "POST",
+                              server=SimpleNamespace(terminal_origin="https://terminal.fixture.test"),
+                              headers=Message(),respond=lambda code,result:(code,json.loads(result)))
+            h.headers["Host"]="main.fixture.test"
+            h.headers["Origin"]="https://main.fixture.test"
+            h.headers["X-Nexus-Key"]="fixture"
+            if data is not None:
+                raw=json.dumps(data).encode()
+                h.headers["Content-Type"]="application/json"
+                h.headers["Content-Length"]=str(len(raw))
+                h.rfile=io.BytesIO(raw)
+            return self.authority.control(h)
+        with patch.object(term,"installed",return_value=True):
+            self.assertEqual(request()[1]["purposes"],[])
+            self.assertEqual(request({"purpose":"claude_manager"})[0],503)
+            self.assertEqual(request({"purpose":"anything"})[0],400)
+            self.assertEqual(request({"program":"anything"})[0],400)
+            self.assertEqual(request({})[0],200)
+            with patch.object(term,"manager_launcher",return_value="/fixture/fixed-app"):
+                self.assertEqual(request()[1]["purposes"],["claude_manager"])
+                self.assertEqual(request({"purpose":"claude_manager"})[0],200)
+
+    def test_fixed_purpose_belongs_to_single_window(self):
+        from wsproto.events import TextMessage
+        self.assertIsNone(term.manager_launcher())
+        _,ident=self.authority.open(b"one","claude_manager")
+        _,ordinary=self.authority.open(b"one")
+        w=self.authority.leases[b"one"].windows[ident]
+        self.assertIsNone(self.authority.leases[b"one"].windows[ordinary].purpose)
+        data={"command":"open","channel":"1:4","payload":"stream","spawn":["/bin/sh","-l"],
+              "pty":True,"directory":"/","environ":["LANG=C"],"window":{"rows":24,"cols":80}}
+        event=TextMessage(data="\n"+json.dumps(data))
+        with self.assertRaises(ValueError):
+            term.LocalControls(w).event(event)
+        with patch.object(term,"manager_launcher",return_value="/fixture/fixed-app"):
+            result=json.loads(term.LocalControls(w).event(event).data)
+            self.assertEqual(result,{"command":"open","channel":"1:4","payload":"stream","spawn":["/fixture/fixed-app","open"],
+                                     "pty":True,"environ":["TERM=xterm-256color"],"window":{"rows":24,"cols":80}})
+            with self.assertRaises(ValueError):
+                term.LocalControls(w).event(event)
+            self.assertEqual(term.LocalControls().event(event).data,event.data)
+        self.authority.discard(b"one",ident)
+        self.assertIn(ordinary,self.authority.leases[b"one"].windows)
+
     def test_expired_actual_browser_session(self):
         sessions=browser_owner.BrowserSessions(lambda uid:True)
         with patch.object(browser_owner,"elapsed",return_value=100):

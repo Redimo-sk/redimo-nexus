@@ -603,5 +603,22 @@
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Nie udało się sprawdzić członkostwa. Odśwież listę.",
   "Pridať manažéra": "Dodaj menedżera",
   "Aktuálna zostava": "Obecny skład",
-  "Spravovať nepripojený účet": "Zarządzaj niepołączonym kontem"
+  "Spravovať nepripojený účet": "Zarządzaj niepołączonym kontem",
+  "Prvé spoločné zadanie": "Pierwsze wspólne zadanie",
+  "Stav spoločného zadania sa nepodarilo overiť.": "Nie udało się potwierdzić stanu wspólnego zadania.",
+  "Čaká na pripojenie": "Oczekuje na połączenie",
+  "Spoločné odovzdanie práce zatiaľ nie je dostupné.": "Przekazywanie pracy między menedżerami jest jeszcze niedostępne.",
+  "Dokonči výber manažérov pre toto zadanie.": "Dokończ wybór menedżerów do tego zadania.",
+  "Čaká na predchádzajúci krok": "Oczekuje na poprzedni krok",
+  "Čaká na prevzatie": "Oczekuje na przejęcie",
+  "Prevzaté": "Przejęto",
+  "Odovzdané": "Przekazano",
+  "Čaká na kontrolu": "Oczekuje na sprawdzenie",
+  "Dokončené": "Ukończono",
+  "Zlyhalo": "Niepowodzenie",
+  "Zrušené": "Anulowano",
+  "Čiastkové úlohy sú pripravené v Nexuse.": "Zadania cząstkowe są przygotowane w Nexusie.",
+  "Spoločný výsledok": "Wspólny wynik",
+  "Pripraviť čiastkové úlohy v Nexuse": "Przygotuj zadania cząstkowe w Nexusie",
+  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "Nie udało się potwierdzić przygotowania zadań. Odśwież stan zadania."
 }

@@ -218,8 +218,11 @@ function renderFirstChat(item, heading, detail) {
   }
   function snapshot() {
     if(!pendingSnapshot)pendingSnapshot=request('/onboarding').then(data=>{
-      if(alive()){latest=data;paintTranscript();}
+      if(alive()){latest=data;paintTranscript();wizard.updateTeam(data);}
       return data;
+    }).catch(error=>{
+      if(alive())wizard.updateTeam(null);
+      throw error;
     }).finally(()=>{pendingSnapshot=null;});
     return pendingSnapshot;
   }
@@ -289,13 +292,15 @@ function renderFirstChat(item, heading, detail) {
     active.ui.migration(false);parking.append(active.node);active=null;
   }
   const wizard=showSetupFlow(setupPanel,{
-    park,
+    park,snapshot,
     mount(parent,key,migration=false){
       park();
       let account=accounts.get(key);
       if(!account){
         const node=add(parent,'div');
-        const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),connectionState:()=>wizard.reload(true),
+        const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
+          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),connectionState:()=>wizard.reload(true),
+          hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
       }else parent.append(account.node);
@@ -469,7 +474,7 @@ function createOwnerTerminal(session){
     selectWindow(selected===window?windows[Math.min(i,windows.length-1)]:selected,true);
     sync();
   }
-  function createWindow(focus=false){
+  function createWindow(focus=false,purpose=null){
     if(windows.length>=6 || !unlocked())return;
     const seq=++number;
     const tab=button(tabs,'',()=>selectWindow(window,true));
@@ -483,7 +488,7 @@ function createOwnerTerminal(session){
     view.id='nx-term-pane-'+seq;view.setAttribute('role','tabpanel');view.setAttribute('aria-labelledby',tab.id);
     tab.setAttribute('aria-controls',view.id);
     const status=add(view,'p');status.setAttribute('role','status');
-    const window={tab,view,status,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
+    const window={tab,view,status,purpose,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
     windows.push(window);selectWindow(window,focus);
     tab.onkeydown=event=>{
       const i=windows.indexOf(window),n=windows.length;
@@ -518,13 +523,16 @@ function createOwnerTerminal(session){
         status.textContent='Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.';
         return;
       }
+      if(window.purpose && !state.purposes?.includes(window.purpose)){
+        status.textContent='Pripojenie zatiaľ nie je dostupné.';return;
+      }
       const terminal=new URL(state.origin);
       if(terminal.protocol!=='https:' || terminal.origin!==state.origin || terminal.origin===location.origin ||
          location.protocol!=='https:' || terminal.port!==location.port)throw Error('terminal origin');
       const result=await queueTerminal(()=>{
         if(!live() || !unlocked())return null;
         issued=true;
-        return request('/terminal/open',{});
+        return request('/terminal/open',window.purpose?{purpose:window.purpose}:{});
       });
       if(!result || !valid())return;
       if(typeof result.window!=='string' || !/^[0-9a-f]{16}$/.test(result.window))throw Error('terminal window');
@@ -595,6 +603,14 @@ function createOwnerTerminal(session){
     trigger.setAttribute('aria-label','Terminál Ubuntu');trigger.title='Terminál Ubuntu';
     position();
   }
+  function openManager(source){
+    if(!chat?.isConnected || !unlocked())return false;
+    const existing=windows.find(window=>window.purpose==='claude_manager');
+    if(!existing && windows.length>=6)return false;
+    if(existing)selectWindow(existing,true);else createWindow(true,'claude_manager');
+    if(panel.hidden)open(source);
+    return true;
+  }
   function open(source){
     if(!chat?.isConnected || !unlocked())return;
     if(!panel.hidden){trigger.focus();return;}
@@ -638,7 +654,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(sync);
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,sync,prepare:createWindow,dispose(tabOnly=false){
+  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,dispose(tabOnly=false){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     if(tabOnly){
       for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});

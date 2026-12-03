@@ -85,6 +85,14 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
+if [[ $2 = first-team-plan || $2 = first-team-http ]]; then
+    db < tools/pending-migrations/first-team-plan.sql
+    db < tools/pending-migrations/first-team-plan.sql
+    if [[ $2 = first-team-plan ]]; then
+        python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
+        exit 0
+    fi
+fi
 if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
     exit 0
@@ -147,14 +155,16 @@ if [[ $2 = cold-recovery ]]; then
     echo "PASS: plans 1/2/3 with zero topology evidence; DB down after source loss; cold backup restored to empty datadir, original chat/attachment/IDs and socket-role read/write; later write absent."
     exit
 fi
-if [[ $2 = organization-browser || $2 = organization || $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = calendar || $2 = calendar-browser || $2 = overview ]]; then
+if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = calendar || $2 = calendar-browser || $2 = overview ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
     install -d -m 0700 /var/lib/redimo-nexus-setup
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
-    if [[ $2 = calendar || $2 = calendar-browser ]]; then
+    if [[ $2 = first-team-http ]]; then
+        owner foundation/test-first-task.py "$D/db.sock" first-team
+    elif [[ $2 = calendar || $2 = calendar-browser ]]; then
         db < tools/test_calendar_fixture.sql
         if [[ $2 = calendar-browser ]]; then
             PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"

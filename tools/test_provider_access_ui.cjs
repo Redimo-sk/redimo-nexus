@@ -41,6 +41,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     prepare_state:'available',access:{...access,methods:access.methods.map(m=>({...m,
       app_installed:installed,prepare_state:'available'}))}
   }));
+  const official=process.argv.includes('--official-terminal');
+  if(official){
+    const claude=slots.find(slot=>slot.provider_key==='claude');
+    claude.modes.push('subscription');
+    claude.access.methods.push({id:'claude_lab_terminal',nexus_mode:'subscription',flow:'official_terminal',
+      label_sk:'Claude Code v termináli',label_en:'Claude Code in the terminal',app_installed:installed,
+      command:'untrusted-fixture-command',url:'https://example.invalid/never',code:'never-use-fixture-code'});
+  }
   const data={
     '/consent':{accepted:!deviceFlow,version:'a'.repeat(64),sequence:1,text:'Fixture'},
     '/state':{mode:'owner-mariadb',first:17,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
@@ -163,6 +171,36 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     const provider=page.locator('select[name=manager_provider]');
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
+    if(official){
+      const requests=[];
+      page.on('request',req=>{
+        if(new URL(req.url()).pathname==='/provider')requests.push(req.postDataJSON());
+      });
+      await provider.selectOption('claude');
+      assert.equal(await mode.inputValue(),'claude_personal');
+      await mode.selectOption('claude_lab_terminal');
+      const info=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
+      await info.waitFor();
+      assert.equal(await account.locator('input,[data-challenge]').count(),0);
+      assert(!/never-use-fixture-code|untrusted-fixture-command/.test(await account.innerText()));
+      if(!installed){
+        await account.getByText('Claude Code zatiaľ nie je pripravený.',{exact:true}).waitFor();
+        await account.getByRole('button',{name:'Nainštalovať oficiálnu aplikáciu',exact:true}).waitFor();
+        assert.equal(await account.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).count(),0);
+        assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
+        console.log(width,'absent Claude executable, install only PASS');return;
+      }
+      await account.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).click();
+      await page.locator('#nx-terminal:visible').waitFor();
+      await page.locator('body > .nx-terminal-tab').click();
+      assert.equal(await mode.inputValue(),'claude_lab_terminal');
+      await page.locator('[data-page-language=en]').evaluate(a=>a.click());
+      await account.getByText('The manager connection is awaiting a confirmed task in its conversation.',{exact:true}).waitFor();
+      await account.getByText('Claude Code is installed.',{exact:true}).waitFor();
+      assert(!requests.some(r=>['login','connect','plan','disconnect'].includes(r.action)));
+      assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
+      console.log(width,'official terminal SK/EN, retained selection, no provider mutation PASS');return;
+    }
     async function checkHelp(method){
       const label=method.id.startsWith('qwen_cloud_')
         ? (method.billing==='subscription'?'Návod k členskému plánu':'Návod k API kľúčom')
@@ -264,7 +302,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }
     if(process.argv.includes('--terminal')){
       await firstStatus;
-      const hits=[],closed=[];
+      const hits=[],closed=[],opened=[];
       let id=0;
       let available=false,wrong=false;
       let chosen=terminalFixture.peer;
@@ -280,8 +318,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(route.endsWith('/open') && holdOpen)await holdOpen;
         if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
         const proof=crypto.randomBytes(32).toString('base64url');
-        if(route.endsWith('/open'))terminalFixture.proofs.add(proof);
-        await r.fulfill({json:route.endsWith('/status')?{available,origin:chosen}:route.endsWith('/open')?
+        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.add(proof);}
+        await r.fulfill({json:route.endsWith('/status')?{available,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
           {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
       });
 
@@ -329,6 +367,19 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       resume();holdOpen=null;
       const frame=panel.locator('iframe');
       await frame.waitFor({state:'attached'});
+      if(process.argv.includes('--purpose-tab')){
+        const beforeOpens=opened.length;
+        await page.evaluate(()=>ownerTerminal.openManager(document.activeElement));
+        const appWindow=panel.locator('#nx-term-pane-2 iframe');
+        await appWindow.waitFor();
+        await page.evaluate(()=>ownerTerminal.openManager(document.activeElement));
+        assert.deepEqual(opened.slice(beforeOpens),[{purpose:'claude_manager'}]);
+        assert.equal(await panel.locator('iframe').count(),2);
+        await panel.getByRole('button',{name:'Ukončiť vybrané okno terminálu'}).click();
+        await page.waitForFunction(()=>document.querySelectorAll('#nx-terminal iframe').length===1);
+        assert.equal(await panel.locator('#nx-term-pane-1 iframe').count(),1);
+        console.log(width,'dedicated purpose tab, repeat selects same tab, main shell retained PASS');return;
+      }
       assert(!await panel.isVisible());
       assert.equal(await page.getByRole('button',{name:'Overiť prihlásenie v termináli Ubuntu'}).count(),0);
       await draft.fill('Draft 123');
@@ -614,6 +665,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   if(process.argv.includes('--terminal'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
+    if(process.argv.includes('--official-terminal')){
+      await check(browser,390,true,catalogue);await check(browser,1440,false,catalogue);return;
+    }
     if(process.argv.includes('--expand-managers') || process.argv.includes('--previous-manager-flow')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;
     }

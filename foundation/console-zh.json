@@ -603,5 +603,22 @@
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "无法验证成员资格。请刷新经理列表。",
   "Pridať manažéra": "添加管理者",
   "Aktuálna zostava": "当前管理者",
-  "Spravovať nepripojený účet": "管理未连接的账户"
+  "Spravovať nepripojený účet": "管理未连接的账户",
+  "Prvé spoločné zadanie": "首个协作任务",
+  "Stav spoločného zadania sa nepodarilo overiť.": "无法验证协作任务状态。",
+  "Čaká na pripojenie": "等待连接",
+  "Spoločné odovzdanie práce zatiaľ nie je dostupné.": "管理者之间暂时无法交接任务。",
+  "Dokonči výber manažérov pre toto zadanie.": "请完成此任务的管理者选择。",
+  "Čaká na predchádzajúci krok": "等待上一步完成",
+  "Čaká na prevzatie": "等待领取",
+  "Prevzaté": "已领取",
+  "Odovzdané": "已提交",
+  "Čaká na kontrolu": "等待审核",
+  "Dokončené": "已完成",
+  "Zlyhalo": "失败",
+  "Zrušené": "已取消",
+  "Čiastkové úlohy sú pripravené v Nexuse.": "子任务已在 Nexus 中准备好。",
+  "Spoločný výsledok": "协作结果",
+  "Pripraviť čiastkové úlohy v Nexuse": "在 Nexus 中准备子任务",
+  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "无法确认任务是否已准备好。请刷新任务状态。"
 }

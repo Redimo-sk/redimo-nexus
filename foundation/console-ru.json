@@ -603,5 +603,22 @@
   "Členstvo sa nepodarilo overiť. Obnov zoznam manažérov.": "Не удалось проверить участие. Обновите список.",
   "Pridať manažéra": "Добавить руководителя",
   "Aktuálna zostava": "Текущий состав",
-  "Spravovať nepripojený účet": "Управлять неподключённой учётной записью"
+  "Spravovať nepripojený účet": "Управлять неподключённой учётной записью",
+  "Prvé spoločné zadanie": "Первое совместное задание",
+  "Stav spoločného zadania sa nepodarilo overiť.": "Не удалось проверить состояние совместного задания.",
+  "Čaká na pripojenie": "Ожидает подключения",
+  "Spoločné odovzdanie práce zatiaľ nie je dostupné.": "Передача задач между менеджерами пока недоступна.",
+  "Dokonči výber manažérov pre toto zadanie.": "Завершите выбор менеджеров для этого задания.",
+  "Čaká na predchádzajúci krok": "Ожидает предыдущего шага",
+  "Čaká na prevzatie": "Ожидает принятия",
+  "Prevzaté": "Принято",
+  "Odovzdané": "Сдано",
+  "Čaká na kontrolu": "Ожидает проверки",
+  "Dokončené": "Завершено",
+  "Zlyhalo": "Ошибка",
+  "Zrušené": "Отменено",
+  "Čiastkové úlohy sú pripravené v Nexuse.": "Подзадачи подготовлены в Nexus.",
+  "Spoločný výsledok": "Общий результат",
+  "Pripraviť čiastkové úlohy v Nexuse": "Подготовить подзадачи в Nexus",
+  "Prípravu úloh sa nepodarilo potvrdiť. Obnov stav zadania.": "Не удалось подтвердить подготовку задач. Обновите состояние задания."
 }

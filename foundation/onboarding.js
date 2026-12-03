@@ -20,7 +20,8 @@ function showOnboarding(parent,chat,providerKey) {
   const isSDK=()=>slot.access?.app_status==='official_sdk' || providerKey==='cerebras' && slot.access?.methods?.some(m=>m.id==='cerebras_sdk_api');
   const prepStates={pending:'Prebieha príprava aplikácie.',failed:'Príprava aplikácie zlyhala.'};
   let installTimer,installRevision=0,loginAfterInstall=null;
-  const deviceMethod=method=>method?.nexus_mode==='subscription' && method.flow!=='api_key';
+  const officialTerminal=method=>method?.flow==='official_terminal';
+  const deviceMethod=method=>method?.nexus_mode==='subscription' && method.flow!=='api_key' && !officialTerminal(method);
   const loginLabel=()=>providerKey==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa';
   let methods;
   function setModes(previous) {
@@ -32,7 +33,7 @@ function showOnboarding(parent,chat,providerKey) {
       const unique=method.nexus_mode && offered.filter(other=>other.nexus_mode===method.nexus_mode).length===1;
       // Previously these two Qwen routes were the sole options in their billing mode.
       const savedQwenChoice=providerKey==='qwen' && ['qwen_account','qwen_cloud_intl_standard'].includes(method.id);
-      return [unique || savedQwenChoice ? method.nexus_mode : method.id,method];
+      return [(unique && !officialTerminal(method)) || savedQwenChoice ? method.nexus_mode : method.id,method];
     }));
     mode.replaceChildren();
     const placeholder=add(mode,'option','Vyber spôsob pripojenia');
@@ -246,6 +247,29 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
+  function showOfficialTerminal(method){
+    controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
+    if(providerKey!=='claude'){
+      add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
+      return;
+    }
+    const installed=method.app_installed ?? slot.app_installed;
+    const binaryState=installed===true?'Claude Code je pripravený.':
+      installed===false?'Claude Code zatiaľ nie je pripravený.':'Príprava Claude Code zatiaľ nie je overená.';
+    add(controls,'p',binaryState);
+    add(controls,'p','Osobné prihlásenie v Claude Code zatiaľ nie je overené.');
+    add(controls,'p','Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.');
+    if(installed!==true){
+      if(method.prepare_allowed!==false)showPreparation(add(controls,'div'),method);
+      return;
+    }
+    add(controls,'p','Prihlás sa v oficiálnej aplikácii Claude Code. Ak si vyžiada kód, vlož ho priamo do aplikácie.');
+    if(chat.openClaudeManagerTerminal){
+      const open=button(controls,'Otvoriť terminál Ubuntu',()=>{
+        if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
+      });
+    }
+  }
   async function refresh(knownSession=null,knownSnapshot=null) {
     const rev=++generation, name=providerKey, choice=mode.value;
     stopWatching();accountStatus.textContent='';
@@ -261,6 +285,10 @@ function showOnboarding(parent,chat,providerKey) {
       help.replaceChildren();
       guideLink(help,method?.guide_url,helpLabel);
       help.dataset.choice=choice;
+    }
+    if(officialTerminal(method)){
+      showOfficialTerminal(method);
+      return;
     }
     if(!method?.nexus_mode || !(method.app_installed ?? slot.app_installed) || !slot.modes?.includes(method.nexus_mode)){
       showMethod(method);
@@ -361,6 +389,9 @@ function showOnboarding(parent,chat,providerKey) {
     results.replaceChildren();
     if (state==='reconnect_required' || (session.ready && !migration)) {
       return;
+    } else if (session.ready && chat.hasTeam?.()) {
+      add(results,'h3','Účet je pripojený');
+      action(results,'Zobraziť prvé zadanie',chat.openTeam);
     } else if (taskView && migration) {
       renderAttempts(snapshot,session,selected,rev);
     } else if (session.ready) {
@@ -380,6 +411,7 @@ function showOnboarding(parent,chat,providerKey) {
   }
   function renderAttempts(snapshot,session,selected,rev) {
     if(!migration || rev!==generation || !panel.isConnected)return;
+    if(chat.hasTeam?.()){taskView=false;present();return;}
     const name=selected.provider;
     results.replaceChildren();
     if(!chat.allowsProvider(name)){
@@ -467,7 +499,7 @@ function showOnboarding(parent,chat,providerKey) {
       const initial=generation;
       const method=methods.get(mode.value);
       const selected=method?.nexus_mode;
-      if(!selected || !slot.modes?.includes(selected))return;
+      if(officialTerminal(method) || !selected || !slot.modes?.includes(selected))return;
       try {
         const session=await call({action:'status',provider:providerKey,mode:selected,access_method:method.id});
         if(!migration || initial!==generation || !panel.isConnected || !session.ready ||
