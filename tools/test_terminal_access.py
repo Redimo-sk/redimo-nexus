@@ -156,6 +156,27 @@ class TerminalTests(unittest.TestCase):
             self.assertIsNone(terminal.lookup({lease.grant_name:cookie},ident))
             self.assertTrue(lease.logout.is_set())
 
+    def test_manager_pins_match_shipped_files(self):
+        import hashlib
+        root=Path(term.__file__).resolve().parent
+        sums=dict(reversed(line.split("  ",1)) for line in (root/"SHA256SUMS").read_text(encoding="ascii").splitlines())
+        for name,expected in term.MANAGER_FILES.items():
+            self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(),expected,name)
+            self.assertEqual(sums[name],expected,name)
+
+    def test_logout_revokes_every_lease_of_the_unix_owner(self):
+        first,a=self.authority.open(b"one",uid=1000)
+        second,b=self.authority.open(b"two",uid=1000)
+        _,_,lease=self.authority.enter(first)
+        self.authority.discard(b"one")
+        self.assertEqual(self.authority.leases,{})
+        self.assertTrue(lease.logout.is_set())
+        self.assertIsNone(self.authority.enter(second))
+        self.authority.open(b"one",uid=1000)
+        self.authority.open(b"two",uid=1001)
+        self.authority.discard(b"one")
+        self.assertEqual(list(self.authority.leases),[b"two"])
+
     @patch.object(lan_tls,"PRIVATE",(ipaddress.IPv4Network("192.0.2.0/24"),))
     def test_terminal_san_and_dns(self):
         ip="192.0.2.87"

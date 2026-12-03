@@ -38,23 +38,19 @@ function showOnboarding(parent,chat,providerKey) {
     mode.replaceChildren();
     const placeholder=add(mode,'option','Vyber spôsob pripojenia');
     placeholder.value='';
-    const personal=providerKey==='claude' && methods.get('claude_personal');
-    if(personal)vendorText(mode,'option',personal,'label').value=personal.id;
-    const groups=new Map();
+    const personal=providerKey==='claude'?methods.get('claude_personal'):null;
+    const manager=providerKey==='claude'?methods.get('claude_manager_terminal'):null;
+    const defaultMethod=manager || personal;
+    const forManager=method=>Boolean(method.nexus_mode) || officialTerminal(method);
     for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
-      if(!offered.some(method=>method!==personal && Boolean(method.nexus_mode)===connected))continue;
+      const entries=[...methods].filter(([,method])=>forManager(method)===connected);
+      if(!entries.length)continue;
       const group=document.createElement('optgroup');
-      group.label=label;
-      mode.append(group);
-      groups.set(connected,group);
-    }
-    for(const [id,method] of methods){
-      if(method===personal)continue;
-      const option=vendorText(groups.get(Boolean(method.nexus_mode)),'option',method,'label');
-      option.value=id;
+      group.label=label;mode.append(group);
+      for(const [id,method] of entries)vendorText(group,'option',method,'label').value=id;
     }
     modeLabel.hidden=!methods.size;
-    mode.value=methods.has(previous)?previous:personal?personal.id:'';
+    mode.value=methods.has(previous)?previous:defaultMethod?.id || (providerKey==='codex' && methods.has('subscription')?'subscription':'');
   }
   const help = add(panel,'div');
   const controls = add(panel,'div'), results = add(panel,'div');
@@ -219,6 +215,13 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
     if(providerKey==='claude' && method.id==='claude_personal' && method.command){
+      if(methods.has('claude_manager_terminal')){
+        button(controls,'Použiť účet pre manažéra',()=>{
+          mode.value='claude_manager_terminal';
+          mode.dispatchEvent(new Event('change'));
+          mode.focus({preventScroll:true});
+        });
+      }
       if((method.app_installed ?? slot.app_installed) && chat.openTerminal){
         const open=button(controls,'Otvoriť terminál Ubuntu',()=>chat.openTerminal(open));
       }
@@ -266,7 +269,7 @@ function showOnboarding(parent,chat,providerKey) {
     }
     add(controls,'p','Prihlás sa v oficiálnej aplikácii Claude Code. Ak si vyžiada kód, vlož ho priamo do aplikácie.');
     if(!chat.openClaudeManagerTerminal)return;
-    const open=button(controls,'Otvoriť terminál Ubuntu',()=>{
+    const open=button(controls,'Otvoriť Claude Code',()=>{
       if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
     });
     open.disabled=true;
@@ -285,11 +288,11 @@ function showOnboarding(parent,chat,providerKey) {
           'Osobný profil Ubuntu hlási prihlásenie v Claude Code.':
           report?.reported_at && report.login_state==='expired'?'Platnosť prihlásenia vypršala. Môžeš ho začať znova.':
           'Osobné prihlásenie v Claude Code zatiaľ nie je overené.';
-        if(open.disabled)accountStatus.textContent='Terminál nie je dostupný. Požiadaj správcu o prípravu Cockpitu a prístupu pre tvoj účet Ubuntu.';
-        else accountStatus.textContent='';
+        accountStatus.textContent=state.available!==true?terminalUnavailableText(state.reason):
+          open.disabled?'Príprava Claude Code zatiaľ nie je overená.':'';
       }catch{
         if(active()){
-          open.disabled=true;notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
+          open.disabled=true;accountStatus.textContent='';notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
         }
       }finally{
         checking=false;
@@ -396,7 +399,6 @@ function showOnboarding(parent,chat,providerKey) {
       if(method.model_example)model.placeholder=method.model_example;
       if(method.guide_sk)vendorText(controls,'p',method,'guide');
       add(controls,'p',method.billing==='subscription'?'Kľúč používa členský plán. Overenie modelu a vypracovanie plánu môžu čerpať jeho limit.':'API má vlastnú fakturáciu. Overenie modelu a vypracovanie plánu môžu spotrebovať kredit. Po reštarte služby treba účet znovu pripojiť.');
-      if(name==='claude')add(controls,'p','Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.');
       action(actions,method.billing==='subscription'?'Pripojiť členský kľúč a overiť model':'Súhlasím s použitím API a pripájam účet',async()=>{
         const credential=key.value; key.value='';
         await call({action:'connect',api_consent:true,...selected,credential,model:model.value.trim()});
@@ -513,6 +515,18 @@ function showOnboarding(parent,chat,providerKey) {
     try{sessionStorage.setItem(modeKey,mode.value);}catch{}
     refreshMode();
   };
+  const retired=slot.retired_connection;
+  if(retired){
+    const oldAccount=add(panel,'div');
+    add(oldAccount,'strong',slot.display_name+' · API');
+    vendorText(oldAccount,'p',{label_sk:'Odpojenie zruší starú väzbu v Nexuse. Samotný API kľúč môžeš odvolať u poskytovateľa.',
+      label_en:'Disconnecting removes the old connection from Nexus. You can revoke the API key with the provider.'},'label');
+    action(oldAccount,'Odpojiť účet',async()=>{
+      await call({action:'disconnect',provider:providerKey,mode:retired.access_mode,
+        access_method:retired.access_method,connection_id:retired.connection_id});
+      oldAccount.remove();
+    });
+  }
   setModes();
   try{
     const previous=sessionStorage.getItem(modeKey);

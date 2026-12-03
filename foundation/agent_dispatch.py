@@ -18,12 +18,13 @@ import manager_bootstrap
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
 from provider_observations import collect
+from l0_catalog import retired_api, selected_local_connections
 
 DURATIONS = {300: "five_hour", 1440: "daily", 10080: "weekly"}
 # Each listed native connect/finish requires a model reply to the authorized test prompt.
 # A login, API model list or an unknown future billing route gives no inference evidence.
 PROBED_API_METHODS = {
-    "codex":"openai_api", "claude":"anthropic_api", "meta":"meta_api", "kimi":"moonshot_api",
+    "meta":"meta_api", "kimi":"moonshot_api",
     "deepseek":"deepseek_headless_api", "mistral":"mistral_agents_api", "groq":"groq_mcp_api",
     "cerebras":"cerebras_sdk_api", "qwen":"qwen_cloud_intl_standard", "grok":"xai_api"
 }
@@ -121,13 +122,24 @@ class AgentDispatch:
         # selection after losing its in-memory native credential binding.
         with self.store.cursor() as cur:
             require_active_owner(cur)
-            registered = agent_readiness.roster(cur)["agents"]
-        for row in registered:
-            if row.get("local_manager") and row["connection_id"]:
-                provider,mode,method=row["provider"],row["access_mode"],row["access_method"]
-                with self.store.provider_lock(provider), self.store.cursor() as cur:
-                    require_active_owner(cur)
-                    agent_readiness.transition(cur,provider,mode,method,None)
+            registered = selected_local_connections(cur)
+        for provider, row in registered.items():
+            self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"])
+
+    def revoke_local(self, provider, mode, method, generation):
+        # The same per-provider lock covers all application login and rotation paths.
+        with self.store.provider_lock(provider):
+            with self.store.cursor() as cur:
+                require_active_owner(cur)
+                current = selected_local_connections(cur).get(provider)
+                if (current is None or current["connection_id"] != generation or
+                        (current["access_mode"], current["access_method"]) != (mode, method)):
+                    return False
+                agent_readiness.transition(cur, provider, mode, method, None)
+            session = self.sessions.get(provider)
+            if session and session.generation == generation:
+                self.sessions.pop(provider, None)
+            return True
 
     def transition(self,provider,mode,method):
         # Called before any credential can be presented, removed or replaced.
@@ -278,6 +290,8 @@ class AgentDispatch:
                 return  # At most one bounded native observation per tick.
 
     def require(self,thread_id,provider,mode,method,ready,expected=None,*,own_request_id=None):
+        if retired_api(provider, mode, method):
+            raise SetupConflict("unsupported_mode")
         session = self.sessions.get(provider)
         if not session or not session.confirmed_action or (session.mode,session.method)!=(mode,method):
             raise SetupConflict("agent_readiness_required")
