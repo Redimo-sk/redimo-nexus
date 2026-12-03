@@ -60,8 +60,20 @@ def main(prefix, socket, phase):
         migrations.record(db, unit, "applied", release, started, time.time())
         for unit in units[32:34]:
             db.apply_file(FOUNDATION / unit["file"])
-    # After the two fenced contract units the runner applies the later expand units itself, once.
-    assert migrations.apply(db, release=release) == ([u["id"] for u in units[34:]] if phase == "apply" else [])
+    # After the two fenced contract units the runner applies the later units itself, once. Later fenced
+    # contract units are refused before anything runs until the operator fences the writers.
+    fenced = False
+    later = [u for u in units[34:] if u.get("requires_fenced_upgrade")]
+    if phase == "apply" and later:
+        try:
+            migrations.apply(db, release=release)
+        except migrations.Refused as error:
+            assert "unit %s requires a separately approved fenced upgrade" % later[0]["id"] in str(error)
+        else:
+            raise AssertionError("Unit %s must be fenced as well" % later[0]["id"])
+        assert len(migrations.register(db)) == 34
+        fenced = True
+    assert migrations.apply(db, release=release, fenced=fenced) == ([u["id"] for u in units[34:]] if phase == "apply" else [])
     actual = migrations.register(db)
     assert all(actual[u["id"]]["sha256"] == u["sha256"] and actual[u["id"]]["state"]=="applied" for u in units)
     assert db.value(old_data) == proof.read_text()

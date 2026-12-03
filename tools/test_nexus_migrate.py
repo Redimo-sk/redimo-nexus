@@ -287,8 +287,10 @@ class PreviousRelease(unittest.TestCase):
         self.assertEqual(self.check(self.repository()), [])
         older = self.repository()
         older["units"] = [u for u in older["units"] if u["id"] <= "0032"]
-        self.assertEqual(self.check(older), ["unit 0033: contract unit was not announced by the previous release",
-                                             "unit 0034: contract unit was not announced by the previous release"])
+        later_contracts = [u["id"] for u in self.repository()["units"] if u["id"] > "0032" and u["kind"] == "contract"]
+        self.assertEqual(later_contracts[:2], ["0033", "0034"])
+        self.assertEqual(self.check(older), ["unit %s: contract unit was not announced by the previous release" % i
+                                             for i in later_contracts])
 
 
 class RegisterComparison(unittest.TestCase):

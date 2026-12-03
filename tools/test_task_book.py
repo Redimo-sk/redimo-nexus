@@ -9,6 +9,7 @@ adapter replaces every application. No provider is called.
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import hashlib
 import os
 import re
 import subprocess
@@ -399,6 +400,63 @@ def ver(tid):
 def lease(tid):
     r = row(tid)
     return r["row_version"], r["lease_epoch"]
+
+
+def three_worker_scenario():
+    # Three scoped local workers coordinate one public exercise. Only the test owns these
+    # example values; no external provider or grant publisher participates.
+    def public_ref(value):
+        return "sha256:" + hashlib.sha256(str(value).encode("ascii")).hexdigest()
+
+    def work_and_submit(worker, task_id, reference):
+        acquired = worker.claim(task_id, ver(task_id))
+        progressing = worker.heartbeat(task_id, acquired["row_version"], acquired["lease_epoch"])
+        version, epoch, key = progressing["row_version"], progressing["lease_epoch"], "submit:" + uid()
+        result = worker.submit(task_id, version, epoch, reference, key=key)
+        assert worker.submit(task_id, version, epoch, reference, key=key) == result
+        assert db(f"SELECT COUNT(*) FROM task_event WHERE task_id={task_id} AND event_type='submitted'") == "1"
+        return result["state"]
+
+    objective = "Public QA: count 2 red samples and 3 blue samples"
+    first = owner.create(uid(), thread, None, objective, "agent-openai", True, False)["task_id"]
+    double_instruction = "Public QA: double the verified count for 2 red and 3 blue samples"
+    second = core.create(thread, double_instruction, after_task=first, review=True)["task_id"]
+    third = core.create(thread, "Public QA: verify the doubled count against the original sample", after_task=second)["task_id"]
+    assert len({first, second, third}) == 3
+    assert row(second)["state"] == row(third)["state"] == "new"
+    expect("dependency_pending", core.step, second, ver(second), "ready")
+    expect("scope_unavailable", B.claim, first, ver(first))
+    first_input = A.read(first)["title"]
+    assert first_input == objective
+    count = sum(map(int, re.findall(r"\d+", first_input)))
+    assert work_and_submit(A, first, public_ref(count)) == "in_review"
+    handoff = B.read(first)
+    checked = sum(map(int, re.findall(r"\d+", handoff["title"])))
+    assert handoff["evidence_ref"] == public_ref(checked)
+    assert B.review(first, ver(first), "approve")["state"] == "done"
+    assert row(second)["state"] == "ready" and row(third)["state"] == "new"
+    core.assign(second, ver(second), "agent-anthropic")
+    assert B.read(second)["title"] == double_instruction
+    assert work_and_submit(B, second, public_ref(2 * checked)) == "in_review"
+    handoff = CLOUD.read(second)
+    verified = 2 * sum(map(int, re.findall(r"\d+", handoff["title"])))
+    assert handoff["evidence_ref"] == public_ref(verified)
+    assert CLOUD.review(second, ver(second), "approve")["state"] == "done"
+    assert row(third)["state"] == "ready"
+    core.assign(third, ver(third), "agent-cloud")
+    assert CLOUD.read(third)["title"] == "Public QA: verify the doubled count against the original sample"
+    assert work_and_submit(CLOUD, third, public_ref(verified)) == "done"
+    ids = ",".join(map(str, (first, second, third)))
+    assert db(f"SELECT COUNT(DISTINCT assigned_agent_id) FROM task WHERE id IN ({ids}) AND state='done'") == "3"
+    assert db(f"SELECT COUNT(*) FROM task_dependency WHERE (task_id,depends_on_task_id) IN (({second},{first}),({third},{second})) AND kind='hard'") == "2"
+    assert db(f"SELECT evidence_ref FROM owner_console_task_book WHERE task_id={third}", "nobody") == public_ref(10)
+    assert chain_ok()
+    note("one public objective, three local worker identities, two hard handoffs and peer reviews, three replay-safe submissions, final checksum verified")
+
+
+if os.environ.get("NEXUS_QA_TASK_CASE") == "three-workers":
+    three_worker_scenario()
+    sys.exit(0)
 
 
 # ------------------------------------------------------------------ a) every permitted transition
