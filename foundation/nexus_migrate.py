@@ -181,18 +181,21 @@ def offline_check(directory=HERE, previous=None, allow_prerelease=False):
 # ---------------------------------------------------------------- database access
 
 class Database:
-    """The administrator's local MariaDB client. Values passed to SQL are validated hex, ids and names."""
+    """The administrator's local MariaDB client. Values passed to SQL are validated hex, ids and names.
+    The client is invoked exactly like init-owner-db.sh always did (no character set option), so a unit
+    behaves the same through the runner as it did before the runner existed."""
 
     def __init__(self, socket, client="/usr/bin/mariadb"):
         self.base = [client, "--no-defaults", "--protocol=socket", "--socket=" + socket,
-                     "--batch", "--raw", "--skip-column-names", "--default-character-set=utf8mb4"]
+                     "--batch", "--skip-column-names"]
 
     def run(self, sql, database=None):
         argv = self.base + ([database] if database else [])
         done = subprocess.run(argv, input=sql.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               check=False)
         if done.returncode != 0:
-            raise Refused("database: " + done.stderr.decode("utf-8", "replace").strip()[:300])
+            lines = [l for l in done.stderr.decode("utf-8", "replace").splitlines() if l.startswith("ERROR")]
+            raise Refused("database: " + (lines[-1] if lines else "client failed")[:300])
         return done.stdout.decode("utf-8")
 
     def rows(self, sql, database=None):
