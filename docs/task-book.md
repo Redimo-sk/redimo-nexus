@@ -160,31 +160,16 @@ processor at its end.
 
 ## Running the processor
 
-The first plan is in the book only after the processor has run, not at once.
+The processor runs in every cycle of the task book core service (`foundation/task_core_service.py`,
+unit `redimo-nexus-task-core.service`), at most 5 s after the onboarding attempt changed; see
+[task-core-service.md](task-core-service.md). It also runs at the end of `task_book_import_m3()`,
+whenever the unit `task-book.sql` is applied.
 
-1. **Who runs it today.** Only these places call it:
-   - `task_book_import_m3()` at its end (`foundation/task-book.sql`), that is whenever the unit
-     `task-book.sql` is applied, on a clean installation or an upgrade;
-   - `CoreTasks.reconcile_plans()` (`foundation/task_book.py`), which calls
-     `task_plan_reconcile`; nothing in the foundation calls this method automatically;
-   - the tests (`tools/test_task_book.py`, and the `fresh` mode of
-     `tools/test-manager-bootstrap.sh` after the real onboarding flow).
-   No service, timer, console request or `task_dispatcher.py` runs it automatically.
-2. **When it does not run.** Onboarding is unaffected: the attempt, its answer and the owner's
-   view of onboarding work as before. The queue grows by one row per attempt and status change,
-   and the owner's task book view (`owner_console_task_book`) shows no first-plan task, or a
-   stale state, until the processor runs. Nothing is lost: the next run (or the next application
-   of the unit) mirrors the queue in order and reconciliation brings every plan to its latest
-   attempt.
-3. **Proposed smallest trigger (not implemented).** Call `CoreTasks(...).reconcile_plans()` in
-   the existing cycle of `task_dispatcher.py`, next to `Dispatcher.run_once` and `sweep`, under
-   the core identity, with its own connection and transaction. Scope: a few lines in
-   `task_dispatcher.py`, plus the decision on the core identity and on running the dispatcher as
-   a service (an open point already). Risks: until the dispatcher runs as a service the plan is
-   still deferred; a processor error must be logged and must not stop the wake cycle; the cycle
-   period bounds the delay. An alternative is a call after the onboarding request has finished,
-   outside its transaction, in `foundation/onboarding.py`; it gives the plan at once but touches
-   a file that changes often and needs the core role in the console process.
+When the service is stopped, onboarding is unaffected: the attempt, its answer and the owner's
+view of onboarding work as before. The queue grows by one row per attempt and status change, and
+the owner's task book view (`owner_console_task_book`) shows no first-plan task, or a stale state,
+until the service runs again. Nothing is lost: the next cycle mirrors the queue in order and
+reconciliation brings every plan to its latest attempt.
 
 ## Schema migration unit
 
