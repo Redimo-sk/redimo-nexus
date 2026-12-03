@@ -395,7 +395,7 @@ Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle ch�
 | Zvolený prístup | Čo urobíš na notebooku |
 |---|---|
 | Účet alebo predplatné s kódom zariadenia | Otvor odkaz z Nexusu, skontroluj účet a jednorazový kód a potvrď ho u poskytovateľa. Po návrate do Nexusu skontroluj výsledok. Pri Meta sa samostatne overí aj nárok na predplatné. |
-| API kľúč | Otvor konzolu poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť. |
+| API kľúč poskytovateľa, napríklad Mistral | Po výbere **Kľúč Mistral pre Vibe** otvor konzolu tohto poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť. |
 | Členský kľúč Kimi | Vyber metódu pre členstvo Kimi Code. Pred potvrdením skontroluj členský plán. Samostatnú fakturáciu Moonshot Open Platform vyber iba pri použití jeho API kľúča. |
 | Cerebras – oficiálne SDK | Použi **Nainštalovať oficiálne SDK Cerebras**, potom zadaj svoj kľúč a model Cerebras. Jedno potvrdenie povoľuje overenie modelu. Plán odošleš osobitne. |
 | Priame použitie u poskytovateľa | Sprievodca zobrazí oficiálny návod a stav podpory úloh v Nexuse. Ak konkrétny spôsob nespracuje zadanie z pracovného priestoru, môžeš účet odložiť alebo zvoliť iného manažéra. |
