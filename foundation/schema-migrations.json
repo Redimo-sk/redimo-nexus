@@ -426,6 +426,23 @@
    "rerunnable": true,
    "rollback": "Retain owner nominations, addressed messages and task identifiers. Restore the consistent snapshot before readmitting previous writers.",
    "requires_fenced_upgrade": true
+  },
+  {
+   "id": "0053",
+   "file": "claude-public-reply.sql",
+   "kind": "expand",
+   "sha256": "fd9614a6011bbd71b9ef81642aa6859bd543455eae8bce154145ae9f6e2b3049",
+   "rerunnable": true,
+   "rollback": "Retain collected replies and pickup readers. Earlier clients ignore agent_reply_public and owner_public_pickup_reply; revoke the EXECUTE grant to withdraw the local reply. The earlier pickup view and procedure return only from the snapshot."
+  },
+  {
+   "id": "0054",
+   "file": "thread-primary.sql",
+   "kind": "contract",
+   "sha256": "b097a98aae5ac995f2d6178a58578797f83ffa08ae158e48dee646b73eab4249",
+   "rerunnable": true,
+   "rollback": "Retain recipient selections and message receipts. The owner_message_bind_primary trigger can refuse inserts of earlier writers; restore the consistent snapshot before readmitting them.",
+   "requires_fenced_upgrade": true
   }
  ]
 }
