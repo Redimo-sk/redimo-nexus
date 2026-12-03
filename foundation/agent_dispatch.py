@@ -133,6 +133,10 @@ class AgentDispatch:
         self.sessions[provider] = session
         return session
 
+    def confirmed_connection(self,provider,mode,method):
+        session = self.sessions.get(provider)
+        return bool(session and session.confirmed_action and (session.mode,session.method)==(mode,method))
+
     def begin_action(self,provider,mode,method,action):
         if action in ("login","connect","disconnect"):
             if action == "disconnect":

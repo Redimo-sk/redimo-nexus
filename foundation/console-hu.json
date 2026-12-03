@@ -22,6 +22,7 @@
   "Otvor konzolu novým tunelom.": "Nyisd meg a konzolt egy új alagúton keresztül.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "A MariaDB nem érhető el. Frissítsd az állapotot, mielőtt újra próbálkozol.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "A művelet sikertelen. Ellenőrizd a kapcsolatot, a fiókot, a modellhez való hozzáférést és a rendelkezésre álló kvótát, majd frissítsd az állapotot.",
+  "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "Az újraindítás után a fiók továbbra is be van jelentkezve a Codexben. A Nexusban való használathoz válassza le a fiókot, majd jelentkezzen be újra a ChatGPT-vel.",
   "Relácia je pripravená.": "A munkamenet készen áll.",
   "Poskytovateľ čaká na pripojenie.": "Várakozás a szolgáltatóhoz való csatlakozásra.",
   "Odpojiť účet": "Fiók leválasztása",

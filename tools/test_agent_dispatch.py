@@ -47,6 +47,7 @@ def client(sock):
     sent=[]
     in_provider=threading.Event()
     finish_provider=threading.Event()
+    read_states=owner_setup.provider_states
     local_ready=[False]
     def collect(provider,mode,**kw):
         generation.append(kw["connection_generation"])
@@ -69,6 +70,7 @@ def client(sock):
         mock(owner_setup,'provider_states',return_value={'codex':'unknown'})
         mock(onboarding,'application',return_value=('Codex',True,['subscription']))
         mock(ob,'ready',side_effect=lambda *_:local_ready[0])
+        mock(onboarding.codex_adapter,'login_state',side_effect=lambda:'ready' if local_ready[0] else 'idle')
         mock(onboarding.codex_adapter,'begin',side_effect=begin)
         mock(onboarding.codex_adapter,'disconnect',side_effect=lambda *_:local_ready.__setitem__(0,False))
         native=mock(onboarding.codex_adapter,'plan',side_effect=plan)
@@ -153,6 +155,17 @@ def client(sock):
         # Fresh process has no claim on a previous credential and invalidates its generation.
         fresh=Onboarding(store);fresh.dispatch.restart()
         assert fresh.roster()['agents'][0]['eligible'] is False
+        personal=dict(provider='codex',mode='subscription',access_method='chatgpt_device')
+        assert fresh.invoke(dict(personal,action='status')) == dict(provider='codex',mode='subscription',
+            ready=False,login_state='reconnect_required',account_verified=True)
+        with patch.object(onboarding.codex_adapter,'ready',return_value=False):
+            assert read_states([slot],fresh.dispatch)=={'codex':'unknown'}
+        assert setup.snapshot()['manager_providers']==['codex']
+        fresh.invoke(dict(personal,action='disconnect'))
+        assert fresh.invoke(dict(personal,action='status'))['login_state']=='idle'
+        fresh.invoke(dict(personal,action='login'))
+        assert fresh.invoke(dict(personal,action='status'))['ready'] is True
+        assert read_states([slot],fresh.dispatch)=={'codex':'ready'}
         with store.cursor() as cur:
             cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'");thread=cur.fetchone()['id']
         store.change(dict(action='message',thread=thread,request_id=str(uuid4()),body='local note'))

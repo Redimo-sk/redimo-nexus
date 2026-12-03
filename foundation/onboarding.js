@@ -89,6 +89,7 @@ function showOnboarding(parent,chat,providerKey) {
     idle:'Poskytovateľ čaká na pripojenie.',
     pending:'Čaká sa na potvrdenie u poskytovateľa.',
     ready:'Relácia je pripravená.',
+    reconnect_required:"Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.",
     failed:'Prihlásenie sa nepodarilo. Môžeš ho skúsiť znova.',
     unverified:'Účet je prihlásený. Oficiálna aplikácia zatiaľ nepotvrdila aktívne predplatné.',
     unknown:'Stav účtu sa zatiaľ nepodarilo overiť.',
@@ -259,7 +260,7 @@ function showOnboarding(parent,chat,providerKey) {
     const actions = document.createElement('div');
     actions.className = 'nx-provider-actions';
     if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
-    if(device && method.guide_sk)vendorText(controls,'p',method,'guide');
+    if(device && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     if (session.ready || session.account_verified) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
     } else if (device) {
@@ -309,7 +310,7 @@ function showOnboarding(parent,chat,providerKey) {
     if(!displayed || displayed.rev!==generation || !panel.isConnected)return;
     const {snapshot,session,selected,rev,state,device}=displayed;
     results.replaceChildren();
-    if (session.ready && !migration) {
+    if (state==='reconnect_required' || (session.ready && !migration)) {
       return;
     } else if (taskView && migration) {
       renderAttempts(snapshot,session,selected,rev);

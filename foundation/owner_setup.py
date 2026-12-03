@@ -20,7 +20,7 @@ class SetupConflict(Exception):
     pass
 
 
-def provider_states(slots):
+def provider_states(slots, dispatch=None):
     states = {}
     for slot in slots:
         name = slot["provider_key"]
@@ -30,6 +30,9 @@ def provider_states(slots):
             try:
                 if name == "codex":
                     login = codex_adapter.login_state()
+                    if login == "ready" and dispatch is not None and not dispatch.confirmed_connection(
+                            name, "subscription", "chatgpt_device"):
+                        login = "unknown"
                     if login == "ready" or codex_adapter.ready("api"):
                         state = "ready"
                     elif login in ("pending", "failed", "unknown"):
@@ -56,8 +59,9 @@ def provider_states(slots):
 
 
 class OwnerSetup:
-    def __init__(self, store):
+    def __init__(self, store, dispatch=None):
         self.store = store
+        self.dispatch = dispatch
 
     def snapshot(self):
         with self.store.cursor() as cur:
@@ -70,7 +74,7 @@ class OwnerSetup:
         target = settings.pop('draft_target')
         members = settings.pop('draft_providers')
         settings['manager_draft'] = {'target': int(target), 'providers': json.loads(members) if members else []} if target else None
-        states = provider_states(slots)
+        states = provider_states(slots,self.dispatch)
         settings.update(provider_states=states,ready_providers=[key for key,state in states.items() if state=='ready'])
         return settings
 

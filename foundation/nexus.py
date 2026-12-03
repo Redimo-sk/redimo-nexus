@@ -129,7 +129,7 @@ def main():
             pass
     db = None if store else open_db(args.data)
     goal = ChatGoal(onboarding) if onboarding else None
-    setup = OwnerSetup(store) if onboarding else None
+    setup = OwnerSetup(store, onboarding.dispatch) if onboarding else None
     notifications = Notifications(store, db, onboarding)
     catalog = design_catalog.Catalog(store,db)
     consent = risk_consent.Consent(SOURCE / 'START.md',store,db)

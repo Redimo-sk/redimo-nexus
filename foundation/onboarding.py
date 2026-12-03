@@ -186,6 +186,8 @@ class Onboarding:
                 return {'provider': name, 'mode': mode, **kimi_native.status(method)}
             if name == 'codex' and mode == 'subscription':
                 lifecycle = codex_adapter.login_state()
+                if lifecycle == 'ready' and not self.dispatch.confirmed_connection(name, mode, method):
+                    return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'reconnect_required', 'account_verified': True}
                 return {'provider': name, 'mode': mode, 'ready': lifecycle == 'ready', 'login_state': lifecycle}
             if mode == 'subscription' and selected['flow'] != 'api_key' and name in SUBSCRIPTION_APPS:
                 return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}

@@ -22,6 +22,7 @@
   "Otvor konzolu novým tunelom.": "Öffnen Sie die Konsole über einen neuen Tunnel.",
   "MariaDB je nedostupná. Obnov stav pred opakovaním.": "MariaDB ist nicht verfügbar. Aktualisieren Sie den Status, bevor Sie es erneut versuchen.",
   "Úkon sa nepodaril. Skontroluj pripojenie, účet, prístup k modelu a dostupný limit. Potom obnov stav.": "Die Aktion ist fehlgeschlagen. Prüfen Sie die Verbindung, das Konto, den Modellzugriff und das verfügbare Kontingent. Aktualisieren Sie anschließend den Status.",
+  "Codex má po reštarte stále prihlásený účet. Ak ho chceš používať v Nexuse, odpoj účet a potom sa znova prihlás cez ChatGPT.": "Codex ist nach dem Neustart weiterhin angemeldet. Um das Konto in Nexus zu verwenden, trennen Sie es und melden Sie sich dann erneut über ChatGPT an.",
   "Relácia je pripravená.": "Sitzung bereit.",
   "Poskytovateľ čaká na pripojenie.": "Verbindung zum Anbieter steht noch aus.",
   "Odpojiť účet": "Kontoverbindung trennen",
