@@ -50,6 +50,7 @@ function showOnboarding(parent,chat,providerKey) {
     modeLabel.hidden=!methods.size;
     mode.value=methods.has(previous)?previous:'';
   }
+  const help = add(panel,'div');
   const controls = add(panel,'div'), results = add(panel,'div');
   const accountStatus=add(panel,'p');accountStatus.setAttribute('role','status');
   let generation = 0;
@@ -199,7 +200,6 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(method.guide_sk)vendorText(controls,'p',method,'guide');
     if(method.command)add(controls,'code',method.command);
-    guideLink(controls,method.guide_url,'Oficiálny návod');
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
   async function refresh(knownSession=null,knownSnapshot=null) {
@@ -207,6 +207,17 @@ function showOnboarding(parent,chat,providerKey) {
     stopWatching();accountStatus.textContent='';
     clearTimeout(installTimer);++installRevision;
     const method=methods.get(choice);
+    const consoleUrl=method?.console_url || slot.console_url;
+    const guideIsConsole=Boolean(method?.guide_url && method.guide_url===consoleUrl);
+    const helpLabel=guideIsConsole && method.flow==='api_key'
+      ? (method.billing==='subscription'?'Návod k členskému plánu':'Návod k API kľúčom')
+      : 'Oficiálny návod';
+    // Keep method help independent of credentials, pending requests and results.
+    if(help.dataset.choice!==choice || help.firstElementChild?.getAttribute('href')!==(method?.guide_url || null)){
+      help.replaceChildren();
+      guideLink(help,method?.guide_url,helpLabel);
+      help.dataset.choice=choice;
+    }
     if(!method?.nexus_mode || !(method.app_installed ?? slot.app_installed) || !slot.modes?.includes(method.nexus_mode)){
       showMethod(method);
       return;
@@ -274,8 +285,7 @@ function showOnboarding(parent,chat,providerKey) {
         watchLogin(rev,selected,'pending',message);
       });
     } else {
-      const link=add(controls,'a','Otvoriť konzolu poskytovateľa');
-      link.href=method.console_url || slot.console_url;link.target='_blank';link.rel='noopener noreferrer';
+      if(!guideIsConsole)guideLink(controls,consoleUrl,'Otvoriť konzolu poskytovateľa');
       const key=field(controls,'API kľúč','credential');key.type='password';key.autocomplete='off';
       const model=field(controls,'Presné ID modelu dostupného v účte','model');
       if(method.model_example)model.placeholder=method.model_example;

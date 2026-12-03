@@ -71,14 +71,28 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
     const provider=page.locator('select[name=manager_provider]');
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
+    async function checkHelp(method){
+      const label=method.id.startsWith('qwen_cloud_')
+        ? (method.billing==='subscription'?'Návod k členskému plánu':'Návod k API kľúčom')
+        : 'Oficiálny návod';
+      const link=account.getByRole('link',{name:label,exact:true});
+      await link.waitFor();
+      assert.equal(await link.getAttribute('href'),method.guide_url);
+      assert.equal(await link.getAttribute('target'),'_blank');
+      assert.deepEqual(new Set((await link.getAttribute('rel')).split(/\s+/)),new Set(['noopener','noreferrer']));
+      assert.equal(await account.locator('a').evaluateAll((links,url)=>links.filter(a=>a.href===url).length,method.guide_url),1);
+      if(method.id.startsWith('qwen_cloud_'))assert.equal(await account.getByRole('link',{name:'Otvoriť konzolu poskytovateľa'}).count(),0);
+    }
     if(deviceFlow){
       await page.locator('#risk-accept').click();
       await provider.selectOption('codex');
       await mode.selectOption({label:'Účet ChatGPT'});
       const login=account.getByRole('button',{name:'Prihlásiť cez ChatGPT',exact:true});
+      const method=catalogue.codex.methods.find(m=>m.id==='chatgpt_device');
       for(const end of ['failed','expired','ready']){
         await login.click();
         await account.getByRole('link',{name:'Otvoriť prihlásenie'}).waitFor();
+        await checkHelp(method);
         if(end==='ready'){
           outage=true;
           await page.reload();await provider.waitFor();
@@ -86,13 +100,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
           assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');
           // No manual refresh, focus event or second login to trigger recovery.
           await account.getByText('Overovanie prihlásenia bude pokračovať po obnovení spojenia.',{exact:true}).waitFor({timeout:8000});
+          await checkHelp(method);
           outage=false;
         }
         loginState=end;
         await account.locator('[data-login-state="'+end+'"]').waitFor({timeout:13000});
         assert.equal(await provider.inputValue(),'codex');
         assert.equal(await mode.locator('option:checked').innerText(),'Účet ChatGPT');
-        assert.equal(counts.confirmed,0);
+        assert.equal(counts.confirmed,0);await checkHelp(method);
       }
       await page.getByRole('button',{name:'Potvrdiť manažéra'}).click();
       await page.getByRole('heading',{name:'Uzly mozgu'}).waitFor();
@@ -141,9 +156,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
           assert(!m.command);
           assert(!/API má vlastnú fakturáciu/.test(await account.innerText()));
         }
+        await checkHelp(m);
       }
       assert(await mode.evaluate(el=>{const box=el.getBoundingClientRect();return box.left>=0 && box.right<=innerWidth+1;}));
     }
+    await provider.selectOption('qwen');
+    const docMethod=installed?'qwen_cloud_intl_token':'qwen_cloud_cn_standard';
+    const docLabel=installed?'Návod k členskému plánu':'Návod k API kľúčom';
+    await mode.selectOption(docMethod);
     const languages=JSON.parse(await fs.readFile(path.join(root,'console-locales.json'),'utf8'));
     for(const lang of [...languages.filter(code=>code!=='sk'),'sk']){
       await page.locator('redimo-page-language a[data-page-language="'+lang+'"]').evaluate(link=>link.click());
@@ -152,6 +172,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false){
       const sk='Pripojenie manažéra k Nexusu';
       const expected=lang==='sk'?sk:JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'))[sk];
       assert.equal(await mode.locator('optgroup').first().getAttribute('label'),expected);
+      const docName=lang==='sk'?docLabel:JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'))[docLabel];
+      await account.getByRole('link',{name:docName,exact:true}).waitFor();
       if(lang==='ar')assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
     }
     assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
