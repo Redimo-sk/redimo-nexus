@@ -47,6 +47,10 @@ if [[ $2 = historical ]]; then
     # The topic catalogue references the handbook, which did not yet exist.
     sed -i -e '/^db < manager-bootstrap[.]sql$/d' -e '/^db < start-knowledge[.]sql$/d' "$D/pkg/init-owner-db.sh"
 fi
+if [[ $2 = task-book-upgrade ]]; then
+    # An installation from before the task book: m3 tables only.
+    sed -i -e '/^db < task-book[.]sql$/d' "$D/pkg/init-owner-db.sh"
+fi
 (cd "$D/pkg"; sha256sum *.sql *.sh > SHA256SUMS)
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
@@ -55,6 +59,10 @@ db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
 if [[ $2 = m3 ]]; then
     python3 -B tools/test_m3_shadow.py "$B" "$D/db.sock"
+    exit 0
+fi
+if [[ $2 = task-book || $2 = task-book-upgrade ]]; then
+    python3 -B tools/test_task_book.py "$B" "$D/db.sock" "$2"
     exit 0
 fi
 if [[ $2 = cold-recovery ]]; then
