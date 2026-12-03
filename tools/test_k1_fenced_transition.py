@@ -45,7 +45,19 @@ def main(prefix, socket, phase):
         migrations.record(db, unit, "running", release, started)
         db.apply_file(FOUNDATION / unit["file"])
         migrations.record(db, unit, "applied", release, started, time.time())
-        assert migrations.apply(db, release=release) == ["0034"]
+        # Unit 0034 is a contract unit as well: refused while unfenced, then recorded the same way.
+        try:
+            migrations.apply(db, release=release)
+        except migrations.Refused as error:
+            assert "unit 0034 requires a separately approved fenced upgrade" in str(error)
+        else:
+            raise AssertionError("Unit 0034 must be fenced as well")
+        unit = units[33]
+        assert unit["id"] == "0034" and unit["requires_fenced_upgrade"]
+        started = time.time()
+        migrations.record(db, unit, "running", release, started)
+        db.apply_file(FOUNDATION / unit["file"])
+        migrations.record(db, unit, "applied", release, started, time.time())
         for unit in units[-2:]:
             db.apply_file(FOUNDATION / unit["file"])
     assert migrations.apply(db, release=release) == []
