@@ -17,14 +17,14 @@ const origin='https://nexus.invalid';
 const text='Syntetický odsek na overenie posúvania boxu. '.repeat(18)+'Koniec.';
 const topics=Array.from({length:12},(_,i)=>({title:'Kapitola '+(i+1),guidance:text,kind:'rule',topic_revision:1}));
 const message=Array.from({length:30},(_,i)=>({id:i+1,thread:37,body:'Skúšobná správa '+(i+1),created_at:'2026-02-01 09:00:00',attachments:[]}));
-// Enough menu entries to overflow the menu box at every tested size.
-const kinds=Array.from({length:40},(_,i)=>'Syntetický druh '+(i+1));
+// Enough records to overflow the menu box (level 3 lists the conversations) at every tested size.
+const chats=Array.from({length:40},(_,i)=>({id:100+i,kind:'chat',name:'Syntetický rozhovor '+(i+1),detail:'Vlákno.',recipients:[]}));
 const recipients=Array.from({length:24},(_,i)=>({provider_key:'synthetic-'+(i+1),display_name:'Syntetický adresát '+(i+1)}));
 const data={
  '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
  '/state':{mode:'owner-mariadb',first:37,onboarding:true,
-   kind:[{code:'chat',label:'Rozhovory'},...kinds.map((label,i)=>({code:'k'+i,label}))],
-   item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients}],l0_providers:[],message,link:[],subscription:[]},
+   kind:[{code:'chat',label:'Rozhovory'}],
+   item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients},...chats],l0_providers:[],message,link:[],subscription:[]},
  '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
  '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
  '/handbook':{topics},'/onboarding':{guide_revision:1,guide:['Príručka manažéra',...Array(6).fill(text)].join('\n\n'),attempts:[]},
@@ -35,7 +35,8 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json
 const themes=[['svetly','light','light'],['tmavy','dark','light'],['systemovy',null,'dark'],['kontrast','hc','light']];
 const widths=[1440,1024,900,899,390];
 const height=820;
-// Extra runs: a second menu level of 48 px (A2) and Windows high contrast (forced colors).
+// Every run has the real second menu level (A2), so --nx-level2-h is never zero. Extra runs make
+// that band 48 px taller and use Windows high contrast (forced colors).
 const extra=[
   {theme:themes[0],width:1440,level2:48},{theme:themes[0],width:899,level2:48},{theme:themes[0],width:390,level2:48},
   {theme:themes[0],width:1440,forced:true},{theme:themes[0],width:390,forced:true}
@@ -57,6 +58,9 @@ function measure(selector){
     scrollHeight:doc.scrollHeight,innerHeight,innerWidth,
     docScrollWidth:doc.scrollWidth,docClientWidth:doc.clientWidth,
     footerTop:footer.top,
+    bandBottom:document.querySelector('#nx-level2')?.getBoundingClientRect().bottom ?? 0,
+    bandHeight:document.querySelector('#nx-level2')?.getBoundingClientRect().height ?? 0,
+    level2Var:getComputedStyle(document.documentElement).getPropertyValue('--nx-level2-h').trim(),
     boxes:boxes.map(b=>{
       const r=b.getBoundingClientRect(),s=getComputedStyle(b);
       return {name:b.className||b.tagName,left:r.left,right:r.right,top:r.top,bottom:r.bottom,
@@ -135,11 +139,11 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       document.querySelector('main[data-nx-box]') && document.querySelector('#nx-logout:not([hidden])') &&
       document.documentElement.style.getPropertyValue('--nx-footer-h') && document.fonts.status==='loaded');
     if(level2){
-      // The second menu level (A2) sits between the header and the boxes and sets --nx-level2-h.
-      await page.evaluate(h=>{
-        const bar=document.createElement('div');bar.className='nx-level2-probe';bar.style.blockSize=h+'px';bar.style.flex='none';
-        document.querySelector('.nx-scroll').prepend(bar);document.body.style.setProperty('--nx-level2-h',h+'px');
-      },level2);
+      // The second menu level grows by 48 px; its measured height (--nx-level2-h) follows and the boxes shrink.
+      const before=await page.evaluate(()=>document.querySelector('#nx-level2').getBoundingClientRect().height);
+      await page.evaluate(h=>{document.querySelector('#nx-level2').style.paddingBottom=h+'px';},level2);
+      await until(page,h=>getComputedStyle(document.documentElement).getPropertyValue('--nx-level2-h').trim()===h+'px',
+        Math.ceil(before+level2),'--nx-level2-h does not follow the taller band');
     }
     // A long synthetic recipient list, opened in the composer, makes the conversation box
     // itself (not only its history) overflow. Moving focus elsewhere closes the list again.
@@ -152,13 +156,14 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     const tipOpacity=(v,what)=>until(page,o=>getComputedStyle(document.querySelector('.nx-logout-tip')).opacity===o,v,what);
     const narrow=width<900;
     const checkLayout=async(s,want)=>{
+      check(s.bandHeight>0 && s.level2Var===Math.ceil(s.bandHeight)+'px',`${want}: --nx-level2-h ${s.level2Var} for a band of ${s.bandHeight}px`);
       check(s.scrollHeight<=s.innerHeight,`${want}: page scrolls (${s.scrollHeight} > ${s.innerHeight})`);
       check(s.docScrollWidth<=s.docClientWidth,`${want}: page overflows horizontally (${s.docScrollWidth} > ${s.docClientWidth})`);
       for(const b of s.boxes.filter(b=>b.visible)){
         check(['auto','scroll'].includes(b.overflowY),`${b.name} overflow-y is ${b.overflowY}`);
         check(b.bottom<=s.footerTop+.5,`${b.name} bottom ${b.bottom} below footer ${s.footerTop}`);
         check(b.scrollWidth<=b.clientWidth,`${b.name} overflows horizontally (${b.scrollWidth} > ${b.clientWidth})`);
-        if(level2)check(b.top>=level2,`${b.name} starts at ${b.top}, inside the second menu level`);
+        check(b.top>=s.bandBottom-.5,`${b.name} starts at ${b.top}, inside the second menu level (ends ${s.bandBottom})`);
       }
       check(Math.min(...s.boxes.filter(b=>b.visible).map(b=>b.left))<=12,`${want}: first box starts far from the edge`);
       check(s.innerWidth-Math.max(...s.boxes.filter(b=>b.visible).map(b=>b.right))<=12,`${want}: last box ends far from the right edge`);
@@ -321,11 +326,13 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       await until(page,()=>document.querySelector('main').dataset.nxBox==='chat',null,'keyboard: Prejsť na rozhovor did not show the conversation');
       await focusOk('Prejsť na rozhovor');
       await pressOn(page.locator('.nx-box-switch button[data-nx-box="nav"]'));
-      await pressOn(page.locator('#nav').getByRole('button',{name:'Rozhovory',exact:true}));
+      await pressOn(page.locator('#nav').getByRole('link',{name:'Syntetický rozhovor 3',exact:true}));
       await until(page,()=>document.querySelector('main').dataset.nxBox==='context',null,'keyboard: menu entry did not show the context box');
       await focusOk('menu entry');
       await pressOn(page.locator('.nx-box-switch button[data-nx-box="nav"]'));
-      await page.locator('#search').focus();await page.keyboard.type('Prvý');await page.keyboard.press('Enter');
+      await page.locator('#search').focus();await page.keyboard.type('Prvý');
+      await until(page,()=>document.querySelectorAll('#nav a[data-nx-record]').length===1,null,'search does not filter the menu records');
+      await page.keyboard.press('Enter');
       await until(page,()=>document.querySelector('main').dataset.nxBox==='context',null,'keyboard: search Enter did not show the context box');
       await focusOk('search Enter');
       await shot(page,`a1-${themeName}-${width}-fokus.png`);

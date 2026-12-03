@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 const pane = document.querySelector('#content'), statusBox = document.querySelector('#status');
+// A fragment that starts with "/" is a menu address (#/nexus/...); any other fragment carries
+// an access ticket or session and is removed from the address bar at once.
 const fragment=location.hash.slice(1);
+const menuFragment=fragment.startsWith('/') ? fragment : '';
+const credential=menuFragment ? '' : fragment;
 let token=sessionStorage.getItem('access') || '';
-const resumeThread=fragment ? null : history.state?.managerThread;
-history.replaceState(null, '', '/');
+const resumeThread=credential ? null : history.state?.managerThread;
+history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
 let db;
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
@@ -76,7 +80,7 @@ function formFor(action,extra,label) {
   return [form,()=>add(form,'button',label)];
 }
 function title(text){
-  if(history.state?.managerThread)history.replaceState(null,'','/');
+  if(history.state?.managerThread)history.replaceState(null,'');
   delete pane.dataset.itemId;
   pane.replaceChildren();
   queueMicrotask(()=>document.dispatchEvent(new Event('nexus:navigated')));
@@ -88,7 +92,7 @@ function itemLink(item){
 }
 function list(kind){
   title(db.kind.find(k=>k.code===kind).label);
-  const items=db.item.filter(x=>x.kind===kind || (kind==='project' && x.project));
+  const items=kindItems(kind);
   if(db.mode==='owner-mariadb' && kind==='project'){
     const summary=add(pane,'p');
     request('/vector-documents',{op:'summary'}).then(v=>{summary.textContent='Schválené zdroje pre lokálne vyhľadávanie: '+v.approved;}).catch(()=>{summary.textContent='Počet schválených zdrojov je nedostupný.';});
@@ -99,8 +103,9 @@ function list(kind){
       if(section.isConnected)projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
     }).catch(()=>{section.textContent='Import projektov sa nepodarilo otvoriť.';});
   }
-  for(const item of items)itemLink(item);
-  if(!items.length)add(pane,'p','Zatiaľ bez záznamov.');
+  // The records themselves are level 3 of the menu, in the left box; this box keeps import and the form.
+  if(menuGroups && route)paintMenu();
+  add(pane,'p',items.length ? 'Záznam otvoríš v zozname vľavo.' : 'Zatiaľ bez záznamov.');
   if(kind==='subscription') {
     addStudioHeading(pane,'h2','Kalendár platieb');
     for(const s of [...db.subscription].sort((a,b)=>a.due.localeCompare(b.due))) {
@@ -170,7 +175,7 @@ function openItem(id){
   const item=db.item.find(x=>x.id===id);
   const heading=title(item.name), detail=add(pane,'p',item.detail);
   pane.dataset.itemId=String(id);
-  if(item.archived===false)history.replaceState({managerThread:id},'','/');
+  routeItem(item);
   if(id!==db.first){heading.dataset.userContent='';detail.dataset.userContent='';}
   const targets=new Set(db.link.filter(l=>l.a===id||l.b===id).map(l=>l.a===id?l.b:l.a));
   if(item.parent)targets.add(item.parent);
@@ -226,54 +231,28 @@ function workspaceBoxes(){
   }
   workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
   document.querySelector('#nav').addEventListener('click',event=>{
-    if(event.target.closest('button')){preferredBox='context';showBox();}
+    if(event.target.closest('a,button')){preferredBox='context';showBox();}
   });
+  // Enter in the record search opens the first record it left in the menu (level 3).
   document.querySelector('#search').addEventListener('keydown',event=>{
-    if(event.key==='Enter'){preferredBox='context';showBox();}
+    const first=event.key==='Enter' && document.querySelector('#nav a[data-nx-record]');
+    if(first){event.preventDefault();first.click();}
   });
   // The conversation shortcut inside the context box opens the conversation box first.
   document.addEventListener('click',event=>{
     if(event.target instanceof Element && event.target.closest('.first-jump')){preferredBox='chat';showBox();}
   },true);
   document.addEventListener('nexus:navigated',showBox);
+  const level2=window.NexusMenu?.buildLevel2();
+  if(level2)level2.hidden=false;
   const root=document.documentElement;
-  // Sign-out label (WCAG 1.4.13): Escape dismisses it without moving focus; it stays
-  // dismissed until the pointer and focus have left and the control is reached again.
-  const logoutItem=document.querySelector('.rd-header__toolbar-item--logout');
-  const logoutButton=document.querySelector('#nx-logout');
-  if(logoutItem && logoutButton){
-    // A dismissed label takes no pointer input, so hover cannot tell whether the pointer left.
-    // Track the pointer position instead: the dismissal ends only once the pointer is outside
-    // the icon and the label area (with its bridge) and focus has left the button.
-    const logoutTip=logoutItem.querySelector('.nx-logout-tip');
-    let pointer=null;
-    const within=(r,x,y)=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom;
-    const pointed=()=>{
-      if(!pointer)return false;
-      const t=logoutTip ? logoutTip.getBoundingClientRect() : null;
-      return within(logoutItem.getBoundingClientRect(),pointer.x,pointer.y) ||
-        (!!t && t.width>0 && within({left:t.left,right:t.right,top:t.top-8,bottom:t.bottom},pointer.x,pointer.y));
-    };
-    const restore=()=>{
-      if('tipDismissed' in logoutItem.dataset && document.activeElement!==logoutButton && !pointed())
-        delete logoutItem.dataset.tipDismissed;
-    };
-    document.addEventListener('pointermove',event=>{pointer={x:event.clientX,y:event.clientY};restore();},{passive:true});
-    document.addEventListener('pointerout',event=>{if(!event.relatedTarget){pointer=null;restore();}},{passive:true});
-    // During blur the button is no longer document.activeElement, so restore can run at once.
-    logoutButton.addEventListener('blur',restore);
-    // Capture phase: an open composer panel stops Escape from bubbling, the label must still close.
-    document.addEventListener('keydown',event=>{
-      if(event.key==='Escape' && (logoutItem.matches(':hover') || logoutButton.matches(':focus-visible')))
-        logoutItem.dataset.tipDismissed='';
-    },true);
-  }
+  const measured=[['--nx-header-h',document.querySelector('header.rd-header')],['--nx-level2-h',level2],['--nx-footer-h',document.querySelector('footer.rd-footer')]];
   const measure=()=>{
-    for(const [name,node] of [['--nx-header-h',document.querySelector('header.rd-header')],['--nx-footer-h',document.querySelector('footer.rd-footer')]])
+    for(const [name,node] of measured)
       if(node)root.style.setProperty(name,Math.ceil(node.getBoundingClientRect().height)+'px');
   };
-  new ResizeObserver(measure).observe(document.querySelector('header.rd-header'));
-  new ResizeObserver(measure).observe(document.querySelector('footer.rd-footer'));
+  // The border box: a change of padding or border (not only of content) changes the room for the boxes.
+  for(const [,node] of measured)if(node)new ResizeObserver(measure).observe(node,{box:'border-box'});
   measure();showBox();
 }
 // Element that received focus when a switch hid the focused control; when a later render
@@ -283,6 +262,7 @@ function showBox(){
   const chat=Boolean(pane.querySelector('.first-conversation'));
   const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
   workspaceMain.dataset.nxBox=shown;
+  if(shown==='nav')revealMenuCurrent();
   for(const choice of boxSwitch.querySelectorAll('button')){
     choice.setAttribute('aria-pressed',String(choice.dataset.nxBox===shown));
     if(choice.dataset.nxBox==='chat')choice.hidden=!chat;
@@ -474,12 +454,12 @@ pairForm.addEventListener('submit',async event=>{
   finally{checkingPair=false;pairForm.querySelector('button').disabled=false;if(!pairScreen.hidden && !pairForm.hidden){pairProof.focus();devicePair.show(true,!verifyingAccess());}}
 });
 async function start(){
-  if(verifyingAccess() && !fragment){await showBrowserPair();return;}
-  if(fragment.startsWith('ticket=')){
-    const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':fragment.slice(7)}});
+  if(verifyingAccess() && !credential){await showBrowserPair();return;}
+  if(credential.startsWith('ticket=')){
+    const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':credential.slice(7)}});
     if(!response.ok && !token){await showBrowserPair(true);return;}
     if(response.ok){token=(await response.json()).session;sessionStorage.removeItem('nx-browser-session');}
-  } else if(/^[A-Za-z0-9_-]{43}$/.test(fragment)){token=fragment;sessionStorage.removeItem('nx-browser-session');}
+  } else if(/^[A-Za-z0-9_-]{43}$/.test(credential)){token=credential;sessionStorage.removeItem('nx-browser-session');}
   if(!token){await showBrowserPair();return;}
   sessionStorage.setItem('access',token);
   await verifyRisk();
@@ -502,43 +482,247 @@ async function showAgentReadiness(container) {
     }
   }
 }
+async function openOverview(){
+  const {overview}=await import('/owner-overview.js');
+  overview({pane,title,add,button,request});
+}
+async function openOrganization(){
+  title('Organizácia');
+  const panel=add(pane,'section');
+  try{
+    const {showOrganization}=await import('/organization-register.js');
+    if(panel.isConnected)await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
+      try{
+        const latest=await request('/state');
+        if(!panel.isConnected)return;
+        if(!latest.item.some(item=>item.id===id))throw Error();
+        db=latest;openItem(id);
+      }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
+    }});
+  }catch{if(panel.isConnected)add(panel,'p','Register sa nepodarilo načítať.');}
+}
+function openAgents(){
+  title('Agenti');
+  showAgentReadiness(add(pane,'div'));
+}
+async function openDesignCatalog(){
+  try {
+    const {showCatalog}=await import('/design-catalog.js');
+    await showCatalog({pane,title,add,addStudioHeading,request});
+  } catch {statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
+}
+// A public guide page: the link opens it inside the workspace (workspace-guide.js).
+function openGuide(label,about,href,action){
+  title(label);
+  add(pane,'p',about);
+  const link=add(add(pane,'p'),'a',action);
+  link.href=href;
+}
+function openDeviceAccess(){
+  title('Prístup z tohto zariadenia');
+  const section=add(pane,'section');
+  if(typeof showBootstrapAccess!=='function'){add(section,'p','Stav prístupu sa nepodarilo overiť.');return;}
+  void showBootstrapAccess(section,{heading:false,report:text=>{statusBox.textContent=text;},
+    missing:()=>{section.hidden=false;section.replaceChildren();add(section,'p','Prvotné prihlásenie heslom sa na tomto serveri nepoužíva.');}});
+}
+
+// Menu levels 2 and 3. Level 2 is the fixed band of NexusMenu.level2; level 3 is the left box:
+// the records of the open level-2 item (conversations, tasks, projects and other kinds of kindPlace)
+// and its entries that are not a kind of record (Prehľad ekosystému, Agenti, Inštalácia ...).
+// With several kinds each is a group heading with its records under it; a heading is not a
+// further level: nothing expands. Each entry and record has its own address:
+//   #/nexus/<level 2>            the only entry of a level-2 item, or its first entry
+//   #/nexus/<level 2>/<entry>    an entry; for a kind, its import and "Pridať záznam" form
+//   #/nexus/<level 2>/<id>       a record of a kind listed there
+// #/ (Domov) opens Prehľad and #/nexus the start of the workspace. The earlier start without an
+// address (the first or last open conversation) stays the landing page.
+const kindPlace={chat:['rozhovory','rozhovory','message'],task:['rozhovory','ulohy','listclock'],
+  project:['projekty','projekty','folder'],org:['organizacia','organizacia','users'],agent:['organizacia','agenti','user'],
+  device:['zariadenia','zariadenia','monitor'],subscription:['limity','predplatne','wallet'],limit:['limity','limity','sliders'],
+  ops:['prevadzka','prevadzka','gear']};
+const menuLevel2=window.NexusMenu?.level2 || [];
+let menuGroups=null,route=null,pushRoute=true,paintedKey=null,paintedDb=null,menuQuery='',routing=false;
+function buildMenuGroups(){
+  const owner=db.mode==='owner-mariadb';
+  const groups=Object.fromEntries(menuLevel2.map(item=>[item.slug,[]]));
+  const place=(l2,entry)=>{
+    let slug=entry.slug.toLowerCase().replace(/[^a-z0-9-]/g,'') || 'zoznam',n=1;
+    if(/^\d+$/.test(slug))slug='k'+slug;
+    const base=slug;
+    while(groups[l2].some(other=>other.slug===slug))slug=base+'-'+(++n);
+    groups[l2].push({...entry,slug});
+  };
+  if(owner)place('prehlad',{slug:'ekosystem',label:'Prehľad ekosystému',icon:'home',open:openOverview});
+  if(owner){
+    place('organizacia',{slug:'organizacia',label:'Organizácia',icon:'users',open:openOrganization});
+    place('organizacia',{slug:'agenti',label:'Agenti',icon:'user',open:openAgents});
+  }
+  place('zariadenia',{slug:'kluce',label:'Kľúče a párovanie',icon:'userkey',open:()=>openGuide('Kľúče a párovanie',
+    'Vlastný kľúč notebooku a jeho spárovanie s Nexusom.','/KLUCE.html','Otvoriť príručku')});
+  place('zariadenia',{slug:'pristup',label:'Prístup z tohto zariadenia',icon:'shield',open:openDeviceAccess});
+  if(owner)place('limity',{slug:'kalendar',label:'Kalendár platieb',icon:'listclock',open:()=>openCalendar()});
+  place('prevadzka',{slug:'instalacia',label:'Inštalácia',icon:'document',open:()=>openGuide('Inštalácia',
+    'Postup inštalácie Nexusu na PC, notebook alebo virtuálny server.','/START.html','Otvoriť príručku')});
+  place('prevadzka',{slug:'katalog',label:'Dizajnový katalóg',icon:'sunmoon',open:openDesignCatalog});
+  place('prevadzka',{slug:'zdroj',label:'Zdroj tejto verzie',icon:'branch',open:()=>openGuide('Zdroj tejto verzie',
+    'Zdrojové súbory a kontrolné súčty tejto verzie.','/source','Otvoriť zdroj tejto verzie')});
+  for(const k of db.kind){
+    const [l2,slug,icon]=kindPlace[k.code] || ['prehlad',String(k.code),'document'];
+    if(groups[l2])place(l2,{slug,label:k.label,icon,kind:k.code,open:()=>list(k.code)});
+  }
+  return groups;
+}
+function entryFor(l2,item){
+  return menuGroups[l2]?.find(entry=>entry.kind===item.kind || (entry.kind==='project' && item.project));
+}
+function itemHome(item){
+  if(item.project && entryFor('projekty',item))return 'projekty';
+  return menuLevel2.map(l=>l.slug).find(l2=>entryFor(l2,item)) || 'rozhovory';
+}
+function landingRoute(){
+  const id=db.item.find(i=>i.id===resumeThread && i.archived===false)?.id ?? db.first ?? 2;
+  const item=db.item.find(i=>i.id===id);
+  return item ? {l2:itemHome(item),id} : {l2:'prehlad'};
+}
+function parseRoute(hash){
+  if(!hash.startsWith('#/'))return null;
+  let parts;
+  try{parts=hash.slice(2).split('/').filter(Boolean).map(decodeURIComponent);}catch{return null;}
+  if(!parts.length)return {l2:'prehlad'};
+  if(parts[0]!=='nexus' || parts.length<2 || !Object.hasOwn(menuGroups,parts[1]))return null;
+  const [,l2,part]=parts;
+  if(part===undefined)return {l2};
+  if(/^\d+$/.test(part)){
+    const item=db.item.find(i=>i.id===Number(part));
+    return item ? {l2:entryFor(l2,item) ? l2 : itemHome(item),id:item.id} : {l2};
+  }
+  return menuGroups[l2].some(entry=>entry.slug===part) ? {l2,l3:part} : {l2};
+}
+function resolveRoute(next){
+  const group=menuGroups[next.l2];
+  if(next.id!=null){
+    const item=db.item.find(i=>i.id===next.id);
+    return {l2:next.l2,id:next.id,l3:item && entryFor(next.l2,item)?.slug};
+  }
+  return {l2:next.l2,l3:group.some(entry=>entry.slug===next.l3) ? next.l3 : group[0]?.slug};
+}
+function routeHash(r){
+  const base='#/nexus/'+r.l2,group=menuGroups[r.l2];
+  if(r.id!=null)return base+'/'+r.id;
+  if(!r.l3 || (group.length===1 && group[0].slug===r.l3))return base;
+  return base+'/'+encodeURIComponent(r.l3);
+}
+function commitRoute(next,state=null){
+  route=next;paintMenu();
+  const hash=routeHash(next);
+  if(pushRoute && location.hash!==hash)history.pushState(state,'',hash);
+  else history.replaceState(state,'',hash);
+}
+// openItem records where the record belongs: the open level-2 item if it lists the record, else its home.
+function routeItem(item){
+  if(!menuGroups)return;
+  const l2=route && entryFor(route.l2,item) ? route.l2 : itemHome(item);
+  commitRoute({l2,id:item.id,l3:entryFor(l2,item)?.slug},item.archived===false ? {managerThread:item.id} : null);
+}
+// Opens a route that came from the address (first load, link, Back or Forward): the address is replaced, not added.
+function go(next){
+  next=resolveRoute(next);
+  pushRoute=false;
+  try{
+    if(next.id!=null){route=next;openItem(next.id);return;}
+    commitRoute(next);
+    const entry=menuGroups[next.l2].find(e=>e.slug===next.l3);
+    if(entry)entry.open();
+    else{title(menuLevel2.find(l=>l.slug===next.l2).label);add(pane,'p','Zatiaľ bez obsahu.');}
+  }finally{pushRoute=true;}
+}
+function kindItems(kind){return db.item.filter(x=>x.kind===kind || (kind==='project' && x.project));}
+function menuLink(list,href,slug,icon,label){
+  const link=add(add(list,'li'),'a');
+  link.href=href;link.dataset.nxLevel3=slug;
+  if(window.NexusMenu)link.append(NexusMenu.icon(icon));
+  add(link,'span',label);
+  return link;
+}
+function newList(parent){const list=document.createElement('ul');list.setAttribute('role','list');parent?.append(list);return list;}
+// Level 3 in the left box. It is rebuilt only when the level-2 item, the search or the data change,
+// so a link that has focus keeps it; a rebuilt list returns focus to the same entry or record.
+function paintMenu(){
+  if(!route)return;
+  window.NexusMenu?.paintLevel2(route.l2);
+  const nav=document.querySelector('#nav');
+  const key=route.l2+'\n'+menuQuery;
+  if(paintedKey!==key || paintedDb!==db){
+    const active=nav.contains(document.activeElement) ? document.activeElement : null;
+    paintedKey=key;paintedDb=db;
+    nav.setAttribute('aria-label',menuLevel2.find(l=>l.slug===route.l2).label);
+    const entries=menuGroups[route.l2],kinds=entries.filter(e=>e.kind),plain=entries.filter(e=>!e.kind);
+    const parts=[];
+    if(plain.length){
+      const list=newList();
+      for(const entry of plain)menuLink(list,routeHash({l2:route.l2,l3:entry.slug}),entry.slug,entry.icon,entry.label);
+      parts.push(list);
+    }
+    for(const entry of kinds){
+      const group=document.createElement('section');group.className='nx-level3-group';
+      // The heading names the group and opens its import and form; the records follow it.
+      const heading=add(group,'h2');
+      const open=add(heading,'a',entry.label);
+      open.href=routeHash({l2:route.l2,l3:entry.slug});open.dataset.nxLevel3=entry.slug;
+      const all=kindItems(entry.kind);
+      const shown=menuQuery ? all.filter(i=>(i.name+' '+(i.detail||'')).toLocaleLowerCase().includes(menuQuery)) : all;
+      const list=newList(group);
+      for(const item of shown){
+        const link=menuLink(list,'#/nexus/'+route.l2+'/'+item.id,entry.slug,entry.icon,item.name);
+        link.dataset.nxRecord=String(item.id);
+        if(item.id!==db.first)link.lastChild.dataset.userContent='';
+      }
+      if(!shown.length)add(add(list,'li'),'p',all.length ? 'Hľadaniu nezodpovedá žiadny záznam.' : 'Zatiaľ bez záznamov.');
+      parts.push(group);
+    }
+    if(!parts.length){const list=newList();add(add(list,'li'),'p','Zatiaľ bez obsahu.');parts.push(list);}
+    nav.replaceChildren(...parts);
+    if(active && !active.isConnected){
+      const same=[...nav.querySelectorAll('a[data-nx-level3]')].find(a=>a.dataset.nxLevel3===active.dataset.nxLevel3 && a.dataset.nxRecord===active.dataset.nxRecord);
+      (same || nav.querySelector('a') || document.querySelector('#search')).focus();
+    }
+  }
+  for(const link of nav.querySelectorAll('a[data-nx-level3]')){
+    const on=link.dataset.nxLevel3===route.l3 && (route.id!=null ? link.dataset.nxRecord===String(route.id) : !link.dataset.nxRecord);
+    if(on)link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  revealMenuCurrent();
+}
+// A long list scrolls in the left box only; the open entry or record is brought into its view
+// (also when the one-box layout shows the menu again).
+function revealMenuCurrent(){
+  const box=workspaceMain.querySelector(':scope > .sidebar'),current=box?.querySelector('#nav a[aria-current]');
+  if(!current || !box.checkVisibility())return;
+  const r=current.getBoundingClientRect(),b=box.getBoundingClientRect();
+  if(r.top<b.top)box.scrollTop-=b.top-r.top+8;
+  else if(r.bottom>b.bottom)box.scrollTop+=r.bottom-b.bottom+8;
+}
+// A menu link to the address already open reloads its content (the browser fires no hashchange).
+document.addEventListener('click',event=>{
+  const link=event.target instanceof Element && event.target.closest('#nav a[href^="#/"], #nx-level2 a, .nx-level1 a');
+  if(!link || !menuGroups || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+  const level2=link.dataset.nxLevel2;
+  // Below 900 px a level-2 item with records or several entries shows its list (level 3) first.
+  if(level2 && Object.hasOwn(menuGroups,level2))
+    preferredBox=menuGroups[level2].length>1 || menuGroups[level2].some(e=>e.kind) ? 'nav' : 'context';
+  if(link.getAttribute('href')!==location.hash)return;
+  event.preventDefault();
+  go(parseRoute(location.hash) || landingRoute());
+});
 async function openWorkspace(){
   db=await request('/state');
   workspaceBoxes();
-  for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
-  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Kalendár platieb',()=>openCalendar());
-  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Organizácia',async()=>{
-    title('Organizácia');
-    const panel=add(pane,'section');
-    try{
-      const {showOrganization}=await import('/organization-register.js');
-      if(panel.isConnected)await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
-        try{
-          const latest=await request('/state');
-          if(!panel.isConnected)return;
-          if(!latest.item.some(item=>item.id===id))throw Error();
-          db=latest;openItem(id);
-        }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
-      }});
-    }catch{if(panel.isConnected)add(panel,'p','Register sa nepodarilo načítať.');}
-  });
-  if(db.mode==='owner-mariadb')button(document.querySelector('#nav'),'Prehľad ekosystému',async()=>{
-    const {overview}=await import('/owner-overview.js');
-    overview({pane,title,add,button,request});
-  });
-  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Agenti',()=>{
-    title('Agenti');
-    showAgentReadiness(add(pane,'div'));
-  });
-  button(document.querySelector('#nav'),'Dizajnový katalóg',async()=>{
-    try {
-      const {showCatalog}=await import('/design-catalog.js');
-      await showCatalog({pane,title,add,addStudioHeading,request});
-    } catch {statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
-  });
+  menuGroups=buildMenuGroups();paintedKey=null;
+  // The record search filters the records listed in the left box (level 3).
   document.querySelector('#search').oninput=e=>{
-    title('Výsledky hľadania');const q=e.target.value.toLocaleLowerCase();
-    for(const i of db.item.filter(i=>(i.name+' '+i.detail).toLocaleLowerCase().includes(q)))itemLink(i);
+    menuQuery=e.target.value.trim().toLocaleLowerCase();
+    paintMenu();
   };
   if(devicePair.hasGrant() || sessionStorage.getItem('nx-browser-session')==='1'){
     // Sign out lives at the end of the header toolbar; it disconnects this paired or signed-in browser.
@@ -557,7 +741,20 @@ async function openWorkspace(){
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
     };
   }
-  openItem(db.item.find(i=>i.id===resumeThread && i.archived===false)?.id ?? db.first ?? 2);
+  const search=document.querySelector('#search');
+  const searchTrigger=document.querySelector('#nx-search-trigger');
+  if(searchTrigger){
+    searchTrigger.hidden=false;
+    searchTrigger.onclick=()=>{preferredBox='nav';showBox();search.focus();search.select();};
+  }
+  if(!routing)window.addEventListener('hashchange',()=>{
+    if(!location.hash.startsWith('#/'))return;
+    const next=resolveRoute(parseRoute(location.hash) || landingRoute());
+    if(route && routeHash(next)===routeHash(route) && routeHash(next)===location.hash)return;
+    go(next);
+  });
+  routing=true;
+  go(menuFragment ? parseRoute('#'+menuFragment) || landingRoute() : landingRoute());
 }
 if(token || verifyingAccess()){
   publicRisk.hidden=true;publicChoices.hidden=true;

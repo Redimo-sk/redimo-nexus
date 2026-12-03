@@ -19,7 +19,7 @@ module.exports=async function checkMeta(tab,call){
     assert.equal(res.status(),409);
     assert.equal((await res.json()).error,'agent_readiness_required');
   }
-  await tab.getByRole('button',{name:'Agenti',exact:true}).click();
+  await tab.evaluate(()=>{location.hash='#/nexus/organizacia/agenti';});
   const read=async()=>{
     const fetched=tab.waitForResponse(r=>r.url().endsWith('/agent-readiness') && r.status()===200);
     await tab.getByRole('button',{name:'Obnoviť stav',exact:true}).click();

@@ -1,0 +1,163 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+   Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+   Three menu levels of the Nexus console, after the two-level Redimo shell header
+   (rd-shell-nav, rd-shell-link and the zone sections band). Level 1 is the header,
+   level 2 the band under it, level 3 the list in the left box. Colours are the
+   console tokens (--ink, --link, --edge, --line, --face, --raised) and the header
+   tokens (--head-ink, --head-panel, --head-rule, --head-focus); no new colours. */
+
+.nx-icon { display: block; inline-size: 1.15rem; block-size: 1.15rem; flex: 0 0 auto; }
+.nx-menu-caption { white-space: nowrap; }
+
+/* --- Icon names (WCAG 2.1 SC 1.4.13), one mechanism for levels 1 and 2, search and sign out.
+   A host [data-nx-tip] holds its name .nx-tip. The name shows on hover and keyboard focus and
+   stays while the pointer is on it (a bridge spans the gap); Escape hides it without moving
+   focus (nexus-menu.js). Header names drop below the header and level 2 names rise above the
+   band, into the strip --nx-tip-room kept free between them, so no name covers a control.
+   nexus-menu.js shifts a name (--nx-tip-dx, --nx-tip-dy) to start below the header and stay in the window. */
+:root { --nx-tip-gap: 3px; --nx-tip-room: calc(1rem + 8px); }
+.nx-tip {
+  position: absolute; z-index: 70; box-sizing: border-box;
+  padding: 1px 6px; border-radius: 6px; font-size: .75rem; font-weight: 600; line-height: 1.3; white-space: nowrap;
+  translate: var(--nx-tip-dx, 0px) var(--nx-tip-dy, 0px); pointer-events: none; opacity: 0;
+}
+[data-nx-tip]:is(:hover, :focus-visible, :has(:focus-visible)):not([data-tip-dismissed]) .nx-tip { opacity: 1; pointer-events: auto; }
+/* A dismissed name keeps its hit area while pointed at, so Escape does not move the pointer off the host. */
+[data-nx-tip][data-tip-dismissed]:hover .nx-tip { pointer-events: auto; }
+.nx-tip::before { content: ""; position: absolute; inset-inline: -1px; block-size: calc(var(--nx-tip-gap) + var(--nx-tip-dy, 0px) + 2px); }
+header .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
+header .nx-tip::before { inset-block-end: 100%; }
+.nx-level2 .nx-tip { inset-block-end: calc(100% + var(--nx-tip-gap)); }
+.nx-level2 .nx-tip::before { inset-block-start: 100%; }
+
+/* --- Level 1: agendas in the header, icon links with a caption on hover and focus. */
+.nx-level1 { display: flex; align-items: center; margin-inline-start: clamp(.35rem, 1.6vw, 1.6rem); }
+.nx-level1 ul { display: flex; align-items: center; gap: var(--rd-control-gap, 6px); margin: 0; padding: 0; list-style: none; }
+.nx-level1-link, .nx-search-trigger { position: relative; overflow: visible; text-decoration: none; }
+html body header.rd-header .nx-level1-link { color: var(--head-ink, currentColor); }
+.nx-level1-link[aria-current] { box-shadow: inset 0 -3px 0 var(--head-ink, currentColor); }
+:is(.nx-level1-link, .nx-search-trigger) .nx-menu-caption,
+.nx-level2-link .nx-menu-caption { left: 50%; right: auto; transform: translateX(-50%); }
+:is(.nx-level1-link, .nx-search-trigger) .nx-menu-caption {
+  border: 1px solid var(--head-rule, var(--edge)); background: var(--head-panel, var(--sheet)); color: var(--head-ink, var(--ink));
+}
+.nexus-console .rd-header__toolbar-item--search { display: flex; position: relative; }
+body:is([data-risk-pending], .nx-guide) :is(.nx-level1, .nx-level2, #nx-search-trigger),
+body:not(.nx-workspace) .nx-level1 { display: none !important; }
+
+/* --- Level 2: the band under the header. */
+/* The top padding is the strip for icon names (--nx-tip-room); the band never moves on hover. */
+.nx-level2 { flex: 0 0 auto; padding: var(--nx-tip-room) var(--nx-edge, 8px) 0; position: relative; z-index: 3; }
+.nx-level2[hidden] { display: none; }
+.nx-level2 ul { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.nx-level2-link {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  box-sizing: border-box; min-inline-size: 44px; min-block-size: 44px; padding: 0 .7rem;
+  background: var(--face); color: var(--ink); border: 1px solid var(--edge); border-radius: 8px;
+  box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
+  font-size: .85rem; font-weight: 650; line-height: 1.15; text-decoration: none;
+}
+.nx-level2-link:hover { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); color: var(--ink); }
+.nx-level2-link .nx-menu-caption { border: 1px solid var(--edge); background: var(--sheet); color: var(--ink); }
+/* The open item: filled with the link colour, text in the sheet colour, plus a bar that does not depend on colour. */
+.nx-level2-link[aria-current] {
+  background: var(--link); color: var(--sheet); border-color: var(--link);
+  box-shadow: inset 0 -4px 0 var(--sheet);
+}
+.nx-level2-link[aria-current]:hover { color: var(--sheet); }
+:is(.nx-level1-link, .nx-search-trigger, .nx-level2-link, .nx-level3 a):focus-visible { outline: 3px solid var(--focus, var(--link)); outline-offset: 2px; }
+
+/* --- Level 3: the records and entries of the open level-2 item in the left box.
+   A kind of record is a group: a heading (it opens the group's import and form) and its records. */
+.nexus-console .sidebar .nx-level3 { display: grid; gap: .8rem; margin-block-start: 1rem; }
+.nx-level3 ul { display: grid; gap: .42rem; margin: 0; padding: 0; list-style: none; }
+.nx-level3-group { display: grid; gap: .42rem; }
+.nexus-console .sidebar .nx-level3 h2 { margin: 0; font-size: 1rem; line-height: 1.3; }
+.nexus-console .sidebar .nx-level3 h2 a {
+  display: block; padding: .3rem .2rem; border: 0; background: none; box-shadow: none; min-block-size: 0;
+  color: var(--ink); font-weight: 750; text-decoration: underline; text-underline-offset: .2em;
+}
+.nexus-console .sidebar .nx-level3 h2 a[aria-current] { color: var(--link); text-decoration-thickness: 3px; }
+.nx-level3 li > p { margin: 0; padding: .3rem .2rem; }
+.nx-level3 a {
+  display: flex; align-items: center; gap: .55rem; box-sizing: border-box; inline-size: 100%; min-block-size: 44px;
+  padding: .5rem .6rem; background: var(--face); color: var(--ink); border: 1px solid var(--edge); border-radius: 8px;
+  box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
+  font-weight: 610; line-height: 1.25; text-decoration: none; overflow-wrap: break-word; hyphens: auto;
+}
+.nx-level3 a > span { min-inline-size: 0; }
+@media (min-width: 900px) and (max-width: 1150px) { .nx-level3 a { font-size: .94rem; gap: .4rem; padding-inline: .5rem; } }
+.nx-level3 a:hover { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
+.nx-level3 a[aria-current] {
+  border-color: var(--link); box-shadow: inset 4px 0 0 var(--link), inset 0 0 0 1px var(--link);
+  font-weight: 750;
+}
+.nx-level3 a[aria-current] .nx-icon { color: var(--link); }
+[dir=rtl] .nx-level3 a[aria-current] { box-shadow: inset -4px 0 0 var(--link), inset 0 0 0 1px var(--link); }
+
+/* --- Icons only; the name of the open item is visible on touch screens and below 900 px. */
+@media (min-width: 900px) and (hover: hover) {
+  .nx-level2-link { inline-size: 44px; padding: 0; }
+}
+@media (max-width: 899.98px), (hover: none) {
+  .nx-level2-link:not([aria-current]) { inline-size: 44px; padding: 0; }
+  .nx-level2-link[aria-current] .nx-menu-caption,
+  .nx-level1-link[aria-current] .nx-menu-caption {
+    position: static; transform: none; translate: none; opacity: 1; padding: 0; border: 0; background: none; color: inherit;
+    font-size: .8rem; line-height: 1.4;
+    white-space: normal; max-inline-size: 8.5rem; text-align: start;
+  }
+  .nx-level1-link[aria-current] .nx-menu-caption { white-space: nowrap; }
+  html body header.rd-header .nx-level1-link[aria-current] { inline-size: auto; max-inline-size: none; padding-inline: .45rem .65rem; gap: .3rem; border-radius: 999px; }
+  html body header.rd-header .nx-level1-link[aria-current]::after { border-radius: 999px; }
+  /* The open agenda carries the product name; the separate wordmark text is not repeated. */
+  .nexus-console:not(.nx-guide) .nx-product { display: none; }
+}
+@media (max-width: 899.98px) {
+  .nx-level2 ul { gap: 4px; }
+  .nx-level1 { margin-inline-start: .35rem; }
+}
+@media (max-width: 480px) {
+  .nx-level2 ul { flex-wrap: nowrap; gap: 3px; }
+  .nx-level2-link:not([aria-current]) { inline-size: 38px; min-inline-size: 38px; }
+  .nx-level2-link { padding-inline: .4rem; gap: .3rem; font-size: .75rem; line-height: 1.1; }
+  .nx-level2-link[aria-current] { flex: 0 1 auto; min-inline-size: 0; }
+  .nx-level2-link[aria-current] .nx-menu-caption { max-inline-size: 4.9rem; }
+  /* Seven header controls and the open agenda's name fit from 360 px: the mark stays, its wordmark gives way. */
+  .nexus-console:not(.nx-guide) header.rd-header .rd-brand-glass-name { display: none; }
+  html body.nexus-console header.rd-header .rd-header__toolbar { gap: 3px; }
+  html body.nexus-console header.rd-header :is(.rd-locale__trigger, .rd-theme-toggle__trigger) {
+    inline-size: 38px; min-inline-size: 38px; block-size: 40px; min-block-size: 40px;
+  }
+  html body.nexus-console header.rd-header .nx-level1-link[aria-current] { inline-size: auto; }
+  .nx-level1 { margin-inline-start: .2rem; }
+  .nx-level1 ul { gap: 3px; }
+}
+
+@media (max-width: 400px) {
+  html body.nexus-console header.rd-header .rd-header__inner { padding-inline: 6px; }
+  html body.nexus-console header.rd-header :is(.rd-locale__trigger, .rd-theme-toggle__trigger) {
+    inline-size: 34px; min-inline-size: 34px; block-size: 38px; min-block-size: 38px;
+  }
+  html body.nexus-console header.rd-header .nx-level1-link[aria-current] { inline-size: auto; padding-inline: .3rem .45rem; font-size: .74rem; }
+  .nexus-console:not(.nx-guide) header.rd-header .rd-header__logo-img { inline-size: 30px; block-size: 30px; }
+  html body.nexus-console header.rd-header .rd-header__toolbar { gap: 2px; }
+  .nx-level1 ul { gap: 2px; }
+}
+/* --- High contrast, forced colours, motion, print. */
+html[data-theme=hc] .nx-level2-link { border-width: 2px; }
+html[data-theme=hc] .nx-level2-link[aria-current] { box-shadow: inset 0 -4px 0 var(--paper); }
+html[data-theme=hc] .nx-level3 a[aria-current] { border-width: 3px; }
+@media (forced-colors: active) {
+  .nx-level2-link, .nx-level3 a { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  .nx-level2-link[aria-current], .nx-level3 a[aria-current] { border: 3px solid Highlight; background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .nx-level3 a[aria-current] .nx-icon { color: HighlightText; }
+  .nx-tip { background: Canvas !important; color: CanvasText !important; border-color: CanvasText !important; }
+  .nx-level3 h2 a[aria-current] { color: LinkText; }
+  .nx-level2-link[aria-current] .nx-menu-caption, .nx-level1-link[aria-current] .nx-menu-caption { background: none !important; color: inherit !important; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nx-tip { transition: opacity .15s ease; }
+  .nx-level2-link, .nx-level3 a { transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+}
+@media print { .nx-level1, .nx-level2, #nx-search-trigger { display: none !important; } }

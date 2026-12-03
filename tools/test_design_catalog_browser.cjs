@@ -27,7 +27,7 @@ async function run(){
     await page.locator('#public-risk-next').click();
     await page.locator('#risk-accept').click();
     if(process.env.NEXUS_PROJECT_IMPORT_TEST==='1'){
-      await page.getByRole('button',{name:'Projekty',exact:true}).click();
+      await page.evaluate(()=>{location.hash='#/nexus/projekty';});
       await page.getByText('Importovať strom projektov',{exact:true}).click();
       const action=name=>page.getByRole('button',{name,exact:true});
       await action('Použiť vymyslený príklad').click();
@@ -48,7 +48,7 @@ async function run(){
       console.log('PASS Chrome normal projects: preview, explicit approval, same stored digest, child detail and parent navigation.');
       return;
     }
-    await page.getByRole('button',{name:'Dizajnový katalóg',exact:true}).click();
+    await page.evaluate(()=>{location.hash='#/nexus/prevadzka/katalog';});
     const button=name=>page.getByRole('button',{name,exact:true});
     const submit=button('Importovať a aktivovať');
     for(let i=0;i<2;i++){
