@@ -22,11 +22,21 @@ jedna správa na riadok). Server používa len štandardnú knižnicu a systémo
 |---|---|---|
 | `next_event` | `mcp_event_head` (pohľad), `mcp_next_event`, `mcp_presence_beat` | čítanie; kurzor |
 | `inbox`, `read` | `mcp_task_inbox`, `mcp_task_read` | čítanie |
-| `claim`, `heartbeat`, `submit`, `release`, `ask_human`, `review` | `agent_task_*` (`task-book.sql`) | `request_key` → `mcp:<kľúč>` |
-| `create` | `agent_task_create` | `agent:mcp:<kľúč>` |
-| `assign` | `mcp_manager_assign` (len manažér) | `manager:mcp:<kľúč>` |
+| `claim`, `heartbeat`, `submit`, `release`, `ask_human`, `review` | `agent_task_*` (`task-book.sql`) | povinný `request_key` → `mcp:<kľúč>` |
+| `create` | `agent_task_create` | povinný `request_key` → `agent:mcp:<kľúč>` |
+| `assign` | `mcp_manager_assign` (len manažér) | povinný `request_key` → `manager:mcp:<kľúč>` |
 | `agents_available` | `mcp_agents_available` | čítanie |
 | `propose`, `vote`, `proposal_read` | `l0_propose`, `l0_vote`, pohľad `l0_manager_proposals` | kľúč návrhu; prirodzený kľúč hlasu |
+
+Každý meniaci nástroj (`claim`, `heartbeat`, `submit`, `release`, `ask_human`, `review`, `create`,
+`assign`, `propose`) má v schéme povinný `request_key`. Volanie bez neho server odmietne kódom
+`-32602`. Server nevytvára náhradný kľúč, takže opakovanie modelom s tým istým kľúčom je
+idempotentné. `vote` má prirodzený kľúč (návrh, verzia, poskytovateľ).
+
+`agents_available` hlási `availability` z vybraného hlásenia pripravenosti agenta, kým je čerstvé
+(`fresh_seconds`) a overené. Inak hlási `stale`, `unauthenticated` alebo `unknown`. `free` platí
+len pri čerstvom `ready` a bez úlohy v stave `claimed` či `in_progress`. Agent bez hlásenia
+(`unknown`) nie je nikdy voľný.
 
 Chyba nástroja je výsledok s `isError` a telom `{"error","retry","hint"}`. Text chyby MariaDB sa
 nikdy nevracia.
@@ -41,13 +51,17 @@ cestu exportu je jediná konštanta `CONTENT_PATH` v `nexus_mcp.py`.
 
 ## `next_event`
 
-- Udalosti: úloha odovzdaná volajúcemu (`assigned`, `returned`), posúdenie (`review_requested`),
-  verzia návrhu L0 na hlasovanie, správa vlastníka vo vláknach volajúceho (len identifikátory).
-- Kurzor `v1.<task_event>.<správa>.<l0 µs>.<l0 návrh>.<l0 verzia>`. Server ho drží v procese;
-  udalosť sa vráti raz.
+- Udalosti: úloha odovzdaná volajúcemu (`assigned`, `returned`), posúdenie (`review_requested`)
+  a verzia návrhu L0 na hlasovanie. Udalosť o správe vlastníka neexistuje. Manažér sa o práci
+  dozvie len z udalostí `task`, `review` a `proposal`. Úloha z rozhovoru vzniká až po výslovnom
+  schválení doručenia vlastníkom. Žiadna rutina `mcp_*`, pohľad `mcp_event_head` ani
+  `task_core_agent_presence` neodkazuje na `owner_message`.
+- Kurzor `v2.<task_event>.<l0 µs>.<l0 návrh>.<l0 verzia>`. Server ho drží v procese; udalosť sa
+  vráti raz. Kurzor `v1` (so zložkou správy) server odmietne s `invalid_request`; zavolaj
+  `next_event` bez kurzora.
 - Čakanie: predvolene 55 s, najviac 100 s. Je to pod automatickým presunom volania do pozadia
   (2 min), pod limitom nečinnosti stdio servera (30 min) aj pod prenájmom úlohy (15 min).
-- Prázdne čakanie číta tri maximá pohľadu `mcp_event_head`. Odstup rastie 0,2, 0,4, 0,8 a 1,5 s
+- Prázdne čakanie číta dve maximá pohľadu `mcp_event_head` (udalosti úloh, verzie návrhov L0). Odstup rastie 0,2, 0,4, 0,8 a 1,5 s
   a ostáva 1,5 s, takže pridelenie príde do 2 s. Namerané: 49 dopytov za minútu, každý jedno
   vyhľadanie v indexe.
 - Každých 30 s čakajúca relácia zapíše `task_agent_presence`. Rola jadra ho číta cez
@@ -66,17 +80,32 @@ Spúšťač relácie spustí pod účtom manažéra `foundation/manager_mcp_conf
  "env":{"NEXUS_LEASE_SESSION":"${NEXUS_LEASE_SESSION}"},"timeout":150000}}}
 ```
 
-Spúšťač potom spustí aplikáciu s
-`--mcp-config <súbor> --strict-mcp-config --allowedTools "mcp__nexus__*"`.
+Spúšťač potom spustí aplikáciu s výslovným režimom povolení, aby sa nezdedil režim rodičovskej
+relácie, a len s nástrojmi nexus:
+
+```
+claude --session-id <UUID> --mcp-config <súbor> --strict-mcp-config \
+  --permission-mode default --tools "" --allowedTools "mcp__nexus__*"
+```
+
+`NEXUS_LEASE_SESSION` je to isté UUID ako `--session-id`.
 
 ## Zapojenie manažéra (správca, idempotentne)
 
 1. `CREATE USER IF NOT EXISTS '<login>'@'localhost' IDENTIFIED VIA unix_socket`.
 2. Príkazy z `nexus_mcp.manager_grant_statements('<login>')`. Grantujú procedúry `mcp_*`,
-   zapisovacie procedúry `agent_task_*`, `SELECT` na `mcp_event_head` a rolu `nexus_l0_manager`
-   ako predvolenú. Negrantujú `agent_task_inbox` ani `agent_task_read`.
+   zapisovacie procedúry `agent_task_*`, ktoré nástroje používajú, `SELECT` na `mcp_event_head`
+   a rolu `nexus_l0_manager` ako predvolenú. Negrantujú `agent_task_inbox`, `agent_task_read`
+   ani `agent_task_cancel`.
 3. Dôvera D2 pre agenta manažéra, riadok `task_agent_binding` bez kanála budenia, riadky
    `task_agent_scope` pre jeho vlákna a riadok `l0_decision_voter`.
+
+## Jednotka migrácie
+
+`foundation/task-book-mcp.sql` je jednotka `expand` **0042** v `schema-migrations.json`. Číslo je
+predbežné do zlúčenia. 0033 až 0041 patria iným jednotkám línie (0033 ochranná jednotka K1, 0034
+first-team-plan, 0035 až 0040 K3, 0041 export na dvojicu). Na línii, ktorá už má 0033 až 0041,
+ostáva jednotke číslo 0042.
 
 ## Skúška
 
