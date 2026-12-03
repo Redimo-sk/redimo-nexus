@@ -23,6 +23,7 @@ which never return the content of a task created from an owner chat message (CON
 import argparse
 import datetime
 import decimal
+import hashlib
 import json
 import os
 import pwd
@@ -202,6 +203,8 @@ TOOLS = [
            "timeout_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT}})),
     ("inbox", "Your tasks: assigned work and reviews.", _obj({"limit": {"type": "integer", "minimum": 1, "maximum": PAGE}})),
     ("pickup_public", "Collect your personally approved public pilot brief once. A lost result cannot be replayed.",
+     _obj({"task_id": TASK_ID}, ["task_id"])),
+    ("pickup_ceo", "Collect only the owner-approved DLP output of this assigned task, once.",
      _obj({"task_id": TASK_ID}, ["task_id"])),
     ("reply_public", "Reply locally to the owner of the exact public assignment you collected with this session. Repeat only identical text.",
      _obj({"task_id": TASK_ID, "reply": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["task_id", "reply"])),
@@ -400,6 +403,14 @@ class Tools:
                 or not is_public_brief(row.get("export_text"))):
             raise ToolError("pickup_unavailable")
         return {"task_id": args["task_id"], "export_text": row["export_text"], "export_sha256": DIGEST}
+
+    def pickup_ceo(self, args, cancel):
+        row = self.optional_public_call("agent_pickup_ceo_text", [args["task_id"]])
+        safe = row.get("safe_text")
+        if (row.get("task_id") != args["task_id"] or not isinstance(safe,str) or not 1 <= len(safe) <= 12000
+                or hashlib.sha256(safe.encode("utf-8")).hexdigest() != row.get("safe_sha256")):
+            raise ToolError("ceo_pickup_unavailable")
+        return {"task_id":args["task_id"],"safe_text":safe,"safe_sha256":row["safe_sha256"]}
 
     def reply_public(self, args, cancel):
         row = self.optional_public_call("agent_reply_public", [args["task_id"], args["reply"]])

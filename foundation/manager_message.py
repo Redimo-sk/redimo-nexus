@@ -132,6 +132,47 @@ def _pickup(onboarding, payload):
         return {"task":payload["task"], "connection_id":cid, "state":"approved_for_pickup"}
 
 
+def _ceo_text_installed(cur):
+    cur.execute("""SELECT 1 FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE()
+                   AND ROUTINE_NAME='owner_read_ceo_status'""")
+    return bool(cur.fetchone())
+
+
+def _ceo_pickup(onboarding, payload):
+    approve = payload["action"] == "approve_ceo_pickup"
+    fields = {"task", "target_connection_id", "action"}
+    if approve:
+        fields |= {"confirm", "digest"}
+    tid, cid = payload.get("task"), payload.get("target_connection_id")
+    if set(payload) != fields or type(tid) is not int or not 1 <= tid < 2**63:
+        raise ValueError("invalid_ceo_pickup")
+    if not isinstance(cid, str) or str(UUID(cid)) != cid:
+        raise ValueError("invalid_manager_target")
+    _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
+    with onboarding.store.cursor() as cur:
+        require_active_owner(cur)
+        if not _ceo_text_installed(cur):
+            raise SetupConflict("ceo_pickup_unavailable")
+        cur.execute("CALL owner_read_ceo_offer(%s,%s,%s)",
+                    (tid, cid, terms))
+        row = cur.fetchone()
+        if not row:
+            raise SetupConflict("ceo_pickup_unavailable")
+        if not approve:
+            return dict(row, provider="claude", state="needs_ceo_approval")
+        if payload["confirm"] is not True or payload["digest"] != row["approval"]:
+            raise SetupConflict("preview_changed")
+        from pymysql.err import MySQLError
+        try:
+            cur.execute("CALL owner_approve_ceo_text(%s,%s,%s,%s)", (tid,cid,row["approval"],terms))
+        except MySQLError as err:
+            if err.args and err.args[0] == 1644:
+                raise SetupConflict("ceo_pickup_unavailable") from None
+            raise
+        return {"task_id":tid,"thread":row["thread"],"message":row["message"],"connection_id":cid,
+                "project":row["project"],"policy_revision":row["policy_revision"],"provider":"claude","state":"ceo_approved"}
+
+
 def _codex_receipts(cur, thread, message, target=None):
     cur.execute("""SELECT 1 FROM information_schema.TABLES
                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_pair_dispatch_status'""")
@@ -224,6 +265,10 @@ def _team_targets(onboarding, payload):
                 replies = {row["task_id"]: dict(row, state="answered") for row in cur.fetchall()}
                 receipts = [row for row in receipts if row["task_id"] not in replies]
                 receipts.extend(replies.values())
+            if _ceo_text_installed(cur):
+                _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
+                cur.execute("CALL owner_read_ceo_status(%s,%s,%s)", (thread,message,terms))
+                receipts.extend(cur.fetchall())
             targets.extend(dict(row, provider="claude") for row in receipts)
     result = {"thread": thread, "message": message, "targets": targets}
     if blocked:
@@ -237,6 +282,8 @@ def handle(onboarding, payload):
     action = payload.get("action")
     if action == "team_targets":
         return _team_targets(onboarding, payload)
+    if action in ("preview_ceo_pickup", "approve_ceo_pickup"):
+        return _ceo_pickup(onboarding, payload)
     if action in ("preview_pickup", "approve_pickup"):
         return _pickup(onboarding, payload)
     fields = {"thread", "message", "action"}
