@@ -43,3 +43,21 @@ END//
 DELIMITER ;
 GRANT SELECT ON nexus.owner_console_project_import_runs TO nexus_owner_console;
 GRANT EXECUTE ON PROCEDURE nexus.owner_accept_project_import_run TO nexus_owner_console;
+
+-- Data class of the new table (schema-register.sql): technical columns are T1 (internal). The unit id is read from
+-- the register row that nexus_migrate.py writes before it runs this file, so the text does not depend on the number.
+INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,unit_id)
+SELECT c.table_name,c.column_name,c.class,c.retention_profile,c.purpose,m.unit_id
+FROM (
+ SELECT 'owner_project_import_run' AS table_name,'' AS column_name,'T1' AS class,'project-register' AS retention_profile,
+        'Accepted and reverted project import runs of the owner console' AS purpose
+ UNION ALL SELECT 'owner_project_import_run','id','T1','project-register','Run identity named by a revert request'
+ UNION ALL SELECT 'owner_project_import_run','input_sha256','T1','project-register','SHA-256 of the normalised import document'
+ UNION ALL SELECT 'owner_project_import_run','state','T1','project-register','Accepted or reverted'
+ UNION ALL SELECT 'owner_project_import_run','accepted_at','T1','project-register','Time the run was accepted'
+ UNION ALL SELECT 'owner_project_import_run','accepted_by','T1','project-register','Local database account of the console service, or legacy-import'
+ UNION ALL SELECT 'owner_project_import_run','reverted_at','T1','project-register','Time the run was reverted'
+ UNION ALL SELECT 'owner_project_import_run','reverted_by','T1','project-register','Local database account of the console service'
+ UNION ALL SELECT 'owner_project_import_run','active_sha','T1','project-register','Generated: one accepted run per hash'
+) c JOIN schema_migration m ON m.file_name='project-import-run.sql'
+ON DUPLICATE KEY UPDATE class=VALUES(class),retention_profile=VALUES(retention_profile),purpose=VALUES(purpose);
