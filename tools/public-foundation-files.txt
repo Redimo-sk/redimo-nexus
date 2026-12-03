@@ -180,6 +180,7 @@ nexus-browser-login.sh
 nexus-pripojit
 nexus.py
 nexus_migrate.py
+nexus_upgrade.py
 notifications.css
 notifications.js
 notifications.py
