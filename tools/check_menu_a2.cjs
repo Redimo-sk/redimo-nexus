@@ -64,6 +64,9 @@ const level2=[['prehlad','Prehľad'],['rozhovory','Rozhovory a úlohy'],['organi
   ['zasady','Zásady a pravidlá'],['kvalita','Kvalita a súlad'],['bezpecnost','Bezpečnosť'],['prevadzka','Prevádzka']];
 // The tiles of Prehľad from the fixture: [level 2, count label, count]; Organizácia, Zariadenia,
 // Limity a platby and Prevádzka have no kind of record in the fixture, so they count their entries.
+// Decision of the owner (A2d): Prehľad has 11 tiles, one per band item except Prehľad itself, since a
+// Prehľad tile on Prehľad would link to the page it is on. The check compares the tiles with the band
+// read from the page (12 - 1 = 11): the same items, names and links in the order of the band.
 const tiles=[['rozhovory','Počet záznamov',34],['organizacia','Počet položiek',2],['zariadenia','Počet položiek',2],
   ['projekty','Počet záznamov',3],['schopnosti','Počet záznamov',1],['limity','Počet položiek',1],['pamat','Počet záznamov',3],
   ['zasady','Počet záznamov',1],['kvalita','Počet záznamov',1],['bezpecnost','Počet záznamov',1],['prevadzka','Počet položiek',3]];
@@ -77,11 +80,11 @@ function contrastIn(fg,bg){
   const a=lum(mixed),b=lum([b0,b1,b2]);
   return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
 }
-async function context(browser,[,stored,scheme],width,extra={}){
+async function context(browser,[,stored,scheme],width,extra={},answers=data){
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',colorScheme:scheme,...extra});
   await ctx.route('**/*',async r=>{
     const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
-    if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
+    if(Object.hasOwn(answers,u.pathname))return r.fulfill({json:answers[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
     if(/^[\w.-]+$/.test(name)){
       try{return await r.fulfill({body:await fs.readFile(path.join(assets,name)),contentType:mime[path.extname(name)]||'application/octet-stream'});}catch{}
@@ -426,6 +429,18 @@ const dashboard=page=>page.evaluate(()=>[...document.querySelectorAll('#content 
   slug:a.dataset.nxTile,href:a.getAttribute('href'),name:a.querySelector('.nx-tile-name')?.textContent.trim(),
   what:a.querySelector('.nx-tile-count > span')?.textContent.trim()||null,count:a.querySelector('[data-nx-count]')?.textContent.trim()||null,
   icon:Boolean(a.querySelector('svg.nx-icon path,svg.nx-icon rect,svg.nx-icon circle,svg.nx-icon ellipse')),label:a.textContent.replace(/\s+/g,' ').trim()})));
+// The band items as the page shows them: slug, link and accessible name.
+const bandItems=page=>page.evaluate(()=>[...document.querySelectorAll('#nx-level2 a')].map(a=>({slug:a.dataset.nxLevel2,href:a.getAttribute('href'),name:a.getAttribute('aria-label')})));
+// What the user sees after Back to Prehľad: its address, its heading, Prehľad marked in level 2 and
+// newly drawn tiles that are visible (in the shown box below 900 px). The tiles left before the click
+// are marked data-nx-before, so they cannot pass for the tiles drawn after Back.
+function overviewShown(){
+  const tiles=document.querySelector('#content .nx-tiles'),h=document.querySelector('#content h1');
+  return location.hash==='#/nexus/prehlad' && h?.textContent.trim()==='Prehľad' &&
+    document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2==='prehlad' &&
+    Boolean(tiles) && !tiles.hasAttribute('data-nx-before') && tiles.checkVisibility() &&
+    [...tiles.querySelectorAll('a.nx-tile')].some(a=>a.checkVisibility());
+}
 async function homeAndOverview(page,themeName,width,check){
   const narrow=width<900;
   const content=async()=>{if(narrow && await page.evaluate(()=>document.querySelector('main').dataset.nxBox)!=='context')
@@ -441,6 +456,11 @@ async function homeAndOverview(page,themeName,width,check){
     check(s.heading==='Prehľad',`${hash}: heading ${s.heading}`);
     const got=await dashboard(page);
     check(JSON.stringify(got.map(({slug,href,name,what,count})=>({slug,href,name,what,count})))===JSON.stringify(want),`${hash}: tiles ${JSON.stringify(got)}`);
+    // Full coverage: the tiles are the band without Prehľad, item by item in the band's order.
+    const band=(await bandItems(page)).filter(b=>b.slug!=='prehlad');
+    check(band.length===11 && got.length===band.length,`${hash}: ${got.length} tiles for ${band.length} band items without Prehľad`);
+    check(JSON.stringify(got.map(({slug,href,name})=>({slug,href,name})))===JSON.stringify(band),
+      `${hash}: tiles differ from the band without Prehľad ${JSON.stringify(got.map(t=>t.slug))} vs ${JSON.stringify(band.map(b=>b.slug))}`);
     check(got.every(t=>t.icon && t.label.startsWith(t.name)),`${hash}: a tile has no icon or name`);
     if(hash==='#/'){await page.reload();await settled(page);s=await state(page);
       check(s.hash==='#/' && JSON.stringify(s.level2)==='[]' && JSON.stringify(s.level1)==='[["Domov","location"]]',`reload of Domov: ${JSON.stringify(s)}`);}
@@ -452,20 +472,24 @@ async function homeAndOverview(page,themeName,width,check){
   const where=()=>page.evaluate(()=>`address ${location.hash}, history length ${history.length}, heading ${document.querySelector('#content h1')?.textContent.trim()}`);
   const fresh=async()=>{await page.goto('about:blank');await open(page,'#/nexus/prehlad');};
   const step=(fn,arg)=>page.waitForFunction(fn,arg,{timeout:5000}).then(()=>true,()=>false);
-  const overview=()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content .nx-tiles');
+  const overview=overviewShown;
   for(const t of want){
     await content();
     if(!await step(slug=>document.querySelector(`#content a.nx-tile[data-nx-tile="${slug}"]`)?.checkVisibility(),t.slug)){
       check(false,`tile ${t.slug} is not shown on Prehľad before its click (${await where()})`);
       await fresh();await content();
+      // A tile that is missing from a fresh Prehľad too cannot be clicked; the next tile goes on.
+      if(!await step(slug=>document.querySelector(`#content a.nx-tile[data-nx-tile="${slug}"]`)?.checkVisibility(),t.slug))continue;
     }
+    await page.evaluate(()=>document.querySelector('#content .nx-tiles')?.setAttribute('data-nx-before',''));
     await page.locator(`#content a.nx-tile[data-nx-tile="${t.slug}"]`).click({timeout:5000});
     if(!await step(slug=>document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2===slug && location.hash.startsWith('#/nexus/'+slug),t.slug)){
       check(false,`tile ${t.slug} does not open its item ${t.href} (${await where()})`);
       await fresh();continue;
     }
     await page.goBack();
-    if(!await step(overview)){check(false,`Back after tile ${t.slug} does not return to Prehľad (${await where()})`);await fresh();}
+    // Checked before the next step may switch the box: below 900 px Back itself must show the tiles.
+    if(!await step(overview)){check(false,`Back after tile ${t.slug} does not show Prehľad with its tiles (${await where()}, box ${await page.evaluate(()=>document.querySelector('main').dataset.nxBox)})`);await fresh();}
   }
   // The last item's content, loaded or not, must not replace Prehľad after Back.
   await frames(page);
@@ -478,6 +502,70 @@ async function homeAndOverview(page,themeName,width,check){
   await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#nx-level2 a[data-nx-level2="prehlad"][aria-current]') &&
     !document.querySelector('.nx-level1 a[href="#/"][aria-current]') && document.querySelector('.nx-level1 a[href="#/nexus"][aria-current]'),null,{timeout:5000})
     .catch(()=>check(false,'Prehľad link does not mark Prehľad and Nexus instead of Domov'));
+}
+// A late module (R7 A2d bod 2): the calendar of Limity a platby is answered 600 ms late. The tile Limity
+// is followed by Back before it arrives; once the module has been served and evaluated, Prehľad with
+// its tiles must still be what the user sees (routeStillOpen in openCalendar).
+async function lateModule(browser,failures){
+  for(const width of [1440,390]){
+    const check=(ok,what)=>{if(!ok)failures.push(`late module ${width}: ${what}`);};
+    const ctx=await context(browser,themes[0],width);
+    try{
+      const page=await ctx.newPage();
+      const errors=[];page.on('pageerror',err=>errors.push(err.message));
+      let requested,served;
+      const asked=new Promise(r=>{requested=r;}),done=new Promise(r=>{served=r;});
+      await page.route('**/subscription-calendar.js',async r=>{
+        requested();
+        await new Promise(r=>setTimeout(r,600));
+        await r.fulfill({body:await fs.readFile(path.join(assets,'subscription-calendar.js')),contentType:'text/javascript'});
+        served();
+      });
+      await open(page,'#/nexus/prehlad');
+      await page.waitForFunction(overviewShown,null,{timeout:5000}).catch(()=>check(false,'Prehľad tiles not shown at the start'));
+      await page.evaluate(()=>document.querySelector('#content .nx-tiles')?.setAttribute('data-nx-before',''));
+      await page.locator('#content a.nx-tile[data-nx-tile="limity"]').click({timeout:5000});
+      await page.waitForFunction(()=>location.hash==='#/nexus/limity' && document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2==='limity',null,{timeout:5000})
+        .catch(()=>check(false,'tile Limity does not open Limity a platby'));
+      const wasAsked=await Promise.race([asked.then(()=>true),page.waitForTimeout(5000).then(()=>false)]);
+      check(wasAsked,'Limity a platby does not ask for the calendar module');
+      await page.goBack();
+      await page.waitForFunction(overviewShown,null,{timeout:5000}).catch(()=>check(false,'Back does not show Prehľad with its tiles before the module arrives'));
+      // The module arrives; the same import in the page settles after the app's own import has resolved.
+      await done;
+      await page.evaluate(()=>import('/subscription-calendar.js').then(()=>{}));
+      await frames(page);
+      const v=await page.evaluate(()=>({hash:location.hash,heading:document.querySelector('#content h1')?.textContent.trim(),
+        tiles:Boolean(document.querySelector('#content .nx-tiles')?.checkVisibility()),box:document.querySelector('main').dataset.nxBox}));
+      check(await page.evaluate(overviewShown),`the late calendar replaced Prehľad after Back ${JSON.stringify(v)}`);
+      await shot(page,`a2d-late-${width}-prehlad.png`);
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+    console.log('checked late module',width);
+  }
+}
+// Counts that are not known (R7 A2d bod 3): a level-2 item with no kind of record and no other entry
+// (Bezpečnosť without the kind security) shows no number, and a kind in the schema without records
+// (quality) shows 0. An unknown count is never shown as zero.
+async function unknownCounts(browser,failures){
+  const check=(ok,what)=>{if(!ok)failures.push(`unknown counts: ${what}`);};
+  const state={...data['/state'],kind:data['/state'].kind.filter(k=>k.code!=='security'),item:records.filter(r=>!['security','quality'].includes(r.kind))};
+  const ctx=await context(browser,themes[0],1440,{},{...data,'/state':state});
+  try{
+    const page=await ctx.newPage();
+    const errors=[];page.on('pageerror',err=>errors.push(err.message));
+    await open(page,'#/nexus/prehlad');
+    const got=await dashboard(page);
+    const want=tiles.map(([slug,what,count])=>slug==='bezpecnost' ? [slug,null,null] : slug==='kvalita' ? [slug,'Počet záznamov','0'] : [slug,what,String(count)]);
+    check(JSON.stringify(got.map(t=>[t.slug,t.what,t.count]))===JSON.stringify(want),`tiles ${JSON.stringify(got.map(t=>[t.slug,t.what,t.count]))}`);
+    const security=got.find(t=>t.slug==='bezpecnost');
+    check(security && !/\d/.test(security.label),`Bezpečnosť without a known count shows a number: ${security?.label}`);
+    const band=(await bandItems(page)).filter(b=>b.slug!=='prehlad');
+    check(JSON.stringify(got.map(({slug,href,name})=>({slug,href,name})))===JSON.stringify(band),'tiles differ from the band without Prehľad');
+    await shot(page,'a2d-nezname-pocty-1440.png');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  console.log('checked unknown counts');
 }
 // Below 900 px a click on Prehľad shows its tiles first with focus on their heading; the list is one
 // tap on Menu away, with focus then in the list. A reload of #/nexus/prehlad shows the tiles too;
@@ -834,7 +922,9 @@ async function iconNames(page,themeName,width,check){
     await forced(browser,failures);console.log('checked forced-colors 1440/390');
     await touch(browser,failures);
     await overviewFirst(browser,failures);
+    await lateModule(browser,failures);
+    await unknownCounts(browser,failures);
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} menu checks`);process.exitCode=1;}
-  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, G.22 band of 12, kind places, Prehľad tiles, Domov and Prehľad, Prehľad tiles first below 900 px, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 menu: ${themes.length} themes x ${widths.join('/')} px, forced colors 1440/390 and touch, G.22 band of 12, kind places, Prehľad tiles, Domov and Prehľad, Prehľad tiles first below 900 px, late module after Back, unknown and zero counts, level 3 records, icon names (WCAG 1.4.13); screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
