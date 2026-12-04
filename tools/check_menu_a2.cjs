@@ -218,7 +218,7 @@ async function run(browser,theme,width,failures){
     if(width>=900){
       await page.keyboard.press('Tab');
       // B1: the left box starts with its fold grip, then the record search.
-      check(await page.evaluate(()=>document.activeElement?.matches('aside.sidebar > .nx-sidebar-grip')),'Tab after level 2 does not reach the left box');
+      check(await page.evaluate(()=>document.activeElement?.matches('main > #nx-sidebar-toggle.nx-terminal-icon')),'Tab after level 2 does not reach the left box');
       await page.keyboard.press('Tab');
       check(await page.evaluate(()=>document.activeElement?.id)==='search','Tab after the fold grip does not reach the record search');
     }
@@ -506,12 +506,15 @@ async function homeAndOverview(page,themeName,width,check){
     !document.querySelector('.nx-level1 a[href="#/"][aria-current]') && document.querySelector('.nx-level1 a[href="#/nexus"][aria-current]'),null,{timeout:5000})
     .catch(()=>check(false,'Prehľad link does not mark Prehľad and Nexus instead of Domov'));
 }
-// A late module (R7 A2d bod 2): the calendar of Limity a platby is answered 600 ms late. The tile Limity
+// A late module (R7 A2d bod 2): the calendar of Limity a platby is held until Prehľad is back. The tile Limity
 // is followed by Back before it arrives; once the module has been served and evaluated, Prehľad with
 // its tiles must still be what the user sees (routeStillOpen in openCalendar).
+// A promise that settles within ms, else fails with what.
+const within=(promise,ms,what)=>{let t;return Promise.race([promise,new Promise((_,no)=>{t=setTimeout(()=>no(Error(what+` within ${ms} ms`)),ms);})]).finally(()=>clearTimeout(t));};
 async function lateModule(browser,failures){
   for(const width of [1440,390]){
     const check=(ok,what)=>{if(!ok)failures.push(`late module ${width}: ${what}`);};
+    let release;const released=new Promise(r=>{release=r;});
     const ctx=await context(browser,themes[0],width);
     try{
       const page=await ctx.newPage();
@@ -520,7 +523,7 @@ async function lateModule(browser,failures){
       const asked=new Promise(r=>{requested=r;}),done=new Promise(r=>{served=r;});
       await page.route('**/subscription-calendar.js',async r=>{
         requested();
-        await new Promise(r=>setTimeout(r,600));
+        await released;
         await r.fulfill({body:await fs.readFile(path.join(assets,'subscription-calendar.js')),contentType:'text/javascript'});
         served();
       });
@@ -530,12 +533,13 @@ async function lateModule(browser,failures){
       await page.locator('#content a.nx-tile[data-nx-tile="limity"]').click({timeout:5000});
       await page.waitForFunction(()=>location.hash==='#/nexus/limity' && document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2==='limity',null,{timeout:5000})
         .catch(()=>check(false,'tile Limity does not open Limity a platby'));
-      const wasAsked=await Promise.race([asked.then(()=>true),page.waitForTimeout(5000).then(()=>false)]);
+      const wasAsked=await within(asked.then(()=>true),5000,'the calendar module was not requested').catch(()=>false);
       check(wasAsked,'Limity a platby does not ask for the calendar module');
       await page.goBack();
       await page.waitForFunction(overviewShown,null,{timeout:5000}).catch(()=>check(false,'Back does not show Prehľad with its tiles before the module arrives'));
       // The module arrives; the same import in the page settles after the app's own import has resolved.
-      await done;
+      release();
+      await within(done,5000,'late module: the held calendar module was not served within 5 s');
       await page.evaluate(()=>import('/subscription-calendar.js').then(()=>{}));
       await frames(page);
       const v=await page.evaluate(()=>({hash:location.hash,heading:document.querySelector('#content h1')?.textContent.trim(),
@@ -543,7 +547,7 @@ async function lateModule(browser,failures){
       check(await page.evaluate(overviewShown),`the late calendar replaced Prehľad after Back ${JSON.stringify(v)}`);
       await shot(page,`a2d-late-${width}-prehlad.png`);
       check(!errors.length,'page errors: '+errors.join(' | '));
-    }finally{await ctx.close();}
+    }finally{release();await ctx.close();}
     console.log('checked late module',width);
   }
 }

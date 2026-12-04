@@ -12,6 +12,8 @@ let token=sessionStorage.getItem('access') || '';
 const resumeThread=credential ? null : history.state?.managerThread;
 history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
 let db;
+// Element.checkVisibility() is missing in older browsers (Safari before 17.4); a rendered element has client rects.
+function rendered(node){return node.getClientRects().length>0;}
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
 }
@@ -95,7 +97,8 @@ function formFor(action,extra,label) {
     event.preventDefault();
     try {
       const result=await request('/change',{...Object.fromEntries(new FormData(form)),...extra,action,request_id:requestId});
-      db=await request('/state'); openItem(result.id); statusBox.textContent='';
+      const open=routeStillOpen();
+      db=await request('/state'); if(!form.isConnected || !open())return; openItem(result.id); statusBox.textContent='';
     } catch(e){statusBox.textContent=e.message;}
   };
   return [form,()=>add(form,'button',label)];
@@ -121,7 +124,7 @@ function list(kind){
   if(kind==='project'){
     const section=add(pane,'section'),open=routeStillOpen();
     import('/project-import.js').then(({projectImport})=>{
-      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
+      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{db=await request('/state');if(section.isConnected && open())list(kind);}});
     }).catch(()=>{if(section.isConnected && open())section.textContent='Import projektov sa nepodarilo otvoriť.';});
   }
   // The records themselves are level 3 of the menu, in the left box; this box keeps import and the form.
@@ -250,7 +253,7 @@ function workspaceBoxes(){
     const choice=button(boxSwitch,label,()=>{
       preferredBox=name;showBox();
       // From Prehľad (tiles first) the one tap on Menu also moves focus into its list.
-      if(name==='nav' && route?.l2==='prehlad' && boxSwitch.checkVisibility())
+      if(name==='nav' && route?.l2==='prehlad' && rendered(boxSwitch))
         (document.querySelector('#nav a[aria-current]') || document.querySelector('#nav a'))?.focus();
     });
     choice.dataset.nxBox=name;choice.setAttribute('aria-pressed','false');
@@ -283,10 +286,10 @@ function workspaceBoxes(){
   measure();showBox();
 }
 // The left box folds to a strip of icons from 900 px up (below that the switcher shows one box at a time).
-// The grip is a real button at the box's right edge; the choice stays in this browser.
+// Its toggle is the terminal's panel toggle (panelToggle in first-chat.js), at the box's right edge;
+// the choice stays in this browser.
 const sidebarKey='nx-sidebar-collapsed';
-const sidebarGrip=document.createElement('button');
-const sidebarArrows={collapse:'m15 6-6 6 6 6',expand:'m9 6 6 6-6 6'};
+let sidebarToggle=null;
 function sidebarCollapsed(){return workspaceMain.classList.contains('nx-folded');}
 function sidebarRemembered(){
   try{const value=localStorage.getItem(sidebarKey);return value==='1' ? true : value==='0' ? false : null;}catch{return null;}
@@ -299,26 +302,22 @@ function sidebarTitles(){
 }
 function setSidebar(collapsed,remember){
   const box=workspaceMain.querySelector(':scope > .sidebar');
-  const focused=collapsed && box.contains(document.activeElement) && document.activeElement!==sidebarGrip;
+  const focused=collapsed && box.contains(document.activeElement);
   workspaceMain.classList.toggle('nx-folded',collapsed);
   const label=collapsed ? 'Rozbaliť panel' : 'Zbaliť panel';
-  sidebarGrip.setAttribute('aria-expanded',String(!collapsed));
-  sidebarGrip.setAttribute('aria-label',label);sidebarGrip.title=label;
-  sidebarGrip.querySelector('path').setAttribute('d',collapsed ? sidebarArrows.expand : sidebarArrows.collapse);
+  sidebarToggle.setAttribute('aria-expanded',String(!collapsed));
+  sidebarToggle.setAttribute('aria-label',label);sidebarToggle.title=label;
   sidebarTitles();
   if(remember){try{localStorage.setItem(sidebarKey,collapsed ? '1' : '0');}catch{}}
-  // Focus never falls to the page: a control hidden by the fold hands it to the grip.
-  if(focused)sidebarGrip.focus();
+  // Focus never falls to the page: a control hidden by the fold hands it to the toggle.
+  if(focused)sidebarToggle.focus();
 }
 function sidebarCollapse(){
   const box=workspaceMain.querySelector(':scope > .sidebar');
-  sidebarGrip.type='button';sidebarGrip.className='nx-sidebar-grip';
-  sidebarGrip.setAttribute('aria-controls',box.id);
-  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
-  svg.append(document.createElementNS(ns,'path'));sidebarGrip.append(svg);
-  sidebarGrip.addEventListener('click',()=>setSidebar(!sidebarCollapsed(),true));
-  box.prepend(sidebarGrip);
+  // Before the box in the document, so Tab reaches it first, as it reaches the box's first control.
+  sidebarToggle=panelToggle(workspaceMain,'Zbaliť panel',box.id,()=>setSidebar(!sidebarCollapsed(),true));
+  sidebarToggle.id='nx-sidebar-toggle';
+  box.before(sidebarToggle);
   const remembered=sidebarRemembered();
   setSidebar(remembered ?? matchMedia('(max-width: 768px)').matches,false);
 }
@@ -338,16 +337,16 @@ function showBox(){
   }
   // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
   const toOverview=overviewFocus;overviewFocus=false;
-  if(!boxSwitch.checkVisibility())return;
+  if(!rendered(boxSwitch))return;
   if(toOverview && shown==='context' && pane.querySelector('.nx-tiles')){focusBox(shown);return;}
   const active=document.activeElement;
-  const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !active.checkVisibility();
+  const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !rendered(active);
   if(lost)focusBox(shown);
 }
 function focusBox(shown){
   const box=shown==='nav' ? workspaceMain.querySelector(':scope > .sidebar') :
     shown==='chat' ? pane.querySelector('.first-conversation') : pane;
-  const heading=[...(box?.querySelectorAll('h1, h2, h3') || [])].find(node=>node.checkVisibility());
+  const heading=[...(box?.querySelectorAll('h1, h2, h3') || [])].find(node=>rendered(node));
   const target=heading || boxSwitch.querySelector(`button[data-nx-box="${shown}"]`);
   if(heading && !heading.hasAttribute('tabindex'))heading.tabIndex=-1;
   boxFocus=target;
@@ -551,7 +550,7 @@ async function openCalendar(agent=null){
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{db=await request('/state');openItem(id);},calendar:openCalendar});
+    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();db=await request('/state');if(container.isConnected && open())openItem(id);},calendar:openCalendar});
   } catch {
     if(container.isConnected) {
       container.replaceChildren();
@@ -572,9 +571,10 @@ async function openOrganization(){
   try{
     const {showOrganization}=await import('/organization-register.js');
     if(panel.isConnected && open())await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
+      const still=routeStillOpen();
       try{
         const latest=await request('/state');
-        if(!panel.isConnected)return;
+        if(!panel.isConnected || !still())return;
         if(!latest.item.some(item=>item.id===id))throw Error();
         db=latest;openItem(id);
       }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
@@ -813,7 +813,7 @@ function paintMenu(){
 // (also when the one-box layout shows the menu again).
 function revealMenuCurrent(){
   const box=workspaceMain.querySelector(':scope > .sidebar'),current=box?.querySelector('#nav a[aria-current]');
-  if(!current || !box.checkVisibility())return;
+  if(!current || !rendered(box))return;
   const r=current.getBoundingClientRect(),b=box.getBoundingClientRect();
   if(r.top<b.top)box.scrollTop-=b.top-r.top+8;
   else if(r.bottom>b.bottom)box.scrollTop+=r.bottom-b.bottom+8;
@@ -851,7 +851,7 @@ async function openWorkspace(){
     logout.hidden=false;
     logout.onclick=async()=>{
       // A hidden, disabled or consent-covered control must not act, even when activated by script.
-      if(logout.hidden || logout.disabled || !logout.checkVisibility() || document.body.hasAttribute('data-risk-pending'))return;
+      if(logout.hidden || logout.disabled || !rendered(logout) || document.body.hasAttribute('data-risk-pending'))return;
       logout.disabled=true;
       try{
         const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
@@ -868,7 +868,7 @@ async function openWorkspace(){
     searchTrigger.hidden=false;
     searchTrigger.onclick=()=>{
       // The search field is in the left box; a folded box opens for it.
-      if(sidebarCollapsed() && sidebarGrip.checkVisibility())setSidebar(false,true);
+      if(sidebarCollapsed() && rendered(sidebarToggle))setSidebar(false,true);
       preferredBox='nav';showBox();search.focus();search.select();
     };
   }

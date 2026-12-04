@@ -2,7 +2,7 @@
 // Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
 // B1 layout check: the composer row starts with "Adresát:" and the chosen recipient as text,
 // the editor is named "Správa" only for assistive technology; the left box folds to a strip
-// of icons with a real grip button (mouse and keyboard), the freed width goes to the context
+// of icons with the terminal's own round panel toggle (mouse and keyboard), the freed width goes to the context
 // and conversation boxes, the choice survives a reload; below 900 px the box switcher stays
 // and nothing overflows sideways; "Odpojiť prehliadač" is never in the left box.
 // Run with the same Playwright and installed Chrome as check_layout_a1.cjs.
@@ -35,7 +35,7 @@ const forbidden='Odpojiť prehliadač';
 
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 
-async function open(browser,width,{forced=false}={}){
+async function open(browser,width,{forced=false,legacy=false}={}){
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     forcedColors:forced?'active':'none'});
   await ctx.route('**/*',async r=>{
@@ -50,6 +50,8 @@ async function open(browser,width,{forced=false}={}){
   const session=crypto.randomBytes(32).toString('base64url');
   // The fold choice in localStorage is left alone, so a reload shows what the browser remembered.
   await ctx.addInitScript(s=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');},session);
+  // A browser without Element.checkVisibility() (Safari before 17.4).
+  if(legacy)await ctx.addInitScript(()=>{delete Element.prototype.checkVisibility;});
   const page=await ctx.newPage();
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   await load(page,()=>page.goto(origin));
@@ -121,19 +123,53 @@ toggle:rect(toggle),toggleText:toggle.querySelector('span').textContent.trim(),
 
 function widths(){
   const w=n=>n?.checkVisibility() ? n.getBoundingClientRect().width : 0;
-  const grip=document.querySelector('.nx-sidebar-grip');
+  const grip=document.querySelector('#nx-sidebar-toggle');
   return {sidebar:w(document.querySelector('main > .sidebar')),context:w(document.querySelector('.first-context')),
     chat:w(document.querySelector('.first-conversation')),content:w(document.querySelector('main > #content')),
     expanded:grip?.getAttribute('aria-expanded'),gripLabel:grip?.getAttribute('aria-label'),gripVisible:!!grip?.checkVisibility(),
     controls:grip && document.getElementById(grip.getAttribute('aria-controls'))===document.querySelector('aside.sidebar'),
     stored:localStorage.getItem('nx-sidebar-collapsed'),active:document.activeElement===grip};
 }
+// CEO: the left box uses the terminal's toggle, not a new control. Same class, size, round lens,
+// glyph and edge position (vertically centred on the box's right edge), and no square grip is left.
+async function sameAsTerminal(page,check){
+  const m=await page.evaluate(()=>{
+    const left=document.querySelector('#nx-sidebar-toggle'),term=document.querySelector('body > .nx-terminal-tab');
+    const look=n=>{const s=getComputedStyle(n);return {width:s.width,height:s.height,radius:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius],
+      bg:s.backgroundImage,font:s.font,weight:s.fontWeight,lineHeight:s.lineHeight,spacing:s.letterSpacing,padding:s.padding,shadow:s.boxShadow,glyph:n.querySelector(':scope > span[aria-hidden=true]')?.textContent};};
+    const r=left?.getBoundingClientRect(),box=document.querySelector('main > .sidebar').getBoundingClientRect();
+    return {left:left && {cls:[...left.classList],tag:left.tagName,...look(left)},term:term && {cls:[...term.classList],...look(term)},
+      rect:r && {w:r.width,h:r.height,cx:(r.left+r.right)/2,cy:(r.top+r.bottom)/2},
+      termRect:term && !term.hidden && (({width,height})=>({w:width,h:height}))(term.getBoundingClientRect()),box:{right:box.right,cy:(box.top+box.bottom)/2},
+      grips:document.querySelectorAll('.nx-sidebar-grip, main > .sidebar > button:first-child').length};
+  });
+  check(m.term && m.left,`toggle: terminal ${!!m.term} / left ${!!m.left}`);
+  if(!m.term || !m.left)return;
+  check(m.left.tag==='BUTTON' && m.left.cls.join(' ')==='nx-terminal-icon' && m.term.cls.includes('nx-terminal-icon'),
+    `toggle: class ${JSON.stringify([m.left.cls,m.term.cls])}`);
+  for(const k of ['width','height','bg','font','padding','shadow','glyph','weight','lineHeight','spacing'])
+    check(JSON.stringify(m.left[k])===JSON.stringify(m.term[k]),`toggle: ${k} differs ${JSON.stringify([m.left[k],m.term[k]])}`);
+  check(m.left.radius.every(v=>v==='50%') && JSON.stringify(m.left.radius)===JSON.stringify(m.term.radius),`toggle: shape ${JSON.stringify([m.left.radius,m.term.radius])}`);
+  check(m.termRect && Math.abs(m.rect.w-44)<=.5 && Math.abs(m.rect.w-m.termRect.w)<=.5 && Math.abs(m.rect.h-m.termRect.h)<=.5,
+    `toggle: rendered ${m.rect.w}x${m.rect.h}, terminal ${JSON.stringify(m.termRect)}`);
+  check(Math.abs(m.rect.cx-m.box.right)<=2 && Math.abs(m.rect.cy-m.box.cy)<=2,`toggle: not centred on the box's right edge ${JSON.stringify([m.rect,m.box])}`);
+  check(m.grips===0,`toggle: a square grip is left (${m.grips})`);
+}
+// Arrow as in the terminal: unfolded shows "fold" (points to the box edge), folded shows "unfold".
+async function arrow(page){
+  return page.evaluate(()=>getComputedStyle(document.querySelector('#nx-sidebar-toggle > span')).transform);
+}
 async function fold(page,label,check){
+  await sameAsTerminal(page,check);
   const before=await page.evaluate(widths);
+  const arrowOpen=await arrow(page);
   check(before.gripVisible && before.expanded==='true' && before.gripLabel==='Zbaliť panel' && before.controls,
     `fold: expanded grip ${JSON.stringify(before)}`);
-  await page.locator('.nx-sidebar-grip').click();await settle(page);
+  await page.locator('#nx-sidebar-toggle').click();await settle(page);
   const after=await page.evaluate(widths);
+  const arrowFolded=await arrow(page);
+  check(arrowOpen!=='none' && arrowFolded==='none',`fold: arrow does not turn (unfolded ${arrowOpen}, folded ${arrowFolded})`);
+  await sameAsTerminal(page,check);
   const freed=before.sidebar-after.sidebar,grown=(after.context+after.chat)-(before.context+before.chat);
   check(after.expanded==='false' && after.gripLabel==='Rozbaliť panel',`fold: click ${JSON.stringify(after)}`);
   check(after.sidebar<=80 && freed>=60,`fold: strip ${after.sidebar} px (was ${before.sidebar})`);
@@ -161,10 +197,10 @@ async function fold(page,label,check){
   // Keyboard: Tab reaches the grip, Enter and Space toggle it.
   await page.evaluate(()=>document.activeElement?.blur());
   let reached=false;
-  for(let i=0;i<60 && !reached;i++){await page.keyboard.press('Tab');reached=await page.evaluate(()=>document.activeElement?.classList.contains('nx-sidebar-grip'));}
-  check(reached,'fold: Tab never reaches the grip');
+  for(let i=0;i<60 && !reached;i++){await page.keyboard.press('Tab');reached=await page.evaluate(()=>document.activeElement?.id==='nx-sidebar-toggle');}
+  check(reached,'fold: Tab never reaches the toggle');
   const outline=await page.evaluate(()=>getComputedStyle(document.activeElement).outlineStyle);
-  check(outline!=='none','fold: grip focus is not visible');
+  check(outline!=='none','fold: toggle focus is not visible');
   await page.keyboard.press('Enter');await settle(page);s=await page.evaluate(widths);
   check(s.expanded==='true' && s.sidebar>=before.sidebar-1 && s.active,`fold: Enter ${JSON.stringify(s)}`);
   await page.keyboard.press(' ');await settle(page);s=await page.evaluate(widths);
@@ -173,12 +209,12 @@ async function fold(page,label,check){
   check(s.expanded==='true' && s.stored==='0',`fold: Space back ${JSON.stringify(s)}`);
   // Focus inside the box is not lost when the box folds: it moves to the grip.
   await page.locator('#search').focus();
-  await page.evaluate(()=>document.querySelector('.nx-sidebar-grip').click());await settle(page);
+  await page.evaluate(()=>document.querySelector('#nx-sidebar-toggle').click());await settle(page);
   s=await page.evaluate(widths);
   check(s.expanded==='false' && s.active,`fold: focus from the search field went elsewhere ${JSON.stringify(s)}`);
   // The header search opens a folded box for its field.
   await page.locator('#nx-search-trigger').click();
-  s=await page.evaluate(()=>({expanded:document.querySelector('.nx-sidebar-grip').getAttribute('aria-expanded'),search:document.activeElement?.id}));
+  s=await page.evaluate(()=>({expanded:document.querySelector('#nx-sidebar-toggle').getAttribute('aria-expanded'),search:document.activeElement?.id}));
   check(s.expanded==='true' && s.search==='search',`fold: header search with folded box ${JSON.stringify(s)}`);
   await load(page,()=>page.reload());
   s=await page.evaluate(widths);
@@ -209,7 +245,7 @@ async function run(browser,width,failures,options={}){
     const narrow=width<900;
     if(narrow){
       // Below 900 px the box switcher shows one box; the grip is hidden and the fold does not apply.
-      const s=await page.evaluate(()=>({grip:document.querySelector('.nx-sidebar-grip')?.checkVisibility() ?? false,
+      const s=await page.evaluate(()=>({grip:document.querySelector('#nx-sidebar-toggle')?.checkVisibility() ?? false,
         switcher:document.querySelector('.nx-box-switch').checkVisibility(),
         boxes:[...document.querySelectorAll('.nx-box-switch button')].filter(b=>b.checkVisibility()).map(b=>b.dataset.nxBox)}));
       check(!s.grip && s.switcher && s.boxes.join()==='nav,context,chat',`narrow: switcher ${JSON.stringify(s)}`);
@@ -246,12 +282,38 @@ async function run(browser,width,failures,options={}){
     return label;
   }finally{await ctx.close();}
 }
+// R7 B1: with the left box folded, the header search opens the menu and focuses #search also in a browser
+// without Element.checkVisibility(); at 375 px with empty storage the fold is on by default (grip hidden).
+async function legacySearch(browser,width,failures){
+  const label=`${width}-legacy`;
+  const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
+  const {ctx,page,errors}=await open(browser,width,{legacy:true});
+  try{
+    check(await page.evaluate(()=>!('checkVisibility' in Element.prototype)),'checkVisibility still present');
+    if(width>=900 && !await page.evaluate(()=>document.querySelector('main').classList.contains('nx-folded'))){
+      await page.locator('#nx-sidebar-toggle').click();await settle(page);
+    }
+    check(await page.evaluate(()=>document.querySelector('main').classList.contains('nx-folded')),'left box is not folded before the search click');
+    await page.locator('#nx-search-trigger').click();
+    await settle(page);
+    const s=await page.evaluate(()=>{const search=document.querySelector('#search'),nav=document.querySelector('main > .sidebar');
+      return {focus:document.activeElement===search,search:search.getClientRects().length>0,nav:nav.getClientRects().length>0 && nav.getBoundingClientRect().width>0,
+        box:document.querySelector('main').dataset.nxBox,folded:document.querySelector('main').classList.contains('nx-folded')};});
+    check(s.focus && s.search && s.nav,`search after the header click: ${JSON.stringify(s)}`);
+    if(width>=900)check(!s.folded,`wide: the left box stayed folded ${JSON.stringify(s)}`);
+    else check(s.box==='nav',`narrow: menu box not shown ${JSON.stringify(s)}`);
+    check(!errors.length,'page errors: '+errors.join(' | '));
+    await shot(page,`b1-${label}-search.png`);
+    return label;
+  }finally{await ctx.close();}
+}
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[];const runs=[[1440],[900],[375],[1440,{forced:true}]];
-  try{for(const [w,o] of runs)console.log('run '+await run(browser,w,failures,o));}
+  try{for(const [w,o] of runs)console.log('run '+await run(browser,w,failures,o));
+    for(const w of [375,1440])console.log('run '+await legacySearch(browser,w,failures));}
   finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} B1 layout checks`);process.exitCode=1;}
-  else console.log(`PASS B1 layout: composer row, recipient right after "Adresát:" (choice unchanged), fold by mouse and keyboard with reload, 375 px switcher without overflow, no "${forbidden}" in the left box; ${runs.length} runs, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS B1 layout: composer row, recipient right after "Adresát:" (choice unchanged), fold by the terminal's round toggle (same class, size, shape, edge) by mouse and keyboard with reload, 375 px switcher without overflow, no "${forbidden}" in the left box, header search with the box folded and no checkVisibility at 375/1440; ${runs.length}+2 runs, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
