@@ -33,6 +33,7 @@ import terminal_access as term
 ADDRESS = "192.168.241.8"  # check-public: allow private-ip (isolated network namespace fixture)
 CLIENTS = "192.168.241.0/24"  # check-public: allow private-ip (isolated network namespace fixture)
 CONSOLE = "https://" + ADDRESS + ":8443"
+OTHER_LAN = "192.168.241.9"  # check-public: allow private-ip (second LAN client fixture in the namespace)
 TERMINAL = "https://" + ADDRESS + ":8444"
 PAM = "synthetic-pam-session-value"
 UNRELATED = "site-fixture=synthetic-unrelated"
@@ -195,10 +196,10 @@ NAV = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fe
 SAME = [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")]
 
 
-def enter(proof, origin=CONSOLE, fetch=NAV, extra=()):
+def enter(proof, origin=CONSOLE, fetch=NAV, extra=(), source=None):
     headers = ([("Origin", origin)] if origin else []) + list(fetch) + list(extra) + [
         ("Content-Type", "application/x-www-form-urlencoded")]
-    return request(8444, "POST", "/terminal/enter", headers, ("proof=" + proof).encode())
+    return request(8444, "POST", "/terminal/enter", headers, ("proof=" + proof).encode(), source=source)
 
 
 def jar(set_cookies):
@@ -646,6 +647,73 @@ def wireguard_link(argv, **_kw):
     """Stand-in for `ip -j -d link show dev nxtest`: a native WireGuard link with index 1."""
     assert argv[:6] == ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev"] and argv[6] == "nxtest", argv
     return SimpleNamespace(stdout=json.dumps([{"ifindex": 1, "linkinfo": {"info_kind": "wireguard"}}]).encode())
+
+
+    # 9) Pokyn 10: the window ticket is bound to the verified Nexus owner session, its device and the
+    # client that requested it; short-lived and single-use; void after logout and device revocation.
+    def ws_closes(self, window, cookies, revoke):
+        s, status = self.websocket(window, cookies)
+        self.assertEqual(status, 101)
+        s.settimeout(6)
+        revoke()
+        started = real_monotonic()
+        try:
+            while s.recv(4096):
+                pass
+        except OSError:
+            pass
+        s.close()
+        return real_monotonic() - started
+
+    def test_9a_ticket_from_another_session_or_client_is_refused(self):
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1000)       # the same owner, another browser session
+        theirs, their_window = self.ticket(other)
+        # A ticket requested by one client cannot be entered from another client.
+        self.assertEqual(enter(theirs, source=OTHER_LAN)[0], 403, "ticket entered from another client")
+        self.assertEqual(enter(theirs)[0], 403, "a refused attempt voids the ticket")
+        # Another session's grant cookie never opens this session's window, and vice versa.
+        window, cookies = self.entered()
+        window2, cookies2 = self.entered(other)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies2)] + NAV)[0], 403)
+        # The window and its grant cookie only serve the client that requested the ticket.
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV, source=OTHER_LAN)[0], 403)
+        self.assertEqual(request(8444, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                                 [("Cookie", cookies), ("Authorization", "Basic c3ludGhldGljOnN5bnRoZXRpYw==")] + SAME,
+                                 source=OTHER_LAN)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 200)
+
+    def test_9b_ticket_after_logout_is_refused(self):
+        proof, window = self.ticket()
+        entered, cookies = self.entered()
+        pam_window, pam_cookies = self.pam_session()
+        took = self.ws_closes(pam_window, pam_cookies, lambda: self.assertEqual(console_post("/browser/logout", self.key, {})[0], 200))
+        self.assertLess(took, 4, "open terminal closed after logout")
+        self.assertEqual(enter(proof)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(entered), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(console_post("/terminal/open", self.key, {})[0], 403)
+
+    def test_9c_ticket_after_device_revocation_is_refused(self):
+        # Device revocation ends the session in the session authority (BROWSER_REVOKE or a forgotten
+        # device: uid_for_digest() is None); the terminal is not told separately.
+        proof, window = self.ticket()
+        entered, cookies = self.entered()
+        pam_window, pam_cookies = self.pam_session()
+        took = self.ws_closes(pam_window, pam_cookies, lambda: SESSIONS.keys.pop(self.key))
+        self.assertLess(took, 4, "open terminal closed after device revocation")
+        self.assertEqual(enter(proof)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(entered), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(console_post("/terminal/open", self.key, {})[0], 403)
+
+    def test_9d_ticket_is_single_use_and_short_lived(self):
+        proof, window = self.ticket()
+        self.assertEqual(enter(proof)[0], 303)
+        self.assertEqual(enter(proof)[0], 403, "second use")
+        self.assertEqual(enter(proof, source=OTHER_LAN)[0], 403, "second use from another client")
+        late, _ = self.ticket()
+        CLOCK[0] += 61
+        self.assertEqual(enter(late)[0], 403, "older than 60 s")
 
 
 class NoPasswordStep(unittest.TestCase):
