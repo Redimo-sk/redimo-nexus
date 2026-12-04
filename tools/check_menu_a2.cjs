@@ -217,7 +217,10 @@ async function run(browser,theme,width,failures){
     check(await focused()==='limity','Tab after sign out does not reach the open level 2 item');
     if(width>=900){
       await page.keyboard.press('Tab');
-      check(await page.evaluate(()=>document.activeElement?.id)==='search','Tab after level 2 does not reach the left box');
+      // B1: the left box starts with its fold grip, then the record search.
+      check(await page.evaluate(()=>document.activeElement?.matches('aside.sidebar > .nx-sidebar-grip')),'Tab after level 2 does not reach the left box');
+      await page.keyboard.press('Tab');
+      check(await page.evaluate(()=>document.activeElement?.id)==='search','Tab after the fold grip does not reach the record search');
     }
     await page.locator('.nx-level1 a[aria-label="Domov"]').focus();await page.keyboard.press('Tab');
     check(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label'))==='Nexus','Tab after Domov does not reach Nexus');

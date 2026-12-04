@@ -237,6 +237,7 @@ function workspaceBoxes(){
     choice.dataset.nxBox=name;choice.setAttribute('aria-pressed','false');
   }
   workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
+  sidebarCollapse();
   document.querySelector('#nav').addEventListener('click',event=>{
     if(event.target.closest('a,button')){preferredBox='context';showBox();}
   });
@@ -261,6 +262,46 @@ function workspaceBoxes(){
   // The border box: a change of padding or border (not only of content) changes the room for the boxes.
   for(const [,node] of measured)if(node)new ResizeObserver(measure).observe(node,{box:'border-box'});
   measure();showBox();
+}
+// The left box folds to a strip of icons from 900 px up (below that the switcher shows one box at a time).
+// The grip is a real button at the box's right edge; the choice stays in this browser.
+const sidebarKey='nx-sidebar-collapsed';
+const sidebarGrip=document.createElement('button');
+const sidebarArrows={collapse:'m15 6-6 6 6 6',expand:'m9 6 6 6-6 6'};
+function sidebarCollapsed(){return workspaceMain.classList.contains('nx-folded');}
+function sidebarRemembered(){
+  try{const value=localStorage.getItem(sidebarKey);return value==='1' ? true : value==='0' ? false : null;}catch{return null;}
+}
+function sidebarTitles(){
+  const on=sidebarCollapsed();
+  for(const link of document.querySelectorAll('#nav a')){
+    if(on)link.title=link.textContent.trim();else link.removeAttribute('title');
+  }
+}
+function setSidebar(collapsed,remember){
+  const box=workspaceMain.querySelector(':scope > .sidebar');
+  const focused=collapsed && box.contains(document.activeElement) && document.activeElement!==sidebarGrip;
+  workspaceMain.classList.toggle('nx-folded',collapsed);
+  const label=collapsed ? 'Rozbaliť panel' : 'Zbaliť panel';
+  sidebarGrip.setAttribute('aria-expanded',String(!collapsed));
+  sidebarGrip.setAttribute('aria-label',label);sidebarGrip.title=label;
+  sidebarGrip.querySelector('path').setAttribute('d',collapsed ? sidebarArrows.expand : sidebarArrows.collapse);
+  sidebarTitles();
+  if(remember){try{localStorage.setItem(sidebarKey,collapsed ? '1' : '0');}catch{}}
+  // Focus never falls to the page: a control hidden by the fold hands it to the grip.
+  if(focused)sidebarGrip.focus();
+}
+function sidebarCollapse(){
+  const box=workspaceMain.querySelector(':scope > .sidebar');
+  sidebarGrip.type='button';sidebarGrip.className='nx-sidebar-grip';
+  sidebarGrip.setAttribute('aria-controls',box.id);
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
+  svg.append(document.createElementNS(ns,'path'));sidebarGrip.append(svg);
+  sidebarGrip.addEventListener('click',()=>setSidebar(!sidebarCollapsed(),true));
+  box.prepend(sidebarGrip);
+  const remembered=sidebarRemembered();
+  setSidebar(remembered ?? matchMedia('(max-width: 768px)').matches,false);
 }
 // Element that received focus when a switch hid the focused control; when a later render
 // replaces it, focus follows into the shown box again instead of falling to the page body.
@@ -720,6 +761,8 @@ function paintMenu(){
       // The heading names the group and opens its import and form; the records follow it.
       const heading=add(group,'h2');
       const open=add(heading,'a',entry.label);
+      // In the folded strip a group without an icon shows its first letter in a circle.
+      open.dataset.nxInitial=[...entry.label.trim()][0]?.toLocaleUpperCase() || '';
       open.href=routeHash({l2:route.l2,l3:entry.slug});open.dataset.nxLevel3=entry.slug;
       const all=kindItems(entry.kind);
       const shown=menuQuery ? all.filter(i=>(i.name+' '+(i.detail||'')).toLocaleLowerCase().includes(menuQuery)) : all;
@@ -744,6 +787,7 @@ function paintMenu(){
     if(on)link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
   }
+  sidebarTitles();
   revealMenuCurrent();
 }
 // A long list scrolls in the left box only; the open entry or record is brought into its view
@@ -803,7 +847,11 @@ async function openWorkspace(){
   const searchTrigger=document.querySelector('#nx-search-trigger');
   if(searchTrigger){
     searchTrigger.hidden=false;
-    searchTrigger.onclick=()=>{preferredBox='nav';showBox();search.focus();search.select();};
+    searchTrigger.onclick=()=>{
+      // The search field is in the left box; a folded box opens for it.
+      if(sidebarCollapsed() && sidebarGrip.checkVisibility())setSidebar(false,true);
+      preferredBox='nav';showBox();search.focus();search.select();
+    };
   }
   if(!routing)window.addEventListener('hashchange',()=>{
     if(!location.hash.startsWith('#/'))return;

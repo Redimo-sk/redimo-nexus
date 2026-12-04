@@ -189,9 +189,9 @@ function composeChat(form,thread,onSent){
   form.classList.add('nx-composer');
   const head=add(form,'div');head.className='nx-compose-head';
   const uid=crypto.randomUUID();
-  const label=add(head,'label','Správa');label.htmlFor='message-'+uid;
+  // The row starts with the recipient; the editor keeps its name only for assistive technology.
   const holder=add(head,'div');holder.className='nx-address';
-  const addressLabel=add(holder,'span','Adresát');addressLabel.id='address-'+uid;
+  const addressLabel=add(holder,'span','Adresát:');addressLabel.id='address-'+uid;
   const toggle=button(holder,'',()=>setOpen(panel.hidden,true));
   toggle.className='nx-address-toggle';toggle.setAttribute('aria-expanded','false');
   const value=add(toggle,'span');value.id='address-value-'+uid;
@@ -212,7 +212,8 @@ function composeChat(form,thread,onSent){
     mustReview=false;draftId=null;paintSelection();toggle.focus();
   });
   const row=add(form,'div');row.className='nx-compose-row';
-  const text=add(row,'textarea');text.id=label.htmlFor;text.name='body';
+  const text=add(row,'textarea');text.id='message-'+uid;text.name='body';
+  text.setAttribute('aria-label','Správa');
   text.maxLength=12000;text.required=true;
   const actions=add(row,'div');actions.className='nx-compose-actions';
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
