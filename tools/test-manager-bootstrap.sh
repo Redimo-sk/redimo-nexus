@@ -256,6 +256,9 @@ if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || 
     printf '%s\n' nobody > /var/lib/redimo-nexus-setup/owner
     sh foundation/bind-risk-owner.sh "$D/db.sock"
     if [[ $2 = first-team-http ]]; then
+        # V3 is installed with messages to AI managers on; this fixture does not use test_agent_readiness.run.
+        mkdir -p /etc/redimo-nexus; mount -t tmpfs -o mode=0755 tmpfs /etc/redimo-nexus
+        printf 'on\n' > /etc/redimo-nexus/ai-manager-messages; chmod 0644 /etc/redimo-nexus/ai-manager-messages
         runuser -u nobody -- mariadb --no-defaults --socket="$D/db.sock" nexus -e "CALL owner_first_terminal_scope(1)"
         export NEXUS_TEST_TERMINAL_SIGNALS="$D/terminal-fixture"
         install -d -m 0700 -o nobody "$NEXUS_TEST_TERMINAL_SIGNALS"
