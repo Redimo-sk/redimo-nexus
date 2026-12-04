@@ -203,8 +203,8 @@ def scenario(local,socket,env,private,codex,provider):
     def install(rel):
         local("root",(ROOT/rel).read_text().rstrip(";\n"))
     # Every positive check below runs on the schema the runner installed and registered (all units of the
-    # release manifest). Nothing is reinstalled over it; the only rewrite is the register-ordered trigger
-    # fixture further below (registered units 0046 and 0047).
+    # release manifest). Nothing is reinstalled over it in the ordinary run. Schema-changing cases follow the
+    # last positive check (incomplete_schema); only the separate NEXUS_QA_HISTORICAL=1 run rewrites units.
     server=Path(sys.argv[3]).resolve()
     local("nobody", """CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","grok"]')""")
     local("nobody","CALL readiness_bind_selected_managers()")
@@ -304,14 +304,22 @@ def scenario(local,socket,env,private,codex,provider):
     for user in ("nobody","bin","daemon"):
         assert local(user,"CALL team_pilot_set('claude',1)",False).returncode
         assert local(user,"UPDATE team_pilot_setting SET enabled=1",False).returncode
-    # The registered schema is complete; a missing Codex pilot trigger still refuses that pilot. The trigger
-    # returns through its own registered units (0046, then 0047 which redefines it), in register order.
-    local("root","DROP TRIGGER manager_pair_k1_require_attempt")
-    assert "team_pilot_schema_incomplete" in local("root","CALL team_pilot_set('codex',1)",False).stderr
-    install("foundation/codex-k1-pilot.sql")
-    install("foundation/grok-k1-pilot.sql")
-    assert scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='nexus' AND TRIGGER_NAME='manager_pair_k1_require_attempt'")=="1"
-    modes("off")
+    # R7 V3 mixed-1 finding 3: nothing here removes or reinstalls a unit. Every schema-changing case runs in
+    # incomplete_schema() only after the last positive check of the run.
+    def isolate_dispatch():
+        # R7 V3 oprava-codex-3: team_pilot_check_dispatch must hold on its own. manager_pair_k1_require_attempt,
+        # which runs first in register order, is replaced by an empty trigger of the same name (the schema check
+        # counts names), only after incomplete_schema() and the last positive check. Production keeps both layers.
+        local("root","""CREATE TRIGGER manager_pair_k1_require_attempt BEFORE INSERT ON manager_pair_effect
+            FOR EACH ROW BEGIN END""")
+    def incomplete_schema():
+        # A missing pilot trigger refuses both pair pilots; the schema is not repaired afterwards.
+        local("root","DROP TRIGGER manager_pair_k1_require_attempt")
+        for mode in ("codex","grok"):
+            refused=local("root",f"CALL team_pilot_set('{mode}',1)",False)
+            assert refused.returncode and "team_pilot_schema_incomplete" in refused.stderr,(mode,refused.stderr)
+        assert scalar("SELECT GROUP_CONCAT(mode,':',enabled ORDER BY mode) FROM team_pilot_setting WHERE mode<>'claude'")=="codex:0,grok:0"
+        print("PASS without manager_pair_k1_require_attempt neither the Codex nor the Grok pilot can be enabled (team_pilot_schema_incomplete)")
     local("root","CALL team_pilot_set('claude',1)")
     modes("claude")
     local("root","GRANT EXECUTE ON PROCEDURE nexus.agent_reply_public TO daemon@localhost,bin@localhost")
@@ -338,15 +346,22 @@ def scenario(local,socket,env,private,codex,provider):
     # native envelope and the public handbook digest; Claude has no reviewed pair transport.
     probe=message(brief)
     local("bin",issue(probe,digest))
+    probe_cid=cid  # the probe's own pair; cid is reassigned later in the scenario
+    probe_pair=(f"SELECT COUNT(*) FROM manager_pair_target b JOIN provider p ON p.id=b.provider_id "
+                f"WHERE b.message_id={probe} AND b.connection_id='{probe_cid}' AND p.provider_key='{provider}'")
+    assert scalar(probe_pair)=="1"
     def effect_refused(envelope,*codes):
         run=local("nobody",f"""INSERT INTO manager_pair_effect(message_id,connection_id,approval,native_envelope)
-            VALUES({probe},'{cid}',REPEAT('c',64),{envelope})""",False)
+            VALUES({probe},'{probe_cid}',REPEAT('c',64),{envelope})""",False)
         assert run.returncode and any(code in run.stderr for code in codes),run.stderr
     if provider=="claude":
-        effect_refused("NULL","pair_transport_unreviewed")
+        # In register order manager_pair_k1_require_attempt (0047) fires before team_pilot_check_dispatch (0048);
+        # either layer refuses here. The dispatch trigger's own answer is checked alone in isolate_dispatch().
+        effect_refused("NULL","pair_transport_unreviewed","codex_pilot_assignment_changed")
     else:
         local("root","CALL team_pilot_set('grok',1)")
         effect_refused("NULL","grok_pilot_approval_changed","codex_pilot_assignment_changed")
+        effect_refused("'grok-synthetic-unapproved-envelope'","grok_pilot_approval_changed")
         other="SHA2('Synthetic other text',256)"
         local("root",f"""UPDATE manager_pair_review SET export_text='Synthetic other text',export_sha256={other}
             WHERE message_id={probe} AND connection_id='{cid}'""")
@@ -363,6 +378,25 @@ def scenario(local,socket,env,private,codex,provider):
         assert local("daemon",f"CALL agent_public_pickup('{lease}',1)",False).returncode
         print("PASS Grok with the same grants and a confirmed-pin nomination gets no lease from mcp_terminal_launch_scope "
               "(nor the old ABI) and cannot pick up")
+        # Last positive check of the Grok run is above. From here the schema is changed and never repaired.
+        incomplete_schema()
+        isolate_dispatch()
+        local("root","CALL team_pilot_set('grok',1)")
+        isolated=message(brief)
+        local("bin",issue(isolated,digest))
+        def isolated_effect(envelope):
+            return local("nobody",f"""INSERT INTO manager_pair_effect(message_id,connection_id,approval,native_envelope)
+                VALUES({isolated},'{cid}',REPEAT('d',64),{envelope})""",False)
+        for envelope in ("NULL","'grok-synthetic-unapproved-envelope'","'grok-build-1.0.98-device-title-and-answer-v0'"):
+            run=isolated_effect(envelope)
+            assert run.returncode and "grok_pilot_approval_changed" in run.stderr,(envelope,run.stderr)
+        assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={isolated}")=="0"
+        run=isolated_effect("'grok-build-1.0.98-device-title-and-answer-v1'")
+        assert not run.returncode,run.stderr
+        assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={isolated}")=="1"
+        local("root","CALL team_pilot_set('grok',0)")
+        print("PASS team_pilot_check_dispatch alone, public handbook digest: no, unapproved or other envelope version "
+              "refused (grok_pilot_approval_changed); the approved envelope passes the trigger")
         return
     assert scope, 'authenticated Claude lease was not issued'
     protocol,personal_thread,generation,epoch=scope.split()
@@ -659,16 +693,34 @@ def scenario(local,socket,env,private,codex,provider):
         assert refused.returncode and "scope_revoked" in refused.stderr and not refused.stdout.strip()
         assert scalar(f"SELECT collected_at IS NULL FROM manager_public_pickup WHERE task_id={legacy_task}")=="1"
         print("PASS authenticated legacy API: no new lease, previously active lease denied an approved project task, receipt unconsumed")
-    local("root","DROP TRIGGER team_pilot_check_pickup")
-    modes("incomplete")
+    historical=os.environ.get("NEXUS_QA_HISTORICAL")=="1"
     local("root","CALL team_pilot_set('claude',0)")
     modes("off")
     main_task,main_msg,thread,cid=reply_scope
     restart_test_web()
     first_http("answered")
-    print("PASS new web process and owner session show the stored reply after generation change and deactivation")
-    print("PASS admin-only activation; default off; wrong/incomplete schema rejected; disable stops already approved MCP collection")
-    print("PASS",provider,"owner preview, approval/replay, worker issuer denied, ordinary text denied, foreign login, membership withdrawal, concurrent one-shot pickup, expiry, thread reset, account generation change, zero send effects")
+    print("PASS actual owner web service restart: the new process and owner session still show the stored reply after deactivation"
+          +(" and after the account generation change" if historical else ""))
+    print("PASS",provider,"owner preview, approval/replay, worker issuer denied, ordinary text denied, foreign login, membership withdrawal, "
+          "concurrent one-shot pickup, expiry, disable/enable, zero send effects"
+          +(", thread reset, account generation change" if historical else ""))
+    # Last positive check of the Claude run is above. From here the schema is changed and never repaired.
+    local("root","CALL team_pilot_set('claude',1)")
+    local("root","DROP TRIGGER team_pilot_check_pickup")
+    modes("incomplete")
+    local("root","CALL team_pilot_set('claude',0)")
+    modes("off")
+    incomplete_schema()
+    isolate_dispatch()
+    # The probe pair still exists exactly as created (same message, original connection, provider Claude),
+    # so the refusal below comes from the Claude branch for that pair.
+    assert scalar(probe_pair)=="1"
+    for envelope in ("NULL","'grok-build-1.0.98-device-title-and-answer-v1'"):
+        effect_refused(envelope,"pair_transport_unreviewed")
+    assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={probe} AND connection_id='{probe_cid}'")=="0"
+    print("PASS team_pilot_check_dispatch alone refuses a Claude pair effect with or without an envelope (pair_transport_unreviewed)")
+    print("PASS admin-only activation; default off; incomplete schema rejected for an active Claude option and for enabling "
+          "the Codex or Grok pilot; disable stops already approved MCP collection")
 
 
 if __name__=="__main__":
