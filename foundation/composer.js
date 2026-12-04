@@ -577,6 +577,11 @@ function composeChat(form,thread,onSent){
   const warning=add(form,'p','Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.');warning.className='nx-compose-warning';warning.id='message-warning-'+uid;
   text.setAttribute('aria-describedby',warning.id);
   const switchedOff=add(form,'p','Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.');switchedOff.className='nx-address-off';switchedOff.id='message-off-'+uid;switchedOff.hidden=true;
+  // While messages to AI managers are off, a text is stored only after the owner explicitly confirms the thread.
+  const threadOnly=add(form,'p');threadOnly.className='nx-thread-only';threadOnly.hidden=true;threadOnly.setAttribute('role','status');
+  add(threadOnly,'span','Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?');threadOnly.append(' ');
+  let threadConfirmed=false;
+  const threadOnlyButton=button(threadOnly,'Uložiť len do vlákna',()=>{threadConfirmed=true;threadOnly.hidden=true;form.requestSubmit();});
   const actions=add(row,'div');actions.className='nx-compose-actions';
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
   const clip=composerIcon(actions,'clip','Priložiť súbor');
@@ -634,7 +639,7 @@ function composeChat(form,thread,onSent){
     count.setAttribute('aria-hidden','true');
     toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
     for(const box of options.querySelectorAll('input')){box.checked=chosen.has(box.value);box.disabled=aiOff;}
-    switchedOff.hidden=!aiOff;text.setAttribute('aria-describedby',aiOff?warning.id+' '+switchedOff.id:warning.id);
+    switchedOff.hidden=!aiOff;if(!aiOff)threadOnly.hidden=true;text.setAttribute('aria-describedby',aiOff?warning.id+' '+switchedOff.id:warning.id);
     for(const control of panel.querySelectorAll('.nx-primary-choice'))control.hidden=aiOff;
     const stale=[...chosen].some(key=>!members.has(key)) || !primaryMatches();
     reset.textContent=hasPrimary && !manual && (!primaryMatches() || mustReview)?'Zrušiť predvýber pre túto správu':'Použiť dostupný výber';
@@ -704,6 +709,10 @@ function composeChat(form,thread,onSent){
   form.onsubmit=async event=>{
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
+    // Off (at load, refused by the server or reported by a refresh while typing): never turn the text into a thread
+    // message without the explicit confirmation; a second Send alone stores nothing.
+    if(aiOff && !threadConfirmed){chosen.clear();bound=null;threadOnly.hidden=false;threadOnlyButton.focus();return;}
+    threadConfirmed=false;threadOnly.hidden=true;
     const checkingPrior=pendingId!==null && pendingId===draftId;
     if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || !primaryMatches() || [...chosen].some(key=>!members.has(key)))){
       setOpen(true);(rosterUnknown?reload:reset).focus();return;

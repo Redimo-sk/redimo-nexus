@@ -665,5 +665,7 @@
   "Zrušiť predvýber pre túto správu": "Előzetes kijelölés törlése ennél az üzenetnél",
   "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "Ide ne írjon ügyféladatokat: árakat, szerződéseket, ügyfelek vagy munkatársaik nevét.",
   "Správa sa AI manažérom zatiaľ neodovzdá.": "Az üzenet egyelőre nem kerül át az AI-menedzserekhez.",
-  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Az AI-menedzsereknek szóló üzenetek egyelőre ki vannak kapcsolva. A szöveg nem kerül mentésre és átadásra. Az adatvédelem jóváhagyása után kapcsoljuk be őket."
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Az AI-menedzsereknek szóló üzenetek egyelőre ki vannak kapcsolva. A szöveg nem kerül mentésre és átadásra. Az adatvédelem jóváhagyása után kapcsoljuk be őket.",
+  "Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?": "Az AI-menedzsereknek szóló üzenetek ki vannak kapcsolva. Csak a szálba mentsük ezt a szöveget?",
+  "Uložiť len do vlákna": "Mentés csak a szálba"
 }

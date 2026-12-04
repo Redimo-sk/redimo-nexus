@@ -665,5 +665,7 @@
   "Zrušiť predvýber pre túto správu": "Vorauswahl für diese Nachricht aufheben",
   "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "Schreiben Sie hier keine Kundendaten: Preise, Verträge, Namen von Kunden oder ihren Mitarbeitern.",
   "Správa sa AI manažérom zatiaľ neodovzdá.": "Die Nachricht wird den KI-Managern vorerst nicht übergeben.",
-  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Nachrichten an KI-Manager sind vorerst ausgeschaltet. Der Text wird weder gespeichert noch übergeben. Sie werden nach der Freigabe des Datenschutzes eingeschaltet."
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Nachrichten an KI-Manager sind vorerst ausgeschaltet. Der Text wird weder gespeichert noch übergeben. Sie werden nach der Freigabe des Datenschutzes eingeschaltet.",
+  "Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?": "Nachrichten an KI-Manager sind ausgeschaltet. Diesen Text nur im Thread speichern?",
+  "Uložiť len do vlákna": "Nur im Thread speichern"
 }

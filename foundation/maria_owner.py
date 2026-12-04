@@ -65,7 +65,8 @@ def connected_recipients(slots):
 AI_MANAGER_MESSAGES = "/etc/redimo-nexus/ai-manager-messages"
 
 
-def ai_manager_messages_enabled(path=AI_MANAGER_MESSAGES):
+def ai_manager_messages_enabled(path=None):
+    path = AI_MANAGER_MESSAGES if path is None else path  # read at call time; a test may point it elsewhere
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:

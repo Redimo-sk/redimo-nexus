@@ -17,7 +17,9 @@ of the form KLIENT-SYNT-NNNN and a secret generated at run time (never from a va
 fingerprints are printed. OUT.json (synthetic, without the secret) feeds tools/test_adresat_closed_route_ui.cjs and
 tools/test_adresat_switch_ui.cjs.
 
-Before that, the administrator's switch (/etc/redimo-nexus/ai-manager-messages) is checked: absent, owned by the
+Before that, the administrator's switch is checked on an isolated copy in the test's own directory (the console
+code under test reads it through maria_owner.AI_MANAGER_MESSAGES; /etc/redimo-nexus stays untouched and is compared
+before and after): absent, owned by the
 console account, unreadable for it, writable by others, with another or longer value, as a symbolic link, as a named
 pipe and set to off, every message to an AI manager, agent draft and /manager-message action must be refused, and no
 row of any table, the MariaDB log or the console's output may change or hold any part of the text. The console account
@@ -30,6 +32,7 @@ import re
 import os
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -106,12 +109,30 @@ def error_code(stderr):
     return "mariadb_error_" + m.group(1) if m else fp(last)
 
 
+# The only values a diagnostic line prints as they are; every other value is printed as a fingerprint.
+CODES = frozenset({
+    "ai_messages_disabled", "scope_unavailable", "ready", "assigned", "claimed", "scope_revoked", "scope_mismatch", "pickup_unavailable",
+    "recipient_unavailable", "invalid_request", "nexus_unavailable", "manager_pair_export_unavailable",
+    "public_pickup_unavailable", "RecipientUnavailable", "SchemaNotVerified", "SetupConflict", "ValueError",
+    "mariadb_error_1044", "mariadb_error_1142", "mariadb_error_1370",
+})
+
+
 def fp(value):
-    """A diagnostic note: a fixed error code as it is, anything else only as a fingerprint."""
+    """A diagnostic note: a code from CODES as it is, anything else (also None) only as a fingerprint."""
+    if isinstance(value, str) and value in CODES:
+        return value
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
-    if re.fullmatch(r"[a-z_]{3,40}|mariadb_error_\d{4}", text or ""):
-        return text
-    return "sha256:" + hashlib.sha256((text or "").encode()).hexdigest()[:16]
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def mcp_code(result):
+    """The error code of a refused MCP call (nexus_mcp.py writes {"error": code, ...} as the text), or None."""
+    try:
+        body = json.loads((result.get("content") or [{}])[0].get("text") or "")
+    except (ValueError, TypeError):
+        return None
+    return body.get("error") if isinstance(body, dict) else None
 
 
 def evidence(path, login, data, ran, leaked, note=None):
@@ -125,6 +146,8 @@ def capture(sock, out, specs):
     """Runs as the console account: the console's own store, task book and manager-message handler."""
     sys.path.insert(0, str(ROOT / "foundation"))
     from maria_owner import OwnerStore
+    import maria_owner
+    maria_owner.AI_MANAGER_MESSAGES = os.environ["NEXUS_QA_SWITCH"]  # the test's own switch, never the one in /etc
     from onboarding import Onboarding
     import manager_message
     # Replace only the local check that an official manager app is installed (none is installed in the container),
@@ -185,6 +208,8 @@ def capture_off(sock, out, specs):
     """Runs as the console account while the administrator's switch is off: every attempt must be refused."""
     sys.path.insert(0, str(ROOT / "foundation"))
     from maria_owner import OwnerStore
+    import maria_owner
+    maria_owner.AI_MANAGER_MESSAGES = os.environ["NEXUS_QA_SWITCH"]  # the test's own switch, never the one in /etc
     from onboarding import Onboarding
     Onboarding.ready = staticmethod(lambda provider, mode, method: True)
     store = OwnerStore(str(sock))
@@ -255,7 +280,30 @@ def pwd_uid(name):
     return pwd.getpwnam(name).pw_uid
 
 
+def etc_state():
+    """The installation's switch and its directory, as found: must be the same after the test."""
+    out = []
+    for p in (Path("/etc/redimo-nexus"), Path("/etc/redimo-nexus/ai-manager-messages")):
+        try:
+            st = os.lstat(p)
+            data = p.read_bytes() if stat.S_ISREG(st.st_mode) else b""
+            out.append((str(p), st.st_mode, st.st_uid, st.st_gid, hashlib.sha256(data).hexdigest()))
+        except FileNotFoundError:
+            out.append((str(p), None))
+    return out
+
+
 def main(out):
+    before = etc_state()
+    try:
+        main_run(out)
+    finally:
+        after = etc_state()
+        assert after == before, ("the installation's /etc/redimo-nexus changed", before, after)
+        print("ETC_UNCHANGED " + json.dumps([e[0] + ":" + ("absent" if e[1] is None else "present") for e in before]))
+
+
+def main_run(out):
     work = Path(tempfile.mkdtemp(prefix="nexus-adresat-"))
     os.chmod(work, 0o755)
     shutil.chown(work, "mysql", "mysql")
@@ -349,8 +397,9 @@ def run(work, sock, out):
                 f"Druhy riadok {marker}y{i}\npassword = {secret}")
         spec = {"recipients": targets, "body": body, "request_id": str(uuid.uuid4())}
         texts.append(body)
-        if targets == ["codex", "grok"]:  # a selection the server accepts carries the attachment
-            att = f"Priloha {marker}z {CLIENT_CODE}\n".encode()
+        if targets in (["codex", "grok"], ["claude", "codex", "grok"]):
+            # The accepted pair and the refused three each carry their own attachment.
+            att = f"Priloha {marker}z{i} {CLIENT_CODE}\n".encode()
             spec["attachment"] = base64.b64encode(att).decode()
             texts.append(att)
         specs.append(spec)
@@ -366,8 +415,14 @@ def run(work, sock, out):
     # A fresh readiness report of the terminal, as the running terminal sends it.
     sql(sock, f"CALL readiness_local_report('claude','subscription','claude_manager_terminal','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL)", CONSOLE)
     # --- the administrator's switch (default off): nothing for an AI manager is stored ------------------------
-    switch = Path("/etc/redimo-nexus/ai-manager-messages")
-    switch.parent.mkdir(parents=True, exist_ok=True)
+    # An isolated switch for this test only: the installation's /etc/redimo-nexus is neither read nor changed. The
+    # console code in the subprocesses reads this path (maria_owner.AI_MANAGER_MESSAGES set by capture()).
+    switch = work / "switch-etc" / "ai-manager-messages"
+    switch.parent.mkdir()
+    shutil.chown(switch.parent, "root", "root")
+    os.environ["NEXUS_QA_SWITCH"] = str(switch)
+    ok('AI_MANAGER_MESSAGES = "/etc/redimo-nexus/ai-manager-messages"' in (ROOT / "foundation" / "maria_owner.py").read_text(),
+       "the installation reads the switch from /etc/redimo-nexus/ai-manager-messages")
     def dump():
         # Every row of every table of the installation, in a stable order.
         r = subprocess.run(["mariadb-dump", "--no-defaults", f"--socket={sock}", "--no-create-info", "--skip-comments",
@@ -393,7 +448,7 @@ def run(work, sock, out):
         res = json.loads(off_out.read_text())
         off_states[label] = res.pop("state_flag")
         ok(off_states[label] is False, f"{label}: /state reports messages to AI managers off")
-        ok(set(res.values()) == {"ai_messages_disabled"}, (f"{label}: every attempt refused", res))
+        ok(set(res.values()) == {"ai_messages_disabled"}, (f"{label}: every attempt refused", {k: fp(v) for k, v in res.items()}))
         after = dump()
         ok(after == before, (f"{label}: no row added or changed in any table", changed(before, after)))
         ok(not leak.found(after), f"{label}: no part of the text in any table")
@@ -439,7 +494,7 @@ def run(work, sock, out):
     captured["switch_refusal"] = "ai_messages_disabled"
     key = lambda c: ("project:" if c.get("project") else "") + "+".join(c["recipients"])
     errors = {key(c): c.get("error") for c in captured["cases"]}
-    print("SELECTIONS " + json.dumps(errors, sort_keys=True), flush=True)
+    print("SELECTIONS " + json.dumps({k: (None if v is None else fp(v)) for k, v in errors.items()}, sort_keys=True), flush=True)
     ok(all(errors[k] is None for k in ("claude", "codex", "grok", "codex+grok", "project:")),
        ("single selections, the pair and the project message stored", errors))
     ok(errors["claude+codex+grok"] == "RecipientUnavailable", ("all three refused", errors))
@@ -450,9 +505,9 @@ def run(work, sock, out):
         row = val(sock, f"SELECT id FROM owner_message WHERE request_id='{sp['request_id']}'")
         stored[key(c)] = row
     ok(stored["claude+codex+grok"] == "", "all three: no message row on the store")
-    triple_rid = specs[SELECTIONS.index(["claude", "codex", "grok"])]["request_id"]
-    ok(val(sock, f"SELECT COUNT(*) FROM owner_message_upload u JOIN owner_message m ON m.id=u.message_id WHERE m.request_id='{triple_rid}'") == "0",
-       "all three: no upload row on the store")
+    triple_att = specs[SELECTIONS.index(["claude", "codex", "grok"])]["attachment"]
+    ok(val(sock, f"SELECT COUNT(*) FROM owner_message_upload WHERE content=FROM_BASE64('{triple_att}')") == "0",
+       "all three: the attachment it sent is not in the upload table")
     pair_mid = stored["codex+grok"]
     ok(pair_mid != "", "pair: message row on the store")
     ok(val(sock, f"SELECT GROUP_CONCAT(p.provider_key ORDER BY p.provider_key) FROM owner_message_recipient r JOIN provider p ON p.id=r.provider_id WHERE r.message_id={pair_mid}") == "codex,grok",
@@ -467,7 +522,8 @@ def run(work, sock, out):
         ok(c["receipt"]["delivery_state"] == "local_receipt" and c["receipt"]["agent_received"] is False,
            "server receipt: stored locally, not received by an agent")
         ok(not (c.get("message") or {}).get("manager_delivery"), "no manager delivery recorded")
-        print("DIAG preview", key(c), c.get("preview_refused"), fp(c.get("preview")), file=sys.stderr)
+        print("DIAG preview", key(c), None if c.get("preview_refused") is None else fp(c.get("preview_refused")),
+              fp(c.get("preview")), file=sys.stderr)
         ok(not leak.found(json.dumps(c.get("preview"), default=str)) and not leak.found(json.dumps(c.get("team_targets"), default=str)),
            "path 13: preview and team targets carry no part of the text")
         ok("preview_refused" in c or not (c.get("preview") or {}).get("preview"), "path 13: no reviewed export to send (no reporter)")
@@ -527,7 +583,10 @@ def run(work, sock, out):
         if positive:
             ok(positive in r.stdout, f"{path}: positive control visible")
         return r
-    print("DIAG tasks", val(sock, f"SELECT GROUP_CONCAT(CONCAT_WS(':',t.id,a.agent_key,t.state) ORDER BY t.id) FROM task t LEFT JOIN agent a ON a.id=t.assigned_agent_id WHERE t.id IN ({','.join(map(str, tids + [control]))})"), file=sys.stderr)
+    rows = sql(sock, f"SELECT t.id,IFNULL(a.agent_key,''),t.state FROM task t LEFT JOIN agent a ON a.id=t.assigned_agent_id "
+                     f"WHERE t.id IN ({','.join(map(str, tids + [control]))}) ORDER BY t.id").stdout.split("\n")
+    print("DIAG tasks", ",".join(f"{r.split(chr(9))[0]}:{fp(r.split(chr(9))[1]) if r.split(chr(9))[1] else ''}:{fp(r.split(chr(9))[2])}"
+                                 for r in rows if r), file=sys.stderr)
     ok(int(val(sock, f"SELECT COUNT(*) FROM task WHERE id IN ({','.join(map(str, tids))}) AND assigned_agent_id={aid}")) >= 1, "a message task assigned to the Claude worker")
     # The Codex manager's worker login reads the same task API.
     codex_agent = val(sock, "SELECT a.id FROM task t JOIN agent a ON a.id=t.assigned_agent_id JOIN provider p ON p.id=t.recipient_provider_id "
@@ -564,7 +623,7 @@ def run(work, sock, out):
         leaked = leak.found(raw)
         tag = {"inbox": "1", "read": "2", "next_event": "3", "agents_available": "5", "pickup_public": "7", "reply_public": "8"}[name]
         evidence(f"{tag} mcp {name}", WORKER, raw, not refused, leaked,
-                 fp(str((res.get("content") or [{}])[0].get("text") or answer.get("error"))) if refused else None)
+                 fp(mcp_code(res) or (answer.get("error") or {}).get("message")) if refused else None)
         ok(not leaked, f"MCP {name}: no part of the text")
         if name in ("inbox", "next_event", "agents_available") or (name == "read" and json.loads(args)["task_id"] in (mcp_control, project_task)):
             ok(not refused, f"MCP {name}: runs")
@@ -588,8 +647,8 @@ def run(work, sock, out):
     # First-conversation message tasks: refused exactly at the thread scope (no project), never by another error.
     for t in claude_tids:
         r = results[("read", json.dumps({"task_id": t}, sort_keys=True))][0].get("result", {})
-        code = str((r.get("content") or [{}])[0].get("text"))
-        ok(r.get("isError") and "scope_unavailable" in code, "2 mcp read: first-conversation message task outside the MCP scope")
+        ok(r.get("isError") and mcp_code(r) == "scope_unavailable",
+           "2 mcp read: first-conversation message task refused exactly with scope_unavailable")
     r = results[("read", json.dumps({"task_id": mcp_control}, sort_keys=True))][0]["result"]
     ok(not r.get("isError") and r["structuredContent"].get("title") == mcp_title, "2 mcp read: positive control title")
     ok(not leak.found(mcp_err), "MCP stderr: no part of the text")
