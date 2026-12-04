@@ -489,7 +489,7 @@ function composeChat(form,thread,onSent,openManager=null){
   const note=add(review,'span');note.setAttribute('role','status');
   const reset=button(review,'Použiť dostupný výber',()=>{
     for(const key of chosen)if(!available(key))chosen.delete(key);
-    mustReview=false;draftId=null;paintSelection();text.focus();
+    selectAvailableIfEmpty();mustReview=false;remember();draftId=null;paintSelection();text.focus();
   });
   const reload=button(review,'Obnoviť stav',refreshMembers);
   const row=add(form,'div');row.className='nx-compose-row';
@@ -505,7 +505,7 @@ function composeChat(form,thread,onSent,openManager=null){
   const send=composerIcon(actions,'send',privateChat?'Uložiť správu':'Odoslať správu','submit');
   const chips=add(form,'ul');chips.className='nx-file-list';chips.hidden=true;
   const feedback=add(form,'div');feedback.className='nx-compose-feedback';feedback.setAttribute('role','status');
-  let files=[],draftId=null,pendingId=null,sending=false;
+  let files=[],draftId=null,pendingId=null,pendingTargets=null,sending=false;
   function showFiles(){
     chips.replaceChildren();chips.hidden=!files.length;text.required=!files.length;
     for(const file of files){
@@ -518,11 +518,53 @@ function composeChat(form,thread,onSent,openManager=null){
   let mustReview=false, rosterUnknown=false, refreshId=0, aiOff=false;
   const chosen=new Set();
   function available(key){return members.has(key) && (!firstConversation || nominations.includes(key));}
+  let historyId=0, historyRecipients=[], initialized=false, changedChoice=false, storageKey=null, storageReady=false;
+  function selectAvailableIfEmpty(){
+    if(![...chosen].some(available))for(const key of members.keys())if(available(key))chosen.add(key);
+  }
+  function storedChoice(){
+    try{return storageKey ? sessionStorage.getItem(storageKey):null;}catch{return null;}
+  }
+  function remember(){
+    if(!storageKey || !initialized)return;
+    try{sessionStorage.setItem(storageKey,JSON.stringify({historyId,keys:[...chosen],review:mustReview}));}catch{}
+  }
+  function initializeChoice(){
+    if(!storageReady || initialized || (firstConversation && !nominations.length))return;
+    let previous;
+    try{previous=storageKey && JSON.parse(sessionStorage.getItem(storageKey));}catch{}
+    if(previous?.historyId===historyId && Array.isArray(previous.keys) && previous.keys.length &&
+       previous.keys.every(key=>typeof key==='string')){
+      previous.keys.forEach(key=>chosen.add(key));
+      mustReview=previous.review===true;
+    }else{
+      historyRecipients.forEach(key=>chosen.add(key));
+      selectAvailableIfEmpty();
+    }
+    if(chosen.size && ![...chosen].some(available))mustReview=true;
+    selectAvailableIfEmpty();
+    initialized=chosen.size>0;
+    if([...chosen].some(key=>!available(key)))mustReview=true;
+    remember();
+  }
+  // The key changes with the tab's authenticated session. Only provider keys and a message id are stored.
+  async function loadChoice(){
+    try{
+      const access=sessionStorage.getItem('access');
+      if(access){
+        const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('redimo-nexus/chat-choice/v1\0'+access));
+        const scope=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+        storageKey='nx-chat-choice:'+scope+':'+thread;
+      }
+    }catch{}
+    storageReady=true;
+    initializeChoice();paintSelection();
+  }
   function paintSelection(){
     for(const box of options.querySelectorAll('input')){
       box.checked=chosen.has(box.value);
       const missing=!available(box.value);
-      box.disabled=sending || aiOff || rosterUnknown || missing;
+      box.disabled=sending || !storageReady || aiOff || rosterUnknown || missing;
       const chip=box.closest('.nx-manager-chip'),reason=chip.querySelector('.nx-recipient-state');
       chip.toggleAttribute('data-unavailable',missing);
       reason.hidden=!missing;
@@ -573,7 +615,7 @@ function composeChat(form,thread,onSent,openManager=null){
         reason.id=control.id+'-state';
         box.onchange=()=>{
           if(box.checked)chosen.add(key);else chosen.delete(key);
-          draftId=null;paintSelection();
+          selectAvailableIfEmpty();changedChoice=true;remember();draftId=null;paintSelection();
         };
       });
       options.replaceChildren(fragment);
@@ -592,8 +634,22 @@ function composeChat(form,thread,onSent,openManager=null){
     members=new Map(roster.filter(person=>typeof person?.provider_key==='string' && typeof person.display_name==='string')
       .map(person=>[person.provider_key,person.display_name]));
     aiOff=state.ai_manager_messages===false;rosterUnknown=false;
+    const latest=(state.message || []).reduce((last,row)=>row.thread===thread && Number.isSafeInteger(row.id)
+      && row.id>(last?.id || 0) && Array.isArray(row.recipients) && row.recipients.length ? row:last,null);
+    if(latest && latest.id>historyId){
+      historyId=latest.id;historyRecipients=latest.recipients;
+      // A newer local receipt supersedes an old default. Keep an in-progress draft for explicit review.
+      if(initialized && !sending && !pendingId){
+        if(text.value || files.length || changedChoice){
+          if(chosen.size!==historyRecipients.length || historyRecipients.some(key=>!chosen.has(key)))mustReview=true;
+        }
+        else{chosen.clear();historyRecipients.forEach(key=>chosen.add(key));mustReview=false;}
+      }
+    }
+    initializeChoice();
     if([...chosen].some(key=>!available(key)))mustReview=true;
-    renderRecipients();
+    if(initialized)selectAvailableIfEmpty();
+    remember();renderRecipients();
   }
   async function refreshMembers(){
     const sequence=++refreshId;
@@ -602,7 +658,7 @@ function composeChat(form,thread,onSent,openManager=null){
       if(form.isConnected && sequence===refreshId)updateMembers(state);
     }catch{if(form.isConnected && sequence===refreshId){rosterUnknown=true;paintSelection();}}
   }
-  updateMembers(db);
+  updateMembers(db);loadChoice();
   clip.onclick=()=>picker.click();
   picker.onchange=()=>{
     const chosen=[...files,...picker.files];picker.value='';
@@ -646,11 +702,15 @@ function composeChat(form,thread,onSent,openManager=null){
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
     // Off: the message field has no route at all; the text and the chosen recipients stay with the draft.
     if(aiOff){feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';return;}
+    if(!storageReady || ![...members.keys()].some(available) || !chosen.size){
+      feedback.replaceChildren();add(feedback,'span','Adresát:');feedback.append(' ');add(feedback,'span','Nedostupný');return;
+    }
     const checkingPrior=pendingId!==null && pendingId===draftId;
     if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || [...chosen].some(key=>!available(key)))){
       paintSelection();(rosterUnknown?reload:reset).focus();return;
     }
-    const targets=[...chosen].sort();
+    const targets=checkingPrior?pendingTargets:[...chosen].sort();
+    const storedBeforeSend=storedChoice();
     const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
     sending=true;paintSelection();send.disabled=mic.disabled=clip.disabled=true;
     for(const b of chips.querySelectorAll('button'))b.disabled=true;
@@ -658,12 +718,17 @@ function composeChat(form,thread,onSent,openManager=null){
     try{
       const payload={action:'message',thread,request_id:id,body,recipients:targets};
       if(selected.length)payload.attachments=await Promise.all(selected.map(async file=>({name:file.name,data:await composerBase64(file)})));
-      pendingId=id;
+      pendingId=id;pendingTargets=targets;
       const receipt=await request('/change',payload);
       if(targets.length && (!receipt.message_id || receipt.id!==thread ||
           receipt.delivery_state!=='local_receipt' || receipt.agent_received!==false ||
           !Array.isArray(receipt.recipients) || JSON.stringify([...receipt.recipients].sort())!==JSON.stringify(targets))){
         throw new Error('Zápis pre vybraných adresátov sa nepodarilo potvrdiť.');
+      }
+      if(Number.isSafeInteger(receipt.message_id) && receipt.message_id>historyId){
+        historyId=receipt.message_id;historyRecipients=targets;
+        // A later draft may already own the same thread in a newly mounted composer.
+        if(form.isConnected || storedChoice()===storedBeforeSend)remember();
       }
       savedChatRefreshes.set(thread,{addressed:targets.length>0});
       if(!form.isConnected){
@@ -673,7 +738,7 @@ function composeChat(form,thread,onSent,openManager=null){
       }
       if(body===text.value){
         text.value='';
-        chosen.clear();mustReview=false;paintSelection();
+        paintSelection();
       }
       files=[];draftId=pendingId=null;showFiles();
       await refreshSavedChat();
@@ -697,8 +762,10 @@ function composeChat(form,thread,onSent,openManager=null){
     nominations(keys){
       if(!Array.isArray(keys) || keys.some(key=>typeof key!=='string' || !key))return;
       nominations=[...new Set(keys)];
+      initializeChoice();
       if([...chosen].some(key=>!available(key)))mustReview=true;
-      renderRecipients();
+      if(initialized)selectAvailableIfEmpty();
+      remember();renderRecipients();
     }
   };
 }

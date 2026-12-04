@@ -47,15 +47,15 @@ async function check(browser,width){
   // Level 3 of the menu lists the conversations themselves in the left box.
   async function nav(name){await page.evaluate(()=>{location.hash='#/nexus/rozhovory';});await show('nav');await page.locator('#nav').getByRole('link',{name,exact:true}).click();}
   await page.getByRole('heading',{name:'Group'}).waitFor();
-  assert.equal(await page.locator('.nx-recipient-list input:checked').count(),0);
-  await nav('Unknown');assert.equal(await page.locator('.nx-recipient-list input:checked').count(),0);
-  await nav('Private');assert.equal(await page.locator('.nx-recipient-list input:checked').count(),1);
-  // B2 (a), CEO: no disclosure; the conversation's own manager is the enabled entry of the list.
-  const box=page.locator('.nx-recipient-list input:not([disabled])');
-  await box.uncheck();await page.locator('textarea').fill('Personal note');
-  await b('Uložiť správu').click();await page.getByText('12:00 UTC · CEO Personal note').waitFor();
-  assert.equal(previews,0);assert.equal(sends,0);assert.equal(await box.isChecked(),false);
-  await box.check();
+  assert.equal(await page.locator('.nx-manager-chips input:checked').count(),0);
+  await nav('Unknown');assert.equal(await page.locator('.nx-manager-chips input:checked').count(),0);
+  await page.locator('textarea').fill('Held note');
+  await b('Uložiť správu').click();assert.equal(data.message.length,0);
+  assert.equal(await page.locator('textarea').inputValue(),'Held note');
+  await nav('Private');
+  const box=page.locator('.nx-manager-chips input:not([disabled])');
+  await box.waitFor();await box.press('Space');assert.ok(await box.isChecked());
+  assert.equal(previews,0);assert.equal(sends,0);
   for(outcome of ['sent','uncertain']){
     await page.locator('textarea').fill('Synthetic '+outcome);
     await b('Uložiť správu').click();await b('Náhľad pre manažéra').click();
@@ -68,7 +68,7 @@ async function check(browser,width){
     await page.reload();await page.getByRole('heading',{name:'Private'}).waitFor();
     assert.equal(await page.getByText('Synthetic reply',{exact:true}).count(),1);
   }
-  assert.equal(previews,4);assert.equal(sends,2);assert.equal(data.message.length,3);
+  assert.equal(previews,4);assert.equal(sends,2);assert.equal(data.message.length,2);
   assert.equal(await b('Náhľad pre manažéra').count(),0);
   await page.close();
   console.log(width+'px: persisted local + sent + uncertain, four previews, two approvals');

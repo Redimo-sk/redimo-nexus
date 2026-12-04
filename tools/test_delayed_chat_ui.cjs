@@ -23,8 +23,8 @@ async function check(browser, root, width, timing) {
   const chat = capture.cases.find(entry => entry.item).item;
   const items = [first, start, next].map(id => ({ ...chat, id, name: 'Chat ' + id, archived: false }));
   const db = { first, mode: 'owner-mariadb', onboarding: true, kind: [{ code: 'chat', label: 'Rozhovory' }],
-    item: items, message: [{ id: 498, thread: start, body: 'earlier saved message', recipients: [], attachments: [],
-      at: '2026-01-01 09:59:00' }], link: [], subscription: [], l0_providers: [], ai_manager_messages: true };
+    item: items, message: [{ id: 498, thread: start, body: 'earlier saved message', recipients: ['claude'], attachments: [],
+      at: '2026-01-01 09:59:00' },{id:499,thread:next,body:'second history',at:'2026-01-01 09:59:30',recipients:['codex']}], link: [], subscription: [], l0_providers: [], ai_manager_messages: true };
   const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(7500);
   const control = deferred(), arrived = deferred();
@@ -40,11 +40,11 @@ async function check(browser, root, width, timing) {
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/change') {
       const payload = req.postDataJSON();
-      posts.push({ thread: payload.thread, body: payload.body });
+      posts.push({ thread: payload.thread, body: payload.body,recipients:payload.recipients });
       arrived.resolve();
       await control.promise;
-      db.message.push({ id: 501, thread: start, body: payload.body, at: '2026-01-01 10:00:00', recipients: [], attachments: [] });
-      return route.fulfill({ json: { id: start, message_id: 501, recipients: [], delivery_state: 'local_receipt', agent_received: false } });
+      db.message.push({ id: 501, thread: start, body: payload.body, at: '2026-01-01 10:00:00', recipients: payload.recipients, attachments: [] });
+      return route.fulfill({ json: { id: start, message_id: 501, recipients: payload.recipients, delivery_state: 'local_receipt', agent_received: false } });
     }
     if (url.pathname === '/state') {
       if (failRead) { failRead = false; return route.fulfill({ status: 503, json: {} }); }
@@ -69,6 +69,19 @@ async function check(browser, root, width, timing) {
     await page.goto(address(start));
     const pane = page.locator('#content');
     const editor = pane.locator('form.nx-composer textarea');
+    const selection=()=>pane.locator('form.nx-composer input[type=checkbox]:checked').evaluateAll(nodes=>nodes.map(el=>el.value).sort());
+    await pane.locator('input[value=claude]:checked').waitFor();
+    assert.deepEqual(await selection(),['claude']);
+    await pane.locator('input[value=codex]').check();
+    const purposeKey = await page.evaluate(async () => {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('redimo-nexus/chat-choice/v1\0fixture'));
+      const scope = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('');
+      return Object.keys(sessionStorage).filter(key => key.startsWith('nx-chat-choice:')).every(key => key.startsWith('nx-chat-choice:'+scope+':'))
+        && sessionStorage.getItem('nx-chat-choice:'+scope+':2') !== null;
+    });
+    assert.ok(purposeKey,'tab preference uses its own purpose-specific session namespace');
+    await page.reload();await pane.locator('input[value=codex]:checked').waitFor();
+    assert.deepEqual(await selection(),['claude','codex']);
     await editor.fill(source);
     const outgoing = page.waitForRequest(req => new URL(req.url()).pathname === '/change');
     await pane.locator('form.nx-composer button[type=submit]').click();
@@ -76,6 +89,8 @@ async function check(browser, root, width, timing) {
     await arrived.promise;
     await page.goto(address(next));
     await page.locator('#content[data-item-id="3"] form.nx-composer textarea').waitFor();
+    await pane.locator('input[value=codex]:checked').waitFor();
+    assert.deepEqual(await selection(),['codex']);
     await editor.fill(draft);
     await editor.press('Home');
     await editor.press('ArrowRight');
@@ -113,7 +128,8 @@ async function check(browser, root, width, timing) {
     if (timing !== 'return-after-ack') {
       assert.deepEqual(await editor.evaluate(unchanged), ['new draft in first chat', 1, 1, true]);
     }
-    assert.deepEqual(posts, [{ thread: start, body: source }]);
+    assert.deepEqual(posts, [{ thread: start, body: source, recipients:['claude','codex'] }]);
+    assert.deepEqual(await selection(),['claude','codex']);
     assert.deepEqual(errors, []);
     await page.addScriptTag({ content: axe.source });
     const accessibility = await page.evaluate(async () => {
@@ -121,6 +137,12 @@ async function check(browser, root, width, timing) {
       const scan = await window.axe.run('form.nx-composer', { runOnly: { type: 'rule', values: rules } });
       return { applied: scan.passes.map(r => r.id), violations: scan.violations.map(r => ({ rule: r.id, count: r.nodes.length })) };
     });
+    if (timing === 'return-after-ack') {
+      db.message.push({id:777,thread:start,body:'Later addressed note',recipients:['grok'],attachments:[],at:'2026-01-01 11:00:00'});
+      await page.reload();await pane.locator('input[value=grok]:checked').waitFor();
+      assert.deepEqual(await selection(),['grok']);
+      assert.equal(posts.length,1);
+    }
     return { width, timing, draftAndFocusPreserved: true, accessibility, axeVersion: axe.version,
       savedInFirst: db.message.filter(m => m.thread === start && m.body === source).length,
       shownInFirst: shown, passed: restored && shown === 1 && !accessibility.violations.length };

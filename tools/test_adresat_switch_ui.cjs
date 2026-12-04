@@ -67,7 +67,7 @@ async function check(browser,width,capture,label,flag){
     assert.equal(await form.locator('.nx-compose-warning').count(),0);
     if(flag){
       // The page loaded with the switch on; the administrator switched it off before sending.
-      await open();await checkbox('Codex').check();
+      await open();for(const n of ['Claude','Grok'])await checkbox(n).uncheck();
       await editor.fill('Synthetic UI note after the switch went off');await send.click();
       await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,OFF);
       assert.equal(posts.length,1);assert.deepEqual(posts[0].recipients,['codex']);
@@ -78,7 +78,7 @@ async function check(browser,width,capture,label,flag){
       const box=checkbox(n);
       assert.ok(await box.isDisabled(),n+' cannot be chosen');
       // Switched off after a refusal: the chosen recipient stays with the draft (disabled), nothing else is chosen.
-      assert.equal(await box.isChecked(),flag && n==='Codex',n+' keeps the draft selection');
+      assert.equal(await box.isChecked(),!flag || n==='Codex',n+' keeps the draft selection');
     }
     assert.equal(stored.length,0,'nothing stored by the simulated server');
     await noClaim();

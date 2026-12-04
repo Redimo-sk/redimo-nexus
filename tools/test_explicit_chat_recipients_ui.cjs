@@ -70,7 +70,7 @@ async function check(browser,width){
     assert.equal(await form.locator('select,legend,.nx-address-toggle,.nx-primary-choice,.nx-compose-warning').count(),0);
     assert.doesNotMatch(await form.innerText(),/Tento rozhovor|Hlavný adresát|Nepíšte sem údaje klientov/);
     assert.equal(await editor.getAttribute('aria-describedby'),null);
-    assert.equal(await form.locator('input:checked').count(),0);
+    assert.equal(await form.locator('input:checked').count(),2);
     assert.equal(await form.getByText('Adresát:',{exact:true}).count(),1);
     const boxes=await group.locator('input').evaluateAll(nodes=>nodes.map(el=>{const b=el.getBoundingClientRect();return [b.left,b.right,b.top+b.height/2]}));
     assert.ok(boxes.every(([left,right,center])=>left>=0 && right<=width && Math.abs(center-boxes[0][2])<2),'all three checkboxes fit the same row');
@@ -89,10 +89,10 @@ async function check(browser,width){
       await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
       assert.equal(messages.length,n+1);assert.deepEqual(messages[n].recipients,targets);
       assert.equal(messages[n].thread,thread);assert.ok(!Object.hasOwn(messages[n],'primary_preference'));
-      assert.equal(await form.locator('input:checked').count(),0);
+      assert.equal(await form.locator('input:checked').count(),targets.length);
     };
-    await sendTo([]);
-    await claude.press('Space');await sendTo(['claude']);
+    await claude.press('Space');await sendTo(['claude','codex']);
+    await codex.uncheck();await sendTo(['claude']);
     await codex.check();await claude.check();await editor.fill('Retained selection');
     await settings.focus();
     Object.assign(slots[1],{display_name:'Claude QA',model:'Revised model'});
@@ -108,10 +108,11 @@ async function check(browser,width){
     chat.recipients=slots;
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await page.waitForFunction(()=>!document.querySelector('.first-composer input[value=grok]').disabled);
+    assert.equal(await grok.isChecked(),false);
     await codex.check();await current.check();await grok.check();await sendTo(['claude','codex','grok']);
     // A lost local receipt is retried with the exact original selection and id.
     const writes=receipts.size,requests=messages.length;
-    await current.check();await editor.fill('Local receipt lost in transit');loseNextReceipt=true;await send.click();
+    await current.check();await codex.uncheck();await grok.uncheck();await editor.fill('Local receipt lost in transit');loseNextReceipt=true;await send.click();
     await page.waitForFunction(()=>document.querySelector('.nx-compose-feedback').textContent && !document.querySelector('.first-composer button[type=submit]').disabled);
     assert.equal(await editor.inputValue(),'Local receipt lost in transit');assert.ok(await current.isChecked());
     await send.click();
@@ -131,9 +132,14 @@ async function check(browser,width){
     setup.manager_providers=['claude'];setup.managers_target=1;await page.reload();
     await showChat();await current.waitFor();
     assert.equal(await group.getByRole('checkbox').count(),1);
-    assert.equal(await current.isChecked(),false,'even the sole nominee requires an explicit selection');
+    assert.equal(await current.isChecked(),true,'the sole available selection survives reload');
+    chat.recipients=[];
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]').disabled);
+    await editor.fill('No available recipients');const zeroCount=messages.length;
+    await send.click();assert.equal(messages.length,zeroCount);assert.equal(await editor.inputValue(),'No available recipients');
     assert.equal(primaryRequests,0);assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
-    console.log(width,'PASS explicit 0/1/2/3, one row, disabled nomination, current provider ID, account settings and keyboard, switch and draft, 0 preference requests');
+    console.log(width,'PASS remembered 1/2/3, one row, disabled nomination, current provider ID, account settings and keyboard, switch and draft, 0 preference requests');
   }finally{await page.close();}
 }
 (async()=>{const browser=await chromium.launch({channel:'chrome'});try{for(const width of [320,1440])await check(browser,width);}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -80,14 +80,14 @@ async function check(browser,width,preferred){
     const only=async picked=>{for(const n of ['Claude','Codex','Grok'])
       assert.equal(await checkbox(n).isChecked(),picked.includes(n),'choice kept: '+n);};
     if(preferred==='invariants'){
-      // a) An intentionally empty set stays empty after a processed refresh and is sent without recipients and binding.
+      // a) Unchecking the final available recipient chooses the complete available set.
       await open();
-      await checkbox('Claude').check();await checkbox('Claude').uncheck();
-      await editor.fill('Synthetic empty choice');
+      await checkbox('Claude').uncheck();await checkbox('Grok').uncheck();await checkbox('Codex').press('Space');
+      await editor.fill('Synthetic all available');
       await reread();
-      await only([]);
+      await only(['Claude','Codex','Grok']);
       await send.click();await sent();
-      assert.deepEqual(messages.at(-1).recipients,[]);assert.ok(!('primary_preference' in messages.at(-1)),'empty set: no binding');
+      assert.deepEqual(messages.at(-1).recipients,['claude','codex','grok']);assert.ok(!('primary_preference' in messages.at(-1)),'empty set: no binding');
       // b) A /state answer requested before the choice and delivered after it does not overwrite the choice.
       let expected=changeServer();
       const s=stateReads;await editor.focus();holdState=true;await refresh();
@@ -100,8 +100,7 @@ async function check(browser,width,preferred){
       await editor.fill('Synthetic delayed state');await send.click();await sent();
       assert.deepEqual(messages.at(-1).recipients,['grok']);assert.ok(!('primary_preference' in messages.at(-1)));
       // Preserve both chosen recipients after processing a held /state response.
-      for(const n of ['Claude','Codex','Grok'])if(await checkbox(n).isChecked())await checkbox(n).uncheck();
-      await checkbox('Claude').check();await checkbox('Grok').check();
+      await checkbox('Claude').check();await checkbox('Grok').check();await checkbox('Codex').uncheck();
       expected=changeServer();
       const s2=stateReads;await editor.focus();holdState=true;await refresh();
       await until(()=>releaseState!==null && stateReads>s2,'the /state answer is held after the choice');
@@ -117,14 +116,20 @@ async function check(browser,width,preferred){
       await send.click();
       assert.equal(messages.length,before);
       assert.equal(await editor.inputValue(),'Synthetic unavailable recipient');
+      roster=['codex'];await reread();
+      assert.ok(await checkbox('Codex').isChecked(),'show the remaining recipient for explicit review');
+      await send.click();assert.equal(messages.length,before);
+      await form.getByRole('button',{name:'Použiť dostupný výber'}).click();
+      await only(['Codex']);await send.click();await sent();
+      assert.deepEqual(messages.at(-1).recipients,['codex']);
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-      console.log('PASS',width,'empty/manual choices survive delayed /state; unavailable recipient blocks send and keeps draft');
+      console.log('PASS',width,'all/manual choices survive delayed /state; unavailable recipient blocks send and keeps draft');
       return;
     }
     if(preferred){
       // The visible tab refresh must preserve the owner's explicit selection.
       await open();
-      await checkbox('Claude').check();await checkbox('Claude').uncheck();await checkbox('Codex').check();
+      await checkbox('Codex').check();await checkbox('Claude').uncheck();await checkbox('Grok').uncheck();
       await editor.fill('Synthetic manual choice');
       await reread();
       await only(['Codex']);
@@ -143,7 +148,7 @@ async function check(browser,width,preferred){
     await editor.focus();
     assert.ok(await form.locator('.nx-manager-chips').isVisible(),'the recipient list stays visible');
     // 2. A real click on Send right after choosing a recipient posts the message with it.
-    await open();await checkbox('Codex').check();
+    await open();await checkbox('Codex').check();await checkbox('Claude').uncheck();await checkbox('Grok').uncheck();
     await send.click();await sent();
     assert.equal(messages.length,1,'the click on Send was not lost');
     assert.deepEqual(messages[0].recipients,['codex']);

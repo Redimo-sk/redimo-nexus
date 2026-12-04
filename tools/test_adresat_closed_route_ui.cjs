@@ -80,8 +80,8 @@ async function check(browser,width,capture){
     await noClaim();
     for(const names of [['Codex'],['Grok'],['Codex','Grok']]){
       await open();
-      for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(await box.isChecked())await box.uncheck();}
       for(const n of names)await checkbox(n).check();
+      for(const n of ['Claude','Codex','Grok'])if(!names.includes(n))await checkbox(n).uncheck();
       await editor.fill('Synthetic UI note ('+names.join(' and ')+')');
       await send.click();
       await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
@@ -107,8 +107,8 @@ async function check(browser,width,capture){
     await noClaim();
     // Stored, but the history refresh fails: the closed AI route is still stated next to the refresh error.
     await open();
-    for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(await box.isChecked())await box.uncheck();}
     await checkbox('Codex').check();
+    for(const n of ['Claude','Grok'])await checkbox(n).uncheck();
     await form.getByRole('button',{name:'Použiť dostupný výber'}).click();
     assert.equal(await editor.inputValue(),'Synthetic UI note for all three');
     await editor.fill('Synthetic UI note with the history refresh failing');

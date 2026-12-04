@@ -81,17 +81,17 @@ async function check(browser,width,rtl){
       assert.ok([a,b].every(rect=>rect.x>=container.x-1 && rect.x+rect.width<=container.x+container.width+1),n+': checkbox and name share one chip');
     }
     // A previous preference in the server fixture must never select a recipient for this message.
-    assert.ok(!(await box('Claude').isChecked()),'Claude is unchecked despite the historical preference');
-    assert.ok(!(await box('Codex').isChecked()),'Codex not checked by default');
+    assert.ok(await box('Claude').isChecked(),'both available recipients are selected independently of the primary');
+    assert.ok(await box('Codex').isChecked(),'Codex available by default');
     assert.ok(await box('Grok').isDisabled(),'Grok unavailable');
     assert.equal(await entry('Grok').getAttribute('data-unavailable'),'');
     assert.ok((await entry('Grok').innerText()).includes('Nedostupný'),'Grok says why');
     // 4. The name opens the agent card and leaves the checkbox.
     await link('Codex').click();await showChat();
     assert.deepEqual(await page.evaluate(()=>window.__cards),[{agent_id:'codex',provider:'codex',thread}]);
-    assert.ok(!(await box('Codex').isChecked()),'the name leaves the checkbox');
+    assert.ok(await box('Codex').isChecked(),'the name leaves the checkbox');
     // 7. Keyboard: Space checks, Tab reaches the name link, Enter opens the card.
-    await box('Codex').focus();await page.keyboard.press('Space');
+    await box('Codex').uncheck();await box('Codex').focus();await page.keyboard.press('Space');
     assert.ok(await box('Codex').isChecked(),'Space checks');
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Codex');
@@ -102,7 +102,7 @@ async function check(browser,width,rtl){
     const list=await group.boundingBox(),composer=await form.boundingBox();
     assert.ok(list.x>=composer.x-1 && list.x+list.width<=composer.x+composer.width+1,'list within the composer');
     // Only the manager chosen by keyboard receives a local receipt.
-    await editor.fill('Synthetic note for the checked managers');await send.click();
+    await box('Claude').uncheck();await editor.fill('Synthetic note for the checked managers');await send.click();
     await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
     assert.deepEqual(messages.at(-1).recipients,['codex']);
     assert.ok(!Object.hasOwn(messages.at(-1),'primary_preference'));
