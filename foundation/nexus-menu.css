@@ -40,7 +40,7 @@ header .nx-tip::before { inset-block-end: 100%; }
    .rd-tooltip). While a control's own panel is open the name is not shown: the panel names itself and
    would otherwise lie over it. */
 header :is(#nx-notification-bell, [data-rd-locale-trigger], [data-rd-theme-trigger]) { position: relative; overflow: visible; }
-header :is(#nx-notification-bell[aria-expanded=true], details[open] > [data-rd-locale-trigger], [data-rd-theme-trigger][aria-expanded=true]) .nx-tip {
+header :is(#nx-search-trigger[aria-expanded=true], #nx-notification-bell[aria-expanded=true], details[open] > [data-rd-locale-trigger], [data-rd-theme-trigger][aria-expanded=true]) .nx-tip {
   opacity: 0; pointer-events: none;
 }
 html body header.rd-header .nx-level1-link { color: var(--head-ink, currentColor); }
@@ -51,8 +51,11 @@ html body header.rd-header .nx-level1-link { color: var(--head-ink, currentColor
   border: 1px solid var(--head-rule, var(--edge)); background: var(--head-panel, var(--sheet)); color: var(--head-ink, var(--ink));
 }
 .nexus-console .rd-header__toolbar-item--search { display: flex; position: relative; }
-body:is([data-risk-pending], .nx-guide) :is(.nx-level1, .nx-level2, #nx-search-trigger),
-body:not(.nx-workspace) .nx-level1 { display: none !important; }
+body:is([data-risk-pending], .nx-guide) :is(.nx-level1, .nx-level2, #nx-search-trigger, rd-header-search),
+body:not(.nx-workspace) :is(.nx-level1, rd-header-search) { display: none !important; }
+/* The record search panel (catalogue rd-header-search) opens under the lens, above level 2 and the boxes. */
+.nexus-console rd-header-search { z-index: 6; }
+.nexus-console rd-header-search [data-rd-search-panel] .nx-field-label { display: block; margin-block-end: .3rem; }
 
 /* --- Level 2: the band under the header. */
 /* The top padding is the strip for icon names (--nx-tip-room); the band never moves on hover. */
@@ -200,4 +203,4 @@ html[data-theme=hc] .nx-level3 a[aria-current] { border-width: 3px; }
   .nx-tip { transition: opacity .15s ease; }
   .nx-level2-link, .nx-level3 a, .nx-tile { transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
 }
-@media print { .nx-level1, .nx-level2, #nx-search-trigger { display: none !important; } }
+@media print { .nx-level1, .nx-level2, #nx-search-trigger, rd-header-search { display: none !important; } }

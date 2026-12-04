@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+// B2/B2b-1 right strip check. Top to bottom: the terminal ❯_, Repozitár, the handbook (Príručka prvého manažéra
+// L0+, named by its title from /state) and "Ako spravovať ekosystém" (Studio compass). All four are the same
+// element (lensIcon/panelToggle, class nx-terminal-icon, 44 px, same right edge, no overlap) and open the same
+// panel type as the terminal (div.nx-terminal-panel, role region, no dialog); one panel at a time; click and
+// Enter open, Escape closes and returns focus. The handbook and the guide moved out of the CEO conversation.
+// The repository shows no placeholder: without a commit or release in /state it has only the /source link and
+// the plan note. Checks the accessibility tree, 1440/375 px, RTL (ar) 320 px, forced colours and a browser
+// without Element.checkVisibility (Safari before 17.4). Mutants of first-chat.js (another class, an own dialog,
+// a copy instead of a move) must fail the same checks.
+// Run with the same Playwright and installed Chrome as check_layout_b1.cjs.
+// Every request is answered by the fixture below; no external host is contacted.
+// Screenshots are written only when NEXUS_SHOTS names a directory.
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const {chromium}=require('playwright');
+const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../foundation'));
+const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
+const origin='https://nexus.invalid';
+const message=Array.from({length:6},(_,i)=>({id:i+1,thread:37,body:'Skúšobná správa '+(i+1),created_at:'2026-02-01 09:00:00',attachments:[]}));
+const recipients=[{provider_key:'synthetic-1',display_name:'Syntetický adresát 1'}];
+// The fixture's only real source of this version: /state carries no commit or release, /source is the archive.
+const bookTitle='Príručka prvého manažéra L0+ · revízia 1';
+const data={
+ '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
+ '/state':{mode:'owner-mariadb',first:37,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
+   item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients}],l0_providers:[],message,link:[],subscription:[]},
+ '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
+ '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
+ '/handbook':{topics:[{title:'Syntetická kapitola',guidance:'Syntetický návod.',kind:'rule',topic_revision:1}]},
+ '/onboarding':{guide_revision:1,guide:bookTitle+'\n\nSyntetický odsek príručky.',attempts:[]},
+ '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
+ '/transcribe/status':{available:false}
+};
+const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
+const height=820;
+const ids=['nx-terminal','nx-repo','nx-book','nx-guide'];
+const mutants={
+  'inej triedy':[["s.trigger.classList.add('nx-repo-tab');","s.trigger.className='nx-repo-tab nx-own-button';"]],
+  'vlastného dialógu':[["s.panel=add(host,'div');","s.panel=add(host,'dialog');"],
+    ["s.panel.className='nx-terminal-panel nx-repo-panel';","s.panel.className='nx-repo-dialog';s.panel.open=true;"]],
+  'kópie namiesto presunu':[["  const transcript=block(log,'div','first-transcript');",
+    "  {const copy=add(log,'details');copy.className='first-handbook';add(copy,'summary','Ako spravovať ekosystém');}\n  const transcript=block(log,'div','first-transcript');"]]
+};
+
+async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
+async function settle(page){
+  await page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})))
+    .then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
+}
+async function open(browser,width,lang,mutant,options={}){
+  const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
+    forcedColors:options.forced?'active':'none'});
+  await ctx.route('**/*',async r=>{
+    const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+    if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
+    const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
+    if(/^[\w.-]+$/.test(name)){
+      try{
+        let body=await fs.readFile(path.join(assets,name));
+        if(mutant && name==='first-chat.js'){
+          let text=body.toString('utf8');
+          for(const [from,to] of mutants[mutant]){
+            if(!text.includes(from))throw Error(`mutant ${mutant}: "${from}" not found`);
+            text=text.replace(from,to);
+          }
+          body=Buffer.from(text);
+        }
+        return await r.fulfill({body,contentType:mime[path.extname(name)]||'application/octet-stream'});
+      }catch(error){if(/^mutant/.test(error.message))throw error;}
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  const session=crypto.randomBytes(32).toString('base64url');
+  if(options.legacy)await ctx.addInitScript(()=>{delete Element.prototype.checkVisibility;});
+  await ctx.addInitScript(([s,l])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
+    localStorage.setItem('redimo-preferred-locale',l);},[session,lang]);
+  const page=await ctx.newPage();
+  const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  await page.goto(origin);
+  await page.waitForFunction(()=>document.querySelector('.first-conversation .first-composer') &&
+    document.querySelector('main[data-nx-box]') && document.fonts.status==='loaded');
+  if(width<900)await page.locator('.nx-box-switch button[data-nx-box=chat]').click();
+  await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab:not([hidden])'));
+  if(lang!=='sk')await page.waitForFunction(l=>document.documentElement.lang===l,lang);
+  await settle(page);
+  return {ctx,page,errors};
+}
+
+function measure(ids){
+  const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+  const look=n=>{const s=getComputedStyle(n);return {width:s.width,height:s.height,bg:s.backgroundImage,font:s.font,padding:s.padding,
+    radius:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius],position:s.position};};
+  const shown=n=>!!n && !n.hidden && n.getClientRects().length>0 && n.getBoundingClientRect().width>0;
+  const doc=document.scrollingElement;
+  const strip=[...document.querySelectorAll('body > button[aria-controls]')];
+  const face=b=>b.querySelector(':scope > span[aria-hidden=true]');
+  // The icon is painted: text, an SVG or the compass mask in a colour that differs from the button's background.
+  const painted=b=>{const f=face(b);if(!f)return false;if(f.textContent.trim())return true;
+    const icon=f.querySelector('svg, .nx-compass');if(!icon)return false;
+    if(icon.matches('svg'))return icon.getBoundingClientRect().width>0;
+    const s=getComputedStyle(icon);return icon.getBoundingClientRect().width>0 && /compass\.svg/.test(s.maskImage || s.webkitMaskImage) &&
+      s.backgroundColor!=='rgba(0, 0, 0, 0)' && s.backgroundColor!==getComputedStyle(b).backgroundColor;};
+  const chat=document.querySelector('.first-conversation');
+  return {dir:document.documentElement.dir,
+    order:strip.filter(shown).map(b=>b.getAttribute('aria-controls')),
+    buttons:Object.fromEntries(ids.map(id=>{const b=document.querySelector(`body > [aria-controls=${id}]`);return [id,b && {tag:b.tagName,
+      cls:[...b.classList].filter(c=>!['nx-repo-tab','nx-terminal-tab'].includes(c)),label:b.getAttribute('aria-label'),title:b.title,
+      expanded:b.getAttribute('aria-expanded'),shown:shown(b),icon:painted(b),...look(b),rect:rect(b)}];})),
+    panels:Object.fromEntries(ids.map(id=>{const p=document.getElementById(id);return [id,p && {tag:p.tagName,cls:[...p.classList],
+      role:p.getAttribute('role'),label:p.getAttribute('aria-label'),shown:shown(p),text:p.innerText,dd:p.querySelectorAll('dt,dd').length,
+      chapters:p.querySelectorAll('details > summary').length,
+      links:[...p.querySelectorAll('a')].map(a=>({href:a.getAttribute('href'),text:a.textContent.trim()}))}];})),
+    chat:{handbooks:chat?chat.querySelectorAll('details.first-handbook, details > summary').length:-1,text:chat?chat.innerText:''},
+    open:ids.filter(id=>shown(document.getElementById(id))),
+    dialogs:document.querySelectorAll('dialog[open], [role=dialog]:not([hidden]), [aria-modal=true]').length,
+    active:document.activeElement?.getAttribute('aria-controls') || null,
+    scroll:[doc.scrollWidth,doc.clientWidth]};
+}
+
+async function run(browser,width,lang,dict,mutant=null,options={}){
+  const label=`${width}-${lang}${options.forced?'-fc':''}${options.legacy?'-legacy':''}${mutant?'-mutant':''}`;
+  const failures=[];
+  const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
+  const t=k=>lang==='sk'?k:(dict[k] ?? k);
+  const {ctx,page,errors}=await open(browser,width,lang,mutant,options);
+  const overlap=(a,b)=>a.left<b.right-.5 && b.left<a.right-.5 && a.top<b.bottom-.5 && b.top<a.bottom-.5;
+  const names={'nx-terminal':t('Terminál Ubuntu'),'nx-repo':t('Repozitár'),'nx-book':bookTitle,'nx-guide':t('Ako spravovať ekosystém')};
+  const get=()=>page.evaluate(measure,ids);
+  const strip=(m,what)=>{
+    check(JSON.stringify(m.order)===JSON.stringify(ids),`${what}: order ${JSON.stringify(m.order)}`);
+    const term=m.buttons['nx-terminal'];
+    if(!term)return;
+    for(const id of ids.slice(1)){
+      const b=m.buttons[id];
+      if(!b){check(false,`${what}: ${id} button missing`);continue;}
+      check(b.tag==='BUTTON' && b.shown && b.cls.includes('nx-terminal-icon') && JSON.stringify(b.cls)===JSON.stringify(term.cls),
+        `${what}: ${id} element ${JSON.stringify([b.tag,b.shown,b.cls,term.cls])}`);
+      for(const k of ['width','height','bg','font','padding','radius','position'])
+        check(JSON.stringify(b[k])===JSON.stringify(term[k]),`${what}: ${id} ${k} differs ${JSON.stringify([b[k],term[k]])}`);
+      check(Math.abs(b.rect.width-44)<=.5 && Math.abs(b.rect.height-term.rect.height)<=.5,`${what}: ${id} size ${b.rect.width}x${b.rect.height}`);
+      check(Math.abs(b.rect.right-term.rect.right)<=.5,`${what}: ${id} right edge ${b.rect.right} / ${term.rect.right}`);
+      check(b.icon,`${what}: ${id} icon not painted`);
+    }
+    const column=ids.map(id=>m.buttons[id]).filter(Boolean);
+    for(let i=1;i<column.length;i++)
+      check(column[i].rect.top>=column[i-1].rect.bottom-.5 && !overlap(column[i].rect,column[i-1].rect),`${what}: ${ids[i]} not below ${ids[i-1]}`);
+    check(column.every(b=>b.rect.top>=0 && b.rect.bottom<=height),`${what}: a button outside the viewport`);
+    check(m.scroll[0]<=m.scroll[1],`${what}: horizontal overflow ${m.scroll}`);
+  };
+  try{
+    let m=await get();
+    if(lang==='ar')check(m.dir==='rtl',`dir ${m.dir}`);
+    strip(m,'folded');
+    // The guide and the handbook are no longer in the CEO conversation.
+    check(m.chat.handbooks===0 && !m.chat.text.includes(bookTitle) && !m.chat.text.includes(t('Ako spravovať ekosystém')),
+      `conversation still holds the handbook or guide ${m.chat.handbooks}`);
+    for(const id of ids){
+      const b=m.buttons[id];if(!b)continue;
+      check(b.label===names[id] && b.expanded==='false',`${id} name ${JSON.stringify([b.label,b.title,b.expanded])}`);
+    }
+    check(m.buttons['nx-book']?.title===bookTitle && m.buttons['nx-guide']?.title===names['nx-guide'],'titles of the new buttons');
+    const term=m.buttons['nx-terminal'];
+    if(term)check(Math.abs(term.rect.right-m.scroll[1])<=1,`terminal not on the right edge ${term.rect.right}/${m.scroll[1]}`);
+    // Accessibility tree: four buttons with their names and the collapsed state.
+    for(const id of ids){
+      const n=await page.getByRole('button',{name:names[id],exact:true,expanded:false}).count();
+      check(n===1,`AX tree: button ${JSON.stringify(names[id])} expanded=false found ${n}`);
+    }
+    await shot(page,`b2b1-${label}.png`);
+    const press=async(id,how)=>{
+      const b=page.locator(`body > [aria-controls=${id}]`);
+      if(how==='click')await b.click();else{await b.focus();await page.keyboard.press('Enter');}
+      await settle(page);return get();
+    };
+    for(const id of ids.slice(1)){
+      for(const how of ['click','Enter']){
+        m=await press(id,how);
+        const p=m.panels[id],b=m.buttons[id];
+        check(p && p.shown && p.tag==='DIV' && p.cls.includes('nx-terminal-panel') && p.role==='region' && m.dialogs===0,
+          `${id} ${how}: not the terminal's panel type ${JSON.stringify(p && [p.tag,p.cls,p.role,p.shown,m.dialogs])}`);
+        check(JSON.stringify(m.open)===JSON.stringify([id]),`${id} ${how}: open panels ${JSON.stringify(m.open)}`);
+        check(b?.expanded==='true',`${id} ${how}: aria-expanded ${b?.expanded}`);
+        check(await page.getByRole('button',{expanded:true}).evaluateAll((nodes,id)=>(n=>n.length===1 && n[0].getAttribute('aria-controls')===id)(nodes.filter(b=>b.parentElement===document.body)),id),
+          `${id} ${how}: AX tree has not exactly this strip button expanded`);
+        check(m.scroll[0]<=m.scroll[1],`${id} ${how}: horizontal overflow ${m.scroll}`);
+        // Architect 12:07Z (WCAG 1.4.10, 2.4.11): with a panel open the button column covers nothing of the
+        // left block, the left box or the open panel itself, at any width.
+        const covered=await page.evaluate(id=>{
+          const r=n=>n && n.getBoundingClientRect(),hit=(a,b)=>a.left<b.right-.5 && b.left<a.right-.5 && a.top<b.bottom-.5 && b.top<a.bottom-.5;
+          const zones=[['left block',r(document.querySelector('.first-context'))],['left box',r(document.querySelector('main > .sidebar'))],['open panel',r(document.getElementById(id))]]
+            .filter(([,b])=>b && b.width && b.height);
+          const out=[];
+          for(const b of document.querySelectorAll('body > button[aria-controls]')){
+            if(b.hidden)continue;const a=b.getBoundingClientRect();
+            for(const [name,z] of zones)if(hit(a,z))out.push(b.getAttribute('aria-controls')+' over '+name);
+          }
+          return out;
+        },id);
+        if(width>720)check(!covered.length,`${id} ${how}: button column covers content ${JSON.stringify(covered)}`);
+        if(id==='nx-repo' && p){
+          // No commit or release in /state: no placeholder, no fact list, nothing hash-like.
+          check(p.dd===0 && !/pripravuje sa/i.test(p.text) && !p.text.split('\n').some(line=>line.trim()===t('pripravuje sa')) && !/\b[0-9a-f]{7,40}\b/.test(p.text),
+            `repository placeholder ${JSON.stringify(p.text)}`);
+          check(p.links.length===1 && p.links[0].href==='/source' && p.links[0].text===t('Otvoriť zdroj tejto verzie'),`repository links ${JSON.stringify(p.links)}`);
+          check(p.text.includes(t('Repozitár na zariadení a GitHub sa pripravujú.')),'repository plan note missing');
+        }
+        if(id==='nx-book' && p)check(p.text.includes(bookTitle) && p.text.includes('Syntetický odsek príručky.') && p.label===bookTitle,`handbook panel ${JSON.stringify([p.label,p.text])}`);
+        if(id==='nx-guide' && p){
+          await page.waitForFunction(()=>document.querySelector('#nx-guide details > summary'),null,{timeout:5000}).catch(()=>{});
+          m=await get();
+          check(m.panels[id].chapters===1 && m.panels[id].text.includes('Syntetická kapitola'),`guide topics ${JSON.stringify(m.panels[id].text)}`);
+        }
+        await shot(page,`b2b1-${label}-${id}.png`);
+        await page.keyboard.press('Escape');await settle(page);m=await get();
+        check(m.open.length===0 && m.buttons[id]?.expanded==='false' && m.active===id,`${id} Escape after ${how}: ${JSON.stringify([m.open,m.buttons[id]?.expanded,m.active])}`);
+      }
+    }
+    // One panel at a time: each button closes the panel opened before it.
+    let before=null;
+    for(const id of [...ids,'nx-repo']){
+      m=await press(id,'click');
+      check(JSON.stringify(m.open)===JSON.stringify([id]) && (!before || m.buttons[before]?.expanded==='false'),`${id} after ${before}: open ${JSON.stringify(m.open)}`);
+      before=id;
+    }
+    await page.keyboard.press('Escape');await settle(page);
+    m=await get();
+    if(!m.open.length)strip(m,'closed again');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
+  finally{await ctx.close();}
+  return {label,failures};
+}
+
+(async()=>{
+  if(shots)await fs.mkdir(shots,{recursive:true});
+  const dict={ar:JSON.parse(await fs.readFile(path.join(assets,'console-ar.json'),'utf8')),sk:{}};
+  const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  const failures=[],runs=[[1920,'sk'],[1440,'sk'],[375,'sk'],[1440,'ar'],[320,'ar'],[1440,'sk',{forced:true}],[1440,'sk',{legacy:true}],[375,'sk',{legacy:true}]];
+  const caught=[];
+  try{
+    for(const [w,l,o] of runs){const r=await run(browser,w,l,dict[l],null,o);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
+    for(const name of Object.keys(mutants)){
+      const r=await run(browser,1440,'sk',dict.sk,name);
+      if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
+      else failures.push(`mutant ${name}: survived`);
+    }
+  }finally{await browser.close();}
+  if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} B2b-1 right strip checks`);process.exitCode=1;}
+  else console.log(`PASS B2b-1 right strip: terminal ❯_, Repozitár, Príručka and Ako spravovať in one column as the same lens toggle (class, 44 px, shape, right edge, no overlap), painted icons, click and Enter open the terminal's panel type, one at a time, Escape returns focus, AX tree names and expanded, handbook and guide moved out of the conversation, repository without placeholder; ${runs.length} runs (1440/375 sk, 1440/320 ar RTL, forced colours, no checkVisibility), mutants caught ${caught.length}/${Object.keys(mutants).length}, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+})().catch(err=>{console.error(err);process.exitCode=1;});

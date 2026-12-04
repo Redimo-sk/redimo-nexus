@@ -22,3 +22,4 @@
 
 /* Keep informational overlays in the accessibility tree and let the page underneath receive clicks. */
 [data-rd-side-controls] .tilt-status[role=status] { pointer-events: none; }
+redimo-naklon button[aria-disabled=true] { opacity: .65; cursor: default; }

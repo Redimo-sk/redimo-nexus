@@ -45,6 +45,7 @@ const level2=[['prehlad','Prehľad'],['rozhovory','Rozhovory a úlohy'],['organi
 const height=820;
 // A promise that settles within ms, else fails with what.
 const within=(promise,ms,what)=>{let t;return Promise.race([promise,new Promise((_,no)=>{t=setTimeout(()=>no(Error(what+` within ${ms} ms`)),ms);})]).finally(()=>clearTimeout(t));};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 // hooks: pathname -> async (route) => handled (true) or not; a hook can delay or fail one request.
 async function context(browser,width,{hooks={},extra={}}={}){
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',colorScheme:'light',...extra});
@@ -220,6 +221,37 @@ async function importRefresh(browser,failures){
     check(!projects,'Projekty content (import) drawn over Prehľad');
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{release();await ctx.close();}
+}
+// 2c. Prehľad ekosystému whose module answers 404: the message is shown while its entry is open, the
+// heading already drawn stays, and no message is written once the address has moved on.
+async function overviewImportFailure(browser,failures){
+  for(const leave of [false,true]){
+    const label=`overview import 404${leave?' after leaving':''}`;
+    const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
+    let requested;const asked=new Promise(r=>{requested=r;});
+    const ctx=await context(browser,1440,{hooks:{'/owner-overview.js':async r=>{requested();await sleep(300);
+      await r.fulfill({status:404,contentType:'text/javascript',body:''});return true;}}});
+    try{
+      const page=await ctx.newPage();
+      const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      await open(page,'#/nexus/prehlad');
+      const before=(await where(page)).heading;
+      await page.locator('#nav a[data-nx-level3="ekosystem"]').click();
+      await asked;
+      if(leave)await page.evaluate(()=>history.pushState(null,'','#/nexus/prevadzka/zdroj'));
+      await page.evaluate(()=>import('/owner-overview.js').catch(()=>{}));
+      await frames(page);await frames(page);
+      const s=await where(page);
+      const visible=await page.evaluate(()=>{const n=document.querySelector('#status');return n.checkVisibility() && n.getBoundingClientRect().height>0;});
+      if(leave)check(s.status==='',`message written after leaving: ${JSON.stringify(s)}`);
+      else{
+        check(s.status==='Prehľad ekosystému sa nepodarilo načítať.' && visible,`failure not shown: ${JSON.stringify(s)} visible=${visible}`);
+        check(s.hash==='#/nexus/prehlad/ekosystem',`address ${s.hash}`);
+      }
+      check(s.heading===before && s.heading,`heading changed: ${before} -> ${s.heading}`);
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
 }
 
 // 3. Start: /state is held; meanwhile the address changes and Back and Forward run. The address open
@@ -411,10 +443,11 @@ async function narrowChecks(browser,failures){
     await historyChecks(browser,failures);console.log('checked history');
     await lateModules(browser,failures);console.log('checked late modules');
     await importRefresh(browser,failures);console.log('checked import refresh with held /state');
+    await overviewImportFailure(browser,failures);console.log('checked overview import failure');
     await startChecks(browser,failures);console.log('checked start');
     await forcedChecks(browser,failures);console.log('checked forced colours');
     await narrowChecks(browser,failures);console.log('checked band at 320/390 px');
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} route checks`);process.exitCode=1;}
-  else console.log(`PASS A2 router: history, late modules (12 cases), import refresh with held /state, start with held /state, level 1 aria-current, forced colours 1440/390, band of the 12 A2d items wrapping at 320/390 px and on resize; screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 router: history, late modules (12 cases), import refresh with held /state, overview import 404 (2 cases), start with held /state, level 1 aria-current, forced colours 1440/390, band of the 12 A2d items wrapping at 320/390 px and on resize; screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
