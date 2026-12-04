@@ -280,6 +280,79 @@ def pwd_uid(name):
     return pwd.getpwnam(name).pw_uid
 
 
+def http_change_off(work, sock, switch, payloads):
+    """Start foundation/nexus.py as the console account with its owner socket (switch path isolated as in capture()),
+    pair the owner (same account, risk consent recorded as in tools/test_manager_message.py) and POST each payload
+    to /change. Keys and tickets are never printed. Returns the HTTP status codes."""
+    import socket as sockets
+    import pwd
+    sys.path.insert(0, str(ROOT / "foundation"))
+    from risk_consent import terms
+    _, digest = terms(ROOT / "foundation" / "START.md")
+    account = pwd.getpwnam(CONSOLE)
+    actor = f"unix:{account.pw_uid}:{CONSOLE}"
+    if val(sock, "SELECT COUNT(*) FROM risk_owner_install") == "0":
+        sql(sock, f"""SET @o=(SELECT id FROM person WHERE person_key='foundation-owner');
+            INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'{actor}');
+            INSERT IGNORE INTO risk_owner_terms VALUES ('{digest}','fixture');
+            INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
+            SELECT instance_id,owner_id,'{digest}',1 FROM risk_owner_install""")
+    with sockets.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        port = reserve.getsockname()[1]
+    directory = work / "http"
+    directory.mkdir(mode=0o700)
+    os.chown(directory, account.pw_uid, account.pw_gid)
+    owner = directory / "owner.sock"
+    launcher = (f"import sys,runpy; sys.path.insert(0,{str(ROOT / 'foundation')!r}); import maria_owner; "
+                f"maria_owner.AI_MANAGER_MESSAGES={str(switch)!r}; "
+                f"sys.argv=['nexus.py','--no-browser','--owner-socket',{str(owner)!r},'--mariadb-socket',{str(sock)!r},'--port','{port}']; "
+                f"runpy.run_path({str(ROOT / 'foundation' / 'nexus.py')!r}, run_name='__main__')")
+    web = subprocess.Popen(["runuser", "-u", CONSOLE, "--", sys.executable, "-B", "-c", launcher], cwd=str(work),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until = time.monotonic() + 20
+        while not owner.is_socket() and web.poll() is None and time.monotonic() < until:
+            time.sleep(.05)
+        assert owner.is_socket() and web.poll() is None, "console did not start"
+        spec = work / "http-payloads.json"
+        spec.write_text(json.dumps(payloads))
+        shutil.chown(spec, CONSOLE)
+        r = subprocess.run(["runuser", "-u", CONSOLE, "--", sys.executable, "-B", __file__, "--http-client", str(owner),
+                            str(port), str(spec)], capture_output=True, text=True)
+        assert r.returncode == 0, ("http client", fp(r.stderr[-300:]))
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    finally:
+        web.terminate()
+        web.wait(10)
+
+
+def http_client(owner, port, spec):
+    """Runs as the console account: pair through the owner socket, then POST each payload to /change."""
+    import http.client
+    import socket as sockets
+    with sockets.socket(sockets.AF_UNIX) as channel:
+        channel.connect(owner)
+        channel.sendall(b"SESSION\n")
+        ticket = channel.makefile("rb").readline().decode().strip()
+    def post(path, key, data):
+        conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=10)
+        try:
+            conn.request("POST", path, json.dumps(data), {"Content-Type": "application/json", "X-Nexus-Key": key,
+                                                          "Origin": f"http://127.0.0.1:{port}"})
+            response = conn.getresponse()
+            return response.status, response.read()
+        finally:
+            conn.close()
+    code, body = post("/pair", ticket, {})
+    assert code == 200, ("pair", code)
+    session = json.loads(body)["session"]
+    codes = []
+    for payload in json.loads(Path(spec).read_text()):
+        codes.append(post("/change", session, payload)[0])
+    print(json.dumps(codes))
+
+
 def etc_state():
     """The installation's switch and its directory, as found: must be the same after the test."""
     out = []
@@ -494,10 +567,11 @@ def run(work, sock, out):
     captured["switch_refusal"] = "ai_messages_disabled"
     key = lambda c: ("project:" if c.get("project") else "") + "+".join(c["recipients"])
     errors = {key(c): c.get("error") for c in captured["cases"]}
-    print("SELECTIONS " + json.dumps({k: (None if v is None else fp(v)) for k, v in errors.items()}, sort_keys=True), flush=True)
+    shown_errors = {k: (None if v is None else fp(v)) for k, v in errors.items()}  # diagnostics get only these
+    print("SELECTIONS " + json.dumps(shown_errors, sort_keys=True), flush=True)
     ok(all(errors[k] is None for k in ("claude", "codex", "grok", "codex+grok", "project:")),
-       ("single selections, the pair and the project message stored", errors))
-    ok(errors["claude+codex+grok"] == "RecipientUnavailable", ("all three refused", errors))
+       ("single selections, the pair and the project message stored", shown_errors))
+    ok(errors["claude+codex+grok"] == "RecipientUnavailable", ("all three refused", shown_errors))
     # Both results on the real store.
     by_rid = {sp["request_id"]: sp for sp in specs}
     stored = {}
@@ -689,6 +763,26 @@ def run(work, sock, out):
     evidence("19 claude terminal launcher arguments", WORKER, launcher.stdout + launcher.stderr, launcher.returncode == 0,
              leak.found(launcher.stdout + launcher.stderr))
     ok(launcher.returncode == 0 and not leak.found(launcher.stdout + launcher.stderr), "19 terminal launcher: runs, no text")
+    # --- the console's HTTP route while off (last: the console's own start runs its maintenance) ----------------
+    switch.write_text("off\n")
+    # The console's HTTP route (foundation/nexus.py) while off: POST /change with a message ends in 404, no write.
+    log_before = (work / "err.log").read_bytes()
+    message_tables = ("owner_message", "owner_message_recipient", "owner_message_upload", "task")
+    def message_rows():
+        return {t: sql(sock, f"SELECT * FROM {t} ORDER BY 1").stdout for t in message_tables}
+    before, dump_before = message_rows(), dump()
+    first_id = int(val(sock, "SELECT id FROM owner_thread WHERE thread_key='first'"))
+    statuses = http_change_off(work, sock, switch, [dict(action="message", thread=first_id, request_id=str(uuid.uuid4()),
+                                                     body=sp["body"], recipients=sp["recipients"]) for sp in specs])
+    ok(statuses and all(code == 404 for code in statuses), ("switch off: POST /change message is 404", statuses))
+    # The console's own start writes its client, readiness and risk-consent rows; the message route must write none.
+    after = message_rows()
+    ok(after == before, ("switch off: no row in owner_message, its recipients, uploads or tasks",
+                         sorted(t for t in message_tables if after[t] != before[t])))
+    added = "\n".join(sorted(set(dump().splitlines()) - set(dump_before.splitlines())))
+    ok(not leak.found(added) and not leak.found((work / "err.log").read_bytes()[len(log_before):]),
+       "switch off: no part of the text (marker) in any row written during the HTTP calls or in the MariaDB log")
+    print("SWITCH_HTTP " + json.dumps({"statuses": statuses}), flush=True)
     # --- capture for the UI test (without the secret) -----------------------------------------------------------
     for c, spec in zip(captured["cases"], specs):
         if c.get("message"):
@@ -700,6 +794,8 @@ def run(work, sock, out):
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--capture":
         capture(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) == 5 and sys.argv[1] == "--http-client":
+        http_client(sys.argv[2], sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 5 and sys.argv[1] == "--capture-off":
         capture_off(sys.argv[2], sys.argv[3], sys.argv[4])
     else:

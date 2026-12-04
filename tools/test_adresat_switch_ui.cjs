@@ -14,7 +14,7 @@ const {chromium}=require('playwright');
 
 const WARNING='Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.';
 const OFF='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';
-const QUESTION='Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?',CONFIRM='Uložiť len do vlákna';
+const REMOVED=['Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?','Uložiť len do vlákna'];
 const CASES=['switch absent','switch unreadable for the console account','switch off'];
 const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté','Prevzatie potvrdené','Text je schválený na prevzatie.',
   'Claude prevzal schválený text.','Agent odpovedal','Správa sa AI manažérom zatiaľ neodovzdá.'];
@@ -39,13 +39,10 @@ async function check(browser,width,capture,label,flag){
     if(url.pathname==='/thread-primary')return ok({thread,revision:0,preferred:null,state:'unset',choices:[]});
     if(url.pathname==='/change'){
       const q=req.postDataJSON();posts.push(q);
-      // The simulated server with the switch off, as captured from the console code: a message with an AI recipient
-      // is refused and stores nothing; a message without a recipient is stored in the thread (and counted here).
+      // The simulated server with the switch off, as foundation/nexus.py answers: the message field has no route,
+      // 404 without any write (with or without a recipient). Anything stored would be counted in `stored`.
       data.ai_manager_messages=false;
-      if(q.recipients.length)return r.fulfill({status:409,json:{error:capture.switch_refusal}});
-      const id=1000+stored.length;stored.push({id,body:q.body});
-      data.message=[...data.message,{...template,id,body:q.body,recipients:[]}];
-      return ok({id:thread,message_id:id,recipients:[],delivery_state:'thread_local',agent_received:false});
+      return r.fulfill({status:404,json:{}});
     }
     if(req.method()!=='GET'){unexpected.push(url.pathname);return r.abort();}
     const fixtures={'/state':data,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
@@ -88,33 +85,32 @@ async function check(browser,width,capture,label,flag){
     await open();
     for(const n of ['Claude','Codex','Grok']){
       const box=checkbox(n);
-      assert.ok(await box.isDisabled(),n+' cannot be chosen');assert.ok(!(await box.isChecked()),n+' not chosen');
+      assert.ok(await box.isDisabled(),n+' cannot be chosen');
+      // Switched off after a refusal: the chosen recipient stays with the draft (disabled), nothing else is chosen.
+      assert.equal(await box.isChecked(),flag && n==='Codex',n+' keeps the draft selection');
     }
     assert.equal(stored.length,0,'nothing stored by the simulated server');
     await noClaim();
     if(!flag)assert.equal(posts.length,0,'nothing sent while the page shows the switch off');
-    // Send while off (and, after a refusal, Send again with the kept text): nothing is stored without the explicit
-    // confirmation; only "Uložiť len do vlákna" stores it, as a thread message without an AI recipient.
-    // After the refusal the field still holds the text of the refused message: Send it again as it is.
+    // Send while off (and, after a refusal, Send again with the kept text): no request at all, nothing stored, the
+    // text and the selection stay with the draft, and no way to store it into the thread exists.
     const sentBefore=posts.length,kept=flag?'Synthetic UI note after the switch went off':'Synthetic UI note kept in the field';
     if(!flag)await editor.fill(kept);
     assert.equal(await editor.inputValue(),kept);
-    const threadOnly=form.locator('.nx-thread-only');
     if(await panel.isVisible())await toggle.press('Enter');  // the recipient panel closed, as before writing
     await panel.waitFor({state:'hidden'});
-    for(const attempt of [1,2]){
+    for(const attempt of [1,2,3]){
       await send.click();
-      await threadOnly.waitFor();
-      assert.equal(await threadOnly.locator('span').textContent(),QUESTION);
-      assert.equal(posts.length,sentBefore,'Send '+attempt+' without confirmation posts nothing');
-      assert.equal(stored.length,0,'Send '+attempt+' without confirmation stores nothing');
-      assert.equal(await editor.inputValue(),kept);
+      await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,OFF);
+      await page.waitForTimeout(300);
+      assert.equal(posts.length,sentBefore,'Send '+attempt+' while off sends no request');
+      assert.equal(stored.length,0,'Send '+attempt+' while off stores nothing');
+      assert.equal(await editor.inputValue(),kept,'the text stays in the field');
+      assert.equal(await form.locator('.nx-thread-only').count(),0,'no thread-only element');
+      const text=await page.locator('body').innerText();
+      for(const removed of REMOVED)assert.ok(!text.includes(removed),'removed path not shown: '+removed);
+      assert.equal(await page.getByRole('button',{name:'Uložiť len do vlákna'}).count(),0,'no button to store into the thread');
     }
-    await threadOnly.getByRole('button',{name:CONFIRM,exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
-    assert.equal(posts.length,sentBefore+1);assert.deepEqual(posts.at(-1).recipients,[]);
-    assert.equal(stored.length,1,'stored only after the explicit confirmation');assert.equal(stored[0].body,kept);
-    assert.ok(await threadOnly.isHidden());
     await noClaim();
     // Translations: English and Czech say the same.
     for(const language of ['en','cs']){
@@ -129,7 +125,7 @@ async function check(browser,width,capture,label,flag){
     await page.locator('[data-page-language=sk]').evaluate(a=>a.click());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    console.log('PASS',width,label+':','switched-off text at the field, AI managers cannot be chosen, notice stays, Send and Send again store nothing, only the explicit thread confirmation stores, no claim, en/cs');
+    console.log('PASS',width,label+':','switched-off text at the field, AI managers cannot be chosen, notice stays, Send three times sends and stores nothing, no thread-only path, selection kept, no claim, en/cs');
   }finally{await page.close();}
 }
 (async()=>{
