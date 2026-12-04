@@ -126,7 +126,7 @@
     if(entry?.marker===marker && pages.has(entry.path)){void show(entry);return;}
     if(dialog?.open){
       ++generation;current=null;dialog.close();article.replaceChildren();
-      const fallback=[compactGuide,document.querySelector('.nx-guide-nav a')].find(el=>el?.getClientRects().length);
+      const fallback=[compactGuide,document.querySelector('#nav a[aria-current]')].find(el=>el?.getClientRects().length);
       const target=opener?.isConnected && opener.getClientRects().length ? opener : fallback;
       target?.focus({preventScroll:true});
     }

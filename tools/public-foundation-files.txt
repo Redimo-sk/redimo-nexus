@@ -194,6 +194,8 @@ mistral_chat.py
 mistral_native.py
 navigation-focus.css
 nexus-browser-login.sh
+nexus-menu.css
+nexus-menu.js
 nexus-pripojit
 nexus.py
 nexus_backup.py

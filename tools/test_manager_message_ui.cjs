@@ -44,7 +44,8 @@ async function check(browser,width){
   const b=name=>page.getByRole('button',{name,exact:true});
   // Below 900 px the workspace shows one box at a time; open the menu box before using the menu.
   async function show(box){const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');if(await choice.isVisible())await choice.click();}
-  async function nav(name){await show('nav');await b('Rozhovory').click();await b(name).click();}
+  // Level 3 of the menu lists the conversations themselves in the left box.
+  async function nav(name){await page.evaluate(()=>{location.hash='#/nexus/rozhovory';});await show('nav');await page.locator('#nav').getByRole('link',{name,exact:true}).click();}
   await page.getByRole('heading',{name:'Group'}).waitFor();
   assert.equal(await page.locator('.nx-recipient-list input:checked').count(),0);
   await nav('Unknown');assert.equal(await page.locator('.nx-recipient-list input:checked').count(),0);

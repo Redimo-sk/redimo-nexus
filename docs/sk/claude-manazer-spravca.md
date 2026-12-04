@@ -36,6 +36,34 @@ Konzola tieto kroky zatiaľ nevie. Urob ich raz pre každé miesto, podľa možn
 4. Nominácia: jeden riadok `mcp_terminal_account` (`<cid>`, `<login>`, bez odtlačku účtu)
    s ohraničeným `valid_until`.
 
+Kroky 1 až 4 sú jeden príkaz ako root na uzle (idempotentný, vypíše jeden riadok JSON a nikdy
+nepracuje s odtlačkom účtu, heslom, tokenom ani kľúčom):
+
+```
+python3 -I -B tools/claude-manager-seat.py grant --login <login> --connection <cid> --project <project> --valid-until 'YYYY-MM-DD HH:MM:SS'
+python3 -I -B tools/claude-manager-seat.py revoke --login <login> --connection <cid>
+```
+
+- `grant` berie vlákna len z projektu, do ktorého vlastník toto pripojenie pridal v konzole
+  (`project_member`, zdroj `owner-manager-assignment`); inak odmietne `agent_not_project_member`.
+  Rozsah agenta budú presne vlákna tohto projektu; staršie riadky rozsahu na iných vláknach sa
+  v tej istej transakcii odstránia.
+- Každý beh drží zámok databázy `nexus.claude_manager_seat`. Transakcia riadkov znova prečíta
+  držiteľa nominácie zamykacím čítaním a odmietne, keď ju drží iný login; druhý súbežný `grant`
+  pre to isté pripojenie zlyhá a nezostane po ňom login, grant ani väzba.
+- Existujúci databázový login sa použije, len keď patrí tomuto miestu (`localhost`, `unix_socket`,
+  žiadne právo okrem `EXECUTE` na rutiny miesta); inak `login_not_owned_by_seat`.
+- CREATE USER a GRANT v MariaDB robia implicitný commit. Keď zlyhá ktorýkoľvek krok (login,
+  ktorýkoľvek GRANT, kontrola grantov, riadky), skript odvolá granty, ktoré pridal, a zruší login,
+  ktorý vytvoril, výsledok prečíta späť a pri zvyšku hlási `cleanup_incomplete`. Granty sa porovnajú
+  s očakávanou množinou pred zápisom riadkov; úspech skript ohlási až potom.
+- `revoke` nič nezmení, ak nominácia (`<cid>`, `<login>`) neexistuje. Databázový login zruší len
+  vtedy, keď nemá žiadne právo mimo tohto miesta; inak odvolá rutiny miesta, login ponechá
+  a hlási `kept_login`.
+
+Overujú ho `tools/test_claude_manager_seat.py` a `tools/test_claude_manager_seat_k2.py`
+v jednorazovej databáze.
+
 ## V termináli (držiteľ miesta)
 
 Spúšťač terminálu manažéra (`claude_manager_scope.py`) ukáže nomináciu (`mcp_terminal_offer`).

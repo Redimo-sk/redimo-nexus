@@ -545,11 +545,10 @@ function composeChat(form,thread,onSent,openManager=null){
   form.classList.add('nx-composer');
   const head=add(form,'div');head.className='nx-compose-head';
   const uid=crypto.randomUUID();
-  // "Správa" stays the editor's accessible name only; the recipients come first (CEO, B2 a).
-  const label=add(head,'label','Správa');label.htmlFor='message-'+uid;label.className='nx-editor-name';
+  // The row starts with the recipient; the editor keeps its name only for assistive technology.
   const holder=add(head,'div');holder.className='nx-address';
-  const addressLabel=add(holder,'span','Adresát');addressLabel.id='address-'+uid;
-  // No disclosure: the toggle stays only as a hidden anchor for focus; the managers are listed directly.
+  const addressLabel=add(holder,'span','Adresát:');addressLabel.id='address-'+uid;
+  // No disclosure (CEO, B2 a): the toggle stays only as a hidden anchor for focus; the managers are listed directly.
   const toggle=button(holder,'',()=>refreshMembers());toggle.hidden=true;
   toggle.className='nx-address-toggle';toggle.setAttribute('aria-expanded','false');
   const value=add(toggle,'span');value.id='address-value-'+uid;
@@ -562,7 +561,7 @@ function composeChat(form,thread,onSent,openManager=null){
   let aiOff=db.ai_manager_messages===false;
   // All L0+ managers right after "Adresát:": checkbox, name (link to the agent card), provider and model.
   const options=add(holder,'div');options.className='nx-recipient-list';
-  options.setAttribute('role','group');options.setAttribute('aria-label','Adresát');const colon=document.createElement('span');colon.textContent=':';colon.setAttribute('aria-hidden','true');addressLabel.append(colon);
+  options.setAttribute('role','group');options.setAttribute('aria-label','Adresát');
   const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
   const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
   unavailable.hidden=true;unavailable.setAttribute('role','status');
@@ -575,7 +574,8 @@ function composeChat(form,thread,onSent,openManager=null){
     manual=true;mustReview=false;draftId=null;paintSelection();toggle.focus();
   });
   const row=add(form,'div');row.className='nx-compose-row';
-  const text=add(row,'textarea');text.id=label.htmlFor;text.name='body';
+  const text=add(row,'textarea');text.id='message-'+uid;text.name='body';
+  text.setAttribute('aria-label','Správa');
   text.maxLength=12000;text.required=true;
   // Permanent notice at the message field; the AI managers' text route is closed in this release.
   const warning=add(form,'p','Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.');warning.className='nx-compose-warning';warning.id='message-warning-'+uid;

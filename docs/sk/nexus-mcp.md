@@ -205,8 +205,8 @@ docker run --rm --privileged -v "$PWD":/src:ro -w /src nexus-zaklad-test:noble \
   bash -c 'B=/usr bash tools/test-manager-bootstrap.sh nexus-mcp'
 ```
 
-S `-e NEXUS_SCOPE_CLIENT=<kópia claude_manager_scope.py>` a pripojeným súborom skúška spustí aj
-klienta spúšťača proti tomuto serveru.
+Klienta spúšťača `claude_manager_scope.py` (odtlačok účtu, `--terminal-account`, zápožička v prostredí
+procesu ako `NEXUS_LEASE_SESSION`, nikdy v argv) pokrýva `tools/test_manager_public_pickup.py`.
 
 ## Správcovské pridelenie osobného terminálu Claude
 

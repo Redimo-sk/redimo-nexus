@@ -222,7 +222,7 @@ function showOnboarding(parent,chat,providerKey) {
           mode.focus({preventScroll:true});
         });
       }
-      if((method.app_installed ?? slot.app_installed) && chat.openTerminal){
+      if((method.app_installed ?? slot.app_installed) && chat.openTerminal && !chat.terminalRouteMissing?.()){
         const open=button(controls,'Otvoriť terminál Ubuntu',()=>chat.openTerminal(open));
       }
       const code=add(controls,'code',method.command);
@@ -269,10 +269,18 @@ function showOnboarding(parent,chat,providerKey) {
     }
     add(controls,'p','Prihlás sa v oficiálnej aplikácii Claude Code. Ak si vyžiada kód, vlož ho priamo do aplikácie.');
     if(!chat.openClaudeManagerTerminal)return;
-    const open=button(controls,'Otvoriť Claude Code',()=>{
-      if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
-    });
-    open.disabled=true;
+    // The button exists only while the terminal route works: nothing that fails is clickable.
+    const place=add(controls,'div');
+    let open=null;
+    const offer=usable=>{
+      if(usable && !open){
+        open=button(place,'Otvoriť Claude Code',()=>{
+          if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
+        });
+      }else if(!usable && open){
+        open.remove();open=null;
+      }
+    };
     const rev=generation;
     let timer,checking=false;
     const active=()=>rev===generation && notice.isConnected;
@@ -282,17 +290,18 @@ function showOnboarding(parent,chat,providerKey) {
       try{
         const state=await request('/terminal/status');
         if(!active())return;
-        open.disabled=state.available!==true || !state.purposes?.includes('claude_manager');
+        const usable=state.available===true && state.purposes?.includes('claude_manager')===true;
+        offer(usable);
         const report=state.claude_personal;
         notice.textContent=report?.reported_at && report.login_state==='ready'?
           'Osobný profil Ubuntu hlási prihlásenie v Claude Code.':
           report?.reported_at && report.login_state==='expired'?'Platnosť prihlásenia vypršala. Môžeš ho začať znova.':
           'Osobné prihlásenie v Claude Code zatiaľ nie je overené.';
         accountStatus.textContent=state.available!==true?terminalUnavailableText(state.reason):
-          open.disabled?'Príprava Claude Code zatiaľ nie je overená.':'';
+          !usable?'Príprava Claude Code zatiaľ nie je overená.':'';
       }catch{
         if(active()){
-          open.disabled=true;accountStatus.textContent='';notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
+          offer(false);accountStatus.textContent='';notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
         }
       }finally{
         checking=false;

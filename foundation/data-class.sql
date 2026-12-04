@@ -19,6 +19,7 @@ INSERT INTO data_class (table_name, column_name, class, retention_profile, purpo
   ('attachment_reader_request', 'specification', 'T3', 'while_active', 'free text; may contain personal data', '0039'),
   ('audit_checkpoint', '', 'T1', 'audit_chain', 'verified checkpoints of the audit chain', '0039'),
   ('audit_gap', '', 'T1', 'audit_chain', 'audited writes whose pending audit row failed', '0039'),
+  ('audit_gap', 'acknowledged_by', 'T3', 'audit_chain', 'identifies a person or an account', '0039'),
   ('audit_head', '', 'T1', 'audit_chain', 'serialisation point of the audit chain', '0039'),
   ('audit_log', '', 'T1', 'audit_chain', 'append-only audit chain of owner decisions, access and configuration', '0039'),
   ('audit_log', 'actor_ref', 'T3', 'audit_chain', 'identifies a person or an account', '0039'),

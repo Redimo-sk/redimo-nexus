@@ -26,10 +26,17 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
 - Spustí `/opt/redimo-nexus-claude/claude`, len keď ju vydanie overilo.
 - Spúšťa ju ako prihlásený používateľ Ubuntu v popredí toho istého terminálu. Roota odmietne
   a nikdy nebeží pod účtom webovej služby `nexus-console`.
-- Používa profil `/run/user/<uid>/nexus-claude-manager` s priečinkami `config/`
-  (`CLAUDE_CONFIG_DIR`), `work/` (prázdny pracovný priečinok) a `tmp/`, všetky s právami `0700`.
-  Odmietne symbolický odkaz, cudzieho vlastníka, širšie práva aj priestor, ktorý nie je
-  súkromný `tmpfs`.
+- Používa trvalý profil `<domov>/.local/state/redimo-nexus/nexus-claude-manager` s priečinkami
+  `config/` (`CLAUDE_CONFIG_DIR`), `work/` (prázdny pracovný priečinok) a `tmp/`, všetky
+  s právami `0700`. `<domov>` je domovský priečinok z databázy účtov (`pwd`, `getent passwd`),
+  nikdy `HOME` ani `XDG_*`. Odmietne roota, symbolický odkaz na ktorejkoľvek úrovni od `<domov>`
+  po profil, cudzieho vlastníka, zápis pre skupinu alebo ostatných na `<domov>`, `.local`
+  a `.local/state`, akékoľvek práva skupiny alebo ostatných od `redimo-nexus` nižšie a iný
+  súborový systém než trvalý lokálny disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`,
+  sieťové, FUSE aj overlay odmietne). Typ súborového systému overí na každej úrovni vrátane
+  samotného `config/`: samostatne pripojený `config/`, `work/` alebo `tmp/` na `tmpfs`, sieťovom
+  alebo FUSE súborovom systéme odmietne, samostatné pripojenie na niektorom z povolených
+  lokálnych súborových systémov touto kontrolou prejde.
 - Prostredie procesu zostaví od nuly: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`, `LANG`,
   `TERM` a `DISABLE_UPDATES=1`. Do aplikácie sa z volajúceho shellu nedostane kľúč API, token,
   voľba cloudového poskytovateľa ani adresa služby. Jediným poverením je teda jej vlastné
@@ -37,9 +44,10 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
 - Drží jeden rozhovor a jeden proces: pri prvom spustení odovzdá `--session-id`, pri ďalších
   `--resume`. Druhý spúšťač nad tým istým profilom odmietne.
 
-Profil je oddelený od webovej služby, od jednorazového profilu `claude-personal.sh`
-(`/run/user/<uid>/nexus-claude.XXXXXXXX`, po skončení sa maže) aj od domovských priečinkov
-ostatných manažérov.
+Profil je oddelený od webovej služby, od profilu `claude-personal.sh`
+(`<domov>/.local/state/redimo-nexus/claude-personal`, rovnaké kontroly, po skončení ostáva;
+každé spustenie dostane vlastný `tmp/run.XXXXXXXX` ako `TMPDIR`, ktorý sa na jeho konci zmaže,
+takže súbežná relácia si dočasné súbory ponechá) aj od domovských priečinkov ostatných manažérov.
 
 Nečíta, nekopíruje ani nepresúva súbor s prihlásením aplikácie a nečíta výstup prihlásenia ani
 kód. Nepoužíva tlačový režim (`print`), režim `bare` ani obchádzanie povolení.
@@ -67,7 +75,7 @@ a vlastník je na tom istom kroku ako predtým.
 
 | Funkcia | Použitie |
 |---|---|
-| `begin()` | vráti `{'flow': 'official_terminal', 'command': 'bash /opt/redimo-nexus/current/claude-manager.sh', 'profile': 'memory'}`; bez `url` a `code`; nič nespúšťa a neukladá |
+| `begin()` | vráti `{'flow': 'official_terminal', 'command': 'bash /opt/redimo-nexus/current/claude-manager.sh', 'profile': 'persistent'}`; bez `url` a `code`; nič nespúšťa a neukladá |
 | `status(uid)` | značky pre uid vlastníka v Ubuntu, prečítané z hlásenia |
 | `read_report(uid)` | overené hlásenie s poľami `age_seconds` a `fresh`, alebo `None` |
 
@@ -106,19 +114,34 @@ pripraví systemd; jednotka na to nemá žiadny ďalší príkaz pri štarte. V�
 `nexus-console`, skupina `nexus-owners`, práva `1730`. Existujúci priečinok sa prijme len na tom
 istom tmpfs, s tým istým vlastníkom a právami `1730`; prázdny priečinok s právami `0700`
 po prerušenom štarte sa dokončí, čokoľvek iné štart zastaví.
-Vlastník môže vytvoriť a prepísať len vlastné hlásenie a obsah priečinka nevypíše. Bez neho
-spúšťač aplikáciu otvorí a jednou vetou povie, že Nexus stav prihlásenia neukáže.
+Vlastník obsah priečinka nevypíše a cudzí súbor neprepíše ani nezmaže (bit `t`). Člen skupiny
+však môže vytvoriť súbor s ešte neobsadeným názvom, teda aj s názvom hlásenia iného UID. Nexus
+také hlásenie neprijme, lebo kontroluje jeho vlastníka. Kým tam leží, oprávnený vlastník svoje
+hlásenie nezapíše a Nexus jeho stav prihlásenia neukáže; pomôže zastavenie a nové spustenie služby (`stop` a `start` dá čerstvý tmpfs, `restart` priečinok zachová).
+Bez hlásenia spúšťač aplikáciu otvorí a jednou vetou povie, že Nexus stav prihlásenia neukáže.
 
 ## Uloženie prihlásenia a reštart
 
 Na Ubuntu aplikácia ukladá prihlásenie do obyčajného súboru s právami `0600`
-v `CLAUDE_CONFIG_DIR`. Uloženie do systémového trezora kľúčov na Linuxe nemá. Profil je preto
-len v pamäti:
+v `CLAUDE_CONFIG_DIR`. Uloženie do systémového trezora kľúčov na Linuxe nemá. Podľa rozhodnutia
+er 121 si ho oficiálna aplikácia uloží do súkromného trvalého profilu vlastníka:
 
-- zatvorenie aplikácie alebo terminálu prihlásenie ani rozhovor nezruší;
-- po reštarte počítača alebo po skončení poslednej relácie používateľa v Ubuntu (ak pre neho
-  nie je zapnuté zotrvanie, `linger`) profil zanikne. Spusti spúšťač, prihlás sa znova cez
-  `/login` a začne sa nový rozhovor. Aj hlásenie je len v pamäti.
+- zatvorenie aplikácie, terminálu ani reštart počítača prihlásenie ani rozhovor nezrušia.
+  Vlastník sa znova neprihlasuje;
+- Nexus priečinok `config/` len vytvorí, overí jeho vlastníka a práva a odovzdá ho
+  v `CLAUDE_CONFIG_DIR`. Nič v ňom neotvára, nevypisuje, nehashuje, nekopíruje, nezálohuje,
+  nepresúva ani nemaže;
+- zálohy počítača sú len šifrované a mesačný súpis obsahuje len metadáta (oboje mimo tohto
+  kódu). Kľúče API sa takto nikdy neukladajú (pravidlo 52);
+- po reštarte alebo aktualizácii počítača (iné `/proc/sys/kernel/random/boot_id`) väzba
+  manažéra pokračuje sama, ak živý `auth status` potvrdí ten istý účet (pin) a rozsah z DB tú
+  istú generáciu ako posledné potvrdenie vlastníka. Vlastník nič nepotvrdzuje ani sa znova
+  neprihlasuje; spúšťač zapíše nový štart. Iný účet, iná generácia, chyba overenia alebo
+  chýbajúci údaj (žiadne boot_id, chýbajúce alebo poškodené potvrdenie) znamená `unverified`.
+  Až vtedy spúšťač požiada vlastníka o potvrdenie (`YES` alebo `claude-manager.sh
+  confirm-account GENERÁCIA`); tichý návrat nie je. Potvrdenie je v `binding.json` (práva
+  `0600`) so štartom posledného overenia, generáciou a odtlačkom pinu účtu. Hlásenie v `/run/redimo-nexus`
+  ostáva len v pamäti.
 
 ## Vlákno
 

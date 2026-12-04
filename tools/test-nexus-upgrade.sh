@@ -11,7 +11,19 @@
 set -u
 F=$(realpath "${1:-$(dirname "$0")/../foundation}"); TOOLS=$(dirname "$(realpath "$0")")
 fail=0; ok() { echo "OK   $1"; }; bad() { echo "FAIL $1"; fail=1; }
-W=$(mktemp -d); trap 'pkill -f nexus_upgrade_fixture.py || true; rm -rf "$W"' EXIT
+W=$(mktemp -d)
+# Stop only the stand-ins of this run: the processes in its own pid files whose command line names its own
+# working directory. Fixtures of another run, even of the same script, are left alone.
+own() { [[ $1 =~ ^[0-9]+$ && -r /proc/$1/cmdline ]] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -qF -- "$W/"; }
+cleanup() {
+    local f p
+    for f in "$W"/ctl.d/*.pid; do
+        [[ -f $f ]] || continue; p=$(cat -- "$f")
+        if own "$p"; then kill "$p" 2>/dev/null; for _ in $(seq 1 50); do own "$p" || break; sleep .1; done; own "$p" && kill -9 "$p"; fi
+    done
+    rm -rf -- "$W"
+}
+trap cleanup EXIT
 PORT=18745; chmod 755 "$W"
 resum() { (cd "$1" && sha256sum $(ls | grep -v '^SHA256SUMS$' | LC_ALL=C sort) > SHA256SUMS); }
 rev() { sha256sum "$1/SHA256SUMS" | cut -c1-64; }

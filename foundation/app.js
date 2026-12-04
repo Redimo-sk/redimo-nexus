@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 const pane = document.querySelector('#content'), statusBox = document.querySelector('#status');
+// A fragment that starts with "/" is a menu address (#/nexus/...); any other fragment carries
+// an access ticket or session and is removed from the address bar at once. The first route is
+// read from the address only once the data are loaded (openWorkspace), so an address opened
+// meanwhile with Back or Forward is kept.
 const fragment=location.hash.slice(1);
+const menuFragment=fragment.startsWith('/') ? fragment : '';
+const credential=menuFragment ? '' : fragment;
 let token=sessionStorage.getItem('access') || '';
-const resumeThread=fragment ? null : history.state?.managerThread;
-history.replaceState(null, '', '/');
+const resumeThread=credential ? null : history.state?.managerThread;
+history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
 let db;
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
@@ -54,7 +60,9 @@ async function request(path,data) {
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
   }
   if(response.status===503){
-    const closed=await response.clone().json().catch(()=>({}));
+    // A body of JSON null (or any non-object) still ends in the message about the database.
+    const body=await response.clone().json().catch(()=>null);
+    const closed=body && typeof body==='object'?body:{};
     if(closed.error==='schema_unverified' && closed.state!=='unavailable')
       throw Error('Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.');
     throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
@@ -93,7 +101,7 @@ function formFor(action,extra,label) {
   return [form,()=>add(form,'button',label)];
 }
 function title(text){
-  if(history.state?.managerThread)history.replaceState(null,'','/');
+  if(history.state?.managerThread)history.replaceState(null,'');
   delete pane.dataset.itemId;
   pane.replaceChildren();
   queueMicrotask(()=>document.dispatchEvent(new Event('nexus:navigated')));
@@ -105,19 +113,20 @@ function itemLink(item){
 }
 function list(kind){
   title(db.kind.find(k=>k.code===kind).label);
-  const items=db.item.filter(x=>x.kind===kind || (kind==='project' && x.project));
+  const items=kindItems(kind);
   if(db.mode==='owner-mariadb' && kind==='project'){
     const summary=add(pane,'p');
     request('/vector-documents',{op:'summary'}).then(v=>{summary.textContent='Schválené zdroje pre lokálne vyhľadávanie: '+v.approved;}).catch(()=>{summary.textContent='Počet schválených zdrojov je nedostupný.';});
   }
   if(kind==='project'){
-    const section=add(pane,'section');
+    const section=add(pane,'section'),open=routeStillOpen();
     import('/project-import.js').then(({projectImport})=>{
-      if(section.isConnected)projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
-    }).catch(()=>{section.textContent='Import projektov sa nepodarilo otvoriť.';});
+      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
+    }).catch(()=>{if(section.isConnected && open())section.textContent='Import projektov sa nepodarilo otvoriť.';});
   }
-  for(const item of items)itemLink(item);
-  if(!items.length)add(pane,'p','Zatiaľ bez záznamov.');
+  // The records themselves are level 3 of the menu, in the left box; this box keeps import and the form.
+  if(menuGroups && route)paintMenu();
+  add(pane,'p',items.length ? 'Záznam otvoríš v zozname vľavo.' : 'Zatiaľ bez záznamov.');
   if(kind==='subscription') {
     addStudioHeading(pane,'h2','Kalendár platieb');
     for(const s of [...db.subscription].sort((a,b)=>a.due.localeCompare(b.due))) {
@@ -187,7 +196,7 @@ function openItem(id){
   const item=db.item.find(x=>x.id===id);
   const heading=title(item.name), detail=add(pane,'p',item.detail);
   pane.dataset.itemId=String(id);
-  if(item.archived===false)history.replaceState({managerThread:id},'','/');
+  routeItem(item);
   if(id!==db.first){heading.dataset.userContent='';detail.dataset.userContent='';}
   const targets=new Set(db.link.filter(l=>l.a===id||l.b===id).map(l=>l.a===id?l.b:l.a));
   if(item.parent)targets.add(item.parent);
@@ -238,74 +247,99 @@ function workspaceBoxes(){
   boxSwitch.setAttribute('role','group');
   boxSwitch.setAttribute('aria-label','Zobrazená časť');
   for(const [name,label] of [['nav','Menu'],['context','Obsah'],['chat','Rozhovor']]){
-    const choice=button(boxSwitch,label,()=>{preferredBox=name;showBox();});
+    const choice=button(boxSwitch,label,()=>{
+      preferredBox=name;showBox();
+      // From Prehľad (tiles first) the one tap on Menu also moves focus into its list.
+      if(name==='nav' && route?.l2==='prehlad' && boxSwitch.checkVisibility())
+        (document.querySelector('#nav a[aria-current]') || document.querySelector('#nav a'))?.focus();
+    });
     choice.dataset.nxBox=name;choice.setAttribute('aria-pressed','false');
   }
   workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
+  sidebarCollapse();
   document.querySelector('#nav').addEventListener('click',event=>{
-    if(event.target.closest('button')){preferredBox='context';showBox();}
+    if(event.target.closest('a,button')){preferredBox='context';showBox();}
   });
+  // Enter in the record search opens the first record it left in the menu (level 3).
   document.querySelector('#search').addEventListener('keydown',event=>{
-    if(event.key==='Enter'){preferredBox='context';showBox();}
+    const first=event.key==='Enter' && document.querySelector('#nav a[data-nx-record]');
+    if(first){event.preventDefault();first.click();}
   });
   // The conversation shortcut inside the context box opens the conversation box first.
   document.addEventListener('click',event=>{
     if(event.target instanceof Element && event.target.closest('.first-jump')){preferredBox='chat';showBox();}
   },true);
   document.addEventListener('nexus:navigated',showBox);
+  const level2=window.NexusMenu?.buildLevel2();
+  if(level2)level2.hidden=false;
   const root=document.documentElement;
-  // Sign-out label (WCAG 1.4.13): Escape dismisses it without moving focus; it stays
-  // dismissed until the pointer and focus have left and the control is reached again.
-  const logoutItem=document.querySelector('.rd-header__toolbar-item--logout');
-  const logoutButton=document.querySelector('#nx-logout');
-  if(logoutItem && logoutButton){
-    // A dismissed label takes no pointer input, so hover cannot tell whether the pointer left.
-    // Track the pointer position instead: the dismissal ends only once the pointer is outside
-    // the icon and the label area (with its bridge) and focus has left the button.
-    const logoutTip=logoutItem.querySelector('.nx-logout-tip');
-    let pointer=null;
-    const within=(r,x,y)=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom;
-    const pointed=()=>{
-      if(!pointer)return false;
-      const t=logoutTip ? logoutTip.getBoundingClientRect() : null;
-      return within(logoutItem.getBoundingClientRect(),pointer.x,pointer.y) ||
-        (!!t && t.width>0 && within({left:t.left,right:t.right,top:t.top-8,bottom:t.bottom},pointer.x,pointer.y));
-    };
-    const restore=()=>{
-      if('tipDismissed' in logoutItem.dataset && document.activeElement!==logoutButton && !pointed())
-        delete logoutItem.dataset.tipDismissed;
-    };
-    document.addEventListener('pointermove',event=>{pointer={x:event.clientX,y:event.clientY};restore();},{passive:true});
-    document.addEventListener('pointerout',event=>{if(!event.relatedTarget){pointer=null;restore();}},{passive:true});
-    // During blur the button is no longer document.activeElement, so restore can run at once.
-    logoutButton.addEventListener('blur',restore);
-    // Capture phase: an open composer panel stops Escape from bubbling, the label must still close.
-    document.addEventListener('keydown',event=>{
-      if(event.key==='Escape' && (logoutItem.matches(':hover') || logoutButton.matches(':focus-visible')))
-        logoutItem.dataset.tipDismissed='';
-    },true);
-  }
+  const measured=[['--nx-header-h',document.querySelector('header.rd-header')],['--nx-level2-h',level2],['--nx-footer-h',document.querySelector('footer.rd-footer')]];
   const measure=()=>{
-    for(const [name,node] of [['--nx-header-h',document.querySelector('header.rd-header')],['--nx-footer-h',document.querySelector('footer.rd-footer')]])
+    for(const [name,node] of measured)
       if(node)root.style.setProperty(name,Math.ceil(node.getBoundingClientRect().height)+'px');
   };
-  new ResizeObserver(measure).observe(document.querySelector('header.rd-header'));
-  new ResizeObserver(measure).observe(document.querySelector('footer.rd-footer'));
+  // The border box: a change of padding or border (not only of content) changes the room for the boxes.
+  for(const [,node] of measured)if(node)new ResizeObserver(measure).observe(node,{box:'border-box'});
   measure();showBox();
+}
+// The left box folds to a strip of icons from 900 px up (below that the switcher shows one box at a time).
+// The grip is a real button at the box's right edge; the choice stays in this browser.
+const sidebarKey='nx-sidebar-collapsed';
+const sidebarGrip=document.createElement('button');
+const sidebarArrows={collapse:'m15 6-6 6 6 6',expand:'m9 6 6 6-6 6'};
+function sidebarCollapsed(){return workspaceMain.classList.contains('nx-folded');}
+function sidebarRemembered(){
+  try{const value=localStorage.getItem(sidebarKey);return value==='1' ? true : value==='0' ? false : null;}catch{return null;}
+}
+function sidebarTitles(){
+  const on=sidebarCollapsed();
+  for(const link of document.querySelectorAll('#nav a')){
+    if(on)link.title=link.textContent.trim();else link.removeAttribute('title');
+  }
+}
+function setSidebar(collapsed,remember){
+  const box=workspaceMain.querySelector(':scope > .sidebar');
+  const focused=collapsed && box.contains(document.activeElement) && document.activeElement!==sidebarGrip;
+  workspaceMain.classList.toggle('nx-folded',collapsed);
+  const label=collapsed ? 'Rozbaliť panel' : 'Zbaliť panel';
+  sidebarGrip.setAttribute('aria-expanded',String(!collapsed));
+  sidebarGrip.setAttribute('aria-label',label);sidebarGrip.title=label;
+  sidebarGrip.querySelector('path').setAttribute('d',collapsed ? sidebarArrows.expand : sidebarArrows.collapse);
+  sidebarTitles();
+  if(remember){try{localStorage.setItem(sidebarKey,collapsed ? '1' : '0');}catch{}}
+  // Focus never falls to the page: a control hidden by the fold hands it to the grip.
+  if(focused)sidebarGrip.focus();
+}
+function sidebarCollapse(){
+  const box=workspaceMain.querySelector(':scope > .sidebar');
+  sidebarGrip.type='button';sidebarGrip.className='nx-sidebar-grip';
+  sidebarGrip.setAttribute('aria-controls',box.id);
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');
+  svg.append(document.createElementNS(ns,'path'));sidebarGrip.append(svg);
+  sidebarGrip.addEventListener('click',()=>setSidebar(!sidebarCollapsed(),true));
+  box.prepend(sidebarGrip);
+  const remembered=sidebarRemembered();
+  setSidebar(remembered ?? matchMedia('(max-width: 768px)').matches,false);
 }
 // Element that received focus when a switch hid the focused control; when a later render
 // replaces it, focus follows into the shown box again instead of falling to the page body.
 let boxFocus=null;
+// Set by a click on Prehľad: once its tiles are shown, focus goes to their heading.
+let overviewFocus=false;
 function showBox(){
   const chat=Boolean(pane.querySelector('.first-conversation'));
   const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
   workspaceMain.dataset.nxBox=shown;
+  if(shown==='nav')revealMenuCurrent();
   for(const choice of boxSwitch.querySelectorAll('button')){
     choice.setAttribute('aria-pressed',String(choice.dataset.nxBox===shown));
     if(choice.dataset.nxBox==='chat')choice.hidden=!chat;
   }
   // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
+  const toOverview=overviewFocus;overviewFocus=false;
   if(!boxSwitch.checkVisibility())return;
+  if(toOverview && shown==='context' && pane.querySelector('.nx-tiles')){focusBox(shown);return;}
   const active=document.activeElement;
   const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !active.checkVisibility();
   if(lost)focusBox(shown);
@@ -491,21 +525,28 @@ pairForm.addEventListener('submit',async event=>{
   finally{checkingPair=false;pairForm.querySelector('button').disabled=false;if(!pairScreen.hidden && !pairForm.hidden){pairProof.focus();devicePair.show(true,!verifyingAccess());}}
 });
 async function start(){
-  if(verifyingAccess() && !fragment){await showBrowserPair();return;}
-  if(fragment.startsWith('ticket=')){
-    const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':fragment.slice(7)}});
+  if(verifyingAccess() && !credential){await showBrowserPair();return;}
+  if(credential.startsWith('ticket=')){
+    const response=await fetch('/pair',{method:'POST',headers:{'X-Nexus-Key':credential.slice(7)}});
     if(!response.ok && !token){await showBrowserPair(true);return;}
     if(response.ok){token=(await response.json()).session;sessionStorage.removeItem('nx-browser-session');}
-  } else if(/^[A-Za-z0-9_-]{43}$/.test(fragment)){token=fragment;sessionStorage.removeItem('nx-browser-session');}
+  } else if(/^[A-Za-z0-9_-]{43}$/.test(credential)){token=credential;sessionStorage.removeItem('nx-browser-session');}
   if(!token){await showBrowserPair();return;}
   sessionStorage.setItem('access',token);
   await verifyRisk();
 }
+// An entry that loads its module first draws only if its address is still the open one: a later
+// click, Back or Forward has already drawn its own content, which a late module must not replace.
+// The address is compared too: it may already have changed (a new history entry) while its hashchange
+// is still waiting. A failure is reported only while the entry is still open.
+function routeStillOpen(){const at=route,hash=location.hash;return ()=>route===at && location.hash===hash;}
 async function openCalendar(agent=null){
+  const open=routeStillOpen();
   try{
     const {showCalendar}=await import('/subscription-calendar.js');
+    if(!open())return;
     await showCalendar({pane,title,add,button,request},agent);
-  }catch{statusBox.textContent='Kalendár sa nepodarilo načítať.';}
+  }catch{if(open())statusBox.textContent='Kalendár sa nepodarilo načítať.';}
 }
 async function showAgentReadiness(container) {
   try {
@@ -519,43 +560,290 @@ async function showAgentReadiness(container) {
     }
   }
 }
+async function openOverview(){
+  const open=routeStillOpen();
+  const {overview}=await import('/owner-overview.js');
+  if(open())overview({pane,title,add,button,request});
+}
+async function openOrganization(){
+  const open=routeStillOpen();
+  title('Organizácia');
+  const panel=add(pane,'section');
+  try{
+    const {showOrganization}=await import('/organization-register.js');
+    if(panel.isConnected && open())await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
+      try{
+        const latest=await request('/state');
+        if(!panel.isConnected)return;
+        if(!latest.item.some(item=>item.id===id))throw Error();
+        db=latest;openItem(id);
+      }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
+    }});
+  }catch{if(panel.isConnected && open())add(panel,'p','Register sa nepodarilo načítať.');}
+}
+function openAgents(){
+  title('Agenti');
+  showAgentReadiness(add(pane,'div'));
+}
+async function openDesignCatalog(){
+  const open=routeStillOpen();
+  try {
+    const {showCatalog}=await import('/design-catalog.js');
+    if(open())await showCatalog({pane,title,add,addStudioHeading,request});
+  } catch {if(open())statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
+}
+// A public guide page: the link opens it inside the workspace (workspace-guide.js).
+function openGuide(label,about,href,action){
+  title(label);
+  add(pane,'p',about);
+  const link=add(add(pane,'p'),'a',action);
+  link.href=href;
+}
+function openDeviceAccess(){
+  title('Prístup z tohto zariadenia');
+  const section=add(pane,'section');
+  if(typeof showBootstrapAccess!=='function'){add(section,'p','Stav prístupu sa nepodarilo overiť.');return;}
+  void showBootstrapAccess(section,{heading:false,report:text=>{statusBox.textContent=text;},
+    missing:()=>{section.hidden=false;section.replaceChildren();add(section,'p','Prvotné prihlásenie heslom sa na tomto serveri nepoužíva.');}});
+}
+
+// Menu levels 2 and 3. Level 2 is the fixed band of NexusMenu.level2; level 3 is the left box:
+// the records of the open level-2 item (conversations, tasks, projects and other kinds of kindPlace)
+// and its entries that are not a kind of record (Prehľad ekosystému, Agenti, Inštalácia ...).
+// With several kinds each is a group heading with its records under it; a heading is not a
+// further level: nothing expands. Each entry and record has its own address:
+//   #/nexus/<level 2>            the only entry of a level-2 item, or its first entry
+//   #/nexus/<level 2>/<entry>    an entry; for a kind, its import and "Pridať záznam" form
+//   #/nexus/<level 2>/<id>       a record of a kind listed there
+// #/ (Domov) and #/nexus/prehlad open the same dashboard of the agenda, each keeping its own address
+// and its own aria-current (Domov in level 1, Prehľad in level 2). #/nexus opens the start of the
+// workspace. The earlier start without an address (the first or last open conversation) stays the landing page.
+// A kind of record has a place [level 2, entry, icon]; a kind the backend sends without one stays under Prehľad.
+const kindPlace={chat:['rozhovory','rozhovory','message'],task:['rozhovory','ulohy','listclock'],
+  project:['projekty','projekty','folder'],org:['organizacia','organizacia','users'],agent:['organizacia','agenti','user'],
+  device:['zariadenia','zariadenia','monitor'],skill:['schopnosti','schopnosti','zap'],
+  subscription:['limity','predplatne','wallet'],limit:['limity','limity','sliders'],
+  guide:['pamat','navody','book'],source:['pamat','zdroje','database'],rule:['zasady','pravidla','scale'],
+  quality:['kvalita','kvalita','clipcheck'],security:['bezpecnost','bezpecnost','lock'],ops:['prevadzka','prevadzka','gear']};
+const menuLevel2=window.NexusMenu?.level2 || [];
+let menuGroups=null,route=null,pushRoute=true,paintedKey=null,paintedDb=null,menuQuery='',routing=false;
+function buildMenuGroups(){
+  const owner=db.mode==='owner-mariadb';
+  const groups=Object.fromEntries(menuLevel2.map(item=>[item.slug,[]]));
+  const place=(l2,entry)=>{
+    let slug=entry.slug.toLowerCase().replace(/[^a-z0-9-]/g,'') || 'zoznam',n=1;
+    if(/^\d+$/.test(slug))slug='k'+slug;
+    const base=slug;
+    while(groups[l2].some(other=>other.slug===slug))slug=base+'-'+(++n);
+    groups[l2].push({...entry,slug});
+  };
+  // The dashboard is the first entry of Prehľad; its address is the level-2 address itself (bare).
+  place('prehlad',{slug:'agenda',label:'Prehľad agendy',icon:'apps',open:openDashboard,bare:true});
+  if(owner)place('prehlad',{slug:'ekosystem',label:'Prehľad ekosystému',icon:'home',open:openOverview});
+  if(owner){
+    place('organizacia',{slug:'organizacia',label:'Organizácia',icon:'users',open:openOrganization});
+    place('organizacia',{slug:'agenti',label:'Agenti',icon:'user',open:openAgents});
+  }
+  place('zariadenia',{slug:'kluce',label:'Kľúče a párovanie',icon:'userkey',open:()=>openGuide('Kľúče a párovanie',
+    'Vlastný kľúč notebooku a jeho spárovanie s Nexusom.','/KLUCE.html','Otvoriť príručku')});
+  place('zariadenia',{slug:'pristup',label:'Prístup z tohto zariadenia',icon:'shield',open:openDeviceAccess});
+  if(owner)place('limity',{slug:'kalendar',label:'Kalendár platieb',icon:'listclock',open:()=>openCalendar()});
+  place('prevadzka',{slug:'instalacia',label:'Inštalácia',icon:'document',open:()=>openGuide('Inštalácia',
+    'Postup inštalácie Nexusu na PC, notebook alebo virtuálny server.','/START.html','Otvoriť príručku')});
+  place('prevadzka',{slug:'katalog',label:'Dizajnový katalóg',icon:'sunmoon',open:openDesignCatalog});
+  place('prevadzka',{slug:'zdroj',label:'Zdroj tejto verzie',icon:'branch',open:()=>openGuide('Zdroj tejto verzie',
+    'Zdrojové súbory a kontrolné súčty tejto verzie.','/source','Otvoriť zdroj tejto verzie')});
+  for(const k of db.kind){
+    const [l2,slug,icon]=kindPlace[k.code] || ['prehlad',String(k.code),'document'];
+    if(groups[l2])place(l2,{slug,label:k.label,icon,kind:k.code,open:()=>list(k.code)});
+  }
+  return groups;
+}
+function entryFor(l2,item){
+  return menuGroups[l2]?.find(entry=>entry.kind===item.kind || (entry.kind==='project' && item.project));
+}
+function itemHome(item){
+  if(item.project && entryFor('projekty',item))return 'projekty';
+  return menuLevel2.map(l=>l.slug).find(l2=>entryFor(l2,item)) || 'rozhovory';
+}
+function landingRoute(){
+  const id=db.item.find(i=>i.id===resumeThread && i.archived===false)?.id ?? db.first ?? 2;
+  const item=db.item.find(i=>i.id===id);
+  return item ? {l2:itemHome(item),id} : {l2:'prehlad'};
+}
+function parseRoute(hash){
+  if(!hash.startsWith('#/'))return null;
+  let parts;
+  try{parts=hash.slice(2).split('/').filter(Boolean).map(decodeURIComponent);}catch{return null;}
+  if(!parts.length)return {l2:'prehlad',home:true};
+  if(parts[0]!=='nexus' || parts.length<2 || !Object.hasOwn(menuGroups,parts[1]))return null;
+  const [,l2,part]=parts;
+  if(part===undefined)return {l2};
+  if(/^\d+$/.test(part)){
+    const item=db.item.find(i=>i.id===Number(part));
+    return item ? {l2:entryFor(l2,item) ? l2 : itemHome(item),id:item.id} : {l2};
+  }
+  return menuGroups[l2].some(entry=>entry.slug===part) ? {l2,l3:part} : {l2};
+}
+function resolveRoute(next){
+  const group=menuGroups[next.l2];
+  if(next.id!=null){
+    const item=db.item.find(i=>i.id===next.id);
+    return {l2:next.l2,id:next.id,l3:item && entryFor(next.l2,item)?.slug};
+  }
+  if(next.home)return {l2:next.l2,l3:group[0]?.slug,home:true};
+  return {l2:next.l2,l3:group.some(entry=>entry.slug===next.l3) ? next.l3 : group[0]?.slug};
+}
+// The canonical address of a route: the one the address bar shows once it is open.
+function routeHash(r){
+  if(r.home)return '#/';
+  const base='#/nexus/'+r.l2,group=menuGroups[r.l2];
+  if(r.id!=null)return base+'/'+r.id;
+  if(!r.l3 || (group.length===1 && group[0].slug===r.l3) || group.find(entry=>entry.slug===r.l3)?.bare)return base;
+  return base+'/'+encodeURIComponent(r.l3);
+}
+function commitRoute(next,state=null){
+  route=next;paintMenu();
+  const hash=routeHash(next);
+  if(pushRoute && location.hash!==hash)history.pushState(state,'',hash);
+  else history.replaceState(state,'',hash);
+}
+// openItem records where the record belongs: the open level-2 item if it lists the record, else its home.
+function routeItem(item){
+  if(!menuGroups)return;
+  const l2=route && entryFor(route.l2,item) ? route.l2 : itemHome(item);
+  commitRoute({l2,id:item.id,l3:entryFor(l2,item)?.slug},item.archived===false ? {managerThread:item.id} : null);
+}
+// Opens a route that came from the address (first load, link, Back or Forward): the address is replaced, not added.
+function go(next){
+  next=resolveRoute(next);
+  pushRoute=false;
+  try{
+    if(next.id!=null){route=next;openItem(next.id);return;}
+    commitRoute(next);
+    const entry=menuGroups[next.l2].find(e=>e.slug===next.l3);
+    if(entry)entry.open();
+    else{title(menuLevel2.find(l=>l.slug===next.l2).label);add(pane,'p','Zatiaľ bez obsahu.');}
+  }finally{pushRoute=true;}
+}
+// Prehľad: one tile per level-2 item with its icon, name and count, linking to that item. An item
+// with kinds of record counts their records (the loaded state lists them all); an item with entries
+// only counts its entries; an item with neither shows no number, so no unknown zero is claimed.
+function openDashboard(){
+  title('Prehľad');
+  const tiles=newList(pane);tiles.className='nx-tiles';
+  for(const l of menuLevel2){
+    if(l.slug==='prehlad')continue;
+    const entries=menuGroups[l.slug] || [],kinds=entries.filter(e=>e.kind);
+    const link=add(add(tiles,'li'),'a');
+    link.className='nx-tile';link.href='#/nexus/'+l.slug;link.dataset.nxTile=l.slug;
+    if(window.NexusMenu)link.append(NexusMenu.icon(l.icon));
+    add(link,'span',l.label).className='nx-tile-name';
+    const [what,count]=kinds.length ? ['Počet záznamov',new Set(kinds.flatMap(e=>kindItems(e.kind).map(i=>i.id))).size]
+      : entries.length ? ['Počet položiek',entries.length] : [];
+    if(!what)continue;
+    const line=add(link,'span');line.className='nx-tile-count';
+    add(line,'span',what);line.append(' ');add(line,'strong',String(count)).dataset.nxCount='';
+  }
+}
+function kindItems(kind){return db.item.filter(x=>x.kind===kind || (kind==='project' && x.project));}
+function menuLink(list,href,slug,icon,label){
+  const link=add(add(list,'li'),'a');
+  link.href=href;link.dataset.nxLevel3=slug;
+  if(window.NexusMenu)link.append(NexusMenu.icon(icon));
+  add(link,'span',label);
+  return link;
+}
+function newList(parent){const list=document.createElement('ul');list.setAttribute('role','list');parent?.append(list);return list;}
+// Level 3 in the left box. It is rebuilt only when the level-2 item, the search or the data change,
+// so a link that has focus keeps it; a rebuilt list returns focus to the same entry or record.
+function paintMenu(){
+  if(!route)return;
+  // Domov is level 1: it marks neither Prehľad in level 2 nor an entry in level 3.
+  window.NexusMenu?.paintLevel1(route.home ? 'domov' : 'nexus');
+  window.NexusMenu?.paintLevel2(route.home ? null : route.l2);
+  const nav=document.querySelector('#nav');
+  const key=route.l2+'\n'+menuQuery;
+  if(paintedKey!==key || paintedDb!==db){
+    const active=nav.contains(document.activeElement) ? document.activeElement : null;
+    paintedKey=key;paintedDb=db;
+    nav.setAttribute('aria-label',menuLevel2.find(l=>l.slug===route.l2).label);
+    const entries=menuGroups[route.l2],kinds=entries.filter(e=>e.kind),plain=entries.filter(e=>!e.kind);
+    const parts=[];
+    if(plain.length){
+      const list=newList();
+      for(const entry of plain)menuLink(list,routeHash({l2:route.l2,l3:entry.slug}),entry.slug,entry.icon,entry.label);
+      parts.push(list);
+    }
+    for(const entry of kinds){
+      const group=document.createElement('section');group.className='nx-level3-group';
+      // The heading names the group and opens its import and form; the records follow it.
+      const heading=add(group,'h2');
+      const open=add(heading,'a',entry.label);
+      // In the folded strip a group without an icon shows its first letter in a circle.
+      open.dataset.nxInitial=[...entry.label.trim()][0]?.toLocaleUpperCase() || '';
+      open.href=routeHash({l2:route.l2,l3:entry.slug});open.dataset.nxLevel3=entry.slug;
+      const all=kindItems(entry.kind);
+      const shown=menuQuery ? all.filter(i=>(i.name+' '+(i.detail||'')).toLocaleLowerCase().includes(menuQuery)) : all;
+      const list=newList(group);
+      for(const item of shown){
+        const link=menuLink(list,'#/nexus/'+route.l2+'/'+item.id,entry.slug,entry.icon,item.name);
+        link.dataset.nxRecord=String(item.id);
+        if(item.id!==db.first)link.lastChild.dataset.userContent='';
+      }
+      if(!shown.length)add(add(list,'li'),'p',all.length ? 'Hľadaniu nezodpovedá žiadny záznam.' : 'Zatiaľ bez záznamov.');
+      parts.push(group);
+    }
+    if(!parts.length){const list=newList();add(add(list,'li'),'p','Zatiaľ bez obsahu.');parts.push(list);}
+    nav.replaceChildren(...parts);
+    if(active && !active.isConnected){
+      const same=[...nav.querySelectorAll('a[data-nx-level3]')].find(a=>a.dataset.nxLevel3===active.dataset.nxLevel3 && a.dataset.nxRecord===active.dataset.nxRecord);
+      (same || nav.querySelector('a') || document.querySelector('#search')).focus();
+    }
+  }
+  for(const link of nav.querySelectorAll('a[data-nx-level3]')){
+    const on=!route.home && link.dataset.nxLevel3===route.l3 && (route.id!=null ? link.dataset.nxRecord===String(route.id) : !link.dataset.nxRecord);
+    if(on)link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  sidebarTitles();
+  revealMenuCurrent();
+}
+// A long list scrolls in the left box only; the open entry or record is brought into its view
+// (also when the one-box layout shows the menu again).
+function revealMenuCurrent(){
+  const box=workspaceMain.querySelector(':scope > .sidebar'),current=box?.querySelector('#nav a[aria-current]');
+  if(!current || !box.checkVisibility())return;
+  const r=current.getBoundingClientRect(),b=box.getBoundingClientRect();
+  if(r.top<b.top)box.scrollTop-=b.top-r.top+8;
+  else if(r.bottom>b.bottom)box.scrollTop+=r.bottom-b.bottom+8;
+}
+// A menu link is resolved to its canonical address first (the router may rewrite it, e.g. #/nexus/rozhovory
+// to #/nexus/rozhovory/rozhovory). One history entry is added only when that address differs from the
+// open one; the address already open reloads its content without a new entry (one click, at most one Back).
+document.addEventListener('click',event=>{
+  const link=event.target instanceof Element && event.target.closest('#nav a[href^="#/"], #nx-level2 a, .nx-level1 a');
+  if(!link || !menuGroups || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
+  const level2=link.dataset.nxLevel2;
+  // Below 900 px a level-2 item with records or several entries shows its list (level 3) first.
+  // Prehľad shows its tiles first: they lead to every item, and the list stays one tap away (Menu).
+  if(level2==='prehlad'){preferredBox='context';overviewFocus=true;}
+  else if(level2 && Object.hasOwn(menuGroups,level2))
+    preferredBox=menuGroups[level2].length>1 || menuGroups[level2].some(e=>e.kind) ? 'nav' : 'context';
+  const next=resolveRoute(parseRoute(link.getAttribute('href')) || landingRoute());
+  const hash=routeHash(next);
+  event.preventDefault();
+  if(hash!==location.hash)history.pushState(null,'',hash);
+  go(next);
+});
 async function openWorkspace(){
   db=await request('/state');
   workspaceBoxes();
-  for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
-  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Kalendár platieb',()=>openCalendar());
-  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Organizácia',async()=>{
-    title('Organizácia');
-    const panel=add(pane,'section');
-    try{
-      const {showOrganization}=await import('/organization-register.js');
-      if(panel.isConnected)await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
-        try{
-          const latest=await request('/state');
-          if(!panel.isConnected)return;
-          if(!latest.item.some(item=>item.id===id))throw Error();
-          db=latest;openItem(id);
-        }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
-      }});
-    }catch{if(panel.isConnected)add(panel,'p','Register sa nepodarilo načítať.');}
-  });
-  if(db.mode==='owner-mariadb')button(document.querySelector('#nav'),'Prehľad ekosystému',async()=>{
-    const {overview}=await import('/owner-overview.js');
-    overview({pane,title,add,button,request});
-  });
-  if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Agenti',()=>{
-    title('Agenti');
-    showAgentReadiness(add(pane,'div'));
-  });
-  button(document.querySelector('#nav'),'Dizajnový katalóg',async()=>{
-    try {
-      const {showCatalog}=await import('/design-catalog.js');
-      await showCatalog({pane,title,add,addStudioHeading,request});
-    } catch {statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
-  });
+  menuGroups=buildMenuGroups();paintedKey=null;
+  // The record search filters the records listed in the left box (level 3).
   document.querySelector('#search').oninput=e=>{
-    title('Výsledky hľadania');const q=e.target.value.toLocaleLowerCase();
-    for(const i of db.item.filter(i=>(i.name+' '+i.detail).toLocaleLowerCase().includes(q)))itemLink(i);
+    menuQuery=e.target.value.trim().toLocaleLowerCase();
+    paintMenu();
   };
   if(devicePair.hasGrant() || sessionStorage.getItem('nx-browser-session')==='1'){
     // Sign out lives at the end of the header toolbar; it disconnects this paired or signed-in browser.
@@ -574,7 +862,25 @@ async function openWorkspace(){
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
     };
   }
-  openItem(db.item.find(i=>i.id===resumeThread && i.archived===false)?.id ?? db.first ?? 2);
+  const search=document.querySelector('#search');
+  const searchTrigger=document.querySelector('#nx-search-trigger');
+  if(searchTrigger){
+    searchTrigger.hidden=false;
+    searchTrigger.onclick=()=>{
+      // The search field is in the left box; a folded box opens for it.
+      if(sidebarCollapsed() && sidebarGrip.checkVisibility())setSidebar(false,true);
+      preferredBox='nav';showBox();search.focus();search.select();
+    };
+  }
+  if(!routing)window.addEventListener('hashchange',()=>{
+    if(!location.hash.startsWith('#/'))return;
+    const next=resolveRoute(parseRoute(location.hash) || landingRoute());
+    if(route && routeHash(next)===routeHash(route) && routeHash(next)===location.hash)return;
+    go(next);
+  });
+  routing=true;
+  // The address now open, not the one at load: Back or Forward may have changed it while /state loaded.
+  go(location.hash.startsWith('#/') ? parseRoute(location.hash) || landingRoute() : landingRoute());
 }
 if(token || verifyingAccess()){
   publicRisk.hidden=true;publicChoices.hidden=true;

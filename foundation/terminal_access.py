@@ -90,9 +90,9 @@ def pam_is_active(pam):
 MANAGER_FILES={
     "nexus_mcp.py":"89918f6d28f7fa36fe70f955e24ee0c4f78bbec5f5c18b3337045b5774dbd6a8",
     "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
-    "claude_manager_scope.py":"e5a938ff03f8f61438d40216b1e4b8c721d1bcae35a1d85452ee208228ecf68a",
+    "claude_manager_scope.py":"18a1126ea10c35a6879a2a4afcb0c7d237e1fc967efa8dd9eead556f462efea0",
     "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
-    "claude_manager.py":"f79ab45b9fe443e2434f3c8db202ece4e4c15d2a1ac9475a82ec80692ad32bee",
+    "claude_manager.py":"b85453f5a4e820d26cd51894330678bc29fadb2667c0fd39423c558ff74325ff",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")

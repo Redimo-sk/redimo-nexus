@@ -34,6 +34,8 @@ to the displayed version. The selected method is exclusively `subscription/grok_
 
 The database permits this export only for the distributed public handbook, on an active
 prepared first-team assignment attributed to the same worker, thread and account generation.
+The trigger team_pilot_check_dispatch (team-pilot-control.sql) refuses a Grok effect without the native
+envelope or without the public handbook digest, and refuses every Claude effect (no reviewed pair transport).
 The existing readiness gate still applies. Before invoking Grok, B1 commits the unique
 message/connection and assignment identifiers, decision digest and envelope version.
 A confirmed native reply stays with that recipient record. A missing reply stays uncertain

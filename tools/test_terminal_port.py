@@ -6,6 +6,7 @@ The console listens on 8443 and the terminal on 8444 of the same private IP with
 same temporary certificate. A recording stand-in for the local Cockpit web service
 shows exactly which headers leave the front door."""
 import base64
+import contextlib
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -149,16 +151,16 @@ class Console(BaseHTTPRequestHandler):
         return GRANT.control(self)
 
 
-def tls(port):
-    raw = socket.create_connection((ADDRESS, port), timeout=5)
+def tls(port, source=None):
+    raw = socket.create_connection((ADDRESS, port), timeout=5, source_address=(source, 0) if source else None)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     return ctx.wrap_socket(raw, server_hostname=ADDRESS)
 
 
-def request(port, method, path, headers=(), body=b"", host=None):
-    """Send exactly the given headers; host=False omits Host."""
+def request(port, method, path, headers=(), body=b"", host=None, source=None):
+    """Send exactly the given headers; host=False omits Host. source picks the client address."""
     if host is None:
         host = ADDRESS + ":" + str(port)
     lines = [f"{method} {path} HTTP/1.1"]
@@ -168,7 +170,7 @@ def request(port, method, path, headers=(), body=b"", host=None):
     if body:
         lines.append("Content-Length: " + str(len(body)))
     lines.append("Connection: close")
-    with tls(port) as s:
+    with tls(port, source) as s:
         s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body)
         reply = http.client.HTTPResponse(s)
         reply.begin()
@@ -277,6 +279,9 @@ class TerminalPort(unittest.TestCase):
         self.assertIsNone(lan.terminal_identity(dict(self.config, hostname="console.test"), self.cert))
         self.assertEqual([(s.server_address[1], s.nexus_role, s.nexus_terminal_port, s.terminal_origin) for s in self.servers],
                          [(8443, "console", False, TERMINAL), (8444, "terminal", True, TERMINAL)])
+        # Without a VPN peer neither socket shares its port (unchanged since f1de76a).
+        self.assertEqual([s.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT) for s in self.servers], [0, 0])
+        self.assertEqual([s.vpn_peer for s in self.servers], [None, None])
         with patch.object(term, "installed", return_value=True):
             status, _, body = request(8443, "GET", "/terminal/status", [("X-Nexus-Key", self.key)])
         self.assertEqual((status, json.loads(body)["origin"]), (200, TERMINAL))
@@ -510,6 +515,295 @@ class TerminalPort(unittest.TestCase):
         self.assertIn("X-Superuser: none", login[0].split("\r\n"))
         self.assertIn("Authorization: Basic ", login[0])
 
+
+PEER = "100.64.0.7"     # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
+PEER2 = "100.64.0.8"    # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
+STRANGER = "100.64.0.9"  # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
+TWO = {"interface": "nxtest", "clients": [PEER + "/32", PEER2 + "/32"]}
+OLD = {"interface": "nxtest", "client": PEER + "/32"}
+
+
+def refused(port, source):
+    """The listener drops the connection before TLS: no HTTP answer at all."""
+    try:
+        request(port, "GET", "/owner-state", source=source)
+    except (OSError, http.client.HTTPException):
+        return True
+    return False
+
+
+def device_lo(calls, fail_from=None):
+    """Stand-in for lan_vpn_peer.bind_device: a real SO_BINDTODEVICE, but on lo.
+
+    In the namespace all local traffic arrives on lo, so the device-bound VPN
+    socket wins over the LAN socket of the same port, exactly as the WireGuard
+    socket does for its interface on the host."""
+    def bind(sock, ifindex):
+        calls.append(sock)
+        if fail_from is not None and len(calls) >= fail_from:
+            raise PermissionError("synthetic VPN binding failure")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lo\0")
+    return bind
+
+
+def wireguard_link(argv, **_kw):
+    """Stand-in for `ip -j -d link show dev nxtest`: a native WireGuard link with index 1."""
+    assert argv[:6] == ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev"] and argv[6] == "nxtest", argv
+    return SimpleNamespace(stdout=json.dumps([{"ifindex": 1, "linkinfo": {"info_kind": "wireguard"}}]).encode())
+
+
+class TerminalVpn(unittest.TestCase):
+    """Split mode with a VPN policy: the VPN console also offers the terminal origin.
+
+    The policy is a real root-owned vpn-peer.json read by lan_vpn_peer; only the
+    WireGuard interface lookup and the device binding are stood in."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(dir="/root")
+        root = Path(cls.tmp.name)
+        os.chmod(root, 0o755)
+        assets = root / "assets"
+        (assets / "systemd").mkdir(parents=True)
+        (assets / "systemd/terminal.html").write_bytes(b"<html><head></head><body>terminal</body></html>")
+        for d in (assets, assets / "systemd"):
+            os.chmod(d, 0o755)
+        upstream_path = root / "cockpit.sock"
+        cls.upstream = Upstream(str(upstream_path), Cockpit)
+        os.chmod(upstream_path, 0o600)
+        threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
+        cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path)]
+        for p in cls.patches:
+            p.start()
+        lan.RUN = root / "run"
+        lan.RUN.mkdir()
+        lan.lan_vpn_peer.POLICY = root / "vpn-peer.json"
+        logging.basicConfig(stream=LOG, level=logging.DEBUG, force=True)
+        cls.cfg = {"mode": "temporary", "address": ADDRESS, "clients": CLIENTS}
+        cls.stack = lan.credentials(cls.cfg)
+        cls.cert, cls.key_path, _ = cls.stack.__enter__()
+        cls.open = []
+
+    @classmethod
+    def tearDownClass(cls):
+        for serving in cls.open:
+            serving.__exit__(None, None, None)
+        cls.stack.__exit__(None, None, None)
+        for p in cls.patches:
+            p.stop()
+        cls.upstream.shutdown()
+        cls.upstream.server_close()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        SESSIONS.keys.clear()
+        with GRANT.lock:
+            for owner in list(GRANT.leases):
+                GRANT.discard(owner)
+        self.key = "console-key-" + os.urandom(8).hex()
+        SESSIONS.add(self.key, 1000)
+
+    def start(self, console_port, cfg, policy=TWO, fail_from=None, extra=(), serve=True):
+        lan.lan_vpn_peer.POLICY.write_text(json.dumps(policy))
+        os.chmod(lan.lan_vpn_peer.POLICY, 0o644)
+        calls = []
+        with patch.object(lan, "PORT", console_port), \
+                patch.object(lan.lan_vpn_peer.subprocess, "run", side_effect=wireguard_link), \
+                patch.object(lan.lan_vpn_peer.socket, "if_nametoindex", side_effect=lambda name: 1), \
+                patch.object(lan.lan_vpn_peer, "bind_device", side_effect=device_lo(calls, fail_from)), \
+                contextlib.ExitStack() as stack:
+            for p in extra:
+                stack.enter_context(p)
+            servers = lan.make_servers(Console, cfg, self.cert, self.key_path)
+        if serve:
+            serving = lan.serve(servers)
+            serving.__enter__()
+            self.open.append(serving)
+        return servers, calls
+
+    @staticmethod
+    def shape(servers):
+        return [(s.server_address[1], s.nexus_role, s.nexus_terminal_port, s.terminal_origin,
+                 None if s.vpn_peer is None else tuple(map(str, s.vpn_peer)),
+                 s.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT) != 0) for s in servers]
+
+    def enter_from(self, source, console, terminal):
+        """Nexus login on the VPN console, then the terminal entry on the VPN terminal socket."""
+        origin, parent = "https://%s:%d" % (ADDRESS, terminal), "https://%s:%d" % (ADDRESS, console)
+        with patch.object(term, "installed", return_value=True):
+            status, _, body = request(console, "GET", "/terminal/status", [("X-Nexus-Key", self.key)], source=source)
+            self.assertEqual((status, json.loads(body).get("origin")), (200, origin), (source, body))
+            status, _, body = request(console, "POST", "/terminal/open", [("Origin", parent), ("X-Nexus-Key", self.key),
+                                      ("Content-Type", "application/json")], b"{}", source=source)
+        self.assertEqual(status, 200, body)
+        ticket = json.loads(body)
+        self.assertEqual(ticket["entry"], origin + "/terminal/enter")
+        form = [("Content-Type", "application/x-www-form-urlencoded")]
+        entry = ("proof=" + ticket["proof"]).encode()
+        # Separate-port policy on the VPN terminal socket: wrong Origin, a top-level
+        # document and the console credential are refused before the proof is used.
+        for bad in ([("Origin", origin)] + NAV, [("Origin", "https://%s:8443" % ADDRESS)] + NAV,
+                    [("Origin", parent), ("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")],
+                    [("Origin", parent), ("X-Nexus-Key", self.key)] + NAV):
+            self.assertEqual(request(terminal, "POST", "/terminal/enter", bad + form, entry, source=source)[0], 403, bad)
+        status, headers, _ = request(terminal, "POST", "/terminal/enter", [("Origin", parent)] + NAV + form, entry, source=source)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(headers["Location"], "/cockpit+nx" + ticket["window"] + "/@localhost/system/terminal.html")
+        return ticket["window"], jar(headers.get_all("Set-Cookie"))
+
+    # a) + b) two authorized clients reach console and terminal; a third and the LAN do not
+    def test_a_vpn_console_offers_terminal_to_each_authorized_client(self):
+        console, terminal = 9443, 9444
+        origin = "https://%s:%d" % (ADDRESS, terminal)
+        servers, calls = self.start(console, dict(self.cfg, terminal_port=terminal))
+        both = (PEER, PEER2)
+        self.assertEqual(self.shape(servers), [
+            (console, "console", False, origin, None, True),
+            (console, "console", False, origin, both, True),
+            (terminal, "terminal", True, origin, None, True),
+            (terminal, "terminal", True, origin, both, True)])
+        self.assertEqual([c.fileno() for c in calls], [servers[1].socket.fileno(), servers[3].socket.fileno()])
+        for source in both:
+            self.enter_from(source, console, terminal)
+        # A third VPN address and a LAN client never reach the VPN sockets.
+        for source in (STRANGER, ADDRESS):
+            self.assertTrue(refused(terminal, source), source)
+            self.assertTrue(refused(console, source), source)
+        for vpn_socket in (servers[1], servers[3]):
+            self.assertEqual([vpn_socket.verify_request(None, (a, 1)) for a in (PEER, PEER2, STRANGER, ADDRESS)],
+                             [True, True, False, False])
+        # b) The LAN terminal socket keeps the configured subnet: no VPN client.
+        self.assertEqual([servers[2].verify_request(None, (a, 1)) for a in (PEER, PEER2, ADDRESS)], [False, False, True])
+
+    # Pokyn 2: the older single-client policy still works and admits only that client
+    def test_b_older_single_client_policy(self):
+        console, terminal = 9743, 9744
+        origin = "https://%s:%d" % (ADDRESS, terminal)
+        servers, _ = self.start(console, dict(self.cfg, terminal_port=terminal), policy=OLD)
+        self.assertEqual([row[4] for row in self.shape(servers)], [None, (PEER,), None, (PEER,)])
+        self.assertEqual(servers[3].terminal_origin, origin)
+        self.enter_from(PEER, console, terminal)
+        for source in (PEER2, STRANGER, ADDRESS):
+            self.assertTrue(refused(terminal, source), source)
+
+    # c) a failed VPN terminal binding keeps both consoles; only the VPN console loses the terminal
+    def test_c_vpn_terminal_bind_failure_keeps_console(self):
+        console, terminal = 9543, 9544
+        origin = "https://%s:%d" % (ADDRESS, terminal)
+        mark = LOG.tell()
+        servers, calls = self.start(console, dict(self.cfg, terminal_port=terminal), fail_from=2)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.shape(servers), [
+            (console, "console", False, origin, None, True),
+            (console, "console", False, None, (PEER, PEER2), True),
+            (terminal, "terminal", True, origin, None, True)])
+        self.assertIn("Nexus VPN terminal listener unavailable", LOG.getvalue()[mark:])
+        self.assertEqual(request(console, "GET", "/owner-state", [("X-Nexus-Key", self.key)], source=PEER)[0], 200)
+        with patch.object(term, "installed", return_value=True):
+            status, _, body = request(console, "GET", "/terminal/status", [("X-Nexus-Key", self.key)], source=PEER)
+        self.assertEqual((status, json.loads(body)), (200, {"available": False, "reason": "terminal_origin_unavailable"}))
+        # b) Only the LAN terminal socket remains on the port: a VPN client is refused there.
+        self.assertTrue(refused(terminal, PEER))
+
+    # d) vault mode with a VPN policy: one shared socket per network, as in f1de76a
+    def test_d_vault_mode_with_peer_unchanged(self):
+        console = 9643
+        cfg = {"mode": "vault", "address": ADDRESS, "clients": CLIENTS, "terminal_host": "terminal.test"}
+        get = lambda *_a, **_k: [(0, 0, 0, "", (ADDRESS, console))]
+        decode = lan.ssl._ssl._test_decode_cert
+        names = lambda path: dict(decode(path), subjectAltName=(("IP Address", ADDRESS), ("DNS", "terminal.test")))
+        servers, calls = self.start(console, cfg, extra=(patch("socket.getaddrinfo", side_effect=get),
+                                                         patch("ssl._ssl._test_decode_cert", side_effect=names)))
+        origin = "https://terminal.test:%d" % console
+        self.assertEqual(self.shape(servers), [(console, "console", False, origin, None, True),
+                                               (console, "console", False, origin, (PEER, PEER2), True)])
+        self.assertEqual(len(calls), 1)
+
+    # Pokyn 2: a wrong or wider policy starts no VPN listener; the LAN console and terminal run
+    def test_e_invalid_policy_fails_closed(self):
+        invalid = [{"interface": "nxtest", "clients": [PEER + "/31"]},
+                   {"interface": "nxtest", "clients": ["100.64.0.0/10"]},  # check-public: allow private-ip (refused RFC 6598 range fixture)
+                   {"interface": "nxtest", "client": PEER + "/32", "clients": [PEER + "/32"]},
+                   {"interface": "nxtest", "clients": []},
+                   {"interface": "nxtest", "clients": PEER + "/32"},
+                   {"interface": "nxtest", "clients": [PEER + "/32", PEER + "/32"]},
+                   {"interface": "nxtest", "clients": [PEER]},
+                   {"interface": "nxtest", "clients": [ADDRESS + "/32"]},
+                   {"interface": "nxtest", "clients": [7]},
+                   {"interface": "nxtest", "clients": ["100.64.0.%d/32" % i for i in range(1, 34)]},
+                   {"interface": "nxtest"}]
+        for i, policy in enumerate(invalid):
+            console, terminal = 9800 + 2 * i, 9801 + 2 * i
+            mark = LOG.tell()
+            servers, calls = self.start(console, dict(self.cfg, terminal_port=terminal), policy=policy, serve=i == 0)
+            origin = "https://%s:%d" % (ADDRESS, terminal)
+            self.assertEqual(self.shape(servers), [(console, "console", False, origin, None, False),
+                                                   (terminal, "terminal", True, origin, None, False)], policy)
+            self.assertEqual(calls, [], policy)
+            self.assertIn("Nexus HTTPS VPN listener unavailable", LOG.getvalue()[mark:], policy)
+            if i == 0:
+                self.assertEqual(request(console, "GET", "/owner-state", [("X-Nexus-Key", self.key)])[0], 200)
+                self.assertTrue(refused(console, PEER))
+                self.assertTrue(refused(terminal, PEER))
+            else:
+                for server in servers:
+                    server.server_close()
+
+    # Pokyn 2: the VPN terminal stays behind the Nexus login and the Ubuntu (PAM) login
+    def test_f_vpn_terminal_needs_both_logins(self):
+        console, terminal = 9943, 9944
+        origin, parent = "https://%s:%d" % (ADDRESS, terminal), "https://%s:%d" % (ADDRESS, console)
+        self.start(console, dict(self.cfg, terminal_port=terminal))
+        UPSTREAM.clear()
+        form = [("Content-Type", "application/x-www-form-urlencoded")]
+        with patch.object(term, "installed", return_value=True):
+            # No Nexus login: no ticket, no status.
+            self.assertEqual(request(console, "POST", "/terminal/open", [("Origin", parent), ("Content-Type", "application/json")],
+                                     b"{}", source=PEER)[0], 403)
+            self.assertEqual(request(console, "POST", "/terminal/open", [("Origin", parent), ("X-Nexus-Key", "console-key-forged"),
+                                     ("Content-Type", "application/json")], b"{}", source=PEER)[0], 403)
+            self.assertEqual(request(console, "GET", "/terminal/status", source=PEER)[0], 403)
+        # No ticket: the VPN terminal admits no entry, frame, login or WebSocket.
+        forged = ("proof=" + "A" * 43).encode()
+        self.assertEqual(request(terminal, "POST", "/terminal/enter", [("Origin", parent)] + NAV + form, forged, source=PEER)[0], 403)
+        window = "0123456789abcdef"
+        frame = "/cockpit+nx" + window + "/@localhost/system/terminal.html"
+        self.assertEqual(request(terminal, "GET", frame, NAV, source=PEER)[0], 403)
+        self.assertEqual(request(terminal, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                                 [("Authorization", "Basic c3ludGhldGljOnN5bnRoZXRpYw==")] + SAME, source=PEER)[0], 403)
+        self.assertEqual(UPSTREAM, [], "nothing reaches the local Cockpit without a Nexus login")
+        # With the Nexus ticket, Cockpit still asks for the Ubuntu account (PAM).
+        window, cookies = self.enter_from(PEER, console, terminal)
+        status = request(terminal, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                         [("Cookie", cookies)] + SAME, source=PEER)[0]
+        self.assertEqual(status, 401)
+        self.assertTrue(all("Authorization:" not in head for head in UPSTREAM))
+
+    # Pokyn 3: two distinct clients are admitted; after one is removed from the list and
+    # the policy is reloaded (the listener restarts), the removed one is refused
+    # on the console and the terminal while the other stays admitted.
+    def test_g_removed_client_refused_after_policy_reload(self):
+        console, terminal = 10043, 10044
+        cfg = dict(self.cfg, terminal_port=terminal)
+        self.assertNotEqual(PEER, PEER2)
+        servers, _ = self.start(console, cfg)
+        for source in (PEER, PEER2):
+            self.enter_from(source, console, terminal)
+        for source in (STRANGER, ADDRESS):
+            self.assertTrue(refused(console, source), source)
+            self.assertTrue(refused(terminal, source), source)
+        # Reload: stop the listeners, remove PEER from the policy file, start again.
+        self.open.pop().__exit__(None, None, None)
+        servers, calls = self.start(console, cfg, policy={"interface": "nxtest", "clients": [PEER2 + "/32"]})
+        self.assertEqual([row[4] for row in self.shape(servers)], [None, (PEER2,), None, (PEER2,)])
+        self.assertEqual(len(calls), 2)
+        for vpn_socket in (servers[1], servers[3]):
+            self.assertEqual([vpn_socket.verify_request(None, (a, 1)) for a in (PEER, PEER2, STRANGER, ADDRESS)],
+                             [False, True, False, False])
+        for source in (PEER, STRANGER):
+            self.assertTrue(refused(console, source), source)
+            self.assertTrue(refused(terminal, source), source)
+        self.enter_from(PEER2, console, terminal)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

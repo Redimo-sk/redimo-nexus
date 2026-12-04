@@ -1,5 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+// Password sign-in used for the first access and its closing, for this browser tab. Shown in the
+// setup flow and under Zariadenia. missing() runs when the server does not offer this access.
+async function showBootstrapAccess(accessStep,{heading=true,report=()=>{},missing=()=>{}}={}){
+  const again=()=>showBootstrapAccess(accessStep,{heading,report,missing});
+  let state;
+  try{state=await request('/bootstrap-access');}
+  catch(error){
+    if(!accessStep.isConnected)return;
+    if([403,404].includes(error.status)){missing();return;}
+    accessStep.hidden=false;accessStep.replaceChildren();
+    add(accessStep,'p','Stav prístupu sa nepodarilo overiť.');
+    button(accessStep,'Obnoviť stav',again);
+    return;
+  }
+  if(!accessStep.isConnected || typeof state.open!=='boolean' || typeof state.verified_device!=='boolean')return;
+  accessStep.hidden=false;accessStep.replaceChildren();
+  if(heading)add(accessStep,'h3','Prístup z tohto zariadenia');
+  if(!state.open){add(accessStep,'p','Prvotné prihlásenie heslom je ukončené.');return;}
+  if(!state.verified_device){
+    add(accessStep,'p','Pred ukončením prvotného prihlasovania over bežný vstup z tejto karty.');
+    button(accessStep,'Overiť bežný vstup',beginAccessVerification);
+    return;
+  }
+  add(accessStep,'p','Bežný vstup z tejto karty je overený. Dokončením vypneš prvotné prihlásenie heslom.');
+  const finish=button(accessStep,'Dokončiť nastavenie prístupu',async()=>{
+    finish.disabled=true;
+    try{await request('/bootstrap-access',{confirm:true});}
+    catch{if(accessStep.isConnected)report('Stav prístupu sa nepodarilo overiť.');}
+    if(accessStep.isConnected)await again();
+  });
+}
 // Store each owner decision separately. A target count never establishes membership.
 function showSetupFlow(host, actions) {
   const title=add(host,'h2');
@@ -177,33 +208,7 @@ function showSetupFlow(host, actions) {
     button(group(panel),'Zmeniť nastavenia',()=>{managing=false;goto('manager_count');});
     const accessStep=add(body,'section');
     accessStep.hidden=true;
-    async function showAccess(){
-      let state;
-      try{state=await request('/bootstrap-access');}
-      catch(error){
-        if(!accessStep.isConnected || [403,404].includes(error.status))return;
-        accessStep.hidden=false;accessStep.replaceChildren();
-        add(accessStep,'p','Stav prístupu sa nepodarilo overiť.');
-        button(accessStep,'Obnoviť stav',showAccess);
-        return;
-      }
-      if(!accessStep.isConnected || typeof state.open!=='boolean' || typeof state.verified_device!=='boolean')return;
-      accessStep.hidden=false;accessStep.replaceChildren();
-      add(accessStep,'h3','Prístup z tohto zariadenia');
-      if(!state.open){add(accessStep,'p','Prvotné prihlásenie heslom je ukončené.');return;}
-      if(!state.verified_device){
-        add(accessStep,'p','Pred ukončením prvotného prihlasovania over bežný vstup z tejto karty.');
-        button(accessStep,'Overiť bežný vstup',beginAccessVerification);
-        return;
-      }
-      add(accessStep,'p','Bežný vstup z tejto karty je overený. Dokončením vypneš prvotné prihlásenie heslom.');
-      const finish=button(accessStep,'Dokončiť nastavenie prístupu',async()=>{
-        finish.disabled=true;
-        try{await request('/bootstrap-access',{confirm:true});}
-        catch{if(accessStep.isConnected)notice.textContent='Stav prístupu sa nepodarilo overiť.';}
-        if(accessStep.isConnected)await showAccess();
-      });
-    }
+    const showAccess=()=>showBootstrapAccess(accessStep,{report:text=>{notice.textContent=text;}});
     void showAccess();
     const buttons=group();
     if(saved.path==='new')button(buttons,'Vytvoriť nový projekt',actions.project);

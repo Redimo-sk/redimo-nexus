@@ -19,7 +19,7 @@ DDL=("foundation-mariadb.sql","owner-chat.sql","message-uploads.sql","attachment
      "provider-catalog.sql","provider-mode.sql","chat-goal.sql","notifications.sql","owner-setup.sql","thread-recipients.sql","agent-readiness.sql")
 
 
-def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_service=None, ai_messages=True):
+def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_service=None, registered=False, ai_messages=True):
     env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/"lib/x86_64-linux-gnu"),
              PYTHONPATH=os.pathsep.join((str(FOUNDATION),str(prefix/"lib/python3/dist-packages"))))
     with tempfile.TemporaryDirectory() as work, ExitStack() as services:
@@ -47,9 +47,19 @@ def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_serv
                     return subprocess.run(args,input=clock_sql()+";\n"+query,text=True,env=env,capture_output=True,check=check)
                 def prepare_python_session():
                     sql("SET GLOBAL init_connect='"+clock_sql()+"'")
-                for name in (*DDL,"agent-readiness.sql","manager-threads.sql"):
-                    d=sql((FOUNDATION/name).read_text(),check=False)
-                    assert d.returncode==0,(name,d.stderr)
+                if registered:
+                    # The schema through the real runner and its register, as a clean installation
+                    # (init-owner-db.sh): the owner service's schema gate then serves this database.
+                    import hashlib
+                    release=hashlib.sha256((FOUNDATION/"SHA256SUMS").read_bytes()).hexdigest()
+                    d=subprocess.run([sys.executable,"-I","-B",str(FOUNDATION/"nexus_migrate.py"),"apply","--clean",
+                                      "--socket",str(sock),"--release",release,"--client",str(prefix/"bin/mariadb")],
+                                     env=env,capture_output=True,text=True)
+                    assert d.returncode==0,("runner",d.stdout[-500:],d.stderr[-1500:])
+                else:
+                    for name in (*DDL,"agent-readiness.sql","manager-threads.sql"):
+                        d=sql((FOUNDATION/name).read_text(),check=False)
+                        assert d.returncode==0,(name,d.stderr)
                 if start_fixture_service:
                     services.enter_context(start_fixture_service(root, sock, env))
                 cid=str(uuid.uuid4());other=str(uuid.uuid4())

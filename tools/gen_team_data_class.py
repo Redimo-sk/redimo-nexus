@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 import runpy
 
-GENERATOR = "5ad7a8cffd678a26d9e95d2b6d85839164839b15c648ea1c8e3d8267ee42cf6c"
+GENERATOR = "220ca8c0919785e2e949ebb870ba373819c9dfbe1b0cacb6792207ffd4f5ee37"
 TABLES = {
     "manager_pickup_reader": ("T3", "audit_chain", "collecting personal lease bound to the task receipt"),
     "manager_pickup_reply": ("T3", "while_active", "worker free-text reply and recording time for the collected task"),

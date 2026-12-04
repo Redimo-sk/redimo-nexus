@@ -180,20 +180,27 @@ def statements(sql):
     return out
 
 
-def trigger_findings(unit, stmts):
+def trigger_findings(unit, stmts, earlier=frozenset()):
     """(a) A trigger on a table the unit creates is additive. (b) A trigger on an existing table that can refuse a
     write (SIGNAL) belongs to a contract unit with a fenced upgrade. (c) One that raises no SIGNAL stays an expand
     unit only with an allowance whose reason says when the original write can still fail. With an error handler the
     original write passes on an ordinary SQL error; deadlock, lock-wait, interruption and rolled-back-transaction
     errors may be returned to the caller (RESIGNAL). Without a handler the finding names the missing handler, and the
     reason must say which errors of the trigger end the write and why that is acceptable."""
+    # CREATE TABLE IF NOT EXISTS over a table an earlier unit already created is a no-op: that table exists and its
+    # writers still write, so it is not new here (earlier: tables created by the units before this one). A trigger that
+    # can refuse a write is exempt only on a table that is new in this unit; otherwise it needs a fenced contract.
     created = {m.group(1).lower() for s in stmts for m in [CREATED_TABLE.match(s)] if m}
+    new = created - set(earlier)
     found = []
     for s in stmts:
         m = TRIGGER.match(s)
-        if not m or m.group(1).lower() in created:
+        if not m:
             continue
-        if REFUSES.search(s):
+        blocking = REFUSES.search(s)
+        if m.group(1).lower() in (new if blocking else created):
+            continue
+        if blocking:
             if not (unit["kind"] == "contract" and unit.get("requires_fenced_upgrade")):
                 found.append("blocking trigger")
         elif unit["kind"] == "expand":
@@ -202,8 +209,14 @@ def trigger_findings(unit, stmts):
     return found
 
 
-def lint_unit(unit, text):
-    """Rules for one unit. Baseline units are frozen history and are only checked for sql_log_bin."""
+def created_tables(text):
+    """Tables a unit creates (CREATE TABLE, with or without IF NOT EXISTS)."""
+    return {m.group(1).lower() for s in statements(strip_sql(text)) for m in [CREATED_TABLE.match(s)] if m}
+
+
+def lint_unit(unit, text, earlier=frozenset()):
+    """Rules for one unit. Baseline units are frozen history and are only checked for sql_log_bin.
+    earlier: the tables created by the units before this one in the manifest."""
     sql = strip_sql(text)
     found = []
     if re.search(r"\bsql_log_bin\b", sql, re.I):
@@ -211,7 +224,7 @@ def lint_unit(unit, text):
     if unit["kind"] in ("baseline", "clean_only"):
         return found
     stmts = statements(sql)
-    candidates = trigger_findings(unit, stmts)
+    candidates = trigger_findings(unit, stmts, earlier)
     if unit["kind"] == "expand":
         for name, pattern in EXPAND_FORBIDDEN + REPEATABLE:
             if name != "data removal" and re.search(pattern, sql, re.I):
@@ -256,11 +269,14 @@ def compatibility(previous, candidate, allow_prerelease=False):
 def offline_check(directory=HERE, previous=None, allow_prerelease=False):
     doc, _ = load_manifest(directory)
     problems = check_files(doc, directory)
+    earlier = set()
     for unit in doc["units"]:
         path = Path(directory) / unit["file"]
         if path.is_file():
-            for rule in lint_unit(unit, path.read_text(encoding="utf-8")):
+            text = path.read_text(encoding="utf-8")
+            for rule in lint_unit(unit, text, frozenset(earlier)):
                 problems.append("%s: %s" % (unit["file"], rule))
+            earlier |= created_tables(text)
     if previous is not None:
         prev_doc, _ = load_manifest(Path(previous).parent, Path(previous).name, previous=True)
         problems += compatibility(prev_doc, doc, allow_prerelease)
@@ -423,7 +439,8 @@ def apply(db, clean=False, release=None, fenced=False):
     return applied
 
 
-FENCE = "/run/lock/redimo-nexus-migrate.fence"
+LEGACY_FENCE = "/run/lock/redimo-nexus-migrate.fence"  # record of older releases (tmpfs, one per host)
+FENCE_DIR = os.environ.get("NEXUS_FENCE_DIR", "/var/lib/redimo-nexus-migrate")
 ADMIN = ("root", "mysql", "mariadb.sys", "")
 
 
@@ -440,41 +457,102 @@ def application_accounts(db):
     return rows
 
 
+def instance(db):
+    """The database instance a fence belongs to: its data directory, server id and port. A restored backup keeps
+    the data directory, so the record still matches after a physical restore."""
+    datadir, server_id, port = db.rows("SELECT @@datadir, @@server_id, @@port")[0]
+    return {"datadir": os.path.realpath(datadir), "server_id": server_id, "port": port}
+
+
+def fence_path(db):
+    ident = instance(db)
+    key = hashlib.sha256(json.dumps(ident, sort_keys=True).encode("utf-8")).hexdigest()
+    return Path(FENCE_DIR) / ("fence-" + key + ".json"), ident
+
+
+def write_durably(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".new")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def open_sessions(db):
+    users = {u for u, _, _ in application_accounts(db)}
+    return [r for r in db.rows("SELECT USER FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID()")
+            if r and r[0] in users]
+
+
 def fence(db):
-    """A fenced upgrade runs only while no application account can write: their logins are locked for its
-    duration and none of their sessions may still be open (the services were stopped). The locked accounts are
-    listed in FENCE until unfence() unlocks them, also after an interruption ('nexus_migrate.py unfence')."""
-    if os.path.exists(FENCE):
+    """A fenced run happens only while no application account can write: their logins are locked and none of their
+    sessions may still be open (the services were stopped). The accounts to lock are recorded durably, per database
+    instance (not on the tmpfs /run), BEFORE the first lock, so unfence() unlocks them also after a failed lock, a
+    crash or a reboot ('nexus_migrate.py unfence'). Any failure while fencing unlocks what was locked."""
+    path, ident = fence_path(db)
+    if path.exists() or os.path.exists(LEGACY_FENCE):
         raise Refused("a previous fenced run left accounts locked: run unfence first")
     if db.value("SELECT @@event_scheduler") == "ON" and db.value(
             "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='%s'" % SCHEMA) != "0":
         raise Refused("scheduled events of the schema may write: stop the event scheduler first")
     accounts = [(u, h) for u, h, locked in application_accounts(db) if locked != "true"]
-    with open(FENCE, "x", encoding="ascii") as out:
-        json.dump(accounts, out)
-    for user, host in accounts:
-        db.run("ALTER USER '%s'@'%s' ACCOUNT LOCK" % (user, host))
-    users = {u for u, _, _ in application_accounts(db)}
-    sessions = [r for r in db.rows("SELECT USER FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID()")
-                if r and r[0] in users]
-    if sessions:
+    write_durably(path, json.dumps({"instance": ident, "accounts": accounts}, sort_keys=True).encode("ascii"))
+    try:
+        for user, host in accounts:
+            db.run("ALTER USER '%s'@'%s' ACCOUNT LOCK" % (user, host))
+        sessions = open_sessions(db)
+        if sessions:
+            raise Refused("%d sessions of application accounts are still open: stop the services before a fenced "
+                          "upgrade" % len(sessions))
+    except BaseException:
         unfence(db)
-        raise Refused("%d sessions of application accounts are still open: stop the services before a fenced "
-                      "upgrade" % len(sessions))
+        raise
     return accounts
 
 
-def unfence(db):
-    if not os.path.exists(FENCE):
-        return []
-    with open(FENCE, encoding="ascii") as f:
-        accounts = json.load(f)
-    known = {(u, h) for u, h, _ in application_accounts(db)}
-    for user, host in accounts:
+def fence_held(db):
+    """The caller (nexus_upgrade.py) fenced this instance before its backup: the record exists and no session of an
+    application account is open. Such a run neither locks nor unlocks."""
+    path, _ = fence_path(db)
+    if not path.exists():
+        raise Refused("no fence is held for this database instance")
+    sessions = open_sessions(db)
+    if sessions:
+        raise Refused("%d sessions of application accounts are still open under the fence" % len(sessions))
+
+
+def unfence(db, extra=()):
+    """Unlocks the accounts of the instance's fence record (and of a legacy record), then removes the records.
+    extra: accounts a caller recorded when it fenced (nexus_upgrade.py keeps them in its journal and receipt): a
+    backup taken under the fence restores them locked after the record is gone."""
+    path, _ = fence_path(db)
+    records = [p for p in (path, Path(LEGACY_FENCE)) if p.exists()]
+    wanted = []
+    for record in records:
+        doc = json.loads(record.read_text(encoding="ascii"))
+        wanted += [tuple(a) for a in (doc["accounts"] if isinstance(doc, dict) else doc)]  # legacy: a bare list
+    wanted += [tuple(a) for a in extra]
+    for user, host in wanted:
+        if not (re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", user) and re.fullmatch(r"[A-Za-z0-9_.%:-]{1,255}", host)):
+            raise Refused("unexpected account name")
+    known = {(u, h) for u, h, _ in application_accounts(db)} if wanted else set()
+    done = []
+    for user, host in dict.fromkeys(wanted):
         if (user, host) in known:
             db.run("ALTER USER '%s'@'%s' ACCOUNT UNLOCK" % (user, host))
-    os.unlink(FENCE)
-    return accounts
+        done.append((user, host))
+    for record in records:
+        record.unlink()
+    return done
 
 
 def require_upgrade_path(doc, reg, fenced=False):
@@ -614,7 +692,13 @@ def take_lock():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes", "unfence"))
+    parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes", "fence",
+                                            "unfence"))
+    parser.add_argument("--fence-held", action="store_true",
+                        help="apply or adopt while the caller holds the fence it took before its backup "
+                             "(nexus_upgrade.py): checks the fence, neither locks nor unlocks")
+    parser.add_argument("--accounts", help="unfence: also unlock these [user, host] pairs (JSON list) recorded by "
+                                           "the caller when it fenced")
     parser.add_argument("--socket")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--fenced", action="store_true",
@@ -654,20 +738,28 @@ def main(argv=None):
         lock = take_lock()
         try:
             if args.command == "unfence":
-                print("unlocked %d accounts" % len(unfence(db)))
+                extra = json.loads(args.accounts) if args.accounts else []
+                print("unlocked %d accounts" % len(unfence(db, extra)))
+                return 0
+            if args.command == "fence":
+                print(json.dumps({"locked": fence(db)}))
                 return 0
             if args.command == "adopt" and not args.installed:
                 parser.error("--installed is required")
-            if args.fenced:
+            own = args.fenced and not args.fence_held
+            if args.fence_held:
+                fence_held(db)
+            if own:
                 fence(db)
+            fenced = args.fenced  # contract units still need --fenced; --fence-held only says who holds the locks
             try:
                 if args.command == "apply":
-                    done = apply(db, args.clean, args.release, args.fenced)
+                    done = apply(db, args.clean, args.release, fenced)
                     print("applied %d units%s" % (len(done), (": " + " ".join(done)) if done else ""))
                 else:
-                    print(json.dumps(adopt(db, args.installed, args.release, args.fenced), sort_keys=True))
+                    print(json.dumps(adopt(db, args.installed, args.release, fenced), sort_keys=True))
             finally:
-                if args.fenced:
+                if own:
                     unfence(db)
         finally:
             os.close(lock)

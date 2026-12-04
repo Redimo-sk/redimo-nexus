@@ -145,6 +145,12 @@ def arguments(scope):
     server['args'].extend(['--expect-thread', str(thread), '--expect-generation', generation,
                            '--expect-epoch', str(epoch)])
     server['args'].append('--terminal-account')
-    server['env']['NEXUS_LEASE_SESSION'] = lease
+    # The lease (class T4) never enters argv: the configuration keeps the ${NEXUS_LEASE_SESSION}
+    # placeholder of manager_mcp_config and the launcher passes the value in the process environment.
     return ['--strict-mcp-config', '--mcp-config', json.dumps(config, separators=(',', ':')),
             '--permission-mode', 'default']
+
+
+def environment(scope):
+    """The lease for the application's process environment (see arguments)."""
+    return {'NEXUS_LEASE_SESSION': scope[3]}
