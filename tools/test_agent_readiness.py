@@ -23,7 +23,10 @@ def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_serv
     env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/"lib/x86_64-linux-gnu"),
              PYTHONPATH=os.pathsep.join((str(FOUNDATION),str(prefix/"lib/python3/dist-packages"))))
     with tempfile.TemporaryDirectory() as work, ExitStack() as services:
-        import qa_ai_switch  # V3 is installed with messages to AI managers on (tools/qa_ai_switch.py)
+        # V3 is installed with messages to AI managers on. The fixture changes /etc only in a private mount
+        # namespace (or, where that is impossible, under an exclusive lock) and restores it exactly
+        # (tools/qa_ai_switch.py); concurrent runs never see or restore each other's switch.
+        import qa_ai_switch
         services.enter_context(qa_ai_switch.switch("on" if ai_messages else "off"))
         root=Path(work);root.chmod(0o755)
         dbdir=root/"db";sock=root/"db.sock"

@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""The AI manager switch fixture (tools/qa_ai_switch.py) restores /etc exactly and isolates concurrent runs.
+
+Runs as root only in a disposable test container (QA_DISPOSABLE_CONTAINER=1). Every check runs and each failure is
+reported; the exit status is 1 when any check failed.
+  python3 -B tools/test_qa_ai_switch.py            # private mount namespace where possible, else the lock
+  NEXUS_QA_SWITCH_SHARED=1 python3 -B tools/test_qa_ai_switch.py   # force the lock path
+"""
+import contextlib
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qa_ai_switch as qa  # noqa: E402
+
+SW = qa.SWITCH
+DIR = SW.parent
+FAILED = []
+
+
+def check(name, fn):
+    try:
+        fn()
+    except BaseException as err:  # noqa: BLE001 - report every case, including SystemExit from the fixture
+        FAILED.append(name)
+        print(f"FAIL {name}: {type(err).__name__}: {err}"[:600])
+    else:
+        print(f"PASS {name}")
+    finally:
+        reset()
+
+
+def reset():
+    if os.path.lexists(DIR) and not os.path.islink(DIR):
+        shutil.rmtree(DIR)
+    elif os.path.lexists(DIR):
+        os.unlink(DIR)
+
+
+def leftovers():
+    return sorted(p.name for p in DIR.iterdir() if p.name != SW.name) if DIR.is_dir() else []
+
+
+def read_now():
+    return SW.read_text() if SW.is_file() else None
+
+
+def regular_file():
+    DIR.mkdir(mode=0o750)
+    SW.write_text("off\n")
+    os.chown(SW, 1, 2)
+    os.chmod(SW, 0o600)
+    os.setxattr(SW, "user.qa", b"original", follow_symlinks=False)
+    os.utime(SW, ns=(1_600_000_000_123_456_789, 1_500_000_000_987_654_321))
+    os.utime(DIR, ns=(1_400_000_000_000_000_001, 1_400_000_000_000_000_002))
+
+
+def case_regular_file():
+    regular_file()
+    before = qa._state()
+    with qa.switch("on"):
+        assert read_now() == "on\n", read_now()
+    assert qa._state() == before, (before, qa._state())
+    st = os.lstat(SW)
+    assert (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (1, 2, 0o600)
+    assert os.getxattr(SW, "user.qa") == b"original"
+    assert (st.st_atime_ns, st.st_mtime_ns) == (1_600_000_000_123_456_789, 1_500_000_000_987_654_321)
+    assert os.lstat(DIR).st_mtime_ns == 1_400_000_000_000_000_002
+    assert leftovers() == [], leftovers()
+
+
+def case_symlink():
+    DIR.mkdir(mode=0o755)
+    os.symlink("/srv/elsewhere/switch-target", SW)
+    os.chown(SW, 3, 4, follow_symlinks=False)
+    before = qa._state()
+    with qa.switch("on"):
+        assert read_now() == "on\n" and not SW.is_symlink()
+    assert SW.is_symlink() and os.readlink(SW) == "/srv/elsewhere/switch-target"
+    assert (os.lstat(SW).st_uid, os.lstat(SW).st_gid) == (3, 4)
+    assert qa._state() == before
+
+
+def case_absent_directory():
+    assert not os.path.lexists(DIR)
+    with qa.switch("off"):
+        assert read_now() == "off\n"
+    assert not os.path.lexists(DIR)
+
+
+def case_failure_during_setup():
+    # The value write fails after the directory was created and the original was moved aside.
+    regular_file()
+    before = qa._state()
+    real_write = os.write
+    def broken(fd, data):
+        raise OSError(28, "No space left on device (injected)")
+    os.write = broken
+    try:
+        with contextlib.suppress(OSError):
+            with qa.switch("on"):
+                raise AssertionError("the body ran although setup failed")
+    finally:
+        os.write = real_write
+    assert qa._state() == before and leftovers() == [], (qa._state(), leftovers())
+    # The same failure without a directory leaves no directory behind.
+    reset()
+    os.write = broken
+    try:
+        with contextlib.suppress(OSError):
+            with qa.switch("on"):
+                pass
+    finally:
+        os.write = real_write
+    assert not os.path.lexists(DIR)
+
+
+def case_failure_in_body():
+    regular_file()
+    before = qa._state()
+    with contextlib.suppress(RuntimeError):
+        with qa.switch("on"):
+            raise RuntimeError("test body failed")
+    assert qa._state() == before and leftovers() == []
+
+
+def helper():
+    """Child: wait for 'go' on stdin, then report what it sees, or run the fixture itself with argv[2]."""
+    if sys.argv[2] == "observe":
+        sys.stdin.readline()
+        print(read_now(), flush=True)
+    else:
+        started = time.monotonic()
+        with qa.switch(sys.argv[2]):
+            print(f"{read_now()!r} {time.monotonic() - started:.2f}", flush=True)
+            sys.stdin.readline()
+            print(repr(read_now()), flush=True)
+
+
+def child(mode):
+    return subprocess.Popen([sys.executable, "-B", __file__, "--helper", mode], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+
+
+def case_isolation():
+    regular_file()
+    before = qa._state()
+    if os.environ.get("NEXUS_QA_SWITCH_SHARED") == "1":
+        # Lock path: a second run waits until the first has restored the switch.
+        with qa.switch("on"):
+            other = child("off")
+            time.sleep(1.0)
+            assert other.poll() is None
+            with open(qa.LOCK / "redimo-nexus-qa-ai-switch.lock", "a") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise AssertionError("the fixture holds no lock")
+            assert read_now() == "on\n"
+        first = other.stdout.readline().split()
+        assert first[0] == repr("off\n") and float(first[1]) >= 0.9, first
+        other.stdin.write("go\n"); other.stdin.flush()
+        assert other.stdout.readline().strip() == repr("off\n")
+        assert other.wait(30) == 0
+    else:
+        # Namespace path: an outside process sees the original; a concurrent run sees only its own value.
+        outside = child("observe")
+        with qa.switch("on"):
+            other = child("off")
+            first = other.stdout.readline().split()
+            assert first[0] == repr("off\n"), first
+            assert read_now() == "on\n"
+            outside.stdin.write("go\n"); outside.stdin.flush()
+            assert outside.stdout.readline().strip() == "off", "an outside process saw the fixture's switch"
+            other.stdin.write("go\n"); other.stdin.flush()
+            assert other.stdout.readline().strip() == repr("off\n")
+            assert read_now() == "on\n"
+            assert other.wait(30) == 0
+        assert outside.wait(30) == 0
+    assert qa._state() == before
+
+
+def main():
+    if os.geteuid() != 0 or os.environ.get("QA_DISPOSABLE_CONTAINER") != "1":
+        raise SystemExit("run as root in a disposable test container with QA_DISPOSABLE_CONTAINER=1")
+    if os.path.lexists(DIR):
+        raise SystemExit("this container already has /etc/redimo-nexus; use a fresh disposable container")
+    for name, fn in (("regular file: content, inode, owner, mode, times, xattr and directory time restored", case_regular_file),
+                     ("symbolic link kept with its target and owner", case_symlink),
+                     ("absent directory created and removed", case_absent_directory),
+                     ("failure during setup leaves no directory or temporary file", case_failure_during_setup),
+                     ("failure in the test body restores the switch", case_failure_in_body),
+                     ("concurrent runs isolated", case_isolation)):
+        check(name, fn)
+    print(f"RESULT {'FAIL ' + str(len(FAILED)) if FAILED else 'PASS'} mode="
+          f"{'lock' if os.environ.get('NEXUS_QA_SWITCH_SHARED') == '1' else 'auto'}")
+    sys.exit(1 if FAILED else 0)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--helper"]:
+        helper()
+    else:
+        main()
