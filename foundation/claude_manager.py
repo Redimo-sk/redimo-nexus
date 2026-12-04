@@ -509,7 +509,7 @@ def _seal(profile, pin, generation):
     return True
 
 
-CONFIRMED, REFUSED, NO_BOOT, UNRECORDED = 'confirmed', 'refused', 'no_boot', 'unrecorded'
+CONFIRMED, REFUSED, NO_BOOT, UNRECORDED, NO_SCOPE = 'confirmed', 'refused', 'no_boot', 'unrecorded', 'no_scope'
 
 
 def _confirm(profile, generation, observed):
@@ -536,6 +536,8 @@ def _explain(result):
     print({NO_BOOT: 'Chýba identifikátor štartu systému (boot_id). Nič sa nepotvrdilo ani nezmenilo.',
            UNRECORDED: 'Databáza väzbu potvrdila, ale lokálne potvrdenie (binding.json) sa nepodarilo uložiť. '
                        'Projekt sa neotvorí. Over priečinok profilu a spusti potvrdenie znova.',
+           NO_SCOPE: 'Databáza väzbu potvrdila, ale pre potvrdenú generáciu teraz nie je platný rozsah projektu. '
+                     'Projekt sa neotvorí. Správca musí overiť priradenie; potvrdenie netreba opakovať.',
            REFUSED: 'Väzbu sa nepodarilo potvrdiť.'}[result], file=sys.stderr, flush=True)
 
 
@@ -568,7 +570,8 @@ def _verified_scope(profile, scope, pin):
             fresh = bridge.read_scope(current)
             if fresh and fresh[1] == scope[1]:
                 return fresh
-            result = REFUSED
+            # Confirmed in the database and recorded locally, but no valid scope for this generation now.
+            result = NO_SCOPE
         _explain(result)
         print('Otvorí sa osobná aplikácia bez projektu.', flush=True)
     return None
@@ -601,7 +604,8 @@ def _authorized_scope(profile, pin=None):
             scope = bridge.read_scope(pin)
             # Only the generation the owner has just accepted is recorded and used (offer[0]).
             if not scope or scope[1] != offer[0]:
-                _explain(REFUSED)
+                # The database accepted the nomination; only the scope for that generation is missing now.
+                _explain(NO_SCOPE)
                 return None
             try:
                 recorded = _seal(profile, pin, scope[1])
