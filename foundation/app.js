@@ -464,9 +464,14 @@ async function start(){
   sessionStorage.setItem('access',token);
   await verifyRisk();
 }
+// An entry that loads its module first draws only if its address is still the open one: a later
+// click, Back or Forward has already drawn its own content, which a late module must not replace.
+function routeStillOpen(){const at=route;return ()=>route===at;}
 async function openCalendar(agent=null){
+  const open=routeStillOpen();
   try{
     const {showCalendar}=await import('/subscription-calendar.js');
+    if(!open())return;
     await showCalendar({pane,title,add,button,request},agent);
   }catch{statusBox.textContent='Kalendár sa nepodarilo načítať.';}
 }
@@ -483,8 +488,9 @@ async function showAgentReadiness(container) {
   }
 }
 async function openOverview(){
+  const open=routeStillOpen();
   const {overview}=await import('/owner-overview.js');
-  overview({pane,title,add,button,request});
+  if(open())overview({pane,title,add,button,request});
 }
 async function openOrganization(){
   title('Organizácia');
@@ -506,9 +512,10 @@ function openAgents(){
   showAgentReadiness(add(pane,'div'));
 }
 async function openDesignCatalog(){
+  const open=routeStillOpen();
   try {
     const {showCatalog}=await import('/design-catalog.js');
-    await showCatalog({pane,title,add,addStudioHeading,request});
+    if(open())await showCatalog({pane,title,add,addStudioHeading,request});
   } catch {statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
 }
 // A public guide page: the link opens it inside the workspace (workspace-guide.js).
