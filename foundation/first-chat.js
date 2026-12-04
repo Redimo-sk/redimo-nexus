@@ -367,7 +367,7 @@ function queueTerminal(operation){
 let ownerTerminal=null;
 function authorizedTerminal(){
   if(!token || db?.mode!=='owner-mariadb')return;
-  if(ownerTerminal?.matches(token)){ownerTerminal.sync();return;}
+  if(ownerTerminal?.matches(token)){ownerTerminal.sync();ownerTerminal.prepare();return;}
   endOwnerTerminal();
   ownerTerminal=createOwnerTerminal(token);
   ownerTerminal.sync();
@@ -395,7 +395,7 @@ function panelToggle(parent,label,controls,fn){
 function createOwnerTerminal(session){
   const host=document.body;
   const icon=lensIcon;
-  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):hide(true));
+  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):dismiss());
   trigger.classList.add('nx-terminal-tab');
   const panel=add(host,'div');
   // The console CSS (site-studio.css, @layer base) forces every [hidden] to display:none !important,
@@ -409,14 +409,14 @@ function createOwnerTerminal(session){
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
   const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
   tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Terminál Ubuntu');
-  const plus=icon(toolbar,'+','Nové okno terminálu',()=>createWindow(true));
+  const plus=icon(toolbar,'+','Nové okno terminálu',()=>visitNew(null));
   const rename=icon(toolbar,'✎','Premenovať okno terminálu',()=>editName(selected));
   const minus=icon(toolbar,'×','Ukončiť vybrané okno terminálu',()=>closeWindow(selected));
   const life=new AbortController();
   const events={signal:life.signal};
   // Without a terminal route (no terminal origin on this connection) nothing offers the terminal.
   // One route state for the drawer and the onboarding buttons: unknown until the first status answer.
-  let chat,threadId,opener,editing,scrollBefore,selected,number=0,issued=false,routeMissing=false,routeKnown=false;
+  let chat,threadId,opener,editing,scrollBefore,selected,number=0,routeMissing=false,routeKnown=false;
   function noteRoute(state){
     const missing=state?.available!==true && state?.reason==='terminal_origin_unavailable';
     const changed=!routeKnown || missing!==routeMissing;
@@ -461,9 +461,10 @@ function createOwnerTerminal(session){
     loginPopup={popup,port,owner:selected,timer:setTimeout(cancelLoginPopup,10000)};
   },events);
   function revoke(windowId){
+    if(!/^[a-f0-9]{16}$/.test(windowId))return Promise.resolve();
     return queueTerminal(()=>fetch('/terminal/close',{method:'POST',credentials:'same-origin',keepalive:true,
       redirect:'error',headers:{'X-Nexus-Key':session,'Content-Type':'application/json'},
-      body:JSON.stringify(windowId?{window:windowId}:{})}));
+      body:JSON.stringify({window:windowId})}));
   }
   function safeTitle(value){
     return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'').trim()].slice(0,80).join('');
@@ -491,7 +492,9 @@ function createOwnerTerminal(session){
   function finishName(save){
     if(!editing)return;
     const {w,input}=editing;editing=null;
-    if(save)w.manual=safeTitle(input.value);
+    const title=safeTitle(input.value);
+    if(save && workspace && title!==w.manual)enqueue(()=>change({action:'rename',id:w.stableId,title}));
+    else if(save)w.manual=title;
     input.remove();w.tab.hidden=false;paintNames();
   }
   function editName(w){
@@ -539,7 +542,24 @@ function createOwnerTerminal(session){
     w.frame.focus({preventScroll:true});
     w.frame.contentWindow?.postMessage({type:'nexus-terminal-focus'},w.origin);
   }
+  function focusSelection(target,enter){
+    const from=document.activeElement,until=performance.now()+800;
+    function focusVisible(){
+      if(!unlocked() || panel.hidden || selected!==target || document.activeElement!==from)return;
+      const control=target?.tab || plus;
+      if(getComputedStyle(control).visibility!=='visible'){
+        if(performance.now()<until)requestAnimationFrame(focusVisible);
+        return;
+      }
+      control.focus({preventScroll:true});
+      if(enter)enterWindow(target);
+    }
+    focusVisible();
+  }
   async function closeWindow(window){
+    if(workspace && window){
+      return enqueue(async()=>{if(await change({action:'close',id:window.stableId}))(selected?.tab || plus).focus({preventScroll:true});});
+    }
     if(!window || window.closing)return;
     if(!windows.includes(window))return;
     window.closing=true;
@@ -560,12 +580,11 @@ function createOwnerTerminal(session){
     selectWindow(selected===window?windows[Math.min(i,windows.length-1)]:selected,true);
     sync();
   }
-  function createWindow(focus=false,purpose=null){
+  function createWindow(focus=false,purpose=null,stableId=null,initialState){
     if(windows.length>=6 || !unlocked())return;
     const seq=++number;
     const tab=button(tabs,'',()=>{
-      selectWindow(window,true);
-      enterWindow(window);
+      visitWindow(window,true);
     });
     const glyph=add(tab,'span','❯_');glyph.setAttribute('aria-hidden','true');
     const marker=add(tab,'span',String(seq));marker.id='nx-term-number-'+seq;
@@ -579,17 +598,18 @@ function createOwnerTerminal(session){
     const status=add(view,'p');status.setAttribute('role','status');
     const retry=button(view,'Obnoviť stav',()=>prepare(window));
     retry.hidden=true;
-    const window={tab,view,status,retry,purpose,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
-    windows.push(window);selectWindow(window,focus);
+    const window={tab,view,status,retry,purpose,stableId,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
+    windows.push(window);if(!stableId)selectWindow(window,focus);
     if(focus)enterWindow(window);
     tab.onkeydown=event=>{
       const i=windows.indexOf(window),n=windows.length;
       const next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
-      if(next!==undefined){event.preventDefault();selectWindow(windows[next],true);}
+      if(next!==undefined){event.preventDefault();visitWindow(windows[next],false);}
       if(event.key==='F2'){event.preventDefault();editName(window);}
       if(event.key==='Delete'){event.preventDefault();closeWindow(window);}
     };
-    prepare(window);
+    if(!stableId)prepare(window,initialState);
+    return window;
   }
   function sendTheme(window){
     if(!window.frame || !window.origin)return;
@@ -602,7 +622,7 @@ function createOwnerTerminal(session){
   }
   const themes=new MutationObserver(()=>windows.forEach(sendTheme));
   themes.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
-  async function prepare(window){
+  async function prepare(window,initialState){
     if(!window || window.frame || window.pending || !unlocked())return;
     window.pending=true;
     const live=()=>valid() && windows.includes(window);
@@ -610,7 +630,7 @@ function createOwnerTerminal(session){
     window.retry.setAttribute('aria-disabled','true');
     status.textContent='Načítava sa…';
     try{
-      const state=await request('/terminal/status');
+      const state=initialState || await request('/terminal/status');
       if(!live() || !unlocked())return;
       noteRoute(state);
       if(state.available!==true){
@@ -626,13 +646,12 @@ function createOwnerTerminal(session){
          location.protocol!=='https:' || (terminal.port!==location.port && terminal.hostname!==location.hostname))throw Error('terminal origin');
       const result=await queueTerminal(()=>{
         if(!live() || !unlocked())return null;
-        issued=true;
-        return request('/terminal/open',window.purpose?{purpose:window.purpose}:{});
+        return request('/terminal/open',window.stableId?{workspace:window.stableId}:window.purpose?{purpose:window.purpose}:{});
       });
-      if(!result || !valid())return;
+      if(!result)return;
       if(typeof result.window!=='string' || !/^[0-9a-f]{16}$/.test(result.window))throw Error('terminal window');
       window.id=result.window;
-      if(!live()){revoke(window.id).catch(()=>{});return;}
+      if(!live() || !unlocked()){revoke(window.id).catch(()=>{});window.id=null;return;}
       if(result.entry!==terminal.origin+'/terminal/enter' || typeof result.proof!=='string' ||
          !/^[A-Za-z0-9_-]{43}$/.test(result.proof))throw Error('terminal entry');
       // Bind the ticket to this Nexus session: HMAC-SHA256 keyed with sha256(session key) over the
@@ -642,7 +661,7 @@ function createOwnerTerminal(session){
       const mac=await crypto.subtle.importKey('raw',digest,{name:'HMAC',hash:'SHA-256'},false,['sign']);
       const signed=new Uint8Array(await crypto.subtle.sign('HMAC',mac,text.encode(result.proof)));
       const bound=btoa(String.fromCharCode(...signed)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-      if(!live()){revoke(window.id).catch(()=>{});return;}
+      if(!live() || !unlocked()){revoke(window.id).catch(()=>{});window.id=null;return;}
       const frame=document.createElement('iframe');
       frame.name='nx-terminal-'+crypto.randomUUID();
       frame.title='Terminál Ubuntu';frame.referrerPolicy='no-referrer';
@@ -730,7 +749,113 @@ function createOwnerTerminal(session){
     trigger.setAttribute('aria-label','Terminál Ubuntu');trigger.title='Terminál Ubuntu';
     position();
   }
+  let workspace=null,initialized=false,initializing=null,actions=Promise.resolve();
+  const notice=add(toolbar,'span');notice.setAttribute('role','status');
+  function failed(){
+    if(!valid())return;
+    notice.textContent='Stav sa nepodarilo overiť';
+    trigger.title=notice.textContent;
+  }
+  function enqueue(action){
+    actions=actions.then(async()=>{
+      if(!initialized && !await initialize())return;
+      if(unlocked())await action();
+    }).catch(failed);
+    return actions;
+  }
+  function applyWorkspace(snapshot){
+    if(!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision<0 ||
+       typeof snapshot.visible!=='boolean' || !Array.isArray(snapshot.windows) || snapshot.windows.length>6 ||
+       snapshot.windows.some(w=>!w || !/^[0-9a-f]{32}$/.test(w.id) || typeof w.title!=='string' ||
+         (w.purpose!==null && w.purpose!=='claude_manager')) ||
+       new Set(snapshot.windows.map(w=>w.id)).size!==snapshot.windows.length ||
+       (snapshot.active!==null && !snapshot.windows.some(w=>w.id===snapshot.active)))throw Error('terminal workspace');
+    workspace=snapshot;
+    for(const w of [...windows]){
+      if(snapshot.windows.some(item=>item.id===w.stableId))continue;
+      if(editing?.w===w)finishName(false);
+      if(w.id)revoke(w.id).catch(()=>{});
+      windows.splice(windows.indexOf(w),1);w.tab.remove();w.view.remove();
+    }
+    for(const item of snapshot.windows){
+      const w=windows.find(w=>w.stableId===item.id) || createWindow(false,item.purpose,item.id);
+      if(w)w.manual=safeTitle(item.title);
+    }
+    const target=windows.find(w=>w.stableId===snapshot.active);
+    if(target!==selected)selectWindow(target);else paintNames();
+    plus.disabled=windows.length>=6;minus.disabled=rename.disabled=!target;
+    if(snapshot.visible && chat?.isConnected && !routeMissing){
+      if(panel.hidden)showPanel(null,false);
+      else if(target)prepare(target);
+    }else hide(false);
+  }
+  async function initialize(){
+    if(initialized)return true;
+    if(!unlocked())return false;
+    if(initializing)return initializing;
+    initializing=(async()=>{
+      try{
+        const state=await request('/terminal/status');
+        if(!unlocked())return false;
+        noteRoute(state);
+        if(Object.hasOwn(state,'workspace')){
+          applyWorkspace(state.workspace);
+          if(state.available && !workspace.revision && !windows.length){
+            const w=await addWindow(null);if(w)prepare(w,state);
+          }
+        }else createWindow(false,null,null,state);
+        initialized=true;return true;
+      }catch{failed();return false;}
+      finally{initializing=null;}
+    })();
+    return initializing;
+  }
+  async function change(action){
+    if(!unlocked())return false;
+    try{
+      const answer=await request('/terminal/workspace',{...action,revision:workspace.revision});
+      if(!unlocked())return false;
+      applyWorkspace(answer.workspace);notice.textContent='';return true;
+    }catch{
+      if(!unlocked())return false;
+      const state=await request('/terminal/status');
+      if(unlocked()){noteRoute(state);applyWorkspace(state.workspace);failed();}
+      return false;
+    }
+  }
+  async function choose(w,enter){
+    if(!w || !windows.includes(w))return;
+    if(workspace && workspace.active!==w.stableId && !await change({action:'select',id:w.stableId}))return;
+    if(workspace && !workspace.visible && !await change({action:'visibility',visible:true}))return;
+    selectWindow(w);prepare(w);focusSelection(w,enter);
+  }
+  function visitWindow(w,enter){return enqueue(()=>choose(w,enter));}
+  async function addWindow(purpose){
+    if(!workspace)return createWindow(true,purpose);
+    const id=crypto.randomUUID().replaceAll('-','');
+    if(!await change({action:'create',id,purpose}))return;
+    return windows.find(w=>w.stableId===id);
+  }
+  function visitNew(purpose){return enqueue(async()=>{const w=await addWindow(purpose);if(w)await choose(w,true);});}
+  function dismiss(){
+    if(workspace)return enqueue(async()=>{
+      if(await change({action:'visibility',visible:false}) && panel.hidden && chat?.isConnected){
+        (opener?.isConnected?opener:trigger).focus({preventScroll:true});
+        if(scrollBefore!==undefined)chat.closest('.nx-scroll').scrollTop=scrollBefore;
+      }
+    });
+    hide(true);
+  }
   function openManager(source){
+    if(!initialized || workspace){
+      enqueue(async()=>{
+        if(!workspace){openManager(source);return;}
+        if(!chat?.isConnected || routeMissing)return;
+        const w=windows.find(w=>w.purpose==='claude_manager') || await addWindow('claude_manager');
+        if(w){opener=source;await choose(w,true);}
+      });
+      return true;
+    }
     if(!chat?.isConnected || !unlocked() || routeMissing)return false;
     const existing=windows.find(window=>window.purpose==='claude_manager');
     if(!existing && windows.length>=6)return false;
@@ -740,17 +865,28 @@ function createOwnerTerminal(session){
     return true;
   }
   function open(source){
+    if(!initialized || workspace){
+      return enqueue(async()=>{
+        if(!workspace){showPanel(source,true);return;}
+        if(!chat?.isConnected || routeMissing)return;
+        opener=source;
+        const w=selected || windows[0] || await addWindow(null);
+        if(w)await choose(w,true);
+      });
+    }
+    showPanel(source,true);
+  }
+  function showPanel(source,focus){
     if(!chat?.isConnected || !unlocked() || routeMissing)return;
-    if(!panel.hidden){trigger.focus();return;}
-    opener=source || trigger;
+    if(!panel.hidden){if(focus)trigger.focus();return;}
+    opener=source || opener || trigger;
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
     panel.hidden=false;panel.inert=false;trigger.hidden=false;trigger.setAttribute('aria-expanded','true');
     position();
     if(panel.hidden)return;
     chat.inert=true;trigger.setAttribute('aria-label','Skryť terminál');trigger.title='Skryť terminál';
-    (selected?.tab || plus).focus({preventScroll:true});
+    if(focus)focusSelection(selected,true);
     if(selected)revealTab(selected.tab);
-    enterWindow(selected);
     prepare(selected);
   }
   const size=new ResizeObserver(position);
@@ -764,29 +900,29 @@ function createOwnerTerminal(session){
       if(!reopen)hide(false);
       if(chat)chat.inert=false;
       size.disconnect();chat=current;threadId=id;
-      if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));}
+      if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));
+        if(workspace?.visible && panel.hidden && !routeMissing)showPanel(null,false);}
     }
     trigger.hidden=!chat || routeMissing;
     position();
   }
-  trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)hide(true);});
+  trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)dismiss();});
   panel.addEventListener('keydown',event=>{
-    if(event.key==='Escape'){event.preventDefault();hide(true);}
+    if(event.key==='Escape'){event.preventDefault();dismiss();}
   });
   document.addEventListener('nexus:navigated',sync,events);
   document.addEventListener('scroll',position,{capture:true,signal:life.signal});
   window.addEventListener('resize',position,events);
   window.addEventListener('pagehide',event=>{
-    if(event.persisted){hide(false);return;}
-    // A discarded document cannot retain a PTY iframe. Other tabs may still be signed in.
-    ownerTerminal?.dispose(true);ownerTerminal=null;
+    endOwnerTerminal();
+    if(event.persisted)window.addEventListener('pageshow',()=>{
+      if(token===session)authorizedTerminal();
+    },{once:true});
   },events);
-  const lock=new MutationObserver(sync);
+  const lock=new MutationObserver(()=>{sync();if(unlocked() && !initialized)initialize();});
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(tabOnly=false){
+  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
-    if(tabOnly){
-      for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
-    }else if(issued)revoke().catch(()=>{});
+    for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
   }};
 }

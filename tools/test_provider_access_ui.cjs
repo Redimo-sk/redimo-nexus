@@ -521,7 +521,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }
     if(process.argv.includes('--terminal')){
       await firstStatus;
-      const hits=[],closed=[],opened=[];
+      const hits=[],closed=[],opened=[],openedIds=[];
       let id=0;
       let available=false,wrong=false;
       let chosen=terminalFixture.peer,reason='terminal_origin_unavailable';
@@ -537,7 +537,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(route.endsWith('/open') && holdOpen)await holdOpen;
         if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
         const proof=crypto.randomBytes(32).toString('base64url');
-        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);}
+        if(route.endsWith('/open')){openedIds.push((id+1).toString(16).padStart(16,'0'));opened.push(r.request().postDataJSON());terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);}
         await r.fulfill({json:route.endsWith('/status')?{available,reason,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
           {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
       });
@@ -562,7 +562,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const log=page.locator('.first-log');
       const scrolled=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       assert.equal(await panel.locator('iframe').count(),0);
-      assert.deepEqual(hits,['/terminal/status']);
+      // The drawer and the Claude onboarding notice each read status once.
+      assert(hits.length>=1 && hits.length<=2 && hits.every(path=>path==='/terminal/status'));
+      assert.equal(await panel.locator('[role=tab]').count(),1);
+      const startupReads=hits.length;
       await tab.focus();await tab.press('Enter');
       await panel.getByText(/Služba terminálu Cockpit/).waitFor();
       reason='unknown';
@@ -570,7 +573,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits,Array(3).fill('/terminal/status'));
+      assert.deepEqual(hits.slice(startupReads),Array(2).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){
@@ -692,6 +695,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(Math.round(afterScroll.x+afterScroll.width),width);
       if(height>580)assert.equal(afterScroll.y,tabBox.y);
       if(width===390)await tab.tap();else await tab.click();
+      await panel.waitFor({state:'visible'});
       await page.evaluate(()=>openItem(17));
       assert(await panel.isVisible());assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
       await page.evaluate(()=>list('chat'));
@@ -705,7 +709,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await fixture.evaluate(()=>window.qaSession),'same');
       assert((await fixture.evaluate(()=>window.qaTicks))>0);
       assert.equal(await page.evaluate(()=>sessionStorage.getItem('access')),access);
-      assert.deepEqual(hits,['/terminal/status','/terminal/open']);
+      assert.equal(hits.filter(path=>path==='/terminal/open').length,1);
+      assert.equal(hits.filter(path=>path==='/terminal/close').length,0);
+      assert.equal(await panel.locator('[role=tab]').count(),1);
       const addWindow=panel.getByRole('button',{name:'Nové okno terminálu'}), endWindow=panel.getByRole('button',{name:'Ukončiť vybrané okno terminálu'});
       await addWindow.click();
       const second=page.frameLocator('#nx-term-pane-2 iframe').getByRole('button');
@@ -792,11 +798,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await page.locator('.nx-scroll').evaluate(n=>n.scrollTop),scroll);
       const endBox=await endWindow.boundingBox();
       assert(endBox.x>=0 && endBox.x+endBox.width<=width);
+      const closeOffset=closed.length;
+      const remainingIds=openedIds.filter(id=>!closed.some(record=>record.window===id));
       revoked=true;await page.evaluate(()=>verifyRisk());
       await frame.waitFor({state:'detached'});
       await page.waitForTimeout(100);
-      assert.equal(hits.filter(h=>h.endsWith('/close')).length,3);
-      assert.deepEqual(closed.at(-1),{});
+      assert.equal(remainingIds.length,6);
+      for(let i=0;i<100 && closed.length-closeOffset<remainingIds.length;i++)await page.waitForTimeout(20);
+      assert.deepEqual(closed.slice(closeOffset).map(record=>record.window).sort(),remainingIds.sort());
       assert.deepEqual(terminalFixture.receipts.slice(before),Array(8).fill(true));
       assert.deepEqual(errors,[]);
       console.log(width,'terminal PASS',hits);

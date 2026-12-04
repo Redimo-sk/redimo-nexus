@@ -16,6 +16,8 @@ import secrets
 import select
 import socket
 import stat
+import sqlite3
+import terminal_workspace
 import threading
 import time
 
@@ -160,6 +162,8 @@ class Window:
         # The client address that requested the ticket: entry and every window request
         # must come from it (the ticket is never a bearer for another client).
         self.source=source
+        self.workspace_id=None
+        self.attach_personal=None
         self.program_claim=threading.Lock()
         self.id=secrets.token_hex(8)
         self.proof=sha(proof)
@@ -193,8 +197,9 @@ class Lease:
 
 
 class Terminal:
-    def __init__(self, authorized):
+    def __init__(self, authorized, workspace=None):
         self.authorized=authorized
+        self.workspace=terminal_workspace.WorkspaceStore() if workspace is None else workspace
         self.lock=threading.RLock()
         self.leases={}
         self.seed=secrets.token_bytes(32)
@@ -233,7 +238,7 @@ class Terminal:
                 self.discard(lease.owner)
             return active
 
-    def open(self,owner,purpose=None,uid=None,source=None):
+    def open(self,owner,purpose=None,uid=None,source=None,workspace_id=None):
         proof=secrets.token_urlsafe(32)
         with self.lock:
             now=time.monotonic()
@@ -252,6 +257,9 @@ class Terminal:
             if len(lease.windows)>=6 or sum(len(e.windows) for e in self.leases.values())>=16:
                 raise ValueError("terminal_capacity")
             w=Window(proof,time.monotonic(),purpose,source)
+            if workspace_id is not None:
+                w.workspace_id=workspace_id
+                w.attach_personal=lambda:self.workspace.attach(uid,workspace_id,purpose)
             lease.windows[w.id]=w
             return proof,w.id
 
@@ -298,6 +306,14 @@ class Terminal:
         return None
 
     def control(self,h):
+        try:
+            return self._control(h)
+        except terminal_workspace.WorkspaceError as err:
+            return h.respond(err.status,json.dumps({"error":err.code}).encode())
+        except (OSError,sqlite3.Error):
+            return h.respond(503,b'{"error":"terminal_service_unavailable"}')
+
+    def _control(self,h):
         path=h.path
         origin=getattr(h.server,"terminal_origin",None)
         available=bool(origin and installed())
@@ -305,11 +321,13 @@ class Terminal:
             value={"available":available}
             if available:
                 value["origin"]=origin
+                uid=h.owner_uid()
+                if type(uid) is int and uid>=1000 and self.workspace.available(uid):
+                    value["workspace"]=self.workspace.read(uid)
                 launcher=manager_launcher()
                 value["purposes"]=["claude_manager"] if launcher else []
                 if launcher:
                     import claude_manager
-                    uid=h.owner_uid()
                     if type(uid) is int and uid>0:
                         report=claude_manager.status(uid)
                         value["claude_personal"]={"login_state":report["login_state"],
@@ -317,35 +335,62 @@ class Terminal:
             else:
                 value["reason"]="terminal_origin_unavailable" if not origin else "cockpit_unavailable"
             return h.respond(200,json.dumps(value).encode())
-        if h.command!="POST" or path not in ("/terminal/open","/terminal/close"):
+        if h.command!="POST" or path not in ("/terminal/open","/terminal/close","/terminal/workspace"):
             return h.respond(404,b"{}")
         if (one(h.headers,"Origin")!="https://"+one(h.headers,"Host") or
                 h.headers.get_content_type()!="application/json" or "Transfer-Encoding" in h.headers):
             return h.respond(403,b"{}")
         size=one(h.headers,"Content-Length")
-        if not size.isdecimal() or not 1<=int(size)<=32:
+        limit=1536 if path=="/terminal/workspace" else 96
+        if not size.isascii() or not size.isdecimal() or len(size)>4 or not 1<=int(size)<=limit:
             return h.respond(400,b"{}")
         try:
             data=json.loads(h.rfile.read(int(size)))
-            purpose=data=={"purpose":"claude_manager"} and path=="/terminal/open"
-            if data!={} and not purpose and (path!="/terminal/close" or not isinstance(data,dict)
-                    or set(data)!={"window"} or not isinstance(data["window"],str)
-                    or not re.fullmatch(r"[a-f0-9]{16}",data["window"])):
-                raise ValueError()
-        except (ValueError,UnicodeError):
+        except (ValueError,UnicodeError,RecursionError):
+            return h.respond(400,b"{}")
+        if not isinstance(data,dict):
             return h.respond(400,b"{}")
         owner=sha(one(h.headers,"X-Nexus-Key"))
         if path=="/terminal/close":
+            if data and (set(data)!={"window"} or not isinstance(data["window"],str)
+                         or not re.fullmatch(r"[a-f0-9]{16}",data["window"])):
+                return h.respond(400,b"{}")
             self.discard(owner,data.get("window"))
             return h.respond(200,b"{}")
         if not available:
             return h.respond(503,b'{"error":"cockpit_unavailable"}')
-        try:
-            if purpose and not manager_launcher():
+        uid=h.owner_uid()
+        if path=="/terminal/workspace":
+            if not self.workspace.available(uid):
+                return h.respond(503,b'{"error":"terminal_service_unavailable"}')
+            if data.get("action")=="create" and data.get("purpose")=="claude_manager" and not manager_launcher():
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
-            uid=h.owner_uid()
-            proof,ident=self.open(owner,"claude_manager" if purpose else None,
-                                  uid if type(uid) is int and uid>=0 else None,h.client_address[0])
+            state=self.workspace.change(uid,data)
+            if data["action"]=="close":
+                with self.lock:
+                    for current in self.leases.values():
+                        if current.uid==uid:
+                            for key,w in list(current.windows.items()):
+                                if w.workspace_id==data["id"]:
+                                    self.discard(current.owner,key)
+            return h.respond(200,json.dumps({"workspace":state}).encode())
+        workspace_id=None
+        if set(data)=={"workspace"}:
+            workspace_id=data["workspace"]
+            if not self.workspace.available(uid):
+                return h.respond(503,b'{"error":"terminal_service_unavailable"}')
+            purpose=self.workspace.purpose(uid,workspace_id)
+        elif data=={"purpose":"claude_manager"}:
+            purpose="claude_manager"
+        elif not data:
+            purpose=None
+        else:
+            return h.respond(400,b"{}")
+        try:
+            if purpose=="claude_manager" and not manager_launcher():
+                return h.respond(503,b'{"error":"purpose_unavailable"}')
+            proof,ident=self.open(owner,purpose,uid if type(uid) is int and uid>=0 else None,
+                                  h.client_address[0],workspace_id)
         except ValueError:
             return h.respond(429,b"{}")
         return h.respond(200,json.dumps({"entry":origin+"/terminal/enter","proof":proof,"window":ident}).encode())
@@ -674,6 +719,8 @@ class Terminal:
                 with self.lock:
                     if w.stream is remote:
                         w.stream=None
+                        if w.workspace_id is not None:
+                            self.discard(lease.owner,w.id)
                 h.close_connection=True
 
 
@@ -721,17 +768,23 @@ class LocalControls:
                 raise ValueError("Unsupported terminal channel")
             if any(k in op for k in ("address","port","unix","user","host-key")):
                 raise ValueError("Alternative transport is unavailable")
-            if payload=="stream" and self.window and self.window.purpose is not None:
+            if payload=="stream" and self.window and (self.window.attach_personal or self.window.purpose is not None):
                 # Cockpit starts this exact program under its own PAM login. Ignore all
                 # client spawn options, notably argv, environ, directory and privilege.
-                program=manager_launcher() if self.window.purpose=="claude_manager" else None
                 channel=op.get("channel")
-                if not program or op.get("pty") is not True or not isinstance(channel,str) or not re.fullmatch(r"[a-zA-Z0-9:_.-]{1,120}",channel):
+                if op.get("pty") is not True or not isinstance(channel,str) or not re.fullmatch(r"[a-zA-Z0-9:_.-]{1,120}",channel):
                     raise ValueError("Unsupported application terminal")
+                if self.window.attach_personal:
+                    argv=self.window.attach_personal()
+                else:
+                    program=manager_launcher() if self.window.purpose=="claude_manager" else None
+                    if not program:
+                        raise ValueError("Unsupported application terminal")
+                    argv=["/usr/bin/bash",program,"open"]
                 if not self.window.program_claim.acquire(blocking=False):
                     raise ValueError("Application already launched in this window")
                 geometry=op.get("window")
-                op={"command":"open","channel":channel,"payload":"stream","spawn":["/usr/bin/bash",program,"open"],"pty":True,
+                op={"command":"open","channel":channel,"payload":"stream","spawn":argv,"pty":True,
                     "environ":["TERM=xterm-256color"]}
                 if isinstance(geometry,dict):
                     op["window"]={k:geometry.get(k) for k in ("cols","rows")}
@@ -770,7 +823,7 @@ def pump(h,remote,window,authorized,logout,initial):
             if sock is client:
                 try:
                     event=local.event(event)
-                except (ValueError,TypeError,RecursionError):
+                except (ValueError,TypeError,RecursionError,OSError,sqlite3.Error,terminal_workspace.WorkspaceError):
                     return False
                 if event is None:
                     continue
