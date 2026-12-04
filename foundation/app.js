@@ -54,7 +54,9 @@ async function request(path,data) {
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
   }
   if(response.status===503){
-    const closed=await response.clone().json().catch(()=>({}));
+    // A body of JSON null (or any non-object) still ends in the message about the database.
+    const body=await response.clone().json().catch(()=>null);
+    const closed=body && typeof body==='object'?body:{};
     if(closed.error==='schema_unverified' && closed.state!=='unavailable')
       throw Error('Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.');
     throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');

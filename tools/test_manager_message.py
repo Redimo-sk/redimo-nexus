@@ -19,14 +19,10 @@ def exercise(sock, thread, cid, ids):
     import manager_message
     from owner_setup import SetupConflict
     store = OwnerStore(sock)
-    # A fixture installed through the runner (NEXUS_QA_REGISTERED=1) must pass the schema gate. The plain
-    # readiness fixture applies its DDL without the runner, so the gate stays closed: this test covers the
-    # manager message logic, so it opens the gate for this store only, after checking that it is closed.
-    if os.environ.get("NEXUS_QA_REGISTERED") == "1":
-        assert store.schema_status()["state"] == "ok", store.schema_status()
-    else:
-        assert store.schema_status()["state"] != "ok"
-        store.require_schema = lambda: None
+    # The manager message operations run only on a database whose register the real runner wrote
+    # (test_agent_readiness.run(registered=True)); the schema gate is never replaced.
+    assert os.environ.get("NEXUS_QA_REGISTERED") == "1", "the manager message test needs a runner-installed database"
+    assert store.schema_status()["state"] == "ok", store.schema_status()
     calls = []
     entered, release = threading.Event(), threading.Event()
     def wire(prompt,mode,home,model,*,single_attempt):
@@ -73,6 +69,34 @@ def exercise(sock, thread, cid, ids):
             assert manager_message.handle(onboarding,send)==sent
         assert calls==["Public export 1","Public export 2","Public export 3"]
     print("PASS two reviewed replies to the same manager; timeout stays uncertain; replay adds zero calls; no source text or attachments exported.")
+
+
+def refused(sock, thread):
+    """A fixture without the runner's register: the schema gate stays closed and every operation is refused."""
+    from maria_owner import OwnerStore, SchemaNotVerified
+    import manager_message
+    store = OwnerStore(sock)
+    state = store.schema_status()["state"]
+    assert state != "ok", state
+    onboarding = SimpleNamespace(store=store,dispatch=SimpleNamespace(require=lambda *a:None),ready=lambda *args:True)
+    for action in ("team_targets","preview"):
+        try:
+            manager_message.handle(onboarding,dict(action=action,thread=thread,message=1))
+        except SchemaNotVerified:
+            continue
+        raise AssertionError("manager message %s passed the closed schema gate" % action)
+    try:
+        store.post_addressed({"action":"message","thread":thread,"request_id":"00000000-0000-4000-8000-000000000001",
+                              "body":"Synthetic refused message","recipients":["codex"]})
+    except SchemaNotVerified:
+        pass
+    else:
+        raise AssertionError("post_addressed passed the closed schema gate")
+    print("PASS without the runner's register (%s): manager message and addressed message refused by the schema gate." % state)
+
+
+def unregistered(local,sock,env,thread,cid):
+    subprocess.run(["runuser","-u","nobody","--",sys.executable,__file__,"--client-refused",str(sock),str(thread)],env=env,check=True)
 
 
 def seeded(local,sock,env,thread,cid):
@@ -125,6 +149,13 @@ if __name__=="__main__":
         except Exception as exc:
             if exc.__context__: print(type(exc.__context__).__name__,flush=True)
             raise
+    elif sys.argv[1]=="--client-refused":
+        refused(sys.argv[2],int(sys.argv[3]))
     else:
         import test_agent_readiness
-        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded)
+        # 1. On a database installed by the real runner: the manager message operations.
+        os.environ["NEXUS_QA_REGISTERED"]="1"
+        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded,registered=True)
+        # 2. On the plain fixture without a register: the same operations are refused.
+        del os.environ["NEXUS_QA_REGISTERED"]
+        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=unregistered)

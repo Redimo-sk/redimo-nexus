@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Pending candidate in a disposable MariaDB only. No account or network calls."""
+import os
 import subprocess
 import sys
 import uuid
@@ -152,4 +153,5 @@ if __name__ == "__main__":
         client(sys.argv[2],int(sys.argv[3]),sys.argv[4],int(sys.argv[5]),int(sys.argv[6]))
     else:
         import test_agent_readiness
-        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded)
+        os.environ["NEXUS_QA_REGISTERED"]="1"   # test_manager_message.seeded needs a runner-installed database
+        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded,registered=True)
