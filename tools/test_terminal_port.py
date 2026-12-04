@@ -224,7 +224,8 @@ class TerminalPort(unittest.TestCase):
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path),
                        patch.object(term.time, "monotonic", lambda: real_monotonic() + CLOCK[0]),
-                       patch.object(term, "owner_name", OWNER_NAMES.get, create=True)]
+                       patch.object(term, "owner_name", OWNER_NAMES.get, create=True),
+                       patch.object(term, "no_password_step", lambda name: NO_PASSWORD[0], create=True)]
         for p in cls.patches:
             p.start()
         lan.RUN = root / "run"
@@ -645,6 +646,38 @@ def wireguard_link(argv, **_kw):
     """Stand-in for `ip -j -d link show dev nxtest`: a native WireGuard link with index 1."""
     assert argv[:6] == ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev"] and argv[6] == "nxtest", argv
     return SimpleNamespace(stdout=json.dumps([{"ifindex": 1, "linkinfo": {"info_kind": "wireguard"}}]).encode())
+
+
+class NoPasswordStep(unittest.TestCase):
+    """K4: the proxy tries the form-free sign-in only when the node step covers exactly this owner."""
+    def test_private_stack_rule(self):
+        guard = "auth requisite pam_succeed_if.so quiet user = %s\n"
+        rule = "auth       sufficient   pam_succeed_if.so quiet_fail user = %s\n"
+        rest = "auth       substack     common-auth\n"
+        cases = [(guard % "qa" + rule % "qa" + rest, True),
+                 (guard % "qa" + rule.replace("quiet_fail", "quiet") % "qa" + rest, True),   # r1 of the step
+                 (guard % "qa" + rest, False), (guard % "qa" + rule % "qb" + rest, False),
+                 (guard % "qb" + rule % "qa" + rest, False), (rest + guard % "qa" + rule % "qa", False),
+                 (guard % "qa" + rule.replace("sufficient", "optional") % "qa", False), ("", False)]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "pam"
+            with patch.object(term, "PRIVATE_PAM", f):
+                self.assertFalse(term.no_password_step("qa"), "missing private stack")
+                for text, want in cases:
+                    f.write_text(text)
+                    self.assertEqual(term.no_password_step("qa"), want, text)
+
+    def test_owner_name_only_from_the_binding(self):
+        for uid in (None, 0, 999, "1000", True, 1000.0):
+            self.assertIsNone(term.owner_name(uid), uid)
+        account = lambda name: patch.object(term.pwd, "getpwuid", return_value=type("P", (), {"pw_name": name})())
+        with account("qa-x"):
+            self.assertEqual(term.owner_name(1500), "qa-x")
+        for bad in ("Bad Name", "a:b", "", "x" * 40):
+            with account(bad):
+                self.assertIsNone(term.owner_name(1500), bad)
+        with patch.object(term.pwd, "getpwuid", side_effect=KeyError(1500)):
+            self.assertIsNone(term.owner_name(1500))
 
 
 class TerminalVpn(unittest.TestCase):
