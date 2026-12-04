@@ -218,7 +218,7 @@ def scenario(raw_local, socket, env, private, codex):
 
     def foreign_auth():
         local("root", f"CREATE USER '{SEAT}'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password "
-                      "USING PASSWORD(UUID())")
+                      "USING '*" + "0" * 40 + "'")   # a hash no password matches
         rc, doc = grant(SEAT)
         assert rc == 1 and doc.get("refused") == "login_not_owned_by_seat", doc
         assert scalar(f"SELECT COUNT(*) FROM mcp_terminal_account WHERE connection_id='{cid}'") == "0"
