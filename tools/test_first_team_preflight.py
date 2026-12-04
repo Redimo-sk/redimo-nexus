@@ -28,8 +28,23 @@ class TeamPreflight(unittest.TestCase):
         gate = patch("agent_readiness.manager_gate",side_effect=lambda cur,thread,provider,*rest:self.rows[provider])
         self.addCleanup(gate.stop)
         gate.start()
+        # Claude takes part only through its personal manager terminal (units 0050-0052). The store resolves
+        # that scope per thread (owner_first_terminal_scope); here a terminal is attached for the thread.
+        self.service.store.terminal_address = Mock(return_value=("claude-terminal-current", None))
 
     def test_all_ready_does_not_authorize_individual_provider(self):
+        result = self.service.first_assignment(self.cursor,1)
+        self.service.store.terminal_address.assert_called_with(self.cursor,1)
+        # An attached terminal makes Claude addressable for a local draft, never eligible for a dispatch.
+        self.assertEqual([(m["provider"],m["state"],m["eligible"],m["addressable"]) for m in result["members"]],
+                         [("codex","ready",True,True),("claude","unknown",False,True),("grok","ready",True,True)])
+        self.assertEqual(result["missing"], ["claude"])
+        self.assertEqual(result["state"], "waiting_for_managers")
+        self.assertFalse(result["coordinated"])
+        with self.assertRaisesRegex(SetupConflict, "first_assignment_managers_unavailable"):
+            self.service.require_individual(self.cursor,1,"codex")
+        # Without Claude every member is ready, and the team still does not authorize one of them.
+        self.config.update(managers_target=2,manager_providers=json.dumps(["codex","grok"]))
         result = self.service.first_assignment(self.cursor,1)
         self.assertEqual(result["state"], "coordination_unavailable")
         self.assertEqual(result["missing"], [])
@@ -39,10 +54,12 @@ class TeamPreflight(unittest.TestCase):
 
     def test_changed_generation_and_unknown_observation(self):
         self.rows["codex"]["connection_id"] = "previous"
-        self.rows["claude"].update(dispatchable=False,reasons=["not_measured"],measured_at=None,authenticated=False)
         self.rows["grok"].update(dispatchable=False,reasons=["offline"],authenticated=False,availability="offline")
+        self.service.store.terminal_address.return_value = (None, "terminal_project_session_required")
         result = self.service.first_assignment(self.cursor,1)
-        self.assertEqual([m["state"] for m in result["members"]], ["unbound","unknown","disconnected"])
+        self.assertEqual([m["state"] for m in result["members"]], ["unbound","unbound","disconnected"])
+        self.assertEqual([m["addressable"] for m in result["members"]], [False,False,False])
+        self.assertEqual(result["members"][1]["address_reason"], "terminal_project_session_required")
         self.assertEqual(result["missing"], self.providers)
         with self.assertRaisesRegex(SetupConflict, "first_assignment_managers_unavailable"):
             self.service.require_individual(self.cursor,1,"codex")
