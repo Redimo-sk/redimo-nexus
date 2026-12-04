@@ -78,8 +78,11 @@ CREATE OR REPLACE PROCEDURE audit_chain_insert(p_at DATETIME(3), p_origin VARCHA
 BEGIN
   DECLARE v_prev CHAR(64);
   DECLARE v_hash CHAR(64);
-  -- the chain tail itself is the truth (an older direct writer cannot desync it)
-  SELECT COALESCE((SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1), REPEAT('0', 64)) INTO v_prev;
+  -- the chain tail itself is the truth (an older direct writer cannot desync it). A locking read returns the latest
+  -- committed tail also inside a caller's REPEATABLE READ transaction whose snapshot predates other appends.
+  SET v_prev = NULL;
+  SELECT hash INTO v_prev FROM audit_log ORDER BY id DESC LIMIT 1 FOR UPDATE;
+  SET v_prev = COALESCE(v_prev, REPEAT('0', 64));
   SET v_hash = audit_row_hash(v_prev, p_at, p_origin, p_actor, p_identity, p_action, p_object_type, p_object_id,
                               p_request, p_result, p_detail);
   INSERT INTO audit_log (occurred_at, origin, actor_ref, identity_id, action, object_type, object_id, request_id, result,
@@ -92,8 +95,10 @@ BEGIN
   END IF;
   UPDATE audit_head SET last_id = p_id, last_hash = v_hash WHERE singleton = 1;
 END//
--- Internal: seals committed pending rows in id order. The caller holds the audit_head row lock. Pending rows are read
--- without locking and marked by primary key, so a writer inserting a new pending row never waits on the sealer.
+-- Internal: seals committed pending rows in id order. The caller holds the audit_head row lock. Pending rows are taken
+-- with a locking read that skips rows still locked by their writer (uncommitted): it sees the current state also from
+-- a caller's REPEATABLE READ snapshot (a row another transaction sealed is never sealed twice), and a writer inserting
+-- a new pending row never waits on the sealer.
 CREATE OR REPLACE PROCEDURE audit_seal_locked(OUT p_sealed BIGINT UNSIGNED)
   MODIFIES SQL DATA SQL SECURITY DEFINER
 BEGIN
@@ -107,11 +112,11 @@ BEGIN
   DECLARE v_detail LONGTEXT CHARSET utf8mb4;
   SET p_sealed = 0;
   seal: LOOP
-    SET v_id = (SELECT MIN(id) FROM audit_pending WHERE audit_id IS NULL);
+    SET v_id = NULL;
+    SELECT id, occurred_at, origin, actor_ref, action, object_type, object_id, request_id, detail_json
+      INTO v_id, v_at, v_origin, v_actor, v_action, v_object_type, v_object_id, v_request, v_detail
+      FROM audit_pending WHERE audit_id IS NULL ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED;
     IF v_id IS NULL THEN LEAVE seal; END IF;
-    SELECT occurred_at, origin, actor_ref, action, object_type, object_id, request_id, detail_json
-      INTO v_at, v_origin, v_actor, v_action, v_object_type, v_object_id, v_request, v_detail
-      FROM audit_pending WHERE id = v_id;
     CALL audit_chain_insert(v_at, v_origin, v_actor, NULL, v_action, v_object_type, v_object_id, v_request, 'ok',
                             v_detail, NULL, v_audit);
     UPDATE audit_pending SET audit_id = v_audit WHERE id = v_id;

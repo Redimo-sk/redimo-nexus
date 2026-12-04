@@ -266,5 +266,114 @@ q "DELETE FROM data_class WHERE table_name = 'probe_later'"
 q "DROP TABLE probe_later"
 [[ $(q "SELECT CONCAT(class, ' ', retention_profile) FROM data_class WHERE table_name='audit_log_ip' AND column_name='client_ip'") = "T3 ip_14d" ]] && ok "client_ip is personal data with the 14-day profile" || bad "client_ip class"
 [[ $(q "SELECT class FROM data_class WHERE table_name='identity' AND column_name='secret_ref'") = T4 ]] && ok "secret_ref is class T4 (vault reference only)" || bad "secret_ref class"
+# R7 round 1, findings 5, 6 and 8 on a fresh installation (the cross-check above tampers a chain row on purpose)
+start_db audit_r7 || exit 1; SD=$SOCK
+(cd "$NEW" && sh ./init-owner-db.sh "$SD" nexus-console >/dev/null) || bad "install for the R7 audit checks"
+q "CALL audit_append('core','fixture-r7',NULL,'probe.r7.first','fixture','0',NULL,'ok',NULL,NULL)"
+# R7 round 1, finding 8: the actor who acknowledges a gap is personal data (T3), not the T1 of its table.
+[[ $(q "SELECT class FROM data_class WHERE table_name='audit_gap' AND column_name='acknowledged_by'") = T3 ]] && ok "audit_gap.acknowledged_by is class T3" || bad "acknowledged_by class: $(q "SELECT class FROM data_class WHERE table_name='audit_gap' AND column_name='acknowledged_by'")"
+# R7 round 1, finding 5: a caller's REPEATABLE READ transaction whose snapshot predates other appends and sealing.
+out=$(python3 -I - "$SD" <<'PY' 2>&1
+import sys
+sys.path.insert(0, "/usr/lib/python3/dist-packages")
+import pymysql
+sock = sys.argv[1]
+a = pymysql.connect(unix_socket=sock, user="root", database="nexus", autocommit=False)
+b = pymysql.connect(unix_socket=sock, user="root", database="nexus", autocommit=True)
+ca, cb = a.cursor(), b.cursor()
+ca.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+ca.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT")
+ca.execute("SELECT COUNT(*) FROM audit_log"); ca.fetchall()
+ca.execute("SELECT COUNT(*) FROM audit_pending WHERE audit_id IS NULL"); ca.fetchall()
+# another session: an audited owner write (pending row), sealed, and a direct append, all committed
+cb.execute("SET @nexus_actor='fixture-rr', @nexus_origin='console', @nexus_request_id='req-rr'")
+cb.execute("UPDATE owner_thread SET title='rr probe' WHERE thread_key='first'")
+cb.execute("CALL audit_seal()"); cb.fetchall()
+cb.execute("CALL audit_append('core','fixture-rr',NULL,'probe.rr.other','fixture','1',NULL,'ok',NULL,NULL)")
+# the old snapshot appends: tail and pending rows must come from the current state
+ca.execute("CALL audit_append('core','fixture-rr',NULL,'probe.rr.snapshot','fixture','2',NULL,'ok',NULL,NULL)")
+a.commit()
+cb.execute("SELECT COUNT(*) FROM audit_log WHERE request_id='req-rr'"); sealed = cb.fetchone()[0]
+cb.execute("CALL audit_verify()"); v = cb.fetchone()
+print("sealed_once=%s chain_ok=%s head_ok=%s" % (sealed == 1, v[1] == 1, v[4] == 1))
+if v[1] != 1:   # diagnostics only: the rows around the first bad one (no values, only ids and codes)
+    cb.nextset()
+    cb.execute("SELECT id, action, origin, request_id, prev_hash = LAG(hash) OVER (ORDER BY id), hash = audit_row_hash("
+               "prev_hash, occurred_at, origin, actor_ref, identity_id, action, object_type, object_id, request_id, "
+               "result, detail_json) FROM audit_log ORDER BY id")
+    for row in cb.fetchall():
+        print("row", *row)
+PY
+)
+[[ $out = "sealed_once=True chain_ok=True head_ok=True" ]] && ok "an append from an older REPEATABLE READ snapshot uses the current tail and seals nothing twice" || bad "append from an old snapshot: $out"
+# R7 round 1, finding 6: rows removed from the end of the chain leave a verifiable prefix; audit_head names the end.
+i3=$(q "CALL audit_verify_incremental()")
+[[ $(cut -f3 <<<"$i3") = 1 ]] || bad "incremental before the tail removal: $i3"
+cut_from=$(q "SELECT MAX(id) FROM audit_log")
+q "CALL audit_append('core','fixture-tail',NULL,'probe.tail.1','fixture','3',NULL,'ok',NULL,NULL); CALL audit_append('core','fixture-tail',NULL,'probe.tail.2','fixture','4',NULL,'ok',NULL,NULL)"
+q "DELETE FROM audit_log WHERE id > $cut_from"
+i4=$(q "CALL audit_verify_incremental()")
+[[ $(cut -f3 <<<"$i4") = 0 && $(cut -f4 <<<"$i4") = $((cut_from + 1)) ]] && ok "incremental verification refuses a chain whose end was removed (verified end short of audit_head)" || bad "incremental after removing the tail: $i4"
+# R7 round 1, finding 7: CREATE TABLE IF NOT EXISTS over a table of an earlier unit does not make it new.
+out=$(python3 -I -B - "$NEW" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import nexus_migrate as nm
+first = "CREATE TABLE IF NOT EXISTS probe_t (id INT PRIMARY KEY) ENGINE=InnoDB;"
+trig = ("CREATE OR REPLACE TRIGGER probe_t_guard BEFORE UPDATE ON probe_t FOR EACH ROW "
+        "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='probe_refused';")
+again = "DELIMITER //\n" + first.replace(";", "//") + "\n" + trig.replace(";", "//") + "\nDELIMITER ;\n"
+unit = {"id": "0099", "file": "probe.sql", "kind": "expand", "sha256": "0" * 64, "rollback": "probe"}
+earlier = nm.created_tables(first)
+later = nm.lint_unit(unit, again, frozenset(earlier))        # the table exists: a blocking trigger needs a contract
+fresh = nm.lint_unit(unit, again, frozenset())               # the unit creates it first: additive
+contract = nm.lint_unit(dict(unit, kind="contract", requires_fenced_upgrade=True), again, frozenset(earlier))
+print("existing=%s new=%s contract=%s" % ("blocking trigger" in later, "blocking trigger" in fresh, "blocking trigger" in contract))
+PY
+)
+[[ $out = "existing=True new=False contract=False" ]] && ok "a blocking trigger on a table an earlier unit created needs a fenced contract, also with IF NOT EXISTS" || bad "linter and IF NOT EXISTS: $out"
+# R7 round 1, finding 4: a failed lock unlocks what was locked; the record is durable and bound to the instance.
+out=$(python3 -I -B - "$NEW" <<'PY' 2>&1
+import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import nexus_migrate as nm
+nm.FENCE_DIR = tempfile.mkdtemp()
+class DB:
+    def __init__(self, datadir, fail_on=None):
+        self.datadir, self.fail_on, self.locked, self.calls = datadir, fail_on, set(), []
+    def rows(self, sql):
+        if sql.startswith("SELECT @@datadir"):
+            return [[self.datadir, "1", "0"]]
+        if "global_priv" in sql:
+            return [[u, "localhost", "true" if u in self.locked else "false"] for u in ("svc-a", "svc-b", "svc-c")]
+        return []
+    def value(self, sql):
+        return "OFF"
+    def run(self, sql):
+        self.calls.append(sql)
+        user = sql.split("'")[1]
+        if sql.endswith("ACCOUNT LOCK"):
+            if user == self.fail_on:
+                raise nm.Refused("ALTER USER failed")
+            self.locked.add(user)
+        else:
+            self.locked.discard(user)
+db = DB("/var/lib/mysql-a", fail_on="svc-b")
+try:
+    nm.fence(db); raise SystemExit("fence did not fail")
+except nm.Refused:
+    pass
+rolled_back = not db.locked and not os.listdir(nm.FENCE_DIR)
+a, b = DB("/var/lib/mysql-a"), DB("/var/lib/mysql-b")
+nm.fence(a)
+path_a, _ = nm.fence_path(a)
+durable = path_a.is_file() and not str(path_a).startswith("/run/") and json.load(open(path_a))["instance"]["datadir"] == "/var/lib/mysql-a"
+per_instance = nm.unfence(b) == [] and a.locked == {"svc-a", "svc-b", "svc-c"}
+again = DB("/var/lib/mysql-a"); again.locked = set(a.locked)          # a new process after a crash or reboot
+unlocked = len(nm.unfence(again)) == 3 and not again.locked and not path_a.exists()
+print("rolled_back=%s durable=%s per_instance=%s unlocked=%s" % (rolled_back, durable, per_instance, unlocked))
+PY
+)
+[[ $out = "rolled_back=True durable=True per_instance=True unlocked=True" ]] && ok "fence: a failed ALTER USER unlocks the accounts already locked; the record is durable, per instance, and unfence works after a restart" || bad "fence record: $out"
 [ "$fail" = 0 ] && echo "RESULT SCHEMA MIGRATIONS PASS" || echo "RESULT SCHEMA MIGRATIONS FAIL"
 exit "$fail"

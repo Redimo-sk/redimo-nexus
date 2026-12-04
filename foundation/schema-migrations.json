@@ -274,7 +274,7 @@
    "id": "0036",
    "file": "audit-chain.sql",
    "kind": "expand",
-   "sha256": "a0f249316d8e812aa7ef058fb80792e54387278ce21050de4e52ea1c39d1b4bc",
+   "sha256": "679fa6645fa5a16023e50f4a7f7cd42c4229351a37a6b3ef7b1a674d90d4c59d",
    "rollback": "an older release never calls audit_append or audit_seal and ignores the new audit tables; the new unique key on prev_hash only refuses a forked chain",
    "rerunnable": true
   },
@@ -304,7 +304,7 @@
    "id": "0039",
    "file": "data-class.sql",
    "kind": "expand",
-   "sha256": "6ce4c541fc8c0146cde359fd65329065aec185afa4dcbc233166c54420370f9f",
+   "sha256": "de332a87cea4ab936c219c198414f39be0de2a620de16b3fc71bea1f249682eb",
    "rollback": "an older release ignores data_class rows; nothing reads them at run time",
    "rerunnable": true,
    "allow": [
@@ -318,7 +318,7 @@
    "id": "0040",
    "file": "audit-maintenance.sql",
    "kind": "expand",
-   "sha256": "4054b6d13b52b23cb3858233e21e434e592eff38a29842b28ea3aa1af05c0ba3",
+   "sha256": "e26b7d03246465ce4876a61528997b0287d2486fd2216c3758c1efb9f0fe3f7f",
    "rollback": "an older release ignores audit_checkpoint, audit_health and the maintenance procedures",
    "rerunnable": true
   },

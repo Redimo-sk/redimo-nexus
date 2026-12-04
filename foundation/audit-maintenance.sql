@@ -41,6 +41,8 @@ BEGIN
   DECLARE c_request VARCHAR(64);
   DECLARE c_detail LONGTEXT CHARSET utf8mb4;
   DECLARE c_prev, c_hash CHAR(64);
+  DECLARE v_head_id BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_head_hash CHAR(64) DEFAULT NULL;
   DECLARE cur CURSOR FOR SELECT id, occurred_at, origin, actor_ref, identity_id, action, object_type, object_id, request_id,
     result, detail_json, prev_hash, hash FROM audit_log WHERE id > v_from ORDER BY id;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done = 1;
@@ -63,6 +65,13 @@ BEGIN
     SET v_expect = c_hash, v_last = c_id;
   END LOOP;
   CLOSE cur;
+  -- the verified end must reach audit_head: rows removed from the end of the chain leave a contiguous prefix that
+  -- verifies, but the head still names the removed last row (an older direct writer may only add rows past the head)
+  SELECT h.last_id, h.last_hash INTO v_head_id, v_head_hash FROM audit_head h WHERE h.singleton = 1;
+  IF v_bad IS NULL AND v_head_id IS NOT NULL AND (v_last < v_head_id OR NOT EXISTS (
+      SELECT 1 FROM audit_log a WHERE a.id = v_head_id AND a.hash = v_head_hash)) THEN
+    SET v_bad = IF(v_last < v_head_id, v_last + 1, v_head_id);
+  END IF;
   IF v_bad IS NULL AND v_last > v_from THEN
     INSERT INTO audit_checkpoint (verified_to_id, verified_hash, rows_checked, verified_at)
       VALUES (v_last, v_expect, v_rows, UTC_TIMESTAMP(3));
