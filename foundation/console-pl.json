@@ -575,7 +575,7 @@
   "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "W Windows otwórz Open-ClaudeCode.vbs z rozpakowanego, zweryfikowanego pakietu. W Linuksie lub macOS zaloguj się na serwer przez SSH i wykonaj podane polecenie. W Claude Code wybierz konto Pro lub Max. W przypadku Team lub Enterprise przyjmij zaproszenie organizacji i użyj SSO, jeśli jest wymagane. Wprowadź zadanie w terminalu. Jeśli dostępne jest sterowanie zdalne, wpisz /remote-control w sesji i pozostaw terminal otwarty. Po zakończeniu profil tymczasowy zostanie usunięty.",
   "Terminál Ubuntu": "Terminal Ubuntu",
   "Otvoriť terminál Ubuntu": "Otwórz terminal Ubuntu",
-  "Terminál ešte nemá nastavenú vlastnú HTTPS adresu. Po jej nastavení obnov stav.": "Terminal nie ma jeszcze własnego adresu HTTPS. Po jego skonfigurowaniu odśwież stan.",
+  "Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.": "Terminala nie można jeszcze otworzyć przez to połączenie; pozostałe części konsoli działają dalej.",
   "Služba terminálu Cockpit na serveri nie je pripravená. Po jej sprevádzkovaní obnov stav.": "Usługa terminala Cockpit na serwerze nie jest gotowa. Odśwież stan po jej uruchomieniu.",
   "Terminál nie je dostupný. Obnov stav a skús znova.": "Terminal jest niedostępny. Odśwież stan i spróbuj ponownie.",
   "Použiť účet pre manažéra": "Użyj konta dla menedżera",

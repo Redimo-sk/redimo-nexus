@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 function terminalUnavailableText(reason) {
-  if(reason==='terminal_origin_unavailable')return 'Terminál ešte nemá nastavenú vlastnú HTTPS adresu. Po jej nastavení obnov stav.';
+  if(reason==='terminal_origin_unavailable')return 'Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.';
   if(reason==='cockpit_unavailable')return 'Služba terminálu Cockpit na serveri nie je pripravená. Po jej sprevádzkovaní obnov stav.';
   return 'Terminál nie je dostupný. Obnov stav a skús znova.';
 }
@@ -308,7 +308,7 @@ function renderFirstChat(item, heading, detail) {
       if(!account){
         const node=add(parent,'div');
         const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
-          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),connectionState:()=>wizard.reload(true),
+          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),terminalRouteMissing:()=>ownerTerminal?.routeMissing()===true,connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
@@ -392,7 +392,8 @@ function createOwnerTerminal(session){
   const minus=icon(toolbar,'×','Ukončiť vybrané okno terminálu',()=>closeWindow(selected));
   const life=new AbortController();
   const events={signal:life.signal};
-  let chat,threadId,opener,editing,scrollBefore,selected,number=0,issued=false;
+  // Without a terminal route (no terminal origin on this connection) nothing offers the terminal.
+  let chat,threadId,opener,editing,scrollBefore,selected,number=0,issued=false,routeMissing=false;
   const windows=[];
   const valid=()=>!life.signal.aborted && token===session;
   const unlocked=()=>valid() && !host.hasAttribute('data-risk-pending');
@@ -531,8 +532,10 @@ function createOwnerTerminal(session){
     try{
       const state=await request('/terminal/status');
       if(!live() || !unlocked())return;
+      routeMissing=state.available!==true && state.reason==='terminal_origin_unavailable';
       if(state.available!==true){
         status.textContent=terminalUnavailableText(state.reason);
+        if(routeMissing)hide(false);
         window.retry.hidden=false;
         return;
       }
@@ -611,7 +614,7 @@ function createOwnerTerminal(session){
   }
   function hide(restore){
     finishName(false);
-    trigger.hidden=!chat?.isConnected || !unlocked();
+    trigger.hidden=!chat?.isConnected || !unlocked() || routeMissing;
     trigger.style.removeProperty('left');trigger.style.removeProperty('top');
     if(!panel.hidden){
       panel.hidden=true;panel.inert=true;
@@ -626,7 +629,7 @@ function createOwnerTerminal(session){
     position();
   }
   function openManager(source){
-    if(!chat?.isConnected || !unlocked())return false;
+    if(!chat?.isConnected || !unlocked() || routeMissing)return false;
     const existing=windows.find(window=>window.purpose==='claude_manager');
     if(!existing && windows.length>=6)return false;
     if(existing)selectWindow(existing,true);else createWindow(true,'claude_manager');
@@ -634,7 +637,7 @@ function createOwnerTerminal(session){
     return true;
   }
   function open(source){
-    if(!chat?.isConnected || !unlocked())return;
+    if(!chat?.isConnected || !unlocked() || routeMissing)return;
     if(!panel.hidden){trigger.focus();return;}
     opener=source || trigger;
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
@@ -659,7 +662,7 @@ function createOwnerTerminal(session){
       size.disconnect();chat=current;threadId=id;
       if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));}
     }
-    trigger.hidden=!chat;
+    trigger.hidden=!chat || routeMissing;
     position();
   }
   trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)hide(true);});
@@ -676,7 +679,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(sync);
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,dispose(tabOnly=false){
+  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,routeMissing:()=>routeMissing,dispose(tabOnly=false){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     if(tabOnly){
       for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});

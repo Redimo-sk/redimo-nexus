@@ -575,7 +575,7 @@
   "Vo Windows otvor Open-ClaudeCode.vbs z rozbaleného overeného balíka. V Linuxe alebo macOS sa cez SSH prihlás na server a spusti uvedený príkaz. V Claude Code vyber svoj účet Pro alebo Max. Pre Team alebo Enterprise prijmi pozvanie organizácie a použi SSO, ak ho vyžaduje. Úlohu zadaj v termináli. Ak máš povolený vzdialený prístup, v otvorenej relácii zadaj /remote-control a nechaj terminál otvorený. Ukončením sa dočasný profil odstráni.": "في Windows، افتح Open-ClaudeCode.vbs من الحزمة بعد التحقق منها وفك ضغطها. في Linux أو macOS، ادخل إلى الخادم عبر SSH وشغّل الأمر الموضح. في Claude Code اختر حساب Pro أو Max. عند استخدام Team أو Enterprise اقبل دعوة مؤسستك واستخدم SSO إذا كان مطلوبًا. أدخل المهمة في الطرفية. إذا كان التحكم عن بُعد مفعّلًا فأدخل /remote-control في الجلسة الحالية واترك الطرفية مفتوحة. يُحذف الملف الشخصي المؤقت عند الخروج.",
   "Terminál Ubuntu": "طرفية Ubuntu",
   "Otvoriť terminál Ubuntu": "فتح طرفية Ubuntu",
-  "Terminál ešte nemá nastavenú vlastnú HTTPS adresu. Po jej nastavení obnov stav.": "لم يُضبط عنوان HTTPS خاص بالطرفية بعد. حدِّث الحالة بعد ضبطه.",
+  "Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.": "لا يمكن فتح الطرفية عبر هذا الاتصال بعد، وتستمر بقية أجزاء وحدة التحكم في العمل.",
   "Služba terminálu Cockpit na serveri nie je pripravená. Po jej sprevádzkovaní obnov stav.": "خدمة الطرفية Cockpit على الخادم غير جاهزة. حدِّث الحالة بعد تشغيلها.",
   "Terminál nie je dostupný. Obnov stav a skús znova.": "الطرفية غير متاحة. حدِّث الحالة وأعد المحاولة.",
   "Použiť účet pre manažéra": "استخدام الحساب للمدير",
