@@ -1,0 +1,53 @@
+rd-header-search {
+  position: relative;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+rd-header-search [data-rd-search-panel] {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+}
+rd-header-search[data-rd-search-ready] [data-rd-search-panel] {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 0;
+  box-sizing: border-box;
+  inline-size: min(21rem, calc(100vw - 1rem));
+  padding: .65rem;
+  border: 1px solid var(--edge, currentColor);
+  border-radius: .6rem;
+  color: var(--ink, CanvasText);
+  background: var(--rd-surface, var(--sheet, Canvas));
+}
+rd-header-search input[type="search"] {
+  box-sizing: border-box;
+  inline-size: min(100%, 22rem);
+  min-inline-size: 0;
+  font: inherit;
+}
+rd-header-search button[aria-controls] {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: inherit;
+  background: var(--rd-lens-compact, none) center / 100% 100% no-repeat;
+  cursor: pointer;
+}
+rd-header-search :is(button,input):focus-visible {
+  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, currentColor));
+  outline-offset: 2px;
+}
+rd-header-search [hidden] { display: none; }
+@media (forced-colors: active) {
+  rd-header-search button[aria-controls] { background: ButtonFace; color: ButtonText; }
+  rd-header-search :is(button,input):focus-visible { outline-color: Highlight; }
+}

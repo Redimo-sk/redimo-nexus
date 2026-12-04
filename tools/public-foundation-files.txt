@@ -348,3 +348,6 @@ vlakna-pokracovanie-svetle.webp a87dae81ced04911441b2f58e389bde37bd03193a49721df
 vlakna-pokracovanie-tmave.webp 1c040ed4ae2b434b251dcd6a33f6c3c899373a1315997dde40e5a0feb9b20e19
 workspace-guide.js
 ziva-hudba.js
+compass.svg
+header-search.css
+header-search.js
