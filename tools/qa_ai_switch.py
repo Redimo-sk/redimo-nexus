@@ -6,16 +6,26 @@ V3 is installed with the switch on (root-owned 0644 file /etc/redimo-nexus/ai-ma
 Suites that send messages through the shared fixture (tools/test_agent_readiness.run) run in that state. The switch
 is written only as root inside a disposable test container or namespace.
 
-Isolation: where the process may create a mount namespace (CAP_SYS_ADMIN, for example `unshare -m` or a privileged
-disposable container), the fixture moves itself into a private mount namespace and lays a private overlay over /etc,
-so no other process sees the change and concurrent runs cannot meet. Otherwise it holds an exclusive lock for the
-whole fixture, so concurrent runs in the same mount namespace wait for each other instead of reading or restoring
-each other's state.
+Isolation and synchronisation: every run takes the same lock file (outside /etc) before it reads any state and holds
+it until it has verified the restoration.
+- "namespace": where the process may create a mount namespace (CAP_SYS_ADMIN, for example `unshare -m` or a
+  privileged disposable container), the run holds the lock shared, moves into a private mount namespace and lays a
+  throw-away overlay over /etc. Other processes never see its value; namespace runs proceed concurrently.
+- "lock": otherwise the run holds the lock exclusively and changes the shared /etc. It waits for every namespace and
+  lock run, and they wait for it, so no run measures or verifies the shared view while another run has changed it.
 
 Restoration starts before the first change. The original switch is never rewritten: it is renamed aside within its
-directory and renamed back, so its type (file or symbolic link and its target), inode, content, owner, mode, times and
-extended attributes are kept; a directory created by the fixture is removed and the times of a pre-existing directory
-are restored. The exact previous state is verified afterwards, also after a failure.
+directory and renamed back, so its type (file or symbolic link and its target), inode, content, owner, mode,
+extended attributes, access and modification times are kept; a directory created by the run is removed and the
+access and modification times of a pre-existing directory are restored. The state is measured without reading a
+symbolic link (its target is fixed by its inode) and a file is read with O_NOATIME, so measuring changes no time.
+
+Contract on change times (RESTORED_TIMES): a "namespace" run leaves the shared view untouched, so the change time
+(ctime) of the switch and of its directory is also unchanged and verified. A "lock" run renames in the shared /etc;
+the kernel sets the change time of the renamed switch and of the directory, and no system call can set it back, so in
+this mode ctime is NOT restored and not compared. Access and modification times are restored and compared in both.
+
+The new value is written completely (short writes are continued) before it is published under the switch's name.
 """
 from contextlib import contextmanager
 import errno
@@ -24,12 +34,15 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import stat as _st
 import subprocess
 import sys
 import tempfile
 
 SWITCH = Path("/etc/redimo-nexus/ai-manager-messages")
 LOCK = Path("/run/lock") if Path("/run/lock").is_dir() else Path(tempfile.gettempdir())
+LOCK_NAME = "redimo-nexus-qa-ai-switch.lock"
+RESTORED_TIMES = {"namespace": ("atime", "mtime", "ctime"), "lock": ("atime", "mtime")}
 
 
 def _xattrs(path):
@@ -53,8 +66,9 @@ def _content(path):
         os.close(fd)
 
 
-def _state(switch=None):
-    """Type, inode, owner, mode, times, xattrs and content (or link target) of the directory and the switch."""
+def _state(switch=None, times=("atime", "mtime")):
+    """Type, inode, owner, mode, the given times, xattrs and content of the directory and the switch.
+    A symbolic link is not read: readlink(2) updates its access time; its inode and size fix its target."""
     switch = SWITCH if switch is None else Path(switch)
     out = []
     for p in (switch.parent, switch):
@@ -63,50 +77,77 @@ def _state(switch=None):
         except FileNotFoundError:
             out.append(None)
             continue
-        if os.path.islink(p):
-            body = ("link", os.readlink(p))
-        elif p == switch and os.path.isfile(p):
+        if _st.S_ISLNK(st.st_mode):
+            body = ("link", st.st_size)
+        elif p == switch and _st.S_ISREG(st.st_mode):
             body = ("file", _content(p))
         else:
             body = ("other", None)
-        times = (st.st_mtime_ns,) if p == switch.parent else (st.st_atime_ns, st.st_mtime_ns)
-        out.append((st.st_mode, st.st_uid, st.st_gid, st.st_ino, times, _xattrs(p), body))
+        stamp = tuple(getattr(st, "st_" + name + "_ns") for name in times)
+        out.append((st.st_mode, st.st_uid, st.st_gid, st.st_ino, stamp, _xattrs(p), body))
     return out
 
 
 @contextmanager
-def _isolated():
-    """A private mount namespace with a throw-away overlay on /etc, or an exclusive lock when that is not possible."""
-    if os.environ.get("NEXUS_QA_SWITCH_SHARED") != "1":
-        try:
-            os.unshare(os.CLONE_NEWNS)
-        except (AttributeError, OSError):
-            pass
-        else:
-            work = tempfile.mkdtemp(prefix="qa-ai-switch-")
-            try:
-                subprocess.run(["mount", "--make-rprivate", "/"], check=True, capture_output=True)
-                upper, scratch = Path(work, "upper"), Path(work, "work")
-                upper.mkdir()
-                scratch.mkdir()
-                subprocess.run(["mount", "-t", "overlay", "qa-ai-switch", "-o",
-                                f"lowerdir=/etc,upperdir={upper},workdir={scratch}", "/etc"],
-                               check=True, capture_output=True)
-            except (OSError, subprocess.CalledProcessError):
-                # Nothing was mounted: the private namespace still equals the shared one; use the lock below.
-                shutil.rmtree(work, ignore_errors=True)
-            else:
-                sys.stderr.write("qa_ai_switch: private mount namespace\n")
-                try:
-                    yield "namespace"
-                finally:
-                    subprocess.run(["umount", "-l", "/etc"], check=True, capture_output=True)
-                    shutil.rmtree(work, ignore_errors=True)
-                return
-    with open(LOCK / "redimo-nexus-qa-ai-switch.lock", "a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        sys.stderr.write("qa_ai_switch: exclusive lock in the shared mount namespace\n")
-        yield "lock"
+def _locked(exclusive):
+    with open(LOCK / LOCK_NAME, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+
+
+@contextmanager
+def _private_etc():
+    """Enter a private mount namespace with a throw-away overlay on /etc; yield False if that is not possible."""
+    if os.environ.get("NEXUS_QA_SWITCH_SHARED") == "1":
+        yield False
+        return
+    try:
+        os.unshare(os.CLONE_NEWNS)
+    except (AttributeError, OSError):
+        yield False
+        return
+    work = tempfile.mkdtemp(prefix="qa-ai-switch-")
+    try:
+        subprocess.run(["mount", "--make-rprivate", "/"], check=True, capture_output=True)
+        upper, scratch = Path(work, "upper"), Path(work, "work")
+        upper.mkdir()
+        scratch.mkdir()
+        subprocess.run(["mount", "-t", "overlay", "qa-ai-switch", "-o",
+                        f"lowerdir=/etc,upperdir={upper},workdir={scratch}", "/etc"], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        # Nothing was mounted: the private namespace still equals the shared one.
+        shutil.rmtree(work, ignore_errors=True)
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        subprocess.run(["umount", "-l", "/etc"], check=True, capture_output=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _can_isolate():
+    """Probe in a child process whether a private overlay on /etc is possible, without changing this process."""
+    if os.environ.get("NEXUS_QA_SWITCH_SHARED") == "1":
+        return False
+    probe = ("import os,sys,tempfile,subprocess\n"
+             "os.unshare(os.CLONE_NEWNS)\n"
+             "subprocess.run(['mount','--make-rprivate','/'],check=True,capture_output=True)\n"
+             "w=tempfile.mkdtemp(prefix='qa-ai-switch-probe-');u=w+'/u';k=w+'/k';os.mkdir(u);os.mkdir(k)\n"
+             "r=subprocess.run(['mount','-t','overlay','qa-ai-switch-probe','-o',f'lowerdir=/etc,upperdir={u},workdir={k}','/etc'],"
+             "capture_output=True).returncode\n"
+             "sys.exit(r)\n")
+    return subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True).returncode == 0
+
+
+def _write_all(fd, data):
+    """Write every byte; a short write is continued, a write that makes no progress fails."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if not written:
+            raise OSError(errno.EIO, "no progress writing the AI manager switch")
+        view = view[written:]
 
 
 @contextmanager
@@ -134,12 +175,12 @@ def _applied(value, switch):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
         undo.append(lambda: os.path.lexists(tmp) and os.unlink(tmp))
         try:
-            os.write(fd, (value + "\n").encode())
+            _write_all(fd, (value + "\n").encode())
             os.fchown(fd, 0, 0)
             os.fchmod(fd, 0o644)
         finally:
             os.close(fd)
-        os.rename(tmp, switch)
+        os.rename(tmp, switch)                        # published only after every byte was written
         undo.append(lambda: os.path.lexists(switch) and os.unlink(switch))
         yield
     finally:
@@ -156,29 +197,24 @@ def _applied(value, switch):
 @contextmanager
 def switch(value="on"):
     """Set the switch to `value` ("on" or "off") as the administrator does; restore the previous state on exit.
-    Yields the isolation in use: "namespace" (private mount namespace) or "lock" (exclusive lock)."""
+    Yields the isolation in use: "namespace" or "lock" (see the module description)."""
     assert value in ("on", "off")
     if os.geteuid() != 0:
         raise SystemExit("the AI manager switch of the fixture needs root in a disposable test container")
-    # The shared view is measured before the namespace is entered and again after it is left. Under the lock the
-    # state is measured and verified only while the lock is held, so another run cannot change it in between.
-    outer = _state()
-    mode = None
-    try:
-        with _isolated() as mode:
-            before = outer if mode == "namespace" else _state()
-            try:
+    mode = "namespace" if _can_isolate() else "lock"
+    with _locked(exclusive=mode == "lock"):
+        # Nothing is read before the lock is held.
+        times = RESTORED_TIMES[mode]
+        before = _state(times=times)
+        try:
+            with _private_etc() as private:
+                if private != (mode == "namespace"):
+                    raise SystemExit("the AI manager switch fixture could not keep its isolation mode")
+                sys.stderr.write("qa_ai_switch: " + ("private mount namespace" if private else
+                                                      "exclusive lock in the shared mount namespace") + "\n")
                 with _applied(value, SWITCH):
                     yield mode
-            finally:
-                if mode == "lock":
-                    _verify(before)
-    finally:
-        if mode == "namespace":
-            _verify(outer)
-
-
-def _verify(before):
-    after = _state()
-    if after != before:
-        raise AssertionError(("the AI manager switch was not restored", before, after))
+        finally:
+            after = _state(times=times)
+            if after != before:
+                raise AssertionError(("the AI manager switch was not restored", mode, before, after))
