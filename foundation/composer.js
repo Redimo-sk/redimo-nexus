@@ -574,7 +574,7 @@ function composeChat(form,thread,onSent){
   const text=add(row,'textarea');text.id=label.htmlFor;text.name='body';
   text.maxLength=12000;text.required=true;
   // Permanent notice at the message field; the AI managers' text route is closed in this release.
-  const warning=add(form,'p','Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.');warning.className='nx-compose-warning';warning.id='message-warning-'+uid;
+  const warning=add(form,'p','Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.');warning.className='nx-compose-warning';warning.id='message-warning-'+uid;
   text.setAttribute('aria-describedby',warning.id);
   const switchedOff=add(form,'p','Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.');switchedOff.className='nx-address-off';switchedOff.id='message-off-'+uid;switchedOff.hidden=true;
   // While messages to AI managers are off, a text is stored only after the owner explicitly confirms the thread.

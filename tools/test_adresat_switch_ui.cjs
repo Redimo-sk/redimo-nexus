@@ -12,7 +12,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const WARNING='Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.';
+const WARNING='Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.';
 const OFF='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';
 const QUESTION='Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?',CONFIRM='Uložiť len do vlákna';
 const CASES=['switch absent','switch unreadable for the console account','switch off'];

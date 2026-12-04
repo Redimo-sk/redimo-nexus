@@ -11,7 +11,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const WARNING='Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.';
+const WARNING='Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.';
 const CLOSED='Správa sa AI manažérom zatiaľ neodovzdá.';
 const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté','Prevzatie potvrdené','Text je schválený na prevzatie.',
   'Claude prevzal schválený text.','Agent odpovedal'];
@@ -72,6 +72,15 @@ async function check(browser,width,capture){
     assert.equal(await warning.textContent(),WARNING);
     assert.equal(await editor.getAttribute('aria-describedby'),await warning.getAttribute('id'));
     assert.ok(await warning.isVisible());
+    // The permanent notice is visible with the Adresát toggle closed and opened (condition of the RSaK).
+    assert.ok(await panel.isHidden(),'Adresát starts closed');
+    assert.ok(await warning.isVisible(),'notice visible with Adresát closed');
+    await toggle.press('Enter');await panel.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    assert.ok(await warning.isVisible(),'notice visible with Adresát open');
+    assert.equal(await warning.textContent(),WARNING);
+    await toggle.press('Enter');await panel.waitFor({state:'hidden'});
+    assert.ok(await warning.isVisible(),'notice visible after closing Adresát again');
     // The stored message to Claude says that nothing is handed to the AI manager.
     await page.getByText(CLOSED,{exact:true}).first().waitFor();
     async function noClaim(){
