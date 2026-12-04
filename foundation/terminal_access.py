@@ -146,8 +146,11 @@ def manager_launcher():
 
 
 class Window:
-    def __init__(self,proof,now,purpose=None):
+    def __init__(self,proof,now,purpose=None,source=None):
         self.purpose=purpose
+        # The client address that requested the ticket: entry and every window request
+        # must come from it (the ticket is never a bearer for another client).
+        self.source=source
         self.program_claim=threading.Lock()
         self.id=secrets.token_hex(8)
         self.proof=sha(proof)
@@ -211,7 +214,7 @@ class Terminal:
                 self.discard(lease.owner)
             return active
 
-    def open(self,owner,purpose=None,uid=None):
+    def open(self,owner,purpose=None,uid=None,source=None):
         proof=secrets.token_urlsafe(32)
         with self.lock:
             now=time.monotonic()
@@ -229,11 +232,11 @@ class Terminal:
             lease=self.leases.setdefault(owner,Lease(owner,uid))
             if len(lease.windows)>=6 or sum(len(e.windows) for e in self.leases.values())>=16:
                 raise ValueError("terminal_capacity")
-            w=Window(proof,time.monotonic(),purpose)
+            w=Window(proof,time.monotonic(),purpose,source)
             lease.windows[w.id]=w
             return proof,w.id
 
-    def enter(self,proof):
+    def enter(self,proof,source=None):
         if not TOKEN.fullmatch(proof):
             return None
         match=sha(proof)
@@ -244,6 +247,10 @@ class Terminal:
                 return None
             lease,w=entry
             w.proof=None
+            if w.source!=source:
+                # Presented by another client: the ticket and its window are void.
+                self.discard(lease.owner,w.id)
+                return None
         if not self.validate(lease):
             return None
         with self.lock:
@@ -312,7 +319,7 @@ class Terminal:
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
             uid=h.owner_uid()
             proof,ident=self.open(owner,"claude_manager" if purpose else None,
-                                  uid if type(uid) is int and uid>=0 else None)
+                                  uid if type(uid) is int and uid>=0 else None,h.client_address[0])
         except ValueError:
             return h.respond(429,b"{}")
         return h.respond(200,json.dumps({"entry":origin+"/terminal/enter","proof":proof,"window":ident}).encode())
@@ -355,7 +362,7 @@ class Terminal:
             data=h.rfile.read(49)
             if not re.fullmatch(rb"proof=[A-Za-z0-9_-]{43}",data):
                 return h.respond(400,b"{}")
-            entry=self.enter(data[6:].decode("ascii"))
+            entry=self.enter(data[6:].decode("ascii"),h.client_address[0])
             if not entry:
                 return h.respond(403,b"{}")
             token,ident,lease=entry
@@ -384,7 +391,7 @@ class Terminal:
         if route:
             with self.lock:
                 w=lease.windows.get(route[1])
-                if not w or w.proof:
+                if not w or w.proof or w.source!=h.client_address[0]:
                     return h.respond(403,b"{}")
             path=PREFIX+route[2]
         if path==LOGIN:
