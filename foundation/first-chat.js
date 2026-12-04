@@ -661,11 +661,14 @@ function createOwnerTerminal(session){
     const shown=!panel.hidden?panel:sides.find(s=>!s.panel.hidden)?.panel;
     if(shown){
       const left=mobile?0:chat.getBoundingClientRect().left;
-      Object.assign(shown.style,{top:top+'px',left:left+'px',right:'0px',height:(bottom-top)+'px'});
+      // The button column stands at the conversation's own edge and the panel starts right of it: the gap
+      // between the boxes is narrower than a button, so the column must not reach into the left block.
+      const column=mobile?0:(trigger.offsetWidth || 44)+4;
+      Object.assign(shown.style,{top:top+'px',left:(left+column)+'px',right:'0px',height:(bottom-top)+'px'});
       if(!mobile){
         const middle=(top+bottom)/2-below.length*step/2;
         for(const [i,node] of [trigger,...below].entries())
-          Object.assign(node.style,{left:Math.max(0,left-44)+'px',right:'auto',top:(middle+i*step)+'px'});
+          Object.assign(node.style,{left:left+'px',right:'auto',top:(middle+i*step)+'px'});
         return;
       }
     }

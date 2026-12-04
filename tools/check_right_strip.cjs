@@ -186,6 +186,20 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
         check(await page.getByRole('button',{expanded:true}).evaluateAll((nodes,id)=>(n=>n.length===1 && n[0].getAttribute('aria-controls')===id)(nodes.filter(b=>b.parentElement===document.body)),id),
           `${id} ${how}: AX tree has not exactly this strip button expanded`);
         check(m.scroll[0]<=m.scroll[1],`${id} ${how}: horizontal overflow ${m.scroll}`);
+        // Architect 12:07Z (WCAG 1.4.10, 2.4.11): with a panel open the button column covers nothing of the
+        // left block, the left box or the open panel itself, at any width.
+        const covered=await page.evaluate(id=>{
+          const r=n=>n && n.getBoundingClientRect(),hit=(a,b)=>a.left<b.right-.5 && b.left<a.right-.5 && a.top<b.bottom-.5 && b.top<a.bottom-.5;
+          const zones=[['left block',r(document.querySelector('.first-context'))],['left box',r(document.querySelector('main > .sidebar'))],['open panel',r(document.getElementById(id))]]
+            .filter(([,b])=>b && b.width && b.height);
+          const out=[];
+          for(const b of document.querySelectorAll('body > button[aria-controls]')){
+            if(b.hidden)continue;const a=b.getBoundingClientRect();
+            for(const [name,z] of zones)if(hit(a,z))out.push(b.getAttribute('aria-controls')+' over '+name);
+          }
+          return out;
+        },id);
+        if(width>720)check(!covered.length,`${id} ${how}: button column covers content ${JSON.stringify(covered)}`);
         if(id==='nx-repo' && p){
           // No commit or release in /state: no placeholder, no fact list, nothing hash-like.
           check(p.dd===0 && !/pripravuje sa/i.test(p.text) && !p.text.split('\n').some(line=>line.trim()===t('pripravuje sa')) && !/\b[0-9a-f]{7,40}\b/.test(p.text),
@@ -224,7 +238,7 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
   if(shots)await fs.mkdir(shots,{recursive:true});
   const dict={ar:JSON.parse(await fs.readFile(path.join(assets,'console-ar.json'),'utf8')),sk:{}};
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
-  const failures=[],runs=[[1440,'sk'],[375,'sk'],[1440,'ar'],[320,'ar'],[1440,'sk',{forced:true}],[1440,'sk',{legacy:true}],[375,'sk',{legacy:true}]];
+  const failures=[],runs=[[1920,'sk'],[1440,'sk'],[375,'sk'],[1440,'ar'],[320,'ar'],[1440,'sk',{forced:true}],[1440,'sk',{legacy:true}],[375,'sk',{legacy:true}]];
   const caught=[];
   try{
     for(const [w,l,o] of runs){const r=await run(browser,w,l,dict[l],null,o);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
