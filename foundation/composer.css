@@ -9,7 +9,12 @@
 }
 .nx-compose-head {display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-inline-size:0;}
 #content .nx-compose-head > label {margin:0;min-inline-size:0;font-weight:600;}
-.nx-compose-head .nx-address {margin-inline-start:auto;min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
+.nx-compose-head .nx-address {margin-inline-start:auto;min-inline-size:0;display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;}
+.nx-recipient-names {display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .75rem;min-inline-size:0;}
+.nx-recipient {display:inline-flex;align-items:center;gap:.25rem;min-inline-size:0;}
+.nx-recipient input {margin:0;inline-size:1.5rem;block-size:1.5rem;}
+#content .nx-recipient .nx-agent-link {background:none;border:0;padding:.35rem .1rem;min-height:44px;color:inherit;
+  text-decoration:underline;text-underline-offset:.2em;cursor:pointer;font:inherit;}
 .nx-address-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0;}
 .nx-address-toggle > strong {display:none;white-space:nowrap;}
 .nx-address-toggle::after {flex:none;}

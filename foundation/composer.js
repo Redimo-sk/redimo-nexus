@@ -558,7 +558,9 @@ function composeChat(form,thread,onSent){
   add(panel,'legend','Adresát');
   // The administrator's switch: while off, no AI manager can be chosen and nothing for one is stored.
   let aiOff=db.ai_manager_messages===false;
-  const options=add(panel,'div');
+  // The managers of this conversation by name, each with its own checkbox; a message goes only to the checked ones.
+  const options=document.createElement('div');holder.insertBefore(options,toggle);options.className='nx-recipient-names';
+  options.setAttribute('role','group');options.setAttribute('aria-labelledby',addressLabel.id);
   const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
   const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
   unavailable.hidden=true;unavailable.setAttribute('role','status');
@@ -628,11 +630,10 @@ function composeChat(form,thread,onSent){
     const names=[...chosen].map(key=>members.get(key) || key).join(', ');
     toggle.classList.toggle('has-selection',chosen.size>0);
     toggle.classList.toggle('single-primary',hasPrimary && chosen.size===1);
-    if(chosen.size){value.dataset.userContent='';value.textContent=names;}
-    else {delete value.dataset.userContent;value.textContent='Tento rozhovor';}
+    delete value.dataset.userContent;value.textContent='Nastavenia';
     count.textContent=chosen.size?chosen.size+' / '+members.size:'';
     count.setAttribute('aria-hidden','true');
-    toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
+    toggle.title=chosen.size?names:'Správa bez priameho adresáta';
     for(const box of options.querySelectorAll('input')){box.checked=chosen.has(box.value);box.disabled=aiOff;}
     switchedOff.hidden=!aiOff;text.setAttribute('aria-describedby',aiOff?warning.id+' '+switchedOff.id:warning.id);
     for(const control of panel.querySelectorAll('.nx-primary-choice'))control.hidden=aiOff;
@@ -660,8 +661,11 @@ function composeChat(form,thread,onSent){
     if([...chosen].some(k=>!members.has(k)))mustReview=true;
     options.replaceChildren();
     for(const [key,name] of members){
-      const option=add(options,'label'), box=add(option,'input');box.type='checkbox';box.value=key;
-      add(option,'span',name).dataset.userContent='';
+      const option=add(options,'span');option.className='nx-recipient';
+      const box=add(option,'input');box.type='checkbox';box.value=key;box.setAttribute('aria-label',name);
+      // The name opens the universal agent card (console, part b) above the current content.
+      const link=button(option,name,()=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key,thread}})));
+      link.className='nx-agent-link';link.dataset.userContent='';link.title='Karta agenta';
       box.onchange=()=>{
         if(hasPrimary){
           if(!manual && (!primaryMatches() || mustReview))chosen.clear();

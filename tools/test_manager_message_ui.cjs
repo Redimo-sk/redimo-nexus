@@ -46,11 +46,11 @@ async function check(browser,width){
   async function show(box){const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');if(await choice.isVisible())await choice.click();}
   async function nav(name){await show('nav');await b('Rozhovory').click();await b(name).click();}
   await page.getByRole('heading',{name:'Group'}).waitFor();
-  assert.equal(await page.locator('.nx-address-panel input:checked').count(),0);
-  await nav('Unknown');assert.equal(await page.locator('.nx-address-panel input:checked').count(),0);
-  await nav('Private');assert.equal(await page.locator('.nx-address-panel input:checked').count(),1);
+  assert.equal(await page.locator('.nx-recipient-names input:checked').count(),0);
+  await nav('Unknown');assert.equal(await page.locator('.nx-recipient-names input:checked').count(),0);
+  await nav('Private');assert.equal(await page.locator('.nx-recipient-names input:checked').count(),1);
   await page.locator('.nx-address-toggle').click();
-  const box=page.locator('.nx-address-panel input');
+  const box=page.locator('.nx-recipient-names input');
   await box.uncheck();await page.locator('textarea').fill('Personal note');
   await b('Uložiť správu').click();await page.getByText('12:00 UTC · CEO Personal note').waitFor();
   assert.equal(previews,0);assert.equal(sends,0);assert.equal(await box.isChecked(),false);

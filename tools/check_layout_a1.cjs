@@ -145,7 +145,7 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     // itself (not only its history) overflow. Moving focus elsewhere closes the list again.
     const openRecipients=async()=>{
       await page.locator('.first-composer .nx-address-toggle').click();
-      await until(page,n=>document.querySelectorAll('.first-composer .nx-address-panel:not([hidden]) input[type=checkbox]').length===n,
+      await until(page,n=>document.querySelectorAll('.first-composer .nx-recipient-names input[type=checkbox]').length===n,
         recipients.length,'synthetic recipients not listed');
     };
     const frames=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
