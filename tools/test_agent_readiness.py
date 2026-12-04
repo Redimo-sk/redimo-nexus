@@ -19,10 +19,12 @@ DDL=("foundation-mariadb.sql","owner-chat.sql","message-uploads.sql","attachment
      "provider-catalog.sql","provider-mode.sql","chat-goal.sql","notifications.sql","owner-setup.sql","thread-recipients.sql","agent-readiness.sql")
 
 
-def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_service=None, registered=False):
+def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_service=None, registered=False, ai_messages=True):
     env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/"lib/x86_64-linux-gnu"),
              PYTHONPATH=os.pathsep.join((str(FOUNDATION),str(prefix/"lib/python3/dist-packages"))))
     with tempfile.TemporaryDirectory() as work, ExitStack() as services:
+        import qa_ai_switch  # V3 is installed with messages to AI managers on (tools/qa_ai_switch.py)
+        services.enter_context(qa_ai_switch.switch("on" if ai_messages else "off"))
         root=Path(work);root.chmod(0o755)
         dbdir=root/"db";sock=root/"db.sock"
         with (root/"db.log").open("wb") as stream:
