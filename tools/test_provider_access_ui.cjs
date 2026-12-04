@@ -48,6 +48,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       access_mode:'api',access_method:'anthropic_api',connection_id:retiredGeneration};
   }
   const official=process.argv.includes('--official-terminal');
+  // Pokyn 3: --no-route = the connection has no terminal route (terminal_origin_unavailable).
+  const noRoute=process.argv.includes('--no-route');
   let reported=false;
   if(official){
     const method=slots.find(slot=>slot.provider_key==='claude').access.methods.find(m=>m.id==='claude_manager_terminal');
@@ -106,7 +108,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         return r.fulfill({json:{entry:terminalFixture.peer+'/terminal/enter',
           window:opened.length.toString(16).padStart(16,'0'),proof}});
       }
-      if(u.pathname==='/terminal/status'){await r.fulfill({json:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
+      if(u.pathname==='/terminal/status'){await r.fulfill({json:noRoute?{available:false,reason:'terminal_origin_unavailable'}:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
       if((deviceFlow || denied) && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
@@ -335,6 +337,17 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);
         console.log(width,'absent Claude executable, install only PASS');return;
       }
+      if(noRoute){
+        // One plain sentence and no dead control: the button never appears, nothing opens.
+        await account.getByText('Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.',{exact:true}).waitFor();
+        await account.getByRole('button',{name:'Obnoviť stav',exact:true}).click();
+        await account.getByText('Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.',{exact:true}).waitFor();
+        assert.equal(await page.getByRole('button',{name:'Otvoriť Claude Code'}).count(),0);
+        assert.equal(await page.locator('button:disabled').filter({hasText:/Claude Code|[Tt]ermin/}).count(),0);
+        assert.equal(await page.locator('#nx-terminal').isVisible(),false);
+        assert.deepEqual(opened,[]);assert.deepEqual(errors,[]);
+        console.log(width,'no terminal route: one sentence, no terminal control PASS');return;
+      }
       await account.getByRole('button',{name:'Otvoriť Claude Code'}).click();
       await page.locator('#nx-terminal:visible').waitFor();
       await page.locator('body > .nx-terminal-tab').click();
@@ -477,6 +490,15 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await page.reload();await revealContext();
       const tab=page.getByRole('button',{name:'Terminál Ubuntu',exact:true});
       const panel=page.locator('#nx-terminal');
+      // Pokyn 3: without a terminal route nothing offers the terminal and nothing dead is clickable.
+      await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab')?.hidden===true);
+      assert(hits.length>=1 && hits.every(h=>h==='/terminal/status'),String(hits));
+      assert.equal(await tab.count(),0);
+      assert.equal(await panel.isVisible(),false);
+      for(const name of ['Otvoriť Claude Code','Otvoriť terminál Ubuntu','Nové okno terminálu'])
+        assert.equal(await page.getByRole('button',{name}).count(),0,name);
+      reason='cockpit_unavailable';hits.length=0;
+      await page.reload();await revealContext();
       await tab.waitFor();
       await showBox('chat');
       const draft=page.locator('.first-composer textarea').first();
@@ -486,16 +508,13 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await panel.locator('iframe').count(),0);
       assert.deepEqual(hits,['/terminal/status']);
       await tab.focus();await tab.press('Enter');
-      await panel.getByText(/vlastnú HTTPS adresu/).waitFor();
-      reason='cockpit_unavailable';
-      await panel.getByRole('button',{name:'Obnoviť stav'}).click();
       await panel.getByText(/Služba terminálu Cockpit/).waitFor();
       reason='unknown';
       await panel.getByRole('button',{name:'Obnoviť stav'}).click();
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits,Array(4).fill('/terminal/status'));
+      assert.deepEqual(hits,Array(3).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){

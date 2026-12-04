@@ -159,7 +159,8 @@ def make_servers(handler, config, cert, key):
     ctx.load_cert_chain(cert, key, password=lambda: b"")
     # The terminal is a second web origin. With an enrolled certificate it is an
     # alternate name on the same socket. With the temporary certificate it is the
-    # same IP on a separate LAN socket (terminal port). The same cert covers both.
+    # same IP on a separate socket (terminal port): one for the LAN and, with a VPN
+    # peer, one bound to the VPN device. The same cert covers both.
     alternate=terminal_identity(config,cert)
     split=bool(alternate) and config["mode"]=="temporary"
     if split:
@@ -234,7 +235,7 @@ def make_servers(handler, config, cert, key):
 
         def verify_request(self, request, client_address):
             peer = ipaddress.IPv4Address(client_address[0])
-            return peer in clients if self.vpn_peer is None else peer == self.vpn_peer
+            return peer in clients if self.vpn_peer is None else peer in self.vpn_peer
 
         def process_request(self, request, client_address):
             if not self.capacity.acquire(blocking=False):
@@ -280,8 +281,9 @@ def make_servers(handler, config, cert, key):
         server.nexus_role = role
         # Only the dedicated terminal socket applies the separate-port request policy.
         server.nexus_terminal_port = split and role == "terminal"
-        # Split mode has no VPN terminal listener yet: a VPN console offers none.
-        server.terminal_origin = None if split and vpn_peer else terminal_origin
+        # Split mode: a VPN console offers the terminal of the VPN terminal socket;
+        # with_terminal withdraws it when that socket is unavailable.
+        server.terminal_origin = terminal_origin
         server.vpn_peer = vpn_peer[0] if vpn_peer else None
         server.vpn_policy = vpn_peer
         server.secondary = None
@@ -297,17 +299,30 @@ def make_servers(handler, config, cert, key):
             server.server_close()
             raise
 
-    def with_terminal(servers):
+    def with_terminal(servers, peer=None):
         if not split:
             return servers
         try:
-            # LAN only: the terminal socket accepts the configured client subnet.
-            return servers + [bind(role="terminal")]
+            # The LAN terminal socket accepts the configured client subnet. With a VPN
+            # peer it shares the port with the VPN terminal socket, as the consoles do.
+            servers = servers + [bind(reuse=peer is not None, role="terminal")]
         except OSError:
             # The console stays available; it simply offers no terminal.
             logging.error("Nexus terminal listener unavailable; the console continues without a terminal.")
             for server in servers:
                 server.terminal_origin = None
+            return servers
+        if peer is None:
+            return servers
+        try:
+            # The VPN terminal socket accepts only the authorized VPN clients on its device.
+            return servers + [bind(peer, reuse=True, role="terminal")]
+        except (OSError, ValueError):
+            # The VPN console stays available without a terminal; the LAN keeps its own.
+            logging.error("Nexus VPN terminal listener unavailable; the VPN console continues without a terminal.")
+            for server in servers:
+                if server.vpn_peer is not None:
+                    server.terminal_origin = None
             return servers
 
     try:
@@ -320,7 +335,7 @@ def make_servers(handler, config, cert, key):
                 primary.server_close()
                 raise
             primary.secondary = dedicated
-            return with_terminal([primary, dedicated])
+            return with_terminal([primary, dedicated], peer)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         logging.error("Nexus HTTPS VPN listener unavailable; only the configured LAN remains active.")
     return with_terminal([bind()])

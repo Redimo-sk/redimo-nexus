@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
-"""One explicitly authorized WireGuard source on a native IPv4 HTTPS listening socket."""
+"""Explicitly authorized WireGuard sources on a native IPv4 HTTPS listening socket."""
 import hashlib
 import ipaddress
 import json
@@ -13,6 +13,7 @@ import subprocess
 
 POLICY = Path("/etc/redimo-nexus/vpn-peer.json")
 SHARED = ipaddress.IPv4Network("100.64.0.0/10")  # check-public: allow private-ip (published RFC 6598 network definition)
+MAX_CLIENTS = 32
 
 
 def read_peer(path):
@@ -37,13 +38,30 @@ def read_peer(path):
     return resolve(config)
 
 
-def resolve(config):
-    if not isinstance(config, dict) or set(config) != {"client", "interface"}:
+def clients(config):
+    """The authorized sources: "clients" (a list of /32) or the older single "client".
+
+    Any other shape, a wider prefix or an address outside the shared range is refused,
+    so the VPN listener does not start (fail-closed) while the LAN stays available."""
+    if not isinstance(config, dict) or set(config) not in ({"client", "interface"}, {"clients", "interface"}):
         raise ValueError("invalid VPN policy")
-    network = ipaddress.IPv4Network(config["client"])
-    name = config["interface"]
-    if str(network) != config["client"] or network.prefixlen != 32 or not network.subnet_of(SHARED):
-        raise ValueError("a single shared-address client is required")
+    listed = config["clients"] if "clients" in config else [config["client"]]
+    if not isinstance(listed, list) or not 1 <= len(listed) <= MAX_CLIENTS:
+        raise ValueError("invalid VPN policy")
+    found = []
+    for value in listed:
+        if not isinstance(value, str):
+            raise ValueError("invalid VPN policy")
+        network = ipaddress.IPv4Network(value)
+        if str(network) != value or network.prefixlen != 32 or not network.subnet_of(SHARED):
+            raise ValueError("a single shared-address client is required")
+        found.append(network.network_address)
+    if len(set(found)) != len(found):
+        raise ValueError("duplicate VPN client")
+    return tuple(sorted(found))
+
+
+def wireguard_index(name):
     if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", name):
         raise ValueError("invalid WireGuard interface")
     result = subprocess.run(["/usr/sbin/ip", "-j", "-d", "link", "show", "dev", name], check=True,
@@ -52,7 +70,12 @@ def resolve(config):
     index = socket.if_nametoindex(name)
     if link["ifindex"] != index or link.get("linkinfo", {}).get("info_kind") != "wireguard":
         raise ValueError("a native WireGuard interface is required")
-    return network.network_address, index
+    return index
+
+
+def resolve(config):
+    """(authorized source addresses, interface index); the same policy for the VPN console and terminal."""
+    return clients(config), wireguard_index(config["interface"])
 
 
 def bind_device(sock, ifindex):
@@ -68,8 +91,9 @@ def bind_device(sock, ifindex):
 def proof(peer):
     if peer is None:
         return None
-    address, ifindex = peer
-    return hashlib.sha256(f"{address}/{ifindex}".encode("ascii")).hexdigest()
+    addresses, ifindex = peer
+    # One client keeps the proof of the older single-client policy.
+    return hashlib.sha256(f"{','.join(map(str, addresses))}/{ifindex}".encode("ascii")).hexdigest()
 
 
 def active_proof(sock, peer):
