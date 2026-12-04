@@ -29,7 +29,9 @@ def check(name, fn):
         fn()
     except BaseException as err:  # noqa: BLE001 - report every case, including SystemExit from the fixture
         FAILED.append(name)
-        print(f"FAIL {name}: {type(err).__name__}: {err}"[:600])
+        import traceback
+        where = [fr.lineno for fr in traceback.extract_tb(err.__traceback__) if fr.filename == __file__]
+        print(f"FAIL {name}: {type(err).__name__}: {err} (line {where[-1] if where else '?'})"[:600])
     else:
         print(f"PASS {name}")
     finally:
@@ -189,11 +191,14 @@ def case_isolation():
     if mode == "lock":
         first = other.stdout.readline().split()
         assert first and first[0] == repr("off\n") and float(first[1]) >= 0.9, first   # only after our restore
-        go(outside)
-        assert outside.stdout.readline().strip() == "qa-original"
     go(other)
     assert other.stdout.readline().strip() == repr("off\n")
-    assert other.wait(30) == 0 and outside.wait(30) == 0
+    assert other.wait(30) == 0
+    if mode == "lock":
+        # In the shared view an outside process sees the original again once the other run has restored it.
+        go(outside)
+        assert outside.stdout.readline().strip() == "qa-original", "the other run did not restore the original"
+    assert outside.wait(30) == 0
     assert qa._state() == before
     print(f"  isolation mode: {mode}")
 
