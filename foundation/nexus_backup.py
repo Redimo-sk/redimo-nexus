@@ -287,23 +287,53 @@ def restore(root, backup_id, socket, mode="systemd", unit="mariadb.service", dat
             if "still answers" in str(exc):
                 raise
     server("stop", mode, unit, ctl)
-    info = datadir.stat()
-    aside = datadir.with_name(datadir.name + ".before-restore-" + stamp(now()))
+    if datadir.exists():
+        info = datadir.stat()
+        aside = datadir.with_name(datadir.name + ".before-restore-" + stamp(now()))
+        try:
+            datadir.rename(aside)  # No-Delete: the replaced directory stays next to the new one
+        except OSError:
+            server("start", mode, unit, ctl)  # nothing was replaced: bring the database back as it was
+            raise
+    else:
+        # an earlier restore was interrupted after it set the data directory aside and before the replacement
+        # existed: the newest directory set aside is the original
+        earlier = sorted(datadir.parent.glob(datadir.name + ".before-restore-*"))
+        if not earlier:
+            raise Refused("data directory %s is missing and no directory was set aside" % datadir)
+        aside = earlier[-1]
+        info = aside.stat()
     try:
-        datadir.rename(aside)  # No-Delete: the replaced directory stays next to the new one
-    except OSError:
-        server("start", mode, unit, ctl)  # nothing was replaced: bring the database back as it was
+        datadir.mkdir(mode=info.st_mode & 0o7777)
+        shutil.copytree(copy / "data", datadir, dirs_exist_ok=True,
+                        ignore=lambda d, names: [n for n in names if SKIP.match(n)])
+        for path in [datadir, *datadir.rglob("*")]:
+            os.chown(path, info.st_uid, info.st_gid, follow_symlinks=False)
+        result = {"id": backup_id, "datadir": str(datadir), "kept_aside": str(aside)}
+        if mode == "systemd":
+            server("start", mode, unit, ctl)
+            result["check"] = check(root, backup_id, socket)
+            if result["check"]["result"] != "ok":
+                raise Refused("the restored database differs from backup %s" % backup_id)
+    except BaseException:
+        put_back(datadir, aside, mode, unit, ctl)
         raise
-    datadir.mkdir(mode=info.st_mode & 0o7777)
-    shutil.copytree(copy / "data", datadir, dirs_exist_ok=True,
-                    ignore=lambda d, names: [n for n in names if SKIP.match(n)])
-    for path in [datadir, *datadir.rglob("*")]:
-        os.chown(path, info.st_uid, info.st_gid, follow_symlinks=False)
-    result = {"id": backup_id, "datadir": str(datadir), "kept_aside": str(aside)}
-    if mode == "systemd":
-        server("start", mode, unit, ctl)
-        result["check"] = check(root, backup_id, socket)
     return result
+
+
+def put_back(datadir, original, mode, unit, ctl):
+    """A failed restore returns the original data directory; a partial replacement is kept aside (No-Delete)."""
+    try:
+        server("stop", mode, unit, ctl)
+    except Refused:
+        pass
+    if datadir.exists() or datadir.is_symlink():
+        datadir.rename(datadir.with_name(datadir.name + ".failed-restore-" + stamp(now())))
+    original.rename(datadir)
+    try:
+        server("start", mode, unit, ctl)
+    except Refused:
+        pass
 
 
 def check(root, backup_id, socket):
