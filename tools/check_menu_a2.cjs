@@ -446,16 +446,30 @@ async function homeAndOverview(page,themeName,width,check){
       check(s.hash==='#/' && JSON.stringify(s.level2)==='[]' && JSON.stringify(s.level1)==='[["Domov","location"]]',`reload of Domov: ${JSON.stringify(s)}`);}
     await shot(page,`a2d-${themeName}-${width}-${hash==='#/'?'domov':'prehlad'}.png`);
   }
-  // Every tile opens its level-2 item; Back returns to Prehľad.
+  // Every tile opens its level-2 item; one Back returns to Prehľad with its tiles. A step that does
+  // not settle within 5 s is reported with the tile, the address, the history length and the heading,
+  // and the next tile starts from a fresh load of #/nexus/prehlad (no wait for a tile that is not there).
+  const where=()=>page.evaluate(()=>`address ${location.hash}, history length ${history.length}, heading ${document.querySelector('#content h1')?.textContent.trim()}`);
+  const fresh=async()=>{await page.goto('about:blank');await open(page,'#/nexus/prehlad');};
+  const step=(fn,arg)=>page.waitForFunction(fn,arg,{timeout:5000}).then(()=>true,()=>false);
+  const overview=()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content .nx-tiles');
   for(const t of want){
     await content();
-    await page.locator(`#content a.nx-tile[data-nx-tile="${t.slug}"]`).click();
-    await page.waitForFunction(slug=>document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2===slug && location.hash.startsWith('#/nexus/'+slug),t.slug,{timeout:5000})
-      .catch(()=>check(false,`tile ${t.slug} does not open its item (${t.href})`));
+    if(!await step(slug=>document.querySelector(`#content a.nx-tile[data-nx-tile="${slug}"]`)?.checkVisibility(),t.slug)){
+      check(false,`tile ${t.slug} is not shown on Prehľad before its click (${await where()})`);
+      await fresh();await content();
+    }
+    await page.locator(`#content a.nx-tile[data-nx-tile="${t.slug}"]`).click({timeout:5000});
+    if(!await step(slug=>document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2===slug && location.hash.startsWith('#/nexus/'+slug),t.slug)){
+      check(false,`tile ${t.slug} does not open its item ${t.href} (${await where()})`);
+      await fresh();continue;
+    }
     await page.goBack();
-    await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content .nx-tiles'),null,{timeout:5000})
-      .catch(()=>check(false,`Back after tile ${t.slug} does not return to Prehľad`));
+    if(!await step(overview)){check(false,`Back after tile ${t.slug} does not return to Prehľad (${await where()})`);await fresh();}
   }
+  // The last item's content, loaded or not, must not replace Prehľad after Back.
+  await frames(page);
+  if(!await step(overview))check(false,`Prehľad replaced after Back from the last tile (${await where()})`);
   // Domov and Prehľad swap aria-current through their own links.
   await page.locator('.nx-level1 a[href="#/"]').click();
   await page.waitForFunction(()=>location.hash==='#/' && !document.querySelector('#nx-level2 a[aria-current]') && document.querySelector('.nx-level1 a[href="#/"][aria-current]'),null,{timeout:5000})
@@ -533,7 +547,9 @@ async function band390(page,themeName,width,check){
   if(width===390){
     await shot(page,`a2d-${themeName}-390-pas-koniec.png`);
     await page.keyboard.press('Enter');
-    await page.waitForFunction(()=>location.hash.startsWith('#/nexus/prevadzka'));
+    // The address changes at once; the item is marked and scrolled into the band on hashchange, a task later.
+    await page.waitForFunction(()=>location.hash.startsWith('#/nexus/prevadzka') && document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2==='prevadzka');
+    await frames(page);
     const visible=await page.evaluate(()=>{const a=document.querySelector('#nx-level2 a[aria-current]'),b=document.querySelector('#nx-level2 ul').getBoundingClientRect(),r=a.getBoundingClientRect();
       return r.left>=b.left-.5 && r.right<=b.right+.5;});
     check(visible,'open item at the end of the band is scrolled out of view');
