@@ -33,8 +33,10 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
   po profil, cudzieho vlastníka, zápis pre skupinu alebo ostatných na `<domov>`, `.local`
   a `.local/state`, akékoľvek práva skupiny alebo ostatných od `redimo-nexus` nižšie a iný
   súborový systém než trvalý lokálny disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`,
-  sieťové, FUSE aj overlay odmietne). Súborový systém overí na každej úrovni vrátane samotného
-  `config/`, takže samostatne pripojený `config/`, `work/` alebo `tmp/` odmietne.
+  sieťové, FUSE aj overlay odmietne). Typ súborového systému overí na každej úrovni vrátane
+  samotného `config/`: samostatne pripojený `config/`, `work/` alebo `tmp/` na `tmpfs`, sieťovom
+  alebo FUSE súborovom systéme odmietne, samostatné pripojenie na niektorom z povolených
+  lokálnych súborových systémov touto kontrolou prejde.
 - Prostredie procesu zostaví od nuly: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`, `LANG`,
   `TERM` a `DISABLE_UPDATES=1`. Do aplikácie sa z volajúceho shellu nedostane kľúč API, token,
   voľba cloudového poskytovateľa ani adresa služby. Jediným poverením je teda jej vlastné

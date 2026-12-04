@@ -33,8 +33,10 @@ reads or changes the saved manager roster or the database.
   another owner, write access for group or others on `<home>`, `.local` and `.local/state`, any
   access for group or others on `redimo-nexus` and below, and a file system other than a
   persistent local disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`, network, FUSE and
-  overlay file systems are refused). The file system is checked on every level, also on `config/`
-  itself, so a separately mounted `config/`, `work/` or `tmp/` is refused.
+  overlay file systems are refused). The file system type is checked on every level, also on
+  `config/` itself: a separately mounted `config/`, `work/` or `tmp/` on `tmpfs`, a network or a
+  FUSE file system is refused, while a separate mount on one of the accepted local file systems
+  passes this check.
 - Builds the process environment from nothing: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`,
   `LANG`, `TERM` and `DISABLE_UPDATES=1`. No API key, token, cloud provider or endpoint variable
   of the calling shell reaches the application, so its own sign-in is the only credential.

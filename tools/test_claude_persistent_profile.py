@@ -478,6 +478,70 @@ class Restart(Base):
         self.addCleanup(sink.close)
         return patch.object(sys, "stdout", sink), patch.object(sys, "stderr", sink)
 
+    def test_k4_a_confirmed_database_binding_without_a_scope_is_not_reported_as_failed(self):
+        """KOP K4 (R7 P2): after a successful database confirmation, YES and A never say it failed."""
+        profile = self.profile_object
+        offer = (self.generation, 8, 1, 7, "Skúšobný projekt")
+        other = (8, str(uuid.uuid4()), 1, str(uuid.uuid4()))
+        for after in (None, other):
+            label = "none" if after is None else "other"
+            # Branch A: the nomination is accepted in the database, the scope read afterwards is missing or another one.
+            captured = io.StringIO()
+            with self.subTest(branch="A", after=label), patch.object(sys, "stderr", captured), self.quiet()[0], \
+                    patch.object(bridge, "nominated_project", return_value=offer), \
+                    patch.object(bridge, "accept_nomination", return_value=True) as accept, \
+                    patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                    patch.object(bridge, "read_scope", side_effect=[None, after]), patch("builtins.input", return_value="A"):
+                self.assertIsNone(manager._authorized_scope(profile, self.pin))
+                accept.assert_called_once()
+                self.assertNotIn("nepodarilo potvrdiť", captured.getvalue())
+                self.assertIn("Databáza väzbu potvrdila", captured.getvalue())
+                self.assertIn("nie je platný rozsah", captured.getvalue())
+                self.assertFalse((profile.root / "binding.json").exists())
+            # Branch YES: confirmed in the database and recorded, the fresh scope is missing or another one.
+            manager._seal(profile, "b" * 64, self.generation)  # another account: the owner is asked
+            captured = io.StringIO()
+            with self.subTest(branch="YES", after=label), patch.object(sys, "stderr", captured), self.quiet()[0], \
+                    patch.object(bridge, "read_scope", side_effect=[self.scope, after]), \
+                    patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                    patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                    patch("builtins.input", return_value="YES"):
+                self.assertIsNone(manager._authorized_scope(profile, self.pin))
+                confirm.assert_called_once_with(self.generation, self.pin)
+                self.assertNotIn("nepodarilo potvrdiť", captured.getvalue())
+                self.assertIn("Databáza väzbu potvrdila", captured.getvalue())
+                self.assertIn("nie je platný rozsah", captured.getvalue())
+                self.assertEqual(manager.binding(profile, self.pin, self.generation), "verified")
+            (profile.root / "binding.json").unlink()
+        # A real refusal in the database is still reported as a refusal.
+        manager._seal(profile, "b" * 64, self.generation)
+        captured = io.StringIO()
+        with patch.object(sys, "stderr", captured), self.quiet()[0], \
+                patch.object(bridge, "read_scope", return_value=self.scope), \
+                patch.object(bridge, "confirm_account", return_value=False), \
+                patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                patch("builtins.input", return_value="YES"):
+            self.assertIsNone(manager._authorized_scope(profile, self.pin))
+        self.assertIn("Väzbu sa nepodarilo potvrdiť", captured.getvalue())
+        self.assertNotIn("Databáza väzbu potvrdila", captured.getvalue())
+
+    def test_docs_describe_separate_mounts_as_the_code_checks_them(self):
+        """KOP K4 (R7 P3): a separate mount is refused only on a refused file system type."""
+        docs = Path(__file__).resolve().parents[1] / "docs"
+        english = " ".join((docs / "claude-manager.md").read_text().split())
+        slovak = " ".join((docs / "sk" / "claude-manazer.md").read_text().split())
+        self.assertNotIn("so a separately mounted `config/`, `work/` or `tmp/` is refused", english)
+        self.assertIn("a separate mount on one of the accepted local file systems passes this check", english)
+        self.assertNotIn("takže samostatne pripojený `config/`, `work/` alebo `tmp/` odmietne", slovak)
+        self.assertIn("samostatné pripojenie na niektorom z povolených lokálnych súborových systémov touto kontrolou prejde", slovak)
+        # The code behind the sentence: a separate config/ on an accepted type passes, on tmpfs it is refused.
+        manager.Profile().prepare()
+        for kind, accepted in (("xfs", True), ("btrfs", True), ("tmpfs", False)):
+            with self.subTest(kind=kind), patch.object(
+                    manager, "_filesystem", side_effect=lambda path, kind=kind:
+                    kind if path == self.profile / "config" else "ext2/ext3"):
+                self.assertIs(manager.Profile().usable(), accepted)
+
     def test_k3_finding1_only_the_accepted_generation_is_recorded_and_used(self):
         """KOP K3 nález 1: nomination with another generation in the scope read afterwards; YES uses a fresh scope."""
         profile = self.profile_object
