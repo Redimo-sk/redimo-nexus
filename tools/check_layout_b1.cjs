@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
-// B1 layout check: the composer row starts with "Adresát:" and the chosen recipient as text,
+// B1 layout check: the composer row starts with "Adresát:" and, since B2 (a) of the CEO, the L0+ managers listed
+// right after it (no disclosure, no "Tento rozhovor"; the list itself is checked in test_composer_recipient_list_ui.cjs),
 // the editor is named "Správa" only for assistive technology; the left box folds to a strip
 // of icons with a real grip button (mouse and keyboard), the freed width goes to the context
 // and conversation boxes, the choice survives a reload; below 900 px the box switcher stays
@@ -75,13 +76,14 @@ async function composer(page,label,check){
     const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
     const head=form.querySelector('.nx-compose-head'),holder=head.querySelector('.nx-address');
     const tag=holder.querySelector(':scope > span'),toggle=holder.querySelector('.nx-address-toggle');
+    const list=holder.querySelector('.nx-recipient-list'),first=list?.querySelector('.nx-recipient');
     const visibleTexts=[...form.querySelectorAll('label, span, strong, p, legend')].filter(n=>n.checkVisibility() &&
       n.getBoundingClientRect().width>1 && n.textContent.trim()==='Správa');
-    const s=getComputedStyle(toggle);
+    const shownText=t=>[...form.querySelectorAll('*')].some(n=>n.checkVisibility() && n.childElementCount===0 && n.textContent.trim()===t);
     return {head:rect(head),form:rect(form),tag:rect(tag),tagText:tag.textContent.trim(),tagVisible:tag.checkVisibility(),
-toggle:rect(toggle),toggleText:toggle.querySelector('span').textContent.trim(),
-      toggleTag:toggle.tagName,haspopup:toggle.getAttribute('aria-controls') && toggle.hasAttribute('aria-expanded'),
-      style:{border:[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth,s.borderTopStyle],bg:s.backgroundColor,bgImage:s.backgroundImage,shadow:s.boxShadow},
+      toggleShown:!!toggle?.checkVisibility(),thisConversation:shownText('Tento rozhovor'),
+      list:list?rect(list):null,first:first?rect(first):null,listVisible:!!list?.checkVisibility(),
+      entries:list?[...list.querySelectorAll('.nx-recipient')].filter(n=>n.checkVisibility()).length:0,
       visibleSprava:visibleTexts.length,labels:form.querySelectorAll('.nx-compose-head > label').length,
       icons:[...form.querySelectorAll('.nx-compose-actions .nx-composer-icon')].map(b=>({name:b.getAttribute('aria-label'),visible:b.checkVisibility(),...rect(b)})),
       textarea:rect(form.querySelector('textarea')),scroll:[form.scrollWidth,form.clientWidth]};
@@ -89,10 +91,11 @@ toggle:rect(toggle),toggleText:toggle.querySelector('span').textContent.trim(),
   check(m.tagVisible && m.tagText==='Adresát:',`composer: label is "${m.tagText}"`);
   check(m.tag.left-m.head.left<=2,`composer: "Adresát:" is not first at the left (label ${m.tag.left}, row ${m.head.left})`);
   check(m.visibleSprava===0 && m.labels===0,`composer: a visible "Správa" label remains (${m.visibleSprava}/${m.labels})`);
-  check(m.toggleTag==='BUTTON' && m.haspopup,'composer: recipient is not a button with aria-controls and aria-expanded');
-  check(m.toggle.left>=m.tag.right-.5 && Math.abs((m.toggle.top+m.toggle.bottom)/2-(m.tag.top+m.tag.bottom)/2)<=6,
-    `composer: recipient is not right after the label (${JSON.stringify([m.tag,m.toggle])})`);
-  check(m.toggleText==='Tento rozhovor',`composer: recipient text "${m.toggleText}"`);
+  // B2 (a), CEO: no disclosure and no "Tento rozhovor"; the managers are listed right after "Adresát:".
+  check(!m.toggleShown && !m.thisConversation,`composer: a disclosure or "Tento rozhovor" is shown (${m.toggleShown}/${m.thisConversation})`);
+  check(m.listVisible && m.entries===4,`composer: recipient list shows ${m.entries} entries`);
+  check(m.list && m.first && m.list.left>=m.tag.right-.5 && Math.abs((m.first.top+m.first.bottom)/2-(m.tag.top+m.tag.bottom)/2)<=6,
+    `composer: recipients are not right after the label (${JSON.stringify([m.tag,m.list,m.first])})`);
   const named=await page.locator('.first-composer').getByRole('textbox',{name:'Správa',exact:true}).count();
   check(named===1,`composer: editor accessible name "Správa" found ${named}x`);
   check(m.icons.length===3 && m.icons.every(i=>i.visible && i.width>=24 && i.height>=24),`composer: icons ${JSON.stringify(m.icons.map(i=>[i.name,i.visible]))}`);
@@ -100,22 +103,21 @@ toggle:rect(toggle),toggleText:toggle.querySelector('span').textContent.trim(),
   for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++)
     check(!overlap(boxes[i],boxes[j]),`composer: ${boxes[i].name||'editor'} overlaps ${boxes[j].name||'editor'}`);
   check(m.scroll[0]<=m.scroll[1],`composer overflows ${m.scroll}`);
-  // Mouse and keyboard open the same recipient choice.
-  const toggle=page.locator('.first-composer .nx-address-toggle'),panel=page.locator('.first-composer .nx-address-panel');
-  const state=async()=>({expanded:await toggle.getAttribute('aria-expanded'),open:await panel.isVisible()});
-  await toggle.click();
-  let s=await state();check(s.expanded==='true' && s.open,`composer: click did not open the choice ${JSON.stringify(s)}`);
+  // Mouse and keyboard change the same choice in the group "Adresát" (B2 a: there is nothing to open).
+  const group=page.locator('.first-composer').getByRole('group',{name:'Adresát',exact:true});
+  check(await group.count()===1,'composer: no group named "Adresát"');
+  const box=group.getByRole('checkbox',{name:'Syntetický adresát 1',exact:true});
+  const before=await box.isChecked();
+  await box.click();
+  check(await box.isChecked()===!before,'composer: click did not change the choice');
   await shot(page,`b1-${label}-adresat.png`);
-  await toggle.click();
-  s=await state();check(s.expanded==='false' && !s.open,`composer: second click did not close ${JSON.stringify(s)}`);
-  await toggle.focus();await page.keyboard.press('Enter');
-  s=await state();check(s.expanded==='true' && s.open,`composer: Enter did not open ${JSON.stringify(s)}`);
+  await box.click();
+  check(await box.isChecked()===before,'composer: second click did not change the choice back');
+  await box.focus();await page.keyboard.press(' ');
+  check(await box.isChecked()===!before,'composer: Space did not change the choice');
   await page.keyboard.press(' ');
-  s=await state();check(s.expanded==='false' && !s.open,`composer: Space did not close ${JSON.stringify(s)}`);
-  await page.keyboard.press(' ');
-  s=await state();check(s.expanded==='true' && s.open,`composer: Space did not open ${JSON.stringify(s)}`);
-  await page.keyboard.press('Enter');
-  const outline=await toggle.evaluate(b=>getComputedStyle(b).outlineStyle);
+  check(await box.isChecked()===before,'composer: Space did not change the choice back');
+  const outline=await box.evaluate(b=>getComputedStyle(b).outlineStyle);
   check(outline!=='none',`composer: recipient focus is not visible (outline ${outline})`);
 }
 
@@ -253,5 +255,5 @@ async function run(browser,width,failures,options={}){
   try{for(const [w,o] of runs)console.log('run '+await run(browser,w,failures,o));}
   finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} B1 layout checks`);process.exitCode=1;}
-  else console.log(`PASS B1 layout: composer row, recipient right after "Adresát:" (choice unchanged), fold by mouse and keyboard with reload, 375 px switcher without overflow, no "${forbidden}" in the left box; ${runs.length} runs, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS B1 layout: composer row, recipients listed right after "Adresát:" (B2 a), fold by mouse and keyboard with reload, 375 px switcher without overflow, no "${forbidden}" in the left box; ${runs.length} runs, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

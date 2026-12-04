@@ -10,7 +10,9 @@
 .nx-compose-head {display:flex;align-items:center;justify-content:flex-start;gap:.45rem;min-inline-size:0;}
 .nx-compose-head .nx-address {min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
 .nx-compose-head .nx-address > span {flex:none;font-weight:600;}
-.nx-compose-head .nx-address {margin-inline-start:0;flex:1 1 100%;flex-wrap:wrap;}
+.nx-compose-head .nx-address {margin-inline-start:0;flex:1 1 100%;flex-wrap:wrap;align-items:flex-start;}
+/* "Adresát:" has the height of one entry, so it stays level with the first row when the list wraps. */
+.nx-compose-head .nx-address > span {display:inline-flex;align-items:center;min-height:44px;}
 .nx-recipient-list {display:flex;flex-wrap:wrap;align-items:center;gap:0 1rem;min-inline-size:0;flex:1 1 0;}
 #content .nx-recipient {display:inline-flex;flex-wrap:wrap;align-items:center;gap:.3rem;min-height:44px;margin:0;min-inline-size:0;overflow-wrap:anywhere;}
 #content .nx-recipient input {inline-size:1.5rem;block-size:1.5rem;min-height:0;margin:0;accent-color:var(--link);}
