@@ -662,5 +662,7 @@
   "Hlavného adresáta sa nepodarilo overiť.": "Az alapértelmezett címzettet nem sikerült ellenőrizni.",
   "Hlavný adresát je uložený.": "Az alapértelmezett címzett beállítása mentve.",
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "A mentést nem sikerült megerősíteni. Ellenőrizd az aktuális kijelölést.",
-  "Zrušiť predvýber pre túto správu": "Előzetes kijelölés törlése ennél az üzenetnél"
+  "Zrušiť predvýber pre túto správu": "Előzetes kijelölés törlése ennél az üzenetnél",
+  "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "Ide ne írjon ügyféladatokat: árakat, szerződéseket, ügyfelek vagy munkatársaik nevét.",
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "Az üzenet egyelőre nem kerül át az AI-menedzserekhez."
 }

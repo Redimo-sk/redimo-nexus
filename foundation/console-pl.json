@@ -662,5 +662,7 @@
   "Hlavného adresáta sa nepodarilo overiť.": "Nie udało się zweryfikować domyślnego adresata.",
   "Hlavný adresát je uložený.": "Zapisano ustawienie domyślnego adresata.",
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "Nie udało się potwierdzić zapisu. Sprawdź aktualny wybór.",
-  "Zrušiť predvýber pre túto správu": "Wyczyść domyślny wybór dla tej wiadomości"
+  "Zrušiť predvýber pre túto správu": "Wyczyść domyślny wybór dla tej wiadomości",
+  "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "Nie wpisuj tu danych klientów: cen, umów, nazwisk klientów ani ich pracowników.",
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "Wiadomość nie zostanie na razie przekazana menedżerom AI."
 }

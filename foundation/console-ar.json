@@ -662,5 +662,7 @@
   "Hlavného adresáta sa nepodarilo overiť.": "تعذّر التحقق من المستلم الافتراضي.",
   "Hlavný adresát je uložený.": "تم حفظ إعداد المستلم الافتراضي.",
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "تعذّر تأكيد الحفظ. تحقق من الاختيار الحالي.",
-  "Zrušiť predvýber pre túto správu": "إلغاء التحديد المسبق لهذه الرسالة"
+  "Zrušiť predvýber pre túto správu": "إلغاء التحديد المسبق لهذه الرسالة",
+  "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "لا تكتب هنا بيانات العملاء: الأسعار أو العقود أو أسماء العملاء أو موظفيهم.",
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "لن تُسلَّم الرسالة إلى مديري الذكاء الاصطناعي في الوقت الحالي."
 }

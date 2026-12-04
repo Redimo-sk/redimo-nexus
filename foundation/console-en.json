@@ -674,5 +674,7 @@
   "Zobrazená časť": "Visible section",
   "Menu": "Menu",
   "Obsah": "Content",
-  "Rozhovor": "Conversation"
+  "Rozhovor": "Conversation",
+  "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "Do not write client data here: prices, contracts, names of clients or their employees.",
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "The message will not be handed to the AI managers yet."
 }
