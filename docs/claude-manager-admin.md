@@ -45,9 +45,25 @@ python3 -I -B tools/claude-manager-seat.py grant --login <login> --connection <c
 python3 -I -B tools/claude-manager-seat.py revoke --login <login> --connection <cid>
 ```
 
-CREATE USER and GRANT commit implicitly in MariaDB, so the rows follow in one transaction; when it
-fails, the script removes the grants it added and a login it created.
-`tools/test_claude_manager_seat.py` checks it in a disposable database.
+- `grant` takes the threads only from a project to which the owner added this connection in the
+  console (`project_member`, source `owner-manager-assignment`); otherwise it refuses
+  `agent_not_project_member`. The agent's scope becomes exactly the threads of that project; older
+  scope rows on other threads are removed in the same transaction.
+- Every run holds the database lock `nexus.claude_manager_seat`. The row transaction re-reads the
+  nomination holder with a locking read and refuses when another login holds it; a second
+  concurrent `grant` for the same connection fails and leaves no login, grant or binding.
+- An existing database login is used only when it belongs to this seat (`localhost`, `unix_socket`,
+  no privilege except `EXECUTE` on the seat routines); otherwise `login_not_owned_by_seat`.
+- CREATE USER and GRANT commit implicitly in MariaDB. When any step fails (login, any GRANT, the
+  grant check, the rows), the script removes the grants it added and a login it created, reads the
+  result back and reports `cleanup_incomplete` when anything is left. The grants are compared with
+  the expected set before the rows are written; success is printed only after that.
+- `revoke` changes nothing unless the nomination (`<cid>`, `<login>`) exists. It drops the database
+  login only when the login holds no privilege outside this seat; otherwise it revokes the seat
+  routines, keeps the login and reports `kept_login`.
+
+`tools/test_claude_manager_seat.py` and `tools/test_claude_manager_seat_k2.py` check it in a
+disposable database.
 
 ## In the terminal (the seat holder)
 
