@@ -110,7 +110,8 @@ class TerminalTests(unittest.TestCase):
             h=SimpleNamespace(path="/terminal/status" if data is None else "/terminal/open",
                               command="GET" if data is None else "POST",
                               server=SimpleNamespace(terminal_origin="https://terminal.fixture.test"),
-                              headers=Message(),owner_uid=lambda:None,respond=lambda code,result:(code,json.loads(result)))
+                              headers=Message(),owner_uid=lambda:None,respond=lambda code,result:(code,json.loads(result)),
+                              client_address=("127.0.0.1",40000))  # a real handler always has the peer address
             h.headers["Host"]="main.fixture.test"
             h.headers["Origin"]="https://main.fixture.test"
             h.headers["X-Nexus-Key"]="fixture"
