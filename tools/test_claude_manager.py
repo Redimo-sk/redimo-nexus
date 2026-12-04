@@ -376,6 +376,37 @@ class ClaudeManager(unittest.TestCase):
         self.assertFalse((self.app / "launch.json").exists())
         self.assertFalse(self.profile.exists())
 
+    def test_confirm_account_closed_or_interrupted_input_is_a_refusal(self):
+        # As the nomination: a closed input (EOFError) or an interruption ends without a binding or a traceback.
+        class FakeProfile:
+            def prepare(self):
+                return self
+        key = str(uuid.uuid4())
+        for problem in (EOFError, KeyboardInterrupt):
+            with open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet), \
+                    patch.object(os, "isatty", return_value=True), patch.object(claude_native, "installed", return_value=True), \
+                    patch.object(manager, "Profile", FakeProfile), patch("builtins.input", side_effect=problem), \
+                    patch.object(manager, "_sign_in") as sign_in:
+                self.assertEqual(manager.main(["confirm-account", key]), 1, problem.__name__)
+                sign_in.assert_not_called()
+
+    def test_second_launch_after_sign_in_handles_profile_errors(self):
+        # The launch after the personal sign-in is guarded like the first one: a profile error ends with 1, no traceback.
+        class FakeProfile:
+            def prepare(self):
+                return self
+        for problem in (manager.ProfileError("The manager profile is not private."), OSError("synthetic")):
+            with open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet), patch.object(sys, "stderr", quiet), \
+                    patch.object(os, "isatty", return_value=True), patch.object(claude_native, "installed", return_value=True), \
+                    patch.object(manager, "Profile", FakeProfile), patch.object(manager, "_single", return_value=99), \
+                    patch.object(manager, "_sign_in", return_value=(None, None)), \
+                    patch.object(manager, "_launch_args", return_value=(["claude"], {})), \
+                    patch.object(manager, "reporting", return_value=True), \
+                    patch.object(manager, "_foreground", return_value=0) as foreground, \
+                    patch.object(manager, "_authorized_scope", side_effect=problem):
+                self.assertEqual(manager.main(["open"]), 1, type(problem).__name__)
+                self.assertEqual(foreground.call_count, 1)
+
     def test_owner_facing_text_is_readable_utf8(self):
         # A mis-encoded copy once replaced this message; keep the exact text and no double-encoded UTF-8.
         text = (FOUNDATION / "claude_manager.py").read_bytes().decode("utf-8")

@@ -474,7 +474,11 @@ def main(arguments):
             if not key or not re.fullmatch(r'[0-9a-f-]{36}', key):
                 return 2
             print('Confirm this generation only if it matches the assignment you accepted: ' + key)
-            if input('Bind the currently signed-in personal Claude account to it? Type YES: ') != 'YES':
+            try:
+                answer = input('Bind the currently signed-in personal Claude account to it? Type YES: ')
+            except (EOFError, KeyboardInterrupt):
+                answer = ''  # a closed or interrupted input is a refusal, as for the nomination
+            if answer != 'YES':
                 return 1
             import claude_manager_scope
             observed, _ = _sign_in(profile, binding=True)
@@ -507,7 +511,13 @@ def main(arguments):
         print('Po osobnom prihlásení zavri Claude Code. V tomto termináli potom môžeš potvrdiť pridelený projekt.',flush=True)
     result = _foreground(launch, profile, shared)
     if result == 0 and signed_out_at_open:
-        scope = _authorized_scope(profile)
-        if scope:
-            return _foreground(_launch_args(profile,scope,None,False),profile,shared)
+        try:
+            scope = _authorized_scope(profile)
+            launch = _launch_args(profile,scope,None,False) if scope else None
+        except (ProfileError, OSError) as problem:
+            print(problem if isinstance(problem, ProfileError) else 'The manager profile cannot be prepared.',
+                  file=sys.stderr)
+            return 1
+        if launch:
+            return _foreground(launch,profile,shared)
     return result
