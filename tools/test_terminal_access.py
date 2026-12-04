@@ -32,13 +32,13 @@ class TerminalTests(unittest.TestCase):
         first,slot=self.authority.open(b"one")
         second,_=self.authority.open(b"two")
         self.assertIsNone(self.authority.lookup({}))
-        cookie,claimed,lease=self.authority.enter(first)
+        cookie,claimed,lease=self.authority.enter(first,None,term.session_proof(b"one",first))
         jar={lease.grant_name:cookie}
         self.assertEqual(slot,claimed)
-        self.assertIsNone(self.authority.enter(first))
+        self.assertIsNone(self.authority.enter(first,None,term.session_proof(b"one",first)))
         self.assertEqual(self.authority.lookup(jar,slot).owner,b"one")
         self.assertIsNone(self.authority.enter(cookie))
-        token2,slot2,other=self.authority.enter(second)
+        token2,slot2,other=self.authority.enter(second,None,term.session_proof(b"two",second))
         self.assertNotEqual(lease.grant_name,other.grant_name)
         self.assertNotEqual(lease.pam_name,other.pam_name)
         self.assertIsNone(self.authority.lookup(jar,slot2))
@@ -57,17 +57,30 @@ class TerminalTests(unittest.TestCase):
                 self.authority.open(b"one")
         with patch("terminal_access.time.monotonic",return_value=61):
             proof,_=self.authority.open(b"one")
-            self.assertIsNone(self.authority.enter(old))
+            self.assertIsNone(self.authority.enter(old,None,term.session_proof(b"one",old)))
         with patch("terminal_access.time.monotonic",return_value=122):
-            self.assertIsNone(self.authority.enter(proof))
+            self.assertIsNone(self.authority.enter(proof,None,term.session_proof(b"one",proof)))
         proof,_=self.authority.open(b"one")
-        cookie,ident,lease=self.authority.enter(proof)
+        cookie,ident,lease=self.authority.enter(proof,None,term.session_proof(b"one",proof))
         self.owners.clear()
         self.assertIsNone(self.authority.lookup({lease.grant_name:cookie},ident))
 
+    def test_ticket_needs_the_proof_of_its_own_session(self):
+        # Pokyn 11: a ticket is entered only with the proof of the session it was issued to.
+        mine,_=self.authority.open(b"one")
+        self.assertIsNone(self.authority.enter(mine))                                         # no session proof
+        mine,_=self.authority.open(b"one")
+        self.assertIsNone(self.authority.enter(mine,None,term.session_proof(b"two",mine)))    # another session
+        self.assertIsNone(self.authority.enter(mine,None,term.session_proof(b"one",mine)))    # the failed try voided it
+        mine,_=self.authority.open(b"one")
+        self.assertIsNone(self.authority.enter(mine,None,"A"*43))                             # forged
+        mine,_=self.authority.open(b"one")
+        self.assertIsNotNone(self.authority.enter(mine,None,term.session_proof(b"one",mine)))
+        self.assertIsNone(self.authority.enter(mine,None,term.session_proof(b"one",mine)))    # single use
+
     def test_stream_closed_synchronously(self):
         proof,ident=self.authority.open(b"one")
-        _,_,lease=self.authority.enter(proof)
+        _,_,lease=self.authority.enter(proof,None,term.session_proof(b"one",proof))
         window=lease.windows[ident]
         self.authority.discard(b"one",ident)
         self.assertTrue(window.stopped.is_set())
@@ -159,7 +172,7 @@ class TerminalTests(unittest.TestCase):
             token=sessions._session(1000,100)
             terminal=term.Terminal(lambda key:sessions.uid_for_digest(key)==1000)
             proof,ident=terminal.open(term.sha(token))
-            cookie,_,lease=terminal.enter(proof)
+            cookie,_,lease=terminal.enter(proof,None,term.session_proof(term.sha(token),proof))
         with patch.object(browser_owner,"elapsed",return_value=100+browser_owner.SESSION_TTL):
             self.assertIsNone(terminal.lookup({lease.grant_name:cookie},ident))
             self.assertTrue(lease.logout.is_set())
@@ -175,11 +188,11 @@ class TerminalTests(unittest.TestCase):
     def test_logout_revokes_every_lease_of_the_unix_owner(self):
         first,a=self.authority.open(b"one",uid=1000)
         second,b=self.authority.open(b"two",uid=1000)
-        _,_,lease=self.authority.enter(first)
+        _,_,lease=self.authority.enter(first,None,term.session_proof(b"one",first))
         self.authority.discard(b"one")
         self.assertEqual(self.authority.leases,{})
         self.assertTrue(lease.logout.is_set())
-        self.assertIsNone(self.authority.enter(second))
+        self.assertIsNone(self.authority.enter(second,None,term.session_proof(b"two",second)))
         self.authority.open(b"one",uid=1000)
         self.authority.open(b"two",uid=1001)
         self.authority.discard(b"one")

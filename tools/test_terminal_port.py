@@ -33,6 +33,7 @@ import terminal_access as term
 ADDRESS = "192.168.241.8"  # check-public: allow private-ip (isolated network namespace fixture)
 CLIENTS = "192.168.241.0/24"  # check-public: allow private-ip (isolated network namespace fixture)
 CONSOLE = "https://" + ADDRESS + ":8443"
+TICKETS = {}  # ticket -> session key it was issued to (the console computes the session proof)
 OTHER_LAN = "192.168.241.9"  # check-public: allow private-ip (second LAN client fixture in the namespace)
 TERMINAL = "https://" + ADDRESS + ":8444"
 PAM = "synthetic-pam-session-value"
@@ -196,10 +197,17 @@ NAV = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fe
 SAME = [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")]
 
 
-def enter(proof, origin=CONSOLE, fetch=NAV, extra=(), source=None):
+def entry_body(proof, key):
+    """The console handoff form: the ticket and the proof of the session (sha256 of its key)."""
+    return ("proof=" + proof + "&session=" + (term.session_proof(term.sha(key), proof) if key else "A" * 43)).encode()
+
+
+def enter(proof, origin=CONSOLE, fetch=NAV, extra=(), source=None, key=None, body=None):
     headers = ([("Origin", origin)] if origin else []) + list(fetch) + list(extra) + [
         ("Content-Type", "application/x-www-form-urlencoded")]
-    return request(8444, "POST", "/terminal/enter", headers, ("proof=" + proof).encode(), source=source)
+    if body is None:
+        body = entry_body(proof, key or TICKETS.get(proof))
+    return request(8444, "POST", "/terminal/enter", headers, body, source=source)
 
 
 def jar(set_cookies):
@@ -267,6 +275,7 @@ class TerminalPort(unittest.TestCase):
         self.assertEqual(status, 200, body)
         value = json.loads(body)
         self.assertEqual(value["entry"], TERMINAL + "/terminal/enter")
+        TICKETS[value["proof"]] = key or self.key
         return value["proof"], value["window"]
 
     def entered(self, key=None):
@@ -647,6 +656,28 @@ class TerminalPort(unittest.TestCase):
                                  source=OTHER_LAN)[0], 403)
         self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 200)
 
+    def test_9e_ticket_of_another_session_from_the_same_address_is_refused(self):
+        # Pokyn 11: the same client address, another Nexus session (the same owner on another
+        # browser, and another signed-in user). The address check alone would let them in.
+        same_owner = "console-key-same-owner-" + os.urandom(4).hex()
+        other_user = "console-key-other-user-" + os.urandom(4).hex()
+        SESSIONS.add(same_owner, 1000)
+        SESSIONS.add(other_user, 1001)
+        for thief in (same_owner, other_user):
+            proof, window = self.ticket()
+            UPSTREAM.clear()
+            self.assertEqual(enter(proof, key=thief)[0], 403, "entered with another session's proof")
+            self.assertEqual(enter(proof)[0], 403, "the failed try voids the ticket")
+            proof, window = self.ticket()
+            self.assertEqual(enter(proof, body=("proof=" + proof).encode())[0], 403, "ticket without a session proof")
+            self.assertEqual(enter(proof)[0], 403)
+            proof, window = self.ticket()
+            self.assertEqual(enter(proof, key="console-key-not-a-session")[0], 403, "forged session proof")
+            self.assertEqual(UPSTREAM, [], "nothing reaches Cockpit")
+        # The issuing session itself still enters from the same address.
+        proof, window = self.ticket()
+        self.assertEqual(enter(proof)[0], 303)
+
     def test_9b_ticket_after_logout_is_refused(self):
         proof, window = self.ticket()
         entered, cookies = self.entered()
@@ -835,7 +866,7 @@ class TerminalVpn(unittest.TestCase):
         ticket = json.loads(body)
         self.assertEqual(ticket["entry"], origin + "/terminal/enter")
         form = [("Content-Type", "application/x-www-form-urlencoded")]
-        entry = ("proof=" + ticket["proof"]).encode()
+        entry = entry_body(ticket["proof"], self.key)
         # Separate-port policy on the VPN terminal socket: wrong Origin, a top-level
         # document and the console credential are refused before the proof is used.
         for bad in ([("Origin", origin)] + NAV, [("Origin", "https://%s:8443" % ADDRESS)] + NAV,
@@ -961,7 +992,7 @@ class TerminalVpn(unittest.TestCase):
                                      ("Content-Type", "application/json")], b"{}", source=PEER)[0], 403)
             self.assertEqual(request(console, "GET", "/terminal/status", source=PEER)[0], 403)
         # No ticket: the VPN terminal admits no entry, frame, login or WebSocket.
-        forged = ("proof=" + "A" * 43).encode()
+        forged = entry_body("A" * 43, self.key)
         self.assertEqual(request(terminal, "POST", "/terminal/enter", [("Origin", parent)] + NAV + form, forged, source=PEER)[0], 403)
         window = "0123456789abcdef"
         frame = "/cockpit+nx" + window + "/@localhost/system/terminal.html"
