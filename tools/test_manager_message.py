@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Real isolated DB and owner access; only official client/account transport is synthetic."""
 from concurrent.futures import ThreadPoolExecutor
+import os
 import threading
 from pathlib import Path
 import subprocess
@@ -18,11 +19,14 @@ def exercise(sock, thread, cid, ids):
     import manager_message
     from owner_setup import SetupConflict
     store = OwnerStore(sock)
-    # The readiness fixture applies its DDL without the runner, so the schema gate stays closed here.
-    # This test covers the manager message logic; the gate is covered by the historical mode and
-    # tools/test_manager_bootstrap.py. Open it for this store only, after checking that it is closed.
-    assert store.schema_status()["state"] != "ok"
-    store.require_schema = lambda: None
+    # A fixture installed through the runner (NEXUS_QA_REGISTERED=1) must pass the schema gate. The plain
+    # readiness fixture applies its DDL without the runner, so the gate stays closed: this test covers the
+    # manager message logic, so it opens the gate for this store only, after checking that it is closed.
+    if os.environ.get("NEXUS_QA_REGISTERED") == "1":
+        assert store.schema_status()["state"] == "ok", store.schema_status()
+    else:
+        assert store.schema_status()["state"] != "ok"
+        store.require_schema = lambda: None
     calls = []
     entered, release = threading.Event(), threading.Event()
     def wire(prompt,mode,home,model,*,single_attempt):

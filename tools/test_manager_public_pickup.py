@@ -296,13 +296,24 @@ def scenario(local,socket,env,private,codex,provider):
         return
     def modes(expected):
         subprocess.run(["runuser","-u","nobody","--",sys.executable,__file__,"--modes",str(socket),expected],env=env,check=True)
+    # The fixture is installed through the runner. Without its register the same schema is refused.
+    local("root","RENAME TABLE schema_migration TO schema_migration_hidden")
+    subprocess.run(["runuser","-u","nobody","--",sys.executable,__file__,"--gate-closed",str(socket)],env=env,check=True)
+    local("root","RENAME TABLE schema_migration_hidden TO schema_migration")
     modes("off")
     install("tools/pending-migrations/team-pilot-control.sql")
     modes("off")
     for user in ("nobody","bin","daemon"):
         assert local(user,"CALL team_pilot_set('claude',1)",False).returncode
         assert local(user,"UPDATE team_pilot_setting SET enabled=1",False).returncode
+    # The registered schema is complete; a missing Codex pilot trigger still refuses that pilot. The trigger
+    # returns through its own registered units (0046, then 0047 which redefines it), in register order.
+    local("root","DROP TRIGGER manager_pair_k1_require_attempt")
     assert "team_pilot_schema_incomplete" in local("root","CALL team_pilot_set('codex',1)",False).stderr
+    install("foundation/codex-k1-pilot.sql")
+    install("foundation/grok-k1-pilot.sql")
+    assert scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='nexus' AND TRIGGER_NAME='manager_pair_k1_require_attempt'")=="1"
+    modes("off")
     local("root","CALL team_pilot_set('claude',1)")
     modes("claude")
     install("tools/pending-migrations/claude-public-reply.sql")
@@ -650,6 +661,16 @@ if __name__=="__main__":
                 offer=call(dict(scope,action="preview_pickup"))
                 assert manager_bootstrap.is_public_brief(offer["preview"])
                 assert call(dict(scope,action="approve_pickup",digest=offer["approval"],confirm=True))["state"]=="approved_for_pickup"
+    elif sys.argv[1]=="--gate-closed":
+        from onboarding import Onboarding
+        from maria_owner import OwnerStore, SchemaNotVerified
+        service=Onboarding(OwnerStore(sys.argv[2]))
+        try:
+            service.pair_export_enabled
+        except SchemaNotVerified:
+            pass
+        else:
+            raise AssertionError("a schema without its register was served")
     elif sys.argv[1]=="--modes":
         from onboarding import Onboarding
         from maria_owner import OwnerStore
@@ -693,5 +714,6 @@ if __name__=="__main__":
         import test_agent_readiness
         provider=sys.argv[2]
         assert provider in ("claude","grok")
+        os.environ["NEXUS_QA_REGISTERED"]="1"   # the fixture below is installed through the runner
         test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=lambda *args:scenario(*args,provider),
-                                 start_fixture_service=owner_web if provider=="claude" else None)
+                                 start_fixture_service=owner_web if provider=="claude" else None, registered=True)
