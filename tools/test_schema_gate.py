@@ -191,7 +191,8 @@ class Gate(unittest.TestCase):
         with s.cursor():
             pass
         self.assertEqual(s.statements, 1, "the operation's check must be a single statement")
-        mixed = result(IDENTITY, ROWS[:1]) + result(IDENTITY[:2] + ("2",) + IDENTITY[3:], ROWS[1:], len(ROWS))
+        mixed = result(IDENTITY, ROWS[:1], len(ROWS)) + result(IDENTITY[:2] + ("2",) + IDENTITY[3:], ROWS[1:], len(ROWS))
+        self.assertTrue(maria_owner.register_complete(mixed))   # complete, but from two identities
         self.assertIsNone(maria_owner.fingerprint_of(mixed))
 
     def test_a_cut_read_keeps_the_gate_closed(self):
