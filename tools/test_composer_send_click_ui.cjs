@@ -54,7 +54,7 @@ async function check(browser,width,preferred){
     await page.goto(origin);
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
     async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
     if(preferred==='invariants'){
       // Invariants of the choice (Codex, X-Hub 08:57Z), with Claude stored as the primary recipient (revision 1).
@@ -101,7 +101,7 @@ async function check(browser,width,preferred){
       // 3. The server's state never overwrites the manual choice in an open composer (CEO rule): Claude is the stored
       // primary recipient; the owner chooses Codex instead; /state and /thread-primary are read again (panel reopened).
       await open();
-      await page.waitForFunction(()=>document.querySelector('.first-composer .nx-address-panel input[value=claude]')?.checked===true);
+      await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]')?.checked===true);
       await checkbox('Claude').uncheck();await checkbox('Codex').check();
       await editor.fill('Synthetic manual choice');
       const seen=refreshes;

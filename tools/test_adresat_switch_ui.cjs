@@ -61,7 +61,7 @@ async function check(browser,width,capture,label,flag){
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
     const off=form.locator('.nx-address-off'),warning=form.locator('.nx-compose-warning');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
     async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
     async function noClaim(){
       const text=await page.locator('body').innerText();
@@ -161,7 +161,7 @@ async function checkOther404(browser,width,capture){
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
     const off=form.locator('.nx-address-off');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
     if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();
     await checkbox('Codex').check();
     await toggle.press('Enter');await panel.waitFor({state:'hidden'});

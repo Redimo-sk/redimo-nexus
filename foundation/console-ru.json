@@ -665,5 +665,11 @@
   "Zrušiť predvýber pre túto správu": "Отменить предварительный выбор для этого сообщения",
   "Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.": "Не пишите здесь данные клиентов: цены, договоры, имена и фамилии клиентов и их сотрудников.",
   "Správa sa AI manažérom zatiaľ neodovzdá.": "Сообщение пока не будет передано ИИ-менеджерам.",
-  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Сообщения ИИ-менеджерам пока отключены. Текст не сохраняется и не передаётся. Они будут включены после утверждения защиты данных."
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Сообщения ИИ-менеджерам пока отключены. Текст не сохраняется и не передаётся. Они будут включены после утверждения защиты данных.",
+  "Nastavenia odosielania": "Настройки отправки",
+  "Možnosti manažéra": "Действия менеджера",
+  "Nastavenia manažéra": "Настройки менеджера",
+  "Údaj zatiaľ nie je napojený.": "Источник данных ещё не подключён.",
+  "Zavrieť": "Закрыть",
+  "Obnova predplatného": "Продление подписки"
 }

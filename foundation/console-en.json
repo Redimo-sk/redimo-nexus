@@ -677,5 +677,11 @@
   "Rozhovor": "Conversation",
   "Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.": "Do not write client data here: prices, contracts, names of clients or their employees.",
   "Správa sa AI manažérom zatiaľ neodovzdá.": "The message will not be handed to the AI managers yet.",
-  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Messages to AI managers are switched off for now. The text is neither saved nor handed over. They will be switched on once data protection has been approved."
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Messages to AI managers are switched off for now. The text is neither saved nor handed over. They will be switched on once data protection has been approved.",
+  "Nastavenia odosielania": "Delivery settings",
+  "Možnosti manažéra": "Manager options",
+  "Nastavenia manažéra": "Manager settings",
+  "Údaj zatiaľ nie je napojený.": "This information is not connected yet.",
+  "Zavrieť": "Close",
+  "Obnova predplatného": "Subscription renewal"
 }

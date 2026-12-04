@@ -417,7 +417,7 @@ function showSetupFlow(host, actions) {
   function accept(data,navigate=false) {
     if(saved && data.revision<saved.revision)return;
     const previous=saved, key=JSON.stringify([data.revision,data.ready_providers,data.provider_states,data.verified_nodes]);
-    saved=data;
+    saved=data;actions.nominations?.(data.manager_providers || data.manager_draft?.providers || []);
     if(navigate || !previous)goto(nextStep(),navigate);
     else if(previous.revision!==data.revision){
       // Never replace a draft choice on a background read.
@@ -473,7 +473,7 @@ function showSetupFlow(host, actions) {
           try{sessionStorage.setItem(draftKey(index+1,next.revision+index),key);}catch{}
         });
       }
-      saved=next;retry=null;
+      saved=next;retry=null;actions.nominations?.(next.manager_providers || next.manager_draft?.providers || []);
       if(from==='append_manager'){managedKey=provider;managing=true;}
       const dest=from==='append_manager'?nextStep():from==='manager_count'?'manager_slot':from==='manager_slot'?(next.manager_draft?'manager_slot':'nodes'):from==='nodes'?'path':'summary';
       notice.textContent='';delete notice.dataset.unavailable;goto(dest);
@@ -493,6 +493,18 @@ function showSetupFlow(host, actions) {
   }
   return {
     reload,hasTeam,
+    openManagerSettings(key){
+      if(!saved || busy)return false;
+      if(saved.manager_draft?.providers.includes(key) && !saved.manager_providers?.includes(key)){
+        revisitKey=key;goto('revisit_manager',false);return true;
+      }
+      if(!saved.manager_providers?.includes(key))return false;
+      managedKey=key;managing=true;
+      if(step!=='summary')goto('summary',false);
+      const details=body.querySelector('.manager-settings'),control=details?.querySelector('[name=manager_account]');
+      if(!control)return false;
+      details.open=true;control.value=key;control.onchange();control.focus();return true;
+    },
     openTeam(){if(teamPanel){teamPanel.open=true;teamPanel.querySelector('summary').focus();}},
     updateTeam(data){updateTeam?.(data);},
     allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);}

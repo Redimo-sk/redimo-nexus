@@ -665,5 +665,11 @@
   "Zrušiť predvýber pre túto správu": "Wyczyść domyślny wybór dla tej wiadomości",
   "Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.": "Nie wpisuj tu danych klientów: cen, umów, imion i nazwisk klientów ani ich pracowników.",
   "Správa sa AI manažérom zatiaľ neodovzdá.": "Wiadomość nie zostanie na razie przekazana menedżerom AI.",
-  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Wiadomości do menedżerów AI są na razie wyłączone. Tekst nie zostanie zapisany ani przekazany. Zostaną włączone po zatwierdzeniu ochrony danych."
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Wiadomości do menedżerów AI są na razie wyłączone. Tekst nie zostanie zapisany ani przekazany. Zostaną włączone po zatwierdzeniu ochrony danych.",
+  "Nastavenia odosielania": "Ustawienia wysyłania",
+  "Možnosti manažéra": "Opcje menedżera",
+  "Nastavenia manažéra": "Ustawienia menedżera",
+  "Údaj zatiaľ nie je napojený.": "Źródło tych danych nie jest jeszcze podłączone.",
+  "Zavrieť": "Zamknij",
+  "Obnova predplatného": "Odnowienie subskrypcji"
 }

@@ -665,5 +665,11 @@
   "Zrušiť predvýber pre túto správu": "Előzetes kijelölés törlése ennél az üzenetnél",
   "Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.": "Ide ne írjon ügyféladatokat: árakat, szerződéseket, ügyfelek vagy munkatársaik nevét.",
   "Správa sa AI manažérom zatiaľ neodovzdá.": "Az üzenet egyelőre nem kerül át az AI-menedzserekhez.",
-  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Az AI-menedzsereknek szóló üzenetek egyelőre ki vannak kapcsolva. A szöveg nem kerül mentésre és átadásra. Az adatvédelem jóváhagyása után kapcsoljuk be őket."
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Az AI-menedzsereknek szóló üzenetek egyelőre ki vannak kapcsolva. A szöveg nem kerül mentésre és átadásra. Az adatvédelem jóváhagyása után kapcsoljuk be őket.",
+  "Nastavenia odosielania": "Küldési beállítások",
+  "Možnosti manažéra": "Menedzserműveletek",
+  "Nastavenia manažéra": "A menedzser beállításai",
+  "Údaj zatiaľ nie je napojený.": "Az adatforrás még nincs csatlakoztatva.",
+  "Zavrieť": "Bezárás",
+  "Obnova predplatného": "Előfizetés megújítása"
 }

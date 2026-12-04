@@ -65,10 +65,11 @@ async function check(browser,width){
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
     const pick=panel.getByRole('combobox',{name:'Hlavný adresát'}),save=panel.getByRole('button',{name:'Uložiť hlavného adresáta'});
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
     const key=c=>JSON.stringify([c.provider,c.connection_id]);
     async function open(){if(await panel.isHidden())await toggle.press('Enter');await pick.waitFor();}
-    async function selection(name){await page.waitForFunction(n=>document.querySelector('.first-composer .nx-address-toggle span')?.textContent===n,name);}
+    // The selection: the checked managers (chips of B2 a, or the panel list); '' is no direct recipient (formerly 'Tento rozhovor').
+    async function selection(name){await page.waitForFunction(n=>[...document.querySelectorAll('.first-composer input[type=checkbox]:checked')].map(b=>b.closest('label').textContent.trim()).join(', ')===n,name);}
     async function sent(){await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');}
     await open();await pick.selectOption(key(claude));await save.press('Enter');await selection('Claude');
     await page.reload();await selection('Claude');
@@ -81,7 +82,7 @@ async function check(browser,width){
 
     await open();await checkbox('Claude').uncheck();await editor.fill('Explicit empty');
     await open();await pick.selectOption(key(code));await save.press('Enter');
-    await panel.getByText('Hlavný adresát je uložený.').waitFor();await selection('Tento rozhovor');
+    await panel.getByText('Hlavný adresát je uložený.').waitFor();await selection('');
     assert.equal(await editor.inputValue(),'Explicit empty');await send.click();await sent();await selection('Codex');
     assert.deepEqual(messages.at(-1).recipients,[]);assert.ok(!('primary_preference' in messages.at(-1)));
 
@@ -104,7 +105,7 @@ async function check(browser,width){
     await open();await pick.selectOption('');conflictOnSave=true;await save.press('Enter');
     await panel.getByText('Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.').waitFor();
     assert.equal(await pick.inputValue(),key(code));
-    await pick.selectOption('');await save.press('Enter');await selection('Tento rozhovor');assert.equal(state.preferred,null);
+    await pick.selectOption('');await save.press('Enter');await selection('');assert.equal(state.preferred,null);
     await toggle.focus();await toggle.press('Escape');
     readError=403;await open();await panel.getByText('Hlavného adresáta sa nepodarilo overiť.').waitFor();
     assert.equal(await save.isDisabled(),true);

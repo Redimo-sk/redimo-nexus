@@ -11,6 +11,57 @@ const reasons={...states,identity_unverified:states.unbound,connection_changed:'
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 const freshness={fresh:'Aktuálne',stale:'Zastarané',unknown};
 
+function localTime(raw){
+  if(typeof raw!=='string' || !/(Z|[+-]\d\d:\d\d)$/i.test(raw))return null;
+  const date=new Date(raw);
+  if(!Number.isFinite(date.getTime()))return null;
+  return new Intl.DateTimeFormat(document.documentElement.lang||'sk',{
+    day:'numeric',month:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'
+  }).format(date);
+}
+
+export async function renderManagerFacts(container,provider,{add,request}){
+  const [roster,calendar]=await Promise.allSettled([request('/agent-readiness'),request('/subscription-calendar')]);
+  if(!container.isConnected)return;
+  container.replaceChildren();
+  const matches=(roster.value?.agents || []).filter(a=>a.provider===provider && a.role==='L0+');
+  const candidate=matches.length===1?matches[0]:null;
+  const agent=candidate?.id && !candidate.id.startsWith('manager-slot:') && candidate.state!=='unbound'?candidate:null;
+  const missing='Údaj zatiaľ nie je napojený.';
+  function field(dl,label,value){
+    add(dl,'dt',label);const cell=add(dl,'dd',value??missing);
+    if(value!=null)cell.dataset.userContent='';
+  }
+  add(container,'strong','Limity');
+  const usable=agent && (['ready','busy','quota_exhausted'].includes(agent.state) || agent.reason==='quota_unknown');
+  const limits=usable?(agent.limits || []).filter(w=>w.freshness==='fresh' && localTime(w.observed_at) &&
+    ['provider_portal','device_app'].includes(w.source) && (Number.isFinite(w.used_percent) || w.remaining!=null) &&
+    (!w.reset_at || Date.parse(w.reset_at)>Date.now())):[];
+  if(!limits.length){
+    const dl=add(container,'dl');field(dl,'Využitie',null);field(dl,'Obnovenie limitu',null);
+  }
+  for(const window of limits){
+    add(container,'span',windowNames[window.window] || window.window);
+    const dl=add(container,'dl');
+    const pct=window.used_percent;
+    if(Number.isFinite(pct) && pct>=0 && pct<=100){
+      field(dl,'Využitie',new Intl.NumberFormat(document.documentElement.lang || 'sk',{style:'percent',maximumFractionDigits:2}).format(pct/100));
+    }
+    if(window.remaining!=null)field(dl,'Zostatok',String(window.remaining));
+    field(dl,'Obnovenie limitu',localTime(window.reset_at));
+    field(dl,'Zdroj',window.source);field(dl,'Čas merania',localTime(window.observed_at));
+  }
+  add(container,'strong','Predplatné');
+  const plans=agent?(calendar.value?.plans || []).filter(p=>p.plan_verified===true && p.provider===provider &&
+    p.plan && p.source && p.agents?.some(a=>a.key===agent.id)):[];
+  if(!plans.length)add(container,'p',missing);
+  for(const plan of plans){
+    add(container,'p',plan.plan).dataset.userContent='';
+    const dl=add(container,'dl');field(dl,'Zdroj evidencie',plan.source);
+    field(dl,'Obnova predplatného',plan.basis==='renewal' && /^\d{4}-\d{2}-\d{2}$/.test(plan.due)?plan.due:null);
+  }
+}
+
 export function renderReadiness(container,{add,button,request,calendar,openThread}) {
   container.replaceChildren();
   container.classList.add('nx-agent-readiness');
@@ -31,14 +82,6 @@ export function renderReadiness(container,{add,button,request,calendar,openThrea
     const row=add(dl,'div');
     add(row,'dt',label);
     return localize ? add(row,'dd',text ?? unknown) : value(row,'dd',text);
-  }
-  function time(raw) {
-    if(typeof raw!=='string' || !/(Z|[+-]\d\d:\d\d)$/i.test(raw)) return null;
-    const date=new Date(raw);
-    if(!Number.isFinite(date.getTime())) return null;
-    return new Intl.DateTimeFormat(document.documentElement.lang||'sk',{
-      day:'numeric',month:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'
-    }).format(date);
   }
   function card(parent,agent,thread){
     const article=add(parent,'article');
@@ -65,7 +108,7 @@ export function renderReadiness(container,{add,button,request,calendar,openThrea
     field(dl,'Poskytovateľ',agent.provider);
     field(dl,'Rola',agent.role);
     field(dl,'Zariadenie',agent.device);
-    field(dl,'Posledná kontrola',time(agent.observed_at));
+    field(dl,'Posledná kontrola',localTime(agent.observed_at));
     const windows=add(article,'div');
     add(windows,'h4','Limity');
     if(!agent.limits.length) add(windows,'p','Pre tohto agenta nie sú dostupné údaje o limitoch.');
@@ -78,9 +121,9 @@ export function renderReadiness(container,{add,button,request,calendar,openThrea
       const pct=limit.used_percent;
       field(stats,'Využitie',Number.isFinite(pct) && pct>=0 && pct<=100 ? new Intl.NumberFormat(document.documentElement.lang||'sk',{style:'percent',maximumFractionDigits:2}).format(pct/100) : null);
       if(limit.remaining!=null) field(stats,'Zostatok',limit.remaining);
-      field(stats,'Obnovenie limitu',time(limit.reset_at));
+      field(stats,'Obnovenie limitu',localTime(limit.reset_at));
       field(stats,'Zdroj',limit.source);
-      field(stats,'Čas merania',time(limit.observed_at));
+      field(stats,'Čas merania',localTime(limit.observed_at));
       field(stats,'Čerstvosť',Object.hasOwn(freshness,limit.freshness) ? freshness[limit.freshness] : unknown,true);
     }
   }
