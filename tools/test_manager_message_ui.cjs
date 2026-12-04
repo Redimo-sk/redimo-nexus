@@ -42,7 +42,9 @@ async function check(browser,width){
   await page.addInitScript(()=>sessionStorage.setItem('access','synthetic'));
   await page.goto(origin);
   const b=name=>page.getByRole('button',{name,exact:true});
-  async function nav(name){await b('Rozhovory').click();await b(name).click();}
+  // Below 900 px the workspace shows one box at a time; open the menu box before using the menu.
+  async function show(box){const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');if(await choice.isVisible())await choice.click();}
+  async function nav(name){await show('nav');await b('Rozhovory').click();await b(name).click();}
   await page.getByRole('heading',{name:'Group'}).waitFor();
   assert.equal(await page.locator('.nx-address-panel input:checked').count(),0);
   await nav('Unknown');assert.equal(await page.locator('.nx-address-panel input:checked').count(),0);

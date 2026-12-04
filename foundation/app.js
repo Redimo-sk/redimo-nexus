@@ -206,6 +206,106 @@ function openItem(id){
   if(options.length){
     const [form,submit]=formFor('link',{id},'Prepojiť'); field(form,'Súvisiaci záznam','target',options);submit();
   }
+  // In the three-box workspace the links belong to the context box, not below both boxes.
+  const context=pane.querySelector(':scope > .first-workspace > .first-context');
+  if(context){
+    const card=add(context,'div');card.className='first-glass';
+    card.append(...[...pane.children].filter(node=>!node.classList.contains('first-workspace')));
+  }
+}
+// Workspace layout: menu, context and conversation are three boxes that scroll on their own.
+// Below 900 px one box is shown at a time; the switcher chooses it. Header and footer
+// heights are measured so the boxes end exactly above the footer.
+const workspaceMain=document.querySelector('main');
+const boxSwitch=document.createElement('div');
+let preferredBox='chat';
+function workspaceBoxes(){
+  if(boxSwitch.isConnected)return;
+  document.body.classList.add('nx-workspace');
+  boxSwitch.className='nx-box-switch';
+  boxSwitch.setAttribute('role','group');
+  boxSwitch.setAttribute('aria-label','Zobrazená časť');
+  for(const [name,label] of [['nav','Menu'],['context','Obsah'],['chat','Rozhovor']]){
+    const choice=button(boxSwitch,label,()=>{preferredBox=name;showBox();});
+    choice.dataset.nxBox=name;choice.setAttribute('aria-pressed','false');
+  }
+  workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
+  document.querySelector('#nav').addEventListener('click',event=>{
+    if(event.target.closest('button')){preferredBox='context';showBox();}
+  });
+  document.querySelector('#search').addEventListener('keydown',event=>{
+    if(event.key==='Enter'){preferredBox='context';showBox();}
+  });
+  // The conversation shortcut inside the context box opens the conversation box first.
+  document.addEventListener('click',event=>{
+    if(event.target instanceof Element && event.target.closest('.first-jump')){preferredBox='chat';showBox();}
+  },true);
+  document.addEventListener('nexus:navigated',showBox);
+  const root=document.documentElement;
+  // Sign-out label (WCAG 1.4.13): Escape dismisses it without moving focus; it stays
+  // dismissed until the pointer and focus have left and the control is reached again.
+  const logoutItem=document.querySelector('.rd-header__toolbar-item--logout');
+  const logoutButton=document.querySelector('#nx-logout');
+  if(logoutItem && logoutButton){
+    // A dismissed label takes no pointer input, so hover cannot tell whether the pointer left.
+    // Track the pointer position instead: the dismissal ends only once the pointer is outside
+    // the icon and the label area (with its bridge) and focus has left the button.
+    const logoutTip=logoutItem.querySelector('.nx-logout-tip');
+    let pointer=null;
+    const within=(r,x,y)=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom;
+    const pointed=()=>{
+      if(!pointer)return false;
+      const t=logoutTip ? logoutTip.getBoundingClientRect() : null;
+      return within(logoutItem.getBoundingClientRect(),pointer.x,pointer.y) ||
+        (!!t && t.width>0 && within({left:t.left,right:t.right,top:t.top-8,bottom:t.bottom},pointer.x,pointer.y));
+    };
+    const restore=()=>{
+      if('tipDismissed' in logoutItem.dataset && document.activeElement!==logoutButton && !pointed())
+        delete logoutItem.dataset.tipDismissed;
+    };
+    document.addEventListener('pointermove',event=>{pointer={x:event.clientX,y:event.clientY};restore();},{passive:true});
+    document.addEventListener('pointerout',event=>{if(!event.relatedTarget){pointer=null;restore();}},{passive:true});
+    // During blur the button is no longer document.activeElement, so restore can run at once.
+    logoutButton.addEventListener('blur',restore);
+    // Capture phase: an open composer panel stops Escape from bubbling, the label must still close.
+    document.addEventListener('keydown',event=>{
+      if(event.key==='Escape' && (logoutItem.matches(':hover') || logoutButton.matches(':focus-visible')))
+        logoutItem.dataset.tipDismissed='';
+    },true);
+  }
+  const measure=()=>{
+    for(const [name,node] of [['--nx-header-h',document.querySelector('header.rd-header')],['--nx-footer-h',document.querySelector('footer.rd-footer')]])
+      if(node)root.style.setProperty(name,Math.ceil(node.getBoundingClientRect().height)+'px');
+  };
+  new ResizeObserver(measure).observe(document.querySelector('header.rd-header'));
+  new ResizeObserver(measure).observe(document.querySelector('footer.rd-footer'));
+  measure();showBox();
+}
+// Element that received focus when a switch hid the focused control; when a later render
+// replaces it, focus follows into the shown box again instead of falling to the page body.
+let boxFocus=null;
+function showBox(){
+  const chat=Boolean(pane.querySelector('.first-conversation'));
+  const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
+  workspaceMain.dataset.nxBox=shown;
+  for(const choice of boxSwitch.querySelectorAll('button')){
+    choice.setAttribute('aria-pressed',String(choice.dataset.nxBox===shown));
+    if(choice.dataset.nxBox==='chat')choice.hidden=!chat;
+  }
+  // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
+  if(!boxSwitch.checkVisibility())return;
+  const active=document.activeElement;
+  const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !active.checkVisibility();
+  if(lost)focusBox(shown);
+}
+function focusBox(shown){
+  const box=shown==='nav' ? workspaceMain.querySelector(':scope > .sidebar') :
+    shown==='chat' ? pane.querySelector('.first-conversation') : pane;
+  const heading=[...(box?.querySelectorAll('h1, h2, h3') || [])].find(node=>node.checkVisibility());
+  const target=heading || boxSwitch.querySelector(`button[data-nx-box="${shown}"]`);
+  if(heading && !heading.hasAttribute('tabindex'))heading.tabIndex=-1;
+  boxFocus=target;
+  target.focus();
 }
 const pairScreen=document.querySelector('#browser-pair-screen');
 const pairForm=document.querySelector('#browser-pair-form');
@@ -409,6 +509,7 @@ async function showAgentReadiness(container) {
 }
 async function openWorkspace(){
   db=await request('/state');
+  workspaceBoxes();
   for(const k of db.kind)button(document.querySelector('#nav'),k.label,()=>list(k.code));
   if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Kalendár platieb',()=>openCalendar());
   if(db.mode==='owner-mariadb') button(document.querySelector('#nav'),'Organizácia',async()=>{
@@ -445,7 +546,12 @@ async function openWorkspace(){
     for(const i of db.item.filter(i=>(i.name+' '+i.detail).toLocaleLowerCase().includes(q)))itemLink(i);
   };
   if(devicePair.hasGrant() || sessionStorage.getItem('nx-browser-session')==='1'){
-    const logout=button(document.querySelector('.sidebar'),'Odpojiť prehliadač',async()=>{
+    // Sign out lives at the end of the header toolbar; it disconnects this paired or signed-in browser.
+    const logout=document.querySelector('#nx-logout');
+    logout.hidden=false;
+    logout.onclick=async()=>{
+      // A hidden, disabled or consent-covered control must not act, even when activated by script.
+      if(logout.hidden || logout.disabled || !logout.checkVisibility() || document.body.hasAttribute('data-risk-pending'))return;
       logout.disabled=true;
       try{
         const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
@@ -454,7 +560,7 @@ async function openWorkspace(){
         sessionStorage.removeItem('access');sessionStorage.removeItem('nx-browser-session');
         location.replace('/');
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
-    });
+    };
   }
   openItem(db.item.find(i=>i.id===resumeThread && i.archived===false)?.id ?? db.first ?? 2);
 }

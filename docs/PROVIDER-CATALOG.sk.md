@@ -8,12 +8,12 @@ Verejný súbor `foundation/provider-access.json` mapuje stabilné DB identifik�
 
 ## Čo môže prevziať prvé zadanie
 
-Katalóg tohto vydania obsahuje 10 poskytovateľov a 30 spôsobov prístupu. Pre 19 spôsobov existuje cesta na odoslanie schváleného zadania. Zvyšných 11 poskytuje návod na osobné použitie, inú oblasť alebo hosťovanú službu. Všetky čísla opisujú možnosti balíka. Pripravenosť konkrétneho účtu ukáže až pripojenie na vybranom uzle.
+Katalóg obsahuje 10 poskytovateľov. Dostupné spôsoby prístupu ukazuje sprievodca pri konkrétnej aplikácii. Pripravenosť účtu si overíš na zvolenom uzle.
 
 | Poskytovateľ | Cez Nexus po pripojení účtu | Samostatný postup u výrobcu |
 |---|---|---|
-| OpenAI | Codex cez účet ChatGPT alebo OpenAI API | — |
-| Anthropic | Claude Code cez Anthropic Console API | Osobný Claude, Amazon Bedrock, Microsoft Foundry, Claude Platform on AWS |
+| OpenAI | Codex cez účet ChatGPT | — |
+| Anthropic | Osobné alebo firemné predplatné v termináli manažéra | Vlastná interaktívna relácia Claude Code |
 | Qwen | Účet Qwen Plus/Pro, štandardné API alebo Token Plan v regióne International a Čína | — |
 | xAI | Grok Build cez kód zariadenia alebo xAI API | Osobné prihlásenie Grok Build v prehliadači, Cloud Agents |
 | Meta | Muse Code cez účet s overeným nárokom alebo Meta API | — |
@@ -29,16 +29,16 @@ Pri hosťovaných službách sa otvára návod výrobcu. Samostatnú miestnu apl
 
 | Poskytovateľ | Aplikácia | Prihlásenie v Nexuse |
 |---|---|---|
-| OpenAI | Inštalátor overí distribúciu Codex CLI. Prihlasovanie a vykonanie zadania zabezpečuje táto binárka. | Predplatné ChatGPT cez potvrdenie zariadenia v prehliadači alebo vlastná API fakturácia. Režimy používajú oddelené relácie. Pri výslovnom pripojení API sa vykoná krátka platená skúška zvoleného modelu cez Codex. [Oficiálny protokol OpenAI](https://developers.openai.com/codex/app-server/) |
-| Anthropic | Bežný inštalátor predvolene stiahne oficiálny Claude Code. Voľbu môže vlastník vypnúť. Pred spustením sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Kľúč Anthropic Console sa odovzdá procesu Claude Code. Krátka platená skúška overí, či zvolený model odpovedá. [Dokumentácia Claude Code](https://code.claude.com/docs/en/headless) |
+| OpenAI | Inštalátor overí distribúciu Codex CLI. Prihlasovanie a vykonanie zadania zabezpečuje táto binárka. | Predplatné ChatGPT cez potvrdenie zariadenia v prehliadači. [Oficiálny protokol OpenAI](https://developers.openai.com/codex/app-server/) |
+| Anthropic | Bežný inštalátor predvolene stiahne oficiálny Claude Code. Voľbu môže vlastník vypnúť. Pred spustením sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Prihlás sa osobným alebo pracovným účtom v termináli manažéra. [Prihlásenie do Claude Code](https://code.claude.com/docs/en/authentication) |
 
-Claude Code má aj samostatný osobný prihlasovací postup cez účet Claude a podnikové postupy Amazon Bedrock, Claude Platform on AWS a Microsoft Foundry. Každý mieri na vlastnú identitu a fakturáciu. Sprievodca otvorí príslušný návod výrobcu. Osobné prihlásenie v CLI zostane osobným prihlásením. Pre konkrétny účet a použitie treba zohľadniť príslušné podmienky. [Autentifikácia Claude Code](https://code.claude.com/docs/en/authentication), [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Claude Platform on AWS](https://code.claude.com/docs/en/claude-platform-on-aws), [Microsoft Foundry](https://code.claude.com/docs/en/microsoft-foundry), [podmienky Claude Code](https://code.claude.com/docs/en/legal-and-compliance), [spotrebiteľské podmienky](https://www.anthropic.com/legal/consumer-terms), [obchodné podmienky](https://www.anthropic.com/legal/commercial-terms).
+V prvom rozhovore zvoľ **Osobné alebo firemné predplatné v termináli manažéra** a potom **Otvoriť Claude Code**. V aplikácii vyber **Claude account with subscription**. Prihlásenie overíš cez `/status`. Ak ho potrebuješ pri spoločnej úlohe, prevzatie konkrétneho zadania skontroluj v rozhovore.
 
 ### Osobný a pracovný účet v oficiálnom Claude Code
 
 Pre vlastnú reláciu v prvom rozhovore zvoľ **Osobný alebo pracovný účet Claude (Claude Code)**. Vo Windows otvor `Open-ClaudeCode.vbs` z overeného balíka. Spúšťač použije osobný prístup SSH k vybranému Ubuntu a otvorí pôvodnú aplikáciu. Na miestnej konzole Ubuntu alebo v už otvorenej relácii SSH použi `bash /opt/redimo-nexus/current/claude-personal.sh`. Pri účte Team alebo Enterprise použi pozvanie svojej organizácie a jej spôsob prihlásenia. Účet skontroluješ cez `/status`, využitie cez `/usage`. Dočasný miestny profil sa po skončení relácie odstráni. [Prihlásenie do Claude Code](https://code.claude.com/docs/en/authentication)
 
-Ak tvoj účet podporuje Remote Control, v tej istej relácii zadaj `/remote-control` a otvor adresu, ktorú vydá Claude Code. Používateľ môže v rozhraní Anthropic zadávať svoje úlohy aj čítať odpovede počas behu programu na serveri. Nexus na odovzdanie schváleného prvého zadania zo svojej webovej aplikácie zatiaľ podporuje Anthropic Console API. Pri účtoch so spotrebiteľským plánom Anthropic obmedzuje smerovanie úloh aplikáciou tretej strany v mene zákazníka. [Remote Control](https://code.claude.com/docs/en/remote-control) · [Podmienky a prihlasovanie](https://code.claude.com/docs/en/legal-and-compliance)
+Ak tvoj účet podporuje Remote Control, v tej istej relácii zadaj `/remote-control` a otvor adresu, ktorú vydá Claude Code. Používateľ môže v rozhraní Anthropic zadávať svoje úlohy aj čítať odpovede počas behu programu na serveri. [Remote Control](https://code.claude.com/docs/en/remote-control)
 
 Oficiálne rozhranie **Channels** podporuje obojsmerné správy v otvorenej natívnej relácii. V skúšobnej prevádzke výrobcu rozhoduje zoznam schválených kanálov. Správca Team alebo Enterprise môže povoliť vlastný organizačný plugin a používateľ ho zapína pre konkrétnu reláciu. V tomto vydaní Nexus samostatný kanál nedodáva. [Podporované kanály a organizačné nastavenia](https://code.claude.com/docs/en/channels)
 
