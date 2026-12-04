@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Local administrator only. Install AFTER the reviewed pickup and Codex K1 units.
+-- Local administrator only. Install AFTER the reviewed pickup, Codex K1 and Grok K1 (grok-k1-pilot.sql) units.
+-- team_pilot_check_dispatch reads manager_pair_effect.native_envelope, which grok-k1-pilot.sql adds.
 USE nexus;
 CREATE TABLE IF NOT EXISTS team_pilot_setting (
  mode ENUM('codex','claude') PRIMARY KEY,
@@ -29,8 +30,9 @@ BEGIN
  ELSEIF EXISTS (SELECT 1 FROM manager_pair_target b JOIN provider p ON p.id=b.provider_id
    WHERE b.message_id=NEW.message_id AND b.connection_id=NEW.connection_id AND p.provider_key='grok') THEN
    CALL team_pilot_require('grok');
-   -- Grok receives only the distributed public handbook, through its reviewed native envelope.
-   IF NEW.native_envelope IS NULL OR NOT EXISTS(SELECT 1 FROM manager_pair_review r WHERE r.message_id=NEW.message_id
+   -- Grok receives only the distributed public handbook, through its reviewed native envelope version (the same
+   -- string manager_pair_k1_require_attempt in grok-k1-pilot.sql enforces).
+   IF NOT (BINARY NEW.native_envelope <=> BINARY 'grok-build-1.0.98-device-title-and-answer-v1') OR NOT EXISTS(SELECT 1 FROM manager_pair_review r WHERE r.message_id=NEW.message_id
         AND r.connection_id=NEW.connection_id
         AND r.export_sha256='0fede21970b822506b9a72aecf000abd7141dfbb903f7e60c2bdccdd370122fa'
         AND BINARY SHA2(r.export_text,256)=r.export_sha256) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='grok_pilot_approval_changed'; END IF;
