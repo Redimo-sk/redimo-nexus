@@ -64,6 +64,14 @@ def no_password_step(name):
         f"auth       sufficient   pam_succeed_if.so quiet_fail user = {name}",
         f"auth       sufficient   pam_succeed_if.so quiet user = {name}")
 
+def session_proof(owner,proof):
+    """Proof that the party entering a window ticket holds the Nexus owner session it was issued to:
+    HMAC-SHA256 keyed with the session digest (sha256 of X-Nexus-Key; the lease owner), over the
+    ticket. The console computes it; the session bearer itself never reaches the terminal origin.
+    The session is bound to its device for its whole lifetime (BrowserSessions._session), which
+    uid_for_digest re-checks on every validation."""
+    return base64.urlsafe_b64encode(hmac.digest(owner,proof.encode("ascii"),"sha256")).decode("ascii").rstrip("=")
+
 def one(headers,name):
     values=headers.get_all(name, [])
     return values[0] if len(values)==1 else ""
@@ -236,7 +244,7 @@ class Terminal:
             lease.windows[w.id]=w
             return proof,w.id
 
-    def enter(self,proof,source=None):
+    def enter(self,proof,source=None,presented=""):
         if not TOKEN.fullmatch(proof):
             return None
         match=sha(proof)
@@ -247,8 +255,10 @@ class Terminal:
                 return None
             lease,w=entry
             w.proof=None
-            if w.source!=source:
-                # Presented by another client: the ticket and its window are void.
+            if (not isinstance(presented,str) or not hmac.compare_digest(session_proof(lease.owner,proof).encode("ascii"),presented.encode("ascii"))
+                    or w.source!=source):
+                # Presented by another session, without the session proof, or from another
+                # client address: the ticket and its window are void.
                 self.discard(lease.owner,w.id)
                 return None
         if not self.validate(lease):
@@ -357,12 +367,12 @@ class Terminal:
         if h.path=="/terminal/enter":
             if (h.command!="POST" or one(h.headers,"Origin")!=parent or
                     h.headers.get_content_type()!="application/x-www-form-urlencoded" or
-                    "Transfer-Encoding" in h.headers or one(h.headers,"Content-Length")!="49"):
+                    "Transfer-Encoding" in h.headers or one(h.headers,"Content-Length")!="101"):
                 return h.respond(403,b"{}")
-            data=h.rfile.read(49)
-            if not re.fullmatch(rb"proof=[A-Za-z0-9_-]{43}",data):
+            data=re.fullmatch(rb"proof=([A-Za-z0-9_-]{43})&session=([A-Za-z0-9_-]{43})",h.rfile.read(101))
+            if not data:
                 return h.respond(400,b"{}")
-            entry=self.enter(data[6:].decode("ascii"),h.client_address[0])
+            entry=self.enter(data[1].decode("ascii"),h.client_address[0],data[2].decode("ascii"))
             if not entry:
                 return h.respond(403,b"{}")
             token,ident,lease=entry

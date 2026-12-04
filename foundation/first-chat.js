@@ -564,6 +564,14 @@ function createOwnerTerminal(session){
       if(!live()){revoke(window.id).catch(()=>{});return;}
       if(result.entry!==terminal.origin+'/terminal/enter' || typeof result.proof!=='string' ||
          !/^[A-Za-z0-9_-]{43}$/.test(result.proof))throw Error('terminal entry');
+      // Bind the ticket to this Nexus session: HMAC-SHA256 keyed with sha256(session key) over the
+      // ticket. The session key itself never leaves this origin.
+      const text=new TextEncoder();
+      const digest=await crypto.subtle.digest('SHA-256',text.encode(session));
+      const mac=await crypto.subtle.importKey('raw',digest,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      const signed=new Uint8Array(await crypto.subtle.sign('HMAC',mac,text.encode(result.proof)));
+      const bound=btoa(String.fromCharCode(...signed)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      if(!live()){revoke(window.id).catch(()=>{});return;}
       const frame=document.createElement('iframe');
       frame.name='nx-terminal-'+crypto.randomUUID();
       frame.title='Terminál Ubuntu';frame.referrerPolicy='no-referrer';
@@ -574,7 +582,9 @@ function createOwnerTerminal(session){
       handoff.hidden=true;handoff.method='post';handoff.action=result.entry;handoff.target=frame.name;
       const proof=document.createElement('input');
       proof.type='hidden';proof.name='proof';proof.value=result.proof;
-      handoff.append(proof);panel.append(handoff);
+      const owner=document.createElement('input');
+      owner.type='hidden';owner.name='session';owner.value=bound;
+      handoff.append(proof,owner);panel.append(handoff);
       try{handoff.submit();}finally{handoff.remove();}
       status.textContent='';
     }catch(error){
