@@ -61,8 +61,11 @@ for view in owner_manager_pair_candidate owner_codex_k1_pilot owner_public_picku
     esac
     grep -Fq "'subscription'" <<< "$definition"
     grep -Fq "'$method'" <<< "$definition"
+    # These pilot views feed the official subscription launchers (terminal pickup, pair export,
+    # K1 pilot). They never take an API key. The owner's own API choice is offered by the
+    # onboarding catalogue instead and checked by the provider-catalog and api-key-secrecy runs.
     if grep -Eq "'(api|openai_api|anthropic_api)'" <<< "$definition"; then
-        echo "Release check failed: $view admits an API method."
+        echo "Release check failed: $view, a subscription launcher view, admits an API method."
         rc=1
     fi
 done

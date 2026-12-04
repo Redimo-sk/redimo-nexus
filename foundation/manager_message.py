@@ -12,7 +12,6 @@ import codex_adapter
 import grok_account
 import manager_bootstrap
 import risk_consent
-from l0_catalog import retired_api
 from maria_owner import ai_manager_messages_enabled, require_active_owner
 from owner_setup import SetupConflict
 
@@ -35,7 +34,7 @@ def _review(cur, thread, message, target=None, *, grok_pilot=False):
         cur.execute("SELECT * FROM owner_grok_k1_candidate WHERE thread=%s AND message=%s AND connection_id=%s FOR UPDATE",
                     (thread, message, target))
         row = cur.fetchone()
-    if not row or retired_api(row["provider"], row["mode"], row["method"]):
+    if not row:
         return None
     reviewed = dict(row, deadline=row["deadline"].isoformat())
     if target is not None and row["provider"] == "codex" and manager_bootstrap.is_public_brief(reviewed["preview"]):

@@ -408,6 +408,7 @@ function showOnboarding(parent,chat,providerKey) {
       if(method.model_example)model.placeholder=method.model_example;
       if(method.guide_sk)vendorText(controls,'p',method,'guide');
       add(controls,'p',method.billing==='subscription'?'Kľúč používa členský plán. Overenie modelu a vypracovanie plánu môžu čerpať jeho limit.':'API má vlastnú fakturáciu. Overenie modelu a vypracovanie plánu môžu spotrebovať kredit. Po reštarte služby treba účet znovu pripojiť.');
+      if(name==='claude')add(controls,'p','Claude Code má na overenie rozpočet 0,10 USD a na plán 0,75 USD.');
       action(actions,method.billing==='subscription'?'Pripojiť členský kľúč a overiť model':'Súhlasím s použitím API a pripájam účet',async()=>{
         const credential=key.value; key.value='';
         await call({action:'connect',api_consent:true,...selected,credential,model:model.value.trim()});
@@ -524,18 +525,6 @@ function showOnboarding(parent,chat,providerKey) {
     try{sessionStorage.setItem(modeKey,mode.value);}catch{}
     refreshMode();
   };
-  const retired=slot.retired_connection;
-  if(retired){
-    const oldAccount=add(panel,'div');
-    add(oldAccount,'strong',slot.display_name+' · API');
-    vendorText(oldAccount,'p',{label_sk:'Odpojenie zruší starú väzbu v Nexuse. Samotný API kľúč môžeš odvolať u poskytovateľa.',
-      label_en:'Disconnecting removes the old connection from Nexus. You can revoke the API key with the provider.'},'label');
-    action(oldAccount,'Odpojiť účet',async()=>{
-      await call({action:'disconnect',provider:providerKey,mode:retired.access_mode,
-        access_method:retired.access_method,connection_id:retired.connection_id});
-      oldAccount.remove();
-    });
-  }
   setModes();
   try{
     const previous=sessionStorage.getItem(modeKey);

@@ -248,7 +248,7 @@ if [[ $2 = cold-recovery ]]; then
     echo "PASS: plans 1/2/3 with zero topology evidence; DB down after source loss; cold backup restored to empty datadir, original chat/attachment/IDs and socket-role read/write; later write absent."
     exit
 fi
-if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = calendar || $2 = calendar-browser || $2 = overview ]]; then
+if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = api-key-secrecy || $2 = calendar || $2 = calendar-browser || $2 = overview ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
@@ -310,9 +310,38 @@ SQL
         owner tools/test_design_catalog.py --mariadb-socket "$D/db.sock"
     elif [[ $2 = provider-catalog ]]; then
         owner tools/test_provider_catalog.py "$D/db.sock"
-        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_connection WHERE access_method IN ('openai_api','anthropic_api')") = 3 ]]
+        # The owner's API connections stay in the history; restart deselects them and only the newer login stays selected.
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_connection WHERE access_method IN ('openai_api','anthropic_api')") = 2 ]]
+        [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_selected s JOIN readiness_connection c USING(connection_id) WHERE c.access_method IN ('openai_api','anthropic_api')") = 0 ]]
         [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM readiness_selected s JOIN readiness_connection c USING(connection_id) WHERE c.access_method='chatgpt_device'") = 1 ]]
-        echo "PASS: three historical API generations retained; only the new subscription stays selected."
+        echo "PASS: two API generations retained in history; restart kept only the newer subscription selected."
+    elif [[ $2 = api-key-secrecy ]]; then
+        install -d -m 0700 -o nobody "$D/secrecy"
+        owner tools/test_api_key_secrecy.py "$D/db.sock" "$D/secrecy"
+        # Rows of every base table in every schema; views only project these rows.
+        : > "$D/dump.sql"; : > "$D/dump-hex.sql"
+        for schema in $(db -Ns -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('information_schema','performance_schema','sys')"); do
+            tables=$(db -Ns -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='$schema' AND TABLE_TYPE='BASE TABLE'")
+            [[ -n $tables ]] || continue
+            # shellcheck disable=SC2086
+            "$B/bin/mariadb-dump" --no-defaults -uroot --socket="$D/db.sock" --no-create-info --skip-triggers --skip-lock-tables --skip-extended-insert "$schema" $tables >> "$D/dump.sql"
+            # shellcheck disable=SC2086
+            "$B/bin/mariadb-dump" --no-defaults -uroot --socket="$D/db.sock" --no-create-info --skip-triggers --skip-lock-tables --hex-blob "$schema" $tables >> "$D/dump-hex.sql"
+        done
+        db -e "FLUSH TABLES"
+        # Positive control: the dump holds the fixture's private message, so the search reads real rows.
+        grep -Fq SYNTHETIC_PRIVATE_MESSAGE "$D/dump.sql"
+        found=0
+        while IFS= read -r needle; do
+            [[ -n $needle ]] || continue
+            body=${needle##*-}
+            hex=$(printf '%s' "$needle" | od -An -tx1 | tr -d ' \n')
+            for form in "$needle" "$body" "$hex" "${hex^^}" "$(printf '%s' "$needle" | base64 -w0)"; do
+                if grep -aqiF -- "$form" "$D/dump.sql" "$D/dump-hex.sql" || grep -raqF -- "$form" "$D/data"; then found=1; fi
+            done
+        done < "$D/secrecy/needles"
+        [[ $found = 0 ]] || { echo "FAIL: a synthetic API key is readable in the database" >&2; exit 1; }
+        echo "PASS: no synthetic API key in the database dump, its hex-blob form or the data directory."
     elif [[ $2 = tab ]]; then
         PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_tab_browser_service.py "$D/db.sock"
     elif [[ $2 = device ]]; then
