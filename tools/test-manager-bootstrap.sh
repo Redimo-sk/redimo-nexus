@@ -301,7 +301,7 @@ if [[ $2 = owner-checklists || $2 = first-team-http || $2 = organization-browser
     elif [[ $2 = owner-checklists ]]; then
         db < tools/test_organization_fixture.sql
         python3 -B tools/test_owner_checklists.py --prepare "$D/db.sock"
-        owner tools/test_owner_checklists.py "$D/db.sock"
+        python3 -B tools/test_owner_checklists.py --live "$D/db.sock"
         if runuser -u nobody -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" nexus -e "SELECT title FROM owner_checklist LIMIT 1" >/dev/null 2>&1; then
             echo "Unexpected access to private checklist data" >&2; exit 1
         fi

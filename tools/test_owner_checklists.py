@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Private MariaDB fixture and paired HTTP checks; no ecosystem data."""
 import json
+import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -43,6 +45,49 @@ def prepare(socket):
         run(90003,"project",page,"--m1-item-count","1",ok=False)
 
 
+def live_update(socket):
+    # The console runs as the normal unprivileged user. Only this fixture's local
+    # administrator invokes the operational command, between two authenticated GETs.
+    env = dict(os.environ, PYTHONPATH=str(Path("foundation").resolve()) + ":" + os.environ["PYTHONPATH"])
+    owner = subprocess.Popen(["runuser", "-u", "nobody", "--", sys.executable, "-B", __file__, socket],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    def command(thread, scope, checklist, item, expected, target):
+        return [sys.executable, "-B", "foundation/import-checklist.py", "--socket", socket,
+                "--thread", str(thread), "--scope", scope, "--set-state", checklist, item, expected, target]
+    def change(*args, expected_output=None):
+        proc = subprocess.run(command(*args), capture_output=True, text=True, timeout=15)
+        if expected_output is None:
+            assert proc.returncode != 0
+        else:
+            assert proc.returncode == 0 and proc.stdout.strip() == expected_output, proc.stderr
+    try:
+        assert select.select([owner.stdout], [], [], 40)[0]
+        assert owner.stdout.readline().strip() == "READY_FOR_CHECKLIST_UPDATE"
+        change(1, "thread", "main", "check", "done", "blocked")
+        change(90002, "thread", "main", "check", "done", "blocked")
+        change(90003, "thread", "project-list", "p", "in_progress", "done")
+        change(1, "system", "main", "missing", "done", "blocked")
+        change(1, "system", "main", "check", "done", "blocked", expected_output="updated")
+        change(1, "system", "main", "check", "done", "blocked", expected_output="unchanged")
+        change(1, "system", "main", "check", "done", "skipped")
+        # Same initial state and distinct targets. Only one transaction can win.
+        processes = [subprocess.Popen(command(90001, "thread", "twin", "check", "done", target),
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                     for target in ("pending", "skipped")]
+        for proc in processes:
+            proc.communicate(timeout=20)
+        assert sorted(proc.returncode for proc in processes) == [0, 1]
+        change(90003, "project", "project-list", "p", "in_progress", "done", expected_output="updated")
+        stdout, _ = owner.communicate("reopen\n", timeout=30)
+        assert owner.returncode == 0 and "PASS real paired HTTP" in stdout, stdout
+        print(stdout.strip())
+        print("PASS scoped state update, replay, stale expectation, two competing writers and immediate paired HTTP readback")
+    finally:
+        if owner.poll() is None:
+            owner.stdin.close()
+            owner.wait(timeout=20)
+
+
 def scenario(req,key,work,maria):
     path="/checklists?thread="
     assert req(path+"1")[0]==req(path+"1",key)[0]==403
@@ -65,9 +110,15 @@ def scenario(req,key,work,maria):
     for suffix in ["0","-1","1&thread=2","1&scope=system","1&junk=x"]:
         assert req(path+suffix,key)[0]==400
     assert req(path+"1")[0]==403
+    print("READY_FOR_CHECKLIST_UPDATE", flush=True)
+    assert sys.stdin.readline().strip()=="reopen"
+    assert scope(1)[1]==[("main",[("check","blocked")])]
+    assert scope(90001)[1][0][1][0][1] in ("pending","skipped")
+    assert scope(90003,True)[1]==[("project-list",[("p","done")])]
     print("PASS real paired HTTP and explicit consent; local and M1 imports, identical replay and conflict; same-title threads, foreign owner, system/thread/project and empty cases.")
 
 
 if __name__=="__main__":
     if sys.argv[1]=="--prepare":prepare(sys.argv[2])
+    elif sys.argv[1]=="--live":live_update(sys.argv[2])
     else:main(sys.argv[1],scenario)

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Import one reviewed local checklist; never contact an external source or replace existing content."""
+"""Import a reviewed local checklist or update one existing item using its expected state."""
 import argparse
 import json
 import re
@@ -93,6 +93,38 @@ def import_list(cur,thread,scope,doc,expected_project=None):
     return "imported"
 
 
+def update_state(cur, thread, scope, change):
+    """Compare and set one existing item using a current locking read."""
+    checklist, item, expected, target = change
+    if not KEY.fullmatch(checklist) or not KEY.fullmatch(item) or expected not in STATES or target not in STATES:
+        raise ValueError("invalid_change")
+    cur.execute("""
+        SELECT i.checklist_id, i.item_key, i.state
+        FROM owner_console_checklist_scopes s
+        JOIN owner_thread t ON t.id=s.thread_id
+        JOIN owner_checklist c ON c.owner_id=t.owner_id AND c.list_key=%s
+        JOIN owner_checklist_item i ON i.checklist_id=c.id AND i.item_key=%s
+        WHERE t.id=%s AND (
+              (%s='project' AND c.project_id=t.project_id)
+           OR (%s='thread' AND s.system_scope=0 AND c.thread_id=t.id)
+           OR (%s='system' AND s.system_scope=1 AND c.thread_id=t.id))
+        FOR UPDATE
+    """, (checklist, item, thread, scope, scope, scope))
+    row = cur.fetchone()
+    if row is None:
+        raise ValueError("scope_or_item_not_found")
+    if row["state"] == target:
+        return "unchanged"
+    if row["state"] != expected:
+        raise ValueError("state_conflict")
+    cur.execute("""UPDATE owner_checklist_item SET state=%s
+                   WHERE checklist_id=%s AND item_key=%s AND state=%s""",
+                (target, row["checklist_id"], row["item_key"], expected))
+    if cur.rowcount != 1:
+        raise ValueError("state_conflict")
+    return "updated"
+
+
 def main():
     import pymysql
     parser=argparse.ArgumentParser(description=__doc__)
@@ -100,17 +132,31 @@ def main():
     parser.add_argument("--thread",type=int,required=True)
     parser.add_argument("--scope",choices=["thread","project","system"],required=True)
     parser.add_argument("--m1-item-count",type=int,help="read archived M1 item pages; expected total from project listing")
-    parser.add_argument("files",type=Path,nargs="+")
+    parser.add_argument("--set-state", nargs=4, metavar=("LIST", "ITEM", "EXPECTED", "TARGET"),
+                        help="update one existing item using its expected current state")
+    parser.add_argument("files",type=Path,nargs="*")
     args=parser.parse_args()
     try:
         if not args.socket.is_absolute() or not args.socket.is_socket():raise ValueError("local_socket_required")
-        doc,expected=load_pages(args.files,args.m1_item_count)
+        if args.set_state:
+            if args.files or args.m1_item_count is not None:
+                parser.error("--set-state cannot be combined with import files or --m1-item-count")
+        else:
+            if not args.files:
+                parser.error("an import requires at least one source file")
+            doc,expected=load_pages(args.files,args.m1_item_count)
         with pymysql.connect(unix_socket=str(args.socket),database="nexus",user="root",charset="utf8mb4",
                              cursorclass=pymysql.cursors.DictCursor) as db:
-            with db.cursor() as cur: outcome=import_list(cur,args.thread,args.scope,doc,expected)
+            with db.cursor() as cur:
+                if args.set_state:
+                    outcome = update_state(cur, args.thread, args.scope, args.set_state)
+                else:
+                    outcome = import_list(cur,args.thread,args.scope,doc,expected)
             db.commit()
         print(outcome)
     except (OSError,ValueError,TypeError,KeyError,pymysql.MySQLError):
+        if args.set_state:
+            parser.exit(1,"Checklist update declined. Check the owner, scope, item and current state.\n")
         parser.exit(1,"Checklist import declined. Verify scope, source pages, item states and existing content.\n")
 
 
