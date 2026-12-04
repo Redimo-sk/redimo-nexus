@@ -18,14 +18,14 @@ const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : nu
 const origin='https://nexus.invalid';
 const message=Array.from({length:12},(_,i)=>({id:i+1,thread:37,body:'Skúšobná správa '+(i+1),created_at:'2026-02-01 09:00:00',attachments:[]}));
 const chats=Array.from({length:8},(_,i)=>({id:100+i,kind:'chat',name:'Syntetický rozhovor '+(i+1),detail:'Vlákno.',recipients:[]}));
-const recipients=Array.from({length:4},(_,i)=>({provider_key:'synthetic-'+(i+1),display_name:'Syntetický adresát '+(i+1)}));
+const recipients=Array.from({length:3},(_,i)=>({provider_key:'synthetic-'+(i+1),display_name:'Syntetický adresát '+(i+1)}));
 const data={
  '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
  '/state':{mode:'owner-mariadb',first:37,onboarding:true,
    kind:[{code:'chat',label:'Rozhovory'}],
    item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients},...chats],l0_providers:[],message,link:[],subscription:[]},
  '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
- '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
+ '/setup':{revision:0,manager_draft:null,managers_target:3,manager_providers:recipients.map(row=>row.provider_key),nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
  '/handbook':{topics:[]},'/onboarding':{guide_revision:1,guide:'Príručka manažéra',attempts:[]},
  '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
  '/transcribe/status':{available:false}
@@ -60,7 +60,7 @@ async function open(browser,width,{forced=false,legacy=false}={}){
 }
 async function load(page,go){
   await go();
-  await page.waitForFunction(()=>document.querySelector('.first-conversation .first-composer .nx-address-toggle') &&
+  await page.waitForFunction(()=>document.querySelector('.first-conversation .first-composer .nx-manager-chip input') &&
     document.querySelector('main[data-nx-box]') && document.querySelector('#nx-logout:not([hidden])') &&
     document.querySelector('#nav a') && document.documentElement.style.getPropertyValue('--nx-footer-h') && document.fonts.status==='loaded');
   await settle(page);
@@ -76,16 +76,16 @@ async function composer(page,label,check){
   const m=await page.evaluate(()=>{
     const form=document.querySelector('.first-composer');
     const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
-    const head=form.querySelector('.nx-compose-head'),holder=head.querySelector('.nx-address');
-    const tag=holder.querySelector(':scope > span'),toggle=holder.querySelector('.nx-address-toggle');
-    const list=holder.querySelector('.nx-recipient-list'),first=list?.querySelector('.nx-recipient');
+    const head=form.querySelector('.nx-compose-head');
+    const tag=head.querySelector(':scope > span'),toggle=head.querySelector('.nx-address-toggle');
+    const list=head.querySelector('.nx-manager-chips'),first=list?.querySelector('.nx-manager-chip');
     const visibleTexts=[...form.querySelectorAll('label, span, strong, p, legend')].filter(n=>n.checkVisibility() &&
       n.getBoundingClientRect().width>1 && n.textContent.trim()==='Správa');
     const shownText=t=>[...form.querySelectorAll('*')].some(n=>n.checkVisibility() && n.childElementCount===0 && n.textContent.trim()===t);
     return {head:rect(head),form:rect(form),tag:rect(tag),tagText:tag.textContent.trim(),tagVisible:tag.checkVisibility(),
       toggleShown:!!toggle?.checkVisibility(),thisConversation:shownText('Tento rozhovor'),
       list:list?rect(list):null,first:first?rect(first):null,listVisible:!!list?.checkVisibility(),
-      entries:list?[...list.querySelectorAll('.nx-recipient')].filter(n=>n.checkVisibility()).length:0,
+      entries:list?[...list.querySelectorAll('.nx-manager-chip')].filter(n=>n.checkVisibility()).length:0,
       visibleSprava:visibleTexts.length,labels:form.querySelectorAll('.nx-compose-head > label').length,
       icons:[...form.querySelectorAll('.nx-compose-actions .nx-composer-icon')].map(b=>({name:b.getAttribute('aria-label'),visible:b.checkVisibility(),...rect(b)})),
       textarea:rect(form.querySelector('textarea')),scroll:[form.scrollWidth,form.clientWidth]};
@@ -95,7 +95,7 @@ async function composer(page,label,check){
   check(m.visibleSprava===0 && m.labels===0,`composer: a visible "Správa" label remains (${m.visibleSprava}/${m.labels})`);
   // B2 (a), CEO: no disclosure and no "Tento rozhovor"; the managers are listed right after "Adresát:".
   check(!m.toggleShown && !m.thisConversation,`composer: a disclosure or "Tento rozhovor" is shown (${m.toggleShown}/${m.thisConversation})`);
-  check(m.listVisible && m.entries===4,`composer: recipient list shows ${m.entries} entries`);
+  check(m.listVisible && m.entries===3,`composer: recipient list shows ${m.entries} entries`);
   check(m.list && m.first && m.list.left>=m.tag.right-.5 && Math.abs((m.first.top+m.first.bottom)/2-(m.tag.top+m.tag.bottom)/2)<=6,
     `composer: recipients are not right after the label (${JSON.stringify([m.tag,m.list,m.first])})`);
   const named=await page.locator('.first-composer').getByRole('textbox',{name:'Správa',exact:true}).count();
@@ -106,7 +106,7 @@ async function composer(page,label,check){
     check(!overlap(boxes[i],boxes[j]),`composer: ${boxes[i].name||'editor'} overlaps ${boxes[j].name||'editor'}`);
   check(m.scroll[0]<=m.scroll[1],`composer overflows ${m.scroll}`);
   // Mouse and keyboard change the same choice in the group "Adresát" (B2 a: there is nothing to open).
-  const group=page.locator('.first-composer').getByRole('group',{name:'Adresát',exact:true});
+  const group=page.locator('.first-composer').getByRole('group',{name:'Adresát:',exact:true});
   check(await group.count()===1,'composer: no group named "Adresát"');
   const box=group.getByRole('checkbox',{name:'Syntetický adresát 1',exact:true});
   const before=await box.isChecked();

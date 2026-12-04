@@ -3,7 +3,7 @@
 // B2 (a), CEO: the recipients of the first conversation are listed directly after "Adresát:", without a disclosure,
 // without "Tento rozhovor" and without a framed panel. Every L0+ manager is one compact entry: checkbox, name (a link
 // to the universal agent card, event nexus-agent-card-open), provider and model. The list wraps over the full width.
-// The primary manager of the conversation is checked by default; a manager not available in the conversation is grey,
+// The author chooses each recipient explicitly. A manager not available in the conversation is grey,
 // disabled and says so. Accessible: a group named "Adresát", named checkboxes and links, keyboard; no overflow at 320,
 // 375 and 1440 px and in RTL. A message goes only to the checked managers, with the closed-route notice and never a
 // silent "sent". Run with Playwright and the installed Chrome; no external host is contacted.
@@ -35,7 +35,7 @@ async function check(browser,width,rtl){
   await page.route('**/*',async r=>{
     const req=r.request(),url=new URL(req.url()),ok=json=>r.fulfill({json});
     if(url.origin!==origin){unexpected.push(url.origin);return r.abort();}
-    if(url.pathname==='/thread-primary')return ok(state);
+    if(url.pathname==='/thread-primary'){unexpected.push(url.pathname);return ok(state);}
     if(url.pathname==='/change'){
       const q=req.postDataJSON();messages.push(q);
       return ok({id:thread,message_id:++receiptId,delivery_state:q.recipients.length?'local_receipt':'thread_local',
@@ -56,8 +56,11 @@ async function check(browser,width,rtl){
   try{
     await page.goto(origin);
     if(rtl)await page.evaluate(()=>{document.documentElement.dir='rtl';});
+    const chatTab=page.locator('.nx-box-switch [data-nx-box=chat]');
+    const showChat=async()=>{if(await chatTab.isVisible())await chatTab.click();};
+    await showChat();
     const form=page.locator('.first-composer');
-    const group=form.getByRole('group',{name:'Adresát',exact:true});
+    const group=form.getByRole('group',{name:'Adresát:',exact:true});
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
     const box=n=>group.getByRole('checkbox',{name:n,exact:true});
     const link=n=>group.getByRole('button',{name:n,exact:true});
@@ -67,23 +70,24 @@ async function check(browser,width,rtl){
     assert.ok(!(await form.innerText()).includes('Tento rozhovor'),'no "Tento rozhovor"');
     assert.equal(await form.locator('fieldset legend').count(),0,'no framed panel with a heading');
     // 2.–3. "Adresát:" followed by every L0+ manager: checkbox, name, provider and model in one row each.
-    assert.equal((await form.locator('.nx-address').innerText()).replace(/\s+/g,' ').trim().slice(0,8),'Adresát:');
-    assert.equal(await group.locator('.nx-recipient').count(),3,'all three L0+ managers');
-    const entry=n=>group.locator('.nx-recipient').filter({has:page.getByRole('checkbox',{name:n,exact:true})});
-    assert.equal((await entry('Claude').innerText()).replace(/\s+/g,' ').trim(),'Claude · Anthropic · Opus 5.5');
-    assert.equal((await entry('Codex').innerText()).replace(/\s+/g,' ').trim(),'Codex · OpenAI');
+    assert.equal((await form.locator('.nx-compose-head > span').innerText()).replace(/\s+/g,' ').trim().slice(0,8),'Adresát:');
+    assert.equal(await group.locator('.nx-manager-chip').count(),3,'all three L0+ managers');
+    const entry=n=>group.locator('.nx-manager-chip').filter({has:page.getByRole('checkbox',{name:n,exact:true})});
+    assert.equal(await entry('Claude').locator('.nx-recipient-meta').innerText(),'Anthropic · Opus 5.5');
+    assert.equal(await entry('Codex').locator('.nx-recipient-meta').innerText(),'OpenAI');
     for(const n of ['Codex','Claude']){
       const [a,b]=[await box(n).boundingBox(),await link(n).boundingBox()];
-      assert.ok(Math.abs((a.y+a.height/2)-(b.y+b.height/2))<12,n+': checkbox and name in one row');
+      const container=await entry(n).boundingBox();
+      assert.ok([a,b].every(rect=>rect.x>=container.x-1 && rect.x+rect.width<=container.x+container.width+1),n+': checkbox and name share one chip');
     }
-    // 6. The primary manager is checked by default; the manager outside the conversation is grey, disabled, explained.
-    await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]')?.checked===true);
+    // A previous preference in the server fixture must never select a recipient for this message.
+    assert.ok(!(await box('Claude').isChecked()),'Claude is unchecked despite the historical preference');
     assert.ok(!(await box('Codex').isChecked()),'Codex not checked by default');
     assert.ok(await box('Grok').isDisabled(),'Grok unavailable');
     assert.equal(await entry('Grok').getAttribute('data-unavailable'),'');
-    assert.ok((await entry('Grok').innerText()).includes('Nedostupný v tomto rozhovore'),'Grok says why');
+    assert.ok((await entry('Grok').innerText()).includes('Nedostupný'),'Grok says why');
     // 4. The name opens the agent card and leaves the checkbox.
-    await link('Codex').click();
+    await link('Codex').click();await showChat();
     assert.deepEqual(await page.evaluate(()=>window.__cards),[{agent_id:'codex',provider:'codex',thread}]);
     assert.ok(!(await box('Codex').isChecked()),'the name leaves the checkbox');
     // 7. Keyboard: Space checks, Tab reaches the name link, Enter opens the card.
@@ -91,21 +95,22 @@ async function check(browser,width,rtl){
     assert.ok(await box('Codex').isChecked(),'Space checks');
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Codex');
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter');await showChat();
     assert.equal(await page.evaluate(()=>window.__cards.length),2,'Enter on the name opens the card');
     // 5. Wraps over the full width without overflow (also RTL).
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'no horizontal overflow');
     const list=await group.boundingBox(),composer=await form.boundingBox();
     assert.ok(list.x>=composer.x-1 && list.x+list.width<=composer.x+composer.width+1,'list within the composer');
-    // Delivery only to the checked managers (Claude by default, Codex added by keyboard), closed-route notice, no claim.
+    // Only the manager chosen by keyboard receives a local receipt.
     await editor.fill('Synthetic note for the checked managers');await send.click();
     await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
-    assert.deepEqual([...messages.at(-1).recipients].sort(),['claude','codex']);
+    assert.deepEqual(messages.at(-1).recipients,['codex']);
+    assert.ok(!Object.hasOwn(messages.at(-1),'primary_preference'));
     await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
     const body=await page.locator('body').innerText();
     for(const claim of CLAIMS)assert.ok(!body.includes(claim),'no silent delivery claim: '+claim);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    console.log('PASS',width,rtl?'rtl':'ltr','Adresát: all L0+ managers listed directly, provider and model, card link, default primary, unavailable grey, keyboard, no overflow');
+    console.log('PASS',width,rtl?'rtl':'ltr','Adresát: all L0+ managers listed directly, provider and model, card link, explicit recipients, unavailable grey, keyboard, no overflow');
   }finally{await page.close();}
 }
 (async()=>{

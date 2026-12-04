@@ -934,42 +934,20 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
 .nx-compose-row {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
 }
-.nx-compose-head {display:flex;align-items:center;justify-content:flex-start;gap:.45rem;min-inline-size:0;}
-.nx-compose-head .nx-address {min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
-.nx-compose-head .nx-address > span {flex:none;font-weight:600;}
-.nx-compose-head .nx-address {margin-inline-start:0;flex:1 1 100%;flex-wrap:wrap;align-items:flex-start;}
-/* "Adresát:" has the height of one entry, so it stays level with the first row when the list wraps. */
-.nx-compose-head .nx-address > span {display:inline-flex;align-items:center;min-height:44px;}
-.nx-recipient-list {display:flex;flex-wrap:wrap;align-items:center;gap:0 1rem;min-inline-size:0;flex:1 1 0;}
-#content .nx-recipient {display:inline-flex;flex-wrap:wrap;align-items:center;gap:.3rem;min-height:44px;margin:0;min-inline-size:0;overflow-wrap:anywhere;}
-#content .nx-recipient input {inline-size:1.5rem;block-size:1.5rem;min-height:0;margin:0;accent-color:var(--link);}
-#content .nx-recipient .nx-agent-link {background:none;border:0;margin:0;padding:0 .1rem;min-height:44px;color:inherit;
-  font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:.2em;cursor:pointer;}
-.nx-recipient-meta {color:var(--muted,currentColor);}
-#content .nx-recipient[data-unavailable] {color:var(--muted,GrayText);}
-.nx-recipient-state {font-size:.9em;font-style:italic;}
-#content .nx-address-panel.nx-address-flat {border:0;padding:0;}
-@media(forced-colors:active){#content .nx-recipient[data-unavailable] {color:GrayText;}}
-.nx-address-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0;}
-.nx-address-toggle > strong {display:none;white-space:nowrap;}
-.nx-address-toggle::after {flex:none;}
-#content .nx-compose-head .nx-address-toggle {display:inline-flex;align-items:center;gap:.35rem;min-height:44px;
-  max-inline-size:100%;margin:0;padding:.3rem .6rem;font:inherit;}
-.nx-address-toggle::after {content:"";width:.42em;height:.42em;border:solid currentColor;
-  border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-inline:.2em;align-self:center;}
-.nx-address-toggle[aria-expanded=true]::after {transform:rotate(225deg);}
-.nx-address-toggle strong:empty {display:none;}
-#content .nx-address-panel {box-sizing:border-box;min-inline-size:0;max-inline-size:100%;margin:0;padding:.3rem .5rem;
-  border:1px solid var(--line);border-radius:.5rem;}
+.nx-compose-head {display:flex;align-items:center;gap:.45rem;min-inline-size:0;}
+.nx-compose-head > span {flex:none;font-weight:600;}
+.nx-manager-chips {display:flex;align-items:stretch;gap:.3rem;min-inline-size:0;max-inline-size:100%;}
+#content .nx-manager-chip {display:inline-grid;grid-template-columns:1.55rem minmax(0,1fr);align-content:start;align-items:center;
+  min-inline-size:0;border:1px solid var(--line);border-radius:.7rem;}
+#content .nx-manager-chip label {display:grid;place-items:center;align-self:stretch;cursor:pointer;margin:0;padding-inline:.25rem;}
+#content .nx-manager-chip input[type=checkbox] {width:1rem;height:1rem;min-height:0;margin:0;accent-color:var(--link);}
+#content .nx-manager-chip .nx-manager-name {min-inline-size:0;min-height:44px;margin:0;padding:.15rem .3rem;
+  font:inherit;line-height:1.15;white-space:normal;overflow-wrap:anywhere;}
+.nx-manager-chip :is(.nx-recipient-meta,.nx-recipient-state) {grid-column:1/-1;min-inline-size:0;text-align:center;
+  padding-inline:.2rem;font-size:.8em;line-height:1.2;overflow-wrap:anywhere;color:var(--muted,currentColor);}
+.nx-manager-chip .nx-recipient-state {font-style:italic;}
+@media (forced-colors:active) {.nx-manager-chip .nx-recipient-state {color:GrayText;}}
 #content .nx-composer [hidden] {display:none!important;}
-#content .nx-address-panel legend {padding:0 .25rem;}
-.nx-address-panel > div {display:flex;gap:.15rem .65rem;flex-wrap:wrap;}
-.nx-address-panel .nx-primary-choice {flex-wrap:wrap;}
-.nx-primary-choice select {min-inline-size:0;max-inline-size:100%;}
-#content .nx-address-panel label {display:inline-flex;gap:.4rem;align-items:center;min-height:44px;
-  max-inline-size:100%;margin:0;overflow-wrap:anywhere;cursor:pointer;}
-#content .nx-address-panel input[type=checkbox] {width:1.05rem;height:1.05rem;min-height:0;margin:0;}
-#content .nx-address-panel button {max-width:100%;white-space:normal;}
 .nx-compose-row > textarea {grid-column:1;grid-row:1;min-inline-size:0;width:100%;box-sizing:border-box;}
 .nx-compose-actions {grid-row:1;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
 html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {
@@ -981,7 +959,7 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 .nx-compose-actions button:focus-visible {outline:3px solid var(--focus);outline-offset:1px;}
 .nx-compose-actions button[aria-pressed=true] {outline:2px solid var(--link);outline-offset:-4px;}
 .nx-compose-actions button:disabled {opacity:.55;}
-.nx-file-list,.nx-compose-feedback,.nx-compose-warning,.nx-address-off {grid-column:1/-1;margin:0;min-width:0;}
+.nx-file-list,.nx-compose-feedback {grid-column:1/-1;margin:0;min-width:0;}
 .nx-compose-feedback:empty {display:none;}
 .nx-file-list {list-style:none;padding:0;}
 .nx-file-list li {display:flex;gap:.5rem;align-items:center;min-width:0;}
@@ -990,8 +968,12 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
 /* Keep space for a readable 18-character draft beside three touch targets. */
 @container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-address-toggle.has-selection:not(.single-primary) > span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
-  .nx-address-toggle.has-selection:not(.single-primary) > strong {display:inline;}
+  .nx-compose-head,.nx-manager-chips {gap:.15rem;}
+  .nx-manager-chips {flex:auto;display:grid;grid-auto-flow:column;grid-auto-columns:auto;}
+  #content .nx-manager-chip {grid-template-columns:minmax(0,1fr);grid-template-rows:1.55rem auto;}
+  #content .nx-manager-chip label {padding:0;}
+  #content .nx-manager-chip .nx-manager-name {place-self:stretch;text-align:center;padding:0 .1rem;
+    min-height:1.55rem;font-size:.85rem;}
   .nx-compose-row > textarea {grid-column:1/-1;}
   .nx-compose-actions {
     grid-column:1/-1;grid-row:2;justify-content:center;
