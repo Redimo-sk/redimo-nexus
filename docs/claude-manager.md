@@ -26,18 +26,25 @@ reads or changes the saved manager roster or the database.
 - Starts `/opt/redimo-nexus-claude/claude` only when the release has verified it.
 - Runs it as the signed-in Ubuntu user in the foreground of that terminal. It refuses root and
   never runs under the web service account `nexus-console`.
-- Uses the profile `/run/user/<uid>/nexus-claude-manager` with `config/` (`CLAUDE_CONFIG_DIR`),
-  `work/` (an empty working directory) and `tmp/`, all with mode `0700`. It refuses a symbolic
-  link, another owner, a wider mode and a runtime directory that is not a private `tmpfs`.
+- Uses the persistent profile `<home>/.local/state/redimo-nexus/nexus-claude-manager` with
+  `config/` (`CLAUDE_CONFIG_DIR`), `work/` (an empty working directory) and `tmp/`, all with mode
+  `0700`. `<home>` is the home directory of the account database (`pwd`, `getent passwd`), never
+  `HOME` or `XDG_*`. It refuses root, a symbolic link at any level from `<home>` to the profile,
+  another owner, write access for group or others on `<home>`, `.local` and `.local/state`, any
+  access for group or others on `redimo-nexus` and below, and a file system other than a
+  persistent local disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`, network, FUSE and
+  overlay file systems are refused). The file system is checked on every level, also on `config/`
+  itself, so a separately mounted `config/`, `work/` or `tmp/` is refused.
 - Builds the process environment from nothing: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`,
   `LANG`, `TERM` and `DISABLE_UPDATES=1`. No API key, token, cloud provider or endpoint variable
   of the calling shell reaches the application, so its own sign-in is the only credential.
 - Keeps one conversation and one process: the first start passes `--session-id`, later starts
   pass `--resume`, and a second launcher for the same profile is refused.
 
-The profile is separate from the web service, from the disposable profile of
-`claude-personal.sh` (`/run/user/<uid>/nexus-claude.XXXXXXXX`, removed on exit) and from the
-homes of other managers.
+The profile is separate from the web service, from the profile of `claude-personal.sh`
+(`<home>/.local/state/redimo-nexus/claude-personal`, same checks, kept after exit; each start
+gets its own `tmp/run.XXXXXXXX` as `TMPDIR`, removed at its end, so a concurrent session keeps
+its temporary files) and from the homes of other managers.
 
 It does not read, copy or move the application's credential file, and it does not read the
 sign-in output or code. It does not use print mode, bare mode or a permission bypass.
@@ -67,7 +74,7 @@ and the owner is at the same step as before.
 
 | Function | Use |
 |---|---|
-| `begin()` | returns `{'flow': 'official_terminal', 'command': 'bash /opt/redimo-nexus/current/claude-manager.sh', 'profile': 'memory'}`; no `url`, no `code`; starts and stores nothing |
+| `begin()` | returns `{'flow': 'official_terminal', 'command': 'bash /opt/redimo-nexus/current/claude-manager.sh', 'profile': 'persistent'}`; no `url`, no `code`; starts and stores nothing |
 | `status(uid)` | marks for the owner's Ubuntu uid, read from the notice |
 | `read_report(uid)` | the validated notice with `age_seconds` and `fresh`, or `None` |
 
@@ -116,13 +123,24 @@ one sentence that Nexus will not show the sign-in state.
 ## Sign-in storage and restart
 
 On Ubuntu the application stores its sign-in in a plain file with mode `0600` inside
-`CLAUDE_CONFIG_DIR`. It has no system keyring storage on Linux. For that reason the profile
-lives in memory only:
+`CLAUDE_CONFIG_DIR`. It has no system keyring storage on Linux. By decision er 121 the official
+application keeps it in the owner's private persistent profile:
 
-- closing the application or the terminal keeps the sign-in and the conversation;
-- after the computer restarts, or after the last Ubuntu session of the user ends while
-  lingering is off for that user, the profile is gone. Open the launcher, sign in again with
-  `/login`, and a new conversation starts. The notice lives in memory too.
+- closing the application or the terminal, and a restart of the computer, keep the sign-in and
+  the conversation. The owner does not sign in again;
+- Nexus only creates `config/`, checks its owner and mode and passes it as `CLAUDE_CONFIG_DIR`.
+  It never opens, lists, hashes, copies, backs up, moves or removes anything inside it;
+- backups of the computer are encrypted only, and the monthly inventory records metadata only
+  (both outside this code). API keys are never stored this way (rule 52);
+- after a restart or an update of the computer (another `/proc/sys/kernel/random/boot_id`) the
+  manager binding continues by itself when the live `auth status` gives the same account (pin)
+  and the authorized database scope gives the same generation as the owner's last
+  confirmation. The owner neither confirms nor signs in again; the launcher records the new boot.
+  Another account, another generation, a failed check or missing data (no boot_id, no or a
+  damaged confirmation) makes the binding `unverified`. Only then the launcher asks the owner
+  to confirm (`YES`, or `claude-manager.sh confirm-account GENERATION`); there is no silent
+  return. The confirmation is kept in `binding.json` (mode `0600`) with the boot of the last
+  check, the generation and a hash of the account pin. The notice in `/run/redimo-nexus` still lives in memory.
 
 ## Thread
 

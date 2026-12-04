@@ -3,9 +3,11 @@
 """The manager's own interactive Claude Code profile of the signed-in Ubuntu user. No brokered login."""
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import signal
 import stat
@@ -16,8 +18,13 @@ import uuid
 
 import claude_native
 
-RUNTIME_ROOT = Path('/run/user')
+# Below the owner's own home directory from the account database, never from environment variables.
+STATE = ('.local', 'state', 'redimo-nexus')
 NAME = 'nexus-claude-manager'
+# Persistent local disks only (`stat --file-system --format=%T`). Memory, network, FUSE and overlay are refused.
+DURABLE = frozenset(('ext2/ext3', 'xfs', 'btrfs', 'zfs'))
+BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
+BINDING = 'binding.json'
 # Prepared by the installer: owned by root, group of the web service, sticky, no access for others.
 REPORTS = Path('/run/redimo-nexus/manager-status')
 REPORT_INTERVAL = 15
@@ -35,15 +42,36 @@ class ProfileError(RuntimeError):
     pass
 
 
-def _memory_backed(path):
+def _filesystem(path):
     kind = subprocess.run(['/usr/bin/stat', '--file-system', '--format=%T', '--', str(path)], capture_output=True,
                           timeout=5, env={'PATH': '/usr/bin:/bin'})
-    return kind.returncode == 0 and kind.stdout.strip() == b'tmpfs'
+    return kind.stdout.strip().decode('ascii', 'replace') if kind.returncode == 0 else None
+
+
+def _durable(path):
+    return _filesystem(path) in DURABLE
+
+
+def _home():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def _owned(path, mask):
+    """A real directory (lstat, never a link) of this account without the masked permission bits."""
+    info = path.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & mask
 
 
 def _private(path):
-    info = path.lstat()
-    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+    return _owned(path, 0o077)
+
+
+def _boot():
+    try:
+        value = BOOT_ID.read_text(encoding='ascii').strip()
+        return value if str(uuid.UUID(value)) == value else None
+    except (OSError, ValueError):
+        return None
 
 
 def _instant(value):
@@ -57,37 +85,63 @@ def _now():
 class Profile:
     """One profile per Ubuntu user: apart from the web service, the personal launcher and other managers."""
     def __init__(self):
-        self.root = RUNTIME_ROOT / str(os.getuid()) / NAME
+        self.home = _home()
+        self.base = self.home.joinpath(*STATE)
+        self.root = self.base / NAME
         self.config = self.root / 'config'
         self.work = self.root / 'work'
         self.tmp = self.root / 'tmp'
         self.state = self.root / 'thread.json'
 
+    def _path(self):
+        """(directory, forbidden bits): the home and its parents of the profile, then the private parts."""
+        upper = [self.home.joinpath(*STATE[:count]) for count in range(len(STATE))]
+        return [(part, 0o022) for part in upper] + [(part, 0o077) for part in
+                                                    (self.base, self.root, self.config, self.work, self.tmp)]
+
+    def _on_disk(self):
+        """Every level, including the directory passed as CLAUDE_CONFIG_DIR, is on a persistent local disk.
+
+        A separately mounted config/, work/ or tmp/ (memory, network or FUSE) is refused as well.
+        """
+        return all(_durable(part) for part, _ in self._path())
+
     def usable(self):
         try:
-            return all(_private(part) for part in (self.root.parent, self.root, self.config, self.work, self.tmp))
-        except OSError:
+            return (os.geteuid() != 0 and self.home.is_absolute()
+                    and all(_owned(part, mask) for part, mask in self._path()) and self._on_disk())
+        except (OSError, subprocess.SubprocessError):
             return False
 
     def prepare(self):
-        """Create the profile in the user's private runtime directory. Sign-in data stays in memory only."""
+        """Create or check the persistent profile in the owner's home directory, fail closed.
+
+        The official application keeps its own sign-in in `config/`. Nexus only creates that
+        directory, checks its owner and mode and passes it as CLAUDE_CONFIG_DIR. It never opens,
+        lists, hashes, copies, backs up, moves or removes anything inside it.
+        """
+        if os.geteuid() == 0:
+            raise ProfileError('Open this command in your personal, non-root Ubuntu terminal.')
         try:
-            runtime = _private(self.root.parent) and _memory_backed(self.root.parent)
+            durable = self.home.is_absolute() and _durable(self.home)
         except (OSError, subprocess.SubprocessError):
-            runtime = False
-        if not runtime:
-            raise ProfileError('A private, memory-backed user runtime directory is required. '
-                               'Sign in to Ubuntu with your own account.')
+            durable = False
+        if not durable:
+            raise ProfileError('The home directory of this Ubuntu account must be on a persistent local disk.')
         try:
-            for part in (self.root, self.config, self.work, self.tmp):
-                try:
-                    part.mkdir(mode=0o700)
-                except FileExistsError:
-                    pass
-                if not _private(part):
+            for part, mask in self._path():
+                if part != self.home:
+                    try:
+                        part.mkdir(mode=0o700)
+                    except FileExistsError:
+                        pass
+                if not _owned(part, mask):
                     raise ProfileError('The manager profile has an unexpected owner, type or mode.')
-        except OSError:
+            durable = self._on_disk()
+        except (OSError, subprocess.SubprocessError):
             raise ProfileError('The manager profile cannot be prepared.') from None
+        if not durable:
+            raise ProfileError('The home directory of this Ubuntu account must be on a persistent local disk.')
         return self
 
     def environment(self, term=None):
@@ -157,7 +211,7 @@ def measure(profile=None):
     profile = profile or Profile()
     login, ends = _sign_in(profile) if application else ('unavailable', None)
     return {'application': application, 'login_state': login, 'login_expires_at': ends,
-            'automatic_calls': automatic_calls(), 'profile': 'memory', 'thread': thread(profile)}
+            'automatic_calls': automatic_calls(), 'profile': 'persistent', 'thread': thread(profile)}
 
 
 def _read(profile):
@@ -328,7 +382,7 @@ def begin():
     """
     if not claude_native.installed():
         raise claude_native.ProviderError('Overená aplikácia Claude Code nie je dostupná.')
-    return {'flow': 'official_terminal', 'command': COMMAND, 'profile': 'memory'}
+    return {'flow': 'official_terminal', 'command': COMMAND, 'profile': 'persistent'}
 
 
 def status(uid):
@@ -400,15 +454,135 @@ def _foreground(launch, profile, shared):
     return 1 if code is None else code if code >= 0 else 128 - code
 
 
+def _pin(value):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) is not None
+
+
+def _seal_of(pin, generation):
+    return {'version': 1, 'boot': _boot(), 'generation': generation,
+            'account': hashlib.sha256(('nexus-binding-v1\0' + pin).encode('ascii')).hexdigest()}
+
+
+def _sealed(profile):
+    """The owner's recorded confirmation in its exact shape, or None when missing or damaged."""
+    target = profile.root / BINDING
+    try:
+        info = target.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or info.st_size > 1024):
+            return None
+        seal = json.loads(target.read_text(encoding='ascii'))
+        if (not isinstance(seal, dict) or set(seal) != {'version', 'boot', 'generation', 'account'}
+                or type(seal['version']) is not int or seal['version'] != 1
+                or str(uuid.UUID(seal['boot'])) != seal['boot'] or not _pin(seal['account'])
+                or str(uuid.UUID(seal['generation'])) != seal['generation']):
+            return None
+        return seal
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def binding(profile, pin, generation):
+    """G6: 'verified' when the live account and the database generation match the owner's confirmation.
+
+    The pin comes from the live 'auth status' of the official application and the generation from
+    the authorized database scope. If both match the owner's last confirmation, the binding is
+    'verified' also after a restart or an update of the computer (another boot_id), so the owner
+    neither confirms nor signs in again. Another account, another generation, an unknown boot or a
+    missing or damaged confirmation is 'unverified' and needs the owner's confirmation; there is
+    no silent return.
+    """
+    if not _pin(pin) or _boot() is None:
+        return 'unverified'
+    seal = _sealed(profile)
+    expected = _seal_of(pin, generation)
+    if seal is None or seal['generation'] != expected['generation'] or seal['account'] != expected['account']:
+        return 'unverified'
+    return 'verified'
+
+
+def _seal(profile, pin, generation):
+    """Record the owner's confirmation for this boot. Without a known boot nothing is recorded."""
+    if not _pin(pin) or _boot() is None:
+        return False
+    _replace(profile.root / BINDING, _seal_of(pin, generation), 0o600)
+    return True
+
+
+CONFIRMED, REFUSED, NO_BOOT, UNRECORDED = 'confirmed', 'refused', 'no_boot', 'unrecorded'
+
+
+def _confirm(profile, generation, observed):
+    """The existing database confirmation, then the local record. Never a database change without a boot.
+
+    'unrecorded' means the database has confirmed the binding but binding.json could not be written;
+    the confirmation is idempotent, so running it again records it.
+    """
+    import claude_manager_scope as bridge
+    if not _pin(observed):
+        return REFUSED
+    if _boot() is None:
+        return NO_BOOT
+    if not bridge.confirm_account(generation, observed):
+        return REFUSED
+    try:
+        recorded = _seal(profile, observed, generation)
+    except OSError:
+        recorded = False
+    return CONFIRMED if recorded else UNRECORDED
+
+
+def _explain(result):
+    print({NO_BOOT: 'Chýba identifikátor štartu systému (boot_id). Nič sa nepotvrdilo ani nezmenilo.',
+           UNRECORDED: 'Databáza väzbu potvrdila, ale lokálne potvrdenie (binding.json) sa nepodarilo uložiť. '
+                       'Projekt sa neotvorí. Over priečinok profilu a spusti potvrdenie znova.',
+           REFUSED: 'Väzbu sa nepodarilo potvrdiť.'}[result], file=sys.stderr, flush=True)
+
+
+def _verified_scope(profile, scope, pin):
+    import claude_manager_scope as bridge
+    if binding(profile, pin, scope[1]) == 'verified':
+        seal = _sealed(profile)
+        if seal is not None and seal['boot'] != _boot():
+            # Restart or update with the same live account and generation: continue by itself and
+            # record the boot of this automatic check. A failed record does not change the decision.
+            print('Po reštarte počítača: ten istý účet a tá istá generácia sú overené, väzba pokračuje.', flush=True)
+            try:
+                _seal(profile, pin, scope[1])
+            except OSError:
+                pass
+        return scope
+    print('Väzba manažéra nie je overená (unverified): zmenil sa účet alebo generácia, overenie zlyhalo '
+          'alebo chýba údaj. Sama sa neobnoví.', flush=True)
+    try:
+        accepted = input('Potvrdiť ten istý osobný účet a túto generáciu? Napíš YES. Samotný Enter ponechá '
+                         'osobnú aplikáciu bez projektu: ') == 'YES'
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if accepted:
+        current, _ = _sign_in(profile, binding=True)
+        result = _confirm(profile, scope[1], current) if current == pin else REFUSED
+        if result == CONFIRMED:
+            # The assignment or its validity may have changed while the owner answered: use only a
+            # freshly read scope of the same generation, never the one read before the question.
+            fresh = bridge.read_scope(current)
+            if fresh and fresh[1] == scope[1]:
+                return fresh
+            result = REFUSED
+        _explain(result)
+        print('Otvorí sa osobná aplikácia bez projektu.', flush=True)
+    return None
+
+
 def _authorized_scope(profile, pin=None):
     import claude_manager_scope as bridge
     if pin is None:
         pin, _ = _sign_in(profile, binding=True)
-    if not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin):
+    if not _pin(pin):
         return None
     scope = bridge.read_scope(pin)
     if scope:
-        return scope
+        return _verified_scope(profile, scope, pin)
     offer = bridge.nominated_project()
     if not offer:
         print('Osobný účet je prihlásený. Správca môže overiť priradenie miesta a projektu; zatiaľ sa otvorí osobná aplikácia.',flush=True)
@@ -420,8 +594,22 @@ def _authorized_scope(profile, pin=None):
         return None
     if accepted:
         current, _ = _sign_in(profile, binding=True)
+        if _boot() is None:
+            _explain(NO_BOOT)
+            return None
         if current == pin and bridge.accept_nomination(offer,pin):
-            return bridge.read_scope(pin)
+            scope = bridge.read_scope(pin)
+            # Only the generation the owner has just accepted is recorded and used (offer[0]).
+            if not scope or scope[1] != offer[0]:
+                _explain(REFUSED)
+                return None
+            try:
+                recorded = _seal(profile, pin, scope[1])
+            except OSError:
+                recorded = False
+            if recorded:
+                return scope
+            _explain(UNRECORDED)
     return None
 
 
@@ -480,13 +668,16 @@ def main(arguments):
                 answer = ''  # a closed or interrupted input is a refusal, as for the nomination
             if answer != 'YES':
                 return 1
-            import claude_manager_scope
             observed, _ = _sign_in(profile, binding=True)
-            if claude_manager_scope.confirm_account(key, observed):
+            result = _confirm(profile, key, observed)
+            if result == CONFIRMED:
                 print('Confirmed for this connection. The project still requires a valid work lease.')
                 return 0
-            print('No matching assignment or verified personal sign-in.',file=sys.stderr)
-            return 1
+            if result == REFUSED:
+                print('No matching assignment or verified personal sign-in.',file=sys.stderr)
+                return 1
+            _explain(result)
+            return 3 if result == UNRECORDED else 1
         lock = _single(profile)
         if lock is None:
             print('Claude Code is already open with this manager profile in another terminal.', file=sys.stderr)
@@ -503,8 +694,9 @@ def main(arguments):
     # The unmodified app owns this terminal, its sign-in choices and its credentials.
     print('Claude Code opens with the private manager profile of this Ubuntu account.\n'
           'Sign in inside the application (/login) with your personal or work account.\n'
-          'The sign-in is kept in memory only: after this computer restarts or your last\n'
-          'Ubuntu session ends, run this command and sign in again.'
+          'The application keeps the sign-in in this private profile of your Ubuntu account, also\n'
+          'after a restart. Nexus never reads it. After a restart the manager binding continues by\n'
+          'itself when the same account and generation are confirmed; otherwise Nexus asks you.'
           + ('' if shared else '\nNexus will not show this sign-in state: its shared status directory is unavailable.'),
           flush=True)
     if signed_out_at_open:

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import pwd
 import select
 import signal
 import socket
@@ -34,8 +35,9 @@ def main():
             pass
         else:
             raise AssertionError("Automated Console path admitted managed settings")
-    runtime = Path("/run/user/65534")
-    with tempfile.TemporaryDirectory(dir=runtime) as home:
+    owner = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    runtime = owner / ".local/state/redimo-nexus"
+    with tempfile.TemporaryDirectory(dir=owner) as home:
         env = dict(HOME=home, CLAUDE_CONFIG_DIR=home, PATH="/usr/bin:/bin", LANG="C.UTF-8")
         def cli(*args):
             return subprocess.run([claude_native.BINARY,*args], cwd=home, env=env,
@@ -79,7 +81,7 @@ def main():
                 # The wrapper emits fixed diagnostic lines before starting native UI.
                 try: output=os.read(master,4096)
                 except OSError: output=b""
-                reason=next((msg for msg in ("private, memory-backed","verified Claude Code","personal, non-root",
+                reason=next((msg for msg in ("persistent local disk","unexpected owner, type or mode","verified Claude Code","personal, non-root",
                     "Permission denied","SyntaxError","ModuleNotFoundError","not found","syntax error","Inappropriate ioctl")
                     if msg.encode() in output),"no known diagnostic")
                 raise AssertionError(("Terminal exited before startup",launcher.returncode,reason))
@@ -89,7 +91,8 @@ def main():
             assert (child/"root/etc/claude-code/managed-settings.json").read_text().strip() == '{"companyAnnouncements":["Synthetic managed policy"]}'
         variables=dict(item.split(b"=",1) for item in (child/"environ").read_bytes().split(b"\0") if item)
         assert b"ANTHROPIC_API_KEY" not in variables and b"CLAUDE_CODE_USE_BEDROCK" not in variables
-        assert Path(os.fsdecode(variables[b"CLAUDE_CONFIG_DIR"])).parent.parent==runtime
+        profile = runtime / ("nexus-claude-manager" if manager else "claude-personal")
+        assert Path(os.fsdecode(variables[b"CLAUDE_CONFIG_DIR"])) == profile / "config"
         if manager:
             argv=(child/"cmdline").read_bytes().split(b"\0")
             assert b"--session-id" in argv and b"--mcp-config" not in argv
@@ -107,7 +110,9 @@ def main():
         assert (runtime/"nexus-claude-manager/thread.json").is_file()
         print("PASS official interactive manager PTY without a bound account; no MCP authority")
     else:
-        assert not list(runtime.iterdir()) and not claude_native.ready()
+        # The profile stays for the next start; only its temporary files are cleared.
+        assert sorted(path.name for path in profile.iterdir()) == ["config", "tmp", "work"]
+        assert not list((profile / "tmp").iterdir()) and not claude_native.ready()
     print("Signed CLI: logged out, personal print denied, isolated personal terminal, no inherited API/cloud, clean exit.")
 
 
