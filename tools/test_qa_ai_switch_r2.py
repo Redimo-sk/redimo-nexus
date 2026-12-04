@@ -9,6 +9,7 @@ Root in a disposable test container only; F2 needs a container that can create a
   F1  under the lock nothing is read before the lock is held
   F2  a namespace run and a lock run at the same time: no false restoration failure, original state afterwards
   F3  measuring does not change the access time of a symbolic link; times restored per the RESTORED_TIMES contract
+  F3S F3 on an /etc that records every access time (tmpfs strictatime; privileged container)
   F4  a short write is completed before the value is published; a write without progress publishes nothing
 """
 import contextlib
@@ -148,6 +149,19 @@ def f3_times():
           + ("unchanged" if after.st_ctime_ns == first.st_ctime_ns else "changed (lock mode, per contract)"))
 
 
+def f3_strict_atime():
+    """F3 again on an /etc that records every access (tmpfs, strictatime) in a private mount namespace of a child,
+    since a disposable container's /etc may be on a file system mounted noatime, where readlink(2) changes nothing."""
+    script = ("set -e; mount --make-rprivate /; d=$(mktemp -d); cp -a /etc/. \"$d\"/; "
+              "mount -t tmpfs -o strictatime,mode=755 qa-strict-etc /etc; cp -a \"$d\"/. /etc/; "
+              "grep -q ' /etc tmpfs .*strictatime' /proc/mounts || grep -q ' /etc tmpfs ' /proc/mounts; "
+              f"exec {sys.executable} -B {__file__} --inner F3")
+    done = subprocess.run(["unshare", "-m", "--", "sh", "-c", script], capture_output=True, text=True,
+                          env=dict(os.environ, QA_DISPOSABLE_CONTAINER="1"))
+    sys.stdout.write("".join("  [strictatime /etc] " + line + "\n" for line in done.stdout.splitlines()))
+    assert done.returncode == 0, ("F3 on a strictatime /etc failed", done.stdout[-400:], done.stderr[-300:])
+
+
 def f4_short_write():
     regular()
     before = qa._state()
@@ -197,6 +211,7 @@ def main():
     cases = {"F1": ("F1 nothing is read before the lock is held (tools/qa_ai_switch.py:165)", f1_no_read_before_lock),
              "F2": ("F2 namespace and lock runs together: no false failure, original kept (:107,178)", f2_mixed_modes),
              "F3": ("F3 measuring keeps a symbolic link's access time; times per contract (:67,132)", f3_times),
+             "F3S": ("F3 on an /etc that records every access time (tmpfs strictatime)", f3_strict_atime),
              "F4": ("F4 short write completed before publishing; no progress publishes nothing (:137)", f4_short_write)}
     for key in (sys.argv[1:] or list(cases)):
         report(*cases[key])
@@ -207,5 +222,8 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--hold"]:
         hold()
+    elif sys.argv[1:2] == ["--inner"]:
+        report("F3 inner", f3_times)
+        sys.exit(1 if FAILED else 0)
     else:
         main()
