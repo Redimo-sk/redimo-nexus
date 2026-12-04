@@ -155,16 +155,30 @@ def _applied(value, switch):
 
 @contextmanager
 def switch(value="on"):
-    """Set the switch to `value` ("on" or "off") as the administrator does; restore the previous state on exit."""
+    """Set the switch to `value` ("on" or "off") as the administrator does; restore the previous state on exit.
+    Yields the isolation in use: "namespace" (private mount namespace) or "lock" (exclusive lock)."""
     assert value in ("on", "off")
     if os.geteuid() != 0:
         raise SystemExit("the AI manager switch of the fixture needs root in a disposable test container")
-    before = _state()
+    # The shared view is measured before the namespace is entered and again after it is left. Under the lock the
+    # state is measured and verified only while the lock is held, so another run cannot change it in between.
+    outer = _state()
+    mode = None
     try:
-        with _isolated():
-            with _applied(value, SWITCH):
-                yield
+        with _isolated() as mode:
+            before = outer if mode == "namespace" else _state()
+            try:
+                with _applied(value, SWITCH):
+                    yield mode
+            finally:
+                if mode == "lock":
+                    _verify(before)
     finally:
-        after = _state()
-        if after != before:
-            raise AssertionError(("the AI manager switch was not restored", before, after))
+        if mode == "namespace":
+            _verify(outer)
+
+
+def _verify(before):
+    after = _state()
+    if after != before:
+        raise AssertionError(("the AI manager switch was not restored", before, after))

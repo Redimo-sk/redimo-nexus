@@ -94,31 +94,37 @@ def case_absent_directory():
     assert not os.path.lexists(DIR)
 
 
+def _broken(*args, **kwargs):
+    raise OSError(28, "No space left on device (injected)")
+
+
+@contextlib.contextmanager
+def failing_writes():
+    """Every way the fixture may write the new value fails (os.write, Path.write_text, Path.write_bytes)."""
+    saved = os.write, Path.write_text, Path.write_bytes
+    os.write, Path.write_text, Path.write_bytes = _broken, _broken, _broken
+    try:
+        yield
+    finally:
+        os.write, Path.write_text, Path.write_bytes = saved
+
+
 def case_failure_during_setup():
     # The value write fails after the directory was created and the original was moved aside.
     regular_file()
     before = qa._state()
-    real_write = os.write
-    def broken(fd, data):
-        raise OSError(28, "No space left on device (injected)")
-    os.write = broken
-    try:
-        with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError):
+        with failing_writes():
             with qa.switch("on"):
                 raise AssertionError("the body ran although setup failed")
-    finally:
-        os.write = real_write
     assert qa._state() == before and leftovers() == [], (qa._state(), leftovers())
     # The same failure without a directory leaves no directory behind.
     reset()
-    os.write = broken
-    try:
-        with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError):
+        with failing_writes():
             with qa.switch("on"):
-                pass
-    finally:
-        os.write = real_write
-    assert not os.path.lexists(DIR)
+                raise AssertionError("the body ran although setup failed")
+    assert not os.path.lexists(DIR), sorted(os.listdir(DIR))
 
 
 def case_failure_in_body():
@@ -131,16 +137,17 @@ def case_failure_in_body():
 
 
 def helper():
-    """Child: wait for 'go' on stdin, then report what it sees, or run the fixture itself with argv[2]."""
+    """Child started before the parent's fixture: wait for 'go', then report what it sees ('observe'), or run the
+    fixture itself with the given value, report its view and the seconds it waited, and again after 'go'."""
+    sys.stdin.readline()
     if sys.argv[2] == "observe":
-        sys.stdin.readline()
         print(read_now(), flush=True)
-    else:
-        started = time.monotonic()
-        with qa.switch(sys.argv[2]):
-            print(f"{read_now()!r} {time.monotonic() - started:.2f}", flush=True)
-            sys.stdin.readline()
-            print(repr(read_now()), flush=True)
+        return
+    started = time.monotonic()
+    with qa.switch(sys.argv[2].split(":", 1)[1]):
+        print(f"{read_now()!r} {time.monotonic() - started:.2f}", flush=True)
+        sys.stdin.readline()
+        print(repr(read_now()), flush=True)
 
 
 def child(mode):
@@ -148,15 +155,29 @@ def child(mode):
                             stdout=subprocess.PIPE, text=True)
 
 
+def go(proc):
+    proc.stdin.write("go\n")
+    proc.stdin.flush()
+
+
 def case_isolation():
     regular_file()
+    SW.write_text("qa-original\n")
     before = qa._state()
-    if os.environ.get("NEXUS_QA_SWITCH_SHARED") == "1":
-        # Lock path: a second run waits until the first has restored the switch.
-        with qa.switch("on"):
-            other = child("off")
+    # Both siblings start in the shared view before this run's fixture: one only looks, one runs its own fixture.
+    outside, other = child("observe"), child("run:off")
+    with qa.switch("on") as mode:
+        assert read_now() == "on\n"
+        go(other)
+        if mode == "namespace":
+            first = other.stdout.readline().split()
+            assert first and first[0] == repr("off\n"), first          # its own value, at once
+            assert read_now() == "on\n"                                # ours is untouched
+            go(outside)
+            assert outside.stdout.readline().strip() == "qa-original", "an outside process saw a fixture's switch"
+        else:
             time.sleep(1.0)
-            assert other.poll() is None
+            assert other.poll() is None                                  # it waits for our lock
             with open(qa.LOCK / "redimo-nexus-qa-ai-switch.lock", "a") as probe:
                 try:
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -165,27 +186,16 @@ def case_isolation():
                 else:
                     raise AssertionError("the fixture holds no lock")
             assert read_now() == "on\n"
+    if mode == "lock":
         first = other.stdout.readline().split()
-        assert first[0] == repr("off\n") and float(first[1]) >= 0.9, first
-        other.stdin.write("go\n"); other.stdin.flush()
-        assert other.stdout.readline().strip() == repr("off\n")
-        assert other.wait(30) == 0
-    else:
-        # Namespace path: an outside process sees the original; a concurrent run sees only its own value.
-        outside = child("observe")
-        with qa.switch("on"):
-            other = child("off")
-            first = other.stdout.readline().split()
-            assert first[0] == repr("off\n"), first
-            assert read_now() == "on\n"
-            outside.stdin.write("go\n"); outside.stdin.flush()
-            assert outside.stdout.readline().strip() == "off", "an outside process saw the fixture's switch"
-            other.stdin.write("go\n"); other.stdin.flush()
-            assert other.stdout.readline().strip() == repr("off\n")
-            assert read_now() == "on\n"
-            assert other.wait(30) == 0
-        assert outside.wait(30) == 0
+        assert first and first[0] == repr("off\n") and float(first[1]) >= 0.9, first   # only after our restore
+        go(outside)
+        assert outside.stdout.readline().strip() == "qa-original"
+    go(other)
+    assert other.stdout.readline().strip() == repr("off\n")
+    assert other.wait(30) == 0 and outside.wait(30) == 0
     assert qa._state() == before
+    print(f"  isolation mode: {mode}")
 
 
 def main():
