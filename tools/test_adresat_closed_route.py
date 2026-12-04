@@ -554,6 +554,9 @@ def run(work, sock, out):
     attempt("switch off")
     switch.write_text("on\n"); os.chown(switch, 0, 0); switch.chmod(0o644)
     print("SWITCH " + json.dumps({"case": "switch on (administrator)"}), flush=True)
+    # The running terminal reports its readiness regularly; the switch checks above take time on a loaded host,
+    # so the report is renewed before the capture, as the terminal does (fresh_seconds, first-terminal-address.sql).
+    sql(sock, f"CALL readiness_local_report('claude','subscription','claude_manager_terminal','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL)", CONSOLE)
     spec_file, cap = work / "specs.json", work / "capture.json"
     spec_file.write_text(json.dumps(specs))
     for f in (spec_file, cap):
