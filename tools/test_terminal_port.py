@@ -40,6 +40,8 @@ LOG = io.StringIO()
 UPSTREAM = []          # raw request heads seen by the Cockpit stand-in
 UPSTREAM_TEXT = []     # decoded WebSocket text frames seen by the Cockpit stand-in
 CLOCK = [0.0]          # added to the monotonic clock of the front door
+NO_PASSWORD = [False]  # node step "terminal without the Ubuntu password" (pam_succeed_if for the owner)
+OWNER_NAMES = {1000: "synthetic", 1001: "synthetic-two"}  # Unix uid -> Ubuntu account of the Nexus binding
 real_monotonic = time.monotonic
 
 
@@ -61,7 +63,13 @@ class Cockpit(socketserver.BaseRequestHandler):
         fields = {k.strip().lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:] if ":" in l)}
         path = lines[0].split(" ")[1]
         if path == term.LOGIN:
-            if fields.get("authorization", "").startswith("Basic "):
+            auth = fields.get("authorization", "")
+            try:
+                user, _, password = base64.b64decode(auth[6:], validate=True).decode().partition(":") if auth.startswith("Basic ") else ("", "", None)
+            except ValueError:
+                user, password = "", None
+            # Like the real PAM stack: the right password, or no password for the owner with the node step.
+            if password == "synthetic" or (password == "" and NO_PASSWORD[0] and user in OWNER_NAMES.values()):
                 body = b'{"user":"synthetic"}'
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + PAM.encode() +
                                      b"; Path=/; HttpOnly\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
@@ -215,7 +223,8 @@ class TerminalPort(unittest.TestCase):
         os.chmod(upstream_path, 0o600)
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path),
-                       patch.object(term.time, "monotonic", lambda: real_monotonic() + CLOCK[0])]
+                       patch.object(term.time, "monotonic", lambda: real_monotonic() + CLOCK[0]),
+                       patch.object(term, "owner_name", OWNER_NAMES.get, create=True)]
         for p in cls.patches:
             p.start()
         lan.RUN = root / "run"
@@ -515,6 +524,92 @@ class TerminalPort(unittest.TestCase):
         self.assertIn("X-Superuser: none", login[0].split("\r\n"))
         self.assertIn("Authorization: Basic ", login[0])
 
+    # 8) K4: sign-in without the Cockpit form. Only the proxy, only with an entered window
+    # ticket, and the Ubuntu name only from the Nexus account binding (never from the browser).
+    def basic(self, value):
+        return "Basic " + base64.b64encode(value.encode()).decode()
+
+    def logins(self):
+        return [h for h in UPSTREAM if h.startswith("GET " + term.LOGIN + " ") and "Authorization:" in h]
+
+    def test_8a_no_form_with_node_step(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        UPSTREAM.clear()
+        window, cookies = self.entered()
+        status, headers, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual(status, 200)
+        self.assertIn(b"<body>terminal</body>", body, "the terminal opens without the Cockpit form")
+        self.assertEqual([h.split("Authorization: ", 1)[1].split("\r\n", 1)[0] for h in self.logins()], [self.basic("synthetic:")])
+        self.assertIn("X-Superuser: none", self.logins()[0].split("\r\n"))
+        pam = headers.get_all("Set-Cookie")
+        self.assertEqual(len(pam), 1)
+        self.assertRegex(pam[0], r"^__Host-nxpam-[0-9a-f]{16}=" + PAM + "; Path=/; Secure; HttpOnly; SameSite=None; Partitioned$")
+        s, status = self.websocket(window, cookies + "; " + jar(pam))
+        s.close()
+        self.assertEqual(status, 101)
+        # Another Nexus owner is signed in as their own bound Ubuntu account, not as the first one.
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1001)
+        UPSTREAM.clear()
+        window2, cookies2 = self.entered(other)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies2)] + NAV)[0], 200)
+        self.assertEqual([h.split("Authorization: ", 1)[1].split("\r\n", 1)[0] for h in self.logins()], [self.basic("synthetic-two:")])
+
+    def test_8b_without_node_step_the_form_stays(self):
+        UPSTREAM.clear()
+        window, cookies = self.entered()
+        status, headers, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual(status, 200)
+        self.assertIn(b"login", body)
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertEqual(self.login(window, cookies)[0], 200, "the form with the password still works")
+
+    def test_8c_other_user_name_from_the_browser_is_refused(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        window, cookies = self.entered()
+        UPSTREAM.clear()
+        login = "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):]
+        for value in ("synthetic-two:", "synthetic-two:synthetic", "root:", "other:synthetic", "synthetic", ""):
+            status = request(8444, "GET", login, [("Cookie", cookies), ("Authorization", self.basic(value))] + SAME)[0]
+            self.assertEqual(status, 403, value)
+        self.assertEqual(request(8444, "GET", login, [("Cookie", cookies), ("Authorization", "Basic !!")] + SAME)[0], 403)
+        self.assertEqual(self.logins(), [], "a name typed in the browser never reaches Cockpit")
+
+    def test_8d_missing_or_expired_ticket_signs_nobody_in(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        UPSTREAM.clear()
+        # Missing ticket: no grant cookie, a forged one, or a window that was never entered.
+        proof, window = self.ticket()
+        for cookie in ([], [("Cookie", "__Host-nxgrant-0123456789abcdef=" + "A" * 43)]):
+            self.assertEqual(request(8444, "GET", self.frame(window), cookie + NAV)[0], 403)
+        _, other_cookies = self.entered()
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", other_cookies)] + NAV)[0], 403, "window not entered")
+        # Expired ticket: the window proof is older than 60 s.
+        CLOCK[0] += 61
+        self.assertEqual(enter(proof)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", other_cookies)] + NAV)[0], 403)
+        self.assertEqual(self.logins(), [], "no sign-in without a valid entered ticket")
+        # A logged-out Nexus owner keeps no access either.
+        window2, cookies2 = self.entered()
+        self.assertEqual(console_post("/browser/logout", self.key, {})[0], 200)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies2)] + NAV)[0], 403)
+        self.assertEqual(self.logins(), [])
+
+    def test_8e_unbound_account_gets_no_automatic_sign_in(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        unbound = "console-key-unbound-" + os.urandom(4).hex()
+        SESSIONS.add(unbound, 4242)          # no Ubuntu account behind this binding
+        UPSTREAM.clear()
+        window, cookies = self.entered(unbound)
+        status, _, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual((status, b"login" in body), (200, True))
+        self.assertEqual(self.logins(), [])
+        self.assertEqual(self.login(window, cookies)[0], 403, "no name to bind: the form login is refused too")
+
 
 PEER = "100.64.0.7"     # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
 PEER2 = "100.64.0.8"    # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
@@ -571,7 +666,8 @@ class TerminalVpn(unittest.TestCase):
         cls.upstream = Upstream(str(upstream_path), Cockpit)
         os.chmod(upstream_path, 0o600)
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
-        cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path)]
+        cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path),
+                       patch.object(term, "owner_name", OWNER_NAMES.get, create=True)]
         for p in cls.patches:
             p.start()
         lan.RUN = root / "run"
