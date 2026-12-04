@@ -330,7 +330,7 @@ class Restart(Base):
     def reboot(self):
         self.boot.write_text(str(uuid.uuid4()) + "\n")
 
-    def test_g6_restart_needs_the_owner_and_never_resumes_by_itself(self):
+    def test_g6_restart_with_the_same_account_and_generation_continues_without_the_owner(self):
         profile = self.profile_object
         # Never confirmed: unverified.
         self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
@@ -339,37 +339,81 @@ class Restart(Base):
         seal = (profile.root / "binding.json")
         self.assertEqual(stat.S_IMODE(seal.lstat().st_mode), 0o600)
         self.assertNotIn(self.pin, seal.read_text())
+        for _ in range(2):  # a restart and then an update with another restart
+            self.reboot()
+            fresh = manager.Profile().prepare()
+            self.assertEqual(manager.binding(fresh, self.pin, self.generation), "verified")
+            # Live 'auth status' gives the same account, the database scope the same generation:
+            # no question, no confirmation call, no new sign-in.
+            with patch.object(bridge, "read_scope", return_value=self.scope) as scope, \
+                    patch.object(bridge, "confirm_account", side_effect=AssertionError("confirmed")), \
+                    patch.object(bridge, "nominated_project", side_effect=AssertionError("offered")), \
+                    patch.object(manager, "_sign_in", return_value=(self.pin, None)) as live, \
+                    patch("builtins.input", side_effect=AssertionError("asked the owner")), \
+                    open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet):
+                self.assertEqual(manager._authorized_scope(fresh), self.scope)
+            live.assert_called_once_with(fresh, binding=True)
+            scope.assert_called_once_with(self.pin)
+            # The automatic check is recorded with the new boot; account and generation are unchanged.
+            record = json.loads(seal.read_text())
+            self.assertEqual(record["boot"], self.boot.read_text().strip())
+            self.assertEqual(record["generation"], self.generation)
+            self.assertEqual(stat.S_IMODE(seal.lstat().st_mode), 0o600)
+            self.assertNotIn(self.pin, seal.read_text())
+
+    def test_g6_restart_with_a_mismatch_or_a_failed_check_is_unverified(self):
+        profile = self.profile_object
+        manager._seal(profile, self.pin, self.generation)
+        self.reboot()
+        other_scope = (8, str(uuid.uuid4()), 1, str(uuid.uuid4()))
+        # Another account or another generation after the restart: unverified, the owner is asked.
+        for pin, scope in (("b" * 64, self.scope), (self.pin, other_scope)):
+            for answer in ("", "yes", "A", EOFError()):
+                with self.subTest(pin=pin[:1], generation=scope[1][:8], answer=answer), \
+                        patch.object(bridge, "read_scope", return_value=scope), \
+                        patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                        patch("builtins.input", side_effect=[answer]) as asked, \
+                        open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet):
+                    self.assertEqual(manager.binding(profile, pin, scope[1]), "unverified")
+                    self.assertIsNone(manager._authorized_scope(profile, pin))
+                    asked.assert_called_once()
+                    confirm.assert_not_called()
+                    self.assertEqual(manager.binding(profile, pin, scope[1]), "unverified")
+        # A failed live check ('unknown', 'unverified', signed out) or no database scope: no project.
+        for live in (("unknown", None), ("unverified", None), ("idle", None), (None, None)):
+            with self.subTest(live=live[0]), patch.object(manager, "_sign_in", return_value=live), \
+                    patch.object(bridge, "read_scope", side_effect=AssertionError("scope without a pin")), \
+                    patch("builtins.input", side_effect=AssertionError("asked")):
+                self.assertIsNone(manager._authorized_scope(profile))
+        # A missing boot_id is missing data: unverified even with the same account and generation.
+        self.boot.unlink()
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
         with patch.object(bridge, "read_scope", return_value=self.scope), \
                 patch.object(bridge, "confirm_account", return_value=True) as confirm, \
-                patch("builtins.input", side_effect=AssertionError("asked without a restart")):
-            self.assertEqual(manager._authorized_scope(profile, self.pin), self.scope)
+                patch("builtins.input", side_effect=[""]) as asked, \
+                open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet):
+            self.assertIsNone(manager._authorized_scope(profile, self.pin))
+            asked.assert_called_once()
             confirm.assert_not_called()
         self.reboot()
-        self.assertEqual(manager.binding(manager.Profile().prepare(), self.pin, self.generation), "unverified")
-        # No answer, an empty answer or anything but YES: no project, no confirmation call.
-        for answer in ("", "yes", "A", EOFError()):
-            with self.subTest(answer=answer), patch.object(bridge, "read_scope", return_value=self.scope), \
-                    patch.object(bridge, "confirm_account", return_value=True) as confirm, \
-                    patch("builtins.input", side_effect=[answer]):
-                self.assertIsNone(manager._authorized_scope(profile, self.pin))
-                confirm.assert_not_called()
-                self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
-        # The existing confirmation path confirms the same account and the same generation.
-        with patch.object(bridge, "read_scope", return_value=self.scope), \
+        # The existing confirmation path confirms another generation; then it continues after restarts.
+        with patch.object(bridge, "read_scope", return_value=other_scope), \
                 patch.object(bridge, "confirm_account", return_value=True) as confirm, \
                 patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
-                patch("builtins.input", return_value="YES"):
-            self.assertEqual(manager._authorized_scope(profile, self.pin), self.scope)
-            confirm.assert_called_once_with(self.generation, self.pin)
-        self.assertEqual(manager.binding(profile, self.pin, self.generation), "verified")
+                patch("builtins.input", return_value="YES"), \
+                open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet):
+            self.assertEqual(manager._authorized_scope(profile, self.pin), other_scope)
+            confirm.assert_called_once_with(other_scope[1], self.pin)
+        self.assertEqual(manager.binding(profile, self.pin, other_scope[1]), "verified")
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
         # A refused confirmation or another account at the prompt keeps it unverified.
-        self.reboot()
         for observed, accepted in ((self.pin, False), ("b" * 64, True)):
             with self.subTest(observed=observed[:1], accepted=accepted), \
                     patch.object(bridge, "read_scope", return_value=self.scope), \
                     patch.object(bridge, "confirm_account", return_value=accepted), \
                     patch.object(manager, "_sign_in", return_value=(observed, None)), \
-                    patch("builtins.input", return_value="YES"):
+                    patch("builtins.input", return_value="YES"), \
+                    open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet):
                 self.assertIsNone(manager._authorized_scope(profile, self.pin))
                 self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
 
@@ -418,7 +462,9 @@ class Restart(Base):
         confirm.assert_called_once_with(self.generation, self.pin)
         self.assertEqual(manager.binding(self.profile_object, self.pin, self.generation), "verified")
         self.reboot()
-        self.assertEqual(manager.binding(self.profile_object, self.pin, self.generation), "unverified")
+        # Pokyn 3: after a restart the same account and generation stay verified without the owner.
+        self.assertEqual(manager.binding(self.profile_object, self.pin, self.generation), "verified")
+        self.assertEqual(manager.binding(self.profile_object, "b" * 64, self.generation), "unverified")
 
 
 class Environment(Base):

@@ -126,11 +126,14 @@ er 121 si ho oficiálna aplikácia uloží do súkromného trvalého profilu vla
   nepresúva ani nemaže;
 - zálohy počítača sú len šifrované a mesačný súpis obsahuje len metadáta (oboje mimo tohto
   kódu). Kľúče API sa takto nikdy neukladajú (pravidlo 52);
-- po novom štarte počítača (iné `/proc/sys/kernel/random/boot_id`) je väzba manažéra
-  `unverified` a sama sa neobnoví. Spúšťač požiada vlastníka o potvrdenie toho istého účtu
-  a tej istej generácie (`YES` alebo `claude-manager.sh confirm-account GENERÁCIA`). Iná
-  generácia alebo iný účet tiež vyžaduje potvrdenie vlastníkom. Potvrdenie je v `binding.json`
-  (práva `0600`) so štartom, generáciou a odtlačkom pinu účtu. Hlásenie v `/run/redimo-nexus`
+- po reštarte alebo aktualizácii počítača (iné `/proc/sys/kernel/random/boot_id`) väzba
+  manažéra pokračuje sama, ak živý `auth status` potvrdí ten istý účet (pin) a rozsah z DB tú
+  istú generáciu ako posledné potvrdenie vlastníka. Vlastník nič nepotvrdzuje ani sa znova
+  neprihlasuje; spúšťač zapíše nový štart. Iný účet, iná generácia, chyba overenia alebo
+  chýbajúci údaj (žiadne boot_id, chýbajúce alebo poškodené potvrdenie) znamená `unverified`.
+  Až vtedy spúšťač požiada vlastníka o potvrdenie (`YES` alebo `claude-manager.sh
+  confirm-account GENERÁCIA`); tichý návrat nie je. Potvrdenie je v `binding.json` (práva
+  `0600`) so štartom posledného overenia, generáciou a odtlačkom pinu účtu. Hlásenie v `/run/redimo-nexus`
   ostáva len v pamäti.
 
 ## Vlákno

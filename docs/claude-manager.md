@@ -125,12 +125,15 @@ application keeps it in the owner's private persistent profile:
   It never opens, lists, hashes, copies, backs up, moves or removes anything inside it;
 - backups of the computer are encrypted only, and the monthly inventory records metadata only
   (both outside this code). API keys are never stored this way (rule 52);
-- after a new start of the computer (another `/proc/sys/kernel/random/boot_id`) the manager
-  binding is `unverified` and is not resumed by itself. The launcher asks the owner to confirm
-  the same account and the same generation (`YES`, or `claude-manager.sh confirm-account
-  GENERATION`). Another generation or another account needs the owner's confirmation as well.
-  The confirmation is kept in `binding.json` (mode `0600`) with the boot, the generation and a
-  hash of the account pin. The notice in `/run/redimo-nexus` still lives in memory.
+- after a restart or an update of the computer (another `/proc/sys/kernel/random/boot_id`) the
+  manager binding continues by itself when the live `auth status` gives the same account (pin)
+  and the authorized database scope gives the same generation as the owner's last
+  confirmation. The owner neither confirms nor signs in again; the launcher records the new boot.
+  Another account, another generation, a failed check or missing data (no boot_id, no or a
+  damaged confirmation) makes the binding `unverified`. Only then the launcher asks the owner
+  to confirm (`YES`, or `claude-manager.sh confirm-account GENERATION`); there is no silent
+  return. The confirmation is kept in `binding.json` (mode `0600`) with the boot of the last
+  check, the generation and a hash of the account pin. The notice in `/run/redimo-nexus` still lives in memory.
 
 ## Thread
 

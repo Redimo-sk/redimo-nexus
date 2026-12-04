@@ -456,24 +456,42 @@ def _seal_of(pin, generation):
             'account': hashlib.sha256(('nexus-binding-v1\0' + pin).encode('ascii')).hexdigest()}
 
 
-def binding(profile, pin, generation):
-    """G6: 'verified' only for the same boot, account and generation as the owner's last confirmation.
-
-    After a new start of the computer (another boot_id or none), with another account or another
-    generation the binding is 'unverified' and is never resumed by itself.
-    """
-    if not _pin(pin) or _boot() is None:
-        return 'unverified'
+def _sealed(profile):
+    """The owner's recorded confirmation in its exact shape, or None when missing or damaged."""
     target = profile.root / BINDING
     try:
         info = target.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
                 or info.st_size > 1024):
-            return 'unverified'
+            return None
         seal = json.loads(target.read_text(encoding='ascii'))
-    except (OSError, ValueError):
+        if (not isinstance(seal, dict) or set(seal) != {'version', 'boot', 'generation', 'account'}
+                or type(seal['version']) is not int or seal['version'] != 1
+                or str(uuid.UUID(seal['boot'])) != seal['boot'] or not _pin(seal['account'])
+                or str(uuid.UUID(seal['generation'])) != seal['generation']):
+            return None
+        return seal
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def binding(profile, pin, generation):
+    """G6: 'verified' when the live account and the database generation match the owner's confirmation.
+
+    The pin comes from the live 'auth status' of the official application and the generation from
+    the authorized database scope. If both match the owner's last confirmation, the binding is
+    'verified' also after a restart or an update of the computer (another boot_id), so the owner
+    neither confirms nor signs in again. Another account, another generation, an unknown boot or a
+    missing or damaged confirmation is 'unverified' and needs the owner's confirmation; there is
+    no silent return.
+    """
+    if not _pin(pin) or _boot() is None:
         return 'unverified'
-    return 'verified' if seal == _seal_of(pin, generation) else 'unverified'
+    seal = _sealed(profile)
+    expected = _seal_of(pin, generation)
+    if seal is None or seal['generation'] != expected['generation'] or seal['account'] != expected['account']:
+        return 'unverified'
+    return 'verified'
 
 
 def _seal(profile, pin, generation):
@@ -487,9 +505,18 @@ def _seal(profile, pin, generation):
 def _verified_scope(profile, scope, pin):
     import claude_manager_scope as bridge
     if binding(profile, pin, scope[1]) == 'verified':
+        seal = _sealed(profile)
+        if seal is not None and seal['boot'] != _boot():
+            # Restart or update with the same live account and generation: continue by itself and
+            # record the boot of this automatic check. A failed record does not change the decision.
+            print('Po reštarte počítača: ten istý účet a tá istá generácia sú overené, väzba pokračuje.', flush=True)
+            try:
+                _seal(profile, pin, scope[1])
+            except OSError:
+                pass
         return scope
-    print('Väzba manažéra nie je overená (unverified): počítač sa medzitým reštartoval alebo sa zmenil účet '
-          'či generácia. Sama sa neobnoví.', flush=True)
+    print('Väzba manažéra nie je overená (unverified): zmenil sa účet alebo generácia, overenie zlyhalo '
+          'alebo chýba údaj. Sama sa neobnoví.', flush=True)
     try:
         accepted = input('Potvrdiť ten istý osobný účet a túto generáciu? Napíš YES. Samotný Enter ponechá '
                          'osobnú aplikáciu bez projektu: ') == 'YES'
@@ -605,8 +632,8 @@ def main(arguments):
     print('Claude Code opens with the private manager profile of this Ubuntu account.\n'
           'Sign in inside the application (/login) with your personal or work account.\n'
           'The application keeps the sign-in in this private profile of your Ubuntu account, also\n'
-          'after a restart. Nexus never reads it. After a restart Nexus asks you to confirm the\n'
-          'manager binding again before the project opens.'
+          'after a restart. Nexus never reads it. After a restart the manager binding continues by\n'
+          'itself when the same account and generation are confirmed; otherwise Nexus asks you.'
           + ('' if shared else '\nNexus will not show this sign-in state: its shared status directory is unavailable.'),
           flush=True)
     if signed_out_at_open:
