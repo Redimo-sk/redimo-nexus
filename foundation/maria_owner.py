@@ -82,11 +82,17 @@ class SchemaNotVerified(DatabaseUnavailable):
 # (schema_fingerprint), so another database or a changed or missing register closes the store at once.
 SCHEMA_RETRY = 5.0
 SCHEMA_REFRESH = 60.0
-# Identity of the database behind a connection. The register digest is computed here from all its rows
-# (register_digest), not with GROUP_CONCAT, whose result group_concat_max_len may cut (R7 V3 zmiešané-1 finding 1).
-SCHEMA_IDENTITY = ("SELECT (SELECT instance_uuid FROM instance_identity WHERE singleton=1) AS instance,"
-                   " DATABASE() AS db, @@server_id AS server, @@datadir AS datadir")
-SCHEMA_REGISTER = "SELECT unit_id,seq,file_name,sha256,kind,state FROM schema_migration ORDER BY seq,unit_id"
+# One statement reads the identity of the database behind a connection and every row of its schema register,
+# so both come from one read view at every isolation level (R7 V3 cielená kontrola, blokujúci 2). The explicit
+# LIMIT overrides sql_select_limit, and the count in the same statement proves that no row was left out
+# (blokujúci 1). The digest is computed here from all rows (register_digest), not with GROUP_CONCAT, whose
+# result group_concat_max_len may cut (zmiešané-1 finding 1).
+SCHEMA_CHECK = ("SELECT i.instance_uuid AS instance, DATABASE() AS db, @@server_id AS server, @@datadir AS datadir,"
+                " (SELECT COUNT(*) FROM schema_migration) AS units,"
+                " m.unit_id, m.seq, m.file_name, m.sha256, m.kind, m.state"
+                " FROM schema_migration m LEFT JOIN instance_identity i ON i.singleton=1"
+                " ORDER BY m.seq, m.unit_id LIMIT 18446744073709551615")
+IDENTITY_COLUMNS = ("instance", "db", "server", "datadir")
 REGISTER_COLUMNS = ("unit_id", "seq", "file_name", "sha256", "kind", "state")
 
 
@@ -100,22 +106,29 @@ def register_digest(rows):
     return hashlib.sha256(json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
-def schema_identity(cur):
-    cur.execute(SCHEMA_IDENTITY)
-    row = cur.fetchone() or {}
-    values = tuple(row.get(key) for key in ("instance", "db", "server", "datadir"))
-    return None if None in values else tuple(str(v) for v in values)
+def register_complete(rows):
+    """True when the read returned as many rows as the same statement counted in the register."""
+    return bool(rows) and all(r.get("units") is not None and int(r["units"]) == len(rows) for r in rows)
+
+
+def fingerprint_of(rows):
+    """Identity and register digest of one SCHEMA_CHECK result; None when it is empty, incomplete or mixed."""
+    if not register_complete(rows):
+        return None
+    identities = {tuple(None if r.get(k) is None else str(r[k]) for k in IDENTITY_COLUMNS) for r in rows}
+    if len(identities) != 1:
+        return None
+    identity = identities.pop()
+    return None if None in identity else identity + (register_digest(rows),)
 
 
 def schema_fingerprint(cur, rows=None):
-    """Identity of the database behind this connection and a digest of its whole schema register. With rows,
-    the digest is the one of exactly these rows (the ones compare() approved), not of a second read."""
-    identity = schema_identity(cur)
+    """Identity of the database behind this connection and a digest of its whole schema register, from one
+    statement. With rows (a SCHEMA_CHECK result, the one compare() approved), from exactly these rows."""
     if rows is None:
-        cur.execute(SCHEMA_REGISTER)
-        rows = cur.fetchall()
-    digest = register_digest(rows)
-    return None if identity is None or digest is None else identity + (digest,)
+        cur.execute(SCHEMA_CHECK)
+        rows = list(cur.fetchall())
+    return fingerprint_of(rows)
 
 
 class OwnerStore:
@@ -227,7 +240,7 @@ class OwnerStore:
         import nexus_migrate
         with self._session() as cur:
             try:
-                cur.execute(SCHEMA_REGISTER)
+                cur.execute(SCHEMA_CHECK)
             except self.driver.MySQLError as err:
                 if err.args and err.args[0] == 1142:
                     return {"state": "unverifiable", "reasons": ["schema register not readable by this account"]}
@@ -235,12 +248,11 @@ class OwnerStore:
                     return {"state": "unregistered", "reasons": ["schema register missing: adopt the installation"]}
                 raise
             rows = list(cur.fetchall())
-            try:
-                # The digest of the very rows compare() decides on below (R7 V3 zmiešané-1 finding 2): a register
-                # changed after this read cannot be stored as verified, whatever the server's isolation level.
-                fingerprint = schema_fingerprint(cur, rows)
-            except self.driver.MySQLError:
-                fingerprint = None
+        if rows and not register_complete(rows):
+            return {"state": "unavailable", "reasons": ["schema register read incomplete"]}
+        # The digest of the very rows compare() decides on below (R7 V3 zmiešané-1 finding 2): a register changed
+        # after this read cannot be stored as verified, whatever the server's isolation level.
+        fingerprint = schema_fingerprint(None, rows)
         doc, _ = nexus_migrate.load_manifest()
         reg = {r["unit_id"]: {"seq": int(r["seq"]), "file": r["file_name"], "sha256": r["sha256"],
                               "kind": r["kind"], "state": r["state"]} for r in rows}

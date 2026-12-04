@@ -34,23 +34,23 @@ ROWS = [unit(n) for n in range(1, 30)]   # serialised well over 1024 B
 FP = IDENTITY + (maria_owner.register_digest(ROWS),)
 
 
+def result(identity, rows, units=None):
+    """A SCHEMA_CHECK result: every register row carries the identity and the count of the same statement."""
+    n = len(rows) if units is None else units
+    return [dict(r, units=n, **dict(zip(maria_owner.IDENTITY_COLUMNS, identity))) for r in rows]
+
+
 class Cursor:
-    """The operation's own connection: answers the identity query and the register rows."""
+    """The operation's own connection: answers the one identity-and-register statement."""
     def __init__(self, s):
         self.s = s
-        self.last = None
 
     def execute(self, sql, *args):
-        assert sql in (maria_owner.SCHEMA_IDENTITY, maria_owner.SCHEMA_REGISTER), sql
-        self.last = sql
-
-    def fetchone(self):
-        assert self.last == maria_owner.SCHEMA_IDENTITY
-        return dict(zip(("instance", "db", "server", "datadir"), self.s.identity))
+        assert sql == maria_owner.SCHEMA_CHECK, sql
+        self.s.statements += 1
 
     def fetchall(self):
-        assert self.last == maria_owner.SCHEMA_REGISTER
-        return [dict(r) for r in self.s.rows]
+        return result(self.s.identity, self.s.rows, self.s.units)
 
 
 def store(states):
@@ -61,14 +61,14 @@ def store(states):
     s._schema_at = None
     s._schema_lock = maria_owner.threading.Lock()
     s.sessions = 0
-    s.identity, s.rows = IDENTITY, list(ROWS)
+    s.identity, s.rows, s.units, s.statements = IDENTITY, list(ROWS), None, 0
     queue = list(states)
 
     def check():
         item = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(item, Exception):
             raise item
-        fp = IDENTITY + (maria_owner.register_digest(s.rows),) if s.identity == IDENTITY else s.identity + ("x",)
+        fp = maria_owner.fingerprint_of(result(s.identity, s.rows, s.units))
         return {"state": item, "reasons": [], "fingerprint": fp if item == "ok" else None}
 
     @contextmanager
@@ -143,7 +143,7 @@ class Gate(unittest.TestCase):
     def test_digest_covers_the_whole_register(self):
         # R7 V3 zmiešané-1 finding 1: no GROUP_CONCAT (cut by group_concat_max_len); every row and column counts.
         self.assertGreater(len(repr(ROWS)), 1024)
-        self.assertNotIn("GROUP_CONCAT", (maria_owner.SCHEMA_IDENTITY + maria_owner.SCHEMA_REGISTER).upper())
+        self.assertNotIn("GROUP_CONCAT", maria_owner.SCHEMA_CHECK.upper())
         base = maria_owner.register_digest(ROWS)
         for column in maria_owner.REGISTER_COLUMNS:
             changed = ROWS[:-1] + [dict(ROWS[-1], **{column: 999 if column == "seq" else "changed"})]
@@ -162,16 +162,12 @@ class Gate(unittest.TestCase):
 
         class Read:
             def execute(self, sql, *args):
-                self.sql = sql
                 reads.append(sql)
 
-            def fetchone(self):
-                return dict(zip(("instance", "db", "server", "datadir"), IDENTITY))
-
             def fetchall(self):
-                if reads.count(maria_owner.SCHEMA_REGISTER) == 1:
-                    return [dict(r) for r in approved]
-                return ROWS[:-1] + [dict(ROWS[-1], sha256="0" * 64)]  # a second read would see the new register
+                if len(reads) == 1:
+                    return result(IDENTITY, approved)
+                return result(IDENTITY, ROWS[:-1] + [dict(ROWS[-1], sha256="0" * 64)])  # a later read: new register
 
         @contextmanager
         def session():
@@ -180,9 +176,53 @@ class Gate(unittest.TestCase):
         import nexus_migrate
         with unittest.mock.patch.object(nexus_migrate, "load_manifest", return_value=({}, None)), \
                 unittest.mock.patch.object(nexus_migrate, "compare", return_value=([], [])):
-            result = maria_owner.OwnerStore.schema_state(s)
-        self.assertEqual(result["state"], "ok")
-        self.assertEqual(result["fingerprint"], IDENTITY + (maria_owner.register_digest(approved),))
+            state = maria_owner.OwnerStore.schema_state(s)
+        self.assertEqual(state["state"], "ok")
+        self.assertEqual(state["fingerprint"], IDENTITY + (maria_owner.register_digest(approved),))
+        self.assertEqual(reads, [maria_owner.SCHEMA_CHECK])
+
+    def test_identity_and_register_come_from_one_statement(self):
+        # R7 V3 cielená kontrola, blokujúci 2: one statement, one read view, at every isolation level.
+        q = maria_owner.SCHEMA_CHECK
+        for part in ("instance_identity", "schema_migration", "@@server_id", "@@datadir", "DATABASE()"):
+            self.assertIn(part, q)
+        maria_owner.SCHEMA_REFRESH = 3600
+        s = store(["ok"])
+        with s.cursor():
+            pass
+        self.assertEqual(s.statements, 1, "the operation's check must be a single statement")
+        mixed = result(IDENTITY, ROWS[:1]) + result(IDENTITY[:2] + ("2",) + IDENTITY[3:], ROWS[1:], len(ROWS))
+        self.assertIsNone(maria_owner.fingerprint_of(mixed))
+
+    def test_a_cut_read_keeps_the_gate_closed(self):
+        # R7 V3 cielená kontrola, blokujúci 1: sql_select_limit (or any cut) returns fewer rows than the register
+        # holds; the explicit LIMIT overrides the setting and a short read never opens or stays open.
+        self.assertIn("LIMIT 18446744073709551615", maria_owner.SCHEMA_CHECK)
+        self.assertIsNone(maria_owner.fingerprint_of(result(IDENTITY, ROWS, len(ROWS) + 1)))
+        self.assertIsNone(maria_owner.fingerprint_of([]))
+        maria_owner.SCHEMA_REFRESH = 3600
+        s = store(["ok"])
+        with s.cursor():
+            pass
+        s.units = len(ROWS) + 1          # one unit more than the read returned
+        with self.assertRaises(maria_owner.SchemaNotVerified):
+            with s.cursor():
+                raise AssertionError("an operation ran on a register read only in part")
+        t = object.__new__(maria_owner.OwnerStore)
+        t.driver = Driver
+
+        class Cut:
+            def execute(self, sql, *args):
+                pass
+
+            def fetchall(self):
+                return result(IDENTITY, ROWS, len(ROWS) + 1)
+
+        @contextmanager
+        def session():
+            yield Cut()
+        t._session = session
+        self.assertEqual(maria_owner.OwnerStore.schema_state(t)["state"], "unavailable")
 
     def test_a_failing_check_closes_with_503_not_500(self):
         # claude-r7-cam B6: an error outside DatabaseUnavailable keeps the store closed.
