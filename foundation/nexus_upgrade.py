@@ -375,7 +375,24 @@ class Report:
     def step(self, name, detail=None):
         self.doc["steps"].append({"step": name, "at": now(), "detail": detail})
 
+    def record(self, result, node):
+        """Append the receipt to releases.jsonl and make it durable (file and directory synced). Called under the
+        setup lock BEFORE the journal is removed: rollback and recover read it, so no interruption may leave the
+        new release active with neither a journal nor a receipt."""
+        self.doc["result"] = result
+        self.doc["finished_at"] = now()
+        text = json.dumps(self.doc, sort_keys=True, ensure_ascii=False)
+        with open(node.state / "releases.jsonl", "a", encoding="utf-8") as log:
+            log.write(text + "\n")
+            log.flush()
+            os.fsync(log.fileno())
+        sync_dir(node.state)
+        self.recorded = text
+
     def finish(self, result, node=None):
+        if getattr(self, "recorded", None) and self.doc["result"] == result:
+            print(self.recorded)  # the receipt was made durable before the journal was removed
+            return
         self.doc["result"] = result
         self.doc["finished_at"] = now()
         text = json.dumps(self.doc, sort_keys=True, ensure_ascii=False)
@@ -444,6 +461,7 @@ def apply_class1(node, report, prev, new, files):
             journal.unlink()
         return "failed_rolled_back" if ok else "failed"
     atomic(node.state / "revision", (new + "\n").encode("ascii"))
+    report.record("ok", node)
     journal.unlink()
     sync_dir(node.state)
     return "ok"
@@ -462,7 +480,7 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         require((node.base / "releases" / new / name).is_file(), "the new release carries no " + name)
     services = node.services()
     pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
-               "backup_id": None, "fenced": fenced}
+               "backup_id": None, "fenced": fenced, "fence": False, "fence_accounts": []}
     write_journal(node, pending)
     try:
         node.stop(services)
@@ -473,6 +491,16 @@ def apply_db(node, report, prev, new, files, cls, fenced):
                 Failed)
         require(state != "unregistered" or fenced, "an installation without a register is adopted only on the "
                 "fenced path", Failed)
+        # Writes are fenced BEFORE the backup: from the backup until the runner has finished no application
+        # account can write, so a later restore drops no committed write. A refusal here (an open session) leaves
+        # the database untouched: the phase is not a changed-database phase and nothing is restored.
+        pending.update(phase="fencing", fence=True)
+        write_journal(node, pending)
+        locked_now = json.loads(node.runner(new, "fence"))["locked"]
+        pending["fence_accounts"] = locked_now
+        report.doc["fence_accounts"] = locked_now
+        write_journal(node, pending)
+        report.step("fence", len(locked_now))
         made = node.backup_tool(new, "backup", "--release", prev)
         pending.update(phase="backed_up", backup_id=made["id"])
         write_journal(node, pending)
@@ -480,9 +508,9 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         checked = node.backup_tool(new, "verify", "--id", made["id"])
         require(checked["result"] == "ok", "backup %s failed its verification" % made["id"], Failed)
         report.step("backup", {"id": made["id"], "quiescent": made["quiescent"], "verified": True})
-        pending["phase"] = "migrating"
+        pending["phase"] = "migrating"  # only now: the writers are verified fenced and the backup verified
         write_journal(node, pending)
-        fence = ["--fenced"] if fenced else []
+        fence = ["--fence-held"] + (["--fenced"] if fenced else [])
         if state == "unregistered":
             line = node.runner(new, "adopt", "--installed", str(node.base / "releases" / prev), "--release", new,
                                *fence)
@@ -492,6 +520,7 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         require(node.db_state(new) == "ok", "the runner left the database short of the new release", Failed)
         pending["phase"] = "switching"
         write_journal(node, pending)
+        report.step("unfence", node.runner(new, "unfence", "--accounts", json.dumps(locked_now)))
         node.point(new)
         report.step("switch", new)
         node.start(services)
@@ -502,10 +531,13 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         report.step("failed", str(exc))
         ok = return_to(node, report, pending)
         if ok:
-            (node.state / "upgrade-pending.json").unlink()
             atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+            report.record("failed_rolled_back", node)
+            (node.state / "upgrade-pending.json").unlink()
+            sync_dir(node.state)
         return "failed_rolled_back" if ok else "failed"
     atomic(node.state / "revision", (new + "\n").encode("ascii"))
+    report.record("ok", node)  # durable receipt first: rollback needs it once the journal is gone
     (node.state / "upgrade-pending.json").unlink()
     sync_dir(node.state)
     return "ok"
@@ -523,8 +555,11 @@ def return_to(node, report, pending):
             require(out.get("check", {}).get("result") == "ok", "the restored database differs from backup %s"
                     % pending["backup_id"], Failed)
             report.step("restore", {"id": pending["backup_id"], "kept_aside": out.get("kept_aside")})
-            if pending.get("fenced"):
-                report.step("unfence", node.runner(pending["new"], "unfence"))
+        if pending.get("fence") or pending.get("fenced"):
+            # the backup was taken under the fence: the restored accounts are locked even when the fence record is
+            # gone; the journal (and the receipt) lists them
+            report.step("unfence", node.runner(pending["new"], "unfence", "--accounts",
+                                               json.dumps(pending.get("fence_accounts") or [])))
         node.point(pending["prev"])
         report.step("switch", pending["prev"])
         node.start(pending["services"])
@@ -597,6 +632,14 @@ def run(args, report):
             require(args.approve_manifest == pending["prev"], "recover returns to %s: approve that release"
                     % pending["prev"][:12])
             require(prev in (pending["prev"], pending["new"]), "current release is neither side of the pending upgrade")
+            done = last_receipt(node)
+            if (done is not None and prev == pending["new"] and done.get("new") == pending["new"]
+                    and done.get("prev") == pending["prev"] and done.get("backup_id") == pending.get("backup_id")):
+                # interrupted after the durable receipt, before the journal was removed: the upgrade is complete
+                report.step("journal", "completed upgrade, receipt %s" % done.get("finished_at"))
+                journal.unlink()
+                sync_dir(node.state)
+                return "ok"
             check_release(node.base / "releases" / pending["prev"], pending["prev"])
             report.doc["prev"] = pending["new"]
             if pending["class"] == 1:
@@ -607,8 +650,10 @@ def run(args, report):
                 ok = return_to(node, report, pending)
             if not ok:
                 return "failed"
-            journal.unlink()
             atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+            report.record("ok", node)
+            journal.unlink()
+            sync_dir(node.state)
             return "ok"
         # rollback of the last completed apply
         require(not journal.exists(), "an interrupted upgrade is pending: run recover first")
@@ -625,12 +670,15 @@ def run(args, report):
             report.doc.update({"new": receipt["prev"], "class": receipt["class"], "backup_id": receipt["backup_id"]})
             # the journal is written as for an upgrade that changed the database: recover finishes the return
             pending = {"prev": receipt["prev"], "new": prev, "class": receipt["class"], "services": node.services(),
-                       "phase": "migrating", "backup_id": receipt["backup_id"], "fenced": receipt["class"] == 3}
+                       "phase": "migrating", "backup_id": receipt["backup_id"], "fenced": receipt["class"] == 3,
+                       "fence": bool(receipt.get("fence_accounts")), "fence_accounts": receipt.get("fence_accounts") or []}
             write_journal(node, pending)
             if not return_to(node, report, pending):
                 return "failed"
-            journal.unlink()
             atomic(node.state / "revision", (receipt["prev"] + "\n").encode("ascii"))
+            report.record("ok", node)
+            journal.unlink()
+            sync_dir(node.state)
             return "ok"
         report.doc.update({"new": receipt["prev"], "class": 1})
         services = node.services()

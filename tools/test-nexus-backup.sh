@@ -40,6 +40,10 @@ cp -a "$W/backups/$id" "$W/backups/$id-9"; f=$(find "$W/backups/$id-9/data/nexus
 out=$(bk verify --id "$id-9"); [[ $(j 'result') = refused && $(j 'error') = *"files differ"* ]] && ok "a damaged copy is refused before it starts" || bad "damaged copy: $out"
 mv "$W/backups/$id-9" "$W/damaged"  # keep it out of the retention test
 q "SET @nexus_actor='fixture-owner'; UPDATE owner_thread SET title='after the backup' WHERE thread_key='first'; CREATE TABLE probe_after (id INT PRIMARY KEY) ENGINE=InnoDB"
+# R7 round 1, part claude-2 finding 9: the write and the new table must exist before the restore, so the check after
+# it cannot pass on a write that never happened
+[[ $(q "SELECT title FROM owner_thread WHERE thread_key='first'") = 'after the backup' && $(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='probe_after'") = 1 ]] \
+    && ok "the write and the table after the backup exist before the restore" || bad "write after the backup did not happen: $(q "SELECT title FROM owner_thread WHERE thread_key='first'")"
 out=$(bk restore --id "$id" --server stopped --datadir "$W/main/data"); [[ $(j 'result') = refused && $(j 'error') = *"still answers"* ]] && ok "restore refuses while the database runs" || bad "restore on a running server: $out"
 stop_db main
 out=$(bk restore --id "$id" --server stopped --datadir "$W/main/data"); aside=$(j 'kept_aside')
@@ -47,6 +51,23 @@ out=$(bk restore --id "$id" --server stopped --datadir "$W/main/data"); aside=$(
 start_db main || bad "restart after restore"
 out=$(bk check --id "$id"); [[ $(j 'result') = ok ]] && ok "the restored database matches the backup (runner, schema, rows, audit)" || bad "check: $out"
 [[ $(q "SELECT title FROM owner_thread WHERE thread_key='first'") = 'before the backup' && $(q "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='probe_after'") = 0 ]] && ok "the write and the table after the backup are gone" || bad "restored content"
+# R7 round 1, finding 2: a restore that fails after the original directory was set aside puts the original back
+q "SET @nexus_actor='fixture-owner'; UPDATE owner_thread SET title='kept by a failed restore' WHERE thread_key='first'"
+stop_db main
+printf '#!/bin/sh\n[ "$1" = stop ] && exit 0\nexit 1\n' > "$W/ctl-start-fails"; chmod 755 "$W/ctl-start-fails"
+out=$(bk restore --id "$id" --server systemd --systemctl "$W/ctl-start-fails" --unit probe.service --datadir "$W/main/data")
+failed=$(ls -d "$W/main/data.failed-restore-"* 2>/dev/null | head -1)
+start_db main || bad "restart after the failed restore"
+[[ $(j 'result') = refused && -n $failed && -d $failed/nexus && $(q "SELECT title FROM owner_thread WHERE thread_key='first'") = 'kept by a failed restore' ]] \
+    && ok "a restore whose database does not start returns the original data directory; the partial copy is kept aside" || bad "failed restore: $out / $(q "SELECT title FROM owner_thread WHERE thread_key='first'")"
+# an earlier restore interrupted after setting the original aside and before the replacement existed
+stop_db main
+sleep 1; interrupted="$W/main/data.before-restore-$(date -u +%Y%m%dT%H%M%SZ)"   # newer than every earlier one
+mv "$W/main/data" "$interrupted"
+out=$(bk restore --id "$id" --server stopped --datadir "$W/main/data")
+start_db main || bad "restart after the resumed restore"
+[[ $(j 'kept_aside') = "$interrupted" && $(q "SELECT title FROM owner_thread WHERE thread_key='first'") = 'before the backup' ]] \
+    && ok "a restore over a missing data directory resumes: the directory set aside is the original, the copy is restored" || bad "resumed restore: $out"
 out=$(bk prune); [[ $(j 'removed') = '[]' && $(j 'kept') = "['$id']" ]] && ok "retention keeps the only verified copy" || bad "prune one: $out"
 python3 - "$NEW" <<'PY' && ok "retention: 13 daily, 5 weekly, 13 monthly, 10 yearly; unverified newest stops it" || bad "retention rules"
 import datetime, json, sys, tempfile

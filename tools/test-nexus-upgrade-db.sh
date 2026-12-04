@@ -96,14 +96,14 @@ up plan --archive "$W/D.zip" --approve-manifest "$RD"
 [[ $RC_UP = 0 && $(j 'locals()["class"]') = 2 ]] && ok "plan B->D: class 2" || bad "plan D: $out"
 F0=$(fp)
 up apply --archive "$W/F.zip" --approve-manifest "$RF"
-[[ $RC_UP = 2 && $(j 'result') = failed_rolled_back && $(steps) = "classify stage stop database backup failed restore switch start health" && -n $(j 'backup_id') ]] \
+[[ $RC_UP = 2 && $(j 'result') = failed_rolled_back && $(steps) = "classify stage stop database fence backup failed restore unfence switch start health" && -n $(j 'backup_id') ]] \
     && ok "B->F: the failing expand unit stops the runner; the verified backup is restored and B runs again" || bad "apply F: $(steps) / $out"
 [[ $(cur) = "$RB" && $(fp) = "$F0" && $(has upgrade_probe_partial) = 0 && $(status) = ok && ! -e "$N/state/upgrade-pending.json" ]] && settle "$RB" \
     && ok "after F: schema fingerprint and row counts as before, the partial table is gone, register ok, gate open" || bad "state after F: $(cur) $(has upgrade_probe_partial) $(status)"
 aside=$(j '[s["detail"]["kept_aside"] for s in steps if s["step"] == "restore"][0]')
 [[ -d $aside ]] && ok "the replaced data directory is kept aside (No-Delete)" || bad "kept aside: $aside"
 up apply --archive "$W/D.zip" --approve-manifest "$RD"
-[[ $RC_UP = 0 && $(j 'result') = ok && $(steps) = "classify stage stop database backup migrate switch start health" && $(cur) = "$RD" ]] && settle "$RD" \
+[[ $RC_UP = 0 && $(j 'result') = ok && $(steps) = "classify stage stop database fence backup migrate unfence switch start health" && $(cur) = "$RD" ]] && settle "$RD" \
     && ok "B->D: stop, verified backup, runner, switch, start, health; the new release serves with an open gate" || bad "apply D: $(steps) / $out"
 [[ $(has upgrade_probe) = 1 && $(status) = ok && $(cat "$N/state/revision") = "$RD" && $(tail -1 "$N/state/releases.jsonl" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["class"],d["result"],bool(d["backup_id"]))') = "2 ok True" ]] \
     && ok "the unit is applied and registered; the record carries class 2 and the backup id" || bad "after D: $(tail -1 "$N/state/releases.jsonl")"
@@ -119,7 +119,7 @@ aside=$(j '[s["detail"]["kept_aside"] for s in steps if s["step"] == "restore"][
 [[ -d $aside/nexus && -n $(ls "$aside/nexus" | grep -i upgrade_probe) ]] && ok "the data written after D stays in the directory kept aside" || bad "aside after rollback: $aside"
 F1=$(fp)
 up apply --archive "$W/H.zip" --approve-manifest "$RH"
-[[ $RC_UP = 2 && $(steps) = "classify stage stop database backup migrate switch start failed restore switch start health" && $(cur) = "$RB" && $(fp) = "$F1" && $(has upgrade_probe_late) = 0 ]] && settle "$RB" \
+[[ $RC_UP = 2 && $(steps) = "classify stage stop database fence backup migrate unfence switch start failed restore unfence switch start health" && $(cur) = "$RB" && $(fp) = "$F1" && $(has upgrade_probe_late) = 0 ]] && settle "$RB" \
     && ok "B->H: the runner succeeded, the health check failed; the backup is restored and B runs again" || bad "apply H: $(steps) / $out"
 
 # ---- an upgrade B->D interrupted after the switch: the journal says the database changed (the steps of apply_db
@@ -147,12 +147,34 @@ up apply --archive "$W/G.zip" --approve-manifest "$RG"
 runuser -u nexus-console -- mariadb --no-defaults --socket="$S" -N -e "SELECT SLEEP(600)" >/dev/null 2>&1 & sess=$!
 sleep 1
 up apply --archive "$W/G.zip" --approve-manifest "$RG" --fenced
-[[ $RC_UP = 2 && $(steps) = "classify stage stop database backup failed restore unfence switch start health" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"still open"* && $(cur) = "$RD" && $(has upgrade_probe) = 1 && $(locked) = false ]] \
-    && ok "class 3 with a service session still open: the runner refuses, the backup is restored, D runs, accounts unlocked" || bad "G with a session: $(steps) / $out"
+# R7 round 1, finding 1: the writers are fenced before the backup; a refusal for an open session takes no backup
+# and restores nothing (a restore would drop writes committed after the backup)
+[[ $RC_UP = 2 && $(steps) = "classify stage stop database failed unfence switch start health" && $(j '[s["detail"] for s in steps if s["step"] == "failed"][0]') = *"still open"* && $(cur) = "$RD" && $(has upgrade_probe) = 1 && $(locked) = false && $(ls "$N/backups" | wc -l) = "$n0" ]] \
+    && ok "class 3 with a service session still open: the fence refuses before any backup, nothing is restored, D runs, accounts unlocked" || bad "G with a session: $(steps) / $out"
 wait $sess
 up apply --archive "$W/G.zip" --approve-manifest "$RG" --fenced
-[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RG" && $(has upgrade_probe) = 0 && $(status) = ok && $(locked) = false && ! -e /run/lock/redimo-nexus-migrate.fence ]] && settle "$RG" \
-    && ok "class 3 with stopped writers: fenced runner applies the contract, G serves with an open gate, accounts unlocked" || bad "G fenced: $(steps) / $out"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(steps) = "classify stage stop database fence backup migrate unfence switch start health" && $(cur) = "$RG" && $(has upgrade_probe) = 0 && $(status) = ok && $(locked) = false && ! -e /run/lock/redimo-nexus-migrate.fence && -z $(ls /var/lib/redimo-nexus-migrate/fence-*.json 2>/dev/null) ]] && settle "$RG" \
+    && ok "class 3 with stopped writers: fenced before the backup, the runner applies the contract under the held fence, G serves, accounts unlocked, no fence record left" || bad "G fenced: $(steps) / $out"
+# R7 round 1, finding 3: interrupted after the durable receipt and before the journal was removed (the journal the
+# completed apply wrote last, rebuilt from its receipt): recover completes the upgrade and restores nothing
+receipt=$(tail -1 "$N/state/releases.jsonl")
+python3 - "$receipt" "$N/state/upgrade-pending.json" <<'PY'
+import json, sys
+r = json.loads(sys.argv[1])
+assert r["mode"] == "apply" and r["result"] == "ok", r
+json.dump({"prev": r["prev"], "new": r["new"], "class": r["class"], "services": ["redimo-nexus.service"],
+           "phase": "switching", "backup_id": r["backup_id"], "fenced": True, "fence": True,
+           "fence_accounts": r.get("fence_accounts", [])}, open(sys.argv[2], "w"))
+PY
+up rollback --approve-manifest "$RD" --restore-backup
+[[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"recover first"* ]] || bad "rollback over the pending journal: $out"
+up recover --approve-manifest "$RD"
+[[ $RC_UP = 0 && $(steps) = "journal" && $(j 'steps[0]["detail"]') = *"completed upgrade"* && $(cur) = "$RG" && $(has upgrade_probe) = 0 && ! -e "$N/state/upgrade-pending.json" ]] && settle "$RG" \
+    && ok "recover after the durable receipt: the completed upgrade is kept (G runs), nothing restored, journal removed" || bad "recover after the receipt: $(steps) / $out"
+# the backup was taken under the fence: rollback restores it and unlocks the accounts it locked
+up rollback --approve-manifest "$RD" --restore-backup
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RD" && $(has upgrade_probe) = 1 && $(locked) = false && $(status) = ok ]] && settle "$RD" \
+    && ok "rollback G->D restores the backup taken under the fence and unlocks the accounts" || bad "rollback G->D: $(steps) / $out / locked=$(locked)"
 "$N/ctl" stop redimo-nexus.service; "$N/ctl" stop mariadb.service; rm -rf -- "$N"  # room on tmpfs for the next node
 
 # ---- node 2: the release before the runner (90de4117) as it is: its system units differ from B's

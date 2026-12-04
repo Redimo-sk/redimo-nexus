@@ -147,7 +147,7 @@ COLUMNS = (
     (r"^client_ip$|^last_ip$", "T3", "ip_14d", "network address of a person or device"),
     (r"^mac$", "T3", None, "hardware address of a device"),
     (r"^(display_name|principal|os_user|keycloak_subject|actor_ref|issuer_loginuid|login_name|login_identity|"
-     r"holder|account_label|payer_label|verified_by|decided_by|approved_by|created_by)$",
+     r"holder|account_label|payer_label|verified_by|decided_by|approved_by|created_by|acknowledged_by)$",
      "T3", None, "identifies a person or an account"),
     (r"^(body|title|detail|detail_json|goal_text|reply|name|content|specification|guidance|decision_note|"
      r"value_a|value_b|row_json|clause_summary|description|evidence|brief|guide|migration_task|statement_text)$",
