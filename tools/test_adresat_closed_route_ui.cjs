@@ -65,7 +65,7 @@ async function check(browser,width,capture){
     await page.goto(origin);
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
-    const checkbox=name=>form.locator('.nx-recipient-names').getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
     async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
     // The permanent notice sits at the field and describes it.
     const warning=form.locator('.nx-compose-warning');

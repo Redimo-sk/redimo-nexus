@@ -47,7 +47,7 @@ async function check(browser,width){
     await page.goto(origin);
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
-    const checkbox=name=>form.locator('.nx-recipient-names').getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
     async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
     // 1. Focus from a recipient checkbox to Send keeps the panel open (no layout change under the pointer).
     await editor.fill('Synthetic focus check');
