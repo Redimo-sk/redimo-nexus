@@ -687,7 +687,8 @@ function composeChat(form,thread,onSent){
     }
   });
   form.addEventListener('focusout',e=>{
-    if(e.relatedTarget && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
+    // Focus moving to Send keeps the panel: closing it now would move Send under the pointer and lose the click.
+    if(e.relatedTarget && e.relatedTarget!==send && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
   });
   updateMembers(db);
   if(hasPrimary)primary=primaryRecipientControl(panel,thread,readPreference);
