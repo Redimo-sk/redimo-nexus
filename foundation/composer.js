@@ -474,9 +474,12 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
     finally{busy=false;previewButton.disabled=false;}
   }
 }
+// Keep only a per-chat refresh marker while a confirmed save is absent from the view.
+const savedChatRefreshes=new Map();
 function composeChat(form,thread,onSent,openManager=null){
   const firstConversation=thread===db.first;
   form.classList.add('nx-composer');
+  form.dataset.chatThread=String(thread);
   const head=add(form,'div');head.className='nx-compose-head';
   const uid=crypto.randomUUID();
   const addressLabel=add(head,'span','Adresát:');addressLabel.id='address-'+uid;
@@ -610,6 +613,34 @@ function composeChat(form,thread,onSent,openManager=null){
   };
   text.addEventListener('input',()=>{draftId=null;});
   const voice=bindComposerVoice(form,text,mic,feedback,send);
+  const retryHistory=button(form,'Obnoviť stav',refreshSavedChat);
+  feedback.id='compose-feedback-'+uid;
+  retryHistory.setAttribute('aria-describedby',feedback.id);
+  retryHistory.hidden=true;
+  let readingChange=null;
+  async function refreshSavedChat(){
+    const change=savedChatRefreshes.get(thread);
+    if(!change || readingChange===change)return;
+    readingChange=change;
+    try{
+      const state=await request('/state');
+      if(!form.isConnected || savedChatRefreshes.get(thread)!==change)return;
+      updateMembers(state);onSent(state);
+      savedChatRefreshes.delete(thread);
+      if(!retryHistory.hidden){
+        if(document.activeElement===retryHistory)text.focus({preventScroll:true});
+        retryHistory.hidden=true;feedback.replaceChildren();
+      }
+      if(change.addressed)feedback.textContent='Správa sa AI manažérom zatiaľ neodovzdá.';
+    }catch{
+      if(!form.isConnected || savedChatRefreshes.get(thread)!==change)return;
+      feedback.replaceChildren();add(feedback,'span','Správa je uložená. Históriu sa nepodarilo obnoviť.');
+      if(change.addressed){feedback.append(' ');add(feedback,'span','Správa sa AI manažérom zatiaľ neodovzdá.');}
+      retryHistory.hidden=false;
+    }finally{if(readingChange===change)readingChange=null;}
+  }
+  form.addEventListener('nexus:message-saved',refreshSavedChat);
+  if(savedChatRefreshes.has(thread))queueMicrotask(refreshSavedChat);
   form.onsubmit=async event=>{
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
@@ -634,22 +665,18 @@ function composeChat(form,thread,onSent,openManager=null){
           !Array.isArray(receipt.recipients) || JSON.stringify([...receipt.recipients].sort())!==JSON.stringify(targets))){
         throw new Error('Zápis pre vybraných adresátov sa nepodarilo potvrdiť.');
       }
-      if(!form.isConnected)return;
+      savedChatRefreshes.set(thread,{addressed:targets.length>0});
+      if(!form.isConnected){
+        const current=document.querySelector('form.nx-composer');
+        if(current?.dataset.chatThread===String(thread))current.dispatchEvent(new Event('nexus:message-saved'));
+        return;
+      }
       if(body===text.value){
         text.value='';
         chosen.clear();mustReview=false;paintSelection();
       }
       files=[];draftId=pendingId=null;showFiles();
-      try{
-        const state=await request('/state');
-        if(form.isConnected){updateMembers(state);onSent(state);
-          if(targets.length)feedback.textContent='Správa sa AI manažérom zatiaľ neodovzdá.';
-        }
-      }catch{
-        // Stored, but the history could not be refreshed: the closed AI route must still be stated.
-        feedback.replaceChildren();add(feedback,'span','Správa je uložená. Históriu sa nepodarilo obnoviť.');
-        if(targets.length){feedback.append(' ');add(feedback,'span','Správa sa AI manažérom zatiaľ neodovzdá.');}
-      }
+      await refreshSavedChat();
     }catch(e){
       if(e.status===409)pendingId=null;
       if(form.isConnected && e.code==='ai_messages_disabled'){
