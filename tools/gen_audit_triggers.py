@@ -8,8 +8,15 @@ Every owner decision, access and configuration table gets AFTER INSERT, UPDATE a
 pending audit row in the writer's transaction; audit_seal() moves pending rows into the chain. The triggers raise no
 SIGNAL: an ordinary SQL error of the pending insert is recorded in audit_gap and the write commits. The concurrency
 and interruption errors listed in PASS_THROUGH are re-raised, so in those cases the original write fails (it would
-end anyway). If the audit_gap insert fails as well, that error is swallowed: the write commits without a pending row
-and without a gap row, and audit_health cannot see it. The detail holds only the operation and the names of the changed columns (compared byte for byte), never values: values can be
+end anyway); they have their own handlers, declared by error code and SQLSTATE, both for the pending insert and for
+the audit_gap insert, so a warning or another condition in the diagnostics area cannot change that decision. If the
+audit_gap insert fails with an ordinary error as well, that error is swallowed: the write commits without a pending
+row and without a gap row, and audit_health cannot see it. error_code in audit_gap is informational only.
+DEFINER: the account that runs the DDL becomes the DEFINER of every trigger. In production that is root@localhost:
+nexus_migrate.py applies the units as root over the local socket (its header; POSTUP-OPERATORA). The unit itself checks
+first that this account exists and holds TRIGGER on every audited table, and stops before any change otherwise
+(SIGNAL audit_definer_*; the runner records the unit as failed). At its end it checks that all triggers exist and
+that every DEFINER of them passes the same check. The detail holds only the operation and the names of the changed columns (compared byte for byte), never values: values can be
 personal data (class T3) or secrets (T4). The generator reads primary keys and columns from information_schema, so a
 schema change only needs a new run; tools/test-schema-migrations.sh fails when the committed file is out of date.
 
@@ -50,8 +57,13 @@ HEADER = """-- SPDX-License-Identifier: AGPL-3.0-only
 -- same transaction (it commits or rolls back with the write); audit_seal() moves pending rows into the chain.
 -- The triggers raise no SIGNAL: an ordinary SQL error of the pending insert is recorded in audit_gap and the write
 -- commits. Concurrency and interruption errors (1213, 1205, 1317, 1927, 1969, SQLSTATE 40001) are re-raised, so the
--- write fails in those cases: they already end it, and hiding them would hide a rolled-back transaction.
--- If the audit_gap insert fails too, the write commits without any audit trace. View audit_health reports open gaps.
+-- write fails in those cases: they already end it, and hiding them would hide a rolled-back transaction. They have
+-- their own handlers (by code and SQLSTATE) for the pending insert and for the audit_gap insert alike.
+-- If the audit_gap insert fails with another error too, the write commits without any audit trace.
+-- View audit_health reports open gaps. audit_gap.error_code is informational only.
+-- DEFINER is the account that runs this DDL: root@localhost through nexus_migrate.py. The first block below stops
+-- before any change unless that account exists and holds TRIGGER on every audited table; the last block checks
+-- that all triggers exist and that every DEFINER of them passes the same check.
 -- Detail = operation and changed column names only.
 -- Session variables set by the service: @nexus_actor (principal), @nexus_origin (audit_log.origin), @nexus_request_id.
 -- Safe to run again; only adds.
@@ -82,7 +94,7 @@ def generate(sock):
     missing = sorted(set(AUDITED) - set(cols))
     if missing:
         raise SystemExit("tables not in the schema: " + ", ".join(missing))
-    parts = [HEADER]
+    parts = [HEADER, definer_check("CURRENT_USER()", "before any change")]
     for table in AUDITED:
         columns = cols[table]
         pk = [c for c, is_pk in columns if is_pk] or [columns[0][0]]
@@ -98,13 +110,13 @@ def generate(sock):
                 "CREATE OR REPLACE TRIGGER %s AFTER %s ON %s FOR EACH ROW\n"
                 "BEGIN\n"
                 "  DECLARE v_code INT UNSIGNED DEFAULT NULL;\n"
-                "  DECLARE v_state CHAR(5) DEFAULT NULL;\n"
+                "  -- concurrency and interruption errors already end the write: never hide them\n"
+                "  DECLARE EXIT HANDLER FOR %s, SQLSTATE '40001' RESIGNAL;\n"
                 "  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION\n"
                 "  BEGIN\n"
-                "    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;\n"
-                "    -- concurrency and interruption errors already end the write: never hide them\n"
-                "    IF v_code IN (%s) OR v_state = '40001' THEN RESIGNAL; END IF;\n"
+                "    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;\n"
                 "    BEGIN\n"
+                "      DECLARE EXIT HANDLER FOR %s, SQLSTATE '40001' RESIGNAL;\n"
                 "      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;\n"
                 "      INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)\n"
                 "        VALUES (UTC_TIMESTAMP(3), '%s', '%s', LEFT(%s, 190), LEFT(@nexus_request_id, 64), v_code);\n"
@@ -116,10 +128,57 @@ def generate(sock):
                 "            LEFT(COALESCE(@nexus_actor, SESSION_USER()), 190), '%s.%s', '%s', LEFT(%s, 190),\n"
                 "            LEFT(@nexus_request_id, 64), %s);\n"
                 "END//\n"
-                % (ident("audit_%s_%s" % (table[:40], op[0])), op.upper(), ident(table), PASS_THROUGH, table, op,
+                % (ident("audit_%s_%s" % (table[:40], op[0])), op.upper(), ident(table), PASS_THROUGH, PASS_THROUGH, table, op,
                    object_id, ORIGINS, table, op, table, object_id, detail))
+    parts.append(definer_check(None, "after the triggers", 3 * len(AUDITED)))
     parts.append("DELIMITER ;\n")
     return "".join(parts)
+
+
+def definer_check(account, when, triggers=None):
+    """A compound statement that SIGNALs unless the account (CURRENT_USER() before the change; every DEFINER of the
+    audit triggers after it) exists and holds TRIGGER globally, on schema nexus or on every audited table."""
+    tables = ", ".join("'%s'" % t for t in AUDITED)
+    holds = ("(EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND Trigger_priv = 'Y')\n"
+             "      OR EXISTS (SELECT 1 FROM mysql.db WHERE User = u AND Host = h AND Db = 'nexus' AND Trigger_priv = 'Y')\n"
+             "      OR (SELECT COUNT(DISTINCT LOWER(Table_name)) FROM mysql.tables_priv WHERE User = u AND Host = h AND Db = 'nexus'\n"
+             "          AND FIND_IN_SET('Trigger', Table_priv) AND LOWER(Table_name) IN (%s)) = %d)" % (tables, len(AUDITED)))
+    check = ("    IF NOT EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h) THEN\n"
+             "      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_missing';\n"
+             "    END IF;\n"
+             "    IF NOT %s THEN\n"
+             "      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_without_trigger_privilege';\n"
+             "    END IF;\n" % holds)
+    if account:
+        return ("-- Check %s: the account that runs this DDL becomes DEFINER of every trigger.\n"
+                "BEGIN NOT ATOMIC\n"
+                "  DECLARE u VARCHAR(128) DEFAULT SUBSTRING(%s, 1, CHAR_LENGTH(%s) - CHAR_LENGTH(SUBSTRING_INDEX(%s, '@', -1)) - 1);\n"
+                "  DECLARE h VARCHAR(255) DEFAULT SUBSTRING_INDEX(%s, '@', -1);\n"
+                "  BEGIN\n%s  END;\n"
+                "END//\n" % (when, account, account, account, account, check))
+    names = ", ".join("'audit_%s_%s'" % (t[:40], o) for t in AUDITED for o in "iud")
+    return ("-- Check %s: all %d audit triggers exist and every DEFINER of them holds TRIGGER on every audited table.\n"
+            "BEGIN NOT ATOMIC\n"
+            "  DECLARE done BOOL DEFAULT FALSE;\n"
+            "  DECLARE d VARCHAR(400);\n"
+            "  DECLARE u VARCHAR(128);\n"
+            "  DECLARE h VARCHAR(255);\n"
+            "  DECLARE definers CURSOR FOR SELECT DISTINCT DEFINER FROM information_schema.TRIGGERS\n"
+            "    WHERE TRIGGER_SCHEMA = 'nexus' AND TRIGGER_NAME IN (%s);\n"
+            "  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;\n"
+            "  IF (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'nexus' AND TRIGGER_NAME IN (%s)) <> %d THEN\n"
+            "    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_triggers_incomplete';\n"
+            "  END IF;\n"
+            "  OPEN definers;\n"
+            "  next_definer: LOOP\n"
+            "    FETCH definers INTO d;\n"
+            "    IF done THEN LEAVE next_definer; END IF;\n"
+            "    SET u = SUBSTRING(d, 1, CHAR_LENGTH(d) - CHAR_LENGTH(SUBSTRING_INDEX(d, '@', -1)) - 1);\n"
+            "    SET h = SUBSTRING_INDEX(d, '@', -1);\n"
+            "%s"
+            "  END LOOP;\n"
+            "  CLOSE definers;\n"
+            "END//\n" % (when, triggers, names, names, triggers, check))
 
 
 def main(argv=None):

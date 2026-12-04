@@ -6,24 +6,45 @@
 -- same transaction (it commits or rolls back with the write); audit_seal() moves pending rows into the chain.
 -- The triggers raise no SIGNAL: an ordinary SQL error of the pending insert is recorded in audit_gap and the write
 -- commits. Concurrency and interruption errors (1213, 1205, 1317, 1927, 1969, SQLSTATE 40001) are re-raised, so the
--- write fails in those cases: they already end it, and hiding them would hide a rolled-back transaction.
--- If the audit_gap insert fails too, the write commits without any audit trace. View audit_health reports open gaps.
+-- write fails in those cases: they already end it, and hiding them would hide a rolled-back transaction. They have
+-- their own handlers (by code and SQLSTATE) for the pending insert and for the audit_gap insert alike.
+-- If the audit_gap insert fails with another error too, the write commits without any audit trace.
+-- View audit_health reports open gaps. audit_gap.error_code is informational only.
+-- DEFINER is the account that runs this DDL: root@localhost through nexus_migrate.py. The first block below stops
+-- before any change unless that account exists and holds TRIGGER on every audited table; the last block checks
+-- that all triggers exist and that every DEFINER of them passes the same check.
 -- Detail = operation and changed column names only.
 -- Session variables set by the service: @nexus_actor (principal), @nexus_origin (audit_log.origin), @nexus_request_id.
 -- Safe to run again; only adds.
 -- Inherit the instance replication policy.
 USE nexus;
 DELIMITER //
+-- Check before any change: the account that runs this DDL becomes DEFINER of every trigger.
+BEGIN NOT ATOMIC
+  DECLARE u VARCHAR(128) DEFAULT SUBSTRING(CURRENT_USER(), 1, CHAR_LENGTH(CURRENT_USER()) - CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(), '@', -1)) - 1);
+  DECLARE h VARCHAR(255) DEFAULT SUBSTRING_INDEX(CURRENT_USER(), '@', -1);
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_missing';
+    END IF;
+    IF NOT (EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND Trigger_priv = 'Y')
+      OR EXISTS (SELECT 1 FROM mysql.db WHERE User = u AND Host = h AND Db = 'nexus' AND Trigger_priv = 'Y')
+      OR (SELECT COUNT(DISTINCT LOWER(Table_name)) FROM mysql.tables_priv WHERE User = u AND Host = h AND Db = 'nexus'
+          AND FIND_IN_SET('Trigger', Table_priv) AND LOWER(Table_name) IN ('person', 'identity', 'role_assignment', 'project', 'project_member', 'provider', 'provider_rule', 'subscription', 'payment_event', 'seat', 'agent', 'app_client', 'bot', 'device', 'owner_thread', 'owner_message_recipient', 'owner_message_upload', 'attachment_reader_request', 'owner_migration_attempt', 'l0_provider_slot', 'l0_provider_proposal', 'owner_goal_revision', 'owner_setup_decision', 'owner_setup_manager', 'owner_manager_identity', 'readiness_selected', 'readiness_personal_host', 'readiness_personal_slot', 'readiness_personal_seat', 'readiness_l0_grant', 'vector_document_grant', 'risk_owner_install', 'risk_owner_terms', 'risk_owner_decision', 'browser_first_approval', 'browser_owner_device', 'browser_password_setup', 'design_catalog_selection', 'owner_imported_project', 'instance_identity')) = 40) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_without_trigger_privilege';
+    END IF;
+  END;
+END//
 CREATE OR REPLACE TRIGGER `audit_person_i` AFTER INSERT ON `person` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'person', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -38,13 +59,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_person_u` AFTER UPDATE ON `person` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'person', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -59,13 +80,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_person_d` AFTER DELETE ON `person` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'person', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -80,13 +101,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_identity_i` AFTER INSERT ON `identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'identity', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -101,13 +122,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_identity_u` AFTER UPDATE ON `identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'identity', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -122,13 +143,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_identity_d` AFTER DELETE ON `identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'identity', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -143,13 +164,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_role_assignment_i` AFTER INSERT ON `role_assignment` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'role_assignment', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -164,13 +185,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_role_assignment_u` AFTER UPDATE ON `role_assignment` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'role_assignment', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -185,13 +206,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_role_assignment_d` AFTER DELETE ON `role_assignment` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'role_assignment', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -206,13 +227,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_project_i` AFTER INSERT ON `project` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'project', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -227,13 +248,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_project_u` AFTER UPDATE ON `project` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'project', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -248,13 +269,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_project_d` AFTER DELETE ON `project` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'project', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -269,13 +290,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_project_member_i` AFTER INSERT ON `project_member` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'project_member', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -290,13 +311,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_project_member_u` AFTER UPDATE ON `project_member` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'project_member', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -311,13 +332,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_project_member_d` AFTER DELETE ON `project_member` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'project_member', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -332,13 +353,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_provider_i` AFTER INSERT ON `provider` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'provider', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -353,13 +374,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_provider_u` AFTER UPDATE ON `provider` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'provider', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -374,13 +395,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_provider_d` AFTER DELETE ON `provider` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'provider', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -395,13 +416,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_provider_rule_i` AFTER INSERT ON `provider_rule` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'provider_rule', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -416,13 +437,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_provider_rule_u` AFTER UPDATE ON `provider_rule` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'provider_rule', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -437,13 +458,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_provider_rule_d` AFTER DELETE ON `provider_rule` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'provider_rule', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -458,13 +479,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_subscription_i` AFTER INSERT ON `subscription` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'subscription', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -479,13 +500,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_subscription_u` AFTER UPDATE ON `subscription` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'subscription', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -500,13 +521,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_subscription_d` AFTER DELETE ON `subscription` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'subscription', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -521,13 +542,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_payment_event_i` AFTER INSERT ON `payment_event` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'payment_event', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -542,13 +563,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_payment_event_u` AFTER UPDATE ON `payment_event` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'payment_event', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -563,13 +584,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_payment_event_d` AFTER DELETE ON `payment_event` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'payment_event', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -584,13 +605,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_seat_i` AFTER INSERT ON `seat` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'seat', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -605,13 +626,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_seat_u` AFTER UPDATE ON `seat` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'seat', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -626,13 +647,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_seat_d` AFTER DELETE ON `seat` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'seat', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -647,13 +668,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_agent_i` AFTER INSERT ON `agent` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'agent', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -668,13 +689,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_agent_u` AFTER UPDATE ON `agent` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'agent', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -689,13 +710,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_agent_d` AFTER DELETE ON `agent` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'agent', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -710,13 +731,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_app_client_i` AFTER INSERT ON `app_client` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'app_client', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -731,13 +752,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_app_client_u` AFTER UPDATE ON `app_client` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'app_client', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -752,13 +773,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_app_client_d` AFTER DELETE ON `app_client` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'app_client', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -773,13 +794,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_bot_i` AFTER INSERT ON `bot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'bot', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -794,13 +815,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_bot_u` AFTER UPDATE ON `bot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'bot', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -815,13 +836,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_bot_d` AFTER DELETE ON `bot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'bot', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -836,13 +857,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_device_i` AFTER INSERT ON `device` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'device', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -857,13 +878,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_device_u` AFTER UPDATE ON `device` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'device', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -878,13 +899,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_device_d` AFTER DELETE ON `device` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'device', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -899,13 +920,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_thread_i` AFTER INSERT ON `owner_thread` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_thread', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -920,13 +941,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_thread_u` AFTER UPDATE ON `owner_thread` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_thread', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -941,13 +962,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_thread_d` AFTER DELETE ON `owner_thread` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_thread', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -962,13 +983,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_message_recipient_i` AFTER INSERT ON `owner_message_recipient` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_message_recipient', 'insert', LEFT(CONCAT_WS(':', NEW.`message_id`, NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -983,13 +1004,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_message_recipient_u` AFTER UPDATE ON `owner_message_recipient` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_message_recipient', 'update', LEFT(CONCAT_WS(':', NEW.`message_id`, NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1004,13 +1025,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_message_recipient_d` AFTER DELETE ON `owner_message_recipient` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_message_recipient', 'delete', LEFT(CONCAT_WS(':', OLD.`message_id`, OLD.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1025,13 +1046,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_message_upload_i` AFTER INSERT ON `owner_message_upload` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_message_upload', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1046,13 +1067,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_message_upload_u` AFTER UPDATE ON `owner_message_upload` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_message_upload', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1067,13 +1088,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_message_upload_d` AFTER DELETE ON `owner_message_upload` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_message_upload', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1088,13 +1109,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_attachment_reader_request_i` AFTER INSERT ON `attachment_reader_request` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'attachment_reader_request', 'insert', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1109,13 +1130,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_attachment_reader_request_u` AFTER UPDATE ON `attachment_reader_request` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'attachment_reader_request', 'update', LEFT(CONCAT_WS(':', NEW.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1130,13 +1151,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_attachment_reader_request_d` AFTER DELETE ON `attachment_reader_request` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'attachment_reader_request', 'delete', LEFT(CONCAT_WS(':', OLD.`id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1151,13 +1172,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_migration_attempt_i` AFTER INSERT ON `owner_migration_attempt` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_migration_attempt', 'insert', LEFT(CONCAT_WS(':', NEW.`request_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1172,13 +1193,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_migration_attempt_u` AFTER UPDATE ON `owner_migration_attempt` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_migration_attempt', 'update', LEFT(CONCAT_WS(':', NEW.`request_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1193,13 +1214,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_migration_attempt_d` AFTER DELETE ON `owner_migration_attempt` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_migration_attempt', 'delete', LEFT(CONCAT_WS(':', OLD.`request_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1214,13 +1235,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_l0_provider_slot_i` AFTER INSERT ON `l0_provider_slot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'l0_provider_slot', 'insert', LEFT(CONCAT_WS(':', NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1235,13 +1256,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_l0_provider_slot_u` AFTER UPDATE ON `l0_provider_slot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'l0_provider_slot', 'update', LEFT(CONCAT_WS(':', NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1256,13 +1277,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_l0_provider_slot_d` AFTER DELETE ON `l0_provider_slot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'l0_provider_slot', 'delete', LEFT(CONCAT_WS(':', OLD.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1277,13 +1298,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_l0_provider_proposal_i` AFTER INSERT ON `l0_provider_proposal` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'l0_provider_proposal', 'insert', LEFT(CONCAT_WS(':', NEW.`name_hash`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1298,13 +1319,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_l0_provider_proposal_u` AFTER UPDATE ON `l0_provider_proposal` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'l0_provider_proposal', 'update', LEFT(CONCAT_WS(':', NEW.`name_hash`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1319,13 +1340,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_l0_provider_proposal_d` AFTER DELETE ON `l0_provider_proposal` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'l0_provider_proposal', 'delete', LEFT(CONCAT_WS(':', OLD.`name_hash`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1340,13 +1361,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_goal_revision_i` AFTER INSERT ON `owner_goal_revision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_goal_revision', 'insert', LEFT(CONCAT_WS(':', NEW.`thread_id`, NEW.`revision`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1361,13 +1382,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_goal_revision_u` AFTER UPDATE ON `owner_goal_revision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_goal_revision', 'update', LEFT(CONCAT_WS(':', NEW.`thread_id`, NEW.`revision`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1382,13 +1403,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_goal_revision_d` AFTER DELETE ON `owner_goal_revision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_goal_revision', 'delete', LEFT(CONCAT_WS(':', OLD.`thread_id`, OLD.`revision`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1403,13 +1424,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_setup_decision_i` AFTER INSERT ON `owner_setup_decision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_setup_decision', 'insert', LEFT(CONCAT_WS(':', NEW.`revision`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1424,13 +1445,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_setup_decision_u` AFTER UPDATE ON `owner_setup_decision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_setup_decision', 'update', LEFT(CONCAT_WS(':', NEW.`revision`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1445,13 +1466,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_setup_decision_d` AFTER DELETE ON `owner_setup_decision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_setup_decision', 'delete', LEFT(CONCAT_WS(':', OLD.`revision`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1466,13 +1487,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_setup_manager_i` AFTER INSERT ON `owner_setup_manager` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_setup_manager', 'insert', LEFT(CONCAT_WS(':', NEW.`decision_revision`, NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1487,13 +1508,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_setup_manager_u` AFTER UPDATE ON `owner_setup_manager` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_setup_manager', 'update', LEFT(CONCAT_WS(':', NEW.`decision_revision`, NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1508,13 +1529,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_setup_manager_d` AFTER DELETE ON `owner_setup_manager` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_setup_manager', 'delete', LEFT(CONCAT_WS(':', OLD.`decision_revision`, OLD.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1529,13 +1550,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_manager_identity_i` AFTER INSERT ON `owner_manager_identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_manager_identity', 'insert', LEFT(CONCAT_WS(':', NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1550,13 +1571,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_manager_identity_u` AFTER UPDATE ON `owner_manager_identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_manager_identity', 'update', LEFT(CONCAT_WS(':', NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1571,13 +1592,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_manager_identity_d` AFTER DELETE ON `owner_manager_identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_manager_identity', 'delete', LEFT(CONCAT_WS(':', OLD.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1592,13 +1613,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_selected_i` AFTER INSERT ON `readiness_selected` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_selected', 'insert', LEFT(CONCAT_WS(':', NEW.`agent_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1613,13 +1634,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_selected_u` AFTER UPDATE ON `readiness_selected` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_selected', 'update', LEFT(CONCAT_WS(':', NEW.`agent_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1634,13 +1655,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_selected_d` AFTER DELETE ON `readiness_selected` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_selected', 'delete', LEFT(CONCAT_WS(':', OLD.`agent_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1655,13 +1676,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_host_i` AFTER INSERT ON `readiness_personal_host` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_host', 'insert', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1676,13 +1697,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_host_u` AFTER UPDATE ON `readiness_personal_host` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_host', 'update', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1697,13 +1718,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_host_d` AFTER DELETE ON `readiness_personal_host` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_host', 'delete', LEFT(CONCAT_WS(':', OLD.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1718,13 +1739,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_slot_i` AFTER INSERT ON `readiness_personal_slot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_slot', 'insert', LEFT(CONCAT_WS(':', NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1739,13 +1760,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_slot_u` AFTER UPDATE ON `readiness_personal_slot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_slot', 'update', LEFT(CONCAT_WS(':', NEW.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1760,13 +1781,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_slot_d` AFTER DELETE ON `readiness_personal_slot` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_slot', 'delete', LEFT(CONCAT_WS(':', OLD.`provider_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1781,13 +1802,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_seat_i` AFTER INSERT ON `readiness_personal_seat` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_seat', 'insert', LEFT(CONCAT_WS(':', NEW.`provider_id`, NEW.`access_mode`, NEW.`access_method`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1802,13 +1823,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_seat_u` AFTER UPDATE ON `readiness_personal_seat` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_seat', 'update', LEFT(CONCAT_WS(':', NEW.`provider_id`, NEW.`access_mode`, NEW.`access_method`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1823,13 +1844,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_personal_seat_d` AFTER DELETE ON `readiness_personal_seat` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_personal_seat', 'delete', LEFT(CONCAT_WS(':', OLD.`provider_id`, OLD.`access_mode`, OLD.`access_method`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1844,13 +1865,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_l0_grant_i` AFTER INSERT ON `readiness_l0_grant` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_l0_grant', 'insert', LEFT(CONCAT_WS(':', NEW.`login_name`, NEW.`viewer_agent_id`, NEW.`thread_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1865,13 +1886,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_l0_grant_u` AFTER UPDATE ON `readiness_l0_grant` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_l0_grant', 'update', LEFT(CONCAT_WS(':', NEW.`login_name`, NEW.`viewer_agent_id`, NEW.`thread_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1886,13 +1907,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_readiness_l0_grant_d` AFTER DELETE ON `readiness_l0_grant` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'readiness_l0_grant', 'delete', LEFT(CONCAT_WS(':', OLD.`login_name`, OLD.`viewer_agent_id`, OLD.`thread_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1907,13 +1928,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_vector_document_grant_i` AFTER INSERT ON `vector_document_grant` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'vector_document_grant', 'insert', LEFT(CONCAT_WS(':', NEW.`upload_id`, NEW.`person_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1928,13 +1949,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_vector_document_grant_u` AFTER UPDATE ON `vector_document_grant` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'vector_document_grant', 'update', LEFT(CONCAT_WS(':', NEW.`upload_id`, NEW.`person_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1949,13 +1970,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_vector_document_grant_d` AFTER DELETE ON `vector_document_grant` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'vector_document_grant', 'delete', LEFT(CONCAT_WS(':', OLD.`upload_id`, OLD.`person_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1970,13 +1991,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_install_i` AFTER INSERT ON `risk_owner_install` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_install', 'insert', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -1991,13 +2012,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_install_u` AFTER UPDATE ON `risk_owner_install` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_install', 'update', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2012,13 +2033,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_install_d` AFTER DELETE ON `risk_owner_install` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_install', 'delete', LEFT(CONCAT_WS(':', OLD.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2033,13 +2054,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_terms_i` AFTER INSERT ON `risk_owner_terms` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_terms', 'insert', LEFT(CONCAT_WS(':', NEW.`digest`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2054,13 +2075,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_terms_u` AFTER UPDATE ON `risk_owner_terms` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_terms', 'update', LEFT(CONCAT_WS(':', NEW.`digest`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2075,13 +2096,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_terms_d` AFTER DELETE ON `risk_owner_terms` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_terms', 'delete', LEFT(CONCAT_WS(':', OLD.`digest`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2096,13 +2117,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_decision_i` AFTER INSERT ON `risk_owner_decision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_decision', 'insert', LEFT(CONCAT_WS(':', NEW.`seq`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2117,13 +2138,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_decision_u` AFTER UPDATE ON `risk_owner_decision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_decision', 'update', LEFT(CONCAT_WS(':', NEW.`seq`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2138,13 +2159,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_risk_owner_decision_d` AFTER DELETE ON `risk_owner_decision` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'risk_owner_decision', 'delete', LEFT(CONCAT_WS(':', OLD.`seq`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2159,13 +2180,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_first_approval_i` AFTER INSERT ON `browser_first_approval` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_first_approval', 'insert', LEFT(CONCAT_WS(':', NEW.`request_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2180,13 +2201,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_first_approval_u` AFTER UPDATE ON `browser_first_approval` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_first_approval', 'update', LEFT(CONCAT_WS(':', NEW.`request_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2201,13 +2222,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_first_approval_d` AFTER DELETE ON `browser_first_approval` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_first_approval', 'delete', LEFT(CONCAT_WS(':', OLD.`request_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2222,13 +2243,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_owner_device_i` AFTER INSERT ON `browser_owner_device` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_owner_device', 'insert', LEFT(CONCAT_WS(':', NEW.`instance_id`, NEW.`fingerprint`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2243,13 +2264,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_owner_device_u` AFTER UPDATE ON `browser_owner_device` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_owner_device', 'update', LEFT(CONCAT_WS(':', NEW.`instance_id`, NEW.`fingerprint`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2264,13 +2285,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_owner_device_d` AFTER DELETE ON `browser_owner_device` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_owner_device', 'delete', LEFT(CONCAT_WS(':', OLD.`instance_id`, OLD.`fingerprint`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2285,13 +2306,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_password_setup_i` AFTER INSERT ON `browser_password_setup` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_password_setup', 'insert', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2306,13 +2327,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_password_setup_u` AFTER UPDATE ON `browser_password_setup` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_password_setup', 'update', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2327,13 +2348,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_browser_password_setup_d` AFTER DELETE ON `browser_password_setup` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'browser_password_setup', 'delete', LEFT(CONCAT_WS(':', OLD.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2348,13 +2369,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_design_catalog_selection_i` AFTER INSERT ON `design_catalog_selection` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'design_catalog_selection', 'insert', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2369,13 +2390,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_design_catalog_selection_u` AFTER UPDATE ON `design_catalog_selection` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'design_catalog_selection', 'update', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2390,13 +2411,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_design_catalog_selection_d` AFTER DELETE ON `design_catalog_selection` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'design_catalog_selection', 'delete', LEFT(CONCAT_WS(':', OLD.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2411,13 +2432,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_imported_project_i` AFTER INSERT ON `owner_imported_project` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_imported_project', 'insert', LEFT(CONCAT_WS(':', NEW.`source_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2432,13 +2453,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_imported_project_u` AFTER UPDATE ON `owner_imported_project` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_imported_project', 'update', LEFT(CONCAT_WS(':', NEW.`source_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2453,13 +2474,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_owner_imported_project_d` AFTER DELETE ON `owner_imported_project` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'owner_imported_project', 'delete', LEFT(CONCAT_WS(':', OLD.`source_id`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2474,13 +2495,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_instance_identity_i` AFTER INSERT ON `instance_identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'instance_identity', 'insert', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2495,13 +2516,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_instance_identity_u` AFTER UPDATE ON `instance_identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'instance_identity', 'update', LEFT(CONCAT_WS(':', NEW.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2516,13 +2537,13 @@ END//
 CREATE OR REPLACE TRIGGER `audit_instance_identity_d` AFTER DELETE ON `instance_identity` FOR EACH ROW
 BEGIN
   DECLARE v_code INT UNSIGNED DEFAULT NULL;
-  DECLARE v_state CHAR(5) DEFAULT NULL;
+  -- concurrency and interruption errors already end the write: never hide them
+  DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
   DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
   BEGIN
-    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO, v_state = RETURNED_SQLSTATE;
-    -- concurrency and interruption errors already end the write: never hide them
-    IF v_code IN (1213, 1205, 1317, 1927, 1969) OR v_state = '40001' THEN RESIGNAL; END IF;
+    GET DIAGNOSTICS CONDITION 1 v_code = MYSQL_ERRNO;
     BEGIN
+      DECLARE EXIT HANDLER FOR 1213, 1205, 1317, 1927, 1969, SQLSTATE '40001' RESIGNAL;
       DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;
       INSERT INTO audit_gap (occurred_at, table_name, op, object_id, request_id, error_code)
         VALUES (UTC_TIMESTAMP(3), 'instance_identity', 'delete', LEFT(CONCAT_WS(':', OLD.`singleton`), 190), LEFT(@nexus_request_id, 64), v_code);
@@ -2533,5 +2554,35 @@ BEGIN
     VALUES (UTC_TIMESTAMP(3), IF(@nexus_origin IN ('console', 'gateway_lan', 'gateway_public', 'core', 'watch', 'import'), @nexus_origin, 'core'),
             LEFT(COALESCE(@nexus_actor, SESSION_USER()), 190), 'instance_identity.delete', 'instance_identity', LEFT(CONCAT_WS(':', OLD.`singleton`), 190),
             LEFT(@nexus_request_id, 64), '{"op":"delete"}');
+END//
+-- Check after the triggers: all 120 audit triggers exist and every DEFINER of them holds TRIGGER on every audited table.
+BEGIN NOT ATOMIC
+  DECLARE done BOOL DEFAULT FALSE;
+  DECLARE d VARCHAR(400);
+  DECLARE u VARCHAR(128);
+  DECLARE h VARCHAR(255);
+  DECLARE definers CURSOR FOR SELECT DISTINCT DEFINER FROM information_schema.TRIGGERS
+    WHERE TRIGGER_SCHEMA = 'nexus' AND TRIGGER_NAME IN ('audit_person_i', 'audit_person_u', 'audit_person_d', 'audit_identity_i', 'audit_identity_u', 'audit_identity_d', 'audit_role_assignment_i', 'audit_role_assignment_u', 'audit_role_assignment_d', 'audit_project_i', 'audit_project_u', 'audit_project_d', 'audit_project_member_i', 'audit_project_member_u', 'audit_project_member_d', 'audit_provider_i', 'audit_provider_u', 'audit_provider_d', 'audit_provider_rule_i', 'audit_provider_rule_u', 'audit_provider_rule_d', 'audit_subscription_i', 'audit_subscription_u', 'audit_subscription_d', 'audit_payment_event_i', 'audit_payment_event_u', 'audit_payment_event_d', 'audit_seat_i', 'audit_seat_u', 'audit_seat_d', 'audit_agent_i', 'audit_agent_u', 'audit_agent_d', 'audit_app_client_i', 'audit_app_client_u', 'audit_app_client_d', 'audit_bot_i', 'audit_bot_u', 'audit_bot_d', 'audit_device_i', 'audit_device_u', 'audit_device_d', 'audit_owner_thread_i', 'audit_owner_thread_u', 'audit_owner_thread_d', 'audit_owner_message_recipient_i', 'audit_owner_message_recipient_u', 'audit_owner_message_recipient_d', 'audit_owner_message_upload_i', 'audit_owner_message_upload_u', 'audit_owner_message_upload_d', 'audit_attachment_reader_request_i', 'audit_attachment_reader_request_u', 'audit_attachment_reader_request_d', 'audit_owner_migration_attempt_i', 'audit_owner_migration_attempt_u', 'audit_owner_migration_attempt_d', 'audit_l0_provider_slot_i', 'audit_l0_provider_slot_u', 'audit_l0_provider_slot_d', 'audit_l0_provider_proposal_i', 'audit_l0_provider_proposal_u', 'audit_l0_provider_proposal_d', 'audit_owner_goal_revision_i', 'audit_owner_goal_revision_u', 'audit_owner_goal_revision_d', 'audit_owner_setup_decision_i', 'audit_owner_setup_decision_u', 'audit_owner_setup_decision_d', 'audit_owner_setup_manager_i', 'audit_owner_setup_manager_u', 'audit_owner_setup_manager_d', 'audit_owner_manager_identity_i', 'audit_owner_manager_identity_u', 'audit_owner_manager_identity_d', 'audit_readiness_selected_i', 'audit_readiness_selected_u', 'audit_readiness_selected_d', 'audit_readiness_personal_host_i', 'audit_readiness_personal_host_u', 'audit_readiness_personal_host_d', 'audit_readiness_personal_slot_i', 'audit_readiness_personal_slot_u', 'audit_readiness_personal_slot_d', 'audit_readiness_personal_seat_i', 'audit_readiness_personal_seat_u', 'audit_readiness_personal_seat_d', 'audit_readiness_l0_grant_i', 'audit_readiness_l0_grant_u', 'audit_readiness_l0_grant_d', 'audit_vector_document_grant_i', 'audit_vector_document_grant_u', 'audit_vector_document_grant_d', 'audit_risk_owner_install_i', 'audit_risk_owner_install_u', 'audit_risk_owner_install_d', 'audit_risk_owner_terms_i', 'audit_risk_owner_terms_u', 'audit_risk_owner_terms_d', 'audit_risk_owner_decision_i', 'audit_risk_owner_decision_u', 'audit_risk_owner_decision_d', 'audit_browser_first_approval_i', 'audit_browser_first_approval_u', 'audit_browser_first_approval_d', 'audit_browser_owner_device_i', 'audit_browser_owner_device_u', 'audit_browser_owner_device_d', 'audit_browser_password_setup_i', 'audit_browser_password_setup_u', 'audit_browser_password_setup_d', 'audit_design_catalog_selection_i', 'audit_design_catalog_selection_u', 'audit_design_catalog_selection_d', 'audit_owner_imported_project_i', 'audit_owner_imported_project_u', 'audit_owner_imported_project_d', 'audit_instance_identity_i', 'audit_instance_identity_u', 'audit_instance_identity_d');
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
+  IF (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'nexus' AND TRIGGER_NAME IN ('audit_person_i', 'audit_person_u', 'audit_person_d', 'audit_identity_i', 'audit_identity_u', 'audit_identity_d', 'audit_role_assignment_i', 'audit_role_assignment_u', 'audit_role_assignment_d', 'audit_project_i', 'audit_project_u', 'audit_project_d', 'audit_project_member_i', 'audit_project_member_u', 'audit_project_member_d', 'audit_provider_i', 'audit_provider_u', 'audit_provider_d', 'audit_provider_rule_i', 'audit_provider_rule_u', 'audit_provider_rule_d', 'audit_subscription_i', 'audit_subscription_u', 'audit_subscription_d', 'audit_payment_event_i', 'audit_payment_event_u', 'audit_payment_event_d', 'audit_seat_i', 'audit_seat_u', 'audit_seat_d', 'audit_agent_i', 'audit_agent_u', 'audit_agent_d', 'audit_app_client_i', 'audit_app_client_u', 'audit_app_client_d', 'audit_bot_i', 'audit_bot_u', 'audit_bot_d', 'audit_device_i', 'audit_device_u', 'audit_device_d', 'audit_owner_thread_i', 'audit_owner_thread_u', 'audit_owner_thread_d', 'audit_owner_message_recipient_i', 'audit_owner_message_recipient_u', 'audit_owner_message_recipient_d', 'audit_owner_message_upload_i', 'audit_owner_message_upload_u', 'audit_owner_message_upload_d', 'audit_attachment_reader_request_i', 'audit_attachment_reader_request_u', 'audit_attachment_reader_request_d', 'audit_owner_migration_attempt_i', 'audit_owner_migration_attempt_u', 'audit_owner_migration_attempt_d', 'audit_l0_provider_slot_i', 'audit_l0_provider_slot_u', 'audit_l0_provider_slot_d', 'audit_l0_provider_proposal_i', 'audit_l0_provider_proposal_u', 'audit_l0_provider_proposal_d', 'audit_owner_goal_revision_i', 'audit_owner_goal_revision_u', 'audit_owner_goal_revision_d', 'audit_owner_setup_decision_i', 'audit_owner_setup_decision_u', 'audit_owner_setup_decision_d', 'audit_owner_setup_manager_i', 'audit_owner_setup_manager_u', 'audit_owner_setup_manager_d', 'audit_owner_manager_identity_i', 'audit_owner_manager_identity_u', 'audit_owner_manager_identity_d', 'audit_readiness_selected_i', 'audit_readiness_selected_u', 'audit_readiness_selected_d', 'audit_readiness_personal_host_i', 'audit_readiness_personal_host_u', 'audit_readiness_personal_host_d', 'audit_readiness_personal_slot_i', 'audit_readiness_personal_slot_u', 'audit_readiness_personal_slot_d', 'audit_readiness_personal_seat_i', 'audit_readiness_personal_seat_u', 'audit_readiness_personal_seat_d', 'audit_readiness_l0_grant_i', 'audit_readiness_l0_grant_u', 'audit_readiness_l0_grant_d', 'audit_vector_document_grant_i', 'audit_vector_document_grant_u', 'audit_vector_document_grant_d', 'audit_risk_owner_install_i', 'audit_risk_owner_install_u', 'audit_risk_owner_install_d', 'audit_risk_owner_terms_i', 'audit_risk_owner_terms_u', 'audit_risk_owner_terms_d', 'audit_risk_owner_decision_i', 'audit_risk_owner_decision_u', 'audit_risk_owner_decision_d', 'audit_browser_first_approval_i', 'audit_browser_first_approval_u', 'audit_browser_first_approval_d', 'audit_browser_owner_device_i', 'audit_browser_owner_device_u', 'audit_browser_owner_device_d', 'audit_browser_password_setup_i', 'audit_browser_password_setup_u', 'audit_browser_password_setup_d', 'audit_design_catalog_selection_i', 'audit_design_catalog_selection_u', 'audit_design_catalog_selection_d', 'audit_owner_imported_project_i', 'audit_owner_imported_project_u', 'audit_owner_imported_project_d', 'audit_instance_identity_i', 'audit_instance_identity_u', 'audit_instance_identity_d')) <> 120 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_triggers_incomplete';
+  END IF;
+  OPEN definers;
+  next_definer: LOOP
+    FETCH definers INTO d;
+    IF done THEN LEAVE next_definer; END IF;
+    SET u = SUBSTRING(d, 1, CHAR_LENGTH(d) - CHAR_LENGTH(SUBSTRING_INDEX(d, '@', -1)) - 1);
+    SET h = SUBSTRING_INDEX(d, '@', -1);
+    IF NOT EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_missing';
+    END IF;
+    IF NOT (EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND Trigger_priv = 'Y')
+      OR EXISTS (SELECT 1 FROM mysql.db WHERE User = u AND Host = h AND Db = 'nexus' AND Trigger_priv = 'Y')
+      OR (SELECT COUNT(DISTINCT LOWER(Table_name)) FROM mysql.tables_priv WHERE User = u AND Host = h AND Db = 'nexus'
+          AND FIND_IN_SET('Trigger', Table_priv) AND LOWER(Table_name) IN ('person', 'identity', 'role_assignment', 'project', 'project_member', 'provider', 'provider_rule', 'subscription', 'payment_event', 'seat', 'agent', 'app_client', 'bot', 'device', 'owner_thread', 'owner_message_recipient', 'owner_message_upload', 'attachment_reader_request', 'owner_migration_attempt', 'l0_provider_slot', 'l0_provider_proposal', 'owner_goal_revision', 'owner_setup_decision', 'owner_setup_manager', 'owner_manager_identity', 'readiness_selected', 'readiness_personal_host', 'readiness_personal_slot', 'readiness_personal_seat', 'readiness_l0_grant', 'vector_document_grant', 'risk_owner_install', 'risk_owner_terms', 'risk_owner_decision', 'browser_first_approval', 'browser_owner_device', 'browser_password_setup', 'design_catalog_selection', 'owner_imported_project', 'instance_identity')) = 40) THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_without_trigger_privilege';
+    END IF;
+  END LOOP;
+  CLOSE definers;
 END//
 DELIMITER ;
