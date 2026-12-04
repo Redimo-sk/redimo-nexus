@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import select
@@ -36,6 +37,32 @@ ASSET = {
 }
 def sha(value):
     return hashlib.sha256(value.encode("ascii")).digest()
+
+# Service-private PAM stack of the Nexus Cockpit (redimo-nexus-cockpit-policy.py, 0644).
+PRIVATE_PAM = Path("/run/redimo-nexus-cockpit/pam")
+
+def owner_name(uid):
+    """The Ubuntu account of the Nexus account binding (session uid). Never a name from the browser."""
+    if type(uid) is not int or uid<1000:
+        return None
+    try:
+        name=pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return None
+    return name if re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}",name) else None
+
+def no_password_step(name):
+    """True only when the node step "terminal without the Ubuntu password" covers exactly this owner
+    (KROK-BEZ-HESLA-UBUNTU r1/r2). Without it the proxy never tries an empty password, so no failed
+    sign-ins reach authpriv or a lockout policy; the Cockpit form stays."""
+    try:
+        lines=PRIVATE_PAM.read_text(encoding="ascii").splitlines()
+    except (OSError,UnicodeError):
+        return False
+    auth=[line for line in lines if line.startswith("auth")]
+    return len(auth)>=2 and auth[0]==f"auth requisite pam_succeed_if.so quiet user = {name}" and auth[1] in (
+        f"auth       sufficient   pam_succeed_if.so quiet_fail user = {name}",
+        f"auth       sufficient   pam_succeed_if.so quiet user = {name}")
 
 def one(headers,name):
     values=headers.get_all(name, [])
@@ -375,6 +402,8 @@ class Terminal:
                         if lease.pam==sha(pam):
                             lease.pam=None
                     approved=False
+                issued=None if approved else self.sign_in(lease,w)
+                approved=approved or issued is not None
                 name="systemd/terminal.html" if approved else "static/login.html"
                 body=secure_file(name)
                 if not approved:
@@ -385,7 +414,8 @@ class Terminal:
                        '<link rel="stylesheet" href="/terminal/appearance.css">'
                        '<script defer src="/terminal/appearance.js"></script>')
                 body=body.replace(b"</head>",theme.encode("ascii")+b"</head>",1)
-                return self.asset(h,body,"text/html",parent,origin)
+                return self.asset(h,body,"text/html",parent,origin,
+                                  f"{lease.pam_name}={issued}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned" if issued else None)
             if path in ASSET:
                 name,mime=ASSET[path]
                 return self.asset(h,secure_file(name),mime,parent,origin)
@@ -400,8 +430,10 @@ class Terminal:
             return h.respond(503,b"{}")
         return h.respond(404,b"{}")
 
-    def asset(self,h,body,mime,parent,origin):
+    def asset(self,h,body,mime,parent,origin,cookie=None):
         h.send_response(200)
+        if cookie:
+            h.send_header("Set-Cookie",cookie)
         h.send_header("Content-Type",mime)
         h.send_header("Content-Length",str(len(body)))
         h.send_header("Cache-Control","no-store")
@@ -417,6 +449,14 @@ class Terminal:
         auth=one(h.headers,"Authorization")
         if len(auth)>4096 or (auth and not auth.startswith(("Basic ","X-Conversation "))):
             return h.respond(403,b"{}")
+        if auth.startswith("Basic "):
+            # The form may only sign in the Ubuntu account bound to this Nexus session.
+            try:
+                user,colon,_=base64.b64decode(auth[6:],validate=True).decode("utf-8").partition(":")
+            except (ValueError,UnicodeError):
+                return h.respond(403,b"{}")
+            if not colon or user!=owner_name(lease.uid):
+                return h.respond(403,b"{}")
         headers={"Host":"localhost","Origin":"http://localhost","X-Superuser":"none"}
         if auth:
             headers["Authorization"]=auth
@@ -463,6 +503,39 @@ class Terminal:
                 h.wfile.write(body)
         except (OSError,http.client.HTTPException):
             return h.respond(502,b"{}")
+
+    def sign_in(self,lease,w):
+        """Sign the bound owner in without the Cockpit form, only for an entered window ticket."""
+        name=owner_name(lease.uid)
+        if not name or w is None or w.proof or not no_password_step(name):
+            return None
+        headers={"Host":"localhost","Origin":"http://localhost","X-Superuser":"none",
+                 "Authorization":"Basic "+base64.b64encode((name+":").encode("ascii")).decode("ascii")}
+        try:
+            with socket.socket(socket.AF_UNIX) as upstream:
+                upstream.settimeout(15)
+                upstream.connect(str(SOCKET))
+                conn=http.client.HTTPConnection("localhost")
+                conn.sock=upstream
+                conn.request("GET",LOGIN,headers=headers)
+                with conn.getresponse() as response:
+                    response.read(32769)
+                    issued=None
+                    for item in response.headers.get_all("Set-Cookie",[]):
+                        first=item.split(";",1)[0]
+                        if first.startswith(COCKPIT_COOKIE+"="):
+                            issued=first.split("=",1)[1]
+                    if response.status!=200 or not issued or not re.fullmatch(r"[a-zA-Z0-9_+=/.-]{1,2048}",issued):
+                        return None
+        except (OSError,http.client.HTTPException):
+            return None
+        if not self.validate(lease):
+            return None
+        with self.lock:
+            if self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w:
+                return None
+            lease.pam=sha(issued)
+        return issued
 
     def websocket(self,h,lease,w,pam,origin):
         key=one(h.headers,"Sec-WebSocket-Key")
