@@ -62,7 +62,7 @@ export async function renderManagerFacts(container,provider,{add,request}){
   }
 }
 
-export function renderReadiness(container,{add,button,request,calendar,openThread}) {
+export function renderReadiness(container,{add,button,request,calendar,openThread,openCard}) {
   container.replaceChildren();
   container.classList.add('nx-agent-readiness');
   const controls=add(container,'div');
@@ -86,7 +86,13 @@ export function renderReadiness(container,{add,button,request,calendar,openThrea
   function card(parent,agent,thread){
     const article=add(parent,'article');
     const heading=add(article,'h3');
-    value(heading,'span',agent.name).className='rd-kristal';
+    // The name opens the agent card over this list; the list itself stays as it is.
+    const holder=openCard && agent.id ? add(heading,'button') : heading;
+    if(holder!==heading){
+      holder.type='button';holder.className='nx-agent-card-open';holder.setAttribute('aria-haspopup','dialog');
+      holder.onclick=()=>openCard({agent_id:agent.id,provider:agent.provider,name:agent.name,thread:thread?.thread_id});
+    }
+    value(holder,'span',agent.name).className='rd-kristal';
     if(calendar && agent.id && !agent.id.startsWith('manager-slot:'))button(article,'Predplatné agenta',()=>calendar(agent.id));
     if(thread && openThread){
       button(article,'Otvoriť hlavné vlákno',()=>openThread(thread.thread_id));

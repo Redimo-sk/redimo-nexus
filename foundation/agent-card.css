@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
+/* Agent card over the current content: a fixed layer with a dimmed backdrop and one card. */
+.nx-agent-card-layer {
+  position: fixed; inset: 0; z-index: 2147483000;
+  display: flex; align-items: stretch; justify-content: stretch;
+  box-sizing: border-box; padding: 16px;
+  overflow: hidden; overscroll-behavior: contain;
+  background: rgb(4 12 18 / .55);
+}
+/* The card takes the whole window but its margin: the head stays, only the body scrolls. */
+.nx-agent-card {
+  box-sizing: border-box; flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere;
+  border: 1px solid var(--edge, #728b9a); border-radius: 14px;
+  background: var(--sheet, #fff); color: var(--ink, #10212c);
+  box-shadow: 0 18px 48px rgb(0 0 0 / .35);
+  animation: nx-agent-card-in .16s ease-out;
+}
+.nx-agent-card-head {
+  flex: none; display: flex; align-items: flex-start; gap: 12px;
+  padding: 14px 22px 12px; border-bottom: 1px solid var(--edge, #728b9a);
+}
+.nx-agent-card-titles { flex: 1 1 auto; min-width: 0; }
+.nx-agent-card-body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  padding: 4px 22px 18px;
+}
+@media (min-width: 900px) {
+  /* Columns from 900 px: the usual content fits 1440 x 800 without scrolling. */
+  .nx-agent-card-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0 32px; align-content: start; }
+  /* Settings is the tallest section: it spans two rows so the limits and the plan sit right under the shorter ones. */
+  .nx-agent-card-settings { grid-row: span 2; }
+}
+/* The page's fixed heading colour (h2, h3) is for the light page; the card's headings follow the card's own text colour in every theme. */
+.nx-agent-card :is(h2, h3) { color: inherit; }
+.nx-agent-card h2 { margin: 0; font-size: 1.35rem; line-height: 1.25; }
+.nx-agent-card h2:focus { outline: none; } /* the heading only receives focus on opening; it is not a control */
+.nx-agent-card h3 { margin: 14px 0 6px; font-size: 1rem; }
+.nx-agent-card-role { margin: 4px 0 0; }
+.nx-agent-card dl { margin: 0; display: grid; gap: 4px; }
+.nx-agent-card dl > div { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 2px 12px; }
+.nx-agent-card dt { font-weight: 600; }
+.nx-agent-card dd { margin: 0; min-width: 0; }
+.nx-agent-card [data-nx-pending], .nx-agent-card [data-nx-edit-pending] { font-style: italic; }
+.nx-agent-card-window, .nx-agent-card-plan { margin: 6px 0 10px; }
+.nx-agent-card-window > strong { display: block; margin-bottom: 2px; }
+.nx-agent-card-settings ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.nx-agent-card-settings li { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: 0 12px; }
+.nx-agent-card-settings li > :not(strong) { grid-column: 2; }
+.nx-agent-card-way { font-size: .92rem; }
+.nx-agent-card-choice { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.nx-agent-card-choice input { width: 20px; height: 20px; margin: 0; }
+.nx-agent-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.nx-agent-card-actions > p { margin: 0; }
+.nx-agent-card-notice:not(:empty) { margin-top: 8px; font-weight: 600; }
+.nx-agent-card-notice:focus { outline: none; }
+.nx-agent-card-notice[data-error] { border-inline-start: 4px solid currentColor; padding-inline-start: 8px; }
+.nx-agent-card-source p { margin: 8px 0 0; font-size: .92rem; }
+.nx-agent-card button { min-height: 44px; max-width: 100%; }
+.nx-agent-card-close { flex: none; }
+.nx-agent-card button:focus-visible, .nx-agent-card input:focus-visible, .nx-agent-card-open:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; }
+/* The opening control looks like the name it carries. */
+.nx-agent-card-open {
+  font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+  text-align: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
+@media (max-width: 899px) { .nx-agent-card-layer { padding: 8px; } }
+@media (max-width: 480px) {
+  /* The whole screen on a phone. */
+  .nx-agent-card-layer { padding: 0; }
+  .nx-agent-card { border: 0; border-radius: 0; }
+  .nx-agent-card-head { padding: 10px 14px; }
+  .nx-agent-card-body { padding: 4px 14px 16px; }
+  .nx-agent-card dl > div, .nx-agent-card-settings li { grid-template-columns: minmax(0, 1fr); }
+  .nx-agent-card-settings li > :not(strong) { grid-column: 1; }
+}
+@keyframes nx-agent-card-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .nx-agent-card { animation: none; } }
+@media (forced-colors: active) {
+  .nx-agent-card-layer { background: Canvas; }
+  .nx-agent-card { background: Canvas; color: CanvasText; border: 2px solid CanvasText; box-shadow: none; forced-color-adjust: auto; }
+  .nx-agent-card-open { color: LinkText; }
+  .nx-agent-card button:focus-visible, .nx-agent-card input:focus-visible, .nx-agent-card-open:focus-visible { outline-color: Highlight; }
+}

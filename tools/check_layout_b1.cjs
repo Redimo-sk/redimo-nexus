@@ -149,8 +149,10 @@ async function sameAsTerminal(page,check){
   if(!m.term || !m.left)return;
   check(m.left.tag==='BUTTON' && m.left.cls.join(' ')==='nx-terminal-icon' && m.term.cls.includes('nx-terminal-icon'),
     `toggle: class ${JSON.stringify([m.left.cls,m.term.cls])}`);
-  for(const k of ['width','height','bg','font','padding','shadow','glyph','weight','lineHeight','spacing'])
+  for(const k of ['width','height','bg','font','padding','shadow','weight','lineHeight','spacing'])
     check(JSON.stringify(m.left[k])===JSON.stringify(m.term[k]),`toggle: ${k} differs ${JSON.stringify([m.left[k],m.term[k]])}`);
+  // B2: the terminal shows its own symbol ❯_ (as on its window tabs); the left box keeps the arrow ❯.
+  check(m.left.glyph==='❯' && m.term.glyph==='❯_',`toggle: glyphs ${JSON.stringify([m.left.glyph,m.term.glyph])}`);
   check(m.left.radius.every(v=>v==='50%') && JSON.stringify(m.left.radius)===JSON.stringify(m.term.radius),`toggle: shape ${JSON.stringify([m.left.radius,m.term.radius])}`);
   check(m.termRect && Math.abs(m.rect.w-44)<=.5 && Math.abs(m.rect.w-m.termRect.w)<=.5 && Math.abs(m.rect.h-m.termRect.h)<=.5,
     `toggle: rendered ${m.rect.w}x${m.rect.h}, terminal ${JSON.stringify(m.termRect)}`);
