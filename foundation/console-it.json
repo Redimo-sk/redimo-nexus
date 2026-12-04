@@ -688,5 +688,7 @@
   "Počet záznamov": "Number of records",
   "Adresát:": "Recipient:",
   "Zbaliť panel": "Collapse panel",
-  "Rozbaliť panel": "Expand panel"
+  "Rozbaliť panel": "Expand panel",
+  "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Nexus non dispone di un invio approvato per questo messaggio a questo destinatario.",
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "Nella conversazione condivisa, Codex e Grok supportano l’incarico pubblico di migrazione approvato. Un messaggio ordinario indirizzato a entrambi rimane nella conversazione."
 }

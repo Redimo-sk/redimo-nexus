@@ -81,6 +81,10 @@ def configure(args):
     if args.hostname:
         config["hostname"] = lan.hostname(args.hostname)
     alternate=getattr(args,"terminal_host",None)
+    if getattr(args, "terminal_on_own_port", False):
+        if args.hostname or alternate or not args.cert or not args.key_ref:
+            raise ValueError("Samostatný port terminálu vyžaduje prístup cez IP, certifikát a odkaz na kľúč.")
+        config["terminal_on_own_port"] = True
     if alternate:
         if not args.cert or alternate==lan.public_identity(config):
             raise ValueError("Terminál vyžaduje odlišné meno alebo IP toho istého servera a dôveryhodný certifikát.")
@@ -99,8 +103,8 @@ def configure(args):
         if len(pem) > 131072 or not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+", pem):
             raise ValueError("Zadaj iba verejný PEM reťazec certifikátov.")
         lan.fingerprint(pem)
-        if alternate and not lan.terminal_identity(dict(config,mode="vault"),args.cert):
-            raise ValueError("Terminál vyžaduje presný SAN a DNS smerujúce na túto jedinú IPv4.")
+        if (alternate or config.get("terminal_on_own_port")) and not lan.terminal_identity(dict(config,mode="vault"),args.cert):
+            raise ValueError("Over adresu terminálu v SAN certifikátu a pri použití mena aj jeho DNS.")
         # A content-addressed public chain keeps reconfiguration atomic.
         name = "lan-" + hashlib.sha256(pem).hexdigest() + ".pem"
         write_public(lan.CONFIG.with_name(name), pem)
@@ -152,6 +156,8 @@ def main():
     setup.add_argument("clients", help="Approved local IPv4 subnet (CIDR)")
     setup.add_argument("--hostname")
     setup.add_argument("--terminal-host", help="Distinct terminal DNS name or the same server IPv4, covered by the certificate")
+    setup.add_argument("--terminal-on-own-port", action="store_true",
+                       help="Use the same certified console IP for the separate HTTPS terminal port")
     setup.add_argument("--cert", type=Path, help="Public PEM chain")
     setup.add_argument("--key-ref", help="OpenBao reference for nexus-console:tls:server")
     defaults = sub.add_parser("install-defaults")

@@ -211,11 +211,13 @@ function openItem(id){
     const history=add(pane,'div');
     function paintMessages(){
       history.replaceChildren();
-      for(const msg of db.message.filter(m=>m.thread===id)){
+      const messages=db.message.filter(m=>m.thread===id);
+      const latest=messages.reduce((max,row)=>Math.max(max,row.id),0);
+      for(const msg of messages){
         const owner=chatEntry(history,'owner','CEO',chatTime(msg.at));
         const body=add(owner,'p',msg.body);body.className='first-owner-text';body.dataset.userContent='';
         showChatRecipients(owner,msg);displayChatFiles(owner,msg);
-        managerMessageAction(owner,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();});
+        managerMessageAction(owner,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();},msg.id===latest);
       }
     }
     paintMessages();

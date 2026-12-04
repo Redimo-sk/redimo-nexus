@@ -695,5 +695,7 @@
   "Počet záznamov": "Počet záznamů",
   "Adresát:": "Adresát:",
   "Zbaliť panel": "Sbalit panel",
-  "Rozbaliť panel": "Rozbalit panel"
+  "Rozbaliť panel": "Rozbalit panel",
+  "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Pro tuto zprávu nemá Nexus schválené odeslání tomuto příjemci.",
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "Ve společném rozhovoru podporují Codex a Grok schválené veřejné migrační zadání. Běžná zpráva pro oba zůstává ve vlákně."
 }

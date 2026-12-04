@@ -45,6 +45,7 @@ CLOCK = [0.0]          # added to the monotonic clock of the front door
 NO_PASSWORD = [False]  # node step "terminal without the Ubuntu password" (pam_succeed_if for the owner)
 OWNER_NAMES = {1000: "synthetic", 1001: "synthetic-two"}  # Unix uid -> Ubuntu account of the Nexus binding
 UNIQUE_PAM = [False]   # like the real Cockpit: every successful login issues a new session cookie
+TRACKED = {}           # test-only session -> (connected socket set, last disconnect time)
 VALID_PAM = set()      # cookies issued in UNIQUE_PAM mode
 CONVERSATIONS = {}     # conversation id -> user; password "synthetic-mfa" asks one more PAM question
 real_monotonic = time.monotonic
@@ -91,6 +92,8 @@ class Cockpit(socketserver.BaseRequestHandler):
                 body = b'{"csrf-token":"synthetic"}'
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + value.encode() +
                                      b"; Path=/; HttpOnly\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            elif (track:=TRACKED.get(fields.get("cookie","").split("=",1)[-1])) and not track[0] and real_monotonic()-track[1]>20:
+                self.request.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
             elif fields.get("cookie") in [term.COCKPIT_COOKIE + "=" + v for v in [PAM, *VALID_PAM]]:
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             else:
@@ -103,7 +106,13 @@ class Cockpit(socketserver.BaseRequestHandler):
             self.request.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                  b"Sec-WebSocket-Accept: " + accept + b"\r\nSec-WebSocket-Protocol: cockpit1\r\n\r\n")
             ws = Connection(ConnectionType.SERVER)
-            self.request.settimeout(10)
+            held=fields.get("cookie","").split("=",1)[-1]
+            track=TRACKED.get(held)
+            if track is not None:
+                track[0].add(self.request)
+            if held in VALID_PAM:
+                self.request.sendall(ws.send(TextMessage(data='\n{"command":"init","version":1}')))
+            self.request.settimeout(65)
             try:
                 while True:
                     data = self.request.recv(4096)
@@ -118,6 +127,11 @@ class Cockpit(socketserver.BaseRequestHandler):
                             return
             except OSError:
                 return
+            finally:
+                if track is not None:
+                    track[0].discard(self.request)
+                    if not track[0]:
+                        track[1]=real_monotonic()
         self.request.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
 
 
@@ -591,6 +605,125 @@ class TerminalPort(unittest.TestCase):
         self.assertIn(b"login", body)
         self.assertIsNone(headers.get("Set-Cookie"))
         self.assertEqual(self.login(window, cookies)[0], 200, "the form with the password still works")
+
+    def test_broker_session_never_leaves_server_and_requires_exact_device(self):
+        uid_by_digest = {term.sha(self.key):1000}
+        with patch.object(GRANT,"session_uid",uid_by_digest.get):
+            upstream_cookie = "synthetic-" + os.urandom(16).hex()
+            VALID_PAM.add(upstream_cookie)
+            self.addCleanup(VALID_PAM.discard,upstream_cookie)
+            key = term.sha(self.key)
+            self.assertFalse(GRANT.bind_personal(key,1001,upstream_cookie,60))
+            self.assertFalse(GRANT.bind_personal(key,1000,upstream_cookie,0))
+            self.assertTrue(GRANT.bind_personal(key,1000,upstream_cookie,60))
+            self.assertFalse(GRANT.bind_personal(key,1000,upstream_cookie,60))
+            self.assertEqual(len(GRANT.leases[key].windows),0)
+            window, grant = self.entered()
+            status, headers, body = request(8444,"GET",self.frame(window),[("Cookie",grant)]+NAV)
+            self.assertEqual(status,200)
+            self.assertIn(b"<body>terminal</body>",body)
+            handle = jar(headers.get_all("Set-Cookie"))
+            self.assertNotIn(upstream_cookie,handle)
+            UPSTREAM.clear()
+            ws,status = self.websocket(window,grant+"; "+handle)
+            ws.close()
+            self.assertEqual(status,101)
+            self.assertTrue(any(term.COCKPIT_COOKIE+"="+upstream_cookie in line for line in UPSTREAM))
+            del uid_by_digest[key]
+            self.assertEqual(request(8444,"GET",self.frame(window),[("Cookie",grant+"; "+handle)]+NAV)[0],403)
+            self.assertNotIn(key,GRANT.leases)
+
+    def test_browser_login_acquires_terminal_only_after_existing_consent(self):
+        from email.message import Message
+        from bootstrap_access import BootstrapAccess
+        from browser_owner import BrowserSessions
+        from unittest.mock import Mock
+        import secrets
+        sessions=BrowserSessions(lambda uid:uid==1000,lambda uid,instance:instance=="install")
+        consent=Mock()
+        status={"accepted":False}
+        consent.snapshot.return_value=status
+        terminal=term.Terminal(lambda key:bool(status["accepted"]),
+                               lambda key:sessions.uid_for_digest(key,require_device=True))
+        bootstrap=BootstrapAccess(None,sessions,consent,terminal)
+        actor="unix:1000:synthetic"
+        bootstrap.window=lambda:{"principal":actor,"instance_id":"install"}
+        native="synthetic-"+os.urandom(16).hex()
+        VALID_PAM.add(native)
+        self.addCleanup(VALID_PAM.discard,native)
+        calls=[]
+        def broker(username,password,*,cockpit):
+            calls.append(cockpit)
+            return "authenticated",1000,native if cockpit else None
+        def submit():
+            data=json.dumps(dict(username="synthetic",password=secrets.token_urlsafe(27))).encode()
+            headers=Message()
+            for k,v in (("Host","localhost"),("Origin","https://localhost"),("Content-Type","application/json"),
+                         ("Content-Length",str(len(data)))):
+                headers[k]=v
+            h=SimpleNamespace(https=lambda:True,headers=headers,rfile=io.BytesIO(data),
+                              server=SimpleNamespace(terminal_origin=TERMINAL),respond=lambda code,body:(code,body))
+            code,body=bootstrap.login(h)
+            self.assertEqual(code,200)
+            result=json.loads(body)
+            self.assertEqual(set(result),{"session"})
+            self.assertNotIn(native.encode(),body)
+            return term.sha(result["session"])
+        with patch("bootstrap_access.unix_actor",return_value=actor), patch("owner_password.verify_owner_login",broker):
+            first=submit()
+            self.assertNotIn(first,terminal.leases)
+            status["accepted"]=True
+            second=submit()
+            self.assertEqual(calls,[False,True])
+            self.assertNotEqual(first,second)
+            self.assertNotIn(first,terminal.leases)
+            self.assertEqual(terminal.leases[second].windows,{})
+            self.assertEqual(terminal.leases[second].pam_value,native)
+            terminal.discard(second)
+
+    def test_idle_broker_grant_stays_connected_for_45_seconds(self):
+        uid_by_digest={term.sha(self.key):1000}
+        native="synthetic-"+os.urandom(16).hex()
+        VALID_PAM.add(native)
+        self.addCleanup(VALID_PAM.discard,native)
+        tracked=TRACKED[native]=[set(),real_monotonic()-21]
+        self.addCleanup(TRACKED.pop,native,None)
+        self.assertFalse(term.pam_is_active(native),"the fixture expires a disconnected Cockpit session")
+        tracked[1]=real_monotonic()
+        key=term.sha(self.key)
+        with patch.object(GRANT,"session_uid",uid_by_digest.get):
+            UPSTREAM.clear()
+            self.assertTrue(GRANT.bind_personal(key,1000,native,65))
+            time.sleep(45)
+            self.assertEqual(len([s for s in UPSTREAM if s.startswith("GET "+term.WS+" ") and term.COCKPIT_COOKIE+"="+native in s]),1)
+            self.assertEqual(len(tracked[0]),1)
+            window,grant=self.entered()
+            status,headers,body=request(8444,"GET",self.frame(window),[("Cookie",grant)]+NAV)
+            self.assertEqual(status,200)
+            self.assertIn(b"<body>terminal</body>",body)
+            self.assertEqual(self.logins(),[])
+            # Force only the synthetic upstream holder down. No automatic reauthentication.
+            next(iter(tracked[0])).shutdown(socket.SHUT_RDWR)
+            deadline=real_monotonic()+3
+            while key in GRANT.leases and real_monotonic()<deadline:
+                time.sleep(.02)
+            self.assertNotIn(key,GRANT.leases)
+            self.assertEqual(self.logins(),[])
+
+    def test_idle_import_expires_and_ends_the_original_cockpit_login(self):
+        uid_by_digest={term.sha(self.key):1000}
+        upstream_cookie="synthetic-"+os.urandom(16).hex()
+        VALID_PAM.add(upstream_cookie)
+        self.addCleanup(VALID_PAM.discard,upstream_cookie)
+        key=term.sha(self.key)
+        with patch.object(GRANT,"session_uid",uid_by_digest.get):
+            UPSTREAM_TEXT.clear()
+            self.assertTrue(GRANT.bind_personal(key,1000,upstream_cookie,.15))
+            deadline=real_monotonic()+3
+            while real_monotonic()<deadline and (key in GRANT.leases or not any('"disconnect":true' in text for text in UPSTREAM_TEXT)):
+                time.sleep(.02)
+            self.assertNotIn(key,GRANT.leases)
+            self.assertTrue(any('"disconnect":true' in text for text in UPSTREAM_TEXT))
 
     def test_personal_pam_reuse_requires_same_live_console_and_window(self):
         UNIQUE_PAM[0] = True

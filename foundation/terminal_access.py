@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """An expiring, session-bound front door for the local Ubuntu Cockpit terminal."""
+from contextlib import contextmanager
 import base64
 import gzip
 import hashlib
@@ -121,6 +122,60 @@ def pam_is_active(pam):
                 raise OSError("Cannot check local PAM session")
             return response.status==200
 
+@contextmanager
+def personal_channel(pam):
+    """Authenticated Cockpit control transport. It never requests a bridge channel or shell."""
+    from wsproto import WSConnection, ConnectionType
+    from wsproto.events import AcceptConnection, Ping, Request, TextMessage
+    with socket.socket(socket.AF_UNIX) as upstream:
+        upstream.settimeout(2)
+        upstream.connect(str(SOCKET))
+        ws=WSConnection(ConnectionType.CLIENT)
+        upstream.sendall(ws.send(Request(host="localhost",target=WS,subprotocols=["cockpit1"],
+            extra_headers=[(b"origin",b"http://localhost"),(b"cookie",(COCKPIT_COOKIE+"="+pam).encode("ascii"))])))
+        deadline=time.monotonic()+2
+        size=0
+        text=""
+        accepted=False
+        while size<65536 and time.monotonic()<deadline:
+            upstream.settimeout(max(.01,deadline-time.monotonic()))
+            data=upstream.recv(4096)
+            if not data:
+                break
+            size+=len(data)
+            ws.receive_data(data)
+            for event in ws.events():
+                if isinstance(event,Ping):
+                    upstream.sendall(ws.send(event.response()))
+                elif isinstance(event,AcceptConnection) and event.subprotocol=="cockpit1" and not accepted:
+                    accepted=True
+                elif accepted and isinstance(event,TextMessage):
+                    text+=event.data
+                    if not event.message_finished:
+                        continue
+                    message=json.loads(text[1:]) if text.startswith("\n") else {}
+                    if (not isinstance(message,dict) or message.get("command")!="init"
+                            or message.get("version")!=1 or "problem" in message):
+                        raise OSError("inactive Cockpit session")
+                    upstream.sendall(ws.send(TextMessage(data='\n{"command":"init","version":1,"host":"localhost"}')))
+                    yield upstream,ws
+                    return
+                else:
+                    raise OSError("invalid Cockpit handshake")
+        raise OSError("missing Cockpit session")
+
+
+def retire_personal(pam):
+    from wsproto.events import CloseConnection, TextMessage
+    from wsproto.utilities import LocalProtocolError, RemoteProtocolError
+    try:
+        with personal_channel(pam) as (upstream,ws):
+            upstream.sendall(ws.send(TextMessage(data='\n{"command":"logout","disconnect":true}')))
+            upstream.sendall(ws.send(CloseConnection(code=1000)))
+    except (OSError,ValueError,RecursionError,LocalProtocolError,RemoteProtocolError):
+        return
+
+
 # Both files are read-only members of the same installed release. The service
 # never executes the application; the authenticated Cockpit user starts it.
 MANAGER_FILES={
@@ -186,6 +241,8 @@ class Lease:
         # Form-free sign-in of concurrent windows of one session shares a single Cockpit login.
         self.sign_lock=threading.Lock()
         self.pam_value=None
+        self.browser_pam=None
+        self.expiry=None
         # Cockpit conversation ids issued to this lease (window id -> ids); X-Conversation only for these.
         self.conversations={}
         self.windows={}
@@ -193,11 +250,90 @@ class Lease:
 
 
 class Terminal:
-    def __init__(self, authorized):
+    def __init__(self, authorized, session_uid=None):
         self.authorized=authorized
+        self.session_uid=session_uid
         self.lock=threading.RLock()
         self.leases={}
         self.seed=secrets.token_bytes(32)
+
+    @staticmethod
+    def offered(h):
+        return bool(getattr(h.server,"terminal_origin",None) and installed())
+
+    def bind_personal(self,owner,uid,pam,remaining):
+        """Accept only the local broker's PAM result for a freshly issued console session."""
+        if (not owner_name(uid) or not isinstance(pam,str)
+                or not re.fullmatch(r"[a-zA-Z0-9_+=/.-]{1,2048}",pam) or remaining<=0
+                or not self.session_uid or self.session_uid(owner)!=uid or not self.authorized(owner)):
+            return False
+        deadline=time.monotonic()+remaining
+        with self.lock:
+            if owner in self.leases or len(self.leases)>=16:
+                return False
+            lease=Lease(owner,uid)
+            self.leases[owner]=lease
+            lease.pam_value=pam
+            lease.pam=sha(pam)
+            lease.browser_pam=secrets.token_urlsafe(32)
+            def expire():
+                with self.lock:
+                    if self.leases.get(owner) is lease:
+                        self.drop(lease)
+            lease.expiry=threading.Timer(max(0,deadline-time.monotonic()),expire)
+            lease.expiry.daemon=True
+            lease.expiry.start()
+        ready=threading.Event()
+        threading.Thread(target=self.hold_personal,args=(lease,pam,ready),daemon=True).start()
+        if not ready.wait(4):
+            with self.lock:
+                if self.leases.get(owner) is lease:
+                    self.drop(lease)
+            return False
+        return self.validate(lease)
+
+    def hold_personal(self,lease,pam,ready):
+        from wsproto.events import CloseConnection, Ping, TextMessage
+        from wsproto.utilities import LocalProtocolError, RemoteProtocolError
+        try:
+            with personal_channel(pam) as (upstream,ws):
+                ready.set()
+                while not lease.logout.is_set():
+                    if not self.authorized(lease.owner) or self.session_uid(lease.owner)!=lease.uid:
+                        break
+                    readable,_,_=select.select([upstream],[],[],2)
+                    if readable:
+                        data=upstream.recv(4096)
+                        if not data:
+                            break
+                        ws.receive_data(data)
+                        for event in ws.events():
+                            if isinstance(event,CloseConnection):
+                                return
+                            if isinstance(event,Ping):
+                                upstream.sendall(ws.send(event.response()))
+                            elif isinstance(event,TextMessage) and event.data=='\n{"command":"ping"}':
+                                upstream.sendall(ws.send(TextMessage(data='\n{"command":"pong"}')))
+        except (OSError,ValueError,RecursionError,LocalProtocolError,RemoteProtocolError):
+            pass
+        finally:
+            with self.lock:
+                if self.leases.get(lease.owner) is lease:
+                    self.drop(lease)
+            ready.set()
+
+    def drop(self,lease):
+        # Called with the registry lock; remove the private material on every retirement path.
+        self.leases.pop(lease.owner)
+        lease.logout.set()
+        if lease.expiry:
+            lease.expiry.cancel()
+        if lease.browser_pam and lease.pam_value:
+            threading.Thread(target=retire_personal,args=(lease.pam_value,),daemon=True).start()
+        lease.browser_pam=lease.pam=lease.pam_value=None
+        for window in lease.windows.values():
+            window.stop()
+        lease.windows.clear()
 
     def discard(self, owner, ident=None, uid=None):
         with self.lock:
@@ -216,17 +352,12 @@ class Terminal:
             # PAM session of the same Unix owner, including other browser sessions.
             for other in [e for e in self.leases.values() if e is lease or
                           (lease.uid is not None and e.uid==lease.uid)]:
-                self.leases.pop(other.owner)
-                other.logout.set()
-                other.pam=other.pam_value=None
-                for window in other.windows.values():
-                    window.stop()
-                other.windows.clear()
+                self.drop(other)
 
     def validate(self,lease):
         # DB/OS owner and current consent checks can block, especially on outage.
         # Neither the registry lock nor another owner's shell waits on those checks.
-        active=self.authorized(lease.owner)
+        active=self.authorized(lease.owner) and (not self.session_uid or self.session_uid(lease.owner)==lease.uid)
         with self.lock:
             if self.leases.get(lease.owner) is not lease:
                 return False
@@ -301,7 +432,7 @@ class Terminal:
     def control(self,h):
         path=h.path
         origin=getattr(h.server,"terminal_origin",None)
-        available=bool(origin and installed())
+        available=self.offered(h)
         if path=="/terminal/status" and h.command=="GET":
             value={"available":available}
             if available:
@@ -413,6 +544,8 @@ class Terminal:
             return h.respond(403,b"{}")
         pam=jar.get(lease.pam_name,"")
         with self.lock:
+            if lease.browser_pam is not None:
+                pam=lease.pam_value if pam and secrets.compare_digest(pam,lease.browser_pam) else ""
             approved=bool(pam and sha(pam)==lease.pam)
         w=None
         if route:
@@ -434,7 +567,7 @@ class Terminal:
                 if approved and not pam_is_active(pam):
                     with self.lock:
                         if lease.pam==sha(pam):
-                            lease.pam=lease.pam_value=None
+                            lease.browser_pam=lease.pam=lease.pam_value=None
                     approved=False
                 issued=None if approved else self.sign_in(lease,w)
                 approved=approved or issued is not None
@@ -532,6 +665,9 @@ class Terminal:
                     if issued and response.status==200:
                         lease.pam=sha(issued)
                         lease.pam_value=issued
+                        if lease.browser_pam:
+                            lease.browser_pam=secrets.token_urlsafe(32)
+                            issued=lease.browser_pam
                     challenge=response.headers.get("WWW-Authenticate","")
                     if response.status==200:
                         lease.conversations.pop(w.id,None)
@@ -580,8 +716,8 @@ class Terminal:
                             or lease.pam_value!=current or lease.pam!=sha(current)):
                         return None
                     if active:
-                        return current
-                    lease.pam=lease.pam_value=None
+                        return lease.browser_pam or current
+                    lease.browser_pam=lease.pam=lease.pam_value=None
             # Only a new passwordless PAM login needs the explicit node policy.
             if not no_password_step(name):
                 return None
