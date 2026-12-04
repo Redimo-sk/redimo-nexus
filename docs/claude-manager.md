@@ -57,9 +57,8 @@ profile:
 
 - On the first start the application asks for the text style and then shows `Select login
   method`. The owner chooses the Claude account with a subscription (individual, Team or
-  Enterprise). This is the only sign-in the manager terminal supports. The owner's other choice,
-  the Anthropic Console API, is a separate connection method in the first conversation and takes
-  the owner's own key there. In a profile that is already set up the owner types `/login`.
+  Enterprise). This is the only sign-in Nexus supports for Claude. In a profile that is already set
+  up the owner types `/login`.
 - The sign-in itself prints `Opening browser to sign in…`, a link on `claude.ai` to open in a
   browser on any device, and the prompt `Paste code here if prompted >`. The code goes into
   that prompt of the application, never into Nexus.

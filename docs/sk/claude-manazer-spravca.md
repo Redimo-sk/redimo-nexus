@@ -6,9 +6,7 @@ Stránka uvádza, čo robí vlastník v konzole a čo ešte robí správca inšt
 manažér Claude dostal Unix miesto, projektovú rolu a pracovnú reláciu. Časť správcu je obmedzená
 na jeden Unix účet, jedno vybrané pripojenie Claude a vlákna jedného projektu. Nikto nezbiera cudzí
 účet, heslo, token ani kľúč: osoba sa prihlási len v oficiálnej aplikácii Claude Code pod svojím
-Unix účtom a so svojím predplatným Claude. Tento terminál nikdy neprijíma API kľúč. Vlastník,
-ktorý chce Anthropic Console API, ho zvolí ako spôsob pripojenia v prvom rozhovore a zadá tam svoj
-kľúč; táto voľba nevyžaduje žiadny krok správcu na uzle.
+Unix účtom a so svojím predplatným Claude. Claude sa nikdy nepripája cez API kľúč.
 
 ## V konzole (vlastník, bez prístupu k databáze)
 

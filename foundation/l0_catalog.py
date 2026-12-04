@@ -43,6 +43,11 @@ def access_catalogue():
     return release["providers"]
 
 
+def retired_api(provider, mode, method=None):
+    removed = {"codex": "openai_api", "claude": "anthropic_api"}
+    return provider in removed and (mode == "api" or method == removed[provider])
+
+
 def selected_local_connections(cur):
     cur.execute("""SELECT s.provider_key,s.access_mode,s.access_method,s.connection_id
                    FROM owner_readiness_scope s JOIN owner_console_threads t ON t.id=s.thread_id
@@ -55,10 +60,8 @@ def application(name, method=None):
     if detail and detail[0] == name and name in API_APPS:
         return detail[3], API_APPS[name].available(), ["api"]
     if name == "codex":
-        return "OpenAI Codex", codex_adapter.available(), ["subscription", "api"]
+        return "OpenAI Codex", codex_adapter.available(), ["subscription"]
     if name == "claude":
-        if claude_native.available():
-            return "Claude Code", True, ["api"]
         return "Claude Code", claude_native.installed(), []
     if name == "kimi":
         return "Kimi Code CLI", kimi_native.available(), ["subscription", "api"]
@@ -83,22 +86,24 @@ def catalogue(cur, key=None):
     else:
         cur.execute(query + " WHERE provider_key=%s", (key,))
     slots = []
-    for record in cur.fetchall():
+    records = cur.fetchall()
+    connections = selected_local_connections(cur) if any(r["provider_key"] in ("claude", "codex") for r in records) else {}
+    for record in records:
         row = dict(record)
         name, installed, modes = application(row["provider_key"])
         modes = [mode for mode in modes if mode != "subscription" or row["subscription_mode"]]
         provider = row["provider_key"]
         access = dict(access_catalogue().get(provider, {}))
+        if provider in ("codex", "claude"):
+            row["console_url"] = None
+        old = connections.get(provider)
+        if old and retired_api(provider, old["access_mode"], old["access_method"]):
+            row["retired_connection"] = {k: old[k] for k in ("access_mode","access_method","connection_id")}
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)
             if method["flow"] in ("hosted_app", "hosted_service") and method["nexus_mode"] is None:
                 method.update(application=None, app_installed=False, prepare_allowed=False,
-                              prepare_state="unavailable", install_flag=None)
-                methods.append(method)
-                continue
-            if provider == "claude" and method["id"] == "anthropic_api" and installed and "api" not in modes:
-                method.update(application=name, app_installed=False, prepare_allowed=False,
                               prepare_state="unavailable", install_flag=None)
                 methods.append(method)
                 continue

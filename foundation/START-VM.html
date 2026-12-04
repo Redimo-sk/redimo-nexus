@@ -295,8 +295,6 @@ $sha = Read-Host 'Očakávaný SHA-256 od vydavateľa'
 <li><span class="rd-text-underlay">V Claude Code si príkazom <code>/status</code> skontroluj účet. Zasuň panel šípkou a vráť sa do prvého rozhovoru. Nexus zobrazí stav prihlásenia. Pri spoločnej úlohe si môžeš osobitne skontrolovať, či ju Claude prevzal.</span></li>
 </ol>
 <p><span class="rd-text-underlay"><a href="https://code.claude.com/docs/en/authentication" target="_blank" rel="noopener noreferrer">Prihlásenie v Claude Code</a></span></p>
-<p><span class="rd-text-underlay"><strong>Ako pripojím Claude alebo Codex cez vlastný API kľúč?</strong></span></p>
-<p><span class="rd-text-underlay">V „Spôsob pripojenia“ má Claude aj Codex dve voľby: predplatné v oficiálnej aplikácii a API. Pre API vyber <strong>Claude → Anthropic Console API</strong> alebo <strong>Codex → OpenAI API</strong>. V konzole poskytovateľa vyber projekt s povolenou fakturáciou a vytvor kľúč. Kľúč vlož do poľa <strong>API kľúč</strong> v Nexuse a doplň <strong>Presné ID modelu dostupného v účte</strong>. Kliknutím na <strong>Súhlasím s použitím API a pripájam účet</strong> povolíš krátku skúšobnú požiadavku cez oficiálnu aplikáciu. Úspešná odpoveď potvrdí pripojenie. Použitie API má samostatné účtovanie. Nexus kľúč nezobrazí a nezapíše ho do záznamov ani do databázy. Dostane ho len oficiálna aplikácia pre aktuálne spojenie. Po reštarte služby treba API účet znovu pripojiť. <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Anthropic Console</a> · <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI API</a></span></p>
 <p><span class="rd-text-underlay">Na stránke manažéra vyber poskytovateľa a spôsob pripojenia. Ak na uzle chýba podporovaná aplikácia, použi <strong>Nainštalovať oficiálnu aplikáciu</strong>. Príprava prebehne na serveri a stav sa obnoví v tej istej karte. Server potrebuje odchádzajúce HTTPS spojenie na stiahnutie aplikácie a na spojenie s poskytovateľom.</span></p>
 <table>
 <thead>
@@ -311,8 +309,8 @@ $sha = Read-Host 'Očakávaný SHA-256 od vydavateľa'
 <td>Otvor odkaz z Nexusu, skontroluj účet a jednorazový kód a potvrď ho u poskytovateľa. Po návrate do Nexusu skontroluj výsledok. Pri Meta sa samostatne overí aj nárok na predplatné.</td>
 </tr>
 <tr>
-<td>API kľúč</td>
-<td>Otvor konzolu poskytovateľa, napríklad Anthropic Console, OpenAI API alebo Mistral. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť.</td>
+<td>API kľúč poskytovateľa, napríklad Mistral</td>
+<td>Po výbere <strong>Kľúč Mistral pre Vibe</strong> otvor konzolu tohto poskytovateľa. Vyber fakturačný účet, vlož kľúč a zadaj ID modelu dostupného v tomto účte. Po potvrdení môže krátka skúška spotrebovať kredit. Po reštarte služby treba API účet znovu pripojiť.</td>
 </tr>
 <tr>
 <td>Členský kľúč Kimi</td>

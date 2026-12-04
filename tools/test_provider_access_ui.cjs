@@ -41,6 +41,12 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     prepare_state:'available',access:{...access,methods:access.methods.map(m=>({...m,
       app_installed:installed,prepare_state:'available'}))}
   }));
+  const retiredCheck=process.argv.includes('--retired-cleanup');
+  const retiredGeneration=crypto.randomUUID();
+  if(retiredCheck){
+    slots.find(slot=>slot.provider_key==='claude').retired_connection={
+      access_mode:'api',access_method:'anthropic_api',connection_id:retiredGeneration};
+  }
   const official=process.argv.includes('--official-terminal');
   // Pokyn 3: --no-route = the connection has no terminal route (terminal_origin_unavailable).
   const noRoute=process.argv.includes('--no-route');
@@ -141,6 +147,12 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       }
       if(u.pathname==='/provider'){
         const request=r.request().postDataJSON();if(request.action!=='status')mutations.push(request.action);
+        if(retiredCheck && request.action==='disconnect'){
+          assert.deepEqual(request,{action:'disconnect',provider:'claude',mode:'api',
+            access_method:'anthropic_api',connection_id:retiredGeneration});
+          delete slots.find(slot=>slot.provider_key==='claude').retired_connection;
+          return r.fulfill({json:{provider:'claude',ready:false,removed:true}});
+        }
         if(deviceFlow && request.provider==='codex'){
           assert.equal(counts.consent,1);assert.equal(request.mode,'subscription');assert.equal(request.access_method,'chatgpt_device');
           if(request.action==='disconnect'){
@@ -293,6 +305,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     const provider=page.locator('select[name=manager_provider]');
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
+    if(retiredCheck){
+      await provider.selectOption('claude');
+      assert.equal(await mode.inputValue(),'claude_manager_terminal');
+      assert.equal(await mode.locator('option[value=api]').count(),0);
+      const revoke=account.getByRole('button',{name:'Odpojiť účet',exact:true});
+      await revoke.click();
+      await revoke.waitFor({state:'detached'});
+      assert.deepEqual(mutations,['disconnect']);
+      console.log(width,'retired seat: one local generation-specific cleanup, subscription still selected');return;
+    }
     if(official){
       await revealContext();
       const requests=[];
@@ -826,6 +848,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   if(process.argv.includes('--terminal') || process.argv.includes('--revisit-manager'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
+    if(process.argv.includes('--retired-cleanup')){
+      for(const width of [390,1440])await check(browser,width,true,catalogue);return;
+    }
     if(process.argv.includes('--access-denied')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;
     }

@@ -7,9 +7,7 @@ does on the node to give one Claude manager a Unix seat, a project role and a wo
 administrator part is limited to one Unix account, one selected Claude connection and the threads
 of one project. Nobody collects another person's account, password, token or key: the person signs
 in only in the official Claude Code application under their own Unix account, with their Claude
-subscription. This terminal never takes an API key. An owner who prefers the Anthropic Console
-API picks it as the connection method in the first conversation and enters their own key there;
-that choice needs no administrator step on the node.
+subscription. Claude is never connected through an API key.
 
 ## In the console (owner, no database access)
 

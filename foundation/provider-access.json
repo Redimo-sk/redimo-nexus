@@ -5,7 +5,7 @@
     "codex": {
       "application": "OpenAI Codex",
       "app_status": "verified_app",
-      "note_sk": "Prihlás sa účtom ChatGPT s prístupom ku Codexu a prihlásenie potvrď v prehliadači u OpenAI. Alebo zvoľ OpenAI API a zadaj vlastný kľúč a model. API má samostatné účtovanie.",
+      "note_sk": "Prihlás sa účtom ChatGPT s prístupom ku Codexu. Prihlásenie potvrdíš v prehliadači u OpenAI.",
       "sources": [
         "https://developers.openai.com/codex/auth/",
         "https://developers.openai.com/codex/app-server/"
@@ -21,28 +21,15 @@
           "guide_url": "https://developers.openai.com/codex/auth/",
           "label_en": "ChatGPT account",
           "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check that the account has access to Codex and confirm the displayed code. Return to Nexus. The status updates automatically."
-        },
-        {
-          "id": "openai_api",
-          "billing": "api",
-          "flow": "api_key",
-          "nexus_mode": "api",
-          "label_sk": "OpenAI API",
-          "guide_sk": "Zvoľ API, zadaj vlastný kľúč a model. Pred overením potvrď účtovanie v OpenAI API.",
-          "guide_url": "https://developers.openai.com/codex/auth/",
-          "label_en": "OpenAI API",
-          "guide_en": "Select API, enter your API key and model, and review the charge for verification.",
-          "console_url": "https://platform.openai.com/api-keys"
         }
       ],
-      "note_en": "Sign in with a ChatGPT account that includes Codex access and confirm the sign-in in your browser with OpenAI. Or choose the OpenAI API and enter your own key and model. The API is billed separately.",
-      "console_url": "https://platform.openai.com/api-keys"
+      "note_en": "Sign in with a ChatGPT account that includes Codex access. Confirm the sign-in in your browser with OpenAI."
     },
     "claude": {
       "application": "Claude Code",
       "app_status": "verified_app",
       "install_flag": "--with-claude",
-      "note_sk": "Otvor terminál manažéra a prihlás sa osobným alebo pracovným účtom s prístupom ku Claude Code. Stav prihlásenia ukáže oficiálna aplikácia. Alebo zvoľ Anthropic Console API a zadaj vlastný kľúč a model. API má samostatné účtovanie.",
+      "note_sk": "Otvor terminál manažéra a prihlás sa osobným alebo pracovným účtom s prístupom ku Claude Code. Stav prihlásenia ukáže oficiálna aplikácia.",
       "sources": [
         "https://code.claude.com/docs/en/authentication",
         "https://code.claude.com/docs/en/headless",
@@ -76,22 +63,9 @@
           "guide_url": "https://code.claude.com/docs/en/authentication",
           "guide_sk": "Prihlás sa osobne v aplikácii Claude Code. Prvýkrát môže terminál vyžiadať prihlásenie do Ubuntu.",
           "guide_en": "Sign in personally in Claude Code. The terminal may first ask you to sign in to Ubuntu."
-        },
-        {
-          "id": "anthropic_api",
-          "billing": "api",
-          "flow": "api_key",
-          "nexus_mode": "api",
-          "label_sk": "Anthropic Console API",
-          "guide_sk": "Zadaj vlastný kľúč Anthropic Console a presné ID modelu. Skontroluj rozpočet krátkej overovacej požiadavky.",
-          "guide_url": "https://code.claude.com/docs/en/authentication",
-          "label_en": "Anthropic Console API",
-          "guide_en": "Enter an Anthropic Console API key and the exact model ID. Check the budget before approving the verification request.",
-          "console_url": "https://platform.claude.com/settings/keys"
         }
       ],
-      "note_en": "Open the manager terminal and sign in with a personal or work account that includes Claude Code access. The official application shows your sign-in status. Or choose the Anthropic Console API and enter your own key and model. The API is billed separately.",
-      "console_url": "https://platform.claude.com/settings/keys"
+      "note_en": "Open the manager terminal and sign in with a personal or work account that includes Claude Code access. The official application shows your sign-in status."
     },
     "qwen": {
       "application": "Qwen Code",

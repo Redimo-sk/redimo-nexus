@@ -12,8 +12,8 @@ Katalóg obsahuje 10 poskytovateľov. Dostupné spôsoby prístupu ukazuje sprie
 
 | Poskytovateľ | Cez Nexus po pripojení účtu | Samostatný postup u výrobcu |
 |---|---|---|
-| OpenAI | Codex cez účet ChatGPT alebo OpenAI API | — |
-| Anthropic | Osobné alebo firemné predplatné v termináli manažéra alebo Claude Code cez Anthropic Console API | Vlastná interaktívna relácia Claude Code |
+| OpenAI | Codex cez účet ChatGPT | — |
+| Anthropic | Osobné alebo firemné predplatné v termináli manažéra | Vlastná interaktívna relácia Claude Code |
 | Qwen | Účet Qwen Plus/Pro, štandardné API alebo Token Plan v regióne International a Čína | — |
 | xAI | Grok Build cez kód zariadenia alebo xAI API | Osobné prihlásenie Grok Build v prehliadači, Cloud Agents |
 | Meta | Muse Code cez účet s overeným nárokom alebo Meta API | — |
@@ -29,12 +29,10 @@ Pri hosťovaných službách sa otvára návod výrobcu. Samostatnú miestnu apl
 
 | Poskytovateľ | Aplikácia | Prihlásenie v Nexuse |
 |---|---|---|
-| OpenAI | Inštalátor overí distribúciu Codex CLI. Prihlasovanie a vykonanie zadania zabezpečuje táto binárka. | Predplatné ChatGPT cez potvrdenie zariadenia v prehliadači alebo vlastná API fakturácia. Režimy používajú oddelené relácie. Pri výslovnom pripojení API sa vykoná krátka platená skúška zvoleného modelu cez Codex. [Oficiálny protokol OpenAI](https://developers.openai.com/codex/app-server/) |
-| Anthropic | Bežný inštalátor predvolene stiahne oficiálny Claude Code. Voľbu môže vlastník vypnúť. Pred spustením sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Prihlás sa osobným alebo pracovným účtom v termináli manažéra. Alebo zvoľ Anthropic Console API: kľúč Anthropic Console sa odovzdá procesu Claude Code a krátka platená skúška overí, či zvolený model odpovedá. [Prihlásenie do Claude Code](https://code.claude.com/docs/en/authentication) · [Dokumentácia Claude Code](https://code.claude.com/docs/en/headless) |
+| OpenAI | Inštalátor overí distribúciu Codex CLI. Prihlasovanie a vykonanie zadania zabezpečuje táto binárka. | Predplatné ChatGPT cez potvrdenie zariadenia v prehliadači. [Oficiálny protokol OpenAI](https://developers.openai.com/codex/app-server/) |
+| Anthropic | Bežný inštalátor predvolene stiahne oficiálny Claude Code. Voľbu môže vlastník vypnúť. Pred spustením sa kontroluje podpis výrobcu, odtlačok Linux binárky a jej verzia. | Prihlás sa osobným alebo pracovným účtom v termináli manažéra. [Prihlásenie do Claude Code](https://code.claude.com/docs/en/authentication) |
 
 V prvom rozhovore zvoľ **Osobné alebo firemné predplatné v termináli manažéra** a potom **Otvoriť Claude Code**. V aplikácii vyber **Claude account with subscription**. Prihlásenie overíš cez `/status`. Ak ho potrebuješ pri spoločnej úlohe, prevzatie konkrétneho zadania skontroluj v rozhovore.
-
-Pre API v rovnakom zozname „Spôsob pripojenia“ zvoľ **Anthropic Console API** pri Claude alebo **OpenAI API** pri Codexe, vlož vlastný kľúč a presné ID modelu a potvrď účtovanie. Nexus kľúč nezobrazí a nezapíše ho do záznamov ani do databázy. Po reštarte služby treba API účet znovu pripojiť.
 
 ### Osobný a pracovný účet v oficiálnom Claude Code
 
