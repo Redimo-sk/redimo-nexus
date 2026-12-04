@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+// B2b-1: the handbook and "Ako spravovať ekosystém" open from the right strip in the terminal's panel type,
+// one at a time; their long content must stay reachable by wheel and keyboard there.
 // Run with the same Playwright and installed Chrome as test_browser_owner_pair.cjs.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
@@ -74,7 +76,19 @@ async function wheelTo(page,target,tail=false){
   },tail);
   if(!control)return null;
   await page.mouse.move(control.x,control.y);await page.mouse.wheel(0,control.dy);
-  await page.waitForTimeout(45);
+  // Chrome animates a wheel scroll; probe only once every scroll container around the target is at rest
+  // (no scrollTop change for three frames), otherwise the probe sees a mid-animation position.
+  await target.evaluate(el=>new Promise(done=>{
+   const boxes=[];for(let p=el.parentElement;p;p=p.parentElement)boxes.push(p);
+   let last='',still=0,frames=0;
+   const tick=()=>{
+    const now=boxes.map(p=>p.scrollTop).join();
+    still=now===last?still+1:0;last=now;
+    if(still>=3 || ++frames>300)return done();
+    requestAnimationFrame(tick);
+   };
+   requestAnimationFrame(tick);
+  }));
  }
  return null;
 }
@@ -93,24 +107,28 @@ async function run(browser,width,height){
    return r.fulfill({status:404,json:{}});
   });
   const session=crypto.randomBytes(32).toString('base64url');
-  await ctx.addInitScript(s=>sessionStorage.setItem('access',s),session);
+  await ctx.addInitScript(s=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');},session);
   await page.goto(origin);
-  const chat=page.locator('.first-conversation'), guides=chat.locator('details.first-handbook');
-  const first=guides.nth(0).locator(':scope > summary'),second=guides.nth(1).locator(':scope > summary');
+  const chat=page.locator('.first-conversation'), guides=page.locator('body > #nx-book, body > #nx-guide');
+  const first=page.locator('body > [aria-controls=nx-book]'),second=page.locator('body > [aria-controls=nx-guide]');
+  const shown=locator=>locator.evaluate(e=>!e.hidden && e.getBoundingClientRect().width>0);
   const log=chat.locator('.first-log'),field=chat.locator('.first-composer textarea');
-  await first.waitFor();await log.locator('article').first().waitFor();
+  await log.locator('article').first().waitFor();
+  if(width<900)await page.locator('.nx-box-switch button[data-nx-box=chat]').click();
+  await first.waitFor();
+  const inChat=await chat.locator('details.first-handbook').count();
   await field.fill(draft);
   // Give the browser focus through the control, then test genuine pointer and key gestures.
   await first.focus();await page.keyboard.press('Enter');
-  const firstOpened=await guides.nth(0).evaluate(e=>e.open);
+  const firstOpened=await shown(guides.nth(0));
   const firstTail=Boolean(await wheelTo(page,guides.nth(0).locator('p').last(),true));
   const firstDetail=firstTail?null:await diagnose(guides.nth(0).locator('p').last());
-  // Keep the first guide expanded while navigating the second.
+  // One panel at a time: the guide replaces the handbook.
   await second.focus();await page.keyboard.press('Enter');
   const nested=guides.nth(1).locator('details');
   await nested.last().waitFor({state:'attached'});
   assert.equal(await nested.count(),topics.length);
-  const bothOpen=(await guides.evaluateAll(items=>items.every(item=>item.open)));
+  const oneOpen=!await shown(guides.nth(0)) && await shown(guides.nth(1));
   const middle=nested.nth(7).locator(':scope > summary');
   await middle.focus();await page.keyboard.press('Enter');
   const middleTail=Boolean(await wheelTo(page,nested.nth(7).locator('p'),true));
@@ -136,6 +154,7 @@ async function run(browser,width,height){
   // otherwise scroll overflow:hidden and conceal an inaccessible chapter).
   await second.focus();
   const lastTail=Boolean(await wheelTo(page,nested.last().locator('p'),true));
+  const lastDetail=lastTail?null:await diagnose(nested.last().locator('p'));
   const hit=await wheelTo(page,last);
   const pointerDetail=hit?null:await diagnose(last);
   let pointer=false;
@@ -147,7 +166,7 @@ async function run(browser,width,height){
   const logSize=await log.evaluate(e=>({height:e.clientHeight,line:parseFloat(getComputedStyle(e).lineHeight)}));
   // Focus the disclosure normally, then close it and recover the original draft.
   await second.focus();await page.keyboard.press('Enter');
-  await first.focus();await page.keyboard.press('Enter');
+  const closed=!await shown(guides.nth(1));
   await log.focus();await page.keyboard.press('Home');await page.waitForTimeout(200);
   const top=await log.evaluate(e=>e.scrollTop);
   await page.keyboard.press('End');await page.waitForTimeout(300);
@@ -155,8 +174,8 @@ async function run(browser,width,height){
   await field.focus();await page.keyboard.press('End');await page.keyboard.type(' OK');
   const preserved=await field.inputValue()===draft+' OK';
   const pageWidth=await page.evaluate(()=>document.documentElement.scrollWidth);
-  const result={width,height,firstOpened,bothOpen,middleTail,firstTail,firstDetail,lastTail,logSize,tabLast,keyboardVisible,expanded,pointer,historyDelta:Math.round(bottom-top),preserved,pageWidth,lastTop:Math.round(rect.y),chatHeight:Math.round(aperture.height),sizes,keyboardDetail,pointerDetail,errors};
-  result.pass=Boolean(firstOpened&&bothOpen&&middleTail&&firstTail&&lastTail&&logSize.height>=logSize.line&&tabLast&&keyboardVisible&&expanded&&pointer&&bottom>top&&preserved&&pageWidth<=width&&!errors.length);
+  const result={width,height,inChat,firstOpened,oneOpen,closed,middleTail,firstTail,firstDetail,lastTail,logSize,tabLast,keyboardVisible,expanded,pointer,historyDelta:Math.round(bottom-top),preserved,pageWidth,lastTop:Math.round(rect.y),chatHeight:Math.round(aperture.height),sizes,keyboardDetail,pointerDetail,lastDetail,errors};
+  result.pass=Boolean(inChat===0&&firstOpened&&oneOpen&&closed&&middleTail&&firstTail&&lastTail&&logSize.height>=logSize.line&&tabLast&&keyboardVisible&&expanded&&pointer&&bottom>top&&preserved&&pageWidth<=width&&!errors.length);
   return result;
  }finally{await ctx.close();}
 }

@@ -210,14 +210,16 @@ async function fold(page,label,check){
   await page.keyboard.press(' ');await settle(page);s=await page.evaluate(widths);
   check(s.expanded==='true' && s.stored==='0',`fold: Space back ${JSON.stringify(s)}`);
   // Focus inside the box is not lost when the box folds: it moves to the grip.
-  await page.locator('#search').focus();
+  await page.locator('#nav a').first().focus();
   await page.evaluate(()=>document.querySelector('#nx-sidebar-toggle').click());await settle(page);
   s=await page.evaluate(widths);
-  check(s.expanded==='false' && s.active,`fold: focus from the search field went elsewhere ${JSON.stringify(s)}`);
-  // The header search opens a folded box for its field.
+  check(s.expanded==='false' && s.active,`fold: focus from the left-box list went elsewhere ${JSON.stringify(s)}`);
+  // The header search (field under the lens, B2b-2) opens a folded box when it filters the records.
   await page.locator('#nx-search-trigger').click();
+  await page.keyboard.type('S');await settle(page);
   s=await page.evaluate(()=>({expanded:document.querySelector('#nx-sidebar-toggle').getAttribute('aria-expanded'),search:document.activeElement?.id}));
   check(s.expanded==='true' && s.search==='search',`fold: header search with folded box ${JSON.stringify(s)}`);
+  await page.keyboard.press('Escape');
   await load(page,()=>page.reload());
   s=await page.evaluate(widths);
   check(s.expanded==='true' && Math.abs(s.sidebar-before.sidebar)<=1,`fold: expanded after reload ${JSON.stringify(s)}`);
@@ -239,6 +241,42 @@ async function noDisconnect(page,check,label){
   }
 }
 
+// B2b-1: nothing covers anything. elementFromPoint in the middle of the left box's toggle and of every visible
+// menu item hits that element; no right-strip button covers a control of the page.
+async function noOverlap(page,check,what){
+  const found=await page.evaluate(()=>{
+    const out=[];
+    const box=n=>n.getBoundingClientRect();
+    const seen=n=>{const r=box(n);return r.width>0 && r.height>0 && getComputedStyle(n).visibility!=='hidden';};
+    const meet=(a,b)=>a.left<b.right-.5 && b.left<a.right-.5 && a.top<b.bottom-.5 && b.top<a.bottom-.5;
+    const hit=n=>{const r=box(n),e=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);return !!e && (e===n || n.contains(e));};
+    const name=n=>(n.getAttribute('aria-label') || n.textContent || n.id || n.tagName).trim().replace(/\s+/g,' ').slice(0,40);
+    const grip=document.querySelector('#nx-sidebar-toggle'),side=document.querySelector('main > .sidebar');
+    if(grip && seen(grip)){
+      if(!hit(grip))out.push('toggle covered');
+      const g=box(grip),s=box(side);
+      // The box clips its list at its scrollport (inside the border), so every item with any visible part
+      // is probed in the middle of that visible part; an item cut by the edge is still checked, not skipped.
+      const portTop=Math.max(0,s.top+side.clientTop),portBottom=Math.min(innerHeight,s.top+side.clientTop+side.clientHeight);
+      for(const item of side.querySelectorAll('a,button,input,select,summary')){
+        if(!seen(item))continue;
+        const r=box(item),top=Math.max(r.top,portTop),bottom=Math.min(r.bottom,portBottom);
+        if(bottom-top<2)continue;
+        const e=document.elementFromPoint((r.left+r.right)/2,(top+bottom)/2);
+        if(!e || !(e===item || item.contains(e)))out.push('menu item covered: '+name(item));
+        if(meet(r,g))out.push('menu item under the toggle: '+name(item));
+      }
+    }
+    const controls=[...document.querySelectorAll('main :is(a,button,input,select,textarea,summary)')].filter(seen);
+    for(const b of document.querySelectorAll('body > .nx-terminal-icon:not([hidden])')){
+      if(!seen(b))continue;
+      if(!hit(b))out.push('strip button covered: '+name(b));
+      for(const c of controls)if(meet(box(c),box(b)))out.push('strip '+name(b)+' over '+name(c));
+    }
+    return out;
+  });
+  check(!found.length,`${what}: overlap ${JSON.stringify(found)}`);
+}
 async function run(browser,width,failures,options={}){
   const label=`${width}${options.forced?'-fc':''}`;
   const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
@@ -256,6 +294,12 @@ async function run(browser,width,failures,options={}){
     await composer(page,label,check);
     await shot(page,`b1-${label}.png`);
     if(!narrow)await fold(page,label,check);
+    await noOverlap(page,check,'after the fold test');
+    if(!narrow){
+      await page.locator('#nx-sidebar-toggle').click();await settle(page);
+      await noOverlap(page,check,'toggled once more');
+      await page.locator('#nx-sidebar-toggle').click();await settle(page);
+    }
     const overflow=async what=>{
       const o=await page.evaluate(()=>{
         const doc=document.scrollingElement;
@@ -273,7 +317,7 @@ async function run(browser,width,failures,options={}){
       await page.evaluate(()=>localStorage.setItem('nx-sidebar-collapsed','1'));
       await load(page,()=>page.reload());
       await page.locator('.nx-box-switch button[data-nx-box=nav]').click();
-      const s=await page.evaluate(()=>({search:document.querySelector('#search').checkVisibility(),
+      const s=await page.evaluate(()=>({search:!document.querySelector('aside.sidebar input[type=search]'),
         names:[...document.querySelectorAll('#nav a > span')].some(n=>n.getBoundingClientRect().width>20)}));
       check(s.search && s.names,`narrow: remembered fold hides the menu ${JSON.stringify(s)}`);
       await overflow('menu after reload');
@@ -284,7 +328,8 @@ async function run(browser,width,failures,options={}){
     return label;
   }finally{await ctx.close();}
 }
-// R7 B1: with the left box folded, the header search opens the menu and focuses #search also in a browser
+// R7 B1: with the left box folded, the header search (under the lens, B2b-2) focuses #search and, as it filters,
+// opens the menu also in a browser
 // without Element.checkVisibility(); at 375 px with empty storage the fold is on by default (grip hidden).
 async function legacySearch(browser,width,failures){
   const label=`${width}-legacy`;
@@ -297,6 +342,7 @@ async function legacySearch(browser,width,failures){
     }
     check(await page.evaluate(()=>document.querySelector('main').classList.contains('nx-folded')),'left box is not folded before the search click');
     await page.locator('#nx-search-trigger').click();
+    await page.keyboard.type('S');
     await settle(page);
     const s=await page.evaluate(()=>{const search=document.querySelector('#search'),nav=document.querySelector('main > .sidebar');
       return {focus:document.activeElement===search,search:search.getClientRects().length>0,nav:nav.getClientRects().length>0 && nav.getBoundingClientRect().width>0,
@@ -312,7 +358,7 @@ async function legacySearch(browser,width,failures){
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
-  const failures=[];const runs=[[1440],[900],[375],[1440,{forced:true}]];
+  const failures=[];const runs=[[1440],[1024],[900],[375],[1440,{forced:true}]];
   try{for(const [w,o] of runs)console.log('run '+await run(browser,w,failures,o));
     for(const w of [375,1440])console.log('run '+await legacySearch(browser,w,failures));}
   finally{await browser.close();}

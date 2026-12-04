@@ -468,9 +468,10 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
   html body.nexus-console.nx-workspace main > #content { grid-column: 2; }
   html body.nexus-console main > #nx-sidebar-toggle:hover { border-color: transparent; box-shadow: none; }
   html body.nexus-console main > #nx-sidebar-toggle::after { content: none; }
+  /* The toggle reaches 22 px into the box: the box keeps that edge (and a 4 px gap) free of its items. */
+  html body.nexus-console.nx-workspace:not([data-risk-pending]) main > .sidebar { padding-inline-end: calc(22px + 4px); }
   body.nx-workspace:not([data-risk-pending]) main.nx-folded { grid-template-columns: 4.25rem minmax(0, 1fr); }
-  html body.nx-workspace:not([data-risk-pending]) main.nx-folded > .sidebar { padding-inline: .45rem; }
-  body.nx-workspace:not([data-risk-pending]) main.nx-folded > .sidebar > label,
+  html body.nexus-console.nx-workspace:not([data-risk-pending]) main.nx-folded > .sidebar { padding-inline: .45rem calc(22px + 4px); }
   body.nx-workspace:not([data-risk-pending]) main.nx-folded .nx-level3 li > p { display: none; }
   body.nx-workspace:not([data-risk-pending]) main.nx-folded .nx-level3 { gap: .42rem; margin-block-start: .35rem; }
   html body.nx-workspace:not([data-risk-pending]) main.nx-folded .nx-level3 a {

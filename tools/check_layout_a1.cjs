@@ -384,7 +384,10 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       await until(page,()=>document.querySelector('main').dataset.nxBox==='context',null,'keyboard: menu entry did not show the context box');
       await focusOk('menu entry');
       await pressOn(page.locator('.nx-box-switch button[data-nx-box="nav"]'));
-      await page.locator('#search').focus();await page.keyboard.type('Prvý');
+      // B2b-2: the record search is under the header lens; Enter on the lens opens it with focus in the field.
+      await pressOn(page.locator('#nx-search-trigger'));
+      await until(page,()=>document.activeElement?.id==='search',null,'keyboard: the lens did not focus the search field');
+      await page.keyboard.type('Prvý');
       await until(page,()=>document.querySelectorAll('#nav a[data-nx-record]').length===1,null,'search does not filter the menu records');
       await page.keyboard.press('Enter');
       await until(page,()=>document.querySelector('main').dataset.nxBox==='context',null,'keyboard: search Enter did not show the context box');

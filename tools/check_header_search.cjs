@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+// B2b-2 check: the record search lives under the header lens as the catalogue element rd-header-search
+// (foundation/header-search.js and .css, pinned Studio bytes). The left box has no search field and the
+// document has exactly one input[type=search] (#search). The panel opens by click, mouse hover and keyboard
+// focus; the lens carries aria-controls (the panel id) and aria-expanded; moving the pointer onto the field
+// keeps it open and Esc closes it and returns focus to the lens (WCAG 2.1 SC 1.4.13); the field filters the
+// left-box records as before; the typed text stays after closing and reopening; nothing overflows sideways.
+// Runs at 1440 px, 375 px, 320 px in Arabic (rtl), with forced colours, with touch, and without
+// Element.checkVisibility() (Safari before 17.4). NEXUS_MUTATE=left|controls checks that the check fails.
+// Run with the same Playwright and installed Chrome as check_layout_b1.cjs; no external host is contacted.
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const {chromium}=require('playwright');
+const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../foundation'));
+const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
+const mutate=process.env.NEXUS_MUTATE || '';
+const origin='https://nexus.invalid';
+const chats=Array.from({length:8},(_,i)=>({id:100+i,kind:'chat',name:'Syntetický rozhovor '+(i+1),detail:'Vlákno.',recipients:[]}));
+const data={
+ '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
+ '/state':{mode:'owner-mariadb',first:37,onboarding:true,kind:[{code:'chat',label:'Rozhovory'},{code:'task',label:'Úlohy'}],
+   item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis.',recipients:[]},...chats,
+     {id:200,kind:'task',name:'Úloha kontrola',detail:'Syntetická úloha.'}],l0_providers:[],message:[],link:[],subscription:[]},
+ '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
+ '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
+ '/handbook':{topics:[]},'/onboarding':{guide_revision:1,guide:'Príručka manažéra',attempts:[]},
+ '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
+ '/transcribe/status':{available:false}
+};
+const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
+const height=820;
+async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
+// The mutations change only the served copy of index.html, never the file.
+function served(name,body){
+  if(name!=='index.html')return body;
+  let html=body.toString('utf8');
+  if(mutate==='left')html=html.replace('<nav aria-label="Položky"','<label><span class="nx-field-label">Vyhľadať záznam</span> <input id="search-left" type="search"/></label>\n<nav aria-label="Položky"');
+  if(mutate==='controls')html=html.replace('aria-controls="nx-search-panel" ','');
+  return html;
+}
+async function open(browser,width,{forced=false,legacy=false,touch=false,lang=null}={}){
+  const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
+    forcedColors:forced?'active':'none',hasTouch:touch,isMobile:false});
+  await ctx.route('**/*',async r=>{
+    const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+    if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
+    const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
+    if(/^[\w.-]+$/.test(name)){
+      try{return await r.fulfill({body:served(name,await fs.readFile(path.join(assets,name))),contentType:mime[path.extname(name)]||'application/octet-stream'});}catch{}
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  const session=crypto.randomBytes(32).toString('base64url');
+  await ctx.addInitScript(([s,l])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
+    if(l)localStorage.setItem('redimo-preferred-locale',l);},[session,lang]);
+  if(legacy)await ctx.addInitScript(()=>{delete Element.prototype.checkVisibility;});
+  const page=await ctx.newPage();
+  const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  await page.goto(origin+'/#/nexus/rozhovory');
+  await page.waitForFunction(l=>document.querySelector('main[data-nx-box]') && document.querySelector('#nav a') &&
+    document.querySelector('#nx-logout:not([hidden])') && document.fonts.status==='loaded' && (!l || document.documentElement.dir==='rtl'),lang,{timeout:10000});
+  await settle(page);
+  return {ctx,page,errors};
+}
+async function settle(page){
+  await page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})))
+    .then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
+}
+// State read without Element.checkVisibility(), so the legacy run measures the same way.
+const state=page=>page.evaluate(()=>{
+  const shown=n=>!!n && n.getClientRects().length>0 && getComputedStyle(n).visibility!=='hidden';
+  const lens=document.querySelector('#nx-search-trigger'),field=document.querySelector('#search');
+  const panelId=lens?.getAttribute('aria-controls'),panel=panelId ? document.getElementById(panelId) : null;
+  const r=field?.getBoundingClientRect();
+  const atField=r && r.width>0 ? document.elementFromPoint(r.left+r.width/2,r.top+r.height/2) : null;
+  const doc=document.scrollingElement;
+  return {
+    searches:document.querySelectorAll('input[type="search"]').length,
+    leftSearch:document.querySelectorAll('aside.sidebar input, aside.sidebar label').length,
+    inHost:!!field?.closest('rd-header-search [data-rd-search-panel]') && !!field?.closest('header.rd-header'),
+    ready:document.querySelector('rd-header-search')?.hasAttribute('data-rd-search-ready') ?? false,
+    controls:panelId,controlsPanel:!!panel && panel.contains(field),expanded:lens?.getAttribute('aria-expanded'),
+    lensShown:shown(lens),open:shown(panel) && shown(field),onTop:atField===field || !!atField && field.contains(atField),
+    focus:document.activeElement?.id || document.activeElement?.tagName,value:field?.value,
+    records:[...document.querySelectorAll('#nav a[data-nx-record]')].map(a=>a.textContent.trim()),
+    overflow:[doc.scrollWidth,doc.clientWidth],
+    panel:panel ? (({left,right,top,bottom})=>({left,right,top,bottom}))(panel.getBoundingClientRect()) : null,
+    vw:document.documentElement.clientWidth,dir:document.documentElement.dir||'ltr'
+  };
+});
+async function run(browser,width,failures,options={}){
+  const label=`${width}${options.lang?'-'+options.lang:''}${options.forced?'-fc':''}${options.touch?'-touch':''}${options.legacy?'-legacy':''}`;
+  const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
+  const {ctx,page,errors}=await open(browser,width,options);
+  try{
+    let s=await state(page);
+    if(options.legacy)check(await page.evaluate(()=>!('checkVisibility' in Element.prototype)),'checkVisibility still present');
+    if(options.lang)check(s.dir==='rtl',`direction ${s.dir}`);
+    check(s.searches===1,`input[type=search] count ${s.searches}`);
+    check(s.leftSearch===0,`the left box still has a search field (${s.leftSearch})`);
+    check(s.inHost && s.ready,`field is not in the ready rd-header-search panel ${JSON.stringify([s.inHost,s.ready])}`);
+    check(!!s.controls && s.controlsPanel,`lens aria-controls "${s.controls}" does not name the field's panel`);
+    check(s.lensShown && s.expanded==='false' && !s.open,`closed at start ${JSON.stringify(s)}`);
+    const lens=page.locator('#nx-search-trigger'),field=page.locator('#search');
+    // 1. Click (or tap): opens, focus in the field; a second activation closes and returns focus to the lens.
+    if(options.touch)await lens.tap();else await lens.click();
+    await settle(page);s=await state(page);
+    check(s.expanded==='true' && s.open && s.onTop && s.focus==='search',`click/tap open ${JSON.stringify(s)}`);
+    check(s.panel && s.panel.left>=-.5 && s.panel.right<=s.vw+.5,`panel outside the viewport ${JSON.stringify(s.panel)} vw ${s.vw}`);
+    check(s.overflow[0]<=s.overflow[1],`horizontal overflow when open ${s.overflow}`);
+    await shot(page,`b2b2-${label}-open.png`);
+    // 2. Search filters the left-box records as before (also opens the menu box below 900 px).
+    await field.fill('kontrola');await settle(page);
+    s=await state(page);
+    check(s.records.join()==='Úloha kontrola',`filter "kontrola": ${JSON.stringify(s.records)}`);
+    await field.fill('rozhovor 1');await settle(page);
+    s=await state(page);
+    check(JSON.stringify(s.records)===JSON.stringify(['Syntetický rozhovor 1']),`filter "rozhovor 1": ${JSON.stringify(s.records)}`);
+    const shownBox=await page.evaluate(()=>{const n=document.querySelector('main > .sidebar');return n.getClientRects().length>0 && n.getBoundingClientRect().width>40;});
+    check(shownBox,'the filtered menu is not shown');
+    check(s.open && s.focus==='search',`typing closed the panel ${JSON.stringify(s)}`);
+    // 3. Esc closes and returns focus to the lens; the text stays.
+    await page.keyboard.press('Escape');await settle(page);s=await state(page);
+    check(s.expanded==='false' && !s.open && s.focus==='nx-search-trigger',`Esc ${JSON.stringify(s)}`);
+    check(s.value==='rozhovor 1',`text lost after closing: "${s.value}"`);
+    // 4. Keyboard: Tab away and back to the lens opens by focus; Enter keeps it open with focus in the field.
+    await page.keyboard.press('Shift+Tab');await settle(page);
+    s=await state(page);check(!s.open && s.expanded==='false',`focus leaving did not close ${JSON.stringify(s)}`);
+    await page.keyboard.press('Tab');await settle(page);s=await state(page);
+    check(s.focus==='nx-search-trigger' && s.open && s.expanded==='true',`keyboard focus open ${JSON.stringify(s)}`);
+    await page.keyboard.press('Enter');await settle(page);s=await state(page);
+    check(s.open && s.focus==='search' && s.value==='rozhovor 1',`Enter on the lens ${JSON.stringify(s)}`);
+    await page.keyboard.press('Escape');await settle(page);
+    if(!options.touch){
+      // 5. Mouse hover opens; moving onto the field keeps it (SC 1.4.13); leaving closes it.
+      await page.evaluate(()=>document.activeElement?.blur());
+      await page.mouse.move(1,height-2);await settle(page);
+      const box=await lens.boundingBox();
+      await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await settle(page);
+      s=await state(page);check(s.open && s.expanded==='true',`hover open ${JSON.stringify(s)}`);
+      const f=await field.boundingBox();
+      await page.mouse.move(f.x+f.width/2,f.y+f.height/2,{steps:8});await settle(page);
+      s=await state(page);check(s.open && s.onTop,`pointer on the field closed it ${JSON.stringify(s)}`);
+      await page.mouse.move(1,height-2);await settle(page);
+      s=await state(page);check(!s.open && s.expanded==='false',`pointer leaving did not close ${JSON.stringify(s)}`);
+    }
+    // 6. Reopen: the text is still there and the filter still applies.
+    if(options.touch)await lens.tap();else await lens.click();
+    await settle(page);s=await state(page);
+    check(s.open && s.value==='rozhovor 1' && JSON.stringify(s.records)===JSON.stringify(['Syntetický rozhovor 1']),`reopen ${JSON.stringify(s)}`);
+    // Enter in the field opens the first record it left, as before.
+    await field.press('Enter');
+    await page.waitForFunction(()=>location.hash==='#/nexus/rozhovory/100',null,{timeout:5000}).catch(()=>{});
+    check(await page.evaluate(()=>location.hash)==='#/nexus/rozhovory/100','Enter did not open the first record');
+    // Clearing restores every record.
+    if(!(await state(page)).open){if(options.touch)await lens.tap();else await lens.click();await settle(page);}
+    await field.fill('');await settle(page);s=await state(page);
+    check(s.records.length===10,`clearing the search leaves ${s.records.length} records`);
+    await page.keyboard.press('Escape');await settle(page);
+    s=await state(page);
+    check(s.overflow[0]<=s.overflow[1],`horizontal overflow ${s.overflow}`);
+    check(s.searches===1,`input[type=search] count at the end ${s.searches}`);
+    check(!errors.length,'page errors: '+errors.join(' | '));
+    return label;
+  }finally{await ctx.close();}
+}
+(async()=>{
+  if(shots)await fs.mkdir(shots,{recursive:true});
+  const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  const failures=[];
+  const runs=[[1440],[375],[320,{lang:'ar'}],[1440,{lang:'ar'}],[1440,{forced:true}],[375,{touch:true}],[1440,{legacy:true}],[375,{legacy:true}]];
+  try{for(const [w,o] of runs){
+    try{console.log('run '+await run(browser,w,failures,o));}
+    catch(err){failures.push(`${w} ${JSON.stringify(o||{})}: ${err.message.split('\n')[0]}`);}
+  }}
+  finally{await browser.close();}
+  if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} header search checks${mutate?' (mutation '+mutate+')':''}`);process.exitCode=1;}
+  else console.log(`PASS header search: one input[type=search] under the lens (rd-header-search), none in the left box, open by click, hover and keyboard, aria-controls/aria-expanded, pointer on the field keeps it, Esc closes and returns focus, filter and Enter as before, text kept, no overflow; ${runs.length} runs${mutate?' (mutation '+mutate+')':''}, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+})().catch(err=>{console.error(err);process.exitCode=1;});

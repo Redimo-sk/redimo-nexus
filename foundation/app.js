@@ -266,7 +266,7 @@ function workspaceBoxes(){
   // Enter in the record search opens the first record it left in the menu (level 3).
   document.querySelector('#search').addEventListener('keydown',event=>{
     const first=event.key==='Enter' && document.querySelector('#nav a[data-nx-record]');
-    if(first){event.preventDefault();first.click();}
+    if(first){event.preventDefault();searchJump=true;first.click();}
   });
   // The conversation shortcut inside the context box opens the conversation box first.
   document.addEventListener('click',event=>{
@@ -326,6 +326,9 @@ function sidebarCollapse(){
 let boxFocus=null;
 // Set by a click on Prehľad: once its tiles are shown, focus goes to their heading.
 let overviewFocus=false;
+// Set by Enter in the record search (under the header lens): in the one-box layout focus follows the record
+// into the shown box, as it did when the field was in the menu box.
+let searchJump=false;
 function showBox(){
   const chat=Boolean(pane.querySelector('.first-conversation'));
   const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
@@ -337,7 +340,9 @@ function showBox(){
   }
   // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
   const toOverview=overviewFocus;overviewFocus=false;
+  const fromSearch=searchJump;searchJump=false;
   if(!rendered(boxSwitch))return;
+  if(fromSearch && shown!=='nav'){focusBox(shown);return;}
   if(toOverview && shown==='context' && pane.querySelector('.nx-tiles')){focusBox(shown);return;}
   const active=document.activeElement;
   const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !rendered(active);
@@ -802,7 +807,8 @@ function paintMenu(){
     nav.replaceChildren(...parts);
     if(active && !active.isConnected){
       const same=[...nav.querySelectorAll('a[data-nx-level3]')].find(a=>a.dataset.nxLevel3===active.dataset.nxLevel3 && a.dataset.nxRecord===active.dataset.nxRecord);
-      (same || nav.querySelector('a') || document.querySelector('#search')).focus();
+      // The record search lives under the header lens; a list left empty hands focus to a shown control.
+      (same || nav.querySelector('a') || (rendered(sidebarToggle) ? sidebarToggle : document.querySelector('#nx-search-trigger'))).focus();
     }
   }
   for(const link of nav.querySelectorAll('a[data-nx-level3]')){
@@ -876,9 +882,12 @@ async function openWorkspace(){
   connectAgentCard();
   workspaceBoxes();
   menuGroups=buildMenuGroups();paintedKey=null;
-  // The record search filters the records listed in the left box (level 3).
+  // The record search (under the header lens, rd-header-search) filters the records listed in the left box
+  // (level 3); a folded box opens and the one-box layout shows the menu, so the filtered list is visible.
   document.querySelector('#search').oninput=e=>{
     menuQuery=e.target.value.trim().toLocaleLowerCase();
+    if(sidebarCollapsed() && rendered(sidebarToggle))setSidebar(false,true);
+    preferredBox='nav';showBox();
     paintMenu();
   };
   if(devicePair.hasGrant() || sessionStorage.getItem('nx-browser-session')==='1'){
@@ -898,16 +907,9 @@ async function openWorkspace(){
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
     };
   }
-  const search=document.querySelector('#search');
-  const searchTrigger=document.querySelector('#nx-search-trigger');
-  if(searchTrigger){
-    searchTrigger.hidden=false;
-    searchTrigger.onclick=()=>{
-      // The search field is in the left box; a folded box opens for it.
-      if(sidebarCollapsed() && rendered(sidebarToggle))setSidebar(false,true);
-      preferredBox='nav';showBox();search.focus();search.select();
-    };
-  }
+  // The header lens and its search panel are the catalogue's rd-header-search (header-search.js): it opens
+  // the panel on click, mouse hover or keyboard focus, keeps it while pointer or focus stay, closes it on Esc
+  // and returns focus to the lens. The field keeps its text while the panel is closed.
   if(!routing)window.addEventListener('hashchange',()=>{
     if(!location.hash.startsWith('#/'))return;
     const next=resolveRoute(parseRoute(location.hash) || landingRoute());
