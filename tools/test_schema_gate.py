@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
 import maria_owner  # noqa: E402
@@ -21,19 +22,35 @@ class Driver:
     MySQLError = Error
 
 
-FP = ("instance-1", "nexus", "1", "/data/", "register-digest-1")
+IDENTITY = ("instance-1", "nexus", "1", "/data/")
+
+
+def unit(seq, sha="a" * 64):
+    return {"unit_id": "%04d" % seq, "seq": seq, "file_name": "unit-%04d-%s.sql" % (seq, "x" * 40),
+            "sha256": sha, "kind": "expand", "state": "applied"}
+
+
+ROWS = [unit(n) for n in range(1, 30)]   # serialised well over 1024 B
+FP = IDENTITY + (maria_owner.register_digest(ROWS),)
 
 
 class Cursor:
-    """The operation's own connection: answers the identity and register digest query."""
+    """The operation's own connection: answers the identity query and the register rows."""
     def __init__(self, s):
         self.s = s
+        self.last = None
 
     def execute(self, sql, *args):
-        assert sql == maria_owner.SCHEMA_FINGERPRINT, sql
+        assert sql in (maria_owner.SCHEMA_IDENTITY, maria_owner.SCHEMA_REGISTER), sql
+        self.last = sql
 
     def fetchone(self):
-        return dict(zip(("instance", "db", "server", "datadir", "register"), self.s.current))
+        assert self.last == maria_owner.SCHEMA_IDENTITY
+        return dict(zip(("instance", "db", "server", "datadir"), self.s.identity))
+
+    def fetchall(self):
+        assert self.last == maria_owner.SCHEMA_REGISTER
+        return [dict(r) for r in self.s.rows]
 
 
 def store(states):
@@ -44,14 +61,15 @@ def store(states):
     s._schema_at = None
     s._schema_lock = maria_owner.threading.Lock()
     s.sessions = 0
-    s.current = FP
+    s.identity, s.rows = IDENTITY, list(ROWS)
     queue = list(states)
 
     def check():
         item = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(item, Exception):
             raise item
-        return {"state": item, "reasons": [], "fingerprint": s.current if item == "ok" else None}
+        fp = IDENTITY + (maria_owner.register_digest(s.rows),) if s.identity == IDENTITY else s.identity + ("x",)
+        return {"state": item, "reasons": [], "fingerprint": fp if item == "ok" else None}
 
     @contextmanager
     def session():
@@ -107,19 +125,64 @@ class Gate(unittest.TestCase):
         s = store(["ok", "ok"])
         with s.cursor():
             pass
-        for changed in (("instance-2",) + FP[1:], FP[:4] + ("register-digest-2",), FP[:2] + ("2",) + FP[3:]):
-            s.current = changed
+        last = dict(ROWS[-1], sha256="0" * 64)
+        for identity, rows in ((("instance-2",) + IDENTITY[1:], ROWS), (IDENTITY, ROWS[:-1] + [last]),
+                               (IDENTITY[:2] + ("2",) + IDENTITY[3:], ROWS)):
+            s.identity, s.rows = identity, rows
             with self.assertRaises(maria_owner.SchemaNotVerified) as ctx:
                 with s.cursor():
                     raise AssertionError("an operation ran on an unverified database")
             self.assertEqual(ctx.exception.state["state"], "unavailable")
-            self.assertEqual(s.schema_status()["state"], "ok")  # a full check of the new database decides again
-            s.current = FP
-            s._schema["fingerprint"] = FP
-        s.current = (None,) * 5   # register or identity gone: the digest query answers NULL
+            s.identity, s.rows = IDENTITY, list(ROWS)
+            self.assertEqual(s.schema_status()["state"], "ok")  # a full check of the matching database opens again
+        s.rows = []   # register empty or gone: no digest
         with self.assertRaises(maria_owner.SchemaNotVerified):
             with s.cursor():
                 pass
+
+    def test_digest_covers_the_whole_register(self):
+        # R7 V3 zmiešané-1 finding 1: no GROUP_CONCAT (cut by group_concat_max_len); every row and column counts.
+        self.assertGreater(len(repr(ROWS)), 1024)
+        self.assertNotIn("GROUP_CONCAT", (maria_owner.SCHEMA_IDENTITY + maria_owner.SCHEMA_REGISTER).upper())
+        base = maria_owner.register_digest(ROWS)
+        for column in maria_owner.REGISTER_COLUMNS:
+            changed = ROWS[:-1] + [dict(ROWS[-1], **{column: 999 if column == "seq" else "changed"})]
+            self.assertNotEqual(maria_owner.register_digest(changed), base, column)
+        self.assertNotEqual(maria_owner.register_digest(ROWS[:-1]), base)
+        self.assertEqual(maria_owner.register_digest(list(reversed(ROWS))), base)  # order of the read does not count
+        self.assertIsNone(maria_owner.register_digest([]))
+
+    def test_verified_digest_is_the_one_of_the_approved_rows(self):
+        # R7 V3 zmiešané-1 finding 2: the register changes after compare() read it (READ COMMITTED); the stored
+        # fingerprint must still be the one of the approved rows, so the next operation closes.
+        s = object.__new__(maria_owner.OwnerStore)
+        s.driver = Driver
+        approved = [dict(r) for r in ROWS]
+        reads = []
+
+        class Read:
+            def execute(self, sql, *args):
+                self.sql = sql
+                reads.append(sql)
+
+            def fetchone(self):
+                return dict(zip(("instance", "db", "server", "datadir"), IDENTITY))
+
+            def fetchall(self):
+                if reads.count(maria_owner.SCHEMA_REGISTER) == 1:
+                    return [dict(r) for r in approved]
+                return ROWS[:-1] + [dict(ROWS[-1], sha256="0" * 64)]  # a second read would see the new register
+
+        @contextmanager
+        def session():
+            yield Read()
+        s._session = session
+        import nexus_migrate
+        with unittest.mock.patch.object(nexus_migrate, "load_manifest", return_value=({}, None)), \
+                unittest.mock.patch.object(nexus_migrate, "compare", return_value=([], [])):
+            result = maria_owner.OwnerStore.schema_state(s)
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(result["fingerprint"], IDENTITY + (maria_owner.register_digest(approved),))
 
     def test_a_failing_check_closes_with_503_not_500(self):
         # claude-r7-cam B6: an error outside DatabaseUnavailable keeps the store closed.
@@ -211,6 +274,107 @@ class GateHTTP(unittest.TestCase):
             finally:
                 srv.shutdown()
                 t.join(3)
+
+
+class OwnerRoutesHTTP(unittest.TestCase):
+    """A permitted owner request on real loopback HTTP: the store closes on the operation's own connection
+    (thread-primary, R7 V3 zmiešané-1 finding 4) or its schema check fails (B6, oprava-ostatné finding 2)."""
+
+    def serve(self, make_store, routes):
+        import contextlib
+        from http.client import HTTPConnection
+        from http.server import ThreadingHTTPServer
+        import io
+        import json
+        import queue
+        from unittest.mock import Mock, patch
+        import agent_dispatch
+        import lan_tls
+        import nexus
+        import onboarding
+        import risk_consent
+        started = queue.Queue()
+
+        class Server(ThreadingHTTPServer):
+            def serve_forever(self):
+                started.put(self)
+                super().serve_forever(.01)
+
+        class Access:
+            def __init__(self, *_):
+                pass
+
+            def uid(self, key):
+                return 4242 if key == "owner-fixture" else None
+
+            def close(self):
+                pass
+
+        class Consent:
+            def __init__(self, *_):
+                pass
+
+            def snapshot(self, actor):
+                return {"accepted": True}
+
+        answers = {}
+        with patch.object(nexus, "ThreadingHTTPServer", Server), patch.object(nexus, "HTTPServer", Server), \
+                patch.object(nexus, "OwnerStore", lambda *_: make_store()), patch.object(nexus, "OwnerAccess", Access), \
+                patch.object(onboarding, "Onboarding", Mock()), patch.object(risk_consent, "Consent", Consent), \
+                patch.object(risk_consent, "unix_actor", lambda uid: "unix:fixture-owner"), \
+                patch.object(lan_tls, "listener", lambda *a, **k: contextlib.nullcontext()), \
+                patch.object(agent_dispatch, "maintenance", lambda *_: contextlib.nullcontext()), \
+                patch.object(sys, "argv", ["nexus", "--no-browser", "--mariadb-socket", "fixture",
+                                           "--owner-socket", "/nonexistent/fixture-owner.sock"]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            t = __import__("threading").Thread(target=nexus.main, daemon=True)
+            t.start()
+            srv = started.get(timeout=5)
+            try:
+                for route in routes:
+                    c = HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                    c.request("GET", route, headers={"X-Nexus-Key": "owner-fixture"})
+                    r = c.getresponse()
+                    answers[route] = (r.status, json.loads(r.read() or b"null"))
+                    c.close()
+            finally:
+                srv.shutdown()
+                t.join(3)
+        return answers
+
+    def test_thread_primary_names_the_closed_schema(self):
+        import contextlib
+
+        class Store:
+            def schema_status(self):
+                return {"state": "ok", "reasons": []}
+
+            @contextlib.contextmanager
+            def cursor(self):
+                raise AssertionError("no other route in this test")
+                yield
+
+            def thread_primary(self, thread):
+                # cursor() found another database or a changed register on its own connection
+                raise maria_owner.SchemaNotVerified({"state": "unavailable", "reasons": ["changed"]})
+        answers = self.serve(Store, ["/thread-primary?thread=7"])
+        self.assertEqual(answers["/thread-primary?thread=7"],
+                         (503, {"error": "schema_unverified", "state": "unavailable"}))
+
+    def test_a_failing_schema_check_answers_503(self):
+        # B6 over HTTP: the store's own schema check raises outside DatabaseUnavailable; the client gets 503.
+        made = []
+
+        def make():
+            s = store([ValueError("manifest")])
+            made.append(s)
+            return s
+        routes = ["/state", "/thread-primary?thread=7", "/vault/status"]
+        answers = self.serve(make, routes)
+        for route in routes:
+            self.assertEqual(answers[route], (503, {"error": "schema_unverified", "state": "unavailable"}), route)
+        self.assertEqual(made[0].sessions, 0, "a closed store must not open a session")
+        self.assertIn("schema check failed: ValueError", made[0].schema_status()["reasons"][0])
 
 
 if __name__ == "__main__":

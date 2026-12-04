@@ -2,7 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
-from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, require_active_owner
+from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, SchemaNotVerified, require_active_owner
 import vault_health
 from owner_access import OwnerAccess
 from browser_owner import BrowserSessions
@@ -422,6 +422,8 @@ def main():
                 try:return self.respond(200,json.dumps(store.thread_primary(int(match[1]))).encode())
                 except ValueError:return self.respond(400,b"{}")
                 except InactiveOwner:return self.respond(403,b"{}")
+                except SchemaNotVerified as closed:  # the check on the operation's own connection closed the store
+                    return self.respond(503,json.dumps({"error":"schema_unverified","state":closed.state["state"]}).encode("ascii"))
                 except DatabaseUnavailable:return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/manager-thread":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")

@@ -140,38 +140,122 @@ with s.cursor() as cur:
     cur.execute("SELECT 1")
 print(first, "->", s.schema_status()["state"], "open")' "$NEW" "$SB" "$late" 2>&1); rm -f "$late"
 [[ $out = "unavailable closed -> ok open" ]] && ok "service gate: unreachable at the start keeps it closed, the later check opens it" || bad "gate across a late database: $out"
-# R7 V3 (zmiešané-1 finding 1): in the same process, after a successful check and with no full re-check due,
-# a changed or missing register and another database behind the same socket close the next operation at once.
-link=$(mktemp -u /tmp/gate-bound-XXXXXX.sock); ln -s "$SB" "$link"
-coproc GATE { runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -u -c '
-import sys; sys.path.insert(0, sys.argv[1])
+# R7 V3 (zmiešané-1 finding 1, oprava-ostatné finding 1): in one OwnerStore process (coprocess GATE), after a
+# successful check and with no full re-check due, a changed or missing register and another database behind the same
+# socket close the next operation at once. gate_op runs in this shell (not in $(...), where the coprocess descriptors
+# are not guaranteed): it writes a numbered request and accepts only the answer with that number from the process
+# that announced itself, so every step provably went through OwnerStore. The server cuts GROUP_CONCAT at 1024 B
+# meanwhile (zmiešané-1 finding 1): a change of the last unit of a register longer than that must still close.
+gate_op() {
+    local n=$((++gate_ops)) a_n a_pid a_state a_rows
+    if echo "op $n" >&"${GATE[1]}" && read -r -t 30 a_n a_pid a_state a_rows <&"${GATE[0]}" \
+            && [[ $a_n = "$n" && $a_pid = "$gate_pid" && ( $a_state = closed || $a_rows -gt 0 ) ]]; then
+        gate_done=$((gate_done+1)); seq_bound+="${seq_bound:+ }$a_state"
+    else
+        seq_bound+="${seq_bound:+ }none"
+    fi
+}
+gate_run() {  # $1 foundation dir -> $seq_bound, $gate_ops, $gate_done, $gate_proc ("nexus-console <pid>" when verified)
+    local link; link=$(mktemp -u /tmp/gate-bound-XXXXXX.sock); ln -s "$SB" "$link"
+    seq_bound="" gate_ops=0 gate_done=0 gate_pid="" gate_proc=""
+    coproc GATE { runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -u -c '
+import os, sys; sys.path.insert(0, sys.argv[1])
 import maria_owner
 maria_owner.SCHEMA_REFRESH = 3600
 s = maria_owner.OwnerStore(sys.argv[2])
+print("ready", os.getpid(), flush=True)
 for line in sys.stdin:
+    n = line.split()[1]
+    try:
+        with s.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM schema_migration")
+            rows = cur.fetchone()["n"]
+        print(n, os.getpid(), "open", rows, flush=True)
+    except maria_owner.SchemaNotVerified:
+        print(n, os.getpid(), "closed", 0, flush=True)
+    except maria_owner.DatabaseUnavailable:
+        print(n, os.getpid(), "error", 0, flush=True)' "$1" "$link" 2>&1; }
+    local tag pid; read -r -t 30 tag pid <&"${GATE[0]}"
+    # the announced process is the service's Python, run by the service account, below this coprocess
+    if [[ $tag = ready && -d /proc/$pid ]] && [[ $(stat -c %U "/proc/$pid") = nexus-console ]]; then
+        local p=$pid i; for i in 1 2 3 4; do p=$(awk '/^PPid:/{print $2}' "/proc/$p/status"); [[ $p = "$GATE_PID" ]] && { gate_pid=$pid; break; }; done
+    fi
+    mariadb --no-defaults --socket="$SB" -e "SET GLOBAL group_concat_max_len=1024"
+    gate_op
+    mariadb --no-defaults --socket="$SB" nexus -e "CREATE TABLE gate_register_copy AS SELECT * FROM schema_migration;
+      UPDATE schema_migration SET sha256=REPEAT('0',64) WHERE seq=(SELECT MIN(seq) FROM gate_register_copy)"
+    gate_op
+    mariadb --no-defaults --socket="$SB" nexus -e "UPDATE schema_migration m JOIN gate_register_copy c ON c.unit_id=m.unit_id SET m.sha256=c.sha256"
+    gate_op
+    mariadb --no-defaults --socket="$SB" nexus -e "UPDATE schema_migration SET sha256=REPEAT('0',64) WHERE seq=(SELECT MAX(seq) FROM gate_register_copy)"
+    gate_op
+    mariadb --no-defaults --socket="$SB" nexus -e "UPDATE schema_migration m JOIN gate_register_copy c ON c.unit_id=m.unit_id SET m.sha256=c.sha256"
+    gate_op
+    mariadb --no-defaults --socket="$SB" nexus -e "RENAME TABLE schema_migration TO schema_migration_gone"
+    gate_op
+    mariadb --no-defaults --socket="$SB" nexus -e "RENAME TABLE schema_migration_gone TO schema_migration; DROP TABLE gate_register_copy"
+    gate_op
+    ln -sfn "$SA" "$link"   # another database behind the same socket path
+    gate_op
+    ln -sfn "$SB" "$link"
+    gate_op
+    mariadb --no-defaults --socket="$SB" -e "SET GLOBAL group_concat_max_len=DEFAULT"
+    [[ -n $gate_pid ]] && gate_proc="nexus-console $gate_pid"
+    exec {GATE[1]}>&-; wait "$GATE_PID" 2>/dev/null; rm -f "$link"
+}
+glen=$(mariadb --no-defaults --socket="$SB" -N nexus -e "SELECT SUM(LENGTH(CONCAT_WS(':',unit_id,seq,file_name,sha256,kind,state))+1) FROM schema_migration")
+(( glen > 1024 )) && ok "the register serialises to $glen B, over a GROUP_CONCAT limit of 1024 B" || bad "register too short for the cut check: $glen"
+gate_expect="open closed open closed open closed open closed open"
+gate_run "$NEW"
+[[ $seq_bound = "$gate_expect" ]] && ok "service gate: changed first or last unit (GROUP_CONCAT cut at 1024 B), missing register and another database close the next operation at once (no window); the matching database reopens" || bad "gate bound to the database: $seq_bound"
+[[ -n $gate_proc && $gate_done = 9 && $gate_ops = 9 ]] && ok "service gate: all 9 operations went to and came back from one OwnerStore process ($gate_proc)" || bad "gate steps through OwnerStore: done=$gate_done/$gate_ops proc='$gate_proc'"
+# Mutation: a store that does not close once open must fail the same sequence (the check is not vacuous).
+pkg "$NEW" "$W/gate-mutant"
+sed -i 's/            if current is None or current != verified:/            if current is None:/' "$W/gate-mutant/maria_owner.py"
+if grep -q '            if current is None:$' "$W/gate-mutant/maria_owner.py"; then
+    gate_run "$W/gate-mutant"
+    [[ $seq_bound != "$gate_expect" && $gate_done -ge 1 ]] && ok "service gate mutation: a store that stays open after a change fails the sequence ($seq_bound)" || bad "gate mutation not detected: $seq_bound"
+else
+    bad "gate mutation could not be applied"
+fi
+# R7 V3 (zmiešané-1 finding 2): the register changes between the rows compare() approves and the digest of the
+# check, in a session with READ COMMITTED. The check must not store the digest of the other register as verified.
+coproc RC { runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -u -c '
+import os, sys; sys.path.insert(0, sys.argv[1])
+import pymysql, maria_owner
+maria_owner.SCHEMA_REFRESH = 3600
+connect = pymysql.connect
+def read_committed(*a, **k):
+    c = connect(*a, **k)
+    with c.cursor() as cur:
+        cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    return c
+pymysql.connect = read_committed
+fingerprint, paused = maria_owner.schema_fingerprint, []
+def between(cur, *rows):
+    if not paused:  # first call: inside the full check, after its read of the register
+        paused.append(1)
+        cur.execute("SELECT @@session.tx_isolation AS i")
+        print("pause", cur.fetchone()["i"], flush=True)
+        sys.stdin.readline()
+    return fingerprint(cur, *rows)
+maria_owner.schema_fingerprint = between
+s = maria_owner.OwnerStore(sys.argv[2])
+for line in iter(sys.stdin.readline, ""):
     try:
         with s.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n FROM schema_migration")
         print("open", flush=True)
     except maria_owner.SchemaNotVerified:
-        print("closed", flush=True)' "$NEW" "$link" 2>&1; }
-gate_op() { echo op >&"${GATE[1]}"; read -r -t 30 answer <&"${GATE[0]}"; echo "${answer:-none}"; }
-seq_bound=$(gate_op)
+        print("closed", flush=True)' "$NEW" "$SB" 2>&1; }
+echo op >&"${RC[1]}"; read -r -t 30 p_tag p_iso <&"${RC[0]}"
 mariadb --no-defaults --socket="$SB" nexus -e "CREATE TABLE gate_register_copy AS SELECT * FROM schema_migration;
-  UPDATE schema_migration SET sha256=REPEAT('0',64) WHERE seq=(SELECT MIN(seq) FROM gate_register_copy)"
-seq_bound+=" $(gate_op)"
-mariadb --no-defaults --socket="$SB" nexus -e "UPDATE schema_migration m JOIN gate_register_copy c ON c.unit_id=m.unit_id SET m.sha256=c.sha256"
-seq_bound+=" $(gate_op)"
-mariadb --no-defaults --socket="$SB" nexus -e "RENAME TABLE schema_migration TO schema_migration_gone"
-seq_bound+=" $(gate_op)"
-mariadb --no-defaults --socket="$SB" nexus -e "RENAME TABLE schema_migration_gone TO schema_migration; DROP TABLE gate_register_copy"
-seq_bound+=" $(gate_op)"
-ln -sfn "$SA" "$link"   # another database behind the same socket path
-seq_bound+=" $(gate_op)"
-ln -sfn "$SB" "$link"
-seq_bound+=" $(gate_op)"
-exec {GATE[1]}>&-; wait "$GATE_PID" 2>/dev/null; rm -f "$link"
-[[ $seq_bound = "open closed open closed open closed open" ]] && ok "service gate: changed register, missing register and another database close the next operation at once (no window); the matching database reopens" || bad "gate bound to the database: $seq_bound"
+  UPDATE schema_migration SET sha256=REPEAT('0',64) WHERE seq=(SELECT MAX(seq) FROM gate_register_copy)"
+echo go >&"${RC[1]}"; read -r -t 30 rc_first <&"${RC[0]}"
+mariadb --no-defaults --socket="$SB" nexus -e "UPDATE schema_migration m JOIN gate_register_copy c ON c.unit_id=m.unit_id SET m.sha256=c.sha256; DROP TABLE gate_register_copy"
+echo op >&"${RC[1]}"; read -r -t 30 rc_second <&"${RC[0]}"
+exec {RC[1]}>&-; wait "$RC_PID" 2>/dev/null
+[[ "$p_tag $p_iso" = "pause READ-COMMITTED" && "$rc_first $rc_second" = "closed open" ]] && ok "service gate: a register changed between the approved read and the digest (READ COMMITTED) is not stored as verified; the unchanged register opens again" || bad "gate across a register change during the check: '$p_tag $p_iso' -> ${rc_first:-none} ${rc_second:-none}"
 owner_state "$NEW" "$SB" && ok "previous release reads the owner state over the newer schema" || bad "previous release over newer schema"
 owner_state "$OLD" "$SB" && ok "release before the runner reads the owner state over the newer schema" || bad "oldest release over newer schema"
 
