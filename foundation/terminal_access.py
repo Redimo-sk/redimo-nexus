@@ -49,7 +49,8 @@ def owner_name(uid):
         name=pwd.getpwuid(uid).pw_name
     except KeyError:
         return None
-    return name if re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}",name) else None
+    # Ubuntu (useradd/adduser) accepts up to 32 characters.
+    return name if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",name) else None
 
 def no_password_step(name):
     """True only when the node step "terminal without the Ubuntu password" covers exactly this owner
@@ -162,6 +163,8 @@ class Window:
         self.program_claim=threading.Lock()
         self.id=secrets.token_hex(8)
         self.proof=sha(proof)
+        # Set only after every entry check passed; consuming the ticket alone never approves the window.
+        self.entered=False
         self.enter_until=now+60
         self.stream=None
         self.stopped=threading.Event()
@@ -180,6 +183,11 @@ class Lease:
         self.pam_name="__Host-nxpam-"+suffix
         self.cookie=None
         self.pam=None
+        # Form-free sign-in of concurrent windows of one session shares a single Cockpit login.
+        self.sign_lock=threading.Lock()
+        self.pam_value=None
+        # Cockpit conversation ids issued to this lease (window id -> ids); X-Conversation only for these.
+        self.conversations={}
         self.windows={}
         self.logout=threading.Event()
 
@@ -191,9 +199,12 @@ class Terminal:
         self.leases={}
         self.seed=secrets.token_bytes(32)
 
-    def discard(self, owner, ident=None):
+    def discard(self, owner, ident=None, uid=None):
         with self.lock:
             lease=self.leases.get(owner)
+            if not lease and ident is None and type(uid) is int:
+                # The logging-out session has no lease of its own: still end every grant of its Unix owner.
+                lease=next((e for e in self.leases.values() if e.uid==uid),None)
             if not lease:
                 return
             if ident is not None:
@@ -254,20 +265,25 @@ class Terminal:
             if not entry:
                 return None
             lease,w=entry
-            w.proof=None
             if (not isinstance(presented,str) or not hmac.compare_digest(session_proof(lease.owner,proof).encode("ascii"),presented.encode("ascii"))
-                    or w.source!=source):
-                # Presented by another session, without the session proof, or from another
-                # client address: the ticket and its window are void.
+                    or w.source!=source or time.monotonic()>=w.enter_until):
+                # Presented by another session, without the session proof, from another client
+                # address or too late: the ticket and its window are void.
                 self.discard(lease.owner,w.id)
                 return None
+        # All checks first (the session check may block); the window stays unapproved meanwhile.
         if not self.validate(lease):
             return None
         with self.lock:
             if (self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w
-                    or time.monotonic()>=w.enter_until):
+                    or w.proof!=match):
+                return None                       # consumed or closed concurrently
+            if time.monotonic()>=w.enter_until:
                 self.discard(lease.owner,w.id)
                 return None
+            # Atomic: consume the ticket and approve the window in one step.
+            w.proof=None
+            w.entered=True
             token=base64.urlsafe_b64encode(hmac.digest(self.seed,lease.owner+lease.salt,"sha256")).decode().rstrip("=")
             lease.cookie=sha(token)
             return token,w.id,lease
@@ -401,7 +417,7 @@ class Terminal:
         if route:
             with self.lock:
                 w=lease.windows.get(route[1])
-                if not w or w.proof or w.source!=h.client_address[0]:
+                if not w or not w.entered or w.source!=h.client_address[0]:
                     return h.respond(403,b"{}")
             path=PREFIX+route[2]
         if path==LOGIN:
@@ -474,6 +490,14 @@ class Terminal:
                 return h.respond(403,b"{}")
             if not colon or user!=owner_name(lease.uid):
                 return h.respond(403,b"{}")
+        elif auth.startswith("X-Conversation "):
+            # Continue only a PAM conversation Cockpit started for this window of this lease, in
+            # reply to the bound account's Basic sign-in (Cockpit looks it up by id alone).
+            ident=auth.split(" ",2)[1] if auth.count(" ")>=1 else ""
+            with self.lock:
+                known=w is not None and ident in lease.conversations.get(w.id,())
+            if not known:
+                return h.respond(403,b"{}")
         headers={"Host":"localhost","Origin":"http://localhost","X-Superuser":"none"}
         if auth:
             headers["Authorization"]=auth
@@ -506,10 +530,17 @@ class Terminal:
                         return h.respond(403,b"{}")
                     if issued and response.status==200:
                         lease.pam=sha(issued)
+                        lease.pam_value=issued
+                    challenge=response.headers.get("WWW-Authenticate","")
+                    if response.status==200:
+                        lease.conversations.pop(w.id,None)
+                    elif challenge.lower().startswith("x-conversation ") and auth and challenge.count(" ")>=1:
+                        issued_ids=lease.conversations.setdefault(w.id,set())
+                        if len(issued_ids)<8:
+                            issued_ids.add(challenge.split(" ",2)[1])
                 h.send_response(response.status)
                 if issued and response.status==200:
                     h.send_header("Set-Cookie",f"{lease.pam_name}={issued}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned")
-                challenge=response.headers.get("WWW-Authenticate","")
                 if challenge.lower().startswith("x-conversation "):
                     h.send_header("WWW-Authenticate",challenge)
                 h.send_header("Cache-Control","no-store")
@@ -522,10 +553,24 @@ class Terminal:
             return h.respond(502,b"{}")
 
     def sign_in(self,lease,w):
-        """Sign the bound owner in without the Cockpit form, only for an entered window ticket."""
+        """Sign the bound owner in without the Cockpit form, only for an entered window ticket.
+
+        Serialized per lease: concurrent windows of one session share one Cockpit login, so a later
+        sign-in never invalidates the cookie an earlier window already received."""
         name=owner_name(lease.uid)
-        if not name or w is None or w.proof or not no_password_step(name):
+        if not name or w is None or not w.entered or not no_password_step(name):
             return None
+        with lease.sign_lock:
+            with self.lock:
+                current=lease.pam_value if lease.pam_value and lease.pam==sha(lease.pam_value) else None
+            try:
+                if current and pam_is_active(current):
+                    return current if self.validate(lease) else None
+            except OSError:
+                return None
+            return self.sign_in_once(lease,w,name)
+
+    def sign_in_once(self,lease,w,name):
         headers={"Host":"localhost","Origin":"http://localhost","X-Superuser":"none",
                  "Authorization":"Basic "+base64.b64encode((name+":").encode("ascii")).decode("ascii")}
         try:
@@ -552,6 +597,7 @@ class Terminal:
             if self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w:
                 return None
             lease.pam=sha(issued)
+            lease.pam_value=issued
         return issued
 
     def websocket(self,h,lease,w,pam,origin):

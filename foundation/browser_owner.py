@@ -239,8 +239,11 @@ class BrowserSessions:
             return None
         return self.uid_for_digest(digest(token), revoke=revoke)
 
-    def uid_for_digest(self, key, *, revoke=False):
-        """Internal lease check; no secondary component needs the browser bearer."""
+    def uid_for_digest(self, key, *, revoke=False, require_device=False):
+        """Internal lease check; no secondary component needs the browser bearer.
+
+        require_device: only a session issued with a device binding counts (the terminal);
+        a session without one (console pairing code, instance=None) is refused."""
         with self.lock:
             entry = self.sessions.get(key)
             if entry is None:
@@ -257,6 +260,8 @@ class BrowserSessions:
                 self.remembered.forget(entry[1],instance[1])
                 return entry[1]
         if bootstrap and (not self.setup_allowed or not self.setup_allowed(entry[1],instance)):
+            return None
+        if require_device and not instance:
             return None
         if isinstance(instance,tuple):
             if not self.remembered or not self.remembered.valid(entry[1],instance):

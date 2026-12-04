@@ -210,7 +210,8 @@ def main():
     browser_sessions = BrowserSessions(installed_owner,device_binding)
     def terminal_authorized(session_digest):
         try:
-            uid=browser_sessions.uid_for_digest(session_digest)
+            # The terminal accepts only device-bound sessions (every other path is refused).
+            uid=browser_sessions.uid_for_digest(session_digest,require_device=True)
             if not store or uid is None:
                 return False
             with store.cursor() as cur:
@@ -322,7 +323,7 @@ def main():
                     bearer=self.headers.get("X-Nexus-Key","")
                     revoked = browser_sessions.uid(bearer, revoke=True)
                     if revoked is not None:
-                        terminal.discard(terminal_access.sha(bearer))
+                        terminal.discard(terminal_access.sha(bearer),uid=revoked)
                     self.respond(200 if revoked is not None else 403, b"{}")
                 else:
                     self.respond(404, b"{}")
