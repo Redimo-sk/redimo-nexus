@@ -15,6 +15,7 @@ Optional: NEXUS_SCOPE_CLIENT names a copy of the launcher client claude_manager_
 test then drives that client against this server as the manager.
 """
 import base64
+import hashlib
 import json
 import os
 import queue
@@ -39,7 +40,10 @@ from task_book import grant_statements  # noqa: E402
 prefix, socket = sys.argv[1:3]
 SERVER = str(ROOT / "foundation/nexus_mcp.py")
 CONFIG = str(ROOT / "foundation/manager_mcp_config.py")
-METHOD = "claude-code"
+METHOD = "claude_manager_terminal"
+# The account pin the official launcher observes for the signed-in Claude account (synthetic).
+PIN = hashlib.sha256(b"synthetic terminal account").hexdigest()
+OTHER_PIN = hashlib.sha256(b"synthetic other account").hexdigest()
 checks = []
 
 
@@ -177,6 +181,9 @@ for login, provider in MANAGERS.items():
        + ";".join(nexus_mcp.manager_grant_statements(login)))
     db(f"INSERT INTO task_agent_binding(login_name,agent_id,wake_channel,valid_from) VALUES('{login}',{aid},NULL,UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE)")
     db(f"INSERT INTO l0_decision_voter VALUES('{login}',{aid})")
+    # Unit 0050: the launch takes a confirmed terminal account; the administrator grants the two routines.
+    db(f"GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope TO '{login}'@'localhost';"
+       f"GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_confirm TO '{login}'@'localhost'")
 # The Codex manager works through its own path in this test: the task book and L0 procedures.
 db(";".join(grant_statements("backup")) + ";GRANT nexus_l0_manager TO 'backup'@'localhost';"
    "SET DEFAULT ROLE nexus_l0_manager FOR 'backup'@'localhost'")
@@ -185,14 +192,16 @@ for key, family in (("agent-worker", "openai"), ("agent-claude-worker", "anthrop
        f"VALUES('{key}','Synthetic {key}','worker','{family}','D2','active','test','test')")
     agent_id[key], agent_key[key] = int(db(f"SELECT id FROM agent WHERE agent_key='{key}'")), key
 db("CREATE USER IF NOT EXISTS 'man'@'localhost' IDENTIFIED VIA unix_socket;" + ";".join(grant_statements("man"))
-   + f";GRANT EXECUTE ON PROCEDURE nexus.mcp_claude_launch_scope TO 'man'@'localhost'")
+   + f";GRANT EXECUTE ON PROCEDURE nexus.mcp_claude_launch_scope TO 'man'@'localhost'"
+   + f";GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope TO 'man'@'localhost'")
 db(f"INSERT INTO task_agent_binding(login_name,agent_id,wake_channel,valid_from) VALUES('man',{agent_id['agent-worker']},NULL,"
    "UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE)")
 agent_key["man"], agent_id["man"] = "agent-worker", agent_id["agent-worker"]
 db("CREATE USER IF NOT EXISTS 'irc'@'localhost' IDENTIFIED VIA unix_socket")
 # A login that does not authenticate through unix_socket, with the same grants and a binding to the
 # Claude manager agent: never a launch scope.
-db("CREATE USER IF NOT EXISTS 'list'@'localhost';" + ";".join(nexus_mcp.manager_grant_statements("list")))
+db("CREATE USER IF NOT EXISTS 'list'@'localhost';" + ";".join(nexus_mcp.manager_grant_statements("list"))
+   + ";GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope TO 'list'@'localhost'")
 
 # Project and its thread (owner procedure).
 db("CALL owner_create_project(UUID(),'Synthetic project')", "nobody")
@@ -226,6 +235,8 @@ def claude_generation():
                             " COMMIT", "nobody"))
     live["cid"] = cid
     membership(True, cid)
+    db(f"INSERT INTO mcp_terminal_account VALUES('{cid}','www-data',NULL,task_now()+INTERVAL 1 DAY)")
+    assert call("www-data", "mcp_terminal_confirm", cid, PIN) == "1"
 
 
 def reset_epoch():
@@ -269,9 +280,9 @@ assert db(f"SELECT COUNT(*) FROM owner_manager_thread_live WHERE connection_id='
 n = 0
 
 
-def launch(login="www-data"):
+def launch(login="www-data", pin=PIN):
     lease = str(uuid.uuid4())
-    out = call(login, "mcp_claude_launch_scope", lease)
+    out = call(login, "mcp_terminal_launch_scope", lease, pin)
     if not out:
         return None
     protocol, thr, generation, epoch = out.split("\t")
@@ -337,33 +348,38 @@ assert row == f"www-data:{agent_id['www-data']}:{live['cid']}:{live['thread']}:1
 types = subprocess.run(["runuser", "-u", "www-data", "--", sys.executable, "-I", "-B", "-c",
                         "import pymysql,sys,uuid\n"
                         "c=pymysql.connect(unix_socket=sys.argv[1],user='www-data',database='nexus',autocommit=True)\n"
-                        "cur=c.cursor();cur.execute('CALL mcp_claude_launch_scope(%s)',(str(uuid.uuid4()),))\n"
-                        "print([type(v).__name__ for v in cur.fetchall()[0]])", socket],
+                        "cur=c.cursor();cur.execute('CALL mcp_terminal_launch_scope(%s,%s)',(str(uuid.uuid4()),sys.argv[2]))\n"
+                        "print([type(v).__name__ for v in cur.fetchall()[0]])", socket, PIN],
                        capture_output=True, text=True)
 assert types.stdout.strip() == "['int', 'int', 'str', 'int']", types
 note("launch: the bound Claude manager over unix_socket gets one row (protocol 1, thread %d, generation UUID, epoch 1) "
      "with integer/integer/string/integer types; the lease row binds login, agent, seat, generation, thread and epoch, "
      "state issued, attach window 120 s" % live["thread"])
 for bad in ("not-a-uuid", "", str(uuid.uuid4()).upper(), scope["lease"]):
-    assert call("www-data", "mcp_claude_launch_scope", bad) == "", bad
-assert call("man", "mcp_claude_launch_scope", str(uuid.uuid4())) == ""          # bound worker of another provider
-assert "ERROR 1044" in db_error(f"CALL mcp_claude_launch_scope('{uuid.uuid4()}')", "irc")   # no right on the database
-assert call("backup", "mcp_claude_launch_scope", str(uuid.uuid4())) == ""       # the Codex manager: not a Claude seat
+    assert call("www-data", "mcp_terminal_launch_scope", bad, PIN) == "", bad
+for pin in (OTHER_PIN, PIN.upper(), "", "0" * 63):
+    assert call("www-data", "mcp_terminal_launch_scope", str(uuid.uuid4()), pin) == "", pin   # not the confirmed account
+# Unit 0050 keeps the old ABI without the account pin, and it issues no lease.
+assert call("www-data", "mcp_claude_launch_scope", str(uuid.uuid4())) == ""
+assert call("man", "mcp_terminal_launch_scope", str(uuid.uuid4()), PIN) == ""   # bound worker of another provider
+assert "ERROR 1044" in db_error(f"CALL mcp_terminal_launch_scope('{uuid.uuid4()}','{PIN}')", "irc")   # no right on the database
+assert call("backup", "mcp_terminal_launch_scope", str(uuid.uuid4()), PIN) == ""   # the Codex manager: not a Claude seat
 db(f"INSERT INTO task_agent_binding(login_name,agent_id,wake_channel,valid_from) VALUES('list',{agent_id['www-data']},NULL,"
    "UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE)")
 list_out = subprocess.run([prefix + "/bin/mariadb", "--no-defaults", "--protocol=socket", "--socket=" + socket, "--user=list",
-                           "-N", "-e", f"CALL nexus.mcp_claude_launch_scope('{uuid.uuid4()}')"], capture_output=True, text=True)
+                           "-N", "-e", f"CALL nexus.mcp_terminal_launch_scope('{uuid.uuid4()}','{PIN}')"], capture_output=True, text=True)
 assert list_out.returncode == 0 and list_out.stdout.strip() == "", list_out
 db("DELETE FROM task_agent_binding WHERE login_name='list'")
 db("UPDATE task_agent_binding SET valid_to=UTC_TIMESTAMP(6) WHERE login_name='www-data'")
-assert call("www-data", "mcp_claude_launch_scope", str(uuid.uuid4())) == ""
+assert call("www-data", "mcp_terminal_launch_scope", str(uuid.uuid4()), PIN) == ""
 db("UPDATE task_agent_binding SET valid_to=NULL WHERE login_name='www-data'")
-note("launch: no row for an invalid or reused lease value, for a bound worker, for the Codex manager, for a login "
+note("launch: no row for an invalid or reused lease value, for a pin that is not the confirmed account, for the old "
+     "pin-less ABI, for a bound worker, for the Codex manager, for a login "
      "bound to the Claude manager that does not authenticate through unix_socket, or without a binding; an account "
      "without grants cannot even open the database (1044)")
-db("REVOKE EXECUTE ON PROCEDURE nexus.mcp_claude_launch_scope FROM 'www-data'@'localhost'")
-assert db_denied(f"CALL mcp_claude_launch_scope('{uuid.uuid4()}')", "www-data")
-db("GRANT EXECUTE ON PROCEDURE nexus.mcp_claude_launch_scope TO 'www-data'@'localhost'")
+db("REVOKE EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope FROM 'www-data'@'localhost'")
+assert db_denied(f"CALL mcp_terminal_launch_scope('{uuid.uuid4()}','{PIN}')", "www-data")
+db("GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope TO 'www-data'@'localhost'")
 assert launch() is not None
 note("launch: a revoked EXECUTE grant -> 1370 and nothing; granted again -> one row")
 # Ambiguity: a second live manager thread of the same generation (administrator fixture).
@@ -745,7 +761,9 @@ rid = str(uuid.uuid4())
 db(f"CALL owner_post_files({thread},'{rid}','{body}',JSON_ARRAY())", "nobody")
 msg = int(db(f"SELECT id FROM owner_message WHERE request_id='{rid}'"))
 db(f"INSERT INTO owner_message_recipient SELECT {msg},id FROM provider WHERE provider_key='claude'")
-created = db(f"CALL owner_task_create('{rid}',{thread},{msg},NULL,'{agent_key['www-data']}',0,1)", "nobody")
+# Unit 0033 no longer copies the message into an automatic title; an explicit owner title carries the
+# marker, so the checks below still prove that no MCP path returns it.
+created = db(f"CALL owner_task_create('{rid}',{thread},{msg},'Synthetic owner title {marker}','{agent_key['www-data']}',0,1)", "nobody")
 chat_task = int(created.split("\t")[0])
 assert db(f"SELECT INSTR(title,'{marker}')>0 FROM task WHERE id={chat_task}") == "1"
 # A valid reviewed export for the same message exists (administrator fixture); it must not be used.
@@ -817,7 +835,8 @@ bodies = {line.split("\t")[0]: base64.b64decode(line.split("\t")[1]).decode() fo
 bodies["mcp_event_head"] = db("SELECT REPLACE(VIEW_DEFINITION,CHAR(10),' ') FROM information_schema.VIEWS WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='mcp_event_head'")
 assert set(bodies) >= {"mcp_identity", "mcp_task_inbox", "mcp_task_read", "mcp_next_event", "mcp_presence_beat",
                        "mcp_manager_assign", "mcp_agents_available", "mcp_event_head", "task_core_agent_presence",
-                       "mcp_claude_launch_scope", "mcp_lease_check", "mcp_lease_attach", "mcp_text_visible",
+                       "mcp_claude_launch_scope", "mcp_terminal_launch_scope", "mcp_issue_launch_scope",
+                       "mcp_lease_check", "mcp_lease_attach", "mcp_text_visible",
                        "mcp_task_create", "mcp_wait_head"}, sorted(bodies)
 for name, text in bodies.items():
     low = text.lower()
