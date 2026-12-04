@@ -54,8 +54,24 @@
   const themes = new Set(['light', 'dark', 'high-contrast']);
   let theme, surfaceFilter, titleNode, fallback = '', sent = '';
   let awaitingInput = false;
+  // Keep the terminal mounted and laid out while the owner types a tab name.
+  // Cockpit can call textarea.focus() independently after a component update.
+  let nameEditing=false, restoreFocusability=false;
+  window.addEventListener('message',event=>{
+    if(event.source!==parent || event.origin!==parentOrigin ||
+       event.data?.type!=='nexus-terminal-name-editing' || typeof event.data.active!=='boolean')return;
+    if(nameEditing===event.data.active)return;
+    nameEditing=event.data.active;
+    if(nameEditing){
+      restoreFocusability=!root.inert;
+      root.inert=true;
+      awaitingInput=false;
+    }else if(restoreFocusability){
+      root.inert=false;
+    }
+  });
   function focusInput() {
-    if (!document.hasFocus()) return;
+    if (nameEditing || !document.hasFocus()) return;
     if (!isTerminal && document.activeElement?.matches('input, button, select')) return;
     const input = isTerminal ? document.querySelector('.xterm-helper-textarea') :
       document.querySelector('#login-user-input:not([disabled]), #login-password-input:not([disabled])');

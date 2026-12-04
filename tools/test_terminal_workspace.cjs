@@ -6,6 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../foundation/first-chat.js'),'utf8');
 const owner='https://owner.test',term=owner+':8444';
+const appearance=fs.readFileSync(path.join(__dirname,'../foundation/terminal-appearance.js'),'utf8');
 const boot=`const pane=document.querySelector('main'),db={mode:'owner-mariadb',item:[{id:1,kind:'chat'}]},token='synthetic';
 function add(p,t,s){const e=document.createElement(t);if(s)e.textContent=s;p.append(e);return e}
 function button(p,s,f){const b=add(p,'button',s);b.onclick=f;return b}
@@ -22,7 +23,7 @@ window.endTransport=endOwnerTerminal;`;
   await ctx.route('**/*',async r=>{
     const url=new URL(r.request().url()),body=r.request().postDataJSON?.bind(r.request());
     const json=(obj,status=200)=>r.fulfill({status,json:obj});
-    if(url.origin===term)return r.fulfill({contentType:'text/html',body:'<p>Personal terminal fixture</p>'});
+    if(url.origin===term)return r.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><html id="system-terminal-page"><meta name="nexus-parent-origin" content="${owner}"><textarea class="xterm-helper-textarea" aria-label="Synthetic terminal input"></textarea><script>${appearance}</script>`});
     assert.equal(url.origin,owner);
     if(url.pathname==='/terminal/status')return json({available:true,origin:term,purposes:['claude_manager'],...(ws?{workspace:ws}:{})});
     if(url.pathname==='/terminal/open'){
@@ -44,8 +45,8 @@ window.endTransport=endOwnerTerminal;`;
       else throw Error('unexpected action');
       ws.revision++;return json({workspace:ws});
     }
-    if(url.pathname==='/drawer.js')return r.fulfill({contentType:'text/javascript',body:boot});
-    return r.fulfill({contentType:'text/html',body:'<div class="nx-scroll"><main data-item-id="1"><div class="first-conversation"></div></main></div><script src="/drawer.js"></script>'});
+    if(url.pathname==='/drawer.js')return r.fulfill({contentType:'text/javascript; charset=utf-8',body:boot});
+    return r.fulfill({contentType:'text/html; charset=utf-8',body:'<div class="nx-scroll"><main data-item-id="1"><div class="first-conversation"></div></main></div><script src="/drawer.js"></script>'});
   });
   const a=await ctx.newPage();await a.goto(owner);
   const wait=async(f)=>{for(let i=0;i<100;i++){if(await f())return;await new Promise(r=>setTimeout(r,40));}throw Error('timed out: '+f)};
@@ -54,8 +55,41 @@ window.endTransport=endOwnerTerminal;`;
   await trigger(a).click();await wait(()=>ws.visible);
   await a.evaluate(()=>window.manager());await wait(()=>opens.length===2);
   const second=ws.active,first=ws.windows[0].id;
-  await tabs(a).last().press('F2');const input=a.locator('.nx-terminal-name');
-  await input.fill('My manager');await input.press('Enter');await wait(()=>ws.windows[1].title==='My manager');
+  const manager=tabs(a).last(),input=a.locator('.nx-terminal-name');
+  const terminalFrame=a.locator('.nx-terminal-view:not([data-closed]) iframe');
+  const handle=await terminalFrame.elementHandle();
+  const terminalInput=terminalFrame.contentFrame().locator('textarea');
+  const bounds=await terminalFrame.boundingBox();
+  const opensBeforeEdit=opens.length,closesBeforeEdit=closes.length;
+  const beforeEdit=mutations.length;
+  async function repaintAndType(value){
+    await input.waitFor();
+    await terminalInput.evaluate(el=>new Promise(resolve=>setTimeout(()=>{
+      el.focus({preventScroll:true});resolve();
+    },12)));
+    assert.equal(await input.count(),1,'A child repaint closed the tab name editor');
+    assert.ok(await input.evaluate(el=>el===document.activeElement));
+    await a.keyboard.type(value);
+    assert.equal(await input.inputValue(),value);
+    assert.equal(await terminalInput.inputValue(),'');
+    assert.deepEqual(await terminalFrame.boundingBox(),bounds);
+    assert.ok(await handle.evaluate(f=>f.isConnected));
+  }
+  await manager.press('F2');await repaintAndType('Discard me');
+  await a.keyboard.press('Escape');
+  assert.equal(mutations.length,beforeEdit);
+  assert.ok(await manager.evaluate(el=>el===document.activeElement));
+  await a.locator('.nx-terminal-toolbar button').filter({hasText:'\u270e'}).click();
+  await repaintAndType('My manager');await a.keyboard.press('Enter');
+  await wait(()=>ws.windows[1].title==='My manager');
+  assert.equal(mutations.slice(beforeEdit).filter(x=>x.action==='rename').length,1);
+  await manager.press('F2');await a.keyboard.press('Tab');
+  await wait(async()=>await input.count()===0);
+  assert.ok(await a.locator('.nx-terminal-toolbar').evaluate(el=>el.contains(document.activeElement)));
+  assert.equal(opens.length,opensBeforeEdit);assert.equal(closes.length,closesBeforeEdit);
+  await terminalInput.evaluate(el=>el.focus());
+  await a.keyboard.type('terminal still receives keys');
+  assert.equal(await terminalInput.inputValue(),'terminal still receives keys');
   await a.reload();await wait(()=>opens.length===3);
   assert.deepEqual(opens.at(-1),{workspace:second});assert.equal(await tabs(a).count(),2);
   assert.equal(await tabs(a).last().getAttribute('aria-selected'),'true');
@@ -80,6 +114,7 @@ window.endTransport=endOwnerTerminal;`;
   assert.equal(ws.windows.length,0);
   ws=null;await a.reload();await wait(()=>Object.keys(opens.at(-1)).length===0);
   assert.equal(await tabs(a).count(),1);await ctx.close();
+  console.log('PASS F2, pencil, delayed cross-origin textarea focus, typing, Escape, Enter, Tab and unchanged terminal transport.');
   console.log('PASS cold start, stable ids, visible/hidden reload, Claude title, lazy transport, separate browser tab, CAS conflict, explicit closure and legacy.');
  }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

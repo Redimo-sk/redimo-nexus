@@ -489,9 +489,14 @@ function createOwnerTerminal(session){
     }
     if(selected && windows.includes(selected))revealTab(selected.tab);
   }
+  function sendNameEditing(window,active){
+    if(window.frame && window.origin)window.frame.contentWindow?.postMessage(
+      {type:'nexus-terminal-name-editing',active},window.origin);
+  }
   function finishName(save){
     if(!editing)return;
     const {w,input}=editing;editing=null;
+    for(const entry of windows)sendNameEditing(entry,false);
     const title=safeTitle(input.value);
     if(save && workspace && title!==w.manual)enqueue(()=>change({action:'rename',id:w.stableId,title}));
     else if(save)w.manual=title;
@@ -504,12 +509,22 @@ function createOwnerTerminal(session){
     input.enterKeyHint='done';input.className='nx-terminal-name';input.setAttribute('aria-label','Premenovať okno terminálu');
     input.value=w.manual || w.osTitle || '';
     w.tab.before(input);w.tab.hidden=true;editing={w,input};
+    for(const entry of windows)sendNameEditing(entry,true);
     input.onkeydown=e=>{
       if(e.key==='Enter'||e.key==='Escape'){
         e.preventDefault();e.stopPropagation();finishName(e.key==='Enter');w.tab.focus();
       }
     };
-    input.onblur=()=>{if(editing?.input===input)finishName(true);};
+    input.onblur=event=>{
+      if(editing?.input!==input)return;
+      if(event.relatedTarget && !windows.some(entry=>entry.frame===event.relatedTarget)){finishName(true);return;}
+      // A child frame moving focus across origins reports no relatedTarget.
+      setTimeout(()=>{
+        if(editing?.input!==input || !document.hasFocus())return;
+        if(windows.some(entry=>entry.frame===document.activeElement))input.focus({preventScroll:true});
+        else if(document.activeElement!==input)finishName(true);
+      },0);
+    };
     input.focus({preventScroll:true});input.select();revealTab(input);
   }
   window.addEventListener('message',event=>{
@@ -674,6 +689,7 @@ function createOwnerTerminal(session){
       window.origin=terminal.origin;window.frame=frame;
       frame.addEventListener('load',()=>{
         sendTheme(window);
+        if(editing)sendNameEditing(window,true);
         if(selected===window && !panel.hidden &&
             (document.activeElement===frame || (window.focusWhenReady && document.activeElement===window.tab)))enterWindow(window);
         window.focusWhenReady=false;
