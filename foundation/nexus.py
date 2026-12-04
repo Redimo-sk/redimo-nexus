@@ -648,8 +648,9 @@ def main():
                         return self.respond(502,b'{"error":"provider_unavailable"}')
                     return self.respond(200,json.dumps(result).encode())
                 # While messages to AI managers are off, the message field has no route: nothing is written, 404.
-                if self.path=="/change" and payload.get("action")=="message" and store and not maria_owner.ai_manager_messages_enabled():
-                    return self.respond(404,b'{}')
+                # This holds with and without the MariaDB store; the code tells the console why.
+                if self.path=="/change" and payload.get("action")=="message" and not maria_owner.ai_manager_messages_enabled():
+                    return self.respond(404,b'{"error":"ai_messages_disabled"}')
                 if self.path=="/change" and "primary_preference" in payload and ("recipients" not in payload or not store):
                     return self.respond(400,b'{"error":"invalid_preference"}')
                 if "recipients" in payload and (payload.get("recipients")!=[] or store):

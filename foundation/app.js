@@ -81,7 +81,10 @@ async function request(path,data) {
     }
     if(path==='/onboarding' || path==='/provider-requests')throw denied;
   }
-  if(!response.ok) throw Object.assign(Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.'),{status:response.status});
+  // A 404 may carry a code (e.g. ai_messages_disabled); any other 404 stays a plain failure.
+  const failed=response.status===404?await response.clone().json().catch(()=>null):null;
+  const code=failed && typeof failed==='object' && typeof failed.error==='string'?failed.error:undefined;
+  if(!response.ok) throw Object.assign(Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.'),{status:response.status,code});
   return response.json();
 }
 function formFor(action,extra,label) {

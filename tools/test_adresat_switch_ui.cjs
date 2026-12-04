@@ -40,9 +40,9 @@ async function check(browser,width,capture,label,flag){
     if(url.pathname==='/change'){
       const q=req.postDataJSON();posts.push(q);
       // The simulated server with the switch off, as foundation/nexus.py answers: the message field has no route,
-      // 404 without any write (with or without a recipient). Anything stored would be counted in `stored`.
+      // 404 with the code ai_messages_disabled, without any write (with or without a recipient).
       data.ai_manager_messages=false;
-      return r.fulfill({status:404,json:{}});
+      return r.fulfill({status:404,json:{error:'ai_messages_disabled'}});
     }
     if(req.method()!=='GET'){unexpected.push(url.pathname);return r.abort();}
     const fixtures={'/state':data,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
@@ -128,6 +128,55 @@ async function check(browser,width,capture,label,flag){
     console.log('PASS',width,label+':','switched-off text at the field, AI managers cannot be chosen, notice stays, Send three times sends and stores nothing, no thread-only path, selection kept, no claim, en/cs');
   }finally{await page.close();}
 }
+// A 404 with another cause (no code) while the switch is on: a plain failure, not the switched-off state.
+async function checkOther404(browser,width,capture){
+  const root=path.resolve(__dirname,'../foundation'),origin='https://owner.invalid',thread=capture.first;
+  const item={...capture.cases.find(c=>c.item).item,archived:false};
+  const data={first:thread,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item:[item],
+    message:[],link:[],subscription:[],l0_providers:capture.cases.find(c=>c.l0_providers).l0_providers,ai_manager_messages:true};
+  const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
+  page.setDefaultTimeout(7500);
+  const posts=[],errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
+  const mime={html:'text/html',js:'application/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml'};
+  await page.route('**/*',async r=>{
+    const req=r.request(),url=new URL(req.url()),ok=json=>r.fulfill({json});
+    if(url.origin!==origin)return r.abort();
+    if(url.pathname==='/thread-primary')return ok({thread,revision:0,preferred:null,state:'unset',choices:[]});
+    if(url.pathname==='/change'){posts.push(req.postDataJSON());return r.fulfill({status:404,json:{}});}
+    const fixtures={'/state':data,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
+      '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:['codex','claude','grok'],ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
+      '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture',attempts:[]},'/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},
+      '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/terminal/status':{available:false},'/vault/status':{state:'ready'},'/handbook':{topics:[]}};
+    if(Object.hasOwn(fixtures,url.pathname))return ok(fixtures[url.pathname]);
+    const name=url.pathname.slice(1)||'index.html';
+    if(/^[a-z0-9._-]+$/i.test(name)){
+      try{return await r.fulfill({contentType:mime[name.split('.').at(-1)]||'application/octet-stream',body:await fs.readFile(path.join(root,name))});}catch{}
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  try{
+    await page.goto(origin);
+    const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
+    const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
+    const off=form.locator('.nx-address-off');
+    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
+    if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();
+    await checkbox('Codex').check();
+    await toggle.press('Enter');await panel.waitFor({state:'hidden'});
+    await editor.fill('Synthetic UI note with another 404');await send.click();
+    await page.waitForFunction(()=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent==='Zápis zlyhal. Skontroluj názov, hodnoty a väzby.');
+    assert.equal(posts.length,1);
+    assert.ok(await off.isHidden(),'another 404 is not the switched-off state');
+    assert.notEqual(await feedback.textContent(),OFF);
+    await toggle.press('Enter');await checkbox('Codex').waitFor();
+    assert.ok(!(await checkbox('Codex').isDisabled()) && await checkbox('Codex').isChecked(),'selection stays usable');
+    assert.equal(await editor.inputValue(),'Synthetic UI note with another 404');
+    assert.deepEqual(errors,[]);
+    console.log('PASS',width,'another 404 without the code: a plain failure, the switch stays on, selection usable');
+  }finally{await page.close();}
+}
 (async()=>{
   const capture=JSON.parse(await fs.readFile(path.join(__dirname,'fixtures','adresat-closed-route.json'),'utf8'));
   for(const label of CASES)assert.equal(capture.switch_off_states[label],false,'captured off: '+label);
@@ -137,6 +186,7 @@ async function check(browser,width,capture,label,flag){
     for(const width of [320,1440]){
       for(const label of CASES)await check(browser,width,capture,label,capture.switch_off_states[label]);
       await check(browser,width,capture,'switched off after loading, refused by the server',true);
+      await checkOther404(browser,width,capture);
     }
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

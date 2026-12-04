@@ -687,7 +687,8 @@ function composeChat(form,thread,onSent){
     }
   });
   form.addEventListener('focusout',e=>{
-    if(e.relatedTarget && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
+    // Focus moving to Send keeps the panel: closing it now would move Send under the pointer and lose the click.
+    if(e.relatedTarget && e.relatedTarget!==send && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
   });
   updateMembers(db);
   if(hasPrimary)primary=primaryRecipientControl(panel,thread,readPreference);
@@ -745,7 +746,7 @@ function composeChat(form,thread,onSent){
       }
     }catch(e){
       if(e.status===409)pendingId=null;
-      if(form.isConnected && (e.code==='ai_messages_disabled' || e.status===404)){
+      if(form.isConnected && e.code==='ai_messages_disabled'){
         aiOff=true;paintSelection();feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';
       }else if(form.isConnected && e.code==='recipient_unavailable'){
         mustReview=true;setOpen(true);await Promise.all([refreshMembers(),primary?.refresh()]);paintSelection();
