@@ -6,8 +6,9 @@
 //   3. the items of the open level-2 item, listed in the left box by app.js.
 // Level 1 and 2 items are icons. The name is in aria-label and in a caption shown on
 // hover and keyboard focus. Level 2 shows only icons (G.22); on touch screens and below
-// 900 px the open level-1 agenda also shows its name. Below 900 px the band scrolls sideways.
-// Every icon name (levels 1 and 2, search and sign out) uses one mechanism (WCAG 2.1
+// 900 px the open level-1 agenda also shows its name. Below 900 px the band wraps when its
+// items do not fit in one row; it never scrolls sideways.
+// Every icon name (the whole header: levels 1, search, alerts, language, theme, sign out; and level 2) uses one mechanism (WCAG 2.1
 // SC 1.4.13): a host [data-nx-tip] holds its caption .nx-tip; the caption stays while the
 // pointer moves onto it, Escape hides it without moving focus, and it sits in the strip
 // reserved between the header and level 2, so it covers no other control.
@@ -112,7 +113,6 @@
       list.append(li);
     }
     nav.append(list);
-    list.addEventListener('focusin', event => reveal(event.target.closest?.('a')));
     const links = () => [...list.querySelectorAll('a')];
     list.addEventListener('keydown', event => {
       const all = links(), at = all.indexOf(document.activeElement);
@@ -139,8 +139,8 @@
     for (const link of document.querySelectorAll('#nx-level2 a')) link.tabIndex = link === target ? 0 : -1;
   }
   // Marks the open level-2 item (aria-current="location") and makes it the Tab stop. With no item
-  // open (Domov) none is marked and the first item is the Tab stop. Where the band scrolls sideways
-  // (narrow windows), the open item is brought into the band's view without scrolling the page.
+  // open (Domov) none is marked and the first item is the Tab stop. The band wraps instead of
+  // scrolling sideways (nexus-menu.css), so every item, the open one too, is always wholly in view.
   function paintLevel2(slug) {
     let current = null;
     for (const link of document.querySelectorAll('#nx-level2 a')) {
@@ -148,16 +148,6 @@
       else link.removeAttribute('aria-current');
     }
     rove(current || document.querySelector('#nx-level2 a'));
-    reveal(current);
-  }
-  // Brings a band item wholly into the band's view (with room for its focus outline) when the band
-  // scrolls sideways; the page itself does not scroll. Focus alone shows a partly visible item as is.
-  function reveal(link) {
-    const band = link?.closest('#nx-level2 ul');
-    if (!band || band.scrollWidth <= band.clientWidth) return;
-    const r = link.getBoundingClientRect(), b = band.getBoundingClientRect(), pad = 8;
-    if (r.left < b.left + pad) band.scrollLeft -= b.left + pad - r.left;
-    else if (r.right > b.right - pad) band.scrollLeft += r.right - (b.right - pad);
   }
   // Level 1: the open agenda has aria-current="location" (Domov for #/, Nexus for its addresses).
   function paintLevel1(agenda) {
@@ -243,10 +233,12 @@
     if (host && !host.contains(event.relatedTarget)) restore(host, true);
   });
   // Capture phase: an open composer panel stops Escape from bubbling; the name must still close.
+  // A header control whose own panel is open (alerts, language, theme) counts as well: that Escape closes
+  // the panel and its script returns focus to the control, where the name must not appear again.
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     for (const host of document.querySelectorAll('[data-nx-tip]'))
-      if (host.matches(':hover, :focus-visible, :has(:focus-visible)')) dismiss(host);
+      if (host.matches(':hover, :focus-visible, :has(:focus-visible), [aria-expanded=true], details[open] > summary')) dismiss(host);
   }, true);
 
   window.NexusMenu = Object.freeze({icons: Object.freeze({...icons}), level2: Object.freeze(level2.map(Object.freeze)),

@@ -38,7 +38,7 @@ const height=820;
 // Every run has the real second menu level (A2), so --nx-level2-h is never zero. Extra runs make
 // that band 48 px taller and use Windows high contrast (forced colors).
 const extra=[
-  {theme:themes[0],width:1440,level2:48},{theme:themes[0],width:899,level2:48},{theme:themes[0],width:390,level2:48},
+  {theme:themes[0],width:1440,level2:48},{theme:themes[0],width:1440,resize:[390,320]},{theme:themes[0],width:899,level2:48},{theme:themes[0],width:390,level2:48},
   {theme:themes[0],width:1440,forced:true},{theme:themes[0],width:390,forced:true}
 ];
 const boxSelector='main > .sidebar, .first-context, .first-conversation';
@@ -60,7 +60,10 @@ function measure(selector){
     footerTop:footer.top,
     bandBottom:document.querySelector('#nx-level2')?.getBoundingClientRect().bottom ?? 0,
     bandHeight:document.querySelector('#nx-level2')?.getBoundingClientRect().height ?? 0,
-    level2Var:getComputedStyle(document.documentElement).getPropertyValue('--nx-level2-h').trim(),
+    // Read where it is used: main's height subtracts --nx-level2-h (style.css), so the value main sees counts.
+    level2Var:getComputedStyle(document.querySelector('main')).getPropertyValue('--nx-level2-h').trim(),
+    mainHeight:document.querySelector('main').getBoundingClientRect().height,
+    room:innerHeight-['header.rd-header','#nx-level2','footer.rd-footer'].reduce((sum,sel)=>sum+Math.ceil(document.querySelector(sel)?.getBoundingClientRect().height ?? 0),0),
     boxes:boxes.map(b=>{
       const r=b.getBoundingClientRect(),s=getComputedStyle(b);
       return {name:b.className||b.tagName,left:r.left,right:r.right,top:r.top,bottom:r.bottom,
@@ -107,10 +110,10 @@ function focusState(){
     ok:Boolean(a && a!==document.body && a.checkVisibility() && (box?.contains(a) || a.closest('.nx-box-switch')))};
 }
 
-async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,forced=false},failures){
+async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,forced=false,resize=null},failures){
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     colorScheme:scheme,forcedColors:forced?'active':'none'});
-  const label=`${themeName} ${width}${level2?' level2 '+level2:''}${forced?' forced-colors':''}`;
+  const label=`${themeName} ${width}${level2?' level2 '+level2:''}${forced?' forced-colors':''}${resize?' resized to '+resize.join('/'):''}`;
   const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
   // A measurable state that must arrive; a timeout is recorded as a failure.
   const until=async(page,fn,arg,what)=>{
@@ -140,10 +143,14 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       document.documentElement.style.getPropertyValue('--nx-footer-h') && document.fonts.status==='loaded');
     if(level2){
       // The second menu level grows by 48 px; its measured height (--nx-level2-h) follows and the boxes shrink.
-      const before=await page.evaluate(()=>document.querySelector('#nx-level2').getBoundingClientRect().height);
+      // The value is read on main, which the boxes' height uses, and main itself must be 48 px lower.
+      const before=await page.evaluate(()=>({band:document.querySelector('#nx-level2').getBoundingClientRect().height,
+        main:document.querySelector('main').getBoundingClientRect().height}));
       await page.evaluate(h=>{document.querySelector('#nx-level2').style.paddingBottom=h+'px';},level2);
-      await until(page,h=>getComputedStyle(document.documentElement).getPropertyValue('--nx-level2-h').trim()===h+'px',
-        Math.ceil(before+level2),'--nx-level2-h does not follow the taller band');
+      await until(page,h=>getComputedStyle(document.querySelector('main')).getPropertyValue('--nx-level2-h').trim()===h+'px',
+        Math.ceil(before.band+level2),'--nx-level2-h seen by main does not follow the taller band');
+      const after=await page.evaluate(()=>document.querySelector('main').getBoundingClientRect().height);
+      check(Math.abs(before.main-after-level2)<=1,`boxes did not shrink by the ${level2} px the band grew (main ${before.main} -> ${after})`);
     }
     // A long synthetic recipient list, opened in the composer, makes the conversation box
     // itself (not only its history) overflow. Moving focus elsewhere closes the list again.
@@ -156,7 +163,8 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     const tipOpacity=(v,what)=>until(page,o=>getComputedStyle(document.querySelector('.nx-logout-tip')).opacity===o,v,what);
     const narrow=width<900;
     const checkLayout=async(s,want)=>{
-      check(s.bandHeight>0 && s.level2Var===Math.ceil(s.bandHeight)+'px',`${want}: --nx-level2-h ${s.level2Var} for a band of ${s.bandHeight}px`);
+      check(s.bandHeight>0 && s.level2Var===Math.ceil(s.bandHeight)+'px',`${want}: --nx-level2-h ${s.level2Var} on main for a band of ${s.bandHeight}px`);
+      check(Math.abs(s.mainHeight-s.room)<=1,`${want}: boxes ${s.mainHeight}px high, the window leaves ${s.room}px under header, band and footer`);
       check(s.scrollHeight<=s.innerHeight,`${want}: page scrolls (${s.scrollHeight} > ${s.innerHeight})`);
       check(s.docScrollWidth<=s.docClientWidth,`${want}: page overflows horizontally (${s.docScrollWidth} > ${s.docClientWidth})`);
       for(const b of s.boxes.filter(b=>b.visible)){
@@ -205,7 +213,8 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     const so=m.signOut;
     check(so && so.inHeader && so.last,'sign out is not the last header control');
     check(so && so.visible,'sign out is not visible');
-    check(so && so.label==='Odhlásiť' && so.title==='Odhlásiť','sign out has no accessible name');
+    check(so && so.label==='Odhlásiť','sign out has no accessible name');
+    check(so && so.title==='','sign out has a title: a second, native tooltip next to its icon name');
     check(so && so.right<=width,'sign out is outside the window');
     check(m.innerWidth-m.headerRight<=1 && so && width-so.right<=14,'header does not reach the right edge');
     check(await page.locator('.sidebar').getByRole('button',{name:/Odpojiť prehliadač/}).count()===0,'side panel still has Odpojiť prehliadač');
@@ -382,6 +391,19 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       await focusOk('search Enter');
       await shot(page,`a1-${themeName}-${width}-fokus.png`);
     }
+    // The window narrows while open: the band wraps into more rows, --nx-level2-h follows on main and the
+    // boxes shrink by the band's real height; the page scrolls in neither direction.
+    const wide=await page.evaluate(()=>document.querySelector('#nx-level2').getBoundingClientRect().height);
+    for(const w of resize||[]){
+      await page.setViewportSize({width:w,height});
+      await until(page,w=>innerWidth===w && getComputedStyle(document.querySelector('main')).getPropertyValue('--nx-level2-h').trim()===
+        Math.ceil(document.querySelector('#nx-level2').getBoundingClientRect().height)+'px',w,`${w}: --nx-level2-h does not follow the band after the resize`);
+      await frames();
+      const s=await page.evaluate(measure,boxSelector);
+      if(w===320)check(s.bandHeight>wide,`${w}: band did not grow when wrapped (${wide} -> ${s.bandHeight})`);
+      await checkLayout(s,`resized to ${w}`);
+      await shot(page,`a1-${themeName}-${width}-na-${w}.png`);
+    }
     await shot(page,`a1-${themeName}-${width}${level2?'-l2':''}${forced?'-fc':''}.png`);
     check(!errors.length,'page errors: '+errors.join(' | '));
     return {label,boxes:m.boxes.map(b=>[b.name.split(' ')[0],Math.round(b.left),Math.round(b.right),Math.round(b.top),Math.round(b.bottom),b.overflowY]),footerTop:Math.round(m.footerTop)};
@@ -396,5 +418,5 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     for(const options of runs)console.log(JSON.stringify(await run(browser,options,failures)));
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} layout checks`);process.exitCode=1;}
-  else console.log(`PASS A1 layout: ${themes.length} themes x ${widths.join('/')} px, level2 48 px, forced colors; ${runs.length} runs, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A1 layout: ${themes.length} themes x ${widths.join('/')} px, level2 48 px (boxes shrink with it), resize 1440->390->320 with a wrapped band, forced colors; ${runs.length} runs, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

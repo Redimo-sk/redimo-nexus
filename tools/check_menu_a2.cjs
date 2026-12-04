@@ -11,7 +11,7 @@
 // skill, rule, guide, source, quality and security have their own places, a kind without a place
 // stays under Prehľad, Prehľad shows one tile per level-2 item with its count and link, Domov (#/)
 // and Prehľad (#/nexus/prehlad) have their own addresses and aria-current, and at 390 px the band
-// scrolls sideways inside the window with every item reachable by keyboard.
+// wraps inside the window (it never scrolls sideways) with every item whole and reachable by keyboard.
 // Run with the same Playwright and installed Chrome as check_layout_a1.cjs.
 // Every request is answered by the fixture below; no external host is contacted.
 // Screenshots are written only when NEXUS_SHOTS names a directory.
@@ -520,16 +520,22 @@ async function overviewFirst(browser,failures){
     console.log('checked overview',width);
   }
 }
-// The band never runs past the window; below 900 px it scrolls sideways and every item is reached
-// by the arrows, shown whole in the band with a visible focus outline.
+// The band never runs past the window; below 900 px it wraps instead of scrolling sideways (neither
+// the band nor the page scrolls) and every item is reached by the arrows, shown whole in the band and
+// in the window, on top, with a visible focus outline.
 async function band390(page,themeName,width,check){
   await open(page,'#/nexus/rozhovory/37');
-  const m=await page.evaluate(()=>{const nav=document.querySelector('#nx-level2'),ul=nav.querySelector('ul'),r=nav.getBoundingClientRect();
-    return {left:r.left,right:r.right,doc:document.scrollingElement.scrollWidth,win:innerWidth,scroll:ul.scrollWidth>ul.clientWidth,
-      links:[...ul.querySelectorAll('a')].filter(a=>a.checkVisibility()).length};});
+  const m=await page.evaluate(()=>{const nav=document.querySelector('#nx-level2'),ul=nav.querySelector('ul'),r=nav.getBoundingClientRect(),cs=getComputedStyle(ul);
+    // A band that can scroll sideways moves when told to; one that cannot stays at 0.
+    ul.scrollLeft=40;const moved=ul.scrollLeft;ul.scrollLeft=0;
+    const links=[...ul.querySelectorAll('a')].filter(a=>a.checkVisibility());
+    return {left:r.left,right:r.right,doc:document.scrollingElement.scrollWidth,win:innerWidth,moved,overflowX:cs.overflowX,wrap:cs.flexWrap,
+      rows:new Set(links.map(a=>Math.round(a.getBoundingClientRect().top))).size,links:links.length};});
   check(m.left>=0 && m.right<=m.win+.5 && m.doc<=m.win,`band outside the window ${JSON.stringify(m)}`);
   check(m.links===12,`band shows ${m.links} of 12 items`);
-  if(width===390)check(m.scroll,'band at 390 px does not scroll sideways');
+  check(m.moved===0 && !['auto','scroll'].includes(m.overflowX),`band scrolls sideways (${m.moved}px, ${m.overflowX})`);
+  if(width<900)check(m.wrap==='wrap',`band below 900 px does not wrap (${m.wrap})`);
+  if(width===390)check(m.rows>1,`band of twelve items at 390 px does not wrap (${m.rows} row)`);
   await page.locator('#nx-level2 a[tabindex="0"]').focus();await page.keyboard.press('Home');
   const seen=[];
   for(let i=0;i<12;i++){
@@ -537,22 +543,26 @@ async function band390(page,themeName,width,check){
     await frames(page);
     const f=await page.evaluate(()=>{const a=document.activeElement,ul=document.querySelector('#nx-level2 ul');
       if(!a?.dataset.nxLevel2)return null;const r=a.getBoundingClientRect(),b=ul.getBoundingClientRect();
-      return {slug:a.dataset.nxLevel2,whole:r.left>=b.left-.5 && r.right<=b.right+.5 && r.left>=0 && r.right<=innerWidth+.5,outline:getComputedStyle(a).outlineStyle};});
+      const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
+      return {slug:a.dataset.nxLevel2,whole:r.left>=b.left-.5 && r.right<=b.right+.5 && r.left>=0 && r.right<=innerWidth+.5 && r.top>=0,
+        onTop:Boolean(hit && a.contains(hit)),outline:getComputedStyle(a).outlineStyle};});
     if(!f){check(false,`item ${i+1} not reached by the arrows`);break;}
     seen.push(f.slug);
     check(f.whole,`${f.slug}: focused item not shown whole in the band`);
+    check(f.onTop,`${f.slug}: focused item is covered`);
     check(f.outline!=='none',`${f.slug}: focused item has no outline`);
   }
   check(seen.join()===level2.map(l=>l[0]).join(),`arrows reach ${seen}`);
   if(width===390){
     await shot(page,`a2d-${themeName}-390-pas-koniec.png`);
     await page.keyboard.press('Enter');
-    // The address changes at once; the item is marked and scrolled into the band on hashchange, a task later.
+    // The address changes at once; the item is marked on hashchange, a task later. The band does not scroll.
     await page.waitForFunction(()=>location.hash.startsWith('#/nexus/prevadzka') && document.querySelector('#nx-level2 a[aria-current]')?.dataset.nxLevel2==='prevadzka');
     await frames(page);
-    const visible=await page.evaluate(()=>{const a=document.querySelector('#nx-level2 a[aria-current]'),b=document.querySelector('#nx-level2 ul').getBoundingClientRect(),r=a.getBoundingClientRect();
-      return r.left>=b.left-.5 && r.right<=b.right+.5;});
-    check(visible,'open item at the end of the band is scrolled out of view');
+    const visible=await page.evaluate(()=>{const ul=document.querySelector('#nx-level2 ul'),a=ul.querySelector('a[aria-current]'),b=ul.getBoundingClientRect(),r=a.getBoundingClientRect();
+      const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
+      return r.left>=b.left-.5 && r.right<=b.right+.5 && r.left>=0 && r.right<=innerWidth+.5 && ul.scrollLeft===0 && Boolean(hit && a.contains(hit));});
+    check(visible,'open item at the end of the band is not whole in the band and the window');
   }
   // Leave no band item focused: the icon-name checks start without focus in the band.
   await page.evaluate(()=>document.activeElement?.blur());
@@ -642,6 +652,78 @@ async function dismissedArea(page,sel,t,width,height,check,name){
   await page.waitForFunction(sel=>!document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel,{timeout:5000})
     .catch(()=>check(false,`${name} window exit: dismissal not cleared after the pointer left the window with focus outside`));
 }
+// Alerts, language and theme (R7 A2-r2 4): their names are .nx-tip captions of the shared mechanism, with
+// no title (no second, native tooltip) and no .rd-tooltip; the accessible names stay single. With a panel
+// open the name is not shown; Escape closes the panel and the name stays hidden on the control focus
+// returns to, until pointer and focus have left it. Pointing at any of the three opens its panel (their
+// scripts), so the panel takes the name's place; with focus the name shows, Escape hides it, a click in
+// its area reaches what lies under it and the dismissal ends once focus and pointer have left.
+async function headerPanels(page,width,check,opacity){
+  const controls=[['Upozornenia','#nx-notification-bell','button',/^Upozornenia$/],['Jazyk','[data-rd-locale-trigger]',null,null],
+    ['Téma','[data-rd-theme-trigger]','button',/^Téma: \S/]];
+  for(const [name,sel,role,accessible] of controls){
+    const m=await page.evaluate(sel=>{const h=document.querySelector(sel),tips=h.querySelectorAll('.nx-tip');
+      return {host:h.hasAttribute('data-nx-tip'),tips:[...tips].map(t=>t.textContent.trim()+':'+t.getAttribute('aria-hidden')),
+        titles:[h,...h.querySelectorAll('*')].filter(e=>e.hasAttribute('title')).length,legacy:h.querySelectorAll('.rd-tooltip').length,shown:h.checkVisibility()};},sel);
+    check(m.host && m.tips.join()===name+':true' && !m.titles && !m.legacy && m.shown,`${name}: not one aria-hidden .nx-tip of the shared mechanism ${JSON.stringify(m)}`);
+    if(role)check(await page.getByRole(role,{name:accessible}).count()===1,`${name}: accessible name changed`);
+  }
+  check(await page.evaluate(()=>document.querySelectorAll('header [title], header .rd-tooltip').length)===0,'header still has a title or .rd-tooltip');
+  if(width<900)return;
+  const away=[width/2,height-120];
+  const hidden=async(sel,what)=>{await frames(page);check(await page.evaluate(sel=>getComputedStyle(document.querySelector(sel).querySelector('.nx-tip')).opacity==='0',sel),what);};
+  const cleared=(sel,what)=>page.waitForFunction(sel=>!document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel,{timeout:5000}).catch(()=>check(false,what));
+  const expanded=([sel,want])=>{const h=document.querySelector(sel);
+    return (h.tagName==='SUMMARY' ? h.parentElement.open : h.getAttribute('aria-expanded')==='true')===want;};
+  for(const [name,sel] of controls){
+    // Pointing opens the panel, which takes the name's place; Escape closes it and the name stays hidden.
+    const b=await page.locator(sel).boundingBox();
+    await page.mouse.move(...away);
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2);
+    await page.waitForFunction(expanded,[sel,true],{timeout:5000}).catch(()=>check(false,`${name}: pointing does not open the panel`));
+    await opacity(sel,'0',`${name}: name shown over the panel opened by pointing`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(expanded,[sel,false],{timeout:5000}).catch(()=>check(false,`${name}: Escape does not close the panel opened by pointing`));
+    await hidden(sel,`${name}: name shown after Escape closed the panel opened by pointing`);
+    await page.mouse.move(...away);
+    await page.locator('#nx-search-trigger').focus();
+    await cleared(sel,`${name}: dismissal not cleared after pointer and focus left`);
+    // Focus shows the name; Escape hides it; a click in its area reaches what lies under it.
+    await page.locator('#nx-search-trigger').focus();
+    for(let i=0;i<4 && !await page.evaluate(sel=>document.activeElement===document.querySelector(sel),sel);i++)await page.keyboard.press('Tab');
+    if(!await opacity(sel,'1',`${name} focus: name not shown`))continue;
+    const t=await page.evaluate(tipState,sel);
+    await page.keyboard.press('Escape');
+    await opacity(sel,'0',`${name}: Escape does not hide the focused name`);
+    const x=(t.left+t.right)/2,y=(t.top+t.bottom)/2;
+    const under=await page.evaluate(([sel,x,y])=>{const el=document.elementFromPoint(x,y);window.__nxClicked=null;
+      addEventListener('click',e=>{window.__nxClicked=e.target;e.preventDefault();e.stopPropagation();},{capture:true,once:true});
+      return {inTip:Boolean(el && document.querySelector(sel).querySelector('.nx-tip').contains(el)),what:el?.tagName||'none'};},[sel,x,y]);
+    check(!under.inTip,`${name}: the hidden name still takes the pointer (${under.what})`);
+    await page.mouse.click(x,y);
+    check(await page.evaluate(sel=>{const c=window.__nxClicked;return Boolean(c) && !document.querySelector(sel).contains(c);},sel),`${name}: a click under the hidden name did not reach what lies there`);
+    await page.locator('#nx-search-trigger').focus();await page.mouse.move(...away);
+    await cleared(sel,`${name}: dismissal after focus not cleared once focus and pointer left`);
+  }
+  // Language and theme: opened by keyboard (focus moves into the theme list) and by a click.
+  for(const [name,sel] of [['Jazyk','[data-rd-locale-trigger]'],['Téma','[data-rd-theme-trigger]']]){
+    for(const how of ['keyboard','pointer']){
+      await page.mouse.move(...away);
+      if(how==='keyboard'){await page.locator(sel).focus();await page.keyboard.press('Enter');}
+      else{const b=await page.locator(sel).boundingBox();await page.mouse.click(b.x+b.width/2,b.y+b.height/2);}
+      await page.waitForFunction(expanded,[sel,true],{timeout:5000}).catch(()=>check(false,`${name} ${how}: panel does not open`));
+      await opacity(sel,'0',`${name} ${how}: name shown over the open panel`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(expanded,[sel,false],{timeout:5000})
+        .catch(()=>check(false,`${name} ${how}: Escape does not close the panel`));
+      await hidden(sel,`${name} ${how}: name shown after Escape closed the panel`);
+      check(await page.evaluate(sel=>document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel),`${name} ${how}: control not dismissed by that Escape`);
+      await page.mouse.move(...away);
+      await page.locator('#nx-search-trigger').focus();
+      await cleared(sel,`${name} ${how}: dismissal not cleared after pointer and focus left`);
+    }
+  }
+}
 async function iconNames(page,themeName,width,check){
   await open(page,'#/nexus/rozhovory/37');
   const narrow=width<900;
@@ -658,10 +740,7 @@ async function iconNames(page,themeName,width,check){
   };
   // Pointer: point at the icon, move onto its name; the name stays. Escape hides it with focus kept.
   for(const [name,sel] of hosts){
-    // A band item scrolled out of view at 390 px is first scrolled into the band.
-    await page.locator(sel).evaluate(h=>{const ul=h.closest('#nx-level2 ul');if(!ul)return;const r=h.getBoundingClientRect(),b=ul.getBoundingClientRect();
-      if(r.left<b.left+8)ul.scrollLeft-=b.left+8-r.left;else if(r.right>b.right-8)ul.scrollLeft+=r.right-b.right+8;});
-    await frames(page);
+    // The band wraps, so every item is already in view where it is; nothing is scrolled first.
     const icon=await page.locator(sel).boundingBox();
     await page.mouse.move(icon.x+icon.width/2,icon.y+icon.height/2);
     if(!await opacity(sel,'1',`${name} hover: name not shown`)){
@@ -686,6 +765,9 @@ async function iconNames(page,themeName,width,check){
     return page.evaluate(sel=>{const h=document.querySelector(sel);return document.activeElement===h || h.contains(document.activeElement);},sel);};
   const keyboard=[['Domov','.nx-level1 a[aria-label="Domov"]',()=>viaTab('.rd-header__logo','.nx-level1 a[aria-label="Domov"]')],
     ['Hľadať','#nx-search-trigger',()=>viaTab('.nx-level1 a[aria-label="Nexus"]','#nx-search-trigger')],
+    ['Upozornenia','#nx-notification-bell',()=>viaTab('#nx-search-trigger','#nx-notification-bell')],
+    ['Jazyk','[data-rd-locale-trigger]',()=>viaTab('#nx-notification-bell','[data-rd-locale-trigger]')],
+    ['Téma','[data-rd-theme-trigger]',()=>viaTab('[data-rd-locale-trigger]','[data-rd-theme-trigger]')],
     ['Odhlásiť','.rd-header__toolbar-item--logout',()=>viaTab('[data-rd-theme-trigger]','.rd-header__toolbar-item--logout')],
     ['Projekty','#nx-level2 a[data-nx-level2="projekty"]',async()=>{
       await page.locator('#nx-level2 a[aria-current]').focus();
@@ -700,6 +782,7 @@ async function iconNames(page,themeName,width,check){
     check((await page.evaluate(tipState,sel)).focus,`${name}: Escape moved focus away from the icon`);
   }
   if(narrow)check(await page.evaluate(()=>getComputedStyle(document.querySelector('.nx-level1 a[aria-current] .nx-tip')).opacity)==='1','open agenda name hidden after Escape');
+  await headerPanels(page,width,check,opacity);
   // Focus and pointer together (R7, WCAG 1.4.13), as in check_layout_a1.cjs for sign out: a name
   // dismissed with Escape stays hidden until focus and the pointer have both left the host.
   // Tab into the band lands on its roving stop; the arrows then reach the item.

@@ -2,7 +2,9 @@
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 const pane = document.querySelector('#content'), statusBox = document.querySelector('#status');
 // A fragment that starts with "/" is a menu address (#/nexus/...); any other fragment carries
-// an access ticket or session and is removed from the address bar at once.
+// an access ticket or session and is removed from the address bar at once. The first route is
+// read from the address only once the data are loaded (openWorkspace), so an address opened
+// meanwhile with Back or Forward is kept.
 const fragment=location.hash.slice(1);
 const menuFragment=fragment.startsWith('/') ? fragment : '';
 const credential=menuFragment ? '' : fragment;
@@ -98,10 +100,10 @@ function list(kind){
     request('/vector-documents',{op:'summary'}).then(v=>{summary.textContent='Schválené zdroje pre lokálne vyhľadávanie: '+v.approved;}).catch(()=>{summary.textContent='Počet schválených zdrojov je nedostupný.';});
   }
   if(kind==='project'){
-    const section=add(pane,'section');
+    const section=add(pane,'section'),open=routeStillOpen();
     import('/project-import.js').then(({projectImport})=>{
-      if(section.isConnected)projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
-    }).catch(()=>{section.textContent='Import projektov sa nepodarilo otvoriť.';});
+      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{db=await request('/state');list(kind);}});
+    }).catch(()=>{if(section.isConnected && open())section.textContent='Import projektov sa nepodarilo otvoriť.';});
   }
   // The records themselves are level 3 of the menu, in the left box; this box keeps import and the form.
   if(menuGroups && route)paintMenu();
@@ -475,14 +477,16 @@ async function start(){
 }
 // An entry that loads its module first draws only if its address is still the open one: a later
 // click, Back or Forward has already drawn its own content, which a late module must not replace.
-function routeStillOpen(){const at=route;return ()=>route===at;}
+// The address is compared too: it may already have changed (a new history entry) while its hashchange
+// is still waiting. A failure is reported only while the entry is still open.
+function routeStillOpen(){const at=route,hash=location.hash;return ()=>route===at && location.hash===hash;}
 async function openCalendar(agent=null){
   const open=routeStillOpen();
   try{
     const {showCalendar}=await import('/subscription-calendar.js');
     if(!open())return;
     await showCalendar({pane,title,add,button,request},agent);
-  }catch{statusBox.textContent='Kalendár sa nepodarilo načítať.';}
+  }catch{if(open())statusBox.textContent='Kalendár sa nepodarilo načítať.';}
 }
 async function showAgentReadiness(container) {
   try {
@@ -502,11 +506,12 @@ async function openOverview(){
   if(open())overview({pane,title,add,button,request});
 }
 async function openOrganization(){
+  const open=routeStillOpen();
   title('Organizácia');
   const panel=add(pane,'section');
   try{
     const {showOrganization}=await import('/organization-register.js');
-    if(panel.isConnected)await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
+    if(panel.isConnected && open())await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
       try{
         const latest=await request('/state');
         if(!panel.isConnected)return;
@@ -514,7 +519,7 @@ async function openOrganization(){
         db=latest;openItem(id);
       }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
     }});
-  }catch{if(panel.isConnected)add(panel,'p','Register sa nepodarilo načítať.');}
+  }catch{if(panel.isConnected && open())add(panel,'p','Register sa nepodarilo načítať.');}
 }
 function openAgents(){
   title('Agenti');
@@ -525,7 +530,7 @@ async function openDesignCatalog(){
   try {
     const {showCatalog}=await import('/design-catalog.js');
     if(open())await showCatalog({pane,title,add,addStudioHeading,request});
-  } catch {statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
+  } catch {if(open())statusBox.textContent='Katalóg sa nepodarilo otvoriť.';}
 }
 // A public guide page: the link opens it inside the workspace (workspace-guide.js).
 function openGuide(label,about,href,action){
@@ -550,7 +555,7 @@ function openDeviceAccess(){
 //   #/nexus/<level 2>            the only entry of a level-2 item, or its first entry
 //   #/nexus/<level 2>/<entry>    an entry; for a kind, its import and "Pridať záznam" form
 //   #/nexus/<level 2>/<id>       a record of a kind listed there
-// #/ (Domov) and #/nexus/prehlad open the same dashboard of the agenda, each with its own address
+// #/ (Domov) and #/nexus/prehlad open the same dashboard of the agenda, each keeping its own address
 // and its own aria-current (Domov in level 1, Prehľad in level 2). #/nexus opens the start of the
 // workspace. The earlier start without an address (the first or last open conversation) stays the landing page.
 // A kind of record has a place [level 2, entry, icon]; a kind the backend sends without one stays under Prehľad.
@@ -629,6 +634,7 @@ function resolveRoute(next){
   if(next.home)return {l2:next.l2,l3:group[0]?.slug,home:true};
   return {l2:next.l2,l3:group.some(entry=>entry.slug===next.l3) ? next.l3 : group[0]?.slug};
 }
+// The canonical address of a route: the one the address bar shows once it is open.
 function routeHash(r){
   if(r.home)return '#/';
   const base='#/nexus/'+r.l2,group=menuGroups[r.l2];
@@ -749,7 +755,9 @@ function revealMenuCurrent(){
   if(r.top<b.top)box.scrollTop-=b.top-r.top+8;
   else if(r.bottom>b.bottom)box.scrollTop+=r.bottom-b.bottom+8;
 }
-// A menu link to the address already open reloads its content (the browser fires no hashchange).
+// A menu link is resolved to its canonical address first (the router may rewrite it, e.g. #/nexus/rozhovory
+// to #/nexus/rozhovory/rozhovory). One history entry is added only when that address differs from the
+// open one; the address already open reloads its content without a new entry (one click, at most one Back).
 document.addEventListener('click',event=>{
   const link=event.target instanceof Element && event.target.closest('#nav a[href^="#/"], #nx-level2 a, .nx-level1 a');
   if(!link || !menuGroups || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
@@ -759,9 +767,11 @@ document.addEventListener('click',event=>{
   if(level2==='prehlad'){preferredBox='context';overviewFocus=true;}
   else if(level2 && Object.hasOwn(menuGroups,level2))
     preferredBox=menuGroups[level2].length>1 || menuGroups[level2].some(e=>e.kind) ? 'nav' : 'context';
-  if(link.getAttribute('href')!==location.hash)return;
+  const next=resolveRoute(parseRoute(link.getAttribute('href')) || landingRoute());
+  const hash=routeHash(next);
   event.preventDefault();
-  go(parseRoute(location.hash) || landingRoute());
+  if(hash!==location.hash)history.pushState(null,'',hash);
+  go(next);
 });
 async function openWorkspace(){
   db=await request('/state');
@@ -802,7 +812,8 @@ async function openWorkspace(){
     go(next);
   });
   routing=true;
-  go(menuFragment ? parseRoute('#'+menuFragment) || landingRoute() : landingRoute());
+  // The address now open, not the one at load: Back or Forward may have changed it while /state loaded.
+  go(location.hash.startsWith('#/') ? parseRoute(location.hash) || landingRoute() : landingRoute());
 }
 if(token || verifyingAccess()){
   publicRisk.hidden=true;publicChoices.hidden=true;
