@@ -41,7 +41,7 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 .nx-compose-actions button:focus-visible {outline:3px solid var(--focus);outline-offset:1px;}
 .nx-compose-actions button[aria-pressed=true] {outline:2px solid var(--link);outline-offset:-4px;}
 .nx-compose-actions button:disabled {opacity:.55;}
-.nx-file-list,.nx-compose-feedback,.nx-compose-warning {grid-column:1/-1;margin:0;min-width:0;}
+.nx-file-list,.nx-compose-feedback,.nx-compose-warning,.nx-address-off {grid-column:1/-1;margin:0;min-width:0;}
 .nx-compose-feedback:empty {display:none;}
 .nx-file-list {list-style:none;padding:0;}
 .nx-file-list li {display:flex;gap:.5rem;align-items:center;min-width:0;}

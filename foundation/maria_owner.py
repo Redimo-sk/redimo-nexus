@@ -5,6 +5,7 @@ from l0_catalog import catalogue
 import json
 import os
 import pwd
+import stat
 import subprocess
 import threading
 import time
@@ -56,6 +57,29 @@ def connected_recipients(slots):
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 continue
     return connected
+
+
+# Messages from the owner's message field to AI managers are off unless the installation's administrator turns them
+# on: a regular file owned by root, not writable by group or others, containing "on". Neither the console account nor
+# an AI manager can create or change it. While off, no text for an AI manager is stored or handed over.
+AI_MANAGER_MESSAGES = "/etc/redimo-nexus/ai-manager-messages"
+
+
+def ai_manager_messages_enabled(path=AI_MANAGER_MESSAGES):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+        value = os.read(fd, 17)
+        return len(value) <= 16 and value.strip() == b"on"
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 class DatabaseUnavailable(Exception):
@@ -279,7 +303,8 @@ class OwnerStore:
         for msg in messages:
             msg["recipients"] = receipts.get(msg["id"], [])
             msg["at"] = msg["at"].isoformat(sep=" ")
-        return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"kind":[{"code":"chat","label":"Rozhovory"},
+        return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"ai_manager_messages":ai_manager_messages_enabled(),
+                "kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
                          **({"archived":r["id"] not in live_managers} if r["thread_key"].startswith("mgr-") else {}),
@@ -295,6 +320,8 @@ class OwnerStore:
     def save_agent_draft(self, data):
         if set(data)-{"request_id","thread","provider","body","attachments"}:
             raise ValueError("invalid_draft")
+        if not ai_manager_messages_enabled():
+            raise SetupConflict("ai_messages_disabled")  # nothing is read, stored or logged
         rid = str(uuid.UUID(data["request_id"]))
         dest, provider = data["thread"], data["provider"]
         body, _ = message_input(data)
@@ -350,6 +377,8 @@ class OwnerStore:
                 or any(not isinstance(key,str) or not key.isascii() or not key.isalnum() or len(key)>16 for key in targets)
                 or len(set(targets))!=len(targets)):
             raise ValueError("invalid_recipients")
+        if targets and not ai_manager_messages_enabled():
+            raise SetupConflict("ai_messages_disabled")  # before any database access: nothing is stored or logged
         rid = str(uuid.UUID(data["request_id"]))
         body, _ = message_input(data)
         files = json.dumps(data.get("attachments",[]),ensure_ascii=False,separators=(",",":"))

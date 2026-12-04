@@ -664,5 +664,6 @@
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "تعذّر تأكيد الحفظ. تحقق من الاختيار الحالي.",
   "Zrušiť predvýber pre túto správu": "إلغاء التحديد المسبق لهذه الرسالة",
   "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "لا تكتب هنا بيانات العملاء: الأسعار أو العقود أو أسماء العملاء أو موظفيهم.",
-  "Správa sa AI manažérom zatiaľ neodovzdá.": "لن تُسلَّم الرسالة إلى مديري الذكاء الاصطناعي في الوقت الحالي."
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "لن تُسلَّم الرسالة إلى مديري الذكاء الاصطناعي في الوقت الحالي.",
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "الرسائل إلى مديري الذكاء الاصطناعي متوقفة حاليًا. لن يُحفظ النص ولن يُسلَّم. ستُفعَّل بعد اعتماد حماية البيانات."
 }

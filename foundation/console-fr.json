@@ -664,5 +664,6 @@
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "L’enregistrement n’a pas été confirmé. Vérifiez la sélection actuelle.",
   "Zrušiť predvýber pre túto správu": "Effacer la présélection pour ce message",
   "Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.": "N’écrivez pas ici de données de clients : prix, contrats, noms des clients ou de leurs employés.",
-  "Správa sa AI manažérom zatiaľ neodovzdá.": "Le message ne sera pas encore transmis aux gestionnaires IA."
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "Le message ne sera pas encore transmis aux gestionnaires IA.",
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Les messages aux gestionnaires IA sont désactivés pour le moment. Le texte n’est ni enregistré ni transmis. Ils seront activés après l’approbation de la protection des données."
 }

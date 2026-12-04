@@ -556,6 +556,8 @@ function composeChat(form,thread,onSent){
   const panel=add(form,'fieldset');panel.className='nx-address-panel';panel.hidden=true;
   panel.id='recipients-'+uid;toggle.setAttribute('aria-controls',panel.id);
   add(panel,'legend','Adresát');
+  // The administrator's switch: while off, no AI manager can be chosen and nothing for one is stored.
+  let aiOff=db.ai_manager_messages===false;
   const options=add(panel,'div');
   const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
   const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
@@ -574,6 +576,7 @@ function composeChat(form,thread,onSent){
   // Permanent notice at the message field; the AI managers' text route is closed in this release.
   const warning=add(form,'p','Sem nepíšte údaje klientov: ceny, zmluvy, mená klientov ani ich zamestnancov.');warning.className='nx-compose-warning';warning.id='message-warning-'+uid;
   text.setAttribute('aria-describedby',warning.id);
+  const switchedOff=add(form,'p','Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.');switchedOff.className='nx-address-off';switchedOff.id='message-off-'+uid;switchedOff.hidden=true;
   const actions=add(row,'div');actions.className='nx-compose-actions';
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
   const clip=composerIcon(actions,'clip','Priložiť súbor');
@@ -605,7 +608,7 @@ function composeChat(form,thread,onSent){
   }
   function usePreference(){
     chosen.clear();bound=null;
-    if(projection?.preferred){
+    if(projection?.preferred && !aiOff){
       const {provider,connection_id}=projection.preferred;
       chosen.add(provider);bound={provider,connection_id,revision:projection.revision};
     }
@@ -630,7 +633,9 @@ function composeChat(form,thread,onSent){
     count.textContent=chosen.size?chosen.size+' / '+members.size:'';
     count.setAttribute('aria-hidden','true');
     toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
-    for(const box of options.querySelectorAll('input'))box.checked=chosen.has(box.value);
+    for(const box of options.querySelectorAll('input')){box.checked=chosen.has(box.value);box.disabled=aiOff;}
+    switchedOff.hidden=!aiOff;text.setAttribute('aria-describedby',aiOff?warning.id+' '+switchedOff.id:warning.id);
+    for(const control of panel.querySelectorAll('.nx-primary-choice'))control.hidden=aiOff;
     const stale=[...chosen].some(key=>!members.has(key)) || !primaryMatches();
     reset.textContent=hasPrimary && !manual && (!primaryMatches() || mustReview)?'Zrušiť predvýber pre túto správu':'Použiť dostupný výber';
     unavailable.hidden=reload.hidden=!rosterUnknown;
@@ -641,6 +646,8 @@ function composeChat(form,thread,onSent){
   function updateMembers(state){
     const chat=state.item?.find(i=>i.kind==='chat' && i.id===thread);
     const roster=Array.isArray(chat?.recipients)?chat.recipients:[];
+    aiOff=state.ai_manager_messages===false;
+    if(aiOff){chosen.clear();bound=null;}
     const next=new Map(roster.filter(m=>m && typeof m.provider_key==='string' && typeof m.display_name==='string')
       .map(m=>[m.provider_key,m.display_name]));
     const key=JSON.stringify([...next]);
@@ -732,7 +739,9 @@ function composeChat(form,thread,onSent){
       }catch{feedback.textContent='Správa je uložená. Históriu sa nepodarilo obnoviť.';}
     }catch(e){
       if(e.status===409)pendingId=null;
-      if(form.isConnected && e.code==='recipient_unavailable'){
+      if(form.isConnected && e.code==='ai_messages_disabled'){
+        aiOff=true;chosen.clear();bound=null;paintSelection();feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';
+      }else if(form.isConnected && e.code==='recipient_unavailable'){
         mustReview=true;setOpen(true);await Promise.all([refreshMembers(),primary?.refresh()]);paintSelection();
         feedback.textContent='Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.';
       }else if(form.isConnected)feedback.textContent=e.message;
