@@ -562,8 +562,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const log=page.locator('.first-log');
       const scrolled=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       assert.equal(await panel.locator('iframe').count(),0);
-      assert(hits.length && hits.every(hit=>hit==='/terminal/status'));
-      const beforeRetry=hits.length;
+      assert.deepEqual(hits,['/terminal/status']);
       await tab.focus();await tab.press('Enter');
       await panel.getByText(/Služba terminálu Cockpit/).waitFor();
       reason='unknown';
@@ -571,7 +570,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits.slice(beforeRetry),Array(2).fill('/terminal/status'));
+      assert.deepEqual(hits,Array(3).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){
@@ -706,7 +705,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await fixture.evaluate(()=>window.qaSession),'same');
       assert((await fixture.evaluate(()=>window.qaTicks))>0);
       assert.equal(await page.evaluate(()=>sessionStorage.getItem('access')),access);
-      assert.deepEqual(hits.filter(hit=>hit!=='/terminal/status'),['/terminal/open']);
+      assert.deepEqual(hits,['/terminal/status','/terminal/open']);
       const addWindow=panel.getByRole('button',{name:'Nové okno terminálu'}), endWindow=panel.getByRole('button',{name:'Ukončiť vybrané okno terminálu'});
       await addWindow.click();
       const second=page.frameLocator('#nx-term-pane-2 iframe').getByRole('button');
