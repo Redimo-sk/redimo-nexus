@@ -477,6 +477,15 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await page.reload();await revealContext();
       const tab=page.getByRole('button',{name:'Terminál Ubuntu',exact:true});
       const panel=page.locator('#nx-terminal');
+      // Pokyn 3: without a terminal route nothing offers the terminal and nothing dead is clickable.
+      await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab')?.hidden===true);
+      assert(hits.length>=1 && hits.every(h=>h==='/terminal/status'),String(hits));
+      assert.equal(await tab.count(),0);
+      assert.equal(await panel.isVisible(),false);
+      for(const name of ['Otvoriť Claude Code','Otvoriť terminál Ubuntu','Nové okno terminálu'])
+        assert.equal(await page.getByRole('button',{name}).count(),0,name);
+      reason='cockpit_unavailable';hits.length=0;
+      await page.reload();await revealContext();
       await tab.waitFor();
       await showBox('chat');
       const draft=page.locator('.first-composer textarea').first();
@@ -486,16 +495,13 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await panel.locator('iframe').count(),0);
       assert.deepEqual(hits,['/terminal/status']);
       await tab.focus();await tab.press('Enter');
-      await panel.getByText(/vlastnú HTTPS adresu/).waitFor();
-      reason='cockpit_unavailable';
-      await panel.getByRole('button',{name:'Obnoviť stav'}).click();
       await panel.getByText(/Služba terminálu Cockpit/).waitFor();
       reason='unknown';
       await panel.getByRole('button',{name:'Obnoviť stav'}).click();
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits,Array(4).fill('/terminal/status'));
+      assert.deepEqual(hits,Array(3).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){
