@@ -15,6 +15,9 @@ if [[ $# = 2 ]]; then
     with_systemd=0
 fi
 [[ -S $socket ]] || { echo "Missing local database socket" >&2; exit 2; }
+# The unit runs the core on this same socket (ExecStart is written with it below); a path that the
+# unit line cannot carry unquoted is refused.
+[[ $socket =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "The socket path may contain only letters, digits, . _ / and -." >&2; exit 2; }
 account=nexus-task-core
 getent group "$account" >/dev/null || groupadd --system "$account"
 getent passwd "$account" >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid "$account" "$account"
@@ -71,8 +74,19 @@ if [[ $with_systemd = 0 ]]; then
     exit 0
 fi
 [[ -f /opt/redimo-nexus/current/task_core_service.py ]] || { echo "Install the release files first." >&2; exit 1; }
-install -o root -g root -m 0644 redimo-nexus-task-core.service /etc/systemd/system/redimo-nexus-task-core.service
+unit=/etc/systemd/system/redimo-nexus-task-core.service
+default='ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/task_core_service.py --socket /run/mysqld/mysqld.sock'
+wanted="ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/task_core_service.py --socket $socket"
+[[ $(grep -c '^ExecStart=' redimo-nexus-task-core.service) = 1 && $(grep -cxF -- "$default" redimo-nexus-task-core.service) = 1 ]] ||
+    refuse "The task core unit of this release has an unexpected ExecStart line."
+tmp=$(mktemp /etc/systemd/system/.redimo-nexus-task-core.XXXXXX)
+awk -v line="$wanted" '/^ExecStart=/ { print line; next } { print }' redimo-nexus-task-core.service > "$tmp"
+[[ $(grep -c '^ExecStart=' "$tmp") = 1 && $(grep -cxF -- "$wanted" "$tmp") = 1 ]] || { rm -f -- "$tmp"; refuse "The task core unit could not be written for this socket."; }
+chown root:root "$tmp"; chmod 0644 "$tmp"; mv -f -- "$tmp" "$unit"
 systemctl daemon-reload
-systemctl enable --now redimo-nexus-task-core.service
+systemctl reenable redimo-nexus-task-core.service
+systemctl restart redimo-nexus-task-core.service
 systemctl is-active --quiet redimo-nexus-task-core.service
+[[ $(systemctl show -p ExecStart --value redimo-nexus-task-core.service) = *"--socket $socket "* ]] ||
+    refuse "The running task core unit does not use the socket that was checked."
 echo "Task core service running."

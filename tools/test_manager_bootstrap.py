@@ -4,12 +4,16 @@
 """Historical database outside the runner: the handbook units added by hand to an installation registered before
 they existed. The runner does not support this path. That register predates the grant that lets the service read
 it, so the schema gate reports 'unverifiable' and the service refuses to read or write; the runner's view (missing
-handbook units) is checked by the calling script. Use the owner role on a disposable DB."""
+handbook units) is checked by the calling script. Use the owner role on a disposable DB.
+
+  test_manager_bootstrap.py SOCKET REQUEST_ID             hand-upgraded history: the gate stays closed
+  test_manager_bootstrap.py SOCKET REQUEST_ID preserved   supported path (mode history-runner: the
+      predecessor's register upgraded through nexus_migrate.py): the historical brief and answer are kept"""
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
 from maria_owner import OwnerStore, SchemaNotVerified
-from onboarding import Onboarding
+from onboarding import Onboarding, BRIEF
 
 def refused(action):
     try:
@@ -20,8 +24,19 @@ def refused(action):
         return err.state
     raise AssertionError("schema gate left the historical database open")
 
+def preserved(store, rid):
+    preview=Onboarding(store).status()
+    legacy=next(row for row in preview["attempts"] if row["request_id"]==rid)
+    assert legacy["brief"]==BRIEF and legacy["reply"]=="ORIGINAL_REPLY", legacy
+    assert preview["brief"]!=BRIEF and preview["brief"].endswith(BRIEF)
+    assert "SYNTHETIC_PRIVATE_" not in preview["brief"]
+    print("PASS original historical brief and answer preserved across the upgrade through the runner")
+
 if __name__=="__main__":
     store=OwnerStore(sys.argv[1])
+    if sys.argv[3:]==["preserved"]:
+        preserved(store, sys.argv[2])
+        sys.exit(0)
     state=store.schema_status()
     assert state["state"]=="unverifiable" and state["reasons"], state
     def read():

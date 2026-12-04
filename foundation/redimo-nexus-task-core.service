@@ -22,4 +22,7 @@ LimitCORE=0
 UMask=0077
 
 [Install]
-WantedBy=multi-user.target
+# Requires= stops the core when MariaDB is stopped through systemd, and Restart=on-failure does not apply
+# to that stop. WantedBy=mariadb.service (a mariadb.service.wants link made by enable) starts the core
+# again with every later start of MariaDB, also when only MariaDB is started after maintenance.
+WantedBy=multi-user.target mariadb.service

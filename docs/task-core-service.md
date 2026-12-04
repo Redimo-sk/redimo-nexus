@@ -12,6 +12,15 @@ first-plan processor, the outbox dispatcher and the lease sweep. Nothing else ca
 - MariaDB login `'nexus-task-core'@'localhost' IDENTIFIED VIA unix_socket` with the role
   `nexus_task_core` as its only grant and default role. No password, key or token exists.
 - The service refuses to run as UID 0. The unit has no `EnvironmentFile`.
+- The unit runs on the socket the installer checked: the installer writes `ExecStart` with that
+  socket, accepts only a path of letters, digits, `.`, `_`, `/` and `-`, and checks the running
+  unit's `ExecStart` afterwards.
+- `Requires=mariadb.service` stops the core when MariaDB is stopped through systemd, and
+  `Restart=on-failure` does not apply to that stop. `WantedBy=mariadb.service` (the
+  `mariadb.service.wants` link made by `systemctl enable`) starts the core again with every later
+  start of MariaDB, also after maintenance in which only MariaDB was started. The installer uses
+  `systemctl reenable`, so an earlier installation gets this link too.
+  `tools/test-task-core-unit.sh` checks it with systemd as PID 1 in a disposable container.
 - `foundation/install-task-core.sh SOCKET` creates the account, the login and the unit and starts
   it; it is idempotent and refuses an existing login with any other grant or authentication.
   An account that already exists must have a non-zero UID, only its own group (never `sudo`,

@@ -12,6 +12,15 @@ prvého plánu, vykonávateľa výstupného radu a kontrolu prenájmov. Nikto in
 - Login MariaDB `'nexus-task-core'@'localhost' IDENTIFIED VIA unix_socket` s rolou
   `nexus_task_core` ako jediným právom a predvolenou rolou. Heslo, kľúč ani token neexistuje.
 - Služba odmietne beh pod UID 0. Jednotka nemá `EnvironmentFile`.
+- Jednotka beží na sokete, ktorý overil inštalátor: inštalátor zapíše `ExecStart` s týmto soketom,
+  prijme len cestu z písmen, číslic, `.`, `_`, `/` a `-` a potom skontroluje `ExecStart` bežiacej
+  jednotky.
+- `Requires=mariadb.service` zastaví jadro pri zastavení MariaDB cez systemd a `Restart=on-failure`
+  sa na také zastavenie nevzťahuje. `WantedBy=mariadb.service` (odkaz `mariadb.service.wants`,
+  ktorý vytvorí `systemctl enable`) jadro spustí znova pri každom ďalšom spustení MariaDB, aj po
+  údržbe, pri ktorej sa spustila len MariaDB. Inštalátor používa `systemctl reenable`, takže odkaz
+  dostane aj staršia inštalácia. Overuje to `tools/test-task-core-unit.sh` so systemd ako PID 1
+  v jednorazovom kontajneri.
 - `foundation/install-task-core.sh SOCKET` založí účet, login a jednotku a spustí ju. Je
   idempotentný a odmietne existujúci login s iným právom alebo spôsobom prihlásenia. Už
   existujúci účet musí mať nenulové UID, len vlastnú skupinu (nikdy `sudo`, `adm` ani `wheel`),
