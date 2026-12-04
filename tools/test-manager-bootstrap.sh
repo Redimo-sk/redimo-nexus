@@ -50,7 +50,7 @@ start_private_db() {
 start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
-if [[ $2 = task-book || $2 = task-book-upgrade || $2 = k1-schema-transition ]]; then
+if [[ $2 = task-book || $2 = task-book-upgrade || $2 = k1-schema-transition || $2 = history-runner ]]; then
     # Install the predecessor's 32 immutable units to exercise real historical data.
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));m["units"]=m["units"][:32];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
@@ -103,6 +103,27 @@ if [[ $2 = k1-schema-transition ]]; then
     start_private_db "$D/data"
     python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" verify
     python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
+    exit 0
+fi
+if [[ $2 = history-runner ]]; then
+    # Supported migration path for historical data: an answered attempt in the predecessor's register
+    # (32 units), upgraded through nexus_migrate.py as in k1-schema-transition; the brief and answer stay.
+    rid=$(db nexus -sNe "SELECT UUID()")
+    db nexus <<SQL
+CALL owner_change_setup_roster(UUID(),0,'managers','1','["codex"]');
+CALL owner_change_setup_roster(UUID(),1,'nodes','1',NULL);
+CALL owner_change_setup_roster(UUID(),2,'path','migration',NULL);
+INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,reply,runtime_app)
+SELECT '$rid',t.id,p.id,1,UUID(),'answered','ORIGINAL_REPLY','OpenAI Codex' FROM owner_thread t JOIN provider p
+WHERE t.thread_key='first' AND p.provider_key='codex';
+SQL
+    python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" apply
+    db -e 'SHUTDOWN'
+    wait "$pid"; pid=
+    start_private_db "$D/data"
+    python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" verify
+    [[ $(db nexus -sNe "SELECT reply FROM owner_migration_attempt WHERE request_id='$rid'") = ORIGINAL_REPLY ]]
+    owner tools/test_manager_bootstrap.py "$D/db.sock" "$rid" preserved
     exit 0
 fi
 if [[ $2 = first-team-plan ]]; then
