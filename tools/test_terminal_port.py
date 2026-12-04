@@ -44,6 +44,9 @@ UPSTREAM_TEXT = []     # decoded WebSocket text frames seen by the Cockpit stand
 CLOCK = [0.0]          # added to the monotonic clock of the front door
 NO_PASSWORD = [False]  # node step "terminal without the Ubuntu password" (pam_succeed_if for the owner)
 OWNER_NAMES = {1000: "synthetic", 1001: "synthetic-two"}  # Unix uid -> Ubuntu account of the Nexus binding
+UNIQUE_PAM = [False]   # like the real Cockpit: every successful login issues a new session cookie
+VALID_PAM = set()      # cookies issued in UNIQUE_PAM mode
+CONVERSATIONS = {}     # conversation id -> user; password "synthetic-mfa" asks one more PAM question
 real_monotonic = time.monotonic
 
 
@@ -70,12 +73,25 @@ class Cockpit(socketserver.BaseRequestHandler):
                 user, _, password = base64.b64decode(auth[6:], validate=True).decode().partition(":") if auth.startswith("Basic ") else ("", "", None)
             except ValueError:
                 user, password = "", None
-            # Like the real PAM stack: the right password, or no password for the owner with the node step.
-            if password == "synthetic" or (password == "" and NO_PASSWORD[0] and user in OWNER_NAMES.values()):
-                body = b'{"user":"synthetic"}'
-                self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + PAM.encode() +
+            conversation = auth.split(" ")[1] if auth.startswith("X-Conversation ") and auth.count(" ") >= 1 else None
+            if password == "synthetic-mfa":
+                ident = "conv" + os.urandom(6).hex()
+                CONVERSATIONS[ident] = user
+                self.request.sendall(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: X-Conversation " + ident.encode() +
+                                     b" UHJvbXB0\r\nContent-Length: 2\r\n\r\n{}")
+                return
+            # Like the real PAM stack: the right password, or no password for the owner with the node step,
+            # or the answer to a pending conversation (Cockpit finds it by its id alone).
+            if (password == "synthetic" or (password == "" and NO_PASSWORD[0] and user in OWNER_NAMES.values())
+                    or (conversation and CONVERSATIONS.pop(conversation, None))):
+                value = PAM
+                if UNIQUE_PAM[0]:
+                    value = "synthetic-pam-" + os.urandom(8).hex()
+                    VALID_PAM.add(value)
+                body = b'{"csrf-token":"synthetic"}'
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + value.encode() +
                                      b"; Path=/; HttpOnly\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-            elif fields.get("cookie") == term.COCKPIT_COOKIE + "=" + PAM:
+            elif fields.get("cookie") in [term.COCKPIT_COOKIE + "=" + v for v in [PAM, *VALID_PAM]]:
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             else:
                 self.request.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
@@ -621,6 +637,81 @@ class TerminalPort(unittest.TestCase):
         self.assertEqual(self.logins(), [])
         self.assertEqual(self.login(window, cookies)[0], 403, "no name to bind: the form login is refused too")
 
+    # R7 K4 P2: concurrent windows of one session share one Cockpit login (unique cookies like Cockpit).
+    def test_8f_concurrent_windows_keep_a_working_cookie(self):
+        NO_PASSWORD[0] = UNIQUE_PAM[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        self.addCleanup(UNIQUE_PAM.__setitem__, 0, False)
+        windows = [self.entered() for _ in range(3)]
+        UPSTREAM.clear()
+        results = [None] * 3
+        def load(i):
+            window, cookies = windows[i]
+            results[i] = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        threads = [threading.Thread(target=load, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        for i, (status, headers, body) in enumerate(results):
+            self.assertEqual(status, 200)
+            self.assertIn(b"<body>terminal</body>", body)
+            pam = headers.get_all("Set-Cookie")
+            s, ws = self.websocket(windows[i][0], windows[i][1] + "; " + jar(pam))
+            s.close()
+            self.assertEqual(ws, 101, "window %d got a cookie the proxy no longer accepts" % i)
+        self.assertEqual(len(self.logins()), 1, "one Cockpit login for the session")
+
+    # R7 K4 P2: a PAM conversation continues only for the window and session it was started for.
+    def test_8g_conversation_bound_to_window_and_session(self):
+        mine, cookies = self.entered()
+        login = lambda window, jar_, auth: request(8444, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                                                   [("Cookie", jar_), ("Authorization", auth)] + SAME)
+        status, headers, _ = login(mine, cookies, self.basic("synthetic:synthetic-mfa"))
+        self.assertEqual(status, 401)
+        challenge = headers["WWW-Authenticate"]
+        self.assertTrue(challenge.startswith("X-Conversation conv"), challenge)
+        ident = challenge.split(" ")[1]
+        answer = "X-Conversation " + ident + " QW5zd2Vy"
+        # Another session (another owner) and another window of the same session cannot continue it.
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1001)
+        theirs, their_cookies = self.entered(other)
+        second, _ = self.entered()
+        UPSTREAM.clear()
+        self.assertEqual(login(theirs, their_cookies, answer)[0], 403, "another session")
+        self.assertEqual(login(second, cookies, answer)[0], 403, "another window")
+        self.assertEqual(login(mine, cookies, "X-Conversation conv-unknown QW5zd2Vy")[0], 403, "unknown id")
+        self.assertEqual(self.logins(), [], "nothing reaches Cockpit")
+        status, headers, _ = login(mine, cookies, answer)
+        self.assertEqual(status, 200, "the window that started it continues")
+        self.assertTrue(headers.get_all("Set-Cookie"))
+        self.assertEqual(login(mine, cookies, answer)[0], 403, "a finished conversation is not reused")
+
+    # R7 PAM 2: the window is not approved while its entry is still being checked.
+    def test_9f_window_not_approved_during_entry(self):
+        first, cookies = self.entered()
+        proof, window = self.ticket()
+        started, release = threading.Event(), threading.Event()
+        calls = [0]
+        def slow(owner):
+            calls[0] += 1
+            if calls[0] == 1:
+                started.set()
+                release.wait(5)
+            return SESSIONS.authorized(owner)
+        result = []
+        with patch.object(GRANT, "authorized", slow):
+            t = threading.Thread(target=lambda: result.append(enter(proof)[0]))
+            t.start()
+            self.assertTrue(started.wait(5))
+            self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 403,
+                             "approved before the entry finished")
+            release.set()
+            t.join(10)
+        self.assertEqual(result, [303])
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 200)
+
     # 9) Pokyn 10: the window ticket is bound to the verified Nexus owner session, its device and the
     # client that requested it; short-lived and single-use; void after logout and device revocation.
     def ws_closes(self, window, cookies, revoke):
@@ -670,10 +761,9 @@ class TerminalPort(unittest.TestCase):
             self.assertEqual(enter(proof)[0], 403, "the failed try voids the ticket")
             proof, window = self.ticket()
             self.assertEqual(enter(proof, body=("proof=" + proof).encode())[0], 403, "ticket without a session proof")
-            # A malformed handoff is refused before the ticket is read, so it does not consume it:
-            # only the issuing session can still use it (a well-formed foreign proof voids it, above).
-            self.assertEqual(enter(proof, key=thief)[0], 403, "foreign session proof after a malformed try")
-            self.assertEqual(enter(proof)[0], 403, "voided by the foreign proof")
+            # R7 P3: a malformed handoff is refused before the ticket is read and does not consume it:
+            # the issuing session's correct proof right after it still enters.
+            self.assertEqual(enter(proof)[0], 303, "the malformed try did not consume the ticket")
             proof, window = self.ticket()
             self.assertEqual(enter(proof, key="console-key-not-a-session")[0], 403, "forged session proof")
             self.assertEqual(UPSTREAM, [], "nothing reaches Cockpit")

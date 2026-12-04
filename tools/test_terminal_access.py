@@ -78,6 +78,89 @@ class TerminalTests(unittest.TestCase):
         self.assertIsNotNone(self.authority.enter(mine,None,term.session_proof(b"one",mine)))
         self.assertIsNone(self.authority.enter(mine,None,term.session_proof(b"one",mine)))    # single use
 
+    # R7 K4 2nd round (Pokyn 12)
+    def test_entry_approves_the_window_only_after_every_check(self):
+        # PAM 2: the window is not approved while the session check of the entry is still running,
+        # and two concurrent entries of one ticket admit exactly one.
+        import threading
+        proof,ident=self.authority.open(b"one",uid=1000)
+        lease=self.authority.leases[b"one"];window=lease.windows[ident]
+        started,release=threading.Event(),threading.Event()
+        def slow(owner):
+            started.set();release.wait(5);return owner in self.owners
+        self.authority.authorized=slow
+        results=[]
+        presented=term.session_proof(b"one",proof)
+        workers=[threading.Thread(target=lambda:results.append(self.authority.enter(proof,None,presented))) for _ in range(2)]
+        for t in workers:t.start()
+        self.assertTrue(started.wait(5))
+        self.assertFalse(window.entered,"approved while the entry is still being checked")
+        self.assertIsNone(self.authority.sign_in(lease,window))
+        release.set()
+        for t in workers:t.join(5)
+        self.assertEqual(sum(r is not None for r in results),1,"one ticket, one entry")
+        self.assertTrue(window.entered)
+
+    def test_failed_session_check_does_not_approve(self):
+        proof,ident=self.authority.open(b"one",uid=1000)
+        window=self.authority.leases[b"one"].windows[ident]
+        self.owners.discard(b"one")
+        self.assertIsNone(self.authority.enter(proof,None,term.session_proof(b"one",proof)))
+        self.assertFalse(window.entered)
+
+    def test_logout_without_own_lease_ends_every_window_of_the_unix_owner(self):
+        # PAM 4: the logging-out session never opened a terminal; another session of the same owner did.
+        proof,ident=self.authority.open(b"two",uid=1000)
+        _,_,lease=self.authority.enter(proof,None,term.session_proof(b"two",proof))
+        self.authority.open(b"three",uid=1001)
+        self.owners.add(b"three")
+        self.authority.discard(b"one",uid=1000)
+        self.assertNotIn(b"two",self.authority.leases)
+        self.assertTrue(lease.logout.is_set())
+        self.assertIn(b"three",self.authority.leases,"another Unix owner keeps its windows")
+
+    def test_owner_names_up_to_32_characters(self):
+        # P2: Ubuntu accepts 32-character account names.
+        account=lambda name:patch.object(term.pwd,"getpwuid",return_value=type("P",(),{"pw_name":name})())
+        with account("a"*32):
+            self.assertEqual(term.owner_name(1500),"a"*32)
+        with account("a"*33):
+            self.assertIsNone(term.owner_name(1500))
+
+    def test_terminal_uses_the_same_session_identity_as_the_console(self):
+        # h.owner_uid() (browser_sessions.uid) and terminal_authorized(term.sha(key)) use one digest.
+        token="T"*43
+        self.assertEqual(term.sha(token),browser_owner.digest(token))
+
+    def test_every_session_issue_path_needs_a_device_for_the_terminal(self):
+        # PAM 3: each way to issue a browser session; only device-bound ones open the terminal.
+        sessions=browser_owner.BrowserSessions(lambda uid:True,lambda uid,instance:instance=="inst-1")
+        class Remembered:
+            def valid(self,uid,binding):return binding[1]=="fp-ok"
+            def forget(self,uid,fp):pass
+        sessions.remembered=Remembered()
+        sessions.setup_allowed=lambda uid,instance:True
+        def pair(enroll=None):                       # nexus.py:312 /browser/pair, first_device.py:237
+            code="A"*26
+            with sessions.lock:
+                sessions.pending=(browser_owner.digest(code),browser_owner.elapsed()+60,1000)
+            return sessions.exchange(code,enroll)
+        cases={
+            "pair code without device (nexus.py:312)":(pair(),None),
+            "pair code with enrolled device (first_device.py:237)":(pair(lambda uid:("inst-1","fp-ok","tls")),1000),
+            "first device claim (first_device.py:155)":(sessions.device_session(1000,"inst-1"),1000),
+            "remembered device (first_device.py:248)":(sessions.device_session(1000,("inst-1","fp-ok","tls")),1000),
+            "forgotten device (first_device.py:248)":(sessions.device_session(1000,("inst-1","fp-gone","tls")),None),
+            "other console binding (first_device.py:155)":(sessions.device_session(1000,"inst-2"),None),
+            "setup session (bootstrap_access.py:71)":(sessions.setup_session(1000,"inst-1"),1000),
+        }
+        for name,(token,want) in cases.items():
+            with self.subTest(name):
+                self.assertIsNotNone(token)
+                self.assertEqual(sessions.uid_for_digest(browser_owner.digest(token),require_device=True),want)
+        # Without require_device the console keeps accepting the pairing session (unchanged).
+        self.assertEqual(sessions.uid_for_digest(browser_owner.digest(cases["pair code without device (nexus.py:312)"][0])),1000)
+
     def test_stream_closed_synchronously(self):
         proof,ident=self.authority.open(b"one")
         _,_,lease=self.authority.enter(proof,None,term.session_proof(b"one",proof))
