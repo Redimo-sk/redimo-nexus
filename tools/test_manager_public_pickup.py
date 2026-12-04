@@ -346,9 +346,13 @@ def scenario(local,socket,env,private,codex,provider):
     # native envelope and the public handbook digest; Claude has no reviewed pair transport.
     probe=message(brief)
     local("bin",issue(probe,digest))
+    probe_cid=cid  # the probe's own pair; cid is reassigned later in the scenario
+    probe_pair=(f"SELECT COUNT(*) FROM manager_pair_target b JOIN provider p ON p.id=b.provider_id "
+                f"WHERE b.message_id={probe} AND b.connection_id='{probe_cid}' AND p.provider_key='{provider}'")
+    assert scalar(probe_pair)=="1"
     def effect_refused(envelope,*codes):
         run=local("nobody",f"""INSERT INTO manager_pair_effect(message_id,connection_id,approval,native_envelope)
-            VALUES({probe},'{cid}',REPEAT('c',64),{envelope})""",False)
+            VALUES({probe},'{probe_cid}',REPEAT('c',64),{envelope})""",False)
         assert run.returncode and any(code in run.stderr for code in codes),run.stderr
     if provider=="claude":
         # In register order manager_pair_k1_require_attempt (0047) fires before team_pilot_check_dispatch (0048);
@@ -708,9 +712,12 @@ def scenario(local,socket,env,private,codex,provider):
     modes("off")
     incomplete_schema()
     isolate_dispatch()
+    # The probe pair still exists exactly as created (same message, original connection, provider Claude),
+    # so the refusal below comes from the Claude branch for that pair.
+    assert scalar(probe_pair)=="1"
     for envelope in ("NULL","'grok-build-1.0.98-device-title-and-answer-v1'"):
         effect_refused(envelope,"pair_transport_unreviewed")
-    assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={probe}")=="0"
+    assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={probe} AND connection_id='{probe_cid}'")=="0"
     print("PASS team_pilot_check_dispatch alone refuses a Claude pair effect with or without an envelope (pair_transport_unreviewed)")
     print("PASS admin-only activation; default off; incomplete schema rejected for an active Claude option and for enabling "
           "the Codex or Grok pilot; disable stops already approved MCP collection")
