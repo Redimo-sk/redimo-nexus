@@ -12,6 +12,24 @@
   const hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
   const themes = new Set(['light', 'dark', 'high-contrast']);
   let theme, surfaceFilter, titleNode, fallback = '', sent = '';
+  let awaitingInput = false;
+  function focusInput() {
+    if (!document.hasFocus()) return;
+    if (!isTerminal && document.activeElement?.matches('input, button, select')) return;
+    const input = isTerminal ? document.querySelector('.xterm-helper-textarea') :
+      document.querySelector('#login-user-input:not([disabled]), #login-password-input:not([disabled])');
+    if (input?.getClientRects().length) {
+      input.focus({preventScroll:true});
+      awaitingInput = false;
+    } else {
+      awaitingInput = isTerminal;
+    }
+  }
+  window.addEventListener('message', event => {
+    if (event.source === parent && event.origin === parentOrigin && event.data?.type === 'nexus-terminal-focus') {
+      focusInput();
+    }
+  });
 
   // Cockpit 314 draws the actual cells into canvas. A CSS background behind that
   // canvas is invisible. Remap its native black/white endpoints in sRGB; the
@@ -78,6 +96,7 @@
       new MutationObserver(publishTitle).observe(titleNode,{childList:true,characterData:true,subtree:true});
       publishTitle();
       updateSurface();
+      if (awaitingInput) focusInput();
       return true;
     }
     if (!attach()) {

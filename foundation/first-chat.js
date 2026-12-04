@@ -398,7 +398,7 @@ function createOwnerTerminal(session){
   const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):hide(true));
   trigger.classList.add('nx-terminal-tab');
   const panel=add(host,'div');
-  panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;
+  panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;panel.inert=true;
   panel.setAttribute('role','region');panel.setAttribute('aria-label','Terminál Ubuntu');
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
   const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
@@ -481,12 +481,24 @@ function createOwnerTerminal(session){
     paintNames();
     for(const entry of windows){
       const on=entry===selected;
-      entry.view.hidden=!on;entry.tab.tabIndex=on?0:-1;
+      entry.view.hidden=!on;entry.view.inert=!on;entry.tab.tabIndex=on?0:-1;
       entry.tab.setAttribute('aria-selected',String(on));
     }
     plus.disabled=windows.length>=6;minus.disabled=rename.disabled=!window;
     if(focus)(window?.tab || plus).focus({preventScroll:true});
     if(window)revealTab(window.tab);
+  }
+  // Only an explicit visit may move keyboard focus into the remote surface.
+  // Background preparation, theme changes and toolbar navigation never request it.
+  function enterWindow(w){
+    if(panel.hidden || !w || selected!==w)return;
+    if(!w.frame){
+      w.tab.focus({preventScroll:true});
+      w.focusWhenReady=true;
+      return;
+    }
+    w.frame.focus({preventScroll:true});
+    w.frame.contentWindow?.postMessage({type:'nexus-terminal-focus'},w.origin);
   }
   async function closeWindow(window){
     if(!window || window.closing)return;
@@ -512,7 +524,10 @@ function createOwnerTerminal(session){
   function createWindow(focus=false,purpose=null){
     if(windows.length>=6 || !unlocked())return;
     const seq=++number;
-    const tab=button(tabs,'',()=>selectWindow(window,true));
+    const tab=button(tabs,'',()=>{
+      selectWindow(window,true);
+      enterWindow(window);
+    });
     const glyph=add(tab,'span','❯_');glyph.setAttribute('aria-hidden','true');
     const marker=add(tab,'span',String(seq));marker.id='nx-term-number-'+seq;
     const label=add(tab,'span');label.id='nx-term-label-'+seq;label.dataset.userContent='';
@@ -527,6 +542,7 @@ function createOwnerTerminal(session){
     retry.hidden=true;
     const window={tab,view,status,retry,purpose,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
     windows.push(window);selectWindow(window,focus);
+    if(focus)enterWindow(window);
     tab.onkeydown=event=>{
       const i=windows.indexOf(window),n=windows.length;
       const next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
@@ -598,7 +614,13 @@ function createOwnerTerminal(session){
       frame.allow='clipboard-write '+terminal.origin+'; clipboard-read '+terminal.origin;
       frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox');
       window.origin=terminal.origin;window.frame=frame;
-      frame.addEventListener('load',()=>sendTheme(window));window.view.append(frame);
+      frame.addEventListener('load',()=>{
+        sendTheme(window);
+        if(selected===window && !panel.hidden &&
+            (document.activeElement===frame || (window.focusWhenReady && document.activeElement===window.tab)))enterWindow(window);
+        window.focusWhenReady=false;
+      });
+      window.view.append(frame);
       const handoff=document.createElement('form');
       handoff.hidden=true;handoff.method='post';handoff.action=result.entry;handoff.target=frame.name;
       const proof=document.createElement('input');
@@ -631,9 +653,11 @@ function createOwnerTerminal(session){
     const mobile=innerWidth<=720;
     const view=chat.closest('.nx-scroll').getBoundingClientRect();
     const top=view.top,bottom=view.bottom;
-    if(!panel.hidden){
-      const left=mobile?0:chat.getBoundingClientRect().left;
+    const left=mobile?0:chat.getBoundingClientRect().left;
+    if(bottom>top && left<innerWidth){
       Object.assign(panel.style,{top:top+'px',left:left+'px',right:'0px',height:(bottom-top)+'px'});
+    }
+    if(!panel.hidden){
       if(!mobile){
         trigger.style.left=Math.max(0,left-44)+'px';
         trigger.style.top=((top+bottom)/2)+'px';
@@ -673,6 +697,7 @@ function createOwnerTerminal(session){
     if(!existing && windows.length>=6)return false;
     if(existing)selectWindow(existing,true);else createWindow(true,'claude_manager');
     if(panel.hidden)open(source);
+    else enterWindow(selected);
     return true;
   }
   function open(source){
@@ -686,6 +711,7 @@ function createOwnerTerminal(session){
     chat.inert=true;trigger.setAttribute('aria-label','Skryť terminál');trigger.title='Skryť terminál';
     (selected?.tab || plus).focus({preventScroll:true});
     if(selected)revealTab(selected.tab);
+    enterWindow(selected);
     prepare(selected);
   }
   const size=new ResizeObserver(position);

@@ -134,17 +134,19 @@ body.nexus-console .nx-terminal-icon {
   color:var(--ink);font:700 1.25rem/1 system-ui;cursor:pointer;
 }
 .nx-terminal-panel {
-  position:fixed;z-index:64;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;
+  position:fixed;z-index:64;box-sizing:border-box;display:grid;min-width:0;
+  grid-template: auto minmax(0,1fr) / minmax(0,1fr);
   border:1px solid var(--edge);border-radius:.7rem 0 0 .7rem;overflow:hidden;background:var(--sheet);
 }
-.nx-terminal-panel[hidden] {display:none;}
+/* Cockpit measures the live cell grid on resize, including background sessions.
+   Keep their viewport dimensions while excluding hidden windows from input and accessibility. */
+body.nexus-console > .nx-terminal-panel[hidden] {display:grid!important;visibility:hidden;pointer-events:none;}
 @media (prefers-reduced-motion:no-preference) {
-  .nx-terminal-panel {transition:transform .18s ease,display .18s allow-discrete;}
-  .nx-terminal-panel[hidden] {transform:translateX(100%);}
-  @starting-style {.nx-terminal-panel:not([hidden]) {transform:translateX(100%);}}
+  .nx-terminal-panel {clip-path:inset(0);transition:clip-path .18s ease,visibility 0s;}
+  .nx-terminal-panel[hidden] {clip-path:inset(0 0 0 100%);transition-delay:0s,.18s;}
 }
 .nx-terminal-toolbar,.nx-terminal-tabs {display:flex;align-items:center;gap:2px;min-width:0;}
-.nx-terminal-toolbar {flex:0 0 auto;padding:2px 3px;border-bottom:1px solid var(--line);}
+.nx-terminal-toolbar {grid-area:1/1;padding:2px 3px;border-bottom:1px solid var(--line);}
 .nx-terminal-tabs {overflow-x:auto;flex:1;scrollbar-width:thin;}
 .nx-terminal-toolbar button {min-width:44px;min-height:44px;flex:none;}
 .nx-terminal-tabs button {display:inline-flex;gap:.3em;align-items:center;max-width:min(16rem,100%);}
@@ -158,7 +160,8 @@ body.nexus-console > .nx-terminal-tab > span {white-space:nowrap;flex:none;direc
 .nx-terminal-panel p {margin:.3rem .6rem;}
 .nx-terminal-panel p:empty {display:none;}
 .nx-terminal-panel iframe {display:block;flex:1;min-height:0;width:100%;border:0;background:var(--sheet);}
-.nx-terminal-view:not([hidden]) {display:flex;flex-direction:column;flex:1;min-height:0;}
+.nx-terminal-view {grid-area:2/1;display:flex;flex-direction:column;min-height:0;min-width:0;}
+.nexus-console .nx-terminal-panel .nx-terminal-view[hidden] {display:flex!important;visibility:hidden;pointer-events:none;}
 @media (max-width:720px),(max-height:640px) {.first-conversation {position:relative;}}
 @media (max-width:720px) {
   body.nexus-console > .nx-terminal-tab[aria-expanded=true] {right:0;}

@@ -298,7 +298,11 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             m.call("WebDriver:SwitchToFrame",{"id":None})
             assert m.js("return sessionStorage.access===arguments[0]",owner)
             m.js("document.querySelector('.nx-terminal-tab').click()" if args.workspace else "document.querySelector('iframe').hidden=true")
-            m.wait("document.querySelector('iframe').getClientRects().length===0")
+            if args.workspace:
+                m.wait("document.querySelector('#nx-terminal').inert && getComputedStyle(document.querySelector('iframe')).visibility==='hidden'")
+                assert m.js("return document.querySelector('iframe').clientWidth>0 && document.querySelector('iframe').clientHeight>0")
+            else:
+                m.wait("document.querySelector('iframe').getClientRects().length===0")
             if args.screenshot and args.workspace:
                 time.sleep(.4)
                 data=m.call("WebDriver:TakeScreenshot",{})["value"]

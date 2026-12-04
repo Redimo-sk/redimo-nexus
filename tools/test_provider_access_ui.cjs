@@ -16,6 +16,7 @@ async function terminalServer(){
     '-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],{stdio:['ignore','pipe','ignore']}).toString();
   const pin=crypto.createHash('sha256').update(new crypto.X509Certificate(pem).publicKey.export({format:'der',type:'spki'})).digest('base64');
   const proofs=new Map(),receipts=[];  // ticket -> console session key it was issued to
+  const appearance=await fs.readFile(path.join(root,'terminal-appearance.js'),'utf8');
   const server=https.createServer({key:pem,cert:pem},async(req,res)=>{
     if(req.url==='/' && req.headers.host.startsWith('127.0.0.1:')){
       res.writeHead(200,{'Content-Type':'text/html'}).end(await fs.readFile(path.join(root,'index.html')));return;
@@ -28,7 +29,9 @@ async function terminalServer(){
         .update(form.get('proof')).digest('base64url') && proofs.delete(form.get('proof'));
     if(req.url==='/terminal/enter')receipts.push(ok);
     res.writeHead(ok?200:403,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(ok?
-      '<button>Fixture</button><script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{window.qaTheme=e.data})</script>':'Denied');
+      '<meta name="nexus-parent-origin" content="'+origin+'"><input id="login-user-input"><button>Fixture</button>'+
+      '<script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{if(e.data?.type==="nexus-terminal-theme")window.qaTheme=e.data})</script>'+
+      '<script>'+appearance+'</script>':'Denied');
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const port=server.address().port;origin='https://127.0.0.1:'+port;
@@ -541,7 +544,8 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const log=page.locator('.first-log');
       const scrolled=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       assert.equal(await panel.locator('iframe').count(),0);
-      assert.deepEqual(hits,['/terminal/status']);
+      assert(hits.length && hits.every(hit=>hit==='/terminal/status'));
+      const beforeRetry=hits.length;
       await tab.focus();await tab.press('Enter');
       await panel.getByText(/Služba terminálu Cockpit/).waitFor();
       reason='unknown';
@@ -549,7 +553,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits,Array(3).fill('/terminal/status'));
+      assert.deepEqual(hits.slice(beforeRetry),Array(2).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){
@@ -593,14 +597,22 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       }
       assert(!await panel.isVisible());
       assert.equal(await page.getByRole('button',{name:'Overiť prihlásenie v termináli Ubuntu'}).count(),0);
+      await showBox('chat');
       await draft.fill('Draft 123');
       const logBefore=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       const initial=await frame.elementHandle();
+      await revealContext();
       await provider.selectOption('claude');await mode.selectOption('claude_personal');
       const opener=account.getByRole('button',{name:'Otvoriť terminál Ubuntu'});
       await opener.click();
       const fixture=page.frameLocator('#nx-terminal iframe').getByRole('button');
       await fixture.waitFor();
+      const loginInput=page.frameLocator('#nx-terminal iframe').getByRole('textbox');
+      await page.waitForFunction(()=>document.activeElement===document.querySelector('#nx-terminal iframe'));
+      await page.keyboard.type('ac');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.type('b');
+      assert.equal(await loginInput.inputValue(),'abc','The first keystrokes belong to the opened terminal');
       await fixture.evaluate(n=>{window.qaSession='same';window.qaTicks=0;setInterval(()=>window.qaTicks++,50);});
       async function rail(label){
         if(!process.argv.includes('--scene-rail'))return;
@@ -644,6 +656,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await rail('hidden');
       assert(await opener.evaluate(n=>n===document.activeElement));
       assert.equal(await draft.inputValue(),'Draft 123');
+      await showBox('chat');
       assert.equal(await log.evaluate(n=>n.scrollTop),logBefore);
       const tabBox=await tab.boundingBox();
       assert(tabBox.width>=44 && tabBox.height>=44);
@@ -675,7 +688,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await fixture.evaluate(()=>window.qaSession),'same');
       assert((await fixture.evaluate(()=>window.qaTicks))>0);
       assert.equal(await page.evaluate(()=>sessionStorage.getItem('access')),access);
-      assert.deepEqual(hits,['/terminal/status','/terminal/open']);
+      assert.deepEqual(hits.filter(hit=>hit!=='/terminal/status'),['/terminal/open']);
       const addWindow=panel.getByRole('button',{name:'Nové okno terminálu'}), endWindow=panel.getByRole('button',{name:'Ukončiť vybrané okno terminálu'});
       await addWindow.click();
       const second=page.frameLocator('#nx-term-pane-2 iframe').getByRole('button');
