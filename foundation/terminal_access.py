@@ -218,6 +218,7 @@ class Terminal:
                           (lease.uid is not None and e.uid==lease.uid)]:
                 self.leases.pop(other.owner)
                 other.logout.set()
+                other.pam=other.pam_value=None
                 for window in other.windows.values():
                     window.stop()
                 other.windows.clear()
@@ -433,7 +434,7 @@ class Terminal:
                 if approved and not pam_is_active(pam):
                     with self.lock:
                         if lease.pam==sha(pam):
-                            lease.pam=None
+                            lease.pam=lease.pam_value=None
                     approved=False
                 issued=None if approved else self.sign_in(lease,w)
                 approved=approved or issued is not None
@@ -558,15 +559,31 @@ class Terminal:
         Serialized per lease: concurrent windows of one session share one Cockpit login, so a later
         sign-in never invalidates the cookie an earlier window already received."""
         name=owner_name(lease.uid)
-        if not name or w is None or not w.entered or not no_password_step(name):
+        if not name or w is None or not w.entered:
             return None
         with lease.sign_lock:
+            if not self.validate(lease):
+                return None
             with self.lock:
+                if lease.windows.get(w.id) is not w:
+                    return None
                 current=lease.pam_value if lease.pam_value and lease.pam==sha(lease.pam_value) else None
-            try:
-                if current and pam_is_active(current):
-                    return current if self.validate(lease) else None
-            except OSError:
+            if current:
+                try:
+                    active=pam_is_active(current)
+                except (OSError,http.client.HTTPException):
+                    return None
+                if not self.validate(lease):
+                    return None
+                with self.lock:
+                    if (self.leases.get(lease.owner) is not lease or lease.windows.get(w.id) is not w
+                            or lease.pam_value!=current or lease.pam!=sha(current)):
+                        return None
+                    if active:
+                        return current
+                    lease.pam=lease.pam_value=None
+            # Only a new passwordless PAM login needs the explicit node policy.
+            if not no_password_step(name):
                 return None
             return self.sign_in_once(lease,w,name)
 

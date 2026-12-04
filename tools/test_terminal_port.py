@@ -592,6 +592,38 @@ class TerminalPort(unittest.TestCase):
         self.assertIsNone(headers.get("Set-Cookie"))
         self.assertEqual(self.login(window, cookies)[0], 200, "the form with the password still works")
 
+    def test_personal_pam_reuse_requires_same_live_console_and_window(self):
+        UNIQUE_PAM[0] = True
+        self.addCleanup(UNIQUE_PAM.__setitem__, 0, False)
+        UPSTREAM.clear()
+        first, grant = self.entered()
+        status, headers, _ = self.login(first, grant)
+        self.assertEqual(status, 200)
+        original = headers.get("Set-Cookie")
+        self.assertTrue(original)
+        second, grant = self.entered()
+        def load(window, cookie):
+            return request(8444, "GET", self.frame(window), [("Cookie", cookie)] + NAV)
+        status, headers, body = load(second, grant)
+        self.assertEqual(status, 200)
+        self.assertIn(b"<body>terminal</body>", body)
+        self.assertEqual(headers.get("Set-Cookie"), original)
+        for uid in (1000, 1001):
+            independent = "console-key-" + os.urandom(8).hex()
+            SESSIONS.add(independent, uid)
+            status, headers, body = load(*self.entered(independent))
+            self.assertEqual(status, 200)
+            self.assertIn(b"login", body)
+            self.assertIsNone(headers.get("Set-Cookie"))
+        VALID_PAM.clear()
+        status, headers, body = load(second, grant)
+        self.assertEqual(status, 200)
+        self.assertIn(b"login", body)
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertEqual(len(self.logins()), 1)
+        SESSIONS.keys.clear()
+        self.assertEqual(load(second, grant)[0], 403)
+
     def test_8c_other_user_name_from_the_browser_is_refused(self):
         NO_PASSWORD[0] = True
         self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
