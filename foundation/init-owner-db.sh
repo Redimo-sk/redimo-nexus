@@ -54,6 +54,12 @@ existing=$(db -e "SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE
 # The ordered units of schema-migrations.json are the only source of the schema (nexus_migrate.py).
 release=$(sha256sum SHA256SUMS); release=${release%% *}
 python3 -I -B nexus_migrate.py apply --clean --socket "$socket" --release "$release"
+# A fresh installation starts with a single coordination thread. Upgrades preserve existing bindings.
+if [ "$(db -Ns -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='nexus' AND table_name='owner_coordination_thread'")" = 1 ]; then
+ db nexus -e "INSERT INTO owner_coordination_thread(owner_id,thread_id)
+ SELECT t.owner_id,t.id FROM owner_thread t JOIN person o ON o.id=t.owner_id
+ WHERE t.thread_key='first' AND t.project_id IS NULL AND o.person_key='foundation-owner' AND o.is_active=1"
+fi
 db -e "CREATE USER '$service_user'@'localhost' IDENTIFIED VIA unix_socket;
 GRANT nexus_owner_console TO '$service_user'@'localhost';
 SET DEFAULT ROLE nexus_owner_console FOR '$service_user'@'localhost';"

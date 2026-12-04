@@ -62,6 +62,9 @@ if [[ $2 = task-book-upgrade ]]; then
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));f=[u["file"] for u in m["units"]];m["units"]=m["units"][:f.index("m3-task-recipient-scope.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+if [[ $2 = owner-checklists-upgrade ]]; then
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["file"]=="owner-checklists.sql";json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
+fi
 if [[ $2 = historical ]]; then
     # Unsupported history: an installation registered before the handbook existed, which then got the handbook
     # units by hand outside the runner. Later units build on the handbook, so the register ends before it.
@@ -96,6 +99,17 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
+if [[ $2 = owner-checklists-upgrade ]]; then
+    prior=$(db -Ns nexus -e "SELECT SHA2(GROUP_CONCAT(id,thread_id,body ORDER BY id),256) FROM owner_message")
+    [[ -n $prior && $prior != NULL ]]
+    cp foundation/schema-migrations.json "$D/pkg/"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM owner_coordination_thread") = 0 ]]
+    [[ $(db -Ns nexus -e "SELECT SHA2(GROUP_CONCAT(id,thread_id,body ORDER BY id),256) FROM owner_message") = "$prior" ]]
+    echo "PASS 55 to 56 and replay: original messages preserved, no implicit coordination binding"
+    exit 0
+fi
 if [[ $2 = k1-schema-transition ]]; then
     python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" apply
     db -e 'SHUTDOWN'
@@ -248,7 +262,7 @@ if [[ $2 = cold-recovery ]]; then
     echo "PASS: plans 1/2/3 with zero topology evidence; DB down after source loss; cold backup restored to empty datadir, original chat/attachment/IDs and socket-role read/write; later write absent."
     exit
 fi
-if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = calendar || $2 = calendar-browser || $2 = overview ]]; then
+if [[ $2 = owner-checklists || $2 = first-team-http || $2 = organization-browser || $2 = organization || $2 = fresh || $2 = browser || $2 = device || $2 = tab || $2 = design-catalog || $2 = project-import || $2 = dictation || $2 = provider-catalog || $2 = calendar || $2 = calendar-browser || $2 = overview ]]; then
     # Reproduce setup-ubuntu's owner binding in this private mount namespace.
     # Overlay the parent before creating the setup dir, even on a clean host.
     mount -t tmpfs -o mode=0755 tmpfs /var/lib
@@ -284,6 +298,15 @@ if [[ $2 = first-team-http || $2 = organization-browser || $2 = organization || 
             [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM subscription WHERE subscription_key='fixture-plan' AND payment_status='paid' AND evidence_level='bank' AND status_checked_at='2025-01-02'") = 1 ]]
             [[ $(db -Ns nexus -e "SELECT CONCAT(COUNT(*),CHAR(58),MAX(used_pct),CHAR(58),MAX(source)) FROM seat_limit_window") = 1:37.0:device_app ]]
         fi
+    elif [[ $2 = owner-checklists ]]; then
+        db < tools/test_organization_fixture.sql
+        python3 -B tools/test_owner_checklists.py --prepare "$D/db.sock"
+        owner tools/test_owner_checklists.py "$D/db.sock"
+        if runuser -u nobody -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" nexus -e "SELECT title FROM owner_checklist LIMIT 1" >/dev/null 2>&1; then
+            echo "Unexpected access to private checklist data" >&2; exit 1
+        fi
+        db nexus -e "UPDATE person SET is_active=0 WHERE person_key='foundation-owner'"
+        owner -c 'import owner_checklists,sys;from maria_owner import OwnerStore;assert owner_checklists.response(OwnerStore(sys.argv[1]),"thread=1")[0]==403' "$D/db.sock"
     elif [[ $2 = organization || $2 = organization-browser ]]; then
         db < tools/test_organization_fixture.sql
         if [[ $2 = organization-browser ]]; then
