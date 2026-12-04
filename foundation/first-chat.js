@@ -420,8 +420,40 @@ function createOwnerTerminal(session){
     if(changed)document.dispatchEvent(new CustomEvent('nexus:terminal-route'));
   }
   const windows=[];
+  let loginPopup=null;
   const valid=()=>!life.signal.aborted && token===session;
   const unlocked=()=>valid() && !host.hasAttribute('data-risk-pending');
+  function cancelLoginPopup(){
+    if(!loginPopup)return;
+    clearTimeout(loginPopup.timer);
+    loginPopup.port.postMessage({type:'nexus-terminal-popup-unavailable'});
+    loginPopup.port.close();
+    loginPopup=null;
+  }
+  life.signal.addEventListener('abort',cancelLoginPopup,{once:true});
+  // The terminal keeps the authorization URL private. The console opens only its
+  // fixed launcher page and puts the two terminal-origin documents in contact.
+  window.addEventListener('message',event=>{
+    if(!unlocked() || !selected?.frame || selected.purpose!=='claude_manager' ||
+       event.origin!==selected.origin || panel.hidden)return;
+    if(event.data?.type==='nexus-terminal-claude-link-ready'){
+      const request=loginPopup;
+      if(!request || event.source!==request.popup || selected!==request.owner)return;
+      clearTimeout(request.timer);
+      loginPopup=null;
+      request.popup.postMessage({type:'nexus-terminal-claude-link-port'},selected.origin,[request.port]);
+      return;
+    }
+    if(event.source!==selected.frame.contentWindow || event.data?.type!=='nexus-terminal-open-claude' ||
+       event.ports.length!==1)return;
+    const port=event.ports[0];
+    const popup=navigator.userActivation.isActive && !loginPopup &&
+      window.open(selected.origin+'/terminal/claude-link','_blank');
+    if(!popup){
+      port.postMessage({type:'nexus-terminal-popup-unavailable'});port.close();return;
+    }
+    loginPopup={popup,port,owner:selected,timer:setTimeout(cancelLoginPopup,10000)};
+  },events);
   function revoke(windowId){
     return queueTerminal(()=>fetch('/terminal/close',{method:'POST',credentials:'same-origin',keepalive:true,
       redirect:'error',headers:{'X-Nexus-Key':session,'Content-Type':'application/json'},

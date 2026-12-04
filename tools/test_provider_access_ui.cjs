@@ -21,6 +21,11 @@ async function terminalServer(){
     if(req.url==='/' && req.headers.host.startsWith('127.0.0.1:')){
       res.writeHead(200,{'Content-Type':'text/html'}).end(await fs.readFile(path.join(root,'index.html')));return;
     }
+    if(req.url==='/terminal/claude-link' && req.headers.host.startsWith('localhost:')){
+      res.writeHead(200,{'Content-Type':'text/html','Referrer-Policy':'no-referrer'}).end(
+        '<meta name="nexus-parent-origin" content="'+origin+'"><script>'+appearance+'</script>');
+      return;
+    }
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const form=new URLSearchParams(Buffer.concat(chunks).toString());
     const ok=req.method==='POST' && req.url==='/terminal/enter' && req.headers.host.startsWith('localhost:') &&
@@ -31,7 +36,10 @@ async function terminalServer(){
     res.writeHead(ok?200:403,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(ok?
       '<meta name="nexus-parent-origin" content="'+origin+'"><input id="login-user-input"><button>Fixture</button>'+
       '<script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{if(e.data?.type==="nexus-terminal-theme")window.qaTheme=e.data})</script>'+
-      '<script>'+appearance+'</script>':'Denied');
+      '<script>'+appearance+'</script>'+
+      '<script>document.querySelector("button").onclick=()=>{const c=new MessageChannel();'+
+      'c.port1.onmessage=e=>{window.qaPopupResult=e.data.type;c.port1.close()};'+
+      'parent.postMessage({type:"nexus-terminal-open-claude"},'+JSON.stringify(origin)+',[c.port2])}</script>':'Denied');
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const port=server.address().port;origin='https://127.0.0.1:'+port;
@@ -110,7 +118,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     await ctx.route('**/*',async r=>{
       const u=new URL(r.request().url());
       if(terminalFixture && ((u.origin===origin && u.pathname==='/') ||
-        (u.origin===terminalFixture.peer && u.pathname==='/terminal/enter')))return r.continue();
+        (u.origin===terminalFixture.peer && ['/terminal/enter','/terminal/claude-link'].includes(u.pathname))))return r.continue();
       if(u.origin!==origin)return r.abort();
       if(revisit && u.pathname==='/terminal/open'){
         const request=r.request().postDataJSON();opened.push(request);
@@ -258,6 +266,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await open.click();
       await page.frameLocator('#nx-terminal [role=tabpanel]:visible iframe').getByRole('button',{name:'Fixture'}).waitFor({timeout:8000});
       assert.deepEqual(opened.filter(request=>request.purpose),[{purpose:'claude_manager'}]);
+      if(process.argv.includes('--terminal-link')){
+        const fixture=page.frameLocator('#nx-terminal [role=tabpanel]:visible iframe').getByRole('button',{name:'Fixture'});
+        const [popup]=await Promise.all([ctx.waitForEvent('page'),fixture.click()]);
+        await popup.waitForURL(terminalFixture.peer+'/terminal/claude-link');
+        await popup.waitForFunction(()=>window.opener===null);
+        const inner=await (await page.locator('#nx-terminal [role=tabpanel]:visible iframe').elementHandle()).contentFrame();
+        await inner.waitForFunction(()=>window.qaPopupResult==='read-personal-link');
+        await popup.close();
+        console.log(width,'one terminal click, fixed launcher and private channel, opener detached PASS');
+      }
       reported=true;
       await page.getByRole('button',{name:'Skryť terminál',exact:true}).click();
       assert.equal(await open.evaluate(e=>document.activeElement===e),true);
@@ -894,7 +912,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
   if(process.argv.includes('--access-denied'))origin='https://192.0.2.1:8443';
   if(process.argv.includes('--terminal') || process.argv.includes('--revisit-manager'))terminalFixture=await terminalServer();
-  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
+  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,ignoreDefaultArgs:['--disable-popup-blocking'],args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
     if(process.argv.includes('--retired-cleanup')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;

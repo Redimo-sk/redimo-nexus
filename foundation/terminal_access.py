@@ -378,6 +378,30 @@ class Terminal:
         return h.headers.get_all("Origin") in (None,[origin])
 
     def serve(self,h,parent,origin):
+        # Passive popup handoff page. It accepts no terminal/session data or cookies.
+        # The opener supplies a MessagePort, never an address in the request.
+        if h.path=="/terminal/claude-link":
+            if (h.command!="GET" or h.headers.get_all("Sec-Fetch-Dest")!=["document"] or
+                    h.headers.get_all("Sec-Fetch-Mode")!=["navigate"] or "X-Nexus-Key" in h.headers):
+                return h.respond(403,b"{}")
+            try:
+                script=secure_file("terminal-appearance.js",RELEASE).replace(b"\r\n",b"\n")
+            except (OSError,ValueError):
+                return h.respond(503,b"{}")
+            if b"</script" in script.lower():
+                return h.respond(503,b"{}")
+            body=(f'<!doctype html><meta charset="utf-8"><meta name="nexus-parent-origin" content="{parent}">'
+                  '<title>Claude Code</title><p>Prihlásenie Claude Code. Ak sa stránka neotvorí, vráť sa do terminálu.</p>'
+                  '<script>').encode()+script+b"</script>"
+            pin=base64.b64encode(hashlib.sha256(script).digest()).decode("ascii")
+            h.send_response(200)
+            for key,val in (("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(body))),
+                    ("Referrer-Policy","no-referrer"),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
+                    ("Content-Security-Policy",f"default-src 'none'; script-src 'sha256-{pin}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")):
+                h.send_header(key,val)
+            h.end_headers()
+            h.wfile.write(body)
+            return
         if getattr(h.server,"nexus_terminal_port",False) is True and not self.separate(h,origin):
             return h.respond(403,b"{}")
         if h.path=="/terminal/enter":
@@ -446,6 +470,8 @@ class Terminal:
                 theme=(f'<meta name="nexus-parent-origin" content="{parent}">'
                        '<link rel="stylesheet" href="/terminal/appearance.css">'
                        '<script defer src="/terminal/appearance.js"></script>')
+                if approved and w and w.purpose=="claude_manager":
+                    theme+='<meta name="nexus-purpose" content="claude_manager">'
                 body=body.replace(b"</head>",theme.encode("ascii")+b"</head>",1)
                 return self.asset(h,body,"text/html",parent,origin,
                                   f"{lease.pam_name}={issued}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned" if issued else None)
