@@ -803,10 +803,26 @@ html body.nexus-console main #content section.first-provider {
   overflow-wrap:anywhere; border-block:1px solid var(--line);
   padding:.2rem .65rem .65rem .25rem; line-height:1.55; scroll-padding-block:.65rem;
 }
-.first-entry {min-width:0; padding:.9rem 0;}
-.first-entry + .first-entry {border-block-start:1px solid var(--line);}
-.first-entry-meta {display:flex; flex-wrap:wrap; align-items:baseline; gap:.2rem .65rem; margin-bottom:.45rem;}
-.first-entry-meta time {color:var(--muted); font-variant-numeric:tabular-nums; font-size:.9em;}
+.first-entry {
+  inline-size:fit-content; min-inline-size:min(75%,18rem); max-inline-size:min(88%,72ch); box-sizing:border-box; margin-block:.55rem;
+  padding:.55rem .75rem; border:1px solid var(--line); border-radius:.8rem;
+  overflow-wrap:anywhere; background:var(--sheet); color:var(--ink);
+}
+.first-entry[data-speaker=owner] {margin-left:auto;background:var(--raised);}
+.first-entry[data-speaker=agent] {margin-right:auto;}
+.first-entry[data-speaker=system] {margin-inline:auto;}
+.first-entry-meta {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:baseline;gap:.12rem .45rem;margin-bottom:.35rem;direction:ltr;}
+.first-entry-meta > * {min-width:0;unicode-bidi:plaintext;}
+.first-entry-meta .nx-chat-sender,.first-entry-meta time {grid-column:1; text-align:left;}
+.first-entry-meta .nx-chat-sender,.first-entry-meta .nx-message-address {grid-row:1;}
+.first-entry-meta .nx-message-address {grid-column:2;margin:0;text-align:right;font-size:.86em;color:var(--muted);}
+.first-entry[data-speaker=owner] .nx-chat-sender {grid-column:2;text-align:right;}
+.first-entry[data-speaker=owner] .first-entry-meta time {text-align:right;}
+.first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {grid-column:1;text-align:left;}
+.first-entry[data-speaker] .first-entry-meta time {grid-column:1/-1;grid-row:2;color:var(--muted);font-variant-numeric:tabular-nums;font-size:.8em;}
+.first-entry .first-owner-text {margin-block:.35rem;}
+.first-entry > small {display:block;color:var(--muted);}
+@media (forced-colors:active) {.first-entry[data-speaker] {background:Canvas;color:CanvasText;border-color:CanvasText;}}
 .first-owner-text {white-space:pre-wrap;}
 .first-conversation .agent-message {font-size:1rem; line-height:1.55; overflow-wrap:anywhere;}
 .first-conversation .agent-message :is(h2,h3,h4,h5,h6) {margin:1rem 0 .4rem; font-size:1.13em;}
@@ -936,19 +952,27 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
 .nx-compose-row {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
 }
-.nx-compose-head {display:flex;align-items:center;gap:.45rem;min-inline-size:0;}
+.nx-compose-head,.nx-manager-chips {display:flex;align-items:center;gap:.35rem;min-inline-size:0;}
+.nx-compose-head {align-items:baseline;}
 .nx-compose-head > span {flex:none;font-weight:600;}
-.nx-manager-chips {display:flex;align-items:stretch;gap:.3rem;min-inline-size:0;max-inline-size:100%;}
-#content .nx-manager-chip {display:inline-grid;grid-template-columns:1.55rem minmax(0,1fr);align-content:start;align-items:center;
-  min-inline-size:0;border:1px solid var(--line);border-radius:.7rem;}
-#content .nx-manager-chip label {display:grid;place-items:center;align-self:stretch;cursor:pointer;margin:0;padding-inline:.25rem;}
+.nx-manager-chips {flex-wrap:wrap;max-inline-size:100%;}
+#content .nx-manager-chip {display:inline-flex;align-items:center;gap:.15rem;min-inline-size:0;max-inline-size:100%;
+  padding-inline:.15rem .3rem;border:1px solid var(--line);border-radius:.7rem;background:var(--raised);}
+#content .nx-manager-chip label {display:grid;place-items:center;align-self:stretch;min-inline-size:26px;margin:0;cursor:pointer;}
 #content .nx-manager-chip input[type=checkbox] {width:1rem;height:1rem;min-height:0;margin:0;accent-color:var(--link);}
-#content .nx-manager-chip .nx-manager-name {min-inline-size:0;min-height:44px;margin:0;padding:.15rem .3rem;
-  font:inherit;line-height:1.15;white-space:normal;overflow-wrap:anywhere;}
-.nx-manager-chip :is(.nx-recipient-meta,.nx-recipient-state) {grid-column:1/-1;min-inline-size:0;text-align:center;
-  padding-inline:.2rem;font-size:.8em;line-height:1.2;overflow-wrap:anywhere;color:var(--muted,currentColor);}
-.nx-manager-chip .nx-recipient-state {font-style:italic;}
-@media (forced-colors:active) {.nx-manager-chip .nx-recipient-state {color:GrayText;}}
+#content .nx-manager-chip .nx-manager-name {min-inline-size:0;min-height:44px;margin:0;padding:.1rem .22rem;
+  font:inherit;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  color:var(--link);background:transparent;border:0;box-shadow:none;}
+#content .nx-manager-chip .nx-manager-name:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:.18em;}
+.nx-chip-description,.nx-recipient-facts,.nx-chip-icon {display:inline-flex;align-items:center;gap:.15rem;flex:none;color:var(--muted);}
+.nx-chip-icon .nx-icon {display:block;width:1em;height:1em;}
+.nx-chip-icon[data-readiness=ready],.nx-chip-icon[data-verified-limit] {color:var(--link);}
+.nx-manager-chip[data-unavailable] .nx-recipient-facts {display:none;}
+.nx-chip-assist {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+@media (forced-colors:active) {
+  #content .nx-manager-chip {border-color:ButtonText;}
+  #content .nx-chip-icon {color:CanvasText;}
+}
 #content .nx-composer [hidden] {display:none!important;}
 .nx-compose-row > textarea {grid-column:1;grid-row:1;min-inline-size:0;width:100%;box-sizing:border-box;}
 .nx-compose-actions {grid-row:1;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
@@ -970,12 +994,6 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
 /* Keep space for a readable 18-character draft beside three touch targets. */
 @container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-compose-head,.nx-manager-chips {gap:.15rem;}
-  .nx-manager-chips {flex:auto;display:grid;grid-auto-flow:column;grid-auto-columns:auto;}
-  #content .nx-manager-chip {grid-template-columns:minmax(0,1fr);grid-template-rows:1.55rem auto;}
-  #content .nx-manager-chip label {padding:0;}
-  #content .nx-manager-chip .nx-manager-name {place-self:stretch;text-align:center;padding:0 .1rem;
-    min-height:1.55rem;font-size:.85rem;}
   .nx-compose-row > textarea {grid-column:1/-1;}
   .nx-compose-actions {
     grid-column:1/-1;grid-row:2;justify-content:center;
@@ -1069,13 +1087,12 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
    language, theme and sign out) and level 2.
    A host [data-nx-tip] holds its name .nx-tip. The name shows on hover and keyboard focus and
    stays while the pointer is on it (a bridge spans the gap); Escape hides it without moving
-   focus (nexus-menu.js). Header names drop below the header and level 2 names rise above the
-   band, into the strip --nx-tip-room kept free between them, so no name covers a control.
-   nexus-menu.js shifts a name (--nx-tip-dx, --nx-tip-dy) to start below the header and stay in the window. */
-:root { --nx-tip-gap: 3px; --nx-tip-room: calc(1rem + 8px); }
+   focus (nexus-menu.js). The first band row shows its names below the icons. When the band
+   wraps, later rows use the space above them. No caption changes the position of a control. */
+:root { --nx-tip-gap: 1px; --nx-tip-room: calc(.9rem + 4px); }
 .nx-tip {
   position: absolute; z-index: 70; box-sizing: border-box;
-  padding: 1px 6px; border-radius: 6px; font-size: .75rem; font-weight: 600; line-height: 1.3; white-space: nowrap;
+  padding: 0 6px; border-radius: 6px; font-size: .75rem; font-weight: 600; line-height: 1.2; white-space: nowrap;
   translate: var(--nx-tip-dx, 0px) var(--nx-tip-dy, 0px); pointer-events: none; opacity: 0;
 }
 [data-nx-tip]:is(:hover, :focus-visible, :has(:focus-visible)):not([data-tip-dismissed]) .nx-tip { opacity: 1; pointer-events: auto; }
@@ -1085,8 +1102,10 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-tip::before { content: ""; position: absolute; inset-inline: -1px; block-size: calc(var(--nx-tip-gap) + var(--nx-tip-dy, 0px) + 2px); }
 header .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
 header .nx-tip::before { inset-block-end: 100%; }
-.nx-level2 .nx-tip { inset-block-end: calc(100% + var(--nx-tip-gap)); }
-.nx-level2 .nx-tip::before { inset-block-start: 100%; }
+.nx-level2 .nx-tip { inset-block-start: calc(100% + var(--nx-tip-gap)); }
+.nx-level2 .nx-tip::before { inset-block-end: 100%; }
+.nx-level2 [data-tip-above] .nx-tip { inset-block-start:auto; inset-block-end:calc(100% + var(--nx-tip-gap)); }
+.nx-level2 [data-tip-above] .nx-tip::before { inset-block-end:auto; inset-block-start:100%; }
 
 /* --- Level 1: agendas in the header, icon links with a caption on hover and focus. */
 .nx-level1 { display: flex; align-items: center; margin-inline-start: clamp(.35rem, 1.6vw, 1.6rem); }
@@ -1111,8 +1130,8 @@ body:is([data-risk-pending], .nx-guide) :is(.nx-level1, .nx-level2, #nx-search-t
 body:not(.nx-workspace) .nx-level1 { display: none !important; }
 
 /* --- Level 2: the band under the header. */
-/* The top padding is the strip for icon names (--nx-tip-room); the band never moves on hover. */
-.nx-level2 { flex: 0 0 auto; padding: var(--nx-tip-room) var(--nx-edge, 8px) 0; position: relative; z-index: 3; }
+/* Leave room for the keyboard focus outline between the two bands. */
+.nx-level2 { flex: 0 0 auto; padding: 7px var(--nx-edge, 8px) 0; position: relative; z-index: 3; }
 .nx-level2[hidden] { display: none; }
 .nx-level2 ul { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .nx-level2-link {
@@ -1201,6 +1220,8 @@ html[data-theme=hc] .nx-tile { border-width: 2px; }
   .nx-level1 { margin-inline-start: .35rem; }
 }
 @media (max-width: 480px) {
+  /* Reuse the header's lower inset for names without covering adjacent touch targets. */
+  .nexus-console.nx-workspace header.rd-header .rd-header__inner { position:relative;top:-4px; }
   .nx-level2 ul { column-gap: 3px; }
   /* Seven header controls and the open agenda's name fit from 360 px: the mark stays, its wordmark gives way. */
   .nexus-console:not(.nx-guide) header.rd-header .rd-brand-glass-name { display: none; }
