@@ -106,8 +106,11 @@ pripraví systemd; jednotka na to nemá žiadny ďalší príkaz pri štarte. V�
 `nexus-console`, skupina `nexus-owners`, práva `1730`. Existujúci priečinok sa prijme len na tom
 istom tmpfs, s tým istým vlastníkom a právami `1730`; prázdny priečinok s právami `0700`
 po prerušenom štarte sa dokončí, čokoľvek iné štart zastaví.
-Vlastník môže vytvoriť a prepísať len vlastné hlásenie a obsah priečinka nevypíše. Bez neho
-spúšťač aplikáciu otvorí a jednou vetou povie, že Nexus stav prihlásenia neukáže.
+Vlastník obsah priečinka nevypíše a cudzí súbor neprepíše ani nezmaže (bit `t`). Člen skupiny
+však môže vytvoriť súbor s ešte neobsadeným názvom, teda aj s názvom hlásenia iného UID. Nexus
+také hlásenie neprijme, lebo kontroluje jeho vlastníka. Kým tam leží, oprávnený vlastník svoje
+hlásenie nezapíše a Nexus jeho stav prihlásenia neukáže; pomôže zastavenie a nové spustenie služby (`stop` a `start` dá čerstvý tmpfs, `restart` priečinok zachová).
+Bez hlásenia spúšťač aplikáciu otvorí a jednou vetou povie, že Nexus stav prihlásenia neukáže.
 
 ## Uloženie prihlásenia a reštart
 

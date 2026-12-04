@@ -154,7 +154,21 @@ def scenario(raw_local, socket, env, private, codex):
     assert seen["offer"] and seen["offer"][0] == cid and seen["offer"][3] == project and seen["accepted"] is True, seen
     assert seen["scope"] and seen["scope"][1] == cid, seen
     thr, gen, epoch, lease = seen["scope"]
-    local(SEAT, f"CALL mcp_lease_attach('{lease}',{thr},'{gen}',{epoch})")
+    # R7 round 1, finding 9: the privileges the server holds for the login, not only the list the script printed:
+    # EXECUTE on exactly these routines of schema nexus, no schema, table, column or global privilege
+    held = set(scalar(f"SELECT COALESCE(GROUP_CONCAT(CONCAT(Db,'.',Routine_name,':',Proc_priv) ORDER BY Routine_name "
+                      f"SEPARATOR ' '),'') FROM mysql.procs_priv WHERE User='{SEAT}' AND Host='localhost'").split())
+    assert held == {"nexus.%s:Execute" % r for r in routines}, sorted(held ^ {"nexus.%s:Execute" % r for r in routines})
+    for table in ("db", "tables_priv", "columns_priv"):
+        assert scalar(f"SELECT COUNT(*) FROM mysql.{table} WHERE User='{SEAT}'") == "0", table
+    assert scalar(f"SELECT COUNT(*) FROM mysql.roles_mapping WHERE User='{SEAT}'") == "0"
+    grants = local("root", f"SHOW GRANTS FOR '{SEAT}'@'localhost'").stdout
+    assert all(line.startswith(("GRANT USAGE ON *.* TO", "GRANT EXECUTE ON PROCEDURE `nexus`."))
+               for line in grants.splitlines() if line.strip()), grants
+    attached = local(SEAT, f"CALL mcp_lease_attach('{lease}',{thr},'{gen}',{epoch})")
+    assert attached.returncode == 0 and attached.stdout.strip().splitlines()[-1].split() == ["1", str(thr), gen, str(epoch)], attached.stdout
+    assert scalar(f"SELECT CONCAT(state,':',attached_at IS NOT NULL,':',login_name) FROM mcp_launch_lease "
+                  f"WHERE lease_uuid='{lease}'") == "active:1:" + SEAT
     outputs.append(json.dumps(seen))
     print("PASS grant twice (same state, no pin in the output); the launcher offers, accepts, launches and attaches")
     # 5. Every terminal routine refuses a wrong lease and a wrong pin.

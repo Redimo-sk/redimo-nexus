@@ -104,9 +104,13 @@ It is created inside the service `RuntimeDirectory` (`/run/redimo-nexus`, tmpfs,
 which systemd provisions; the unit has no extra start command for it. Result: owner
 `nexus-console`, group `nexus-owners`, mode `1730`. An existing directory is accepted only on
 the same tmpfs with the same owner and mode `1730`; an empty one left with mode `0700` by an
-interrupted start is completed, anything else stops the start. An owner can create and replace only their own notice and cannot
-list the directory. Without it the launcher still opens the application and says in one
-sentence that Nexus will not show the sign-in state.
+interrupted start is completed, anything else stops the start. An owner cannot list the
+directory and cannot replace or remove another user's file (sticky bit). A group member can,
+however, create a file under a name not yet taken, including the notice name of another UID.
+Nexus rejects such a notice because it checks the owner; while it is there the rightful owner
+cannot write their notice and Nexus does not show their sign-in state, until the service is
+stopped and started again (`stop` and `start` give a fresh tmpfs, `restart` keeps the directory). Without a notice the launcher still opens the application and says in
+one sentence that Nexus will not show the sign-in state.
 
 ## Sign-in storage and restart
 
