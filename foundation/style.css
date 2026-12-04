@@ -371,9 +371,11 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
    The workspace is three boxes (menu, context, conversation) that scroll on their own;
    the page itself does not scroll. The second menu level (nexus-menu.css) is the band
    before main inside .nx-scroll; app.js sets --nx-level2-h to its measured height. */
+/* --nx-level2-h has its default on the root, the element app.js writes the measured height to, so
+   the measured value is the one main inherits. */
+:root { --nx-level2-h: 0px; }
 body.nexus-console {
   --nx-edge: 8px;
-  --nx-level2-h: 0px;
   --nx-rail-room: 48px;
   --nx-box-gap: 8px;
   --nx-tip-w: 5.25rem;

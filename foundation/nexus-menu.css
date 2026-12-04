@@ -9,7 +9,8 @@
 .nx-icon { display: block; inline-size: 1.15rem; block-size: 1.15rem; flex: 0 0 auto; }
 .nx-menu-caption { white-space: nowrap; }
 
-/* --- Icon names (WCAG 2.1 SC 1.4.13), one mechanism for levels 1 and 2, search and sign out.
+/* --- Icon names (WCAG 2.1 SC 1.4.13), one mechanism for the whole header (levels 1, search, alerts,
+   language, theme and sign out) and level 2.
    A host [data-nx-tip] holds its name .nx-tip. The name shows on hover and keyboard focus and
    stays while the pointer is on it (a bridge spans the gap); Escape hides it without moving
    focus (nexus-menu.js). Header names drop below the header and level 2 names rise above the
@@ -35,11 +36,18 @@ header .nx-tip::before { inset-block-end: 100%; }
 .nx-level1 { display: flex; align-items: center; margin-inline-start: clamp(.35rem, 1.6vw, 1.6rem); }
 .nx-level1 ul { display: flex; align-items: center; gap: var(--rd-control-gap, 6px); margin: 0; padding: 0; list-style: none; }
 .nx-level1-link, .nx-search-trigger { position: relative; overflow: visible; text-decoration: none; }
+/* Alerts, language and theme: their icon names are .nx-tip captions of the same mechanism (no title, no
+   .rd-tooltip). While a control's own panel is open the name is not shown: the panel names itself and
+   would otherwise lie over it. */
+header :is(#nx-notification-bell, [data-rd-locale-trigger], [data-rd-theme-trigger]) { position: relative; overflow: visible; }
+header :is(#nx-notification-bell[aria-expanded=true], details[open] > [data-rd-locale-trigger], [data-rd-theme-trigger][aria-expanded=true]) .nx-tip {
+  opacity: 0; pointer-events: none;
+}
 html body header.rd-header .nx-level1-link { color: var(--head-ink, currentColor); }
 .nx-level1-link[aria-current] { box-shadow: inset 0 -3px 0 var(--head-ink, currentColor); }
-:is(.nx-level1-link, .nx-search-trigger) .nx-menu-caption,
+:is(.nx-level1-link, .nx-search-trigger, #nx-notification-bell, [data-rd-locale-trigger], [data-rd-theme-trigger]) .nx-menu-caption,
 .nx-level2-link .nx-menu-caption { left: 50%; right: auto; transform: translateX(-50%); }
-:is(.nx-level1-link, .nx-search-trigger) .nx-menu-caption {
+:is(.nx-level1-link, .nx-search-trigger, #nx-notification-bell, [data-rd-locale-trigger], [data-rd-theme-trigger]) .nx-menu-caption {
   border: 1px solid var(--head-rule, var(--edge)); background: var(--head-panel, var(--sheet)); color: var(--head-ink, var(--ink));
 }
 .nexus-console .rd-header__toolbar-item--search { display: flex; position: relative; }
@@ -114,16 +122,22 @@ body:not(.nx-workspace) .nx-level1 { display: none !important; }
   /* The open agenda carries the product name; the separate wordmark text is not repeated. */
   .nexus-console:not(.nx-guide) .nx-product { display: none; }
 }
+/* Below 900 px the band wraps when its items do not fit in one row (WCAG 1.4.10), for any number of
+   items: no item is hidden, the band and the page never scroll sideways, every item stays reachable by
+   pointer, touch and keyboard (arrows, Home, End) and the open item keeps its icon and whole name (its
+   name wraps inside it, never wider than the band). Each further row keeps its own strip for names
+   (row gap --nx-tip-room), so a name rising above its item covers no item of the row above. */
 @media (max-width: 899.98px) {
-  .nx-level2 ul { gap: 4px; }
+  .nx-level2 ul { flex-wrap: wrap; gap: var(--nx-tip-room) 4px; }
+  .nx-level2 li { flex: 0 0 auto; max-inline-size: 100%; }
+  .nx-level2-link[aria-current] { max-inline-size: 100%; }
+  .nx-level2-link[aria-current] .nx-menu-caption { min-inline-size: 0; overflow-wrap: anywhere; }
   .nx-level1 { margin-inline-start: .35rem; }
 }
 @media (max-width: 480px) {
-  .nx-level2 ul { flex-wrap: nowrap; gap: 3px; }
+  .nx-level2 ul { column-gap: 3px; }
   .nx-level2-link:not([aria-current]) { inline-size: 38px; min-inline-size: 38px; }
   .nx-level2-link { padding-inline: .4rem; gap: .3rem; font-size: .75rem; line-height: 1.1; }
-  .nx-level2-link[aria-current] { flex: 0 1 auto; min-inline-size: 0; }
-  .nx-level2-link[aria-current] .nx-menu-caption { max-inline-size: 4.9rem; }
   /* Seven header controls and the open agenda's name fit from 360 px: the mark stays, its wordmark gives way. */
   .nexus-console:not(.nx-guide) header.rd-header .rd-brand-glass-name { display: none; }
   html body.nexus-console header.rd-header .rd-header__toolbar { gap: 3px; }
@@ -145,6 +159,17 @@ body:not(.nx-workspace) .nx-level1 { display: none !important; }
   html body.nexus-console header.rd-header .rd-header__toolbar { gap: 2px; }
   .nx-level1 ul { gap: 2px; }
 }
+/* 320 CSS px (WCAG 1.4.10): the eight header controls and the open agenda's name stay inside the window. */
+@media (max-width: 360px) {
+  html body.nexus-console header.rd-header .rd-header__inner { padding-inline: 4px; }
+  html body.nexus-console header.rd-header :is(.rd-locale__trigger, .rd-theme-toggle__trigger) {
+    inline-size: 32px; min-inline-size: 32px;
+  }
+  html body.nexus-console header.rd-header .nx-level1-link[aria-current] { inline-size: auto; padding-inline: .25rem .35rem; gap: .2rem; }
+  html body.nexus-console header.rd-header .rd-header__toolbar { gap: 1px; }
+  .nx-level1 { margin-inline-start: .1rem; }
+  .nx-level1 ul { gap: 1px; }
+}
 /* --- High contrast, forced colours, motion, print. */
 html[data-theme=hc] .nx-level2-link { border-width: 2px; }
 html[data-theme=hc] .nx-level2-link[aria-current] { box-shadow: inset 0 -4px 0 var(--paper); }
@@ -155,6 +180,10 @@ html[data-theme=hc] .nx-level3 a[aria-current] { border-width: 3px; }
   .nx-level3 a[aria-current] .nx-icon { color: HighlightText; }
   .nx-tip { background: Canvas !important; color: CanvasText !important; border-color: CanvasText !important; }
   .nx-level3 h2 a[aria-current] { color: LinkText; }
+}
+/* Only a name drawn inside its open item (below 900 px and on touch screens) sits on the item's own
+   Highlight or ButtonFace and takes its colours; a floating name keeps Canvas and CanvasText above. */
+@media (forced-colors: active) and (max-width: 899.98px), (forced-colors: active) and (hover: none) {
   .nx-level2-link[aria-current] .nx-menu-caption, .nx-level1-link[aria-current] .nx-menu-caption { background: none !important; color: inherit !important; }
 }
 @media (prefers-reduced-motion: no-preference) {

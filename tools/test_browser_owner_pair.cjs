@@ -115,7 +115,9 @@ async function run(browser,origin,width,available=true,personal=false){
     assert.equal(await tab.getByRole('button',{name:'Odpojiť prehliadač'}).count(),0);
     const signOut=tab.locator('header.rd-header').getByRole('button',{name:'Odhlásiť',exact:true});
     await signOut.waitFor();
-    assert.equal(await signOut.getAttribute('title'),'Odhlásiť');
+    // Its visible name is the shared icon name (.nx-tip); no title, so no second, native tooltip.
+    assert.equal(await signOut.getAttribute('title'),null);
+    assert.equal(await tab.locator('.rd-header__toolbar-item--logout .nx-tip').textContent(),'Odhlásiť');
     assert(await signOut.evaluate(b=>b.closest('.rd-header__toolbar')?.lastElementChild?.contains(b)));
     const signOutBox=await signOut.boundingBox();
     assert(signOutBox && signOutBox.x+signOutBox.width<=width && signOutBox.width>=24 && signOutBox.height>=24);

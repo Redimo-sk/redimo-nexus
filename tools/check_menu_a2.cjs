@@ -458,12 +458,85 @@ async function dismissedArea(page,sel,t,width,height,check,name){
   await page.waitForFunction(sel=>!document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel,{timeout:5000})
     .catch(()=>check(false,`${name} window exit: dismissal not cleared after the pointer left the window with focus outside`));
 }
+// Alerts, language and theme (R7 A2-r2 4): their names are .nx-tip captions of the shared mechanism, with
+// no title (no second, native tooltip) and no .rd-tooltip; the accessible names stay single. With a panel
+// open the name is not shown; Escape closes the panel and the name stays hidden on the control focus
+// returns to, until pointer and focus have left it. Pointing at any of the three opens its panel (their
+// scripts), so the panel takes the name's place; with focus the name shows, Escape hides it, a click in
+// its area reaches what lies under it and the dismissal ends once focus and pointer have left.
+async function headerPanels(page,width,check,opacity){
+  const controls=[['Upozornenia','#nx-notification-bell','button',/^Upozornenia$/],['Jazyk','[data-rd-locale-trigger]',null,null],
+    ['Téma','[data-rd-theme-trigger]','button',/^Téma: \S/]];
+  for(const [name,sel,role,accessible] of controls){
+    const m=await page.evaluate(sel=>{const h=document.querySelector(sel),tips=h.querySelectorAll('.nx-tip');
+      return {host:h.hasAttribute('data-nx-tip'),tips:[...tips].map(t=>t.textContent.trim()+':'+t.getAttribute('aria-hidden')),
+        titles:[h,...h.querySelectorAll('*')].filter(e=>e.hasAttribute('title')).length,legacy:h.querySelectorAll('.rd-tooltip').length,shown:h.checkVisibility()};},sel);
+    check(m.host && m.tips.join()===name+':true' && !m.titles && !m.legacy && m.shown,`${name}: not one aria-hidden .nx-tip of the shared mechanism ${JSON.stringify(m)}`);
+    if(role)check(await page.getByRole(role,{name:accessible}).count()===1,`${name}: accessible name changed`);
+  }
+  check(await page.evaluate(()=>document.querySelectorAll('header [title], header .rd-tooltip').length)===0,'header still has a title or .rd-tooltip');
+  if(width<900)return;
+  const away=[width/2,height-120];
+  const hidden=async(sel,what)=>{await frames(page);check(await page.evaluate(sel=>getComputedStyle(document.querySelector(sel).querySelector('.nx-tip')).opacity==='0',sel),what);};
+  const cleared=(sel,what)=>page.waitForFunction(sel=>!document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel,{timeout:5000}).catch(()=>check(false,what));
+  const expanded=([sel,want])=>{const h=document.querySelector(sel);
+    return (h.tagName==='SUMMARY' ? h.parentElement.open : h.getAttribute('aria-expanded')==='true')===want;};
+  for(const [name,sel] of controls){
+    // Pointing opens the panel, which takes the name's place; Escape closes it and the name stays hidden.
+    const b=await page.locator(sel).boundingBox();
+    await page.mouse.move(...away);
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2);
+    await page.waitForFunction(expanded,[sel,true],{timeout:5000}).catch(()=>check(false,`${name}: pointing does not open the panel`));
+    await opacity(sel,'0',`${name}: name shown over the panel opened by pointing`);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(expanded,[sel,false],{timeout:5000}).catch(()=>check(false,`${name}: Escape does not close the panel opened by pointing`));
+    await hidden(sel,`${name}: name shown after Escape closed the panel opened by pointing`);
+    await page.mouse.move(...away);
+    await page.locator('#nx-search-trigger').focus();
+    await cleared(sel,`${name}: dismissal not cleared after pointer and focus left`);
+    // Focus shows the name; Escape hides it; a click in its area reaches what lies under it.
+    await page.locator('#nx-search-trigger').focus();
+    for(let i=0;i<4 && !await page.evaluate(sel=>document.activeElement===document.querySelector(sel),sel);i++)await page.keyboard.press('Tab');
+    if(!await opacity(sel,'1',`${name} focus: name not shown`))continue;
+    const t=await page.evaluate(tipState,sel);
+    await page.keyboard.press('Escape');
+    await opacity(sel,'0',`${name}: Escape does not hide the focused name`);
+    const x=(t.left+t.right)/2,y=(t.top+t.bottom)/2;
+    const under=await page.evaluate(([sel,x,y])=>{const el=document.elementFromPoint(x,y);window.__nxClicked=null;
+      addEventListener('click',e=>{window.__nxClicked=e.target;e.preventDefault();e.stopPropagation();},{capture:true,once:true});
+      return {inTip:Boolean(el && document.querySelector(sel).querySelector('.nx-tip').contains(el)),what:el?.tagName||'none'};},[sel,x,y]);
+    check(!under.inTip,`${name}: the hidden name still takes the pointer (${under.what})`);
+    await page.mouse.click(x,y);
+    check(await page.evaluate(sel=>{const c=window.__nxClicked;return Boolean(c) && !document.querySelector(sel).contains(c);},sel),`${name}: a click under the hidden name did not reach what lies there`);
+    await page.locator('#nx-search-trigger').focus();await page.mouse.move(...away);
+    await cleared(sel,`${name}: dismissal after focus not cleared once focus and pointer left`);
+  }
+  // Language and theme: opened by keyboard (focus moves into the theme list) and by a click.
+  for(const [name,sel] of [['Jazyk','[data-rd-locale-trigger]'],['Téma','[data-rd-theme-trigger]']]){
+    for(const how of ['keyboard','pointer']){
+      await page.mouse.move(...away);
+      if(how==='keyboard'){await page.locator(sel).focus();await page.keyboard.press('Enter');}
+      else{const b=await page.locator(sel).boundingBox();await page.mouse.click(b.x+b.width/2,b.y+b.height/2);}
+      await page.waitForFunction(expanded,[sel,true],{timeout:5000}).catch(()=>check(false,`${name} ${how}: panel does not open`));
+      await opacity(sel,'0',`${name} ${how}: name shown over the open panel`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(expanded,[sel,false],{timeout:5000})
+        .catch(()=>check(false,`${name} ${how}: Escape does not close the panel`));
+      await hidden(sel,`${name} ${how}: name shown after Escape closed the panel`);
+      check(await page.evaluate(sel=>document.querySelector(sel).hasAttribute('data-tip-dismissed'),sel),`${name} ${how}: control not dismissed by that Escape`);
+      await page.mouse.move(...away);
+      await page.locator('#nx-search-trigger').focus();
+      await cleared(sel,`${name} ${how}: dismissal not cleared after pointer and focus left`);
+    }
+  }
+}
 async function iconNames(page,themeName,width,check){
   await open(page,'#/nexus/rozhovory/37');
   const narrow=width<900;
   const opacity=(sel,v,what)=>page.waitForFunction(([sel,v])=>getComputedStyle(document.querySelector(sel).querySelector('.nx-tip')).opacity===v,[sel,v],{timeout:5000})
     .then(()=>true,()=>{check(false,what);return false;});
-  const hosts=[['Domov','.nx-level1 a[aria-label="Domov"]'],['Hľadať','#nx-search-trigger'],['Odhlásiť','.rd-header__toolbar-item--logout'],
+  const hosts=[['Domov','.nx-level1 a[aria-label="Domov"]'],['Hľadať','#nx-search-trigger'],
+['Odhlásiť','.rd-header__toolbar-item--logout'],
     ['Prehľad','#nx-level2 a[data-nx-level2="prehlad"]'],['Zariadenia','#nx-level2 a[data-nx-level2="zariadenia"]'],['Prevádzka','#nx-level2 a[data-nx-level2="prevadzka"]']];
   const tipCheck=(t,what)=>{
     check(t.shown,`${what}: name hidden`);
@@ -494,6 +567,9 @@ async function iconNames(page,themeName,width,check){
     return page.evaluate(sel=>{const h=document.querySelector(sel);return document.activeElement===h || h.contains(document.activeElement);},sel);};
   const keyboard=[['Domov','.nx-level1 a[aria-label="Domov"]',()=>viaTab('.rd-header__logo','.nx-level1 a[aria-label="Domov"]')],
     ['Hľadať','#nx-search-trigger',()=>viaTab('.nx-level1 a[aria-label="Nexus"]','#nx-search-trigger')],
+    ['Upozornenia','#nx-notification-bell',()=>viaTab('#nx-search-trigger','#nx-notification-bell')],
+    ['Jazyk','[data-rd-locale-trigger]',()=>viaTab('#nx-notification-bell','[data-rd-locale-trigger]')],
+    ['Téma','[data-rd-theme-trigger]',()=>viaTab('[data-rd-locale-trigger]','[data-rd-theme-trigger]')],
     ['Odhlásiť','.rd-header__toolbar-item--logout',()=>viaTab('[data-rd-theme-trigger]','.rd-header__toolbar-item--logout')],
     ['Projekty','#nx-level2 a[data-nx-level2="projekty"]',async()=>{
       await page.locator('#nx-level2 a[aria-current]').focus();await page.keyboard.press('ArrowRight');
@@ -507,6 +583,7 @@ async function iconNames(page,themeName,width,check){
     check((await page.evaluate(tipState,sel)).focus,`${name}: Escape moved focus away from the icon`);
   }
   if(narrow)check(await page.evaluate(()=>getComputedStyle(document.querySelector('#nx-level2 a[aria-current] .nx-tip')).opacity)==='1','open item name hidden after Escape');
+  await headerPanels(page,width,check,opacity);
   // Focus and pointer together (R7, WCAG 1.4.13), as in check_layout_a1.cjs for sign out: a name
   // dismissed with Escape stays hidden until focus and the pointer have both left the host.
   const combined=[['Domov','.nx-level1 a[aria-label="Domov"]',()=>viaTab('.rd-header__logo','.nx-level1 a[aria-label="Domov"]')],

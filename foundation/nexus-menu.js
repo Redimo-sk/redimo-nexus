@@ -6,7 +6,7 @@
 //   3. the items of the open level-2 item, listed in the left box by app.js.
 // Level 1 and 2 items are icons. The name is in aria-label and in a caption shown on
 // hover and keyboard focus; on touch screens and below 900 px the open item shows it.
-// Every icon name (levels 1 and 2, search and sign out) uses one mechanism (WCAG 2.1
+// Every icon name (the whole header: levels 1, search, alerts, language, theme, sign out; and level 2) uses one mechanism (WCAG 2.1
 // SC 1.4.13): a host [data-nx-tip] holds its caption .nx-tip; the caption stays while the
 // pointer moves onto it, Escape hides it without moving focus, and it sits in the strip
 // reserved between the header and level 2, so it covers no other control.
@@ -210,10 +210,12 @@
     if (host && !host.contains(event.relatedTarget)) restore(host, true);
   });
   // Capture phase: an open composer panel stops Escape from bubbling; the name must still close.
+  // A header control whose own panel is open (alerts, language, theme) counts as well: that Escape closes
+  // the panel and its script returns focus to the control, where the name must not appear again.
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     for (const host of document.querySelectorAll('[data-nx-tip]'))
-      if (host.matches(':hover, :focus-visible, :has(:focus-visible)')) dismiss(host);
+      if (host.matches(':hover, :focus-visible, :has(:focus-visible), [aria-expanded=true], details[open] > summary')) dismiss(host);
   }, true);
 
   window.NexusMenu = Object.freeze({icons: Object.freeze({...icons}), level2: Object.freeze(level2.map(Object.freeze)),
