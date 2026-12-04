@@ -7,7 +7,7 @@ const path=require('node:path');
 const src=fs.readFileSync(path.join(__dirname,'../foundation/first-chat.js'),'utf8');
 const owner='https://owner.test',term=owner+':8444';
 const appearance=fs.readFileSync(path.join(__dirname,'../foundation/terminal-appearance.js'),'utf8');
-const boot=`const pane=document.querySelector('main'),db={mode:'owner-mariadb',item:[{id:1,kind:'chat'}]},token='synthetic';
+const boot=`const pane=document.querySelector('main'),db={mode:'owner-mariadb',item:[{id:1,kind:'chat'}]},token=crypto.randomUUID();
 function add(p,t,s){const e=document.createElement(t);if(s)e.textContent=s;p.append(e);return e}
 function button(p,s,f){const b=add(p,'button',s);b.onclick=f;return b}
 async function request(path,data){const r=await fetch(path,{method:data?'POST':'GET',body:data?JSON.stringify(data):undefined});if(!r.ok)throw Object.assign(Error(),{status:r.status});return r.json()}
