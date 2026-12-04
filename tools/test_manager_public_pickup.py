@@ -19,7 +19,7 @@ import time
 def synthetic_subject():
     return dict(orgId="82fa2059-c3e0-4889-a75a-9b07db4c864a",
                 loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max",
-                email="operator@example.org")
+                email="synteticky-agent-1@example.org")
 
 SAMPLE_REPLY = "<demo>Ľubovoľný skúšobný výsledok.</demo>"
 
@@ -202,13 +202,10 @@ def scenario(local,socket,env,private,codex,provider):
         return result
     def install(rel):
         local("root",(ROOT/rel).read_text().rstrip(";\n"))
-    for name in ("manager-bootstrap","m3-task-ledger","m3-task-recipient-scope","task-book","l0-decisions"):
-        install("foundation/"+name+".sql")
+    # Every positive check below runs on the schema the runner installed and registered (all units of the
+    # release manifest). Nothing is reinstalled over it; the only rewrite is the register-ordered trigger
+    # fixture further below (registered units 0046 and 0047).
     server=Path(sys.argv[3]).resolve()
-    local("root",(server.parent/"task-book-mcp.sql").read_text().rstrip(";\n"))
-    install("foundation/task-k1-message-protection.sql")
-    for name in ("manager-pair-export","manager-pair-public-scope","manager-public-pickup"):
-        install("foundation/"+name+".sql")
     local("nobody", """CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","grok"]')""")
     local("nobody","CALL readiness_bind_selected_managers()")
     cid=str(uuid.uuid4())
@@ -232,19 +229,23 @@ def scenario(local,socket,env,private,codex,provider):
      INSERT INTO task_agent_binding(login_name,agent_id,valid_from) VALUES('daemon',{aid},task_now()-INTERVAL 1 MINUTE);
      GRANT EXECUTE ON PROCEDURE nexus.agent_public_pickup TO daemon@localhost,bin@localhost;
      GRANT EXECUTE ON PROCEDURE nexus.mcp_claude_launch_scope TO daemon@localhost;
+     GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope TO daemon@localhost,bin@localhost;
      GRANT EXECUTE ON PROCEDURE nexus.mcp_lease_attach TO daemon@localhost;
      GRANT EXECUTE ON PROCEDURE nexus.mcp_presence_beat TO daemon@localhost;
      INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
      VALUES({thread},{project},'fixture-policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
      INSERT INTO manager_export_reporter_scope VALUES({project},'{cid}','bin')""")
+    for proc in ("mcp_terminal_offer","mcp_terminal_confirm_offer","mcp_terminal_resume_scope","mcp_terminal_confirm"):
+        local("root",f"GRANT EXECUTE ON PROCEDURE nexus.{proc} TO daemon@localhost,bin@localhost")
+    if provider=="grok":
+        # Comparable fixture: the same login, grants and nomination row, already holding the exact account
+        # pin as if confirmed. The current routine still issues no lease to a non-terminal connection.
+        local("root",f"""INSERT INTO mcp_terminal_account VALUES('{cid}','daemon',SHA2(CONCAT('{cid}',':','{account_pin}'),256),
+          task_now()+INTERVAL 1 HOUR)""")
+        assert not local("daemon","CALL mcp_terminal_offer()").stdout.strip()
+        assert local("daemon",f"CALL mcp_terminal_confirm('{cid}','{account_pin}')").stdout.strip()=="0"
     if provider=="claude":
-        install("tools/pending-migrations/claude-terminal-account.sql")
-        install("tools/pending-migrations/claude-terminal-resume.sql")
-        for proc in ("mcp_terminal_offer","mcp_terminal_confirm_offer","mcp_terminal_resume_scope"):
-            local("root",f"GRANT EXECUTE ON PROCEDURE nexus.{proc} TO daemon@localhost,bin@localhost")
-        local("root",f"""INSERT INTO mcp_terminal_account VALUES('{cid}','daemon',NULL,task_now()+INTERVAL 1 HOUR);
-          GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_launch_scope TO daemon@localhost,bin@localhost""")
-        local("root","GRANT EXECUTE ON PROCEDURE nexus.mcp_terminal_confirm TO daemon@localhost,bin@localhost")
+        local("root",f"INSERT INTO mcp_terminal_account VALUES('{cid}','daemon',NULL,task_now()+INTERVAL 1 HOUR)")
         assert not local("daemon",f"CALL mcp_terminal_launch_scope('{uuid.uuid4()}','{account_pin}')").stdout.strip()
         assert local("bin",f"CALL mcp_terminal_confirm('{cid}','{account_pin}')",False).returncode
         shown=local("daemon","CALL mcp_terminal_offer()").stdout.strip().split("\t",4)
@@ -267,8 +268,7 @@ def scenario(local,socket,env,private,codex,provider):
         local("root",f"UPDATE mcp_terminal_account SET valid_until=task_now()+INTERVAL 1 HOUR WHERE connection_id='{cid}'")
     def launch():
         lease=str(uuid.uuid4())
-        proc = f"mcp_terminal_launch_scope('{lease}','{account_pin}')" if provider=="claude" else f"mcp_claude_launch_scope('{lease}')"
-        scope=local("daemon",f"CALL {proc}").stdout.strip()
+        scope=local("daemon",f"CALL mcp_terminal_launch_scope('{lease}','{account_pin}')").stdout.strip()
         return lease,scope
     if os.environ.get("NEXUS_QA_G6")=="1" and provider=="claude":
         lease,scope=launch()
@@ -301,8 +301,6 @@ def scenario(local,socket,env,private,codex,provider):
     subprocess.run(["runuser","-u","nobody","--",sys.executable,__file__,"--gate-closed",str(socket)],env=env,check=True)
     local("root","RENAME TABLE schema_migration_hidden TO schema_migration")
     modes("off")
-    install("tools/pending-migrations/team-pilot-control.sql")
-    modes("off")
     for user in ("nobody","bin","daemon"):
         assert local(user,"CALL team_pilot_set('claude',1)",False).returncode
         assert local(user,"UPDATE team_pilot_setting SET enabled=1",False).returncode
@@ -316,19 +314,8 @@ def scenario(local,socket,env,private,codex,provider):
     modes("off")
     local("root","CALL team_pilot_set('claude',1)")
     modes("claude")
-    install("tools/pending-migrations/claude-public-reply.sql")
-    install("tools/pending-migrations/claude-public-reply.sql")
     local("root","GRANT EXECUTE ON PROCEDURE nexus.agent_reply_public TO daemon@localhost,bin@localhost")
     lease,scope=launch()
-    if provider=="grok":
-        assert not scope
-        assert local("daemon",f"CALL agent_public_pickup('{lease}',1)",False).returncode
-        print("PASS Grok authenticated synthetic app cannot obtain Claude launch lease or pick up")
-        return
-    assert scope, 'authenticated Claude lease was not issued'
-    protocol,personal_thread,generation,epoch=scope.split()
-    assert protocol=="1" and generation==cid
-    local("daemon",f"CALL mcp_lease_attach('{lease}',{personal_thread},'{cid}',{epoch})")
     recipients=f"""'["codex","{provider}"]'"""
     digest=manager_bootstrap.DIGEST
     dbbrief="(SELECT CONCAT(guide,CHAR(10,10),migration_task) FROM owner_public_handbook WHERE revision=1)"
@@ -347,6 +334,40 @@ def scenario(local,socket,env,private,codex,provider):
     brief_hex=scalar(f"SELECT HEX({dbbrief})")
     assert hashlib.sha256(bytes.fromhex(brief_hex)).hexdigest()==digest
     brief="CONVERT(0x"+brief_hex+" USING utf8mb4)"
+    # R7 V3 codex-3 finding 1: the database itself refuses a pair effect without the application. Grok needs its
+    # native envelope and the public handbook digest; Claude has no reviewed pair transport.
+    probe=message(brief)
+    local("bin",issue(probe,digest))
+    def effect_refused(envelope,*codes):
+        run=local("nobody",f"""INSERT INTO manager_pair_effect(message_id,connection_id,approval,native_envelope)
+            VALUES({probe},'{cid}',REPEAT('c',64),{envelope})""",False)
+        assert run.returncode and any(code in run.stderr for code in codes),run.stderr
+    if provider=="claude":
+        effect_refused("NULL","pair_transport_unreviewed")
+    else:
+        local("root","CALL team_pilot_set('grok',1)")
+        effect_refused("NULL","grok_pilot_approval_changed","codex_pilot_assignment_changed")
+        other="SHA2('Synthetic other text',256)"
+        local("root",f"""UPDATE manager_pair_review SET export_text='Synthetic other text',export_sha256={other}
+            WHERE message_id={probe} AND connection_id='{cid}'""")
+        effect_refused("NULL","grok_pilot_approval_changed")
+        effect_refused("'grok-build-1.0.98-device-title-and-answer-v1'","grok_pilot_approval_changed")
+        local("root","CALL team_pilot_set('grok',0)")
+    assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={probe}")=="0"
+    local("root",f"DELETE FROM manager_pair_review WHERE message_id={probe}")
+    print("PASS database refuses",provider,"pair effects outside the reviewed transport"
+          +(" (no envelope, handbook or other digest, envelope with other digest)" if provider=="grok" else ""))
+    if provider=="grok":
+        assert not scope
+        assert not local("daemon",f"CALL mcp_claude_launch_scope('{uuid.uuid4()}')").stdout.strip()
+        assert local("daemon",f"CALL agent_public_pickup('{lease}',1)",False).returncode
+        print("PASS Grok with the same grants and a confirmed-pin nomination gets no lease from mcp_terminal_launch_scope "
+              "(nor the old ABI) and cannot pick up")
+        return
+    assert scope, 'authenticated Claude lease was not issued'
+    protocol,personal_thread,generation,epoch=scope.split()
+    assert protocol=="1" and generation==cid
+    local("daemon",f"CALL mcp_lease_attach('{lease}',{personal_thread},'{cid}',{epoch})")
     arbitrary=message("'synthetic ordinary text'")
     assert local("bin",issue(arbitrary,hashlib.sha256(b"synthetic ordinary text").hexdigest()),False).returncode
     bad=task(arbitrary)
@@ -430,7 +451,7 @@ def scenario(local,socket,env,private,codex,provider):
         foreign = subprocess.check_output(["runuser", "-u", "bin", "--", *args], env=env, text=True)
         assert json.loads(foreign) is None
         out = subprocess.check_output(["runuser", "-u", "daemon", "--", *args], env=env, text=True)
-        configs = json.loads(out)
+        configs, launch_env = json.loads(out)
         assert configs[:2] == ["--strict-mcp-config", "--mcp-config"] and configs[3:] == ["--permission-mode", "default"]
         only = json.loads(configs[2])["mcpServers"]
         assert list(only) == ["nexus"]
@@ -441,7 +462,11 @@ def scenario(local,socket,env,private,codex,provider):
         assert call[:5] == ["-I", "-B", str(Path(server).resolve()), "--socket", str(socket)]
         assert call[5::2] == ["--expect-thread","--expect-generation","--expect-epoch"]
         personal_thread,generation,epoch = call[6::2]
-        new_lease = config["env"]["NEXUS_LEASE_SESSION"]
+        # The lease (class T4) reaches the application only through its process environment, never argv.
+        assert config["env"] == {"NEXUS_LEASE_SESSION": "${NEXUS_LEASE_SESSION}"}
+        new_lease = launch_env["NEXUS_LEASE_SESSION"]
+        assert list(launch_env) == ["NEXUS_LEASE_SESSION"] and str(uuid.UUID(new_lease)) == new_lease
+        assert new_lease not in json.dumps(configs)
         assert generation == cid
         assert local("daemon",f"CALL agent_public_pickup('{lease}',{mcp_task})",False).returncode
         mcp_pickup(server,socket,env,mcp_task,new_lease,personal_thread,cid,epoch)
@@ -453,16 +478,18 @@ def scenario(local,socket,env,private,codex,provider):
             native_task=task(follow)
             app(native_task,True)
             vendor_args=subprocess.check_output(["runuser","-u","daemon","--",*args],env=env,text=True)
-            native_config=json.loads(json.loads(vendor_args)[2])
+            vendor_argv,vendor_env=json.loads(vendor_args)
+            native_config=json.loads(vendor_argv[2])
             entry=native_config["mcpServers"]["nexus"]
-            lease=entry["env"]["NEXUS_LEASE_SESSION"]
+            lease=vendor_env["NEXUS_LEASE_SESSION"]
+            assert entry["env"]=={"NEXUS_LEASE_SESSION":"${NEXUS_LEASE_SESSION}"} and lease not in vendor_args.replace(json.dumps(vendor_env),"")
             original=entry["args"]
             assert original[:3]==["-I","-B",str(server)] and original[-1]=="--terminal-account"
             prefix=str(Path(sys.argv[1])/"lib/python3/dist-packages")
             driver="import runpy,sys;sys.path.append(sys.argv.pop(1));sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name='__main__')"
             entry["args"]=original[:2]+["-c",driver,prefix,__file__,"--mcp-test-status"]+original[2:]
             subprocess.run(["runuser","-u","daemon","--",sys.executable,__file__,"--native-turn",vendor,
-                            str(native_task),digest],input=json.dumps(native_config),text=True,env=env,check=True)
+                            str(native_task),digest],input=json.dumps(native_config),text=True,env=dict(env,NEXUS_LEASE_SESSION=lease),check=True)
             assert scalar(f"SELECT COUNT(*) FROM manager_public_pickup WHERE task_id={native_task} AND collected_at IS NOT NULL")=="1"
             print("PASS pinned native Claude Code -> real scoped stdio -> approved DB pickup, synthetic loopback model only")
         print("PASS authenticated local MCP stdio tools/call, exact approved bytes, second read withheld")
@@ -477,10 +504,12 @@ def scenario(local,socket,env,private,codex,provider):
         private_task=task(private_msg)
         assert local("bin",issue(private_msg,hashlib.sha256(b"Synthetic private note").hexdigest()),False).returncode
         assert local("daemon",f"CALL agent_public_pickup('{lease}',{private_task})",False).returncode
-        if os.environ.get("NEXUS_QA_CEO_DLP"):
+        registered_dlp="ceo-text-dlp.sql" in {u["file"] for u in json.loads((ROOT/"foundation/schema-migrations.json").read_text())["units"]}
+        if os.environ.get("NEXUS_QA_CEO_DLP") and not registered_dlp:
+            # The candidate unit is not in this release manifest; it is never installed beside the runner.
+            print("skip CEO-text DLP pickup: tools/pending-migrations/ceo-text-dlp.sql is not a registered unit of this release")
+        if os.environ.get("NEXUS_QA_CEO_DLP") and registered_dlp:
             from test_ceo_dlp import verify
-            install("foundation/first-terminal-address.sql")
-            install("tools/pending-migrations/ceo-text-dlp.sql")
             local("root",f"""UPDATE project_member SET source='owner-manager-assignment',source_ref='{cid}',
                created_by='owner-console',owner_person_id=(SELECT owner_person_id FROM project WHERE id={project})
                WHERE agent_id={aid} AND project_id={project}""")
@@ -580,53 +609,56 @@ def scenario(local,socket,env,private,codex,provider):
         print("PASS first-chat exact public pickup, one collection; missing or issued lease, foreign login, superseded lease and changed assignment refused; no generic first-chat read and zero provider sends")
         if os.environ.get("NEXUS_QA_CEO_DLP") == "focused":
             return  # End of the optional DLP and public first-chat scenario, before legacy API upgrade fixtures.
-    second=message(brief)
-    local("bin",issue(second,digest))
-    second_task=task(second)
-    app(second_task,True)
-    current=int(scalar(f"SELECT thread_id FROM owner_manager_thread_live WHERE connection_id='{cid}'"))
-    local("nobody",f"CALL owner_manager_thread('{provider}','{mode}','{method}','{cid}',{current},UUID())")
-    assert local("daemon",f"CALL agent_public_pickup('{lease}',{second_task})",False).returncode
-    last=message(brief)
-    local("bin",issue(last,digest))
-    last_task=task(last)
-    app(last_task,True)
-    replacement=str(uuid.uuid4())
-    assert local("nobody",f"CALL readiness_personal_transition('{provider}','api','anthropic_api','{replacement}')").stdout.strip()=="1"
-    assert local("daemon",f"CALL agent_public_pickup('{lease}',{last_task})",False).returncode
-    local("nobody",f"CALL readiness_local_report('{provider}','api','anthropic_api','{replacement}',UTC_TIMESTAMP(3),1,'ready','official_api',NULL,NULL)")
-    local("nobody",f"CALL owner_manager_thread('{provider}','api','anthropic_api','{replacement}',NULL,NULL)")
-    local("root",f"INSERT INTO mcp_terminal_account VALUES('{replacement}','daemon',NULL,task_now()+INTERVAL 1 HOUR)")
-    assert local("daemon",f"CALL mcp_terminal_confirm('{replacement}','{account_pin}')").stdout.strip()=="0"
-    # Recreate an authentic pre-account-only grant and an approved, uncollected project task.
-    # This fixture is isolated. Reinstall the candidate before testing either old or new calls.
-    install("foundation/task-book-mcp.sql")
-    install("tools/pending-migrations/manager-public-pickup.sql")
-    legacy=str(uuid.uuid4())
-    _,pth,gen,ep=local("daemon",f"CALL mcp_claude_launch_scope('{legacy}')").stdout.strip().split()
-    assert gen==replacement
-    local("daemon",f"CALL mcp_lease_attach('{legacy}',{pth},'{gen}',{ep})")
-    cid=replacement
-    local("root",f"INSERT INTO manager_export_reporter_scope VALUES({project},'{cid}','bin')")
-    pending=message(brief)
-    local("bin",issue(pending,digest))
-    legacy_task=task(pending)
-    app(legacy_task,True)
-    assert scalar(f"SELECT COUNT(*) FROM owner_public_pickup_candidate WHERE task_id={legacy_task}")=="1"
-    assert scalar(f"SELECT mcp_lease_live({aid},'{cid}',{pth},{ep})")=="1"
-    history_sql="SELECT task_id FROM owner_public_pickup_status WHERE state='picked_up' ORDER BY task_id"
-    history=scalar(history_sql)
-    assert history
-    install("tools/pending-migrations/claude-terminal-account.sql")
-    assert scalar(f"SELECT mcp_lease_live({aid},'{cid}',{pth},{ep})")=="0"
-    assert not local("daemon",f"CALL mcp_claude_launch_scope('{uuid.uuid4()}')").stdout.strip()
-    assert not local("daemon",f"CALL mcp_terminal_launch_scope('{uuid.uuid4()}','{account_pin}')").stdout.strip()
-    assert scalar(f"SELECT COUNT(*) FROM owner_public_pickup_candidate WHERE task_id={legacy_task}")=="0"
-    assert scalar(history_sql)==history
-    refused=local("daemon",f"CALL agent_public_pickup('{legacy}',{legacy_task})",False)
-    assert refused.returncode and "scope_revoked" in refused.stderr and not refused.stdout.strip()
-    assert scalar(f"SELECT collected_at IS NULL FROM manager_public_pickup WHERE task_id={legacy_task}")=="1"
-    print("PASS authenticated legacy API: no new lease, previously active lease denied an approved project task, receipt unconsumed")
+    # Separate historical fixture (own invocation and database, NEXUS_QA_HISTORICAL=1): it rewrites the schema
+    # with the pre-0050 MCP unit to recreate an authentic old grant. The ordinary run never rewrites the schema.
+    if os.environ.get("NEXUS_QA_HISTORICAL")=="1":
+        second=message(brief)
+        local("bin",issue(second,digest))
+        second_task=task(second)
+        app(second_task,True)
+        current=int(scalar(f"SELECT thread_id FROM owner_manager_thread_live WHERE connection_id='{cid}'"))
+        local("nobody",f"CALL owner_manager_thread('{provider}','{mode}','{method}','{cid}',{current},UUID())")
+        assert local("daemon",f"CALL agent_public_pickup('{lease}',{second_task})",False).returncode
+        last=message(brief)
+        local("bin",issue(last,digest))
+        last_task=task(last)
+        app(last_task,True)
+        replacement=str(uuid.uuid4())
+        assert local("nobody",f"CALL readiness_personal_transition('{provider}','api','anthropic_api','{replacement}')").stdout.strip()=="1"
+        assert local("daemon",f"CALL agent_public_pickup('{lease}',{last_task})",False).returncode
+        local("nobody",f"CALL readiness_local_report('{provider}','api','anthropic_api','{replacement}',UTC_TIMESTAMP(3),1,'ready','official_api',NULL,NULL)")
+        local("nobody",f"CALL owner_manager_thread('{provider}','api','anthropic_api','{replacement}',NULL,NULL)")
+        local("root",f"INSERT INTO mcp_terminal_account VALUES('{replacement}','daemon',NULL,task_now()+INTERVAL 1 HOUR)")
+        assert local("daemon",f"CALL mcp_terminal_confirm('{replacement}','{account_pin}')").stdout.strip()=="0"
+        # Recreate an authentic pre-account-only grant and an approved, uncollected project task.
+        # This fixture is isolated. Reinstall the candidate before testing either old or new calls.
+        install("foundation/task-book-mcp.sql")
+        install("tools/pending-migrations/manager-public-pickup.sql")
+        legacy=str(uuid.uuid4())
+        _,pth,gen,ep=local("daemon",f"CALL mcp_claude_launch_scope('{legacy}')").stdout.strip().split()
+        assert gen==replacement
+        local("daemon",f"CALL mcp_lease_attach('{legacy}',{pth},'{gen}',{ep})")
+        cid=replacement
+        local("root",f"INSERT INTO manager_export_reporter_scope VALUES({project},'{cid}','bin')")
+        pending=message(brief)
+        local("bin",issue(pending,digest))
+        legacy_task=task(pending)
+        app(legacy_task,True)
+        assert scalar(f"SELECT COUNT(*) FROM owner_public_pickup_candidate WHERE task_id={legacy_task}")=="1"
+        assert scalar(f"SELECT mcp_lease_live({aid},'{cid}',{pth},{ep})")=="1"
+        history_sql="SELECT task_id FROM owner_public_pickup_status WHERE state='picked_up' ORDER BY task_id"
+        history=scalar(history_sql)
+        assert history
+        install("tools/pending-migrations/claude-terminal-account.sql")
+        assert scalar(f"SELECT mcp_lease_live({aid},'{cid}',{pth},{ep})")=="0"
+        assert not local("daemon",f"CALL mcp_claude_launch_scope('{uuid.uuid4()}')").stdout.strip()
+        assert not local("daemon",f"CALL mcp_terminal_launch_scope('{uuid.uuid4()}','{account_pin}')").stdout.strip()
+        assert scalar(f"SELECT COUNT(*) FROM owner_public_pickup_candidate WHERE task_id={legacy_task}")=="0"
+        assert scalar(history_sql)==history
+        refused=local("daemon",f"CALL agent_public_pickup('{legacy}',{legacy_task})",False)
+        assert refused.returncode and "scope_revoked" in refused.stderr and not refused.stdout.strip()
+        assert scalar(f"SELECT collected_at IS NULL FROM manager_public_pickup WHERE task_id={legacy_task}")=="1"
+        print("PASS authenticated legacy API: no new lease, previously active lease denied an approved project task, receipt unconsumed")
     local("root","DROP TRIGGER team_pilot_check_pickup")
     modes("incomplete")
     local("root","CALL team_pilot_set('claude',0)")
@@ -705,7 +737,7 @@ if __name__=="__main__":
         import claude_manager_scope as bridge
         bridge.SOCKET=sys.argv[2]  # isolate the real MariaDB socket in this QA namespace
         scope=bridge.read_scope(bridge.account_pin(synthetic_subject()))
-        print(json.dumps(bridge.arguments(scope) if scope else None))
+        print(json.dumps([bridge.arguments(scope),bridge.environment(scope)] if scope else None))
     elif sys.argv[1]=="--status":
         check_status(sys.argv[2],int(sys.argv[3]),int(sys.argv[4]),int(sys.argv[5]),sys.argv[6],sys.argv[7])
     elif sys.argv[1]=="--owner":

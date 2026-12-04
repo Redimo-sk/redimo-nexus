@@ -363,7 +363,7 @@ def _single(profile):
     return descriptor
 
 
-def _foreground(argv, profile, shared):
+def _foreground(launch, profile, shared):
     """Keep the application in the foreground of this terminal and renew the notice beside it."""
     leaving, running = [], []
 
@@ -375,7 +375,8 @@ def _foreground(argv, profile, shared):
         signal.signal(number, lambda *unused: None)  # The application owns the keyboard.
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, leave)
-    child = subprocess.Popen(argv, cwd=profile.work, env=profile.environment(os.environ.get('TERM', 'xterm')))
+    argv, extra = launch
+    child = subprocess.Popen(argv, cwd=profile.work, env={**profile.environment(os.environ.get('TERM', 'xterm')), **extra})
     running.append(child)
     ended = threading.Event()
 
@@ -428,7 +429,7 @@ def _launch_args(profile, scope, key, renew):
     if scope is None and key is None and (profile.root / 'mcp-thread.json').exists():
         # A previous manager conversation exists. Without a fresh scope start the ordinary
         # vendor sign-in UI without resuming either that transcript or an unrelated personal one.
-        return [str(claude_native.BINARY)]
+        return [str(claude_native.BINARY)], {}
     if scope:
         import claude_manager_scope
         thread_id,generation,epoch,_ = scope
@@ -438,7 +439,8 @@ def _launch_args(profile, scope, key, renew):
     argv = command(profile,record)
     if scope:
         argv.extend(claude_manager_scope.arguments(scope))
-    return argv
+        return argv, claude_manager_scope.environment(scope)
+    return argv, {}
 
 
 def main(arguments):
@@ -488,7 +490,7 @@ def main(arguments):
         pin = _sign_in(profile, binding=True)[0] if key is None else None
         signed_out_at_open = key is None and (not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin))
         scope = _authorized_scope(profile,pin) if key is None and not signed_out_at_open else None
-        argv = _launch_args(profile, scope, key, action == 'new')
+        launch = _launch_args(profile, scope, key, action == 'new')
     except (ProfileError, OSError) as problem:
         print(problem if isinstance(problem, ProfileError) else 'The manager profile cannot be prepared.',
               file=sys.stderr)
@@ -503,7 +505,7 @@ def main(arguments):
           flush=True)
     if signed_out_at_open:
         print('Po osobnom prihlásení zavri Claude Code. V tomto termináli potom môžeš potvrdiť pridelený projekt.',flush=True)
-    result = _foreground(argv, profile, shared)
+    result = _foreground(launch, profile, shared)
     if result == 0 and signed_out_at_open:
         scope = _authorized_scope(profile)
         if scope:

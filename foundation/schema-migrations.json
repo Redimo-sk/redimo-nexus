@@ -388,7 +388,7 @@
    "id": "0048",
    "file": "team-pilot-control.sql",
    "kind": "contract",
-   "sha256": "9ee32a75a8ba49a0868e46dff4e18511cbb7e6c18e5369f88c7746c5c653ebdd",
+   "sha256": "e2c08733c019c29c50e7493918218291a81780b7f0df5aaf5a0014497def6c38",
    "rerunnable": true,
    "rollback": "Keep all dispatch receipts and pilot settings. Restore on an isolated copy before admitting earlier writers.",
    "requires_fenced_upgrade": true

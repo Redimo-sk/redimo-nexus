@@ -5,14 +5,14 @@
 
 The MCP server foundation/nexus_mcp.py runs as local OS accounts over stdio; the database login
 is that account (unix_socket). www-data is the Claude manager: it launches a scoped session with
-mcp_claude_launch_scope and runs the server with the three expectations. backup is the Codex
+mcp_terminal_launch_scope (confirmed account pin) and runs the server with the three expectations;
+the old mcp_claude_launch_scope stays granted and issues no lease. backup is the Codex
 manager and man a bound worker of another model family; both act through their own task book
 procedures. irc is an account without grants. The live Claude seat, generation, manager thread,
 project and membership come from the real owner procedures; other agents' seats are
 administrator fixtures. Synthetic data only; no provider is called.
 
-Optional: NEXUS_SCOPE_CLIENT names a copy of the launcher client claude_manager_scope.py; the
-test then drives that client against this server as the manager.
+The launcher client itself is covered by tools/test_manager_public_pickup.py.
 """
 import base64
 import hashlib
@@ -335,7 +335,8 @@ for name, call_args in HIDDEN.items():
 assert "ERROR 1142" in db_error("SELECT * FROM mcp_launch_lease", "www-data")
 assert "ERROR 1142" in db_error("SELECT * FROM mcp_event_head", "www-data")
 assert "ERROR 1142" in db_error("SELECT * FROM l0_manager_proposals", "www-data")
-note("grants: the manager login has EXECUTE on mcp_claude_launch_scope and %d mcp_* routines only; no agent_task_*, "
+note("grants: the manager login has EXECUTE on the old mcp_claude_launch_scope (no lease after unit 0050), "
+     "mcp_terminal_launch_scope and %d mcp_* routines only; no agent_task_*, "
      "internal mcp_* check, table, view or role (CALL -> 1370, SELECT -> 1142)" % len(nexus_mcp.MANAGER_PROCEDURES))
 
 # ------------------------------------------------------------------ launch procedure (contract points 2 and 3)
@@ -1103,65 +1104,9 @@ assert as_root.returncode == 2 and as_root.stderr == "refused_root\n", as_root
 subprocess.run(["rm", "-rf", "--", cfg_dir], check=True)
 note("manager_mcp_config: writes <profile>/nexus/mcp.json 0600 as the manager, unchanged on repeat, no secret, refuses root")
 
-# ------------------------------------------------------------------ the launcher client (optional copy)
-client_file = os.environ.get("NEXUS_SCOPE_CLIENT")
-if client_file:
-    work = Path(tempfile.mkdtemp(prefix="nexus-scope-"))
-    for source in (client_file, ROOT / "foundation/nexus_mcp.py", ROOT / "foundation/manager_mcp_config.py",
-                   ROOT / "foundation/l0_decisions.py"):
-        shutil.copyfile(source, work / Path(source).name)
-    work.chmod(0o755)
-    for item in work.iterdir():
-        item.chmod(0o644)
-    probe = ("import json,sys\nsys.path[:0]=[sys.argv[1]]\nimport claude_manager_scope as b\nb.SOCKET=sys.argv[2]\n"
-             "s=b.read_scope()\nprint(json.dumps(None if s is None else [list(s),b.arguments(s)]))\n")
+# The launcher client claude_manager_scope.py (account pin, --terminal-account, lease in the process
+# environment) is exercised on the current path by tools/test_manager_public_pickup.py and
+# tools/test_claude_manager_seat.py.
 
-    def read_scope(user="www-data"):
-        out = subprocess.run(["runuser", "-u", user, "--", "/usr/bin/python3", "-I", "-B", "-c", probe, str(work), socket],
-                             capture_output=True, text=True, timeout=30)
-        assert out.returncode == 0, out
-        return json.loads(out.stdout)
-
-    got = read_scope()
-    assert got is not None, "client found no scope"
-    (thr, generation, epoch, lease), argv = got
-    assert (thr, generation, epoch) == (live["thread"], live["cid"],
-                                        int(db(f"SELECT epoch FROM manager_thread_epoch WHERE thread_id={live['thread']}")))
-    assert argv[:2] == ["--strict-mcp-config", "--mcp-config"] and argv[3:] == ["--permission-mode", "default"], argv
-    server_cfg = json.loads(argv[2])["mcpServers"]["nexus"]
-    assert server_cfg["env"]["NEXUS_LEASE_SESSION"] == lease and lease_state(lease) == "issued"
-    assert server_cfg["args"][-6:] == ["--expect-thread", str(thr), "--expect-generation", generation, "--expect-epoch", str(epoch)]
-    launched = subprocess.Popen(["runuser", "-u", "www-data", "--", "env", "-i", "PATH=/usr/bin:/bin",
-                                 "NEXUS_LEASE_SESSION=" + lease, server_cfg["command"], *server_cfg["args"]],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
-             json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-             json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "inbox", "arguments": {}}})]
-    launched.stdin.write(("\n".join(lines) + "\n").encode())
-    launched.stdin.flush()
-    replies = [json.loads(launched.stdout.readline()) for _ in range(3)]
-    launched.stdin.close()
-    launched.wait(10)
-    assert sorted(r["id"] for r in replies) == [1, 2, 3], replies
-    replies.sort(key=lambda r: r["id"])
-    assert [tool["name"] for tool in replies[1]["result"]["tools"]] == names, replies
-    assert not replies[2]["result"].get("isError") and lease_state(lease) == "active", replies[2]
-    wrong = list(server_cfg["args"])
-    wrong[-1] = str(epoch + 1)
-    got2 = read_scope()
-    refused = subprocess.run(["runuser", "-u", "www-data", "--", "env", "-i", "PATH=/usr/bin:/bin",
-                              "NEXUS_LEASE_SESSION=" + got2[0][3], server_cfg["command"], *wrong],
-                             input=("\n".join(lines) + "\n").encode(), capture_output=True, timeout=30)
-    assert refused.returncode == 3 and refused.stdout == b"" and refused.stderr == b"scope_refused:scope_mismatch\n", refused
-    assert lease_state(lease) == "superseded" and lease_state(got2[0][3]) == "issued"
-    assert read_scope("backup") is None and read_scope("man") is None and read_scope("irc") is None
-    shutil.rmtree(work)
-    note("launcher client claude_manager_scope.py: as the manager it gets (thread, generation, epoch, lease) from "
-         "mcp_claude_launch_scope and its fixed strict arguments (--permission-mode default); the server it starts "
-         "attaches and serves the expected tool registry; a changed --expect-epoch is refused before tools (exit 3, no output); "
-         "the Codex manager, a worker and an account without grants get no scope")
-else:
-    print("skip launcher client: NEXUS_SCOPE_CLIENT not set", flush=True)
 
 print("PASS nexus-mcp: %d checks" % len(checks), flush=True)

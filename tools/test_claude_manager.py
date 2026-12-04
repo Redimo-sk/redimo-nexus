@@ -232,17 +232,22 @@ class ClaudeManager(unittest.TestCase):
         with patch.object(manager, 'RUNTIME_ROOT', self.runtime), patch.object(manager,'_memory_backed',return_value=True):
             profile = manager.Profile().prepare()
             scope=(8,str(uuid.uuid4()),1,str(uuid.uuid4()))
-            first=manager._launch_args(profile,scope,None,False)
+            first,env=manager._launch_args(profile,scope,None,False)
             session=first[first.index('--session-id')+1]
+            # The lease (class T4) is passed in the process environment only, never in argv.
+            self.assertEqual(env,{'NEXUS_LEASE_SESSION':scope[3]})
+            self.assertFalse(any(scope[3] in part for part in first))
+            config=json.loads(first[first.index('--mcp-config')+1])
+            self.assertEqual(config['mcpServers']['nexus']['env'],{'NEXUS_LEASE_SESSION':'${NEXUS_LEASE_SESSION}'})
             transcripts=profile.config/'projects'/'synthetic'
             transcripts.mkdir(parents=True)
             (transcripts/(session+'.jsonl')).touch()
             # A new launcher instance sees the same vendor work and memory-backed state.
-            reopened=manager._launch_args(manager.Profile().prepare(),scope,None,False)
+            reopened,_=manager._launch_args(manager.Profile().prepare(),scope,None,False)
             self.assertEqual(reopened[1:3],['--resume',session])
-            self.assertEqual(manager._launch_args(manager.Profile().prepare(),None,None,False),[str(manager.claude_native.BINARY)])
+            self.assertEqual(manager._launch_args(manager.Profile().prepare(),None,None,False),([str(manager.claude_native.BINARY)],{}))
             replacement=(8,str(uuid.uuid4()),1,str(uuid.uuid4()))
-            changed=manager._launch_args(manager.Profile().prepare(),replacement,None,False)
+            changed,_=manager._launch_args(manager.Profile().prepare(),replacement,None,False)
             self.assertIn('--session-id',changed)
             self.assertNotIn(session,changed)
 

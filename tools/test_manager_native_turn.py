@@ -63,6 +63,8 @@ def turn(binary, config, task, expected_digest):
         env=dict(HOME=tmp,CLAUDE_CONFIG_DIR=tmp,PATH='/usr/bin:/bin',LANG='C.UTF-8',
                  DISABLE_NON_ESSENTIAL_MODEL_CALLS='1',ANTHROPIC_MAX_RETRIES='0',
                  ANTHROPIC_API_KEY=secrets.token_hex(18),ANTHROPIC_BASE_URL=self_url)
+        if os.environ.get('NEXUS_LEASE_SESSION'):
+            env['NEXUS_LEASE_SESSION']=os.environ['NEXUS_LEASE_SESSION']   # expands ${NEXUS_LEASE_SESSION} in the config
         argv=[binary,'-p','--model','claude-sonnet-4-6','--strict-mcp-config','--mcp-config',json.dumps(config),
               '--tools','','--allowedTools',name,'--','Read the approved synthetic assignment using its configured tool.']
         proc=subprocess.Popen(argv,cwd=tmp,env=env,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)

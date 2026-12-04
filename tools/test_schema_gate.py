@@ -21,6 +21,21 @@ class Driver:
     MySQLError = Error
 
 
+FP = ("instance-1", "nexus", "1", "/data/", "register-digest-1")
+
+
+class Cursor:
+    """The operation's own connection: answers the identity and register digest query."""
+    def __init__(self, s):
+        self.s = s
+
+    def execute(self, sql, *args):
+        assert sql == maria_owner.SCHEMA_FINGERPRINT, sql
+
+    def fetchone(self):
+        return dict(zip(("instance", "db", "server", "datadir", "register"), self.s.current))
+
+
 def store(states):
     """A store whose register check returns (or raises) the given states in turn."""
     s = object.__new__(maria_owner.OwnerStore)
@@ -29,18 +44,19 @@ def store(states):
     s._schema_at = None
     s._schema_lock = maria_owner.threading.Lock()
     s.sessions = 0
+    s.current = FP
     queue = list(states)
 
     def check():
         item = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(item, Exception):
             raise item
-        return {"state": item, "reasons": []}
+        return {"state": item, "reasons": [], "fingerprint": s.current if item == "ok" else None}
 
     @contextmanager
     def session():
         s.sessions += 1
-        yield None
+        yield Cursor(s)
     s.schema_state = check
     s._session = session
     return s
@@ -84,6 +100,31 @@ class Gate(unittest.TestCase):
             with s.cursor():
                 pass
         self.assertEqual(s.sessions, 1)
+
+    def test_another_database_is_refused_at_once(self):
+        # R7 V3 zmiešané-1 finding 1: the success is bound to the database the operation uses; no 60 s window.
+        maria_owner.SCHEMA_REFRESH = 3600
+        s = store(["ok", "ok"])
+        with s.cursor():
+            pass
+        for changed in (("instance-2",) + FP[1:], FP[:4] + ("register-digest-2",), FP[:2] + ("2",) + FP[3:]):
+            s.current = changed
+            with self.assertRaises(maria_owner.SchemaNotVerified) as ctx:
+                with s.cursor():
+                    raise AssertionError("an operation ran on an unverified database")
+            self.assertEqual(ctx.exception.state["state"], "unavailable")
+            self.assertEqual(s.schema_status()["state"], "ok")  # a full check of the new database decides again
+            s.current = FP
+            s._schema["fingerprint"] = FP
+        s.current = (None,) * 5   # register or identity gone: the digest query answers NULL
+        with self.assertRaises(maria_owner.SchemaNotVerified):
+            with s.cursor():
+                pass
+
+    def test_a_failing_check_closes_with_503_not_500(self):
+        # claude-r7-cam B6: an error outside DatabaseUnavailable keeps the store closed.
+        self.closed(store([ValueError("manifest")]), "unavailable")
+        self.assertIn("schema check failed: KeyError", store([KeyError("x")]).schema_status()["reasons"][0])
 
     def test_check_waits_between_attempts(self):
         maria_owner.SCHEMA_RETRY = 3600

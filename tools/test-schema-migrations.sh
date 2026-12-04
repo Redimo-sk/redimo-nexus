@@ -140,6 +140,38 @@ with s.cursor() as cur:
     cur.execute("SELECT 1")
 print(first, "->", s.schema_status()["state"], "open")' "$NEW" "$SB" "$late" 2>&1); rm -f "$late"
 [[ $out = "unavailable closed -> ok open" ]] && ok "service gate: unreachable at the start keeps it closed, the later check opens it" || bad "gate across a late database: $out"
+# R7 V3 (zmiešané-1 finding 1): in the same process, after a successful check and with no full re-check due,
+# a changed or missing register and another database behind the same socket close the next operation at once.
+link=$(mktemp -u /tmp/gate-bound-XXXXXX.sock); ln -s "$SB" "$link"
+coproc GATE { runuser -u nexus-console -- env PYTHONPATH=/usr/lib/python3/dist-packages "$APP_PYTHON" -B -u -c '
+import sys; sys.path.insert(0, sys.argv[1])
+import maria_owner
+maria_owner.SCHEMA_REFRESH = 3600
+s = maria_owner.OwnerStore(sys.argv[2])
+for line in sys.stdin:
+    try:
+        with s.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM schema_migration")
+        print("open", flush=True)
+    except maria_owner.SchemaNotVerified:
+        print("closed", flush=True)' "$NEW" "$link" 2>&1; }
+gate_op() { echo op >&"${GATE[1]}"; read -r -t 30 answer <&"${GATE[0]}"; echo "${answer:-none}"; }
+seq_bound=$(gate_op)
+mariadb --no-defaults --socket="$SB" nexus -e "CREATE TABLE gate_register_copy AS SELECT * FROM schema_migration;
+  UPDATE schema_migration SET sha256=REPEAT('0',64) WHERE seq=(SELECT MIN(seq) FROM gate_register_copy)"
+seq_bound+=" $(gate_op)"
+mariadb --no-defaults --socket="$SB" nexus -e "UPDATE schema_migration m JOIN gate_register_copy c ON c.unit_id=m.unit_id SET m.sha256=c.sha256"
+seq_bound+=" $(gate_op)"
+mariadb --no-defaults --socket="$SB" nexus -e "RENAME TABLE schema_migration TO schema_migration_gone"
+seq_bound+=" $(gate_op)"
+mariadb --no-defaults --socket="$SB" nexus -e "RENAME TABLE schema_migration_gone TO schema_migration; DROP TABLE gate_register_copy"
+seq_bound+=" $(gate_op)"
+ln -sfn "$SA" "$link"   # another database behind the same socket path
+seq_bound+=" $(gate_op)"
+ln -sfn "$SB" "$link"
+seq_bound+=" $(gate_op)"
+exec {GATE[1]}>&-; wait "$GATE_PID" 2>/dev/null; rm -f "$link"
+[[ $seq_bound = "open closed open closed open closed open" ]] && ok "service gate: changed register, missing register and another database close the next operation at once (no window); the matching database reopens" || bad "gate bound to the database: $seq_bound"
 owner_state "$NEW" "$SB" && ok "previous release reads the owner state over the newer schema" || bad "previous release over newer schema"
 owner_state "$OLD" "$SB" && ok "release before the runner reads the owner state over the newer schema" || bad "oldest release over newer schema"
 

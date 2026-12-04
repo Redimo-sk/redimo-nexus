@@ -76,11 +76,24 @@ class SchemaNotVerified(DatabaseUnavailable):
         self.state = state
 
 
-# Seconds between two checks of the schema register: while the service is closed it looks again soon,
-# while it is open it still notices a register that stopped matching (for example a contract unit applied
-# by a newer release).
+# Seconds between two full comparisons of the schema register with this release: while the service is closed
+# it looks again soon. There is no window while it is open: every operation first compares, on its own
+# connection, the database identity and a digest of the register with the ones of the last successful check
+# (schema_fingerprint), so another database or a changed or missing register closes the store at once.
 SCHEMA_RETRY = 5.0
 SCHEMA_REFRESH = 60.0
+SCHEMA_FINGERPRINT = ("SELECT (SELECT instance_uuid FROM instance_identity WHERE singleton=1) AS instance,"
+                      " DATABASE() AS db, @@server_id AS server, @@datadir AS datadir,"
+                      " (SELECT SHA2(GROUP_CONCAT(CONCAT_WS(':',unit_id,seq,file_name,sha256,kind,state)"
+                      " ORDER BY seq SEPARATOR ','),256) FROM schema_migration) AS register")
+
+
+def schema_fingerprint(cur):
+    """Identity of the database behind this connection and a digest of its schema register."""
+    cur.execute(SCHEMA_FINGERPRINT)
+    row = cur.fetchone() or {}
+    values = tuple(row.get(key) for key in ("instance", "db", "server", "datadir", "register"))
+    return None if None in values else tuple(str(v) for v in values)
 
 
 class OwnerStore:
@@ -108,6 +121,10 @@ class OwnerStore:
                     self._schema = self.schema_state()
                 except DatabaseUnavailable:
                     self._schema = {"state": "unavailable", "reasons": ["database not reachable"]}
+                except Exception as problem:  # any other failure of the check keeps the store closed (503, not 500)
+                    self._schema = {"state": "unavailable", "reasons": ["schema check failed: " + type(problem).__name__]}
+                if self._schema["state"] == "ok" and not self._schema.get("fingerprint"):
+                    self._schema = {"state": "unavailable", "reasons": ["database identity not readable"]}
                 self._schema_at = time.monotonic()
             return {"state": self._schema["state"], "reasons": list(self._schema["reasons"])}
 
@@ -119,7 +136,19 @@ class OwnerStore:
     @contextmanager
     def cursor(self):
         self.require_schema()
+        with self._schema_lock:
+            verified = self._schema.get("fingerprint")
         with self._session() as cur:
+            try:
+                current = schema_fingerprint(cur)
+            except self.driver.MySQLError:
+                current = None
+            if current is None or current != verified:
+                # Another database or a changed or missing register: close now and check fully on the next request.
+                state = {"state": "unavailable", "reasons": ["database or schema register changed since the last check"]}
+                with self._schema_lock:
+                    self._schema, self._schema_at = state, None
+                raise SchemaNotVerified(dict(state))
             yield cur
 
     @contextmanager
@@ -132,6 +161,10 @@ class OwnerStore:
                                              cursorclass=driver.cursors.DictCursor)
             try:
                 with connection.cursor() as cur:
+                    # The collation of the nexus database and of the runner that installs its units
+                    # (foundation-mariadb.sql, nexus_migrate.Database); the driver's default would differ, and
+                    # literals of views and of these queries could not be compared.
+                    cur.execute("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci")
                     cur.execute("SET ROLE nexus_owner_console")
                     # one request id per transaction: all audit rows of this write share it
                     cur.execute("SET @nexus_origin='console', @nexus_actor=%s, @nexus_request_id=%s",
@@ -180,6 +213,10 @@ class OwnerStore:
                     return {"state": "unregistered", "reasons": ["schema register missing: adopt the installation"]}
                 raise
             rows = cur.fetchall()
+            try:
+                fingerprint = schema_fingerprint(cur)
+            except self.driver.MySQLError:
+                fingerprint = None
         doc, _ = nexus_migrate.load_manifest()
         reg = {r["unit_id"]: {"seq": int(r["seq"]), "file": r["file_name"], "sha256": r["sha256"],
                               "kind": r["kind"], "state": r["state"]} for r in rows}
@@ -188,7 +225,7 @@ class OwnerStore:
             return {"state": "incompatible", "reasons": problems}
         if missing:
             return {"state": "upgrade_pending", "reasons": ["missing unit " + u["id"] for u in missing]}
-        return {"state": "ok", "reasons": []}
+        return {"state": "ok", "reasons": [], "fingerprint": fingerprint}
 
     @contextmanager
     def provider_lock(self, name, *, optional=False):

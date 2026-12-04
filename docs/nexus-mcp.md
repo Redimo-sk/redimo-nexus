@@ -210,8 +210,8 @@ docker run --rm --privileged -v "$PWD":/src:ro -w /src nexus-zaklad-test:noble \
   bash -c 'B=/usr bash tools/test-manager-bootstrap.sh nexus-mcp'
 ```
 
-With `-e NEXUS_SCOPE_CLIENT=<copy of claude_manager_scope.py>` and that file mounted, the test
-also drives the launcher client against this server.
+The launcher client `claude_manager_scope.py` (account pin, `--terminal-account`, lease passed in the
+process environment as `NEXUS_LEASE_SESSION`, never in argv) is covered by `tools/test_manager_public_pickup.py`.
 
 ## Administrator enrollment for a local Claude terminal
 

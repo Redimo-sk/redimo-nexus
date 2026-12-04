@@ -29,6 +29,14 @@ BEGIN
  ELSEIF EXISTS (SELECT 1 FROM manager_pair_target b JOIN provider p ON p.id=b.provider_id
    WHERE b.message_id=NEW.message_id AND b.connection_id=NEW.connection_id AND p.provider_key='grok') THEN
    CALL team_pilot_require('grok');
+   -- Grok receives only the distributed public handbook, through its reviewed native envelope.
+   IF NEW.native_envelope IS NULL OR NOT EXISTS(SELECT 1 FROM manager_pair_review r WHERE r.message_id=NEW.message_id
+        AND r.connection_id=NEW.connection_id
+        AND r.export_sha256='0fede21970b822506b9a72aecf000abd7141dfbb903f7e60c2bdccdd370122fa'
+        AND BINARY SHA2(r.export_text,256)=r.export_sha256) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='grok_pilot_approval_changed'; END IF;
+ ELSE
+   -- Fail closed: Claude and any other provider have no reviewed pair transport.
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='pair_transport_unreviewed';
  END IF;
 END//
 CREATE OR REPLACE TRIGGER team_pilot_check_approval BEFORE INSERT ON manager_public_pickup FOR EACH ROW
