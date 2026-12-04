@@ -7,9 +7,9 @@
 .nx-compose-row {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
 }
-.nx-compose-head {display:flex;align-items:center;justify-content:space-between;gap:.45rem;min-inline-size:0;}
-#content .nx-compose-head > label {margin:0;min-inline-size:0;font-weight:600;}
-.nx-compose-head .nx-address {margin-inline-start:auto;min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
+.nx-compose-head {display:flex;align-items:center;justify-content:flex-start;gap:.45rem;min-inline-size:0;}
+.nx-compose-head .nx-address {min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
+.nx-compose-head .nx-address > span {flex:none;font-weight:600;}
 .nx-address-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0;}
 .nx-address-toggle > strong {display:none;white-space:nowrap;}
 .nx-address-toggle::after {flex:none;}
