@@ -36,6 +36,18 @@ Konzola tieto kroky zatiaľ nevie. Urob ich raz pre každé miesto, podľa možn
 4. Nominácia: jeden riadok `mcp_terminal_account` (`<cid>`, `<login>`, bez odtlačku účtu)
    s ohraničeným `valid_until`.
 
+Kroky 1 až 4 sú jeden príkaz ako root na uzle (idempotentný, vypíše jeden riadok JSON a nikdy
+nepracuje s odtlačkom účtu, heslom, tokenom ani kľúčom):
+
+```
+python3 -I -B tools/claude-manager-seat.py grant --login <login> --connection <cid> --project <project> --valid-until 'YYYY-MM-DD HH:MM:SS'
+python3 -I -B tools/claude-manager-seat.py revoke --login <login> --connection <cid>
+```
+
+CREATE USER a GRANT v MariaDB robia implicitný commit, preto riadky nasledujú v jednej transakcii;
+pri jej zlyhaní skript odvolá granty, ktoré pridal, a zruší prihlásenie, ktoré vytvoril.
+Overuje ho `tools/test_claude_manager_seat.py` v jednorazovej databáze.
+
 ## V termináli (držiteľ miesta)
 
 Spúšťač terminálu manažéra (`claude_manager_scope.py`) ukáže nomináciu (`mcp_terminal_offer`).

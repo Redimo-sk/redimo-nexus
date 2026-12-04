@@ -37,6 +37,18 @@ The console cannot do these steps yet. Run them once per seat, in one transactio
 4. Nomination: one `mcp_terminal_account` row (`<cid>`, `<login>`, no account pin) with a bounded
    `valid_until`.
 
+Steps 1 to 4 are one command, as root on the node (idempotent; it prints one JSON line and never
+handles an account pin, password, token or key):
+
+```
+python3 -I -B tools/claude-manager-seat.py grant --login <login> --connection <cid> --project <project> --valid-until 'YYYY-MM-DD HH:MM:SS'
+python3 -I -B tools/claude-manager-seat.py revoke --login <login> --connection <cid>
+```
+
+CREATE USER and GRANT commit implicitly in MariaDB, so the rows follow in one transaction; when it
+fails, the script removes the grants it added and a login it created.
+`tools/test_claude_manager_seat.py` checks it in a disposable database.
+
 ## In the terminal (the seat holder)
 
 The launcher of the manager terminal (`claude_manager_scope.py`) shows the nomination
