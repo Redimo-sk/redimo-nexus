@@ -10,7 +10,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-async function check(browser,width){
+async function check(browser,width,preferred){
   const page=await browser.newPage({viewport:{width,height:800},reducedMotion:'reduce'});
   page.setDefaultTimeout(7500);
   const root=path.resolve(__dirname,'../foundation'),origin='https://owner.invalid',thread=17;
@@ -18,7 +18,8 @@ async function check(browser,width){
   const choices=slots.map(({provider_key},i)=>({provider:provider_key,connection_id:'00000000-0000-4000-8000-00000000000'+(i+1)}));
   const data={first:thread,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item:[{
     id:thread,kind:'chat',name:'Fixture',detail:'',recipients:slots}],message:[],link:[],subscription:[],l0_providers:slots};
-  const state={thread,revision:0,preferred:null,state:'unset',choices};
+  const state=preferred?{thread,revision:1,preferred:choices[1],state:'available',choices}:{thread,revision:0,preferred:null,state:'unset',choices};
+  let refreshes=0;
   const messages=[],errors=[],unexpected=[];let receiptId=0;
   page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
@@ -26,7 +27,7 @@ async function check(browser,width){
   await page.route('**/*',async r=>{
     const req=r.request(),url=new URL(req.url()),ok=json=>r.fulfill({json});
     if(url.origin!==origin){unexpected.push(url.origin);return r.abort();}
-    if(url.pathname==='/thread-primary')return ok(state);
+    if(url.pathname==='/thread-primary'){refreshes++;return ok(state);}
     if(url.pathname==='/change'){
       const q=req.postDataJSON();messages.push(q);
       return ok({id:thread,message_id:++receiptId,delivery_state:'local_receipt',agent_received:false,recipients:q.recipients});
@@ -36,6 +37,7 @@ async function check(browser,width){
       '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:slots.map(s=>s.provider_key),ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
       '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture',attempts:[]},'/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},
       '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/terminal/status':{available:false},'/vault/status':{state:'ready'},'/handbook':{topics:[]}};
+    if(url.pathname==='/state')refreshes++;
     if(Object.hasOwn(fixtures,url.pathname))return ok(fixtures[url.pathname]);
     const name=url.pathname.slice(1)||'index.html';
     if(/^[a-z0-9._-]+$/i.test(name)){
@@ -49,6 +51,26 @@ async function check(browser,width){
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
     const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
     async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
+    if(preferred){
+      // 3. The server's state never overwrites the manual choice in an open composer (CEO rule): Claude is the stored
+      // primary recipient; the owner chooses Codex instead; /state and /thread-primary are read again (panel reopened).
+      await open();
+      await page.waitForFunction(()=>document.querySelector('.first-composer .nx-address-panel input[value=claude]')?.checked===true);
+      await checkbox('Claude').uncheck();await checkbox('Codex').check();
+      await editor.fill('Synthetic manual choice');
+      const seen=refreshes;
+      // Writing moved the focus out of the panel (closed); opening it again reads /state and the primary recipient.
+      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
+      await toggle.press('Enter');await checkbox('Codex').waitFor();await page.waitForTimeout(500);
+      assert.ok(refreshes>=seen+2,'state and primary recipient were read again');
+      assert.ok(await checkbox('Codex').isChecked() && !(await checkbox('Claude').isChecked()),'manual choice kept after the refresh');
+      await send.click();
+      await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+      assert.deepEqual(messages.at(-1).recipients,['codex']);assert.ok(!('primary_preference' in messages.at(-1)));
+      assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+      console.log('PASS',width,'a refresh of /state and the primary recipient keeps the manual choice; sent only to it');
+      return;
+    }
     // 1. Focus from a recipient checkbox to Send keeps the panel open (no layout change under the pointer).
     await editor.fill('Synthetic focus check');
     await open();await checkbox('Codex').focus();
@@ -70,5 +92,5 @@ async function check(browser,width){
 }
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
-  try{for(const width of [320,1440])await check(browser,width);}finally{await browser.close();}
+  try{for(const width of [320,1440]){await check(browser,width,false);await check(browser,width,true);}}finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
