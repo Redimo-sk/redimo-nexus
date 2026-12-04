@@ -50,6 +50,8 @@ VECTOR.md
 VERSION
 Verify-UbuntuIso.ps1
 Verify-UbuntuIso.vbs
+agent-card.css
+agent-card.js
 agent-readiness.js
 agent-readiness.sql
 agent_dispatch.py

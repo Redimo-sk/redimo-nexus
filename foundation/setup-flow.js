@@ -32,6 +32,18 @@ async function showBootstrapAccess(accessStep,{heading=true,report=()=>{},missin
   });
 }
 // Store each owner decision separately. A target count never establishes membership.
+// One change of the saved setup as POST /setup sends it. The previous attempt (its request_id) is
+// kept while the revision, the step, the value and the provider stay the same, so a request whose
+// answer was lost is repeated with the same request_id; any other change gets a new one. The setup
+// flow and the agent card both build their change here.
+function setupAttempt(previous,revision,operation,value,provider,roster){
+  if(previous && previous.expected_revision===revision && previous.step===operation && previous.value===value &&
+      (roster?previous.manager_providers?.at(-1):previous.provider)===provider)return previous;
+  const next={request_id:crypto.randomUUID(),expected_revision:revision,step:operation,value};
+  if(roster)next.manager_providers=[...roster,provider];
+  else if(provider)next.provider=provider;
+  return next;
+}
 function showSetupFlow(host, actions) {
   const title=add(host,'h2');
   const titleText=add(title,'span','Úvodné nastavenie');titleText.className='rd-kristal';
@@ -186,6 +198,15 @@ function showSetupFlow(host, actions) {
     const live=add(panel,'div');paintLive=()=>liveCounts(live);paintLive();
     if((saved.verified_nodes || 0)<Math.max(2,saved.nodes_target))nodeGuide(panel);
     if(!saved.manager_providers)add(panel,'p','Zostava ešte nebola vybraná.');
+    // Each manager of the roster opens its agent card over this view.
+    if(window.NexusAgentCard && roster.length){
+      const cards=add(panel,'p');cards.className='nx-manager-cards';
+      add(cards,'span','Karty manažérov');cards.append(' ');
+      roster.forEach((key,i)=>{
+        if(i)cards.append(', ');
+        NexusAgentCard.link(cards,names[key] || key,{agent_id:key,provider:key}).dataset.userContent='';
+      });
+    }
     const control=field(panel,'Spravovať účet','manager_account',roster.map(key=>[key,names[key] || key]));
     control.value=roster.includes(managedKey)?managedKey:readyIn(roster)[0] || roster[0] || '';
     control.closest('label').hidden=roster.length===0;
@@ -463,12 +484,7 @@ function showSetupFlow(host, actions) {
     controls.forEach(node=>node.disabled=true);
     try {
       const operation=from==='append_manager'?'managers':from;
-      if(!retry || retry.expected_revision!==revision || retry.step!==operation ||
-          retry.value!==value || (roster?retry.manager_providers?.at(-1):retry.provider)!==provider){
-        retry={request_id:crypto.randomUUID(),expected_revision:revision,step:operation,value};
-        if(roster)retry.manager_providers=[...roster,provider];
-        else if(provider)retry.provider=provider;
-      }
+      retry=setupAttempt(retry,revision,operation,value,provider,roster);
       const next=await request('/setup',retry);
       if(!host.isConnected)return;
       if(from==='manager_slot'){try{sessionStorage.removeItem(draftKey(value));}catch{}}

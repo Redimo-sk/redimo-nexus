@@ -52,13 +52,13 @@ main :is(input, textarea, select, button) { font: inherit; max-width: 100%; }
 main :is(input, textarea, select) { background: white; color: var(--ink); border: 1px solid var(--edge); border-radius: 8px; min-height: 44px; padding: .6rem .75rem; width: 100%; }
 textarea { min-height: 64px; resize: vertical; }
 .sidebar nav { display: grid; gap: .42rem; margin-block-start: 1.2rem; }
-main button, .nx-terminal-panel button {
+main button, .nx-terminal-panel button, .nx-agent-card button {
   background: var(--face); color: var(--ink); border: 1px solid var(--edge);
   box-shadow: inset 0 1px 0 #ffffff78, inset 0 -1px 0 #62daee47;
   border-radius: 8px; cursor: pointer; min-height: 44px; padding: .5rem .85rem; font-weight: 610;
 }
-:is(main,.nx-terminal-panel) button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
-:is(main,.nx-terminal-panel) button:disabled { cursor: default; }
+:is(main,.nx-terminal-panel,.nx-agent-card) button:hover:enabled { border-color: var(--link); box-shadow: inset 0 0 0 1px var(--link); }
+:is(main,.nx-terminal-panel,.nx-agent-card) button:disabled { cursor: default; }
 .sidebar nav button { width: 100%; text-align: start; }
 #content { min-width: 0; }
 #content > h1 {

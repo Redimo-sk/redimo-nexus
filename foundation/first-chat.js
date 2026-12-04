@@ -150,10 +150,15 @@ function renderFirstChat(item, heading, detail) {
     const date=new Date(/[Z+-]\d\d:\d\d$|Z$/i.test(utc)?utc:utc+'Z');
     return Number.isFinite(date.valueOf())?date:null;
   }
-  function entry(parent,author,when) {
+  function entry(parent,author,when,agent=null) {
     const box=block(parent,'article','first-entry');
     const meta=block(box,'div','first-entry-meta');
-    add(meta,'strong',author);
+    const who=add(meta,'strong',agent && window.NexusAgentCard ? '' : author);
+    // A manager's name opens its agent card; the rest of the line stays plain text.
+    if(agent && window.NexusAgentCard){
+      NexusAgentCard.link(who,agent.name,{agent_id:agent.key,provider:agent.key});
+      if(author.length>agent.name.length)who.append(author.slice(agent.name.length));
+    }
     const date=timestamp(when);
     if(date){
       const time=add(meta,'time',date.toLocaleString(document.documentElement.lang || 'sk',{dateStyle:'short',timeStyle:'short'}));
@@ -190,7 +195,9 @@ function renderFirstChat(item, heading, detail) {
       if(event.kind==='answer'){
         const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
-        const answer=entry(content,row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at);
+        const shown=row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider);
+        const answer=entry(content,row.status==='not_sent'?'Nexus':shown+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at,
+          row.status!=='not_sent' && slot && shown ? {key:row.provider,name:shown} : null);
         answer.dataset.eventId=event.key;
         if(Number.isSafeInteger(row.task_id) && row.task_id>0){
           const label=add(answer,'small');
@@ -370,16 +377,18 @@ function endOwnerTerminal(){
   ownerTerminal=null;
 }
 // The round lens button (44 px). The terminal toolbar uses it for its icons.
+// The glyph is text or a catalogue icon (NexusMenu.icon).
 function lensIcon(parent,glyph,label,fn){
   const b=button(parent,'',fn);
   b.className='nx-terminal-icon';b.setAttribute('aria-label',label);b.title=label;
-  add(b,'span',glyph).setAttribute('aria-hidden','true');
+  const face=add(b,'span',typeof glyph==='string'?glyph:'');face.setAttribute('aria-hidden','true');
+  if(typeof glyph!=='string')face.append(glyph);
   return b;
 }
-// The one control that folds and unfolds a panel from its edge: the terminal and the left box.
+// The one control that folds and unfolds a panel from its edge: the terminal, the repository and the left box.
 // It starts folded; its owner keeps aria-expanded and the label current.
-function panelToggle(parent,label,controls,fn){
-  const b=lensIcon(parent,'❯',label,fn);
+function panelToggle(parent,label,controls,fn,glyph='❯'){
+  const b=lensIcon(parent,glyph,label,fn);
   b.setAttribute('aria-expanded','false');
   b.setAttribute('aria-controls',controls);
   return b;
@@ -387,11 +396,25 @@ function panelToggle(parent,label,controls,fn){
 function createOwnerTerminal(session){
   const host=document.body;
   const icon=lensIcon;
-  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):hide(true));
+  // The repository stands above the terminal on the right edge: the same toggle and the same panel type.
+  const repoGlyph=window.NexusMenu?.icon('branch') || '⑂';
+  const repoTrigger=panelToggle(host,'Repozitár','nx-repo',()=>repoPanel.hidden?openRepo():hideRepo(true),repoGlyph);
+  repoTrigger.classList.add('nx-repo-tab');repoTrigger.title='Repozitár (Git)';repoTrigger.hidden=true;
+  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):hide(true),'❯_');
   trigger.classList.add('nx-terminal-tab');
   const panel=add(host,'div');
   panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;
   panel.setAttribute('role','region');panel.setAttribute('aria-label','Terminál Ubuntu');
+  const repoPanel=add(host,'div');
+  repoPanel.className='nx-terminal-panel nx-repo-panel';repoPanel.id='nx-repo';repoPanel.hidden=true;
+  repoPanel.setAttribute('role','region');repoPanel.setAttribute('aria-label','Repozitár');
+  // Only what the page knows from a real source. This release ships no commit or release record, so both
+  // stay "pripravuje sa" until the release carries them; /source serves the source of this version.
+  addStudioHeading(repoPanel,'h2','Zdroj tejto verzie');
+  const facts=add(repoPanel,'dl');
+  for(const name of ['Commit','Vydanie']){add(facts,'dt',name);add(facts,'dd','pripravuje sa');}
+  const sourceLink=add(add(repoPanel,'p'),'a','Otvoriť zdroj tejto verzie');sourceLink.href='/source';
+  add(repoPanel,'p','Repozitár na zariadení a GitHub sa pripravujú.');
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
   const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
   tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Terminál Ubuntu');
@@ -600,30 +623,64 @@ function createOwnerTerminal(session){
     const mobile=innerWidth<=720;
     const view=chat.closest('.nx-scroll').getBoundingClientRect();
     const top=view.top,bottom=view.bottom;
-    if(!panel.hidden){
+    // The repository button stands one button and a 4 px gap above the terminal button.
+    const step=(trigger.offsetHeight || repoTrigger.offsetHeight || 44)+4;
+    for(const node of [trigger,repoTrigger])for(const side of ['left','right','top'])node.style.removeProperty(side);
+    const shown=!panel.hidden?panel:!repoPanel.hidden?repoPanel:null;
+    if(shown){
       const left=mobile?0:chat.getBoundingClientRect().left;
-      Object.assign(panel.style,{top:top+'px',left:left+'px',right:'0px',height:(bottom-top)+'px'});
+      Object.assign(shown.style,{top:top+'px',left:left+'px',right:'0px',height:(bottom-top)+'px'});
       if(!mobile){
-        trigger.style.left=Math.max(0,left-44)+'px';
-        trigger.style.top=((top+bottom)/2)+'px';
+        const middle=(top+bottom)/2;
+        for(const [node,y] of [[trigger,middle],[repoTrigger,middle-step]])
+          Object.assign(node.style,{left:Math.max(0,left-44)+'px',right:'auto',top:y+'px'});
         return;
       }
     }
-    trigger.style.removeProperty('left');trigger.style.removeProperty('top');
     if(trigger.hidden)return;
     const edge=trigger.getBoundingClientRect();
+    const column=edge.top-(repoTrigger.hidden?0:step);
     const occupied=[...document.querySelectorAll('.nx-scene-rail button[aria-pressed]')]
       .map(node=>node.getBoundingClientRect())
       .filter(box=>box.width && box.height && box.right>edge.left && box.left<edge.right);
-    if(occupied.some(box=>box.top<edge.bottom+3 && box.bottom>edge.top-3)){
+    // Without an inline top the terminal button sits at top:50% (fixed); read that, not a rect still in transition.
+    let middle=innerHeight/2;
+    if(occupied.some(box=>box.top<edge.bottom+3 && box.bottom>column-3)){
       const firstTop=Math.min(...occupied.map(box=>box.top));
-      trigger.style.top=Math.max(top+edge.height/2,firstTop-4-edge.height/2)+'px';
+      middle=Math.max(top+edge.height/2+(repoTrigger.hidden?0:step),firstTop-4-edge.height/2);
+      trigger.style.top=middle+'px';
     }
+    if(!repoTrigger.hidden)repoTrigger.style.top=(middle-step)+'px';
+  }
+  function hideRepo(restore){
+    repoTrigger.hidden=trigger.hidden;
+    if(!repoPanel.hidden){
+      repoPanel.hidden=true;repoPanel.inert=true;
+      if(chat && panel.hidden)chat.inert=false;
+      if(restore && chat?.isConnected){
+        repoTrigger.focus({preventScroll:true});
+        if(scrollBefore!==undefined)chat.closest('.nx-scroll').scrollTop=scrollBefore;
+      }
+    }
+    repoTrigger.setAttribute('aria-expanded','false');
+    repoTrigger.setAttribute('aria-label','Repozitár');repoTrigger.title='Repozitár (Git)';
+    position();
+  }
+  function openRepo(){
+    if(!chat?.isConnected || !unlocked() || trigger.hidden)return;
+    if(!repoPanel.hidden){repoTrigger.focus();return;}
+    hide(false);
+    scrollBefore=chat.closest('.nx-scroll').scrollTop;
+    repoPanel.hidden=false;repoPanel.inert=false;repoTrigger.hidden=false;repoTrigger.setAttribute('aria-expanded','true');
+    position();
+    chat.inert=true;repoTrigger.setAttribute('aria-label','Skryť repozitár');repoTrigger.title='Skryť repozitár';
+    sourceLink.focus({preventScroll:true});
   }
   function hide(restore){
     finishName(false);
     trigger.hidden=!chat?.isConnected || !unlocked() || routeMissing;
-    trigger.style.removeProperty('left');trigger.style.removeProperty('top');
+    repoTrigger.hidden=trigger.hidden;
+    if(trigger.hidden && !repoPanel.hidden)hideRepo(false);
     if(!panel.hidden){
       panel.hidden=true;panel.inert=true;
       if(chat)chat.inert=false;
@@ -647,6 +704,7 @@ function createOwnerTerminal(session){
   function open(source){
     if(!chat?.isConnected || !unlocked() || routeMissing)return;
     if(!panel.hidden){trigger.focus();return;}
+    hideRepo(false);
     opener=source || trigger;
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
     panel.hidden=false;panel.inert=false;trigger.hidden=false;trigger.setAttribute('aria-expanded','true');
@@ -664,18 +722,24 @@ function createOwnerTerminal(session){
     const isChat=db.item.some(item=>item.id===id && item.kind==='chat');
     const current=isChat?(pane.querySelector('.first-conversation') || pane):null;
     if(current!==chat || threadId!==id){
-      const reopen=!panel.hidden && !!current && threadId===id;
-      if(!reopen)hide(false);
+      const reopen=(!panel.hidden || !repoPanel.hidden) && !!current && threadId===id;
+      if(!reopen){hide(false);hideRepo(false);}
       if(chat)chat.inert=false;
       size.disconnect();chat=current;threadId=id;
       if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));}
     }
     trigger.hidden=!chat || routeMissing;
+    repoTrigger.hidden=trigger.hidden;
+    if(trigger.hidden && !repoPanel.hidden)hideRepo(false);
     position();
   }
   trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)hide(true);});
   panel.addEventListener('keydown',event=>{
     if(event.key==='Escape'){event.preventDefault();hide(true);}
+  });
+  repoTrigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !repoPanel.hidden)hideRepo(true);});
+  repoPanel.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();hideRepo(true);}
   });
   document.addEventListener('nexus:navigated',sync,events);
   document.addEventListener('scroll',position,{capture:true,signal:life.signal});
@@ -689,6 +753,7 @@ function createOwnerTerminal(session){
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
   return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,routeMissing:()=>routeMissing,dispose(tabOnly=false){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
+    repoPanel.remove();repoTrigger.remove();
     if(tabOnly){
       for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
     }else if(issued)revoke().catch(()=>{});

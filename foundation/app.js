@@ -550,7 +550,8 @@ async function openCalendar(agent=null){
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();db=await request('/state');if(container.isConnected && open())openItem(id);},calendar:openCalendar});
+    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();db=await request('/state');if(container.isConnected && open())openItem(id);},calendar:openCalendar,
+      openCard:window.NexusAgentCard ? detail=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail})) : null});
   } catch {
     if(container.isConnected) {
       container.replaceChildren();
@@ -561,8 +562,11 @@ async function showAgentReadiness(container) {
 }
 async function openOverview(){
   const open=routeStillOpen();
-  const {overview}=await import('/owner-overview.js');
-  if(open())overview({pane,title,add,button,request});
+  try{
+    const {overview}=await import('/owner-overview.js');
+    if(!open())return;
+    await overview({pane,title,add,button,request});
+  }catch{if(open())statusBox.textContent='Prehľad ekosystému sa nepodarilo načítať.';}
 }
 async function openOrganization(){
   const open=routeStillOpen();
@@ -836,8 +840,40 @@ document.addEventListener('click',event=>{
   if(hash!==location.hash)history.pushState(null,'',hash);
   go(next);
 });
+// The agent card reads the loaded state and existing GET endpoints only; it opens a manager's
+// settings in the first conversation and a conversation the card was opened from.
+function connectAgentCard(){
+  window.NexusAgentCard?.connect({request:path=>request(path),state:()=>db,
+    // A change the setup flow can already write: the same attempt (setupAttempt) and the same POST /setup.
+    setupAttempt:typeof setupAttempt==='function' ? setupAttempt : null,saveSetup:attempt=>request('/setup',attempt),
+    // A message being written in the view under the card would be lost if a link redrew that view.
+    draftAtRisk:()=>[...pane.querySelectorAll('textarea')].some(node=>node.value.trim()!==''),
+    settingsHere:()=>!!pane.querySelector('details.manager-settings'),
+    openThread:id=>{if(db.item.some(item=>item.id===id))openItem(id);},
+    openSettings:key=>{
+      const reveal=()=>{
+        const panel=pane.querySelector('details.manager-settings');
+        if(!panel)return false;
+        panel.open=true;
+        const control=panel.querySelector('[name=manager_account]');
+        if(control && [...control.options].some(option=>option.value===key) && control.value!==key){
+          control.value=key;control.dispatchEvent(new Event('change'));
+        }
+        panel.querySelector('summary')?.focus();
+        return true;
+      };
+      if(reveal())return;
+      if(db.first==null || !db.item.some(item=>item.id===db.first)){statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';return;}
+      openItem(db.first);
+      if(reveal())return;
+      const watch=new MutationObserver(()=>{if(reveal()){watch.disconnect();clearTimeout(stop);}});
+      const stop=setTimeout(()=>{watch.disconnect();if(!reveal())statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';},5000);
+      watch.observe(pane,{childList:true,subtree:true});
+    }});
+}
 async function openWorkspace(){
   db=await request('/state');
+  connectAgentCard();
   workspaceBoxes();
   menuGroups=buildMenuGroups();paintedKey=null;
   // The record search filters the records listed in the left box (level 3).
