@@ -282,6 +282,14 @@ function renderFirstChat(item, heading, detail) {
     ownerMessages=db.message.filter(row=>row.thread===item.id);
     paintTranscript();
     log.scrollTop=log.scrollHeight;
+  },key=>{
+    // In the one-box layout the manager settings live in the context box: show it, then keep focus on the account.
+    const opened=wizard.openManagerSettings(key);
+    const box=document.querySelector('.nx-box-switch button[data-nx-box=context]');
+    if(opened && box?.checkVisibility() && box.getAttribute('aria-pressed')!=='true'){
+      box.click();setupPanel.querySelector('.manager-settings [name=manager_account]')?.focus();
+    }
+    return opened;
   });
   const events=new AbortController();
   const removed=new MutationObserver(()=>{
@@ -301,7 +309,7 @@ function renderFirstChat(item, heading, detail) {
     active.ui.migration(false);parking.append(active.node);active=null;
   }
   const wizard=showSetupFlow(setupPanel,{
-    park,snapshot,messagePrepared:sync,
+    park,snapshot,messagePrepared:sync,nominations:keys=>messageComposer.nominations(keys),
     mount(parent,key,migration=false){
       park();
       let account=accounts.get(key);

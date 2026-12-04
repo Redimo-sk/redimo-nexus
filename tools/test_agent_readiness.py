@@ -23,7 +23,10 @@ def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_serv
     env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/"lib/x86_64-linux-gnu"),
              PYTHONPATH=os.pathsep.join((str(FOUNDATION),str(prefix/"lib/python3/dist-packages"))))
     with tempfile.TemporaryDirectory() as work, ExitStack() as services:
-        import qa_ai_switch  # V3 is installed with messages to AI managers on (tools/qa_ai_switch.py)
+        # V3 is installed with messages to AI managers on. The fixture changes /etc only in a private mount
+        # namespace (or, where that is impossible, under an exclusive lock) and restores it exactly
+        # (tools/qa_ai_switch.py); concurrent runs never see or restore each other's switch.
+        import qa_ai_switch
         services.enter_context(qa_ai_switch.switch("on" if ai_messages else "off"))
         root=Path(work);root.chmod(0o755)
         dbdir=root/"db";sock=root/"db.sock"
@@ -172,7 +175,8 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                 def autocommit_local(user,statement,check=True):
                     return sql("USE nexus;"+statement,user,check)
                 exercise_recovery(autocommit_local,sql,FOUNDATION,local_id,packet,env,sock)
-                sql((FOUNDATION/"risk-consent.sql").read_text())
+                if not registered:
+                    sql((FOUNDATION/"risk-consent.sql").read_text())   # the runner already installed unit 0027
                 local('root',"INSERT INTO risk_owner_install SELECT 1,UUID(),id,'unix:65534:nobody' FROM person WHERE person_key='foundation-owner'")
                 sql("SET GLOBAL init_connect=''")
                 subprocess.run(["runuser","-u","nobody","--","env","PYTHONPATH="+env["PYTHONPATH"],
@@ -206,7 +210,9 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                 local("nobody","CALL owner_change_setup(UUID(),2,'nodes','1'); CALL owner_change_setup(UUID(),3,'path','migration')")
                 before=local("root","SELECT COUNT(*) FROM owner_notification").stdout
                 ticket=str(uuid.uuid4())
-                local("nobody","INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app) SELECT '"+ticket+"',t.id,p.id,1,UUID(),'sending','fixture-app' FROM owner_console_threads t JOIN provider p ON p.provider_key='codex' WHERE t.thread_key='first'; UPDATE owner_migration_attempt SET status='not_sent' WHERE request_id='"+ticket+"'")
+                # On the registered schema an attempt must name the confirmed public handbook (manager-bootstrap.sql trigger).
+                hb_col,hb_val=(",handbook_revision",",1") if registered else ("","")
+                local("nobody","INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app"+hb_col+") SELECT '"+ticket+"',t.id,p.id,1,UUID(),'sending','fixture-app'"+hb_val+" FROM owner_console_threads t JOIN provider p ON p.provider_key='codex' WHERE t.thread_key='first'; UPDATE owner_migration_attempt SET status='not_sent' WHERE request_id='"+ticket+"'")
                 assert local("root","SELECT status,status+0,connection_id FROM owner_migration_attempt WHERE request_id='"+ticket+"'").stdout.strip()=="not_sent\t4\tNULL"
                 assert local("root","SELECT COUNT(*) FROM owner_notification").stdout==before
                 local("root","CREATE USER games@localhost IDENTIFIED VIA unix_socket;GRANT nexus_readiness_reader TO games@localhost; SET DEFAULT ROLE nexus_readiness_reader FOR games@localhost;")
@@ -239,7 +245,7 @@ with pymysql.connect(unix_socket=sys.argv[1],user='nobody',database='nexus',curs
                 assert local("nobody","CALL readiness_personal_transition('claude','api','fixture-api','"+claude_id+"')").stdout.strip()=="1"
                 def sending(attempt_no):
                     rid=str(uuid.uuid4())
-                    local("nobody","INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app,connection_id) SELECT '"+rid+"',t.id,p.id,"+str(attempt_no)+",UUID(),'sending','fixture-app','"+claude_id+"' FROM owner_console_threads t JOIN provider p ON p.provider_key='claude' WHERE t.thread_key='first'")
+                    local("nobody","INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,run_id,status,runtime_app,connection_id"+hb_col+") SELECT '"+rid+"',t.id,p.id,"+str(attempt_no)+",UUID(),'sending','fixture-app','"+claude_id+"'"+hb_val+" FROM owner_console_threads t JOIN provider p ON p.provider_key='claude' WHERE t.thread_key='first'")
                     return rid
                 request=sending(1)
                 def busy_for(rid):
@@ -284,4 +290,7 @@ if __name__=="__main__":
     parser.add_argument("--mariadb-prefix",type=Path,default=Path("/usr"))
     parser.add_argument("--rotation-delay",type=float,default=0)
     args=parser.parse_args()
-    run(args.mariadb_prefix,args.rotation_delay)
+    # The standalone run prepares the schema like the suites of the shared fixture: through the real runner and
+    # its register (nexus_migrate.py apply --clean), so the owner store's schema gate serves this database.
+    os.environ["NEXUS_QA_REGISTERED"]="1"
+    run(args.mariadb_prefix,args.rotation_delay,registered=True)

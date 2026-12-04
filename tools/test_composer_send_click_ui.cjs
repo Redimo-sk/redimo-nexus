@@ -5,21 +5,40 @@
 // at 320 px) then lost the click and nothing was sent. Checks: focus moving from a recipient checkbox to Send keeps
 // the panel open (independent of the layout), and a real click on Send after choosing a recipient posts the message
 // with that recipient (320 and 1440 px). Run with Playwright and the installed Chrome; no external host is contacted.
+//
+// Refreshes (R7 K5): every refresh changes what the server answers, and the test waits until the change is visible.
+// /state changes the members of the conversation (Mistral joins or leaves); /thread-primary adds or removes a choice
+// of the primary recipient at the same revision. /state and /thread-primary are counted separately. No fixed waits.
+// Every scenario runs on its own; a failure is reported and the next scenario still runs (exit code 1 at the end).
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
+async function until(cond,label,ms=7500){
+  const end=Date.now()+ms;
+  while(!(await cond())){
+    if(Date.now()>end)throw new assert.AssertionError({message:'timeout: '+label});
+    await new Promise(done=>setTimeout(done,25));
+  }
+}
+
 async function check(browser,width,preferred){
   const page=await browser.newPage({viewport:{width,height:800},reducedMotion:'reduce'});
   page.setDefaultTimeout(7500);
   const root=path.resolve(__dirname,'../foundation'),origin='https://owner.invalid',thread=17;
-  const slots=['codex','claude','grok'].map(provider=>({provider_key:provider,display_name:provider[0].toUpperCase()+provider.slice(1),modes:[]}));
-  const choices=slots.map(({provider_key},i)=>({provider:provider_key,connection_id:'00000000-0000-4000-8000-00000000000'+(i+1)}));
-  const data={first:thread,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item:[{
-    id:thread,kind:'chat',name:'Fixture',detail:'',recipients:slots}],message:[],link:[],subscription:[],l0_providers:slots};
-  const state=preferred?{thread,revision:1,preferred:choices[1],state:'available',choices}:{thread,revision:0,preferred:null,state:'unset',choices};
-  let refreshes=0,holdState=false,releaseState=null;const primaryPosts=[];
+  const slots=['codex','claude','grok','mistral'].map(provider=>({provider_key:provider,display_name:provider[0].toUpperCase()+provider.slice(1),modes:[]}));
+  const connection=i=>'00000000-0000-4000-8000-00000000000'+(i+1);
+  const choices=slots.map(({provider_key},i)=>({provider:provider_key,connection_id:connection(i)}));
+  // Members of the conversation: Mistral is an L0+ manager outside it until a refresh changes that.
+  let roster=['codex','claude','grok'];
+  const base=choices.slice(0,3);
+  const state=preferred?{thread,revision:1,preferred:choices[1],state:'available',choices:[...base]}
+    :{thread,revision:0,preferred:null,state:'unset',choices:[...base]};
+  const stateAnswer=()=>({first:thread,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item:[{
+    id:thread,kind:'chat',name:'Fixture',detail:'',recipients:slots.filter(s=>roster.includes(s.provider_key))}],
+    message:[],link:[],subscription:[],l0_providers:slots});
+  let stateReads=0,primaryReads=0,holdState=false,releaseState=null;const primaryPosts=[];
   const messages=[],errors=[],unexpected=[];let receiptId=0;
   page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
@@ -28,21 +47,26 @@ async function check(browser,width,preferred){
     const req=r.request(),url=new URL(req.url()),ok=json=>r.fulfill({json});
     if(url.origin!==origin){unexpected.push(url.origin);return r.abort();}
     if(url.pathname==='/thread-primary'){
-      refreshes++;
       if(req.method()==='POST'){const q=req.postDataJSON();primaryPosts.push(q);
         Object.assign(state,{revision:state.revision+1,preferred:q.preferred,state:q.preferred?'available':'unset'});}
-      return ok(state);
+      else primaryReads++;
+      return ok(JSON.parse(JSON.stringify(state)));
     }
     if(url.pathname==='/change'){
       const q=req.postDataJSON();messages.push(q);
       return ok({id:thread,message_id:++receiptId,delivery_state:'local_receipt',agent_received:false,recipients:q.recipients});
     }
     if(req.method()!=='GET'){unexpected.push(url.pathname);return r.abort();}
-    const fixtures={'/state':data,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
+    const fixtures={'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
       '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:slots.map(s=>s.provider_key),ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
       '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture',attempts:[]},'/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},
       '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/terminal/status':{available:false},'/vault/status':{state:'ready'},'/handbook':{topics:[]}};
-    if(url.pathname==='/state'){refreshes++;if(holdState){holdState=false;await new Promise(done=>{releaseState=done;});}}
+    if(url.pathname==='/state'){
+      // The answer carries the members at the time of the request, also when it is delivered late.
+      stateReads++;const answer=stateAnswer();
+      if(holdState){holdState=false;await new Promise(done=>{releaseState=done;});}
+      return ok(answer);
+    }
     if(Object.hasOwn(fixtures,url.pathname))return ok(fixtures[url.pathname]);
     const name=url.pathname.slice(1)||'index.html';
     if(/^[a-z0-9._-]+$/i.test(name)){
@@ -52,69 +76,113 @@ async function check(browser,width,preferred){
   });
   try{
     await page.goto(origin);
-    const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
+    const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
-    async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});
+    const pick=panel.getByRole('combobox',{name:'Hlavný adresát'});
+    const key=c=>JSON.stringify([c.provider,c.connection_id]);
+    async function open(){await checkbox('Codex').waitFor();}
+    // The next refresh answers with different members (Mistral joins or leaves) and with one more or one less
+    // choice of the primary recipient at the same revision. Returns the expected visible state.
+    function changeServer(){
+      const joined=!roster.includes('mistral');
+      roster=joined?[...roster,'mistral']:roster.filter(k=>k!=='mistral');
+      state.choices=joined?[...base,choices[3]]:[...base];
+      return {joined,options:state.choices.length+1};
+    }
+    // /state processed: Mistral is (un)available as the server said; /thread-primary processed: the choices shown.
+    async function shown({joined,options}){
+      await until(async()=>(await checkbox('Mistral').isDisabled())===!joined &&
+        (await form.locator('.nx-recipient[data-unavailable] input[value=mistral]').count())===(joined?0:1),
+        'members from /state shown (Mistral '+(joined?'joined':'left')+')');
+      await until(async()=>(await pick.locator('option').count())===options,'choices from /thread-primary shown');
+    }
+    // Entering the list from the editor reads /state and /thread-primary again (B2 a: there is no disclosure).
+    async function reread(){
+      const s=stateReads,p=primaryReads,expected=changeServer();
+      await editor.focus();await checkbox('Codex').focus();
+      await until(()=>stateReads>s,'/state read again');await until(()=>primaryReads>p,'/thread-primary read again');
+      await shown(expected);
+    }
+    async function sent(){await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');}
+    const only=async picked=>{for(const n of ['Claude','Codex','Grok','Mistral'])
+      assert.equal(await checkbox(n).isChecked(),picked.includes(n),'choice kept: '+n);};
     if(preferred==='invariants'){
       // Invariants of the choice (Codex, X-Hub 08:57Z), with Claude stored as the primary recipient (revision 1).
-      const pick=panel.getByRole('combobox',{name:'Hlavný adresát'});
-      const key=c=>JSON.stringify([c.provider,c.connection_id]);
-      // a) An intentionally empty set stays empty after a refresh and is sent without recipients and without binding.
+      // a) An intentionally empty set stays empty after a processed refresh and is sent without recipients and binding.
       await open();
       await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]')?.checked===true);
       await checkbox('Claude').uncheck();
       await editor.fill('Synthetic empty choice');
-      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
-      await toggle.press('Enter');await checkbox('Codex').waitFor();await page.waitForTimeout(400);
-      for(const n of ['Claude','Codex','Grok'])assert.ok(!(await checkbox(n).isChecked()),'empty choice kept: '+n);
-      await send.click();await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+      await reread();
+      await only([]);
+      await send.click();await sent();
       assert.deepEqual(messages.at(-1).recipients,[]);assert.ok(!('primary_preference' in messages.at(-1)),'empty set: no binding');
-      // b) A delayed /state between the choice and Send does not overwrite the choice.
-      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
-      holdState=true;await toggle.press('Enter');await checkbox('Grok').waitFor();
-      await page.waitForFunction(()=>true);
+      // b) A /state answer requested before the choice and delivered after it does not overwrite the choice.
+      let expected=changeServer();
+      const s=stateReads;await editor.focus();holdState=true;await checkbox('Grok').focus();
+      await until(()=>releaseState!==null && stateReads>s,'a /state answer is pending while choosing');
       for(const n of ['Claude','Codex'])if(await checkbox(n).isChecked())await checkbox(n).uncheck();
       await checkbox('Grok').check();
-      assert.ok(releaseState,'a /state answer is pending while choosing');releaseState();await page.waitForTimeout(400);
-      assert.ok(await checkbox('Grok').isChecked() && !(await checkbox('Claude').isChecked()) && !(await checkbox('Codex').isChecked()),
-        'the delayed /state kept the choice');
-      await editor.fill('Synthetic delayed state');await send.click();
-      await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+      releaseState();releaseState=null;
+      await shown(expected);
+      await only(['Grok']);
+      await editor.fill('Synthetic delayed state');await send.click();await sent();
       assert.deepEqual(messages.at(-1).recipients,['grok']);assert.ok(!('primary_preference' in messages.at(-1)));
-      // c) A manual change of the primary recipient (not yet saved) stays at the same revision; the save sends the
-      // revision read from /thread-primary.
-      if(await panel.isHidden())await toggle.press('Enter');await pick.waitFor();
-      const revision=state.revision;
+      // c) A manual change of the primary recipient (not yet saved) survives a processed refresh at the same
+      // revision; the save sends the revision read from /thread-primary.
+      await pick.waitFor();
+      let revision=state.revision;
       await pick.selectOption(key(choices[0]));
-      await toggle.press('Enter');await panel.waitFor({state:'hidden'});await toggle.press('Enter');await pick.waitFor();await page.waitForTimeout(400);
+      await reread();
       assert.equal(state.revision,revision);assert.equal(await pick.inputValue(),key(choices[0]),'manual primary choice kept at the same revision');
       await panel.getByRole('button',{name:'Uložiť hlavného adresáta'}).press('Enter');
       await panel.getByText('Hlavný adresát je uložený.').waitFor();
       assert.equal(primaryPosts.at(-1).expected_revision,revision,'expected_revision from /thread-primary');
       assert.deepEqual(primaryPosts.at(-1).preferred,choices[0]);
+      // d) Order: choice -> delayed /state -> save of the primary recipient. The recipients and the primary recipient
+      // are chosen first; a refresh starts, its /state answer arrives late and is processed; only then the primary
+      // recipient is saved. Both choices are kept and the save carries the revision read before.
+      revision=state.revision;
+      for(const n of ['Claude','Codex','Grok','Mistral'])if(await checkbox(n).isChecked())await checkbox(n).uncheck();
+      await checkbox('Claude').check();await checkbox('Grok').check();
+      await pick.selectOption(key(choices[2]));
+      expected=changeServer();
+      const s2=stateReads,p2=primaryReads;await editor.focus();holdState=true;await checkbox('Codex').focus();
+      await until(()=>releaseState!==null && stateReads>s2,'the /state answer is held after the choice');
+      await until(()=>primaryReads>p2,'/thread-primary read again');
+      await until(async()=>(await pick.locator('option').count())===expected.options,'choices from /thread-primary shown');
+      releaseState();releaseState=null;
+      await shown(expected);
+      await only(['Claude','Grok']);
+      assert.equal(state.revision,revision);assert.equal(await pick.inputValue(),key(choices[2]),'primary choice kept after the delayed /state');
+      const posts=primaryPosts.length;
+      await panel.getByRole('button',{name:'Uložiť hlavného adresáta'}).press('Enter');
+      await panel.getByText('Hlavný adresát je uložený.').waitFor();
+      assert.equal(primaryPosts.length,posts+1,'one save');
+      assert.equal(primaryPosts.at(-1).expected_revision,revision,'save after the delayed /state: expected_revision read before');
+      assert.deepEqual(primaryPosts.at(-1).preferred,choices[2]);
+      await only(['Claude','Grok']);
+      await editor.fill('Synthetic order check');await send.click();await sent();
+      assert.deepEqual([...messages.at(-1).recipients].sort(),['claude','grok']);
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-      console.log('PASS',width,'choice invariants: empty set kept, delayed /state does not overwrite, primary choice kept at its revision');
+      console.log('PASS',width,'choice invariants: empty set kept, delayed /state does not overwrite, primary choice kept at its revision,',
+        'choice -> delayed /state -> save keeps both choices');
       return;
     }
     if(preferred){
       // 3. The server's state never overwrites the manual choice in an open composer (CEO rule): Claude is the stored
-      // primary recipient; the owner chooses Codex instead; /state and /thread-primary are read again (panel reopened).
+      // primary recipient; the owner chooses Codex instead; /state and /thread-primary are read again and processed.
       await open();
-      await page.waitForFunction(()=>document.querySelector('.first-composer .nx-address-panel input[value=claude]')?.checked===true);
+      await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]')?.checked===true);
       await checkbox('Claude').uncheck();await checkbox('Codex').check();
       await editor.fill('Synthetic manual choice');
-      const seen=refreshes;
-      // Writing moved the focus out of the panel (closed); opening it again reads /state and the primary recipient.
-      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
-      await toggle.press('Enter');await checkbox('Codex').waitFor();await page.waitForTimeout(500);
-      assert.ok(refreshes>=seen+2,'state and primary recipient were read again');
-      assert.ok(await checkbox('Codex').isChecked() && !(await checkbox('Claude').isChecked()),'manual choice kept after the refresh');
-      await send.click();
-      await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+      await reread();
+      await only(['Codex']);
+      await send.click();await sent();
       assert.deepEqual(messages.at(-1).recipients,['codex']);assert.ok(!('primary_preference' in messages.at(-1)));
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-      console.log('PASS',width,'a refresh of /state and the primary recipient keeps the manual choice; sent only to it');
+      console.log('PASS',width,'a processed refresh of /state and the primary recipient keeps the manual choice; sent only to it');
       return;
     }
     // 1. Focus from a recipient checkbox to Send keeps the panel open (no layout change under the pointer).
@@ -122,13 +190,12 @@ async function check(browser,width,preferred){
     await open();await checkbox('Codex').focus();
     await send.focus();
     assert.ok(await panel.isVisible(),'panel stays open when focus moves to Send');
-    // Focus elsewhere outside the panel still closes it, as before.
+    // Without a disclosure (CEO, B2 a) the list stays visible when focus leaves it.
     await editor.focus();
-    await panel.waitFor({state:'hidden'});
+    assert.ok(await form.locator('.nx-recipient-list').isVisible(),'the recipient list stays visible');
     // 2. A real click on Send right after choosing a recipient posts the message with it.
     await open();await checkbox('Codex').check();
-    await send.click();
-    await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+    await send.click();await sent();
     assert.equal(messages.length,1,'the click on Send was not lost');
     assert.deepEqual(messages[0].recipients,['codex']);
     assert.ok(!('primary_preference' in messages[0]),'a manual choice carries no primary binding');
@@ -138,5 +205,12 @@ async function check(browser,width,preferred){
 }
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
-  try{for(const width of [320,1440]){await check(browser,width,false);await check(browser,width,true);await check(browser,width,'invariants');}}finally{await browser.close();}
+  let failed=0;
+  try{
+    for(const width of [320,1440])for(const scenario of [false,true,'invariants']){
+      try{await check(browser,width,scenario);}
+      catch(err){failed++;console.log('FAIL',width,scenario===false?'send click':scenario===true?'manual choice':'invariants',String(err.message||err).split('\n')[0]);}
+    }
+  }finally{await browser.close();}
+  if(failed){console.error(failed+' scenario(s) failed');process.exitCode=1;}
 })().catch(err=>{console.error(err);process.exitCode=1;});

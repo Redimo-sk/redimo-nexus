@@ -61,8 +61,8 @@ async function check(browser,width,capture,label,flag){
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
     const off=form.locator('.nx-address-off'),warning=form.locator('.nx-compose-warning');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
-    async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
+    async function open(){await checkbox('Codex').waitFor();}  // no disclosure (CEO, B2 a)
     async function noClaim(){
       const text=await page.locator('body').innerText();
       for(const claim of CLAIMS)assert.ok(!text.includes(claim),'no delivery claim: '+claim);
@@ -97,8 +97,6 @@ async function check(browser,width,capture,label,flag){
     const sentBefore=posts.length,kept=flag?'Synthetic UI note after the switch went off':'Synthetic UI note kept in the field';
     if(!flag)await editor.fill(kept);
     assert.equal(await editor.inputValue(),kept);
-    if(await panel.isVisible())await toggle.press('Enter');  // the recipient panel closed, as before writing
-    await panel.waitFor({state:'hidden'});
     for(const attempt of [1,2,3]){
       await send.click();
       await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,OFF);
@@ -161,16 +159,14 @@ async function checkOther404(browser,width,capture){
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
     const off=form.locator('.nx-address-off');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
-    if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();
-    await checkbox('Codex').check();
-    await toggle.press('Enter');await panel.waitFor({state:'hidden'});
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
+    await checkbox('Codex').waitFor();await checkbox('Codex').check();
     await editor.fill('Synthetic UI note with another 404');await send.click();
     await page.waitForFunction(()=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent==='Zápis zlyhal. Skontroluj názov, hodnoty a väzby.');
     assert.equal(posts.length,1);
     assert.ok(await off.isHidden(),'another 404 is not the switched-off state');
     assert.notEqual(await feedback.textContent(),OFF);
-    await toggle.press('Enter');await checkbox('Codex').waitFor();
+    await checkbox('Codex').waitFor();
     assert.ok(!(await checkbox('Codex').isDisabled()) && await checkbox('Codex').isChecked(),'selection stays usable');
     assert.equal(await editor.inputValue(),'Synthetic UI note with another 404');
     assert.deepEqual(errors,[]);

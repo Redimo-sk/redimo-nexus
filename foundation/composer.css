@@ -10,6 +10,19 @@
 .nx-compose-head {display:flex;align-items:center;justify-content:flex-start;gap:.45rem;min-inline-size:0;}
 .nx-compose-head .nx-address {min-inline-size:0;display:flex;align-items:center;gap:.35rem;}
 .nx-compose-head .nx-address > span {flex:none;font-weight:600;}
+.nx-compose-head .nx-address {margin-inline-start:0;flex:1 1 100%;flex-wrap:wrap;align-items:flex-start;}
+/* "Adresát:" has the height of one entry, so it stays level with the first row when the list wraps. */
+.nx-compose-head .nx-address > span {display:inline-flex;align-items:center;min-height:44px;}
+.nx-recipient-list {display:flex;flex-wrap:wrap;align-items:center;gap:0 1rem;min-inline-size:0;flex:1 1 0;}
+#content .nx-recipient {display:inline-flex;flex-wrap:wrap;align-items:center;gap:.3rem;min-height:44px;margin:0;min-inline-size:0;overflow-wrap:anywhere;}
+#content .nx-recipient input {inline-size:1.5rem;block-size:1.5rem;min-height:0;margin:0;accent-color:var(--link);}
+#content .nx-recipient .nx-agent-link {background:none;border:0;margin:0;padding:0 .1rem;min-height:44px;color:inherit;
+  font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:.2em;cursor:pointer;}
+.nx-recipient-meta {color:var(--muted,currentColor);}
+#content .nx-recipient[data-unavailable] {color:var(--muted,GrayText);}
+.nx-recipient-state {font-size:.9em;font-style:italic;}
+#content .nx-address-panel.nx-address-flat {border:0;padding:0;}
+@media(forced-colors:active){#content .nx-recipient[data-unavailable] {color:GrayText;}}
 .nx-address-toggle > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0;}
 .nx-address-toggle > strong {display:none;white-space:nowrap;}
 .nx-address-toggle::after {flex:none;}

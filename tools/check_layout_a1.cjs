@@ -155,8 +155,8 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     // A long synthetic recipient list, opened in the composer, makes the conversation box
     // itself (not only its history) overflow. Moving focus elsewhere closes the list again.
     const openRecipients=async()=>{
-      await page.locator('.first-composer .nx-address-toggle').click();
-      await until(page,n=>document.querySelectorAll('.first-composer .nx-address-panel:not([hidden]) input[type=checkbox]').length===n,
+      // B2 (a), CEO: the recipients are listed without a disclosure; the available ones are the conversation's.
+      await until(page,n=>document.querySelectorAll('.first-composer .nx-recipient:not([data-unavailable]) input[type=checkbox]').length===n,
         recipients.length,'synthetic recipients not listed');
     };
     const frames=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));

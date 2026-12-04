@@ -65,22 +65,21 @@ async function check(browser,width,capture){
     await page.goto(origin);
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
-    const checkbox=name=>panel.getByRole('checkbox',{name,exact:true});
-    async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
+    async function open(){await checkbox('Codex').waitFor();}  // no disclosure (CEO, B2 a)
     // The permanent notice sits at the field and describes it.
     const warning=form.locator('.nx-compose-warning');
     assert.equal(await warning.textContent(),WARNING);
     assert.equal(await editor.getAttribute('aria-describedby'),await warning.getAttribute('id'));
     assert.ok(await warning.isVisible());
-    // The permanent notice is visible with the Adresát toggle closed and opened (condition of the RSaK).
-    assert.ok(await panel.isHidden(),'Adresát starts closed');
-    assert.ok(await warning.isVisible(),'notice visible with Adresát closed');
-    await toggle.press('Enter');await panel.waitFor();
-    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
-    assert.ok(await warning.isVisible(),'notice visible with Adresát open');
+    // The permanent notice is visible next to the recipient list (condition of the RSaK). The CEO removed the
+    // disclosure of Adresát (B2 a), so there is no closed or open state any more: the list is always shown.
+    assert.ok(await form.locator('.nx-recipient-list').isVisible(),'recipient list shown');
+    assert.ok(await toggle.isHidden(),'no disclosure toggle');
+    assert.ok(await warning.isVisible(),'notice visible with the list');
     assert.equal(await warning.textContent(),WARNING);
-    await toggle.press('Enter');await panel.waitFor({state:'hidden'});
-    assert.ok(await warning.isVisible(),'notice visible after closing Adresát again');
+    await checkbox('Codex').focus();
+    assert.ok(await warning.isVisible(),'notice visible while the list has focus');
     // The stored message to Claude says that nothing is handed to the AI manager.
     await page.getByText(CLOSED,{exact:true}).first().waitFor();
     async function noClaim(){
@@ -117,11 +116,12 @@ async function check(browser,width,capture){
     assert.notEqual(await feedback.textContent(),CLOSED);
     await noClaim();
     // Stored, but the history refresh fails: the closed AI route is still stated next to the refresh error.
-    failState=1;
     await open();
     for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(await box.isChecked())await box.uncheck();}
     await checkbox('Codex').check();
-    await editor.fill('Synthetic UI note with the history refresh failing');await send.click();
+    await editor.fill('Synthetic UI note with the history refresh failing');
+    failState=1;  // the next /state, the refresh after storing, fails (entering the list also reads /state)
+    await send.click();
     await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
     await page.waitForFunction(()=>{
       const spans=[...document.querySelectorAll('.first-composer .nx-compose-feedback span')].map(s=>s.textContent);

@@ -541,24 +541,27 @@ function primaryRecipientControl(panel,thread,applyPreference){
   select.disabled=save.disabled=true;void refresh();
   return {refresh};
 }
-function composeChat(form,thread,onSent){
+function composeChat(form,thread,onSent,openManager=null){
   form.classList.add('nx-composer');
   const head=add(form,'div');head.className='nx-compose-head';
   const uid=crypto.randomUUID();
   // The row starts with the recipient; the editor keeps its name only for assistive technology.
   const holder=add(head,'div');holder.className='nx-address';
   const addressLabel=add(holder,'span','Adresát:');addressLabel.id='address-'+uid;
-  const toggle=button(holder,'',()=>setOpen(panel.hidden,true));
+  // No disclosure (CEO, B2 a): the toggle stays only as a hidden anchor for focus; the managers are listed directly.
+  const toggle=button(holder,'',()=>refreshMembers());toggle.hidden=true;
   toggle.className='nx-address-toggle';toggle.setAttribute('aria-expanded','false');
   const value=add(toggle,'span');value.id='address-value-'+uid;
   const count=add(toggle,'strong');
   toggle.setAttribute('aria-labelledby',addressLabel.id+' '+value.id);
-  const panel=add(form,'fieldset');panel.className='nx-address-panel';panel.hidden=true;
+  // Notices and the primary recipient's setting, always visible, without a frame or a heading.
+  const panel=add(form,'div');panel.className='nx-address-panel nx-address-flat';
   panel.id='recipients-'+uid;toggle.setAttribute('aria-controls',panel.id);
-  add(panel,'legend','Adresát');
   // The administrator's switch: while off, no AI manager can be chosen and nothing for one is stored.
   let aiOff=db.ai_manager_messages===false;
-  const options=add(panel,'div');
+  // All L0+ managers right after "Adresát:": checkbox, name (link to the agent card), provider and model.
+  const options=add(holder,'div');options.className='nx-recipient-list';
+  options.setAttribute('role','group');options.setAttribute('aria-label','Adresát');
   const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
   const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
   unavailable.hidden=true;unavailable.setAttribute('role','status');
@@ -622,7 +625,7 @@ function composeChat(form,thread,onSent){
     paintSelection();
   }
   function setOpen(value,opening=false){
-    panel.hidden=!value;toggle.setAttribute('aria-expanded',String(value));
+    // The list is always shown; opening only reads the state again.
     if(value && opening){refreshMembers();primary?.refresh();}
   }
   function paintSelection(){
@@ -634,7 +637,7 @@ function composeChat(form,thread,onSent){
     count.textContent=chosen.size?chosen.size+' / '+members.size:'';
     count.setAttribute('aria-hidden','true');
     toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
-    for(const box of options.querySelectorAll('input')){box.checked=chosen.has(box.value);box.disabled=aiOff;}
+    for(const box of options.querySelectorAll('input')){box.checked=chosen.has(box.value);box.disabled=aiOff || !members.has(box.value);}
     switchedOff.hidden=!aiOff;text.setAttribute('aria-describedby',aiOff?warning.id+' '+switchedOff.id:warning.id);
     for(const control of panel.querySelectorAll('.nx-primary-choice'))control.hidden=aiOff;
     const stale=[...chosen].some(key=>!members.has(key)) || !primaryMatches();
@@ -651,7 +654,8 @@ function composeChat(form,thread,onSent){
     // The chosen recipients stay with the draft while off; they are only disabled (paintSelection).
     const next=new Map(roster.filter(m=>m && typeof m.provider_key==='string' && typeof m.display_name==='string')
       .map(m=>[m.provider_key,m.display_name]));
-    const key=JSON.stringify([...next]);
+    const slots=(Array.isArray(state.l0_providers)?state.l0_providers:db.l0_providers||[]).filter(s=>s && typeof s.provider_key==='string');
+    const key=JSON.stringify([[...next],slots.map(s=>[s.provider_key,s.display_name,s.selector_label,s.model])]);
     rosterUnknown=false;
     if(key===lastRoster){paintSelection();return;}
     const focused=options.contains(document.activeElement)?document.activeElement.value:null;
@@ -660,9 +664,18 @@ function composeChat(form,thread,onSent){
     members=next;lastRoster=key;
     if([...chosen].some(k=>!members.has(k)))mustReview=true;
     options.replaceChildren();
-    for(const [key,name] of members){
-      const option=add(options,'label'), box=add(option,'input');box.type='checkbox';box.value=key;
-      add(option,'span',name).dataset.userContent='';
+    const listed=[...slots.map(s=>s.provider_key),...[...next.keys()].filter(k=>!slots.some(s=>s.provider_key===k))];
+    for(const key of listed){
+      const slot=slots.find(s=>s.provider_key===key),name=members.get(key) || slot?.display_name || key,available=members.has(key);
+      const provider=typeof slot?.selector_label==='string' && slot.selector_label.includes('/')?slot.selector_label.split('/').pop().trim():slot?.application || '';
+      const model=typeof slot?.model==='string'?slot.model:'';
+      const option=add(options,'label');option.className='nx-recipient';if(!available)option.dataset.unavailable='';
+      const box=add(option,'input');box.type='checkbox';box.value=key;box.setAttribute('aria-label',name);
+      const link=button(option,name,()=>{document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key,thread}}));});
+      link.className='nx-agent-link';link.dataset.userContent='';link.title='Karta agenta';
+      const meta=[provider,model].filter(Boolean).join(' · ');
+      if(meta){const span=add(option,'span',' · '+meta);span.className='nx-recipient-meta';span.dataset.userContent='';}
+      if(!available){const state=add(option,'span','Nedostupný v tomto rozhovore');state.className='nx-recipient-state';}
       box.onchange=()=>{
         if(hasPrimary){
           if(!manual && (!primaryMatches() || mustReview))chosen.clear();
@@ -687,6 +700,8 @@ function composeChat(form,thread,onSent){
       e.preventDefault();e.stopPropagation();setOpen(false);toggle.focus();
     }
   });
+  // Entering the recipient list (pointer or keyboard) reads the state and the primary recipient again, as opening did.
+  holder.addEventListener('focusin',e=>{if(!holder.contains(e.relatedTarget)){refreshMembers();primary?.refresh();}});
   form.addEventListener('focusout',e=>{
     // Focus moving to Send keeps the panel: closing it now would move Send under the pointer and lose the click.
     if(e.relatedTarget && e.relatedTarget!==send && !panel.contains(e.relatedTarget) && !holder.contains(e.relatedTarget))setOpen(false);
@@ -760,7 +775,8 @@ function composeChat(form,thread,onSent){
       for(const b of chips.querySelectorAll('button'))b.disabled=false;
     }
   };
-  return {updateMembers(state){++refreshId;updateMembers(state);}};
+  // The nominations of candidate B no longer select the list: every L0+ manager is listed (CEO, B2 a).
+  return {updateMembers(state){++refreshId;updateMembers(state);},nominations(){}};
 }
 function validateChatFiles(files){
   if(files.length>3 || files.reduce((total,file)=>total+file.size,0)>1048576)return 'Najviac 3 prílohy, spolu 1 MiB.';
