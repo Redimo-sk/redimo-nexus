@@ -306,6 +306,12 @@ def scenario(local,socket,env,private,codex,provider):
         assert local(user,"UPDATE team_pilot_setting SET enabled=1",False).returncode
     # R7 V3 mixed-1 finding 3: nothing here removes or reinstalls a unit. Every schema-changing case runs in
     # incomplete_schema() only after the last positive check of the run.
+    def isolate_dispatch():
+        # R7 V3 oprava-codex-3: team_pilot_check_dispatch must hold on its own. manager_pair_k1_require_attempt,
+        # which runs first in register order, is replaced by an empty trigger of the same name (the schema check
+        # counts names), only after incomplete_schema() and the last positive check. Production keeps both layers.
+        local("root","""CREATE TRIGGER manager_pair_k1_require_attempt BEFORE INSERT ON manager_pair_effect
+            FOR EACH ROW BEGIN END""")
     def incomplete_schema():
         # A missing pilot trigger refuses both pair pilots; the schema is not repaired afterwards.
         local("root","DROP TRIGGER manager_pair_k1_require_attempt")
@@ -345,7 +351,9 @@ def scenario(local,socket,env,private,codex,provider):
             VALUES({probe},'{cid}',REPEAT('c',64),{envelope})""",False)
         assert run.returncode and any(code in run.stderr for code in codes),run.stderr
     if provider=="claude":
-        effect_refused("NULL","pair_transport_unreviewed")
+        # In register order manager_pair_k1_require_attempt (0047) fires before team_pilot_check_dispatch (0048);
+        # either layer refuses here. The dispatch trigger's own answer is checked alone in isolate_dispatch().
+        effect_refused("NULL","pair_transport_unreviewed","codex_pilot_assignment_changed")
     else:
         local("root","CALL team_pilot_set('grok',1)")
         effect_refused("NULL","grok_pilot_approval_changed","codex_pilot_assignment_changed")
@@ -368,11 +376,7 @@ def scenario(local,socket,env,private,codex,provider):
               "(nor the old ABI) and cannot pick up")
         # Last positive check of the Grok run is above. From here the schema is changed and never repaired.
         incomplete_schema()
-        # R7 V3 oprava-codex-3: team_pilot_check_dispatch on its own must require the approved envelope version.
-        # Its sibling manager_pair_k1_require_attempt enforces the same string first, so it is isolated here by an
-        # empty trigger of the same name (the schema check counts names). Production keeps both layers.
-        local("root","""CREATE TRIGGER manager_pair_k1_require_attempt BEFORE INSERT ON manager_pair_effect
-            FOR EACH ROW BEGIN END""")
+        isolate_dispatch()
         local("root","CALL team_pilot_set('grok',1)")
         isolated=message(brief)
         local("bin",issue(isolated,digest))
@@ -703,6 +707,11 @@ def scenario(local,socket,env,private,codex,provider):
     local("root","CALL team_pilot_set('claude',0)")
     modes("off")
     incomplete_schema()
+    isolate_dispatch()
+    for envelope in ("NULL","'grok-build-1.0.98-device-title-and-answer-v1'"):
+        effect_refused(envelope,"pair_transport_unreviewed")
+    assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={probe}")=="0"
+    print("PASS team_pilot_check_dispatch alone refuses a Claude pair effect with or without an envelope (pair_transport_unreviewed)")
     print("PASS admin-only activation; default off; incomplete schema rejected for an active Claude option and for enabling "
           "the Codex or Grok pilot; disable stops already approved MCP collection")
 
