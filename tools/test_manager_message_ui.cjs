@@ -46,15 +46,15 @@ async function check(browser,width){
   async function show(box){const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');if(await choice.isVisible())await choice.click();}
   async function nav(name){await show('nav');await b('Rozhovory').click();await b(name).click();}
   await page.getByRole('heading',{name:'Group'}).waitFor();
-  assert.equal(await page.locator('.nx-address-panel input:checked').count(),0);
-  await nav('Unknown');assert.equal(await page.locator('.nx-address-panel input:checked').count(),0);
-  await nav('Private');assert.equal(await page.locator('.nx-address-panel input:checked').count(),1);
-  await page.locator('.nx-address-toggle').click();
-  const box=page.locator('.nx-address-panel input');
+  assert.equal(await page.locator('.nx-recipient-list input:checked').count(),0);
+  await nav('Unknown');assert.equal(await page.locator('.nx-recipient-list input:checked').count(),0);
+  await nav('Private');assert.equal(await page.locator('.nx-recipient-list input:checked').count(),1);
+  // B2 (a), CEO: no disclosure; the conversation's own manager is the enabled entry of the list.
+  const box=page.locator('.nx-recipient-list input:not([disabled])');
   await box.uncheck();await page.locator('textarea').fill('Personal note');
   await b('Uložiť správu').click();await page.getByText('12:00 UTC · CEO Personal note').waitFor();
   assert.equal(previews,0);assert.equal(sends,0);assert.equal(await box.isChecked(),false);
-  await page.locator('.nx-address-toggle').click();await box.check();
+  await box.check();
   for(outcome of ['sent','uncertain']){
     await page.locator('textarea').fill('Synthetic '+outcome);
     await b('Uložiť správu').click();await b('Náhľad pre manažéra').click();

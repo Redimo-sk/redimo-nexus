@@ -683,5 +683,7 @@
   "Nastavenia manažéra": "Manager settings",
   "Údaj zatiaľ nie je napojený.": "This information is not connected yet.",
   "Zavrieť": "Close",
-  "Obnova predplatného": "Subscription renewal"
+  "Obnova predplatného": "Subscription renewal",
+  "Nedostupný v tomto rozhovore": "Unavailable in this conversation",
+  "Karta agenta": "Agent card"
 }

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+// B2 (a), CEO: the recipients of the first conversation are listed directly after "Adresát:", without a disclosure,
+// without "Tento rozhovor" and without a framed panel. Every L0+ manager is one compact entry: checkbox, name (a link
+// to the universal agent card, event nexus-agent-card-open), provider and model. The list wraps over the full width.
+// The primary manager of the conversation is checked by default; a manager not available in the conversation is grey,
+// disabled and says so. Accessible: a group named "Adresát", named checkboxes and links, keyboard; no overflow at 320,
+// 375 and 1440 px and in RTL. A message goes only to the checked managers, with the closed-route notice and never a
+// silent "sent". Run with Playwright and the installed Chrome; no external host is contacted.
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+const CLOSED='Správa sa AI manažérom zatiaľ neodovzdá.';
+const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté'];
+
+async function check(browser,width,rtl){
+  const page=await browser.newPage({viewport:{width,height:800},reducedMotion:'reduce'});
+  page.setDefaultTimeout(7500);
+  const root=path.resolve(__dirname,'../foundation'),origin='https://owner.invalid',thread=17;
+  const slots=[{provider_key:'codex',display_name:'Codex',selector_label:'Codex / OpenAI',modes:[]},
+    {provider_key:'claude',display_name:'Claude',selector_label:'Claude Code / Anthropic',model:'Opus 5.5',modes:[]},
+    {provider_key:'grok',display_name:'Grok',selector_label:'Grok / xAI',modes:[]}];
+  const roster=slots.slice(0,2).map(({provider_key,display_name})=>({provider_key,display_name}));  // Grok not in it
+  const choices=slots.map(({provider_key},i)=>({provider:provider_key,connection_id:'00000000-0000-4000-8000-00000000000'+(i+1)}));
+  const data={first:thread,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item:[{
+    id:thread,kind:'chat',name:'Fixture',detail:'',recipients:roster}],message:[],link:[],subscription:[],l0_providers:slots};
+  const state={thread,revision:1,preferred:choices[1],state:'available',choices};
+  const messages=[],errors=[],unexpected=[];let receiptId=0;
+  page.on('pageerror',err=>errors.push(err.message));
+  await page.addInitScript(()=>{sessionStorage.setItem('access','fixture');
+    window.__cards=[];document.addEventListener('nexus-agent-card-open',e=>window.__cards.push(e.detail));});
+  const mime={html:'text/html',js:'application/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml'};
+  await page.route('**/*',async r=>{
+    const req=r.request(),url=new URL(req.url()),ok=json=>r.fulfill({json});
+    if(url.origin!==origin){unexpected.push(url.origin);return r.abort();}
+    if(url.pathname==='/thread-primary')return ok(state);
+    if(url.pathname==='/change'){
+      const q=req.postDataJSON();messages.push(q);
+      return ok({id:thread,message_id:++receiptId,delivery_state:q.recipients.length?'local_receipt':'thread_local',
+                 agent_received:false,recipients:q.recipients});
+    }
+    if(req.method()!=='GET'){unexpected.push(url.pathname);return r.abort();}
+    const fixtures={'/state':data,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
+      '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:['codex','claude','grok'],ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
+      '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture',attempts:[]},'/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},
+      '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/terminal/status':{available:false},'/vault/status':{state:'ready'},'/handbook':{topics:[]}};
+    if(Object.hasOwn(fixtures,url.pathname))return ok(fixtures[url.pathname]);
+    const name=url.pathname.slice(1)||'index.html';
+    if(/^[a-z0-9._-]+$/i.test(name)){
+      try{return await r.fulfill({contentType:mime[name.split('.').at(-1)]||'application/octet-stream',body:await fs.readFile(path.join(root,name))});}catch{}
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  try{
+    await page.goto(origin);
+    if(rtl)await page.evaluate(()=>{document.documentElement.dir='rtl';});
+    const form=page.locator('.first-composer');
+    const group=form.getByRole('group',{name:'Adresát',exact:true});
+    const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
+    const box=n=>group.getByRole('checkbox',{name:n,exact:true});
+    const link=n=>group.getByRole('button',{name:n,exact:true});
+    await group.waitFor();
+    // 1. No disclosure, no "Tento rozhovor", no framed panel with the heading "Adresát".
+    assert.ok(await form.locator('.nx-address-toggle').isHidden(),'no disclosure');
+    assert.ok(!(await form.innerText()).includes('Tento rozhovor'),'no "Tento rozhovor"');
+    assert.equal(await form.locator('fieldset legend').count(),0,'no framed panel with a heading');
+    // 2.–3. "Adresát:" followed by every L0+ manager: checkbox, name, provider and model in one row each.
+    assert.equal((await form.locator('.nx-address').innerText()).replace(/\s+/g,' ').trim().slice(0,8),'Adresát:');
+    assert.equal(await group.locator('.nx-recipient').count(),3,'all three L0+ managers');
+    const entry=n=>group.locator('.nx-recipient').filter({has:page.getByRole('checkbox',{name:n,exact:true})});
+    assert.equal((await entry('Claude').innerText()).replace(/\s+/g,' ').trim(),'Claude · Anthropic · Opus 5.5');
+    assert.equal((await entry('Codex').innerText()).replace(/\s+/g,' ').trim(),'Codex · OpenAI');
+    for(const n of ['Codex','Claude']){
+      const [a,b]=[await box(n).boundingBox(),await link(n).boundingBox()];
+      assert.ok(Math.abs((a.y+a.height/2)-(b.y+b.height/2))<12,n+': checkbox and name in one row');
+    }
+    // 6. The primary manager is checked by default; the manager outside the conversation is grey, disabled, explained.
+    await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]')?.checked===true);
+    assert.ok(!(await box('Codex').isChecked()),'Codex not checked by default');
+    assert.ok(await box('Grok').isDisabled(),'Grok unavailable');
+    assert.equal(await entry('Grok').getAttribute('data-unavailable'),'');
+    assert.ok((await entry('Grok').innerText()).includes('Nedostupný v tomto rozhovore'),'Grok says why');
+    // 4. The name opens the agent card and leaves the checkbox.
+    await link('Codex').click();
+    assert.deepEqual(await page.evaluate(()=>window.__cards),[{agent_id:'codex',provider:'codex',thread}]);
+    assert.ok(!(await box('Codex').isChecked()),'the name leaves the checkbox');
+    // 7. Keyboard: Space checks, Tab reaches the name link, Enter opens the card.
+    await box('Codex').focus();await page.keyboard.press('Space');
+    assert.ok(await box('Codex').isChecked(),'Space checks');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Codex');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(()=>window.__cards.length),2,'Enter on the name opens the card');
+    // 5. Wraps over the full width without overflow (also RTL).
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'no horizontal overflow');
+    const list=await group.boundingBox(),composer=await form.boundingBox();
+    assert.ok(list.x>=composer.x-1 && list.x+list.width<=composer.x+composer.width+1,'list within the composer');
+    // Delivery only to the checked managers (Claude by default, Codex added by keyboard), closed-route notice, no claim.
+    await editor.fill('Synthetic note for the checked managers');await send.click();
+    await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+    assert.deepEqual([...messages.at(-1).recipients].sort(),['claude','codex']);
+    await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
+    const body=await page.locator('body').innerText();
+    for(const claim of CLAIMS)assert.ok(!body.includes(claim),'no silent delivery claim: '+claim);
+    assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+    console.log('PASS',width,rtl?'rtl':'ltr','Adresát: all L0+ managers listed directly, provider and model, card link, default primary, unavailable grey, keyboard, no overflow');
+  }finally{await page.close();}
+}
+(async()=>{
+  const browser=await chromium.launch({channel:'chrome',headless:true});
+  try{for(const width of [320,375,1440])for(const rtl of [false,true])await check(browser,width,rtl);}finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

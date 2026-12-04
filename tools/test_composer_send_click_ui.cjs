@@ -55,7 +55,9 @@ async function check(browser,width,preferred){
     const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
     const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
-    async function open(){if(await panel.isHidden())await toggle.press('Enter');await checkbox('Codex').waitFor();}
+    // B2 (a), CEO: no disclosure. reread() does what reopening the former panel did: entering the list reads the state.
+    async function open(){await checkbox('Codex').waitFor();}
+    async function reread(){await editor.focus();await checkbox('Codex').focus();await page.waitForTimeout(400);}
     if(preferred==='invariants'){
       // Invariants of the choice (Codex, X-Hub 08:57Z), with Claude stored as the primary recipient (revision 1).
       const pick=panel.getByRole('combobox',{name:'Hlavný adresát'});
@@ -65,14 +67,12 @@ async function check(browser,width,preferred){
       await page.waitForFunction(()=>document.querySelector('.first-composer input[value=claude]')?.checked===true);
       await checkbox('Claude').uncheck();
       await editor.fill('Synthetic empty choice');
-      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
-      await toggle.press('Enter');await checkbox('Codex').waitFor();await page.waitForTimeout(400);
+      await reread();
       for(const n of ['Claude','Codex','Grok'])assert.ok(!(await checkbox(n).isChecked()),'empty choice kept: '+n);
       await send.click();await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
       assert.deepEqual(messages.at(-1).recipients,[]);assert.ok(!('primary_preference' in messages.at(-1)),'empty set: no binding');
       // b) A delayed /state between the choice and Send does not overwrite the choice.
-      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
-      holdState=true;await toggle.press('Enter');await checkbox('Grok').waitFor();
+      await editor.focus();holdState=true;await checkbox('Grok').focus();
       await page.waitForFunction(()=>true);
       for(const n of ['Claude','Codex'])if(await checkbox(n).isChecked())await checkbox(n).uncheck();
       await checkbox('Grok').check();
@@ -84,10 +84,10 @@ async function check(browser,width,preferred){
       assert.deepEqual(messages.at(-1).recipients,['grok']);assert.ok(!('primary_preference' in messages.at(-1)));
       // c) A manual change of the primary recipient (not yet saved) stays at the same revision; the save sends the
       // revision read from /thread-primary.
-      if(await panel.isHidden())await toggle.press('Enter');await pick.waitFor();
+      await pick.waitFor();
       const revision=state.revision;
       await pick.selectOption(key(choices[0]));
-      await toggle.press('Enter');await panel.waitFor({state:'hidden'});await toggle.press('Enter');await pick.waitFor();await page.waitForTimeout(400);
+      await reread();await pick.waitFor();
       assert.equal(state.revision,revision);assert.equal(await pick.inputValue(),key(choices[0]),'manual primary choice kept at the same revision');
       await panel.getByRole('button',{name:'Uložiť hlavného adresáta'}).press('Enter');
       await panel.getByText('Hlavný adresát je uložený.').waitFor();
@@ -106,8 +106,7 @@ async function check(browser,width,preferred){
       await editor.fill('Synthetic manual choice');
       const seen=refreshes;
       // Writing moved the focus out of the panel (closed); opening it again reads /state and the primary recipient.
-      if(await panel.isVisible()){await toggle.press('Enter');await panel.waitFor({state:'hidden'});}
-      await toggle.press('Enter');await checkbox('Codex').waitFor();await page.waitForTimeout(500);
+      await reread();
       assert.ok(refreshes>=seen+2,'state and primary recipient were read again');
       assert.ok(await checkbox('Codex').isChecked() && !(await checkbox('Claude').isChecked()),'manual choice kept after the refresh');
       await send.click();
@@ -122,9 +121,9 @@ async function check(browser,width,preferred){
     await open();await checkbox('Codex').focus();
     await send.focus();
     assert.ok(await panel.isVisible(),'panel stays open when focus moves to Send');
-    // Focus elsewhere outside the panel still closes it, as before.
+    // Without a disclosure (CEO, B2 a) the list stays visible when focus leaves it.
     await editor.focus();
-    await panel.waitFor({state:'hidden'});
+    assert.ok(await form.locator('.nx-recipient-list').isVisible(),'the recipient list stays visible');
     // 2. A real click on Send right after choosing a recipient posts the message with it.
     await open();await checkbox('Codex').check();
     await send.click();

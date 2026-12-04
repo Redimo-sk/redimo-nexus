@@ -67,13 +67,17 @@ async function check(browser,width){
     const pick=panel.getByRole('combobox',{name:'Hlavný adresát'}),save=panel.getByRole('button',{name:'Uložiť hlavného adresáta'});
     const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
     const key=c=>JSON.stringify([c.provider,c.connection_id]);
-    async function open(){if(await panel.isHidden())await toggle.press('Enter');await pick.waitFor();}
+    // B2 (a), CEO: no disclosure; the list and the primary recipient's setting are always shown. reread() is what
+    // opening the former panel did: entering the recipient list reads /state and /thread-primary again.
+    async function open(){await pick.waitFor();}
+    async function reread(){await editor.focus();await checkbox('Codex').focus();}
     // The selection: the checked managers (chips of B2 a, or the panel list); '' is no direct recipient (formerly 'Tento rozhovor').
-    async function selection(name){await page.waitForFunction(n=>[...document.querySelectorAll('.first-composer input[type=checkbox]:checked')].map(b=>b.closest('label').textContent.trim()).join(', ')===n,name);}
+    async function selection(name){await page.waitForFunction(n=>[...document.querySelectorAll('.first-composer input[type=checkbox]:checked')].map(b=>b.getAttribute('aria-label')).join(', ')===n,name);}
     async function sent(){await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');}
     await open();await pick.selectOption(key(claude));await save.press('Enter');await selection('Claude');
     await page.reload();await selection('Claude');
-    const display=toggle.locator('span');
+    // The former toggle label is gone (CEO); the chosen manager is visible in the list itself.
+    const display=form.locator('.nx-recipient-list');
     assert.ok(await display.evaluate(el=>el.getBoundingClientRect().width>12 && getComputedStyle(el).clipPath==='none'));
     await editor.fill('Bound message');loseReceipt=true;await send.click();await form.getByText('Databáza je dočasne nedostupná. Skús požiadavku neskôr.').waitFor();
     assert.equal(await editor.inputValue(),'Bound message');
@@ -106,8 +110,8 @@ async function check(browser,width){
     await panel.getByText('Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.').waitFor();
     assert.equal(await pick.inputValue(),key(code));
     await pick.selectOption('');await save.press('Enter');await selection('');assert.equal(state.preferred,null);
-    await toggle.focus();await toggle.press('Escape');
-    readError=403;await open();await panel.getByText('Hlavného adresáta sa nepodarilo overiť.').waitFor();
+    await editor.focus();
+    readError=403;await reread();await panel.getByText('Hlavného adresáta sa nepodarilo overiť.').waitFor();
     assert.equal(await save.isDisabled(),true);
     readError=503;await panel.getByRole('button',{name:'Obnoviť stav',exact:true}).press('Enter');
     await panel.getByText('Hlavného adresáta sa nepodarilo overiť.').waitFor();
