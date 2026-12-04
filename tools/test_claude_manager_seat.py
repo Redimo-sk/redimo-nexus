@@ -28,7 +28,7 @@ MARKER = "SYNTHSEAT" + uuid.uuid4().hex
 def subject():
     # The account report of the official application as the launcher reads it (synthetic, first party).
     return dict(orgId="82fa2059-c3e0-4889-a75a-9b07db4c864a", loggedIn=True, authMethod="claude.ai",
-                apiProvider="firstParty", subscriptionType="max", email="seat@example.org")
+                apiProvider="firstParty", subscriptionType="max", email="user1@example.org")
 
 
 def launcher(socket, env, pin, local):
@@ -106,16 +106,36 @@ def scenario(raw_local, socket, env, private, codex):
         assert rc == 1 and doc["refused"] == reason, doc
     assert scalar(f"SELECT COUNT(*) FROM mcp_terminal_account WHERE connection_id='{cid}'") == "0"
     print("PASS a system account, a missing account, a non-terminal connection and a malformed one are refused")
-    # 3. A failed row transaction removes the grants and the login the run created.
+    # 3. A failure right after the grants, and a failure inside the row transaction, leave nothing behind:
+    #    no login, grant, binding, trust change, scope or nomination.
+    aid = scalar(f"SELECT agent_id FROM readiness_connection WHERE connection_id='{cid}'")
+    trust = scalar(f"SELECT trust_level_code FROM agent WHERE id={aid}")
+    assert trust != "D2", trust
+    scope_before = scalar(f"SELECT COUNT(*) FROM task_agent_scope WHERE agent_id={aid}")
+
+    def nothing_left(where):
+        for sql, want in ((f"SELECT COUNT(*) FROM mysql.user WHERE User='{SPARE}'", "0"),
+                          (f"SELECT COUNT(*) FROM mysql.procs_priv WHERE User='{SPARE}'", "0"),
+                          (f"SELECT COUNT(*) FROM task_agent_binding WHERE login_name='{SPARE}'", "0"),
+                          (f"SELECT trust_level_code FROM agent WHERE id={aid}", trust),
+                          (f"SELECT COUNT(*) FROM task_agent_scope WHERE agent_id={aid}", scope_before),
+                          (f"SELECT COUNT(*) FROM mcp_terminal_account WHERE connection_id='{cid}'", "0")):
+            assert scalar(sql) == want, (where, sql, want)
+    spare = ["grant", "--login", SPARE, "--connection", cid, "--project", str(project), "--valid-until", until,
+             "--socket", str(socket)]
+    out = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *spare], capture_output=True, text=True,
+                         env=dict(__import__("os").environ, CLAUDE_MANAGER_SEAT_FAULT="after_grants"))
+    doc = json.loads(out.stdout.strip().splitlines()[-1])
+    assert out.returncode == 1 and doc["refused"].startswith("rows_failed_grants_undone"), doc
+    nothing_left("after the grants")
     local("root", "CREATE TRIGGER seat_fixture_fail BEFORE INSERT ON mcp_terminal_account FOR EACH ROW "
                   "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic_failure'")
-    rc, doc, _ = seat("grant", "--login", SPARE, "--connection", cid, "--project", str(project), "--valid-until", until,
-                      "--socket", str(socket))
+    rc, doc, _ = seat(*spare)
     local("root", "DROP TRIGGER seat_fixture_fail")
     assert rc == 1 and doc["refused"].startswith("rows_failed_grants_undone"), doc
-    assert scalar(f"SELECT COUNT(*) FROM mysql.user WHERE User='{SPARE}'") == "0"
-    assert scalar(f"SELECT COUNT(*) FROM task_agent_binding WHERE login_name='{SPARE}'") == "0"
-    print("PASS a failed row transaction leaves no binding and drops the login it created")
+    nothing_left("inside the row transaction")
+    print("PASS a failure after the grants or inside the row transaction leaves no login, grant, binding, "
+          "trust change, scope or nomination")
     # 4. Grant (twice: idempotent) and the official launcher connects.
     for attempt in (1, 2):
         rc, doc, text = seat("grant", *base, "--project", str(project), "--valid-until", until, "--socket", str(socket))
@@ -126,7 +146,7 @@ def scenario(raw_local, socket, env, private, codex):
     assert routines == set(n.split("PROCEDURE nexus.")[1].split(" TO ")[0] for n in
                            __import__("nexus_mcp").manager_grant_statements(SEAT)) | set(TERMINAL), routines
     assert scalar(f"SELECT CONCAT(COUNT(*),':',MAX(account_pin IS NULL)) FROM mcp_terminal_account WHERE connection_id='{cid}'") == "1:1"
-    aid = scalar(f"SELECT agent_id FROM readiness_connection WHERE connection_id='{cid}'")
+    assert scalar(f"SELECT trust_level_code FROM agent WHERE id={aid}") == "D2"
     assert scalar(f"SELECT COUNT(*) FROM task_agent_binding WHERE login_name='{SEAT}' AND agent_id={aid} AND valid_to IS NULL") == "1"
     assert scalar(f"SELECT COUNT(*) FROM task_agent_scope s JOIN owner_thread t ON t.id=s.thread_id WHERE s.agent_id={aid} "
                   f"AND t.project_id<>{project}") == "0"

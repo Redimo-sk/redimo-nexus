@@ -133,7 +133,9 @@ def grant(db, login, cid, project, valid_until):
     db.run(f"CREATE USER IF NOT EXISTS {who} IDENTIFIED VIA unix_socket;"
            + "".join(f"GRANT EXECUTE ON PROCEDURE nexus.{n} TO {who};" for n in names))
     scopes = ",".join(f"({agent},{t})" for t in threads)
-    data = db.run(f"""START TRANSACTION;
+    # Test hook only (tools/test_claude_manager_seat.py): fail right after the grants, before the rows.
+    fault = os.environ.get("CLAUDE_MANAGER_SEAT_FAULT") == "after_grants"
+    data = subprocess.CompletedProcess([], 1, "", "synthetic fault after the grants") if fault else db.run(f"""START TRANSACTION;
 UPDATE agent SET trust_level_code='D2' WHERE id={agent};
 INSERT INTO task_agent_binding(login_name,agent_id,wake_channel,valid_from) VALUES({q(login)},{agent},NULL,task_now())
  ON DUPLICATE KEY UPDATE valid_from=IF(valid_to IS NULL OR valid_to>task_now(),valid_from,task_now()),valid_to=NULL;
