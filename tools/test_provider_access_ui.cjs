@@ -15,7 +15,7 @@ async function terminalServer(){
     '-nodes','-keyout','-','-out','-','-days','1','-subj','/CN=localhost',
     '-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],{stdio:['ignore','pipe','ignore']}).toString();
   const pin=crypto.createHash('sha256').update(new crypto.X509Certificate(pem).publicKey.export({format:'der',type:'spki'})).digest('base64');
-  const proofs=new Set(),receipts=[];
+  const proofs=new Map(),receipts=[];  // ticket -> console session key it was issued to
   const server=https.createServer({key:pem,cert:pem},async(req,res)=>{
     if(req.url==='/' && req.headers.host.startsWith('127.0.0.1:')){
       res.writeHead(200,{'Content-Type':'text/html'}).end(await fs.readFile(path.join(root,'index.html')));return;
@@ -23,7 +23,9 @@ async function terminalServer(){
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const form=new URLSearchParams(Buffer.concat(chunks).toString());
     const ok=req.method==='POST' && req.url==='/terminal/enter' && req.headers.host.startsWith('localhost:') &&
-      req.headers.origin===origin && !req.headers['x-nexus-key'] && Array.from(form.keys()).join()==='proof' && proofs.delete(form.get('proof'));
+      req.headers.origin===origin && !req.headers['x-nexus-key'] && Array.from(form.keys()).join()==='proof,session' && proofs.has(form.get('proof')) &&
+      form.get('session')===crypto.createHmac('sha256',crypto.createHash('sha256').update(proofs.get(form.get('proof'))).digest())
+        .update(form.get('proof')).digest('base64url') && proofs.delete(form.get('proof'));
     if(req.url==='/terminal/enter')receipts.push(ok);
     res.writeHead(ok?200:403,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(ok?
       '<button>Fixture</button><script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{window.qaTheme=e.data})</script>':'Denied');
@@ -109,7 +111,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(u.origin!==origin)return r.abort();
       if(revisit && u.pathname==='/terminal/open'){
         const request=r.request().postDataJSON();opened.push(request);
-        const proof=crypto.randomBytes(32).toString('base64url');terminalFixture.proofs.add(proof);
+        const proof=crypto.randomBytes(32).toString('base64url');terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);
         return r.fulfill({json:{entry:terminalFixture.peer+'/terminal/enter',
           window:opened.length.toString(16).padStart(16,'0'),proof}});
       }
@@ -514,7 +516,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(route.endsWith('/open') && holdOpen)await holdOpen;
         if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
         const proof=crypto.randomBytes(32).toString('base64url');
-        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.add(proof);}
+        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);}
         await r.fulfill({json:route.endsWith('/status')?{available,reason,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
           {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
       });
