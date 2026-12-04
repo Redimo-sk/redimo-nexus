@@ -135,15 +135,16 @@ body.nexus-console .nx-terminal-icon {
 }
 .nx-terminal-panel {
   position:fixed;z-index:64;box-sizing:border-box;display:grid;min-width:0;
+  left:var(--nx-terminal-left,0px);width:calc(100% - var(--nx-terminal-left,0px));
   grid-template: auto minmax(0,1fr) / minmax(0,1fr);
   border:1px solid var(--edge);border-radius:.7rem 0 0 .7rem;overflow:hidden;background:var(--sheet);
 }
 /* Cockpit measures the live cell grid on resize, including background sessions.
-   Keep their viewport dimensions while excluding hidden windows from input and accessibility. */
-.nx-terminal-panel[data-closed] {visibility:hidden;pointer-events:none;}
+   Keep the same viewport width off screen so closing the drawer cannot resize a running PTY. */
+.nx-terminal-panel[data-closed] {left:100%;visibility:hidden;pointer-events:none;}
 @media (prefers-reduced-motion:no-preference) {
-  .nx-terminal-panel {clip-path:inset(0);transition:clip-path .18s ease,visibility 0s;}
-  .nx-terminal-panel[data-closed] {clip-path:inset(0 0 0 100%);transition-delay:0s,.18s;}
+  .nx-terminal-panel {transition:left .18s ease,visibility 0s;}
+  .nx-terminal-panel[data-closed] {transition-delay:0s,.18s;}
 }
 .nx-terminal-toolbar,.nx-terminal-tabs {display:flex;align-items:center;gap:2px;min-width:0;}
 .nx-terminal-toolbar {grid-area:1/1;padding:2px 3px;border-bottom:1px solid var(--line);}

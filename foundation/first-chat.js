@@ -713,7 +713,8 @@ function createOwnerTerminal(session){
     const top=view.top,bottom=view.bottom;
     const left=mobile?0:chat.getBoundingClientRect().left;
     if(bottom>top && left<innerWidth){
-      Object.assign(panel.style,{top:top+'px',left:left+'px',right:'0px',height:(bottom-top)+'px'});
+      panel.style.setProperty('--nx-terminal-left',left+'px');
+      Object.assign(panel.style,{top:top+'px',height:(bottom-top)+'px'});
     }
     if(!panel.hidden){
       if(!mobile){
