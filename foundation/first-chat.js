@@ -591,7 +591,12 @@ function createOwnerTerminal(session){
       const frame=document.createElement('iframe');
       frame.name='nx-terminal-'+crypto.randomUUID();
       frame.title='Terminál Ubuntu';frame.referrerPolicy='no-referrer';
-      frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');
+      // The terminal origin (8444) differs from the console origin: delegate the clipboard only to it
+      // (Cockpit copies with clipboard.writeText, its paste menu uses clipboard.readText; Ctrl+V needs neither).
+      // Cockpit opens a terminal link only after confirm(), in a new window with opener=null; the terminal
+      // page sends Referrer-Policy: no-referrer. No top navigation of the console.
+      frame.allow='clipboard-write '+terminal.origin+'; clipboard-read '+terminal.origin;
+      frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox');
       window.origin=terminal.origin;window.frame=frame;
       frame.addEventListener('load',()=>sendTheme(window));window.view.append(frame);
       const handoff=document.createElement('form');
