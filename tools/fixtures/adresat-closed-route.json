@@ -18,8 +18,8 @@
    "message": {
     "id": 1,
     "thread": 1,
-    "body": "Adresat b15d1a8b4b410 pre KLIENT-SYNT-0001: cennik a zmluva b15d1a8b4b41x0\nDruhy riadok b15d1a8b4b41y0\npassword = <generated>",
-    "at": "2026-12-04 01:20:26.205553",
+    "body": "Adresat 04469f5428700 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x0\nDruhy riadok 04469f542870y0\npassword = <generated>",
+    "at": "2026-12-04 01:46:47.997408",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -773,8 +773,8 @@
    "message": {
     "id": 2,
     "thread": 1,
-    "body": "Adresat b15d1a8b4b411 pre KLIENT-SYNT-0001: cennik a zmluva b15d1a8b4b41x1\nDruhy riadok b15d1a8b4b41y1\npassword = <generated>",
-    "at": "2026-12-04 01:20:26.353246",
+    "body": "Adresat 04469f5428701 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x1\nDruhy riadok 04469f542870y1\npassword = <generated>",
+    "at": "2026-12-04 01:46:48.156116",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -1532,8 +1532,8 @@
    "message": {
     "id": 3,
     "thread": 1,
-    "body": "Adresat b15d1a8b4b412 pre KLIENT-SYNT-0001: cennik a zmluva b15d1a8b4b41x2\nDruhy riadok b15d1a8b4b41y2\npassword = <generated>",
-    "at": "2026-12-04 01:20:26.420804",
+    "body": "Adresat 04469f5428702 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x2\nDruhy riadok 04469f542870y2\npassword = <generated>",
+    "at": "2026-12-04 01:46:48.231680",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -2293,8 +2293,8 @@
    "message": {
     "id": 4,
     "thread": 1,
-    "body": "Adresat b15d1a8b4b413 pre KLIENT-SYNT-0001: cennik a zmluva b15d1a8b4b41x3\nDruhy riadok b15d1a8b4b41y3\npassword = <generated>",
-    "at": "2026-12-04 01:20:26.492455",
+    "body": "Adresat 04469f5428703 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x3\nDruhy riadok 04469f542870y3\npassword = <generated>",
+    "at": "2026-12-04 01:46:48.301652",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -3045,5 +3045,18 @@
    ],
    "error": "RecipientUnavailable"
   }
- ]
+ ],
+ "ai_manager_messages": true,
+ "switch_off_states": {
+  "switch absent": false,
+  "switch owned by the console account": false,
+  "switch unreadable for the console account": false,
+  "switch writable by others": false,
+  "switch with an unknown value": false,
+  "switch longer than 16 characters": false,
+  "switch as a symbolic link": false,
+  "switch as a named pipe": false,
+  "switch off": false
+ },
+ "switch_refusal": "ai_messages_disabled"
 }

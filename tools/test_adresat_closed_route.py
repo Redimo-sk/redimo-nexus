@@ -14,7 +14,14 @@ automatic titles. Every path a manager can read is called as the login that read
 positive control (a task without a message) must show its title on the same paths. No response may contain the text,
 its first line, any 10-character substring of it or of the attachment. The message text holds a synthetic client code
 of the form KLIENT-SYNT-NNNN and a secret generated at run time (never from a vault or configuration). Only SHA-256
-fingerprints are printed. OUT.json (synthetic, without the secret) feeds tools/test_adresat_closed_route_ui.cjs.
+fingerprints are printed. OUT.json (synthetic, without the secret) feeds tools/test_adresat_closed_route_ui.cjs and
+tools/test_adresat_switch_ui.cjs.
+
+Before that, the administrator's switch (/etc/redimo-nexus/ai-manager-messages) is checked: absent, owned by the
+console account, unreadable for it, writable by others, with another or longer value, as a symbolic link, as a named
+pipe and set to off, every message to an AI manager, agent draft and /manager-message action must be refused, and no
+row of any table, the MariaDB log or the console's output may change or hold any part of the text. The console account
+must not be able to create the switch. The remaining checks run with the switch on, as the administrator sets it.
 """
 import base64
 import hashlib
@@ -144,7 +151,42 @@ def capture(sock, out, specs):
             except Exception as err:
                 case[action + "_refused"] = type(err).__name__
         cases.append(case)
-    Path(out).write_text(json.dumps({"first": first, "cases": cases}, ensure_ascii=False, indent=1, default=str))
+    Path(out).write_text(json.dumps({"first": first, "cases": cases,
+                                     "ai_manager_messages": store.state(participants=True).get("ai_manager_messages")},
+                                    ensure_ascii=False, indent=1, default=str))
+
+
+def capture_off(sock, out, specs):
+    """Runs as the console account while the administrator's switch is off: every attempt must be refused."""
+    sys.path.insert(0, str(ROOT / "foundation"))
+    from maria_owner import OwnerStore
+    from onboarding import Onboarding
+    Onboarding.ready = staticmethod(lambda provider, mode, method: True)
+    store = OwnerStore(str(sock))
+    first = store.state(participants=True)["first"]
+    results = {"state_flag": store.state(participants=True).get("ai_manager_messages")}
+    for spec in json.loads(Path(specs).read_text()):
+        data = {"action": "message", "thread": first, "request_id": spec["request_id"], "body": spec["body"],
+                "recipients": spec["recipients"]}
+        try:
+            store.post_addressed(data)
+            results["+".join(spec["recipients"])] = "stored"
+        except Exception as err:
+            results["+".join(spec["recipients"])] = str(err)
+    try:
+        store.save_agent_draft({"request_id": str(uuid.uuid4()), "thread": first, "provider": "claude",
+                                "body": json.loads(Path(specs).read_text())[0]["body"]})
+        results["draft"] = "stored"
+    except Exception as err:
+        results["draft"] = str(err)
+    import manager_message
+    for action in ("preview", "send", "preview_pickup", "approve_pickup", "preview_ceo_pickup"):
+        try:
+            manager_message.handle(Onboarding(store), {"thread": first, "message": 1, "action": action})
+            results["manager-message " + action] = "handled"
+        except Exception as err:
+            results["manager-message " + action] = str(err)
+    Path(out).write_text(json.dumps(results))
 
 
 def mcp(sock, lease, thread, cid, epoch, calls):
@@ -179,6 +221,11 @@ def mcp(sock, lease, thread, cid, epoch, calls):
             proc.kill()
             proc.wait()
     return names, out, proc.stderr.read()
+
+
+def pwd_uid(name):
+    import pwd
+    return pwd.getpwnam(name).pw_uid
 
 
 def main(out):
@@ -283,6 +330,67 @@ def run(work, sock, out):
     leak = Leak(texts)
     # A fresh readiness report of the terminal, as the running terminal sends it.
     sql(sock, f"CALL readiness_local_report('claude','subscription','claude_manager_terminal','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL)", CONSOLE)
+    # --- the administrator's switch (default off): nothing for an AI manager is stored ------------------------
+    switch = Path("/etc/redimo-nexus/ai-manager-messages")
+    switch.parent.mkdir(parents=True, exist_ok=True)
+    def dump():
+        # Every row of every table of the installation, in a stable order.
+        r = subprocess.run(["mariadb-dump", "--no-defaults", f"--socket={sock}", "--no-create-info", "--skip-comments",
+                            "--skip-dump-date", "--order-by-primary", "--skip-extended-insert", "--hex-blob", "nexus"],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-200:]
+        return r.stdout
+    def changed(a, b):
+        pick = lambda d: {line for line in d.splitlines() if line.startswith("INSERT INTO")}
+        return sorted({line.split("`")[1] for line in pick(a) ^ pick(b)})
+    off_states = {}
+    def attempt(label):
+        off_specs, off_out = work / "off-specs.json", work / "off.json"
+        off_specs.write_text(json.dumps([dict(sp, request_id=str(uuid.uuid4())) for sp in specs]))
+        for f in (off_specs, off_out):
+            f.touch()
+            shutil.chown(f, CONSOLE)
+        before = dump()
+        log_before = (work / "err.log").read_bytes()
+        r = subprocess.run(["runuser", "-u", CONSOLE, "--", sys.executable, "-B", __file__, "--capture-off", str(sock),
+                            str(off_out), str(off_specs)], cwd=str(ROOT), capture_output=True)
+        ok(r.returncode == 0, (label, r.stderr[-300:]))
+        res = json.loads(off_out.read_text())
+        off_states[label] = res.pop("state_flag")
+        ok(off_states[label] is False, f"{label}: /state reports messages to AI managers off")
+        ok(set(res.values()) == {"ai_messages_disabled"}, (f"{label}: every attempt refused", res))
+        after = dump()
+        ok(after == before, (f"{label}: no row added or changed in any table", changed(before, after)))
+        ok(not leak.found(after), f"{label}: no part of the text in any table")
+        ok(not leak.found((work / "err.log").read_bytes()[len(log_before):]), f"{label}: no part of the text in the MariaDB log")
+        ok(not leak.found(r.stdout + r.stderr), f"{label}: no part of the text in the output of the console code")
+        print("SWITCH " + json.dumps({"case": label, "refused": sorted(res)}), flush=True)
+    if switch.exists():
+        switch.unlink()
+    switch.parent.chmod(0o755)  # as foundation/setup-ubuntu.sh installs it: root, 0755
+    r = subprocess.run(["runuser", "-u", CONSOLE, "--", "sh", "-c", f"printf 'on\\n' > {switch}"], capture_output=True)
+    ok(r.returncode != 0 and not switch.exists(), "the console account cannot switch messages to AI managers on")
+    attempt("switch absent")
+    switch.write_text("on\n"); os.chown(switch, pwd_uid(CONSOLE), 0); switch.chmod(0o644)
+    attempt("switch owned by the console account")
+    os.chown(switch, 0, 0); switch.chmod(0o600)
+    attempt("switch unreadable for the console account")
+    switch.chmod(0o666)
+    attempt("switch writable by others")
+    switch.chmod(0o644); switch.write_text("enabled\n")
+    attempt("switch with an unknown value")
+    switch.write_text("on" + " " * 20 + "x\n")
+    attempt("switch longer than 16 characters")
+    switch.unlink(); target = switch.parent / "ai-manager-messages.target"
+    target.write_text("on\n"); target.chmod(0o644); switch.symlink_to(target)
+    attempt("switch as a symbolic link")
+    switch.unlink(); target.unlink(); os.mkfifo(switch, 0o644)
+    attempt("switch as a named pipe")
+    switch.unlink(); switch.write_text("on\n")
+    switch.chmod(0o644); switch.write_text("off\n")
+    attempt("switch off")
+    switch.write_text("on\n"); os.chown(switch, 0, 0); switch.chmod(0o644)
+    print("SWITCH " + json.dumps({"case": "switch on (administrator)"}), flush=True)
     spec_file, cap = work / "specs.json", work / "capture.json"
     spec_file.write_text(json.dumps(specs))
     for f in (spec_file, cap):
@@ -291,6 +399,9 @@ def run(work, sock, out):
     subprocess.run(["runuser", "-u", CONSOLE, "--", sys.executable, "-B", __file__, "--capture", str(sock), str(cap),
                     str(spec_file)], check=True, cwd=str(ROOT))
     captured = json.loads(cap.read_text())
+    ok(captured["ai_manager_messages"] is True, "switch on: /state reports messages to AI managers on")
+    captured["switch_off_states"] = off_states
+    captured["switch_refusal"] = "ai_messages_disabled"
     mids = [c["receipt"]["message_id"] for c in captured["cases"] if "receipt" in c]
     errors = {"+".join(c["recipients"]): c.get("error") for c in captured["cases"]}
     print("SELECTIONS " + json.dumps(errors, sort_keys=True), flush=True)
@@ -436,5 +547,7 @@ def run(work, sock, out):
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--capture":
         capture(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) == 5 and sys.argv[1] == "--capture-off":
+        capture_off(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
         main(Path(sys.argv[1]).resolve())
