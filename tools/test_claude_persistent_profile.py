@@ -1,0 +1,476 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Persistent private Claude profiles (er 121). Synthetic application only: no vendor binary, network or sign-in.
+
+a) a link at any level, b) another owner, c) group or other permissions, d) the file system type,
+e) a marker in config/ is never opened, changed or shown, f) G6 after a restart, g) no inherited
+API or cloud variable, h) static use of the config/ path.
+"""
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+FOUNDATION = Path(__file__).resolve().parents[1] / "foundation"
+sys.path.insert(0, str(FOUNDATION))
+import claude_manager as manager
+import claude_manager_scope as bridge
+import claude_native
+
+POLLUTED = dict(ANTHROPIC_API_KEY="synthetic-env-marker", ANTHROPIC_AUTH_TOKEN="synthetic-env-marker",
+                ANTHROPIC_BASE_URL="https://synthetic-env-marker.example.org", CLAUDE_CODE_USE_BEDROCK="1",
+                CLAUDE_CODE_USE_VERTEX="1", HOME="/nonexistent/synthetic-env-marker",
+                XDG_STATE_HOME="/nonexistent/synthetic-env-marker", XDG_RUNTIME_DIR="/nonexistent/synthetic-env-marker")
+FORBIDDEN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+             "CLAUDE_CODE_USE_VERTEX")
+ACCEPTED = ("ext2/ext3", "xfs", "btrfs", "zfs")
+REFUSED = ("tmpfs", "ramfs", "nfs", "nfs4", "cifs", "smb2", "smbfs", "fuseblk", "fuse.sshfs", "fuse", "9p", "ceph",
+           "overlay", "overlayfs", "squashfs", "vfat", "", None)
+STUB = r'''#!/usr/bin/python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+if args[:2] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
+                      "email": "owner@example.org", "subscriptionType": "max",
+                      "loginExpiresAt": "2999-01-01T00:00:00.000Z"}))
+    sys.exit(0)
+with open(os.path.join(here, "launch.json"), "w") as out:
+    json.dump({"argv": args, "env": dict(os.environ), "cwd": os.getcwd()}, out)
+'''
+BOOT = ("import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import claude_native,claude_manager;"
+        "claude_native.BINARY=Path(sys.argv[2]);claude_native.installed=lambda:True;"
+        "claude_manager._home=lambda:Path(sys.argv[3]);claude_manager._filesystem=lambda path:'ext2/ext3';"
+        "claude_manager.BOOT_ID=Path(sys.argv[3]).parent/'boot_id';"
+        "claude_manager.REPORTS=Path(sys.argv[4]);sys.exit(claude_manager.main(sys.argv[5:]))")
+
+
+def terminal(command, env, cwd=None):
+    """Run in a new pseudo terminal, as from the owner's shell; return the exit code and all output."""
+    master, slave = pty.openpty()
+    process = subprocess.Popen(command, env=env, cwd=cwd, stdin=slave, stdout=slave, stderr=slave,
+                               start_new_session=True)
+    os.close(slave)
+    output = bytearray()
+    try:
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            if select.select([master], [], [], 0.2)[0]:
+                try:
+                    block = os.read(master, 4096)
+                except OSError:
+                    block = b""
+                if not block:
+                    break
+                output.extend(block)
+            elif process.poll() is not None:
+                break
+        return process.wait(timeout=10), bytes(output)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        os.close(master)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.app = self.base / "app"
+        self.app.mkdir()
+        self.binary = self.app / "claude"
+        self.binary.write_text(STUB)
+        self.binary.chmod(0o755)
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.home.chmod(0o755)
+        self.boot = self.base / "boot_id"
+        self.boot.write_text(str(uuid.uuid4()) + "\n")
+        self.state = self.home / ".local" / "state" / "redimo-nexus"
+        self.profile = self.state / "nexus-claude-manager"
+        self.reports = self.base / "reports"
+        self.reports.mkdir()
+        self.reports.chmod(0o770)
+        for change in (patch.object(claude_native, "BINARY", self.binary),
+                       patch.object(claude_native, "installed", return_value=True),
+                       patch.object(manager, "_home", return_value=self.home),
+                       patch.object(manager, "BOOT_ID", self.boot),
+                       patch.object(manager, "REPORTS", self.reports),
+                       patch.object(manager, "_filesystem", return_value="ext2/ext3")):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def levels(self):
+        return [self.home, self.home / ".local", self.home / ".local" / "state", self.state, self.profile,
+                self.profile / "config", self.profile / "work", self.profile / "tmp"]
+
+    def refused(self):
+        with self.assertRaises(manager.ProfileError) as caught:
+            manager.Profile().prepare()
+        self.assertFalse(manager.Profile().usable())
+        return str(caught.exception)
+
+    # A copy of the personal launcher with a synthetic vendor binary, account database and file system type.
+    def personal(self, filesystem="ext2/ext3", extra=None):
+        package = self.base / "package"
+        if not package.exists():
+            package.mkdir()
+            script = (FOUNDATION / "claude-personal.sh").read_text()
+            self.assertEqual(script.count("/opt/redimo-nexus-claude/claude"), 1)
+            (package / "claude-personal.sh").write_text(script.replace("/opt/redimo-nexus-claude/claude", str(self.binary)))
+            (package / "claude_native.py").write_text("def installed():\n    return True\n")
+            fake = self.base / "bin"
+            fake.mkdir()
+            (fake / "getent").write_text('#!/bin/bash\n[[ $1 == passwd && $2 == "$EUID" ]] || exit 2\n'
+                                         'echo "owner:x:$EUID:$EUID::%s:/bin/bash"\n' % self.home)
+            (fake / "stat").write_text('#!/bin/bash\nif [[ $1 == -f ]]; then echo "$SYNTHETIC_FS"; exit 0; fi\n'
+                                       'exec /usr/bin/stat "$@"\n')
+            for name in ("getent", "stat"):
+                (fake / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{self.base / 'bin'}:/usr/bin:/bin", TERM="xterm-256color",
+                   SYNTHETIC_FS=filesystem, **POLLUTED, **(extra or {}))
+        return terminal(["bash", str(package / "claude-personal.sh")], env, cwd=self.base)
+
+    def manager_launch(self, *arguments):
+        env = dict(os.environ, TERM="xterm-256color", **POLLUTED)
+        return terminal([sys.executable, "-IB", "-c", BOOT, str(FOUNDATION), str(self.binary), str(self.home),
+                         str(self.reports), *arguments], env)
+
+
+class Location(Base):
+    def test_profiles_live_in_the_account_home_and_stay_apart(self):
+        profile = manager.Profile().prepare()
+        self.assertEqual(profile.root, self.profile)
+        for part in ("config", "work", "tmp"):
+            self.assertEqual(getattr(profile, part), self.profile / part)
+        self.assertEqual(profile.state, self.profile / "thread.json")
+        for part in self.levels()[3:]:
+            self.assertEqual(stat.S_IMODE(part.lstat().st_mode), 0o700, part)
+        code, output = self.personal()
+        self.assertEqual(code, 0, output)
+        personal = self.state / "claude-personal"
+        self.assertEqual(sorted(path.name for path in personal.iterdir()), ["config", "tmp", "work"])
+        self.assertNotEqual(personal, self.profile)
+        # HOME and XDG_* of the caller are ignored by both.
+        self.assertFalse(Path("/nonexistent/synthetic-env-marker").exists())
+
+    def test_a_link_at_every_level_is_refused(self):
+        manager.Profile().prepare()
+        for level in self.levels():
+            with self.subTest(level=str(level.relative_to(self.base))):
+                moved = level.with_name(level.name + ".real")
+                level.rename(moved)
+                level.symlink_to(moved)
+                try:
+                    self.refused()
+                    if level in self.levels()[:4]:
+                        # The shared upper levels are refused by the personal launcher as well.
+                        code, output = self.personal()
+                        self.assertEqual(code, 1, output)
+                finally:
+                    level.unlink()
+                    moved.rename(level)
+        manager.Profile().prepare()
+        # The personal launcher, level by level for its own profile.
+        self.assertEqual(self.personal()[0], 0)
+        personal = self.state / "claude-personal"
+        for level in [self.home / ".local", self.home / ".local" / "state", self.state, personal,
+                      personal / "config", personal / "work", personal / "tmp"]:
+            with self.subTest(personal=str(level.relative_to(self.base))):
+                moved = level.with_name(level.name + ".real")
+                level.rename(moved)
+                level.symlink_to(moved)
+                (self.app / "launch.json").unlink(missing_ok=True)
+                try:
+                    code, output = self.personal()
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(b"unexpected owner, type or mode", output)
+                    self.assertFalse((self.app / "launch.json").exists())
+                finally:
+                    level.unlink()
+                    moved.rename(level)
+
+    def test_another_owner_is_refused(self):
+        manager.Profile().prepare()
+        with patch.object(manager.os, "getuid", return_value=os.getuid() + 1):
+            self.assertIn("unexpected owner", self.refused())
+        manager.Profile().prepare()
+        # The shell launcher compares the owner with its own EUID: another account sees a foreign owner.
+        fake = self.base / "bin"
+        self.personal()
+        (fake / "stat").write_text('#!/bin/bash\nif [[ $1 == -f ]]; then echo "$SYNTHETIC_FS"; exit 0; fi\n'
+                                   'if [[ $2 == %u:%a ]]; then out=$(/usr/bin/stat "$@") || exit 1; '
+                                   'echo "$((${out%%:*}+1)):${out#*:}"; exit 0; fi\nexec /usr/bin/stat "$@"\n')
+        (self.app / "launch.json").unlink()
+        code, output = self.personal()
+        self.assertEqual(code, 1, output)
+        self.assertIn(b"unexpected owner, type or mode", output)
+        self.assertFalse((self.app / "launch.json").exists())
+
+    def test_group_or_other_permissions_are_refused(self):
+        manager.Profile().prepare()
+        for level in self.levels():
+            private = level not in self.levels()[:3]
+            for mode in ((0o740, 0o710, 0o704, 0o701, 0o770) if private else (0o775, 0o757, 0o777)):
+                with self.subTest(level=str(level.relative_to(self.base)), mode=oct(mode)):
+                    original = stat.S_IMODE(level.lstat().st_mode)
+                    level.chmod(mode)
+                    try:
+                        self.refused()
+                    finally:
+                        level.chmod(original)
+        # Read and search for others on the home and its parents are allowed (0o022 rule).
+        for level in self.levels()[:3]:
+            level.chmod(0o755)
+        manager.Profile().prepare()
+        self.assertEqual(self.personal()[0], 0)
+        personal = self.state / "claude-personal"
+        for level in (self.home, self.home / ".local", self.state, personal, personal / "config", personal / "tmp"):
+            with self.subTest(personal=str(level.relative_to(self.base))):
+                original = stat.S_IMODE(level.lstat().st_mode)
+                level.chmod(0o775 if level in (self.home, self.home / ".local") else 0o750)
+                try:
+                    self.assertEqual(self.personal()[0], 1)
+                finally:
+                    level.chmod(original)
+
+    def test_only_persistent_local_file_systems_are_accepted(self):
+        for kind in ACCEPTED:
+            with self.subTest(kind=kind), patch.object(manager, "_filesystem", return_value=kind):
+                manager.Profile().prepare()
+                self.assertTrue(manager.Profile().usable())
+        for kind in REFUSED:
+            with self.subTest(kind=kind), patch.object(manager, "_filesystem", return_value=kind):
+                self.assertIn("persistent local disk", self.refused())
+        # A change of the file system below an existing profile is seen as well.
+        with patch.object(manager, "_filesystem", side_effect=lambda path: "tmpfs" if path == self.profile else "xfs"):
+            self.refused()
+        for kind in ACCEPTED:
+            with self.subTest(personal=kind):
+                code, output = self.personal(kind)
+                self.assertEqual(code, 0, output)
+        for kind in ("tmpfs", "ramfs", "nfs", "fuseblk", "cifs", "overlay", ""):
+            with self.subTest(personal=kind):
+                (self.app / "launch.json").unlink(missing_ok=True)
+                code, output = self.personal(kind)
+                self.assertEqual(code, 1, output)
+                self.assertIn(b"persistent local disk", output)
+                self.assertFalse((self.app / "launch.json").exists())
+
+    def test_root_is_refused(self):
+        with patch.object(manager.os, "geteuid", return_value=0):
+            self.assertIn("non-root", self.refused())
+
+
+class Marker(Base):
+    def test_sign_in_marker_is_never_opened_changed_or_shown(self):
+        content = "SYNTHETIC-SIGN-IN-MARKER-" + uuid.uuid4().hex
+        profiles = [manager.Profile().prepare().config]
+        self.assertEqual(self.personal()[0], 0)
+        profiles.append(self.state / "claude-personal" / "config")
+        before = {}
+        for config in profiles:
+            marker = config / ".credentials.json"
+            marker.write_text(content)
+            marker.chmod(0o000)
+            info = marker.lstat()
+            before[marker] = (info.st_ino, info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode))
+        seen = []
+        # A new start of the process (stands in for a restart).
+        profile = manager.Profile()
+        profile.prepare()
+        self.assertTrue(profile.usable())
+        measured = manager.measure(profile)
+        self.assertEqual(measured["login_state"], "ready")
+        self.assertEqual(measured["profile"], "persistent")
+        self.assertTrue(manager.write_report(profile, False))
+        seen += [json.dumps(measured), json.dumps(manager.read_report(os.getuid())),
+                 json.dumps(manager.status(os.getuid())), json.dumps(profile.environment("xterm"))]
+        code, output = self.manager_launch()
+        self.assertEqual(code, 0, output)
+        seen += [output.decode("utf-8", "replace"), (self.app / "launch.json").read_text()]
+        code, output = self.personal()
+        self.assertEqual(code, 0, output)
+        seen += [output.decode("utf-8", "replace"), (self.app / "launch.json").read_text()]
+        for path in self.base.rglob("*"):
+            if path.is_file() and path not in before and not path.is_symlink():
+                seen.append(path.read_bytes().decode("utf-8", "replace"))
+        for marker, expected in before.items():
+            info = marker.lstat()
+            self.assertEqual((info.st_ino, info.st_size, info.st_mtime_ns, stat.S_IMODE(info.st_mode)), expected)
+            # Any open by this account would have failed with mode 000 and stopped the work above.
+            with self.assertRaises(PermissionError):
+                marker.open()
+        for text in seen:
+            self.assertNotIn(content, text)
+            self.assertNotIn("SYNTHETIC-SIGN-IN-MARKER", text)
+
+
+class Restart(Base):
+    def setUp(self):
+        super().setUp()
+        self.profile_object = manager.Profile().prepare()
+        self.pin = "a" * 64
+        self.generation = str(uuid.uuid4())
+        self.scope = (8, self.generation, 1, str(uuid.uuid4()))
+
+    def reboot(self):
+        self.boot.write_text(str(uuid.uuid4()) + "\n")
+
+    def test_g6_restart_needs_the_owner_and_never_resumes_by_itself(self):
+        profile = self.profile_object
+        # Never confirmed: unverified.
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+        self.assertTrue(manager._seal(profile, self.pin, self.generation))
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "verified")
+        seal = (profile.root / "binding.json")
+        self.assertEqual(stat.S_IMODE(seal.lstat().st_mode), 0o600)
+        self.assertNotIn(self.pin, seal.read_text())
+        with patch.object(bridge, "read_scope", return_value=self.scope), \
+                patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                patch("builtins.input", side_effect=AssertionError("asked without a restart")):
+            self.assertEqual(manager._authorized_scope(profile, self.pin), self.scope)
+            confirm.assert_not_called()
+        self.reboot()
+        self.assertEqual(manager.binding(manager.Profile().prepare(), self.pin, self.generation), "unverified")
+        # No answer, an empty answer or anything but YES: no project, no confirmation call.
+        for answer in ("", "yes", "A", EOFError()):
+            with self.subTest(answer=answer), patch.object(bridge, "read_scope", return_value=self.scope), \
+                    patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                    patch("builtins.input", side_effect=[answer]):
+                self.assertIsNone(manager._authorized_scope(profile, self.pin))
+                confirm.assert_not_called()
+                self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+        # The existing confirmation path confirms the same account and the same generation.
+        with patch.object(bridge, "read_scope", return_value=self.scope), \
+                patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                patch("builtins.input", return_value="YES"):
+            self.assertEqual(manager._authorized_scope(profile, self.pin), self.scope)
+            confirm.assert_called_once_with(self.generation, self.pin)
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "verified")
+        # A refused confirmation or another account at the prompt keeps it unverified.
+        self.reboot()
+        for observed, accepted in ((self.pin, False), ("b" * 64, True)):
+            with self.subTest(observed=observed[:1], accepted=accepted), \
+                    patch.object(bridge, "read_scope", return_value=self.scope), \
+                    patch.object(bridge, "confirm_account", return_value=accepted), \
+                    patch.object(manager, "_sign_in", return_value=(observed, None)), \
+                    patch("builtins.input", return_value="YES"):
+                self.assertIsNone(manager._authorized_scope(profile, self.pin))
+                self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+
+    def test_g6_another_generation_or_account_stays_unverified(self):
+        profile = self.profile_object
+        manager._seal(profile, self.pin, self.generation)
+        other = str(uuid.uuid4())
+        self.assertEqual(manager.binding(profile, self.pin, other), "unverified")
+        self.assertEqual(manager.binding(profile, "b" * 64, self.generation), "unverified")
+        with patch.object(bridge, "read_scope", return_value=(8, other, 1, str(uuid.uuid4()))), \
+                patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                patch("builtins.input", return_value=""):
+            self.assertIsNone(manager._authorized_scope(profile, self.pin))
+            confirm.assert_not_called()
+        self.assertEqual(manager.binding(profile, self.pin, other), "unverified")
+        # No silent return to the earlier generation either: it stays as the owner confirmed it.
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "verified")
+
+    def test_g6_missing_or_unreadable_boot_or_seal_is_unverified(self):
+        profile = self.profile_object
+        manager._seal(profile, self.pin, self.generation)
+        self.boot.unlink()
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+        self.assertFalse(manager._seal(profile, self.pin, self.generation))
+        self.boot.write_text("not-a-boot-id\n")
+        self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+        self.boot.write_text(str(uuid.uuid4()) + "\n")
+        manager._seal(profile, self.pin, self.generation)
+        seal = profile.root / "binding.json"
+        for change in (lambda: seal.chmod(0o644), lambda: seal.write_text("{}"), lambda: seal.write_text("x"),
+                       lambda: (seal.unlink(), seal.symlink_to(self.base / "elsewhere"))):
+            with self.subTest():
+                manager._seal(profile, self.pin, self.generation)
+                change()
+                self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+                if seal.is_symlink():
+                    seal.unlink()
+
+    def test_g6_confirm_account_action_records_the_owner_confirmation(self):
+        with patch.object(os, "isatty", return_value=True), \
+                patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                patch("builtins.input", return_value="YES"), open(os.devnull, "w") as quiet, \
+                patch.object(sys, "stdout", quiet):
+            self.assertEqual(manager.main(["confirm-account", self.generation]), 0)
+        confirm.assert_called_once_with(self.generation, self.pin)
+        self.assertEqual(manager.binding(self.profile_object, self.pin, self.generation), "verified")
+        self.reboot()
+        self.assertEqual(manager.binding(self.profile_object, self.pin, self.generation), "unverified")
+
+
+class Environment(Base):
+    def test_inherited_api_and_cloud_variables_never_reach_the_application(self):
+        self.assertEqual(self.manager_launch()[0], 0)
+        manager_env = json.loads((self.app / "launch.json").read_text())["env"]
+        self.assertEqual(self.personal()[0], 0)
+        personal_env = json.loads((self.app / "launch.json").read_text())["env"]
+        for env, profile in ((manager_env, self.profile), (personal_env, self.state / "claude-personal")):
+            for name in FORBIDDEN:
+                self.assertNotIn(name, env)
+            self.assertNotIn("synthetic-env-marker", json.dumps(env))
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(profile / "config"))
+            self.assertEqual(env["HOME"], str(profile))
+        self.assertEqual(set(personal_env) - {"PWD", "SHLVL", "_"}, {"HOME", "CLAUDE_CONFIG_DIR", "TMPDIR", "PATH", "LANG", "TERM"})
+        self.assertEqual(set(manager_env), {"HOME", "CLAUDE_CONFIG_DIR", "TMPDIR", "PATH", "LANG", "TERM", "DISABLE_UPDATES"})
+        for name in FORBIDDEN:
+            self.assertNotIn(name, (FOUNDATION / "claude-personal.sh").read_text())
+
+    def test_launcher_keeps_the_profile_and_empties_only_tmp(self):
+        self.assertEqual(self.personal()[0], 0)
+        personal = self.state / "claude-personal"
+        (personal / "tmp" / "left").write_text("x")
+        (personal / "work" / "kept").write_text("x")
+        self.assertEqual(self.personal()[0], 0)
+        self.assertEqual(list((personal / "tmp").iterdir()), [])
+        self.assertTrue((personal / "work" / "kept").exists())
+
+
+class Static(unittest.TestCase):
+    def test_config_path_is_only_created_checked_and_passed(self):
+        source = (FOUNDATION / "claude_manager.py").read_text()
+        uses = [line.strip() for line in source.splitlines() if re.search(r"\.config\b|'config'", line)]
+        self.assertEqual(uses, [
+            "self.config = self.root / 'config'",
+            "(self.base, self.root, self.config, self.work, self.tmp)]",
+            "env = {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config), 'TMPDIR': str(self.tmp),",
+            # Documented exception for the architect (KOORDINACIA): existence of a vendor transcript only.
+            "return any(path.is_file() for path in profile.config.glob('projects/*/' + session + '.jsonl'))",
+        ])
+        shell = (FOUNDATION / "claude-personal.sh").read_text()
+        uses = [line.strip() for line in shell.splitlines() if "config" in line and not line.lstrip().startswith("#")]
+        self.assertEqual(len(uses), 2, uses)
+        self.assertIn('"$personal:077" "$personal/config:077"', uses[0])
+        self.assertIn('CLAUDE_CONFIG_DIR="$personal/config"', uses[1])
+        for text in (source, shell, (FOUNDATION / "claude-manager.sh").read_text(),
+                     (FOUNDATION / "claude_manager_scope.py").read_text()):
+            for forbidden in ("/run/user", "tmpfs", "memory-backed", "rm -rf", "shutil", ".credentials", "mktemp",
+                              "XDG_", "expanduser", "os.environ['HOME']", "$HOME"):
+                self.assertFalse(forbidden in text, forbidden)
+        self.assertEqual(source.count("os.environ"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

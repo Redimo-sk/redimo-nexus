@@ -22,7 +22,7 @@ sys.path.insert(0, str(FOUNDATION))
 import claude_manager as manager
 import claude_native
 
-MEMORY_CHECK = manager._memory_backed
+FILESYSTEM = manager._filesystem
 POLLUTED = dict(ANTHROPIC_API_KEY="synthetic-marker", ANTHROPIC_AUTH_TOKEN="synthetic-marker",
                 CLAUDE_CODE_OAUTH_TOKEN="synthetic-marker", CLAUDE_CODE_USE_BEDROCK="1",
                 ANTHROPIC_BASE_URL="https://synthetic-marker.example.org", ANTHROPIC_PROFILE="synthetic-marker",
@@ -74,7 +74,8 @@ if os.path.exists(os.path.join(here, "exit")):
 '''
 BOOT = ("import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import claude_native,claude_manager;"
         "claude_native.BINARY=Path(sys.argv[2]);claude_native.installed=lambda:True;"
-        "claude_manager.RUNTIME_ROOT=Path(sys.argv[3]);claude_manager._memory_backed=lambda path:True;"
+        "claude_manager._home=lambda:Path(sys.argv[3]);claude_manager._filesystem=lambda path:'ext2/ext3';"
+        "claude_manager.BOOT_ID=Path(sys.argv[3]).parent/'boot_id';"
         "claude_manager.REPORTS=Path(sys.argv[4]);claude_manager.REPORT_INTERVAL=0.2;"
         "sys.exit(claude_manager.main(sys.argv[5:]))")
 REPORT_KEYS = {"version", "time", "application", "login_state", "login_expires_at", "automatic_calls",
@@ -95,10 +96,12 @@ class ClaudeManager(unittest.TestCase):
         self.binary.write_text(STUB)
         self.binary.chmod(0o755)
         self.mode("signed_out")
-        self.runtime = base / "run"
-        self.user = self.runtime / str(os.getuid())
-        self.user.mkdir(parents=True)
-        self.user.chmod(0o700)
+        self.home = base / "home"
+        self.home.mkdir(mode=0o755)
+        self.home.chmod(0o755)
+        self.boot = base / "boot_id"
+        self.boot.write_text(str(uuid.uuid4()) + "\n")
+        self.user = self.home / ".local" / "state" / "redimo-nexus"
         self.profile = self.user / manager.NAME
         self.reports = base / "reports"
         self.reports.mkdir()
@@ -107,9 +110,10 @@ class ClaudeManager(unittest.TestCase):
         self.notice = self.reports / ("claude.%d.json" % self.uid)
         for change in (patch.object(claude_native, "BINARY", self.binary),
                        patch.object(claude_native, "installed", return_value=True),
-                       patch.object(manager, "RUNTIME_ROOT", self.runtime),
+                       patch.object(manager, "_home", return_value=self.home),
+                       patch.object(manager, "BOOT_ID", self.boot),
                        patch.object(manager, "REPORTS", self.reports),
-                       patch.object(manager, "_memory_backed", return_value=True)):
+                       patch.object(manager, "_filesystem", return_value="ext2/ext3")):
             change.start()
             self.addCleanup(change.stop)
 
@@ -121,7 +125,7 @@ class ClaudeManager(unittest.TestCase):
 
     def launch(self, *arguments, terminal=True):
         """Run the launcher in its own process, as the owner's shell would, with a hostile environment."""
-        command = [sys.executable, "-IB", "-c", BOOT, str(FOUNDATION), str(self.binary), str(self.runtime),
+        command = [sys.executable, "-IB", "-c", BOOT, str(FOUNDATION), str(self.binary), str(self.home),
                    str(self.reports), *arguments]
         env = dict(os.environ, TERM="xterm-256color", **POLLUTED)
         if not terminal:
@@ -160,7 +164,7 @@ class ClaudeManager(unittest.TestCase):
             time.sleep(0.05)
         self.fail("The expected state did not appear in time")
 
-    def test_owner_terminal_gets_a_private_memory_profile_and_a_clean_environment(self):
+    def test_owner_terminal_gets_a_private_persistent_profile_and_a_clean_environment(self):
         code, output = self.launch()
         self.assertEqual(code, 0, output)
         seen = self.seen()
@@ -186,8 +190,8 @@ class ClaudeManager(unittest.TestCase):
         record = self.profile / "thread.json"
         self.assertEqual(stat.S_IMODE(record.lstat().st_mode), 0o600)
         self.assertNotEqual(manager.NAME[:13], "nexus-claude.")
-        self.assertIn(b"memory only", output)
-        self.assertIn(b"sign in again", output)
+        self.assertIn(b"Nexus never reads it", output)
+        self.assertNotIn(b"memory only", output)
 
     def test_thread_resumes_after_restart_and_renewal_keeps_the_earlier_transcript(self):
         self.assertEqual(self.launch()[0], 0)
@@ -229,7 +233,7 @@ class ClaudeManager(unittest.TestCase):
 
     def test_resume_existing_conversation_only_after_verified_scope(self):
         import claude_manager_scope as bridge
-        with patch.object(manager, 'RUNTIME_ROOT', self.runtime), patch.object(manager,'_memory_backed',return_value=True):
+        if True:
             profile = manager.Profile().prepare()
             scope=(8,str(uuid.uuid4()),1,str(uuid.uuid4()))
             first,env=manager._launch_args(profile,scope,None,False)
@@ -242,7 +246,7 @@ class ClaudeManager(unittest.TestCase):
             transcripts=profile.config/'projects'/'synthetic'
             transcripts.mkdir(parents=True)
             (transcripts/(session+'.jsonl')).touch()
-            # A new launcher instance sees the same vendor work and memory-backed state.
+            # A new launcher instance sees the same vendor work and persistent state.
             reopened,_=manager._launch_args(manager.Profile().prepare(),scope,None,False)
             self.assertEqual(reopened[1:3],['--resume',session])
             self.assertEqual(manager._launch_args(manager.Profile().prepare(),None,None,False),([str(manager.claude_native.BINARY)],{}))
@@ -256,9 +260,12 @@ class ClaudeManager(unittest.TestCase):
         offer=(str(uuid.uuid4()),8,1,7,'Skúšobný projekt')
         scope=(8,offer[0],1,str(uuid.uuid4()))
         pin='a'*64
+        profile=manager.Profile().prepare()
         with patch.object(bridge,'nominated_project',return_value=offer), patch.object(bridge,'accept_nomination',return_value=True) as accept:
             with patch.object(manager,'_sign_in',return_value=(pin,None)), patch.object(bridge,'read_scope',side_effect=[None,scope]), patch('builtins.input',return_value='A'):
-                self.assertEqual(manager._authorized_scope(object()),scope)
+                self.assertEqual(manager._authorized_scope(profile),scope)
+            # Accepting in this terminal is the owner's confirmation for this boot, account and generation.
+            self.assertEqual(manager.binding(profile,pin,offer[0]),'verified')
             accept.assert_called_once_with(offer,pin)
             accept.reset_mock()
             with patch.object(bridge,'read_scope',return_value=None), patch('builtins.input',return_value=''), patch.object(manager,'_sign_in',return_value=(pin,None)):
@@ -284,7 +291,7 @@ class ClaudeManager(unittest.TestCase):
 
     def test_owner_measurement_keeps_the_marks_apart_and_carries_no_account_data(self):
         nothing = {"application": True, "login_state": "idle", "login_expires_at": None,
-                   "automatic_calls": False, "profile": "memory", "thread": {"exists": False}}
+                   "automatic_calls": False, "profile": "persistent", "thread": {"exists": False}}
         self.assertEqual(manager.measure(), nothing)
         self.assertFalse((self.app / "status-call.json").exists())
         self.assertFalse(self.profile.exists())
@@ -335,31 +342,38 @@ class ClaudeManager(unittest.TestCase):
             self.fail("A process started by the application survived the time limit")
 
     def test_unsafe_profile_locations_are_refused(self):
+        self.assertEqual(self.launch()[0], 0)
         elsewhere = Path(self.temp.name) / "elsewhere"
         elsewhere.mkdir(mode=0o700)
+        (self.app / "launch.json").unlink()
+        moved = Path(self.temp.name) / "moved"
+        self.profile.rename(moved)
         self.profile.symlink_to(elsewhere)
         code, output = self.launch()
         self.assertEqual(code, 1, output)
         self.assertIn(b"unexpected owner, type or mode", output)
         self.assertEqual(manager.measure()["login_state"], "idle")
         self.profile.unlink()
-        self.profile.mkdir()
+        moved.rename(self.profile)
         self.profile.chmod(0o750)
         self.assertEqual(self.launch()[0], 1)
         self.profile.chmod(0o700)
         self.user.chmod(0o750)
         code, output = self.launch()
         self.assertEqual(code, 1, output)
-        self.assertIn(b"memory-backed user runtime directory", output)
+        self.assertIn(b"unexpected owner, type or mode", output)
         self.user.chmod(0o700)
-        with patch.object(manager, "_memory_backed", return_value=False):
+        self.home.chmod(0o775)
+        self.assertEqual(self.launch()[0], 1)
+        self.home.chmod(0o755)
+        with patch.object(manager, "_filesystem", return_value="tmpfs"):
             with self.assertRaises(manager.ProfileError):
                 manager.Profile().prepare()
         self.assertFalse((self.app / "launch.json").exists())
         self.assertEqual(list(elsewhere.iterdir()), [])
         if Path("/usr/bin/stat").exists() and Path("/dev/shm").is_dir():
-            self.assertTrue(MEMORY_CHECK(Path("/dev/shm")))
-            self.assertFalse(MEMORY_CHECK(Path("/proc")))
+            self.assertEqual(FILESYSTEM(Path("/dev/shm")), "tmpfs")
+            self.assertEqual(FILESYSTEM(Path("/proc")), "proc")
 
     def test_terminal_and_account_guards(self):
         code, output = self.launch(terminal=False)
@@ -450,8 +464,9 @@ class ClaudeManager(unittest.TestCase):
     def test_cancelled_sign_in_returns_to_the_same_place_and_nothing_else_changes(self):
         step = manager.begin()
         self.assertEqual(step, {"flow": "official_terminal", "command": "bash /opt/redimo-nexus/current/claude-manager.sh",
-                                "profile": "memory"})
-        self.assertEqual(list(self.reports.iterdir()) + list(self.user.iterdir()), [])
+                                "profile": "persistent"})
+        self.assertEqual(list(self.reports.iterdir()), [])
+        self.assertFalse(self.user.exists())
         before = manager.status(self.uid)
         self.assertEqual((before["login_state"], before["session_running"], before["reported_at"]), ("idle", False, None))
         # The owner opens the official application and leaves its prompt with Ctrl+C.

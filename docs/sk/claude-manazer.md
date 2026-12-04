@@ -26,10 +26,14 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
 - Spustí `/opt/redimo-nexus-claude/claude`, len keď ju vydanie overilo.
 - Spúšťa ju ako prihlásený používateľ Ubuntu v popredí toho istého terminálu. Roota odmietne
   a nikdy nebeží pod účtom webovej služby `nexus-console`.
-- Používa profil `/run/user/<uid>/nexus-claude-manager` s priečinkami `config/`
-  (`CLAUDE_CONFIG_DIR`), `work/` (prázdny pracovný priečinok) a `tmp/`, všetky s právami `0700`.
-  Odmietne symbolický odkaz, cudzieho vlastníka, širšie práva aj priestor, ktorý nie je
-  súkromný `tmpfs`.
+- Používa trvalý profil `<domov>/.local/state/redimo-nexus/nexus-claude-manager` s priečinkami
+  `config/` (`CLAUDE_CONFIG_DIR`), `work/` (prázdny pracovný priečinok) a `tmp/`, všetky
+  s právami `0700`. `<domov>` je domovský priečinok z databázy účtov (`pwd`, `getent passwd`),
+  nikdy `HOME` ani `XDG_*`. Odmietne roota, symbolický odkaz na ktorejkoľvek úrovni od `<domov>`
+  po profil, cudzieho vlastníka, zápis pre skupinu alebo ostatných na `<domov>`, `.local`
+  a `.local/state`, akékoľvek práva skupiny alebo ostatných od `redimo-nexus` nižšie a iný
+  súborový systém než trvalý lokálny disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`,
+  sieťové, FUSE aj overlay odmietne).
 - Prostredie procesu zostaví od nuly: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`, `LANG`,
   `TERM` a `DISABLE_UPDATES=1`. Do aplikácie sa z volajúceho shellu nedostane kľúč API, token,
   voľba cloudového poskytovateľa ani adresa služby. Jediným poverením je teda jej vlastné
@@ -37,9 +41,9 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
 - Drží jeden rozhovor a jeden proces: pri prvom spustení odovzdá `--session-id`, pri ďalších
   `--resume`. Druhý spúšťač nad tým istým profilom odmietne.
 
-Profil je oddelený od webovej služby, od jednorazového profilu `claude-personal.sh`
-(`/run/user/<uid>/nexus-claude.XXXXXXXX`, po skončení sa maže) aj od domovských priečinkov
-ostatných manažérov.
+Profil je oddelený od webovej služby, od profilu `claude-personal.sh`
+(`<domov>/.local/state/redimo-nexus/claude-personal`, rovnaké kontroly, po skončení ostáva,
+vyprázdni sa len `tmp/`) aj od domovských priečinkov ostatných manažérov.
 
 Nečíta, nekopíruje ani nepresúva súbor s prihlásením aplikácie a nečíta výstup prihlásenia ani
 kód. Nepoužíva tlačový režim (`print`), režim `bare` ani obchádzanie povolení.
@@ -67,7 +71,7 @@ a vlastník je na tom istom kroku ako predtým.
 
 | Funkcia | Použitie |
 |---|---|
-| `begin()` | vráti `{'flow': 'official_terminal', 'command': 'bash /opt/redimo-nexus/current/claude-manager.sh', 'profile': 'memory'}`; bez `url` a `code`; nič nespúšťa a neukladá |
+| `begin()` | vráti `{'flow': 'official_terminal', 'command': 'bash /opt/redimo-nexus/current/claude-manager.sh', 'profile': 'persistent'}`; bez `url` a `code`; nič nespúšťa a neukladá |
 | `status(uid)` | značky pre uid vlastníka v Ubuntu, prečítané z hlásenia |
 | `read_report(uid)` | overené hlásenie s poľami `age_seconds` a `fresh`, alebo `None` |
 
@@ -112,13 +116,22 @@ spúšťač aplikáciu otvorí a jednou vetou povie, že Nexus stav prihlásenia
 ## Uloženie prihlásenia a reštart
 
 Na Ubuntu aplikácia ukladá prihlásenie do obyčajného súboru s právami `0600`
-v `CLAUDE_CONFIG_DIR`. Uloženie do systémového trezora kľúčov na Linuxe nemá. Profil je preto
-len v pamäti:
+v `CLAUDE_CONFIG_DIR`. Uloženie do systémového trezora kľúčov na Linuxe nemá. Podľa rozhodnutia
+er 121 si ho oficiálna aplikácia uloží do súkromného trvalého profilu vlastníka:
 
-- zatvorenie aplikácie alebo terminálu prihlásenie ani rozhovor nezruší;
-- po reštarte počítača alebo po skončení poslednej relácie používateľa v Ubuntu (ak pre neho
-  nie je zapnuté zotrvanie, `linger`) profil zanikne. Spusti spúšťač, prihlás sa znova cez
-  `/login` a začne sa nový rozhovor. Aj hlásenie je len v pamäti.
+- zatvorenie aplikácie, terminálu ani reštart počítača prihlásenie ani rozhovor nezrušia.
+  Vlastník sa znova neprihlasuje;
+- Nexus priečinok `config/` len vytvorí, overí jeho vlastníka a práva a odovzdá ho
+  v `CLAUDE_CONFIG_DIR`. Nič v ňom neotvára, nevypisuje, nehashuje, nekopíruje, nezálohuje,
+  nepresúva ani nemaže;
+- zálohy počítača sú len šifrované a mesačný súpis obsahuje len metadáta (oboje mimo tohto
+  kódu). Kľúče API sa takto nikdy neukladajú (pravidlo 52);
+- po novom štarte počítača (iné `/proc/sys/kernel/random/boot_id`) je väzba manažéra
+  `unverified` a sama sa neobnoví. Spúšťač požiada vlastníka o potvrdenie toho istého účtu
+  a tej istej generácie (`YES` alebo `claude-manager.sh confirm-account GENERÁCIA`). Iná
+  generácia alebo iný účet tiež vyžaduje potvrdenie vlastníkom. Potvrdenie je v `binding.json`
+  (práva `0600`) so štartom, generáciou a odtlačkom pinu účtu. Hlásenie v `/run/redimo-nexus`
+  ostáva len v pamäti.
 
 ## Vlákno
 

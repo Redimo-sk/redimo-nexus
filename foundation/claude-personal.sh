@@ -13,15 +13,38 @@ package=$(cd -- "$(dirname -- "$0")" && pwd -P)
 sys.path.insert(0,sys.argv[1])
 import claude_native
 sys.exit(0 if claude_native.installed() else "The verified Claude Code installation is unavailable.")' "$package"
-runtime=/run/user/$EUID
-if [[ ! -d $runtime || -L $runtime || $(stat -c '%u:%a' -- "$runtime") != "$EUID:700" ||
-      $(stat -f -c %T -- "$runtime") != tmpfs ]]; then
-    echo 'A private, memory-backed user runtime directory is required. Sign in to Ubuntu with your own account.' >&2
+refuse() {
+    echo "$1" >&2
     exit 1
-fi
-personal=$(mktemp -d -- "$runtime/nexus-claude.XXXXXXXX")
-trap 'rm -rf -- "$personal"' EXIT
-mkdir "$personal/work" "$personal/config" "$personal/tmp"
+}
+# The home directory comes from the account database, never from environment variables.
+home=$(getent passwd "$EUID" | cut -d: -f6)
+[[ $home == /* ]] || refuse 'The home directory of this Ubuntu account is unavailable.'
+durable() {
+    case $(stat -f -c %T -- "$1") in
+        ext2/ext3|xfs|btrfs|zfs) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+# A real directory of this account (never a link) without the given permission bits.
+owned() {
+    local info
+    [[ -d $1 && ! -L $1 ]] || return 1
+    info=$(stat -c '%u:%a' -- "$1") || return 1
+    [[ ${info%%:*} == "$EUID" ]] && (( (8#${info#*:} & $2) == 0 ))
+}
+durable "$home" || refuse 'The home directory of this Ubuntu account must be on a persistent local disk.'
+personal=$home/.local/state/redimo-nexus/claude-personal
+for part in "$home:022" "$home/.local:022" "$home/.local/state:022" "$home/.local/state/redimo-nexus:077" \
+        "$personal:077" "$personal/config:077" "$personal/work:077" "$personal/tmp:077"; do
+    folder=${part%:*}
+    [[ $folder == "$home" || -e $folder || -L $folder ]] || mkdir -m 700 -- "$folder"
+    owned "$folder" "8#${part##*:}" || refuse 'The personal Claude profile has an unexpected owner, type or mode.'
+done
+durable "$personal" || refuse 'The home directory of this Ubuntu account must be on a persistent local disk.'
+# The application keeps its own sign-in in config/. It stays for the next start; this script never
+# reads, copies or removes it. Only the temporary files are cleared at the end.
+trap 'find "$personal/tmp" -mindepth 1 -delete' EXIT
 cd "$personal/work"
 # The unmodified app owns its interactive terminal, sign-in choices and credentials.
 # A fresh process environment prevents accidental use of the caller's API/cloud billing.
