@@ -156,7 +156,9 @@ async function test(){
       for(const width of [390,1440]){
         await tab.setViewportSize({width,height:800});
         const action=name=>tab.getByRole('button',{name,exact:true});
-        await action('Organizácia').click();
+        const organization=()=>tab.evaluate(()=>{location.hash='#/nexus/organizacia/organizacia';});
+        const showContext=async()=>{const c=tab.locator('.nx-box-switch button[data-nx-box="context"]');if(await c.isVisible())await c.click();};
+        await organization();await showContext();
         for(const label of ['Fixture main','Fixture child','Fixture project']){
           const summary=tab.locator('#content summary').filter({hasText:label});
           await summary.focus();await summary.press('Enter');
@@ -166,7 +168,7 @@ async function test(){
         assert(await tab.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         await action('Otvoriť projektový rozhovor').click();
         await tab.getByRole('heading',{name:'Fixture chat',exact:true}).waitFor();
-        await action('Organizácia').click();
+        await organization();await showContext();
         await action('Prejsť na rozhovor').click();
         await tab.locator('#first-setup').waitFor();
       }
@@ -174,7 +176,7 @@ async function test(){
       return;
     }
     if(process.env.NEXUS_OVERVIEW_UI==='1'){
-      await tab.getByRole('button',{name:'Prehľad ekosystému',exact:true}).click();
+      await tab.evaluate(()=>{location.hash='#/nexus/prehlad';});
       const scope=tab.locator('#content');
       await scope.getByRole('heading',{name:'Kontrola podkladov indexu'}).waitFor();
       const search=scope.getByRole('searchbox');
@@ -192,7 +194,7 @@ async function test(){
       return;
     }
     if(process.env.NEXUS_CALENDAR_UI==='1'){
-      await tab.getByRole('button',{name:'Agenti',exact:true}).click();
+      await tab.evaluate(()=>{location.hash='#/nexus/organizacia/agenti';});
       const worker=tab.locator('#content article').filter({has:tab.getByRole('heading',{name:'Fixture worker'})});
       await worker.getByRole('button',{name:'Predplatné agenta'}).click();
       const card=tab.locator('#content article').filter({has:tab.getByRole('heading',{name:'Fixture plan'})});

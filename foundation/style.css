@@ -174,7 +174,7 @@ html[data-theme=hc] .nexus-console :is(.node-state,#content h1,button) {color:wh
   .nexus-console {--rd-footer-height:64px;}
   .nexus-console header .rd-header__inner {padding-inline:12px;}
   .nexus-console footer .rd-footer__inner {display:grid;align-content:center;justify-content:center;gap:1px;padding:2px 6px;}
-  .nexus-console footer .rd-footer__nav-list {display:flex;}
+  .nexus-console footer .rd-footer__nav-list {display:flex;flex-wrap:wrap;justify-content:center;gap:0 1.1rem;}
   .nexus-console footer .rd-footer__copy {flex-wrap:wrap;justify-content:center;text-align:center;}
   .nexus-console #content > section:has(select[name=mode]) > div:last-of-type {grid-row:auto;}
 }
@@ -295,9 +295,6 @@ body:is(.nx-guide,[data-risk-pending]) main {
   display:block;
   padding:0;
 }
-.nx-guide-nav { display:flex; align-items:center; gap:1.3rem; margin-inline-start:clamp(.65rem,3vw,3rem); }
-.nx-guide-nav a { color:inherit; font-size:.86rem; font-weight:600; text-decoration:none; }
-.nx-guide-nav a:is(:hover,:focus-visible) { text-decoration:underline; }
 .nexus-console main .nx-reading {
   --nx-lead-inset:max(clamp(1rem,9vw,13rem), calc((100vw - 83rem) / 2));
   position:relative;
@@ -346,7 +343,6 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
   }
   .nx-reading .nx-intro-actions {background:none}
 }
-@media(max-width:40rem){ .nx-guide-nav{display:none} }
 @media(prefers-reduced-motion:reduce),(forced-colors:active){
   body:is(.nx-guide,[data-risk-pending]) main > redimo-optics {opacity:.15}
 }
@@ -373,11 +369,13 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
 
 /* A1 layout: content, header and footer start at the window edge with a minimal inset.
    The workspace is three boxes (menu, context, conversation) that scroll on their own;
-   the page itself does not scroll. The second menu level (A2) goes between the header
-   and the boxes: place it before main inside .nx-scroll and set --nx-level2-h to its height. */
+   the page itself does not scroll. The second menu level (nexus-menu.css) is the band
+   before main inside .nx-scroll; app.js sets --nx-level2-h to its measured height. */
+/* --nx-level2-h has its default on the root, the element app.js writes the measured height to, so
+   the measured value is the one main inherits. */
+:root { --nx-level2-h: 0px; }
 body.nexus-console {
   --nx-edge: 8px;
-  --nx-level2-h: 0px;
   --nx-rail-room: 48px;
   --nx-box-gap: 8px;
   --nx-tip-w: 5.25rem;
@@ -390,35 +388,23 @@ html body.nexus-console header.rd-header .rd-header__inner,
 html body.nexus-console footer.rd-footer .rd-footer__inner {
   max-inline-size: none; width: 100%; margin-inline: 0; padding-inline: var(--nx-edge);
 }
-html body.nexus-console header.rd-header .nx-guide-nav { margin-inline-start: clamp(.5rem, 2vw, 2rem); }
 .nexus-console #status:not(:empty) { padding-inline: var(--nx-edge); }
 
 /* Sign out: the last header control. Its name stays in aria-label and title; the
-   visible label appears on hover and keyboard focus (WCAG 1.4.13): it sits next to the
-   button, not inside it, so pointing at it keeps it open without activating sign out;
-   a bridge covers the gap between icon and label; Escape dismisses it (app.js). */
+   visible label is an icon name of the shared mechanism (nexus-menu.css and .js, WCAG
+   1.4.13). It sits next to the button, not inside it, so pointing at it keeps it open
+   without activating sign out. */
 .nexus-console .rd-header__toolbar-item--logout { display: flex; position: relative; }
 #nx-logout { position: relative; overflow: visible; }
 #nx-logout svg { width: 1.12rem; height: 1.12rem; }
 #nx-logout:disabled { cursor: progress; opacity: .7; }
 .nx-logout-tip {
-  position: absolute; inset-block-start: calc(100% + 6px); inset-inline-end: 0; z-index: 70;
+  position: absolute; inset-inline-end: 0; z-index: 70;
   box-sizing: border-box; min-inline-size: var(--nx-tip-w); text-align: center;
-  padding: 4px 6px; border: 1px solid var(--edge); border-radius: 6px;
-  background: var(--sheet); color: var(--ink); font-size: .8rem; font-weight: 600; line-height: 1.4;
-  white-space: nowrap; pointer-events: none; opacity: 0;
+  border: 1px solid var(--edge); background: var(--sheet); color: var(--ink);
 }
-.nx-logout-tip::before {
-  content: ""; position: absolute; inset-inline: -1px; inset-block-end: 100%; block-size: 8px;
-}
-.rd-header__toolbar-item--logout:is(:hover, :has(> #nx-logout:focus-visible)):not([data-tip-dismissed]) > .nx-logout-tip {
-  opacity: 1; pointer-events: auto;
-}
-/* A dismissed label and its bridge take no pointer input; app.js ends the dismissal by pointer position. */
-.rd-header__toolbar-item--logout[data-tip-dismissed] > .nx-logout-tip,
-.rd-header__toolbar-item--logout[data-tip-dismissed] > .nx-logout-tip::before { pointer-events: none; }
+/* Showing, the pointer bridge, Escape and the place under the header: the shared icon names (nexus-menu.css). */
 #nx-logout[hidden] + .nx-logout-tip, body[data-risk-pending] .nx-logout-tip { display: none; }
-@media (prefers-reduced-motion: no-preference) { .nx-logout-tip { transition: opacity .15s ease; } }
 @media (forced-colors: active) {
   #nx-logout { color: ButtonText; border: 1px solid ButtonText; }
   .nx-logout-tip { background: Canvas; color: CanvasText; border-color: CanvasText; }

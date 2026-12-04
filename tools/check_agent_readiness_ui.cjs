@@ -31,8 +31,8 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
         function verifyRisk(){return openWorkspace()} function lockScreen(e){throw Error(e)}
         function showSetupFlow(){return {reload(){}}}
         function composeChat(form){const input=document.createElement('textarea');input.id='draft';form.append(input);return {updateMembers(){}}}
-        </script><script src="/first-chat.js"></script><script src="/app.js"></script></body></html>`});
-        if(['/app.js','/first-chat.js','/style.css','/first-chat.css','/agent-readiness.js'].includes(path))
+        </script><script src="/first-chat.js"></script><script src="/nexus-menu.js"></script><script src="/app.js"></script></body></html>`});
+        if(['/app.js','/first-chat.js','/nexus-menu.js','/style.css','/first-chat.css','/agent-readiness.js'].includes(path))
           return r.fulfill({contentType:path.endsWith('css')?'text/css':'text/javascript',body:readFileSync(resolve(src,path.slice(1)))});
         if(path==='/state')return r.fulfill({json:state});
         if(path==='/goal')return r.fulfill({json:{tasks:[]}});
@@ -67,7 +67,7 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
       assert.ok(fits,'card overflows at '+width);
       await disclosure.click();
       assert.equal(await draft.inputValue(),'synthetic draft');
-      await page.getByRole('button',{name:'Agenti',exact:true}).click();
+      await page.evaluate(()=>{location.hash='#/nexus/organizacia/agenti';});
       await page.getByRole('heading',{name:'Agenti',exact:true}).waitFor();
       await page.getByText('Agent <sample>').waitFor();
       failure=503;
