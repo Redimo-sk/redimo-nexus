@@ -235,7 +235,7 @@ def make_servers(handler, config, cert, key):
 
         def verify_request(self, request, client_address):
             peer = ipaddress.IPv4Address(client_address[0])
-            return peer in clients if self.vpn_peer is None else peer == self.vpn_peer
+            return peer in clients if self.vpn_peer is None else peer in self.vpn_peer
 
         def process_request(self, request, client_address):
             if not self.capacity.acquire(blocking=False):
@@ -315,7 +315,7 @@ def make_servers(handler, config, cert, key):
         if peer is None:
             return servers
         try:
-            # The VPN terminal socket accepts only the VPN peer on its device.
+            # The VPN terminal socket accepts only the authorized VPN clients on its device.
             return servers + [bind(peer, reuse=True, role="terminal")]
         except (OSError, ValueError):
             # The VPN console stays available without a terminal; the LAN keeps its own.
