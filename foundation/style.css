@@ -452,22 +452,24 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
 @media screen and (min-width: 900px) and (max-width: 1150px) {
   body.nx-workspace:not([data-risk-pending]) .first-workspace { grid-template-columns: minmax(13rem, .8fr) minmax(0, 1.6fr); }
 }
-/* The left box folds to a strip of icons (B1). The grip sits at its right edge; below 900 px the
-   box switcher shows one box at a time, so the grip is hidden there and the fold does not apply. */
-.nx-sidebar-grip { display: none; }
+/* The left box folds to a strip of icons (B1). Its toggle is the terminal's panel toggle (panelToggle,
+   .nx-terminal-icon in first-chat.css), centred on the box's right edge. Below 900 px the box switcher
+   shows one box at a time, so the toggle is hidden there and the fold does not apply. */
+#nx-sidebar-toggle { display: none; }
 @media screen and (min-width: 900px) {
-  html body.nx-workspace:not([data-risk-pending]) main > .sidebar > .nx-sidebar-grip {
-    position: sticky; inset-block-start: 0; z-index: 2; display: grid; place-items: center;
-    inline-size: 2.25rem; block-size: 2.75rem; min-block-size: 0; margin: 0 0 .35rem auto; padding: 0;
-    color: var(--ink); background: var(--face); border: 1px solid var(--edge); border-radius: 8px; box-shadow: none;
+  html body.nexus-console.nx-workspace:not([data-risk-pending]) main > #nx-sidebar-toggle {
+    display: inline-grid; grid-area: 1 / 1; justify-self: end; align-self: center;
+    position: relative; z-index: 3; margin-block: 0; margin-inline: 0 -22px; box-shadow: none;
+    /* The terminal toggle sits outside main; undo main's button rules so both render alike. */
+    min-block-size: var(--rd-tap-target-min, 48px); max-inline-size: none;
+    font-weight: 700; font-stretch: 100%; letter-spacing: normal; line-height: 1;
   }
-  html body.nx-workspace:not([data-risk-pending]) main > .sidebar > .nx-sidebar-grip:hover { border-color: var(--link); }
-  html body.nx-workspace:not([data-risk-pending]) main > .sidebar > .nx-sidebar-grip:focus-visible { outline: 3px solid var(--focus, var(--link)); outline-offset: 2px; }
-  .nx-sidebar-grip svg { inline-size: 20px; block-size: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  [dir=rtl] .nx-sidebar-grip svg { transform: scaleX(-1); }
+  html body.nexus-console.nx-workspace main > .sidebar { grid-column: 1; }
+  html body.nexus-console.nx-workspace main > #content { grid-column: 2; }
+  html body.nexus-console main > #nx-sidebar-toggle:hover { border-color: transparent; box-shadow: none; }
+  html body.nexus-console main > #nx-sidebar-toggle::after { content: none; }
   body.nx-workspace:not([data-risk-pending]) main.nx-folded { grid-template-columns: 4.25rem minmax(0, 1fr); }
   html body.nx-workspace:not([data-risk-pending]) main.nx-folded > .sidebar { padding-inline: .45rem; }
-  html body.nx-workspace:not([data-risk-pending]) main.nx-folded > .sidebar > .nx-sidebar-grip { margin-inline: auto; }
   body.nx-workspace:not([data-risk-pending]) main.nx-folded > .sidebar > label,
   body.nx-workspace:not([data-risk-pending]) main.nx-folded .nx-level3 li > p { display: none; }
   body.nx-workspace:not([data-risk-pending]) main.nx-folded .nx-level3 { gap: .42rem; margin-block-start: .35rem; }
@@ -485,10 +487,6 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
     content: attr(data-nx-initial); content: attr(data-nx-initial) / ""; display: grid; place-items: center; inline-size: 2rem; block-size: 2rem;
     border: 2px solid currentColor; border-radius: 50%; font-size: 1rem; line-height: 1;
   }
-}
-@media (forced-colors: active) {
-  html body.nx-workspace main > .sidebar > .nx-sidebar-grip { color: ButtonText; background: ButtonFace; border: 1px solid ButtonText; }
-  html body.nx-workspace main > .sidebar > .nx-sidebar-grip:focus-visible { outline-color: Highlight; }
 }
 /* Below 900 px one box at a time; the switcher picks menu, context or conversation. */
 @media screen and (max-width: 899.98px) {

@@ -43,7 +43,8 @@ const level2=[['prehlad','Prehľad'],['rozhovory','Rozhovory a úlohy'],['organi
   ['projekty','Projekty'],['schopnosti','Schopnosti'],['limity','Limity a platby'],['pamat','Pamäť a znalosti'],
   ['zasady','Zásady a pravidlá'],['kvalita','Kvalita a súlad'],['bezpecnost','Bezpečnosť'],['prevadzka','Prevádzka']];
 const height=820;
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// A promise that settles within ms, else fails with what.
+const within=(promise,ms,what)=>{let t;return Promise.race([promise,new Promise((_,no)=>{t=setTimeout(()=>no(Error(what+` within ${ms} ms`)),ms);})]).finally(()=>clearTimeout(t));};
 // hooks: pathname -> async (route) => handled (true) or not; a hook can delay or fail one request.
 async function context(browser,width,{hooks={},extra={}}={}){
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',colorScheme:'light',...extra});
@@ -137,7 +138,7 @@ async function historyChecks(browser,failures){
   }finally{await ctx.close();}
 }
 
-// 2. A module that arrives 600 ms late (page.route): success and failure, left or stayed.
+// 2. A module held (page.route) until the page left or stayed: success and failure.
 // Waiting: the page imports the same module itself; the app's own import settles first, then two frames.
 async function lateModules(browser,failures){
   const cases=[
@@ -147,8 +148,8 @@ async function lateModules(browser,failures){
     for(const fail of [false,true])for(const leave of ['stay','link','pushState']){
       const label=`late ${entry} ${fail?'rejected':'loaded'} ${leave}`;
       const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
-      let requested;const asked=new Promise(r=>{requested=r;});
-      const ctx=await context(browser,1440,{hooks:{[module]:async r=>{requested();await sleep(600);
+      let requested,release;const asked=new Promise(r=>{requested=r;}),released=new Promise(r=>{release=r;});
+      const ctx=await context(browser,1440,{hooks:{[module]:async r=>{requested();await released;
         if(fail){await r.fulfill({status:404,contentType:'text/javascript',body:''});return true;}return false;}}});
       try{
         const page=await ctx.newPage();
@@ -156,7 +157,7 @@ async function lateModules(browser,failures){
         await open(page,`#/nexus/${l2}/${from}`);
         const before=(await where(page)).heading;
         await page.locator(`#nav a[data-nx-level3="${entry}"]`).click();
-        await asked;
+        await within(asked,5000,`${label}: ${module} was not requested`);
         if(leave==='link'){
           // A click on another entry: its content is drawn at once.
           const target=away.split('/').pop();
@@ -167,6 +168,8 @@ async function lateModules(browser,failures){
           await page.evaluate(h=>history.pushState(null,'',h),away);
         }
         const after=(await where(page)).heading;
+        const answered=within(page.waitForResponse(r=>new URL(r.url()).pathname===module,{timeout:5000}),5000,`${label}: the held ${module} was not delivered`);
+        release();await answered;
         await page.evaluate(m=>import(m).catch(()=>{}),module);
         await frames(page);await frames(page);
         const s=await where(page);
@@ -179,14 +182,52 @@ async function lateModules(browser,failures){
           check(s.hash===away,`address ${s.hash}`);
         }
         check(!errors.length,'page errors: '+errors.join(' | '));
-      }finally{await ctx.close();}
+      }finally{release();await ctx.close();}
     }
+}
+
+// 2b. R7 k2: the project import's refresh (its "Otvoriť aktualizované projekty" button) asks /state; the
+// answer is held while the user opens Prehľad. Once it arrives, Prehľad stays: no Projekty content is drawn.
+async function importRefresh(browser,failures){
+  const check=(ok,what)=>{if(!ok)failures.push('import refresh: '+what);};
+  let hold=null,asked,release;
+  const requested=new Promise(r=>{asked=r;}),released=new Promise(r=>{release=r;});
+  const ctx=await context(browser,1440,{hooks:{'/state':async r=>{
+    if(!hold)return false;
+    asked();await released;await r.fulfill({json:data['/state']});return true;}}});
+  try{
+    const page=await ctx.newPage();
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await open(page,'#/nexus/projekty');
+    const show=page.locator('#content details button',{hasText:'Otvoriť aktualizované projekty'});
+    await show.waitFor({state:'attached',timeout:5000});
+    check((await where(page)).heading==='Projekty','Projekty did not open');
+    await page.locator('#content details summary',{hasText:'Importovať strom projektov'}).click();
+    await show.evaluate(b=>{b.hidden=false;});
+    hold=true;
+    await show.click();
+    await within(requested,5000,'import refresh: /state was not requested');
+    await page.locator('#nx-level2 a[data-nx-level2="prehlad"]').click();
+    await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content h1')?.textContent.trim()==='Prehľad',null,{timeout:5000})
+      .catch(()=>{throw Error('import refresh: Prehľad did not open while /state was held');});
+    const answered=page.waitForResponse(r=>new URL(r.url()).pathname==='/state',{timeout:5000})
+      .catch(()=>{throw Error('import refresh: the held /state answer was not delivered within 5 s');});
+    release();await answered;
+    await frames(page);await frames(page);
+    const s=await where(page);
+    const projects=await page.evaluate(()=>Boolean(document.querySelector('#content details summary')?.textContent.includes('Importovať strom projektov')));
+    check(s.heading==='Prehľad' && s.hash==='#/nexus/prehlad',`after the held /state: ${JSON.stringify(s)}`);
+    check(!projects,'Projekty content (import) drawn over Prehľad');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{release();await ctx.close();}
 }
 
 // 3. Start: /state is held; meanwhile the address changes and Back and Forward run. The address open
 // once /state arrives is opened and kept; an access ticket is gone from the address and from history.
 async function startChecks(browser,failures){
-  for(const [name,first] of [['menu address','#/nexus/projekty'],['ticket','#ticket='+'A'.repeat(43)]]){
+  const ticket='A'.repeat(43);
+  // expected: the exact fragment while /state is held (the ticket is already gone, nothing else is added).
+  for(const [name,first,expected] of [['menu address','#/nexus/projekty','#/nexus/projekty'],['ticket','#ticket='+ticket,'']]){
     const check=(ok,what)=>{if(!ok)failures.push(`start ${name}: ${what}`);};
     let release,held=false;const gate=new Promise(r=>{release=r;});
     let asked;const waiting=new Promise(r=>{asked=r;});
@@ -199,8 +240,10 @@ async function startChecks(browser,failures){
       await page.goto(origin+'/'+first);
       await waiting;
       const loaded=await page.evaluate(()=>location.href);
-      check(!/ticket/.test(loaded),`ticket still in the address while waiting: ${loaded}`);
+      const leak=u=>/ticket/.test(u) || u.includes(ticket);
+      check(!leak(loaded),`ticket still in the address while waiting: ${loaded}`);
       const startHash=await page.evaluate(()=>location.hash);
+      check(startHash===expected,`fragment while /state is held: "${startHash}", expected "${expected}"`);
       await page.evaluate(()=>{location.hash='#/nexus/limity';});
       await waitHash(page,'#/nexus/limity');
       await page.goBack();await waitHash(page,startHash);
@@ -209,13 +252,17 @@ async function startChecks(browser,failures){
       await settled(page);
       const s=await where(page);
       check(s.hash.startsWith('#/nexus/limity') && s.level2==='limity',`newer address replaced: ${JSON.stringify(s)}`);
-      check(!/ticket/.test(await page.evaluate(()=>location.href)),'ticket in the address after start');
+      check(!leak(await page.evaluate(()=>location.href)),'ticket in the address after start');
       // History: Back reaches the entry of the first load, which holds no ticket either.
       await page.goBack();await waitHash(page,startHash);
       const back=await page.evaluate(()=>location.href);
-      check(!/ticket/.test(back),`ticket in history: ${back}`);
+      check(!leak(back),`ticket in history (Back): ${back}`);
+      await page.goForward();
+      await page.waitForFunction(()=>location.hash.startsWith('#/nexus/limity'),null,{timeout:5000}).catch(()=>check(false,'Forward does not return to Limity a platby'));
+      const forward=await page.evaluate(()=>location.href);
+      check(!leak(forward),`ticket in history (Forward): ${forward}`);
       // The first entry is the load itself; no later address holds the ticket.
-      check(!urls.slice(1).some(u=>/ticket/.test(u)),`ticket in a navigated address: ${urls.slice(1).filter(u=>/ticket/.test(u))}`);
+      check(!urls.slice(1).some(leak),`ticket in a navigated address: ${urls.slice(1).filter(leak)}`);
       check(!errors.length,'page errors: '+errors.join(' | '));
     }finally{release();await ctx.close();}
   }
@@ -363,10 +410,11 @@ async function narrowChecks(browser,failures){
   try{
     await historyChecks(browser,failures);console.log('checked history');
     await lateModules(browser,failures);console.log('checked late modules');
+    await importRefresh(browser,failures);console.log('checked import refresh with held /state');
     await startChecks(browser,failures);console.log('checked start');
     await forcedChecks(browser,failures);console.log('checked forced colours');
     await narrowChecks(browser,failures);console.log('checked band at 320/390 px');
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} route checks`);process.exitCode=1;}
-  else console.log(`PASS A2 router: history, late modules (12 cases), start with held /state, level 1 aria-current, forced colours 1440/390, band of the 12 A2d items wrapping at 320/390 px and on resize; screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 router: history, late modules (12 cases), import refresh with held /state, start with held /state, level 1 aria-current, forced colours 1440/390, band of the 12 A2d items wrapping at 320/390 px and on resize; screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

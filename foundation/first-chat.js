@@ -369,18 +369,26 @@ function endOwnerTerminal(){
   ownerTerminal?.dispose();
   ownerTerminal=null;
 }
+// The round lens button (44 px). The terminal toolbar uses it for its icons.
+function lensIcon(parent,glyph,label,fn){
+  const b=button(parent,'',fn);
+  b.className='nx-terminal-icon';b.setAttribute('aria-label',label);b.title=label;
+  add(b,'span',glyph).setAttribute('aria-hidden','true');
+  return b;
+}
+// The one control that folds and unfolds a panel from its edge: the terminal and the left box.
+// It starts folded; its owner keeps aria-expanded and the label current.
+function panelToggle(parent,label,controls,fn){
+  const b=lensIcon(parent,'❯',label,fn);
+  b.setAttribute('aria-expanded','false');
+  b.setAttribute('aria-controls',controls);
+  return b;
+}
 function createOwnerTerminal(session){
   const host=document.body;
-  function icon(parent,glyph,label,fn){
-    const b=button(parent,'',fn);
-    b.className='nx-terminal-icon';b.setAttribute('aria-label',label);b.title=label;
-    add(b,'span',glyph).setAttribute('aria-hidden','true');
-    return b;
-  }
-  const trigger=icon(host,'❯','Terminál Ubuntu',()=>panel.hidden?open(trigger):hide(true));
+  const icon=lensIcon;
+  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):hide(true));
   trigger.classList.add('nx-terminal-tab');
-  trigger.setAttribute('aria-expanded','false');
-  trigger.setAttribute('aria-controls','nx-terminal');
   const panel=add(host,'div');
   panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;
   panel.setAttribute('role','region');panel.setAttribute('aria-label','Terminál Ubuntu');
