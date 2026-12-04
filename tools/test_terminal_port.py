@@ -612,43 +612,6 @@ class TerminalPort(unittest.TestCase):
         self.assertEqual(self.logins(), [])
         self.assertEqual(self.login(window, cookies)[0], 403, "no name to bind: the form login is refused too")
 
-
-PEER = "100.64.0.7"     # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
-PEER2 = "100.64.0.8"    # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
-STRANGER = "100.64.0.9"  # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
-TWO = {"interface": "nxtest", "clients": [PEER + "/32", PEER2 + "/32"]}
-OLD = {"interface": "nxtest", "client": PEER + "/32"}
-
-
-def refused(port, source):
-    """The listener drops the connection before TLS: no HTTP answer at all."""
-    try:
-        request(port, "GET", "/owner-state", source=source)
-    except (OSError, http.client.HTTPException):
-        return True
-    return False
-
-
-def device_lo(calls, fail_from=None):
-    """Stand-in for lan_vpn_peer.bind_device: a real SO_BINDTODEVICE, but on lo.
-
-    In the namespace all local traffic arrives on lo, so the device-bound VPN
-    socket wins over the LAN socket of the same port, exactly as the WireGuard
-    socket does for its interface on the host."""
-    def bind(sock, ifindex):
-        calls.append(sock)
-        if fail_from is not None and len(calls) >= fail_from:
-            raise PermissionError("synthetic VPN binding failure")
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lo\0")
-    return bind
-
-
-def wireguard_link(argv, **_kw):
-    """Stand-in for `ip -j -d link show dev nxtest`: a native WireGuard link with index 1."""
-    assert argv[:6] == ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev"] and argv[6] == "nxtest", argv
-    return SimpleNamespace(stdout=json.dumps([{"ifindex": 1, "linkinfo": {"info_kind": "wireguard"}}]).encode())
-
-
     # 9) Pokyn 10: the window ticket is bound to the verified Nexus owner session, its device and the
     # client that requested it; short-lived and single-use; void after logout and device revocation.
     def ws_closes(self, window, cookies, revoke):
@@ -714,6 +677,43 @@ def wireguard_link(argv, **_kw):
         late, _ = self.ticket()
         CLOCK[0] += 61
         self.assertEqual(enter(late)[0], 403, "older than 60 s")
+
+
+
+PEER = "100.64.0.7"     # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
+PEER2 = "100.64.0.8"    # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
+STRANGER = "100.64.0.9"  # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
+TWO = {"interface": "nxtest", "clients": [PEER + "/32", PEER2 + "/32"]}
+OLD = {"interface": "nxtest", "client": PEER + "/32"}
+
+
+def refused(port, source):
+    """The listener drops the connection before TLS: no HTTP answer at all."""
+    try:
+        request(port, "GET", "/owner-state", source=source)
+    except (OSError, http.client.HTTPException):
+        return True
+    return False
+
+
+def device_lo(calls, fail_from=None):
+    """Stand-in for lan_vpn_peer.bind_device: a real SO_BINDTODEVICE, but on lo.
+
+    In the namespace all local traffic arrives on lo, so the device-bound VPN
+    socket wins over the LAN socket of the same port, exactly as the WireGuard
+    socket does for its interface on the host."""
+    def bind(sock, ifindex):
+        calls.append(sock)
+        if fail_from is not None and len(calls) >= fail_from:
+            raise PermissionError("synthetic VPN binding failure")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lo\0")
+    return bind
+
+
+def wireguard_link(argv, **_kw):
+    """Stand-in for `ip -j -d link show dev nxtest`: a native WireGuard link with index 1."""
+    assert argv[:6] == ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev"] and argv[6] == "nxtest", argv
+    return SimpleNamespace(stdout=json.dumps([{"ifindex": 1, "linkinfo": {"info_kind": "wireguard"}}]).encode())
 
 
 class NoPasswordStep(unittest.TestCase):
