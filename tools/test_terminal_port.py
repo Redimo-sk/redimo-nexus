@@ -670,7 +670,10 @@ class TerminalPort(unittest.TestCase):
             self.assertEqual(enter(proof)[0], 403, "the failed try voids the ticket")
             proof, window = self.ticket()
             self.assertEqual(enter(proof, body=("proof=" + proof).encode())[0], 403, "ticket without a session proof")
-            self.assertEqual(enter(proof)[0], 403)
+            # A malformed handoff is refused before the ticket is read, so it does not consume it:
+            # only the issuing session can still use it (a well-formed foreign proof voids it, above).
+            self.assertEqual(enter(proof, key=thief)[0], 403, "foreign session proof after a malformed try")
+            self.assertEqual(enter(proof)[0], 403, "voided by the foreign proof")
             proof, window = self.ticket()
             self.assertEqual(enter(proof, key="console-key-not-a-session")[0], 403, "forged session proof")
             self.assertEqual(UPSTREAM, [], "nothing reaches Cockpit")
