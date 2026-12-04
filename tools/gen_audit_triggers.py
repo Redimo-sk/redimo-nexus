@@ -139,7 +139,7 @@ def definer_check(account, when, triggers=None):
     """A compound statement that SIGNALs unless the account (CURRENT_USER() before the change; every DEFINER of the
     audit triggers after it) exists and holds TRIGGER globally, on schema nexus or on every audited table."""
     tables = ", ".join("'%s'" % t for t in AUDITED)
-    holds = ("(EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND Trigger_priv = 'Y')\n"
+    holds = ("(EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND CONVERT(Trigger_priv USING utf8mb4) = 'Y')\n"
              "      OR EXISTS (SELECT 1 FROM mysql.db WHERE User = u AND Host = h AND Db = 'nexus' AND Trigger_priv = 'Y')\n"
              "      OR (SELECT COUNT(DISTINCT LOWER(Table_name)) FROM mysql.tables_priv WHERE User = u AND Host = h AND Db = 'nexus'\n"
              "          AND FIND_IN_SET('Trigger', Table_priv) AND LOWER(Table_name) IN (%s)) = %d)" % (tables, len(AUDITED)))

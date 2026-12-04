@@ -637,7 +637,8 @@ FINGERPRINT_QUERIES = (
                  "SHA2(ACTION_STATEMENT,256) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='{s}' ORDER BY 4, 3, 2, 5"),
     ("views", "SELECT TABLE_NAME, SECURITY_TYPE, DEFINER, SHA2(VIEW_DEFINITION,256) FROM information_schema.VIEWS "
               "WHERE TABLE_SCHEMA='{s}' ORDER BY 1"),
-    ("roles", "SELECT User, Host, is_role FROM mysql.user WHERE is_role='Y' OR User LIKE 'nexus%' ORDER BY 1, 2"),
+    ("roles", "SELECT User, Host, is_role FROM mysql.user WHERE CONVERT(is_role USING utf8mb4)='Y' "
+              "OR User LIKE 'nexus%' ORDER BY 1, 2"),
     ("role_grants", "SELECT User, Host, Role, Admin_option FROM mysql.roles_mapping ORDER BY 1, 2, 3"),
     ("schema_privileges", "SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES "
                           "WHERE TABLE_SCHEMA='{s}' ORDER BY 1, 2"),

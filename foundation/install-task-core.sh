@@ -45,7 +45,7 @@ else
     [[ $home = /* ]] || refuse "The home directory of the task core account must be an absolute path."
 fi
 db() { mariadb --no-defaults --protocol=socket --socket="$socket" --batch --skip-column-names "$@"; }
-[[ $(db -e "SELECT COUNT(*) FROM mysql.user WHERE User='nexus_task_core' AND is_role='Y'") = 1 ]] || {
+[[ $(db -e "SELECT COUNT(*) FROM mysql.user WHERE User='nexus_task_core' AND CONVERT(is_role USING utf8mb4)='Y'") = 1 ]] || {
     echo "Install the task book schema first." >&2; exit 1; }
 count=$(db -e "SELECT COUNT(*) FROM mysql.user WHERE User='$account'")
 if [[ $count = 0 ]]; then

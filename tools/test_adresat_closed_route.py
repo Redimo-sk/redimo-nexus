@@ -401,7 +401,7 @@ def run(work, sock, out):
     ok(val(sock, "SELECT COUNT(*) FROM schema_migration WHERE state='applied'") != "0", "clean installation registered")
     # Path 13 (architect's decision): the clean installation gives nobody the export reporter's rights.
     role = "nexus_manager_export_reporter"
-    exists = val(sock, f"SELECT COUNT(*) FROM mysql.user WHERE User='{role}' AND is_role='Y'")
+    exists = val(sock, f"SELECT COUNT(*) FROM mysql.user WHERE User='{role}' AND CONVERT(is_role USING utf8mb4)='Y'")
     print("REPORTER_ROLE " + json.dumps({"role_object_exists": exists == "1"}), flush=True)
     holders = val(sock, f"SELECT GROUP_CONCAT(CONCAT(User,'@',Host,':',Admin_option)) FROM mysql.roles_mapping WHERE Role='{role}'")
     print("REPORTER_ROLE_HOLDERS " + json.dumps(holders), flush=True)

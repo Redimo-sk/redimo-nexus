@@ -27,7 +27,7 @@ BEGIN NOT ATOMIC
     IF NOT EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_missing';
     END IF;
-    IF NOT (EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND Trigger_priv = 'Y')
+    IF NOT (EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND CONVERT(Trigger_priv USING utf8mb4) = 'Y')
       OR EXISTS (SELECT 1 FROM mysql.db WHERE User = u AND Host = h AND Db = 'nexus' AND Trigger_priv = 'Y')
       OR (SELECT COUNT(DISTINCT LOWER(Table_name)) FROM mysql.tables_priv WHERE User = u AND Host = h AND Db = 'nexus'
           AND FIND_IN_SET('Trigger', Table_priv) AND LOWER(Table_name) IN ('person', 'identity', 'role_assignment', 'project', 'project_member', 'provider', 'provider_rule', 'subscription', 'payment_event', 'seat', 'agent', 'app_client', 'bot', 'device', 'owner_thread', 'owner_message_recipient', 'owner_message_upload', 'attachment_reader_request', 'owner_migration_attempt', 'l0_provider_slot', 'l0_provider_proposal', 'owner_goal_revision', 'owner_setup_decision', 'owner_setup_manager', 'owner_manager_identity', 'readiness_selected', 'readiness_personal_host', 'readiness_personal_slot', 'readiness_personal_seat', 'readiness_l0_grant', 'vector_document_grant', 'risk_owner_install', 'risk_owner_terms', 'risk_owner_decision', 'browser_first_approval', 'browser_owner_device', 'browser_password_setup', 'design_catalog_selection', 'owner_imported_project', 'instance_identity')) = 40) THEN
@@ -2576,7 +2576,7 @@ BEGIN NOT ATOMIC
     IF NOT EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'audit_definer_missing';
     END IF;
-    IF NOT (EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND Trigger_priv = 'Y')
+    IF NOT (EXISTS (SELECT 1 FROM mysql.user WHERE User = u AND Host = h AND CONVERT(Trigger_priv USING utf8mb4) = 'Y')
       OR EXISTS (SELECT 1 FROM mysql.db WHERE User = u AND Host = h AND Db = 'nexus' AND Trigger_priv = 'Y')
       OR (SELECT COUNT(DISTINCT LOWER(Table_name)) FROM mysql.tables_priv WHERE User = u AND Host = h AND Db = 'nexus'
           AND FIND_IN_SET('Trigger', Table_priv) AND LOWER(Table_name) IN ('person', 'identity', 'role_assignment', 'project', 'project_member', 'provider', 'provider_rule', 'subscription', 'payment_event', 'seat', 'agent', 'app_client', 'bot', 'device', 'owner_thread', 'owner_message_recipient', 'owner_message_upload', 'attachment_reader_request', 'owner_migration_attempt', 'l0_provider_slot', 'l0_provider_proposal', 'owner_goal_revision', 'owner_setup_decision', 'owner_setup_manager', 'owner_manager_identity', 'readiness_selected', 'readiness_personal_host', 'readiness_personal_slot', 'readiness_personal_seat', 'readiness_l0_grant', 'vector_document_grant', 'risk_owner_install', 'risk_owner_terms', 'risk_owner_decision', 'browser_first_approval', 'browser_owner_device', 'browser_password_setup', 'design_catalog_selection', 'owner_imported_project', 'instance_identity')) = 40) THEN

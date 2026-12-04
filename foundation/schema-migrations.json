@@ -290,7 +290,7 @@
    "id": "0038",
    "file": "audit-triggers.sql",
    "kind": "expand",
-   "sha256": "ad4e3f1e5d850ef74e595fca0a9c5b2f6e9bb7537a4d1e850eff766ee3b7dd16",
+   "sha256": "c371e31a57765772eb91f684ffa51504c4684d47b255bbddd274e3a6fe4da7ce",
    "rollback": "an older release keeps writing; its writes are audited too and fail only where the trigger re-raises a concurrency or interruption error. Removing: drop the audit_* triggers",
    "rerunnable": true,
    "allow": [
