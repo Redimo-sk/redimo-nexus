@@ -33,6 +33,8 @@ import terminal_access as term
 ADDRESS = "192.168.241.8"  # check-public: allow private-ip (isolated network namespace fixture)
 CLIENTS = "192.168.241.0/24"  # check-public: allow private-ip (isolated network namespace fixture)
 CONSOLE = "https://" + ADDRESS + ":8443"
+TICKETS = {}  # ticket -> session key it was issued to (the console computes the session proof)
+OTHER_LAN = "192.168.241.9"  # check-public: allow private-ip (second LAN client fixture in the namespace)
 TERMINAL = "https://" + ADDRESS + ":8444"
 PAM = "synthetic-pam-session-value"
 UNRELATED = "site-fixture=synthetic-unrelated"
@@ -40,6 +42,11 @@ LOG = io.StringIO()
 UPSTREAM = []          # raw request heads seen by the Cockpit stand-in
 UPSTREAM_TEXT = []     # decoded WebSocket text frames seen by the Cockpit stand-in
 CLOCK = [0.0]          # added to the monotonic clock of the front door
+NO_PASSWORD = [False]  # node step "terminal without the Ubuntu password" (pam_succeed_if for the owner)
+OWNER_NAMES = {1000: "synthetic", 1001: "synthetic-two"}  # Unix uid -> Ubuntu account of the Nexus binding
+UNIQUE_PAM = [False]   # like the real Cockpit: every successful login issues a new session cookie
+VALID_PAM = set()      # cookies issued in UNIQUE_PAM mode
+CONVERSATIONS = {}     # conversation id -> user; password "synthetic-mfa" asks one more PAM question
 real_monotonic = time.monotonic
 
 
@@ -61,11 +68,30 @@ class Cockpit(socketserver.BaseRequestHandler):
         fields = {k.strip().lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:] if ":" in l)}
         path = lines[0].split(" ")[1]
         if path == term.LOGIN:
-            if fields.get("authorization", "").startswith("Basic "):
-                body = b'{"user":"synthetic"}'
-                self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + PAM.encode() +
+            auth = fields.get("authorization", "")
+            try:
+                user, _, password = base64.b64decode(auth[6:], validate=True).decode().partition(":") if auth.startswith("Basic ") else ("", "", None)
+            except ValueError:
+                user, password = "", None
+            conversation = auth.split(" ")[1] if auth.startswith("X-Conversation ") and auth.count(" ") >= 1 else None
+            if password == "synthetic-mfa":
+                ident = "conv" + os.urandom(6).hex()
+                CONVERSATIONS[ident] = user
+                self.request.sendall(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: X-Conversation " + ident.encode() +
+                                     b" UHJvbXB0\r\nContent-Length: 2\r\n\r\n{}")
+                return
+            # Like the real PAM stack: the right password, or no password for the owner with the node step,
+            # or the answer to a pending conversation (Cockpit finds it by its id alone).
+            if (password == "synthetic" or (password == "" and NO_PASSWORD[0] and user in OWNER_NAMES.values())
+                    or (conversation and CONVERSATIONS.pop(conversation, None))):
+                value = PAM
+                if UNIQUE_PAM[0]:
+                    value = "synthetic-pam-" + os.urandom(8).hex()
+                    VALID_PAM.add(value)
+                body = b'{"csrf-token":"synthetic"}'
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nSet-Cookie: " + term.COCKPIT_COOKIE.encode() + b"=" + value.encode() +
                                      b"; Path=/; HttpOnly\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-            elif fields.get("cookie") == term.COCKPIT_COOKIE + "=" + PAM:
+            elif fields.get("cookie") in [term.COCKPIT_COOKIE + "=" + v for v in [PAM, *VALID_PAM]]:
                 self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             else:
                 self.request.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
@@ -187,10 +213,17 @@ NAV = [("Sec-Fetch-Site", "same-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fe
 SAME = [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")]
 
 
-def enter(proof, origin=CONSOLE, fetch=NAV, extra=()):
+def entry_body(proof, key):
+    """The console handoff form: the ticket and the proof of the session (sha256 of its key)."""
+    return ("proof=" + proof + "&session=" + (term.session_proof(term.sha(key), proof) if key else "A" * 43)).encode()
+
+
+def enter(proof, origin=CONSOLE, fetch=NAV, extra=(), source=None, key=None, body=None):
     headers = ([("Origin", origin)] if origin else []) + list(fetch) + list(extra) + [
         ("Content-Type", "application/x-www-form-urlencoded")]
-    return request(8444, "POST", "/terminal/enter", headers, ("proof=" + proof).encode())
+    if body is None:
+        body = entry_body(proof, key or TICKETS.get(proof))
+    return request(8444, "POST", "/terminal/enter", headers, body, source=source)
 
 
 def jar(set_cookies):
@@ -215,7 +248,9 @@ class TerminalPort(unittest.TestCase):
         os.chmod(upstream_path, 0o600)
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path),
-                       patch.object(term.time, "monotonic", lambda: real_monotonic() + CLOCK[0])]
+                       patch.object(term.time, "monotonic", lambda: real_monotonic() + CLOCK[0]),
+                       patch.object(term, "owner_name", OWNER_NAMES.get, create=True),
+                       patch.object(term, "no_password_step", lambda name: NO_PASSWORD[0], create=True)]
         for p in cls.patches:
             p.start()
         lan.RUN = root / "run"
@@ -256,6 +291,7 @@ class TerminalPort(unittest.TestCase):
         self.assertEqual(status, 200, body)
         value = json.loads(body)
         self.assertEqual(value["entry"], TERMINAL + "/terminal/enter")
+        TICKETS[value["proof"]] = key or self.key
         return value["proof"], value["window"]
 
     def entered(self, key=None):
@@ -515,6 +551,258 @@ class TerminalPort(unittest.TestCase):
         self.assertIn("X-Superuser: none", login[0].split("\r\n"))
         self.assertIn("Authorization: Basic ", login[0])
 
+    # 8) K4: sign-in without the Cockpit form. Only the proxy, only with an entered window
+    # ticket, and the Ubuntu name only from the Nexus account binding (never from the browser).
+    def basic(self, value):
+        return "Basic " + base64.b64encode(value.encode()).decode()
+
+    def logins(self):
+        return [h for h in UPSTREAM if h.startswith("GET " + term.LOGIN + " ") and "Authorization:" in h]
+
+    def test_8a_no_form_with_node_step(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        UPSTREAM.clear()
+        window, cookies = self.entered()
+        status, headers, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual(status, 200)
+        self.assertIn(b"<body>terminal</body>", body, "the terminal opens without the Cockpit form")
+        self.assertEqual([h.split("Authorization: ", 1)[1].split("\r\n", 1)[0] for h in self.logins()], [self.basic("synthetic:")])
+        self.assertIn("X-Superuser: none", self.logins()[0].split("\r\n"))
+        pam = headers.get_all("Set-Cookie")
+        self.assertEqual(len(pam), 1)
+        self.assertRegex(pam[0], r"^__Host-nxpam-[0-9a-f]{16}=" + PAM + "; Path=/; Secure; HttpOnly; SameSite=None; Partitioned$")
+        s, status = self.websocket(window, cookies + "; " + jar(pam))
+        s.close()
+        self.assertEqual(status, 101)
+        # Another Nexus owner is signed in as their own bound Ubuntu account, not as the first one.
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1001)
+        UPSTREAM.clear()
+        window2, cookies2 = self.entered(other)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies2)] + NAV)[0], 200)
+        self.assertEqual([h.split("Authorization: ", 1)[1].split("\r\n", 1)[0] for h in self.logins()], [self.basic("synthetic-two:")])
+
+    def test_8b_without_node_step_the_form_stays(self):
+        UPSTREAM.clear()
+        window, cookies = self.entered()
+        status, headers, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual(status, 200)
+        self.assertIn(b"login", body)
+        self.assertIsNone(headers.get("Set-Cookie"))
+        self.assertEqual(self.login(window, cookies)[0], 200, "the form with the password still works")
+
+    def test_8c_other_user_name_from_the_browser_is_refused(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        window, cookies = self.entered()
+        UPSTREAM.clear()
+        login = "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):]
+        for value in ("synthetic-two:", "synthetic-two:synthetic", "root:", "other:synthetic", "synthetic", ""):
+            status = request(8444, "GET", login, [("Cookie", cookies), ("Authorization", self.basic(value))] + SAME)[0]
+            self.assertEqual(status, 403, value)
+        self.assertEqual(request(8444, "GET", login, [("Cookie", cookies), ("Authorization", "Basic !!")] + SAME)[0], 403)
+        self.assertEqual(self.logins(), [], "a name typed in the browser never reaches Cockpit")
+
+    def test_8d_missing_or_expired_ticket_signs_nobody_in(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        UPSTREAM.clear()
+        # Missing ticket: no grant cookie, a forged one, or a window that was never entered.
+        proof, window = self.ticket()
+        for cookie in ([], [("Cookie", "__Host-nxgrant-0123456789abcdef=" + "A" * 43)]):
+            self.assertEqual(request(8444, "GET", self.frame(window), cookie + NAV)[0], 403)
+        _, other_cookies = self.entered()
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", other_cookies)] + NAV)[0], 403, "window not entered")
+        # Expired ticket: the window proof is older than 60 s.
+        CLOCK[0] += 61
+        self.assertEqual(enter(proof)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", other_cookies)] + NAV)[0], 403)
+        self.assertEqual(self.logins(), [], "no sign-in without a valid entered ticket")
+        # A logged-out Nexus owner keeps no access either.
+        window2, cookies2 = self.entered()
+        self.assertEqual(console_post("/browser/logout", self.key, {})[0], 200)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies2)] + NAV)[0], 403)
+        self.assertEqual(self.logins(), [])
+
+    def test_8e_unbound_account_gets_no_automatic_sign_in(self):
+        NO_PASSWORD[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        unbound = "console-key-unbound-" + os.urandom(4).hex()
+        SESSIONS.add(unbound, 4242)          # no Ubuntu account behind this binding
+        UPSTREAM.clear()
+        window, cookies = self.entered(unbound)
+        status, _, body = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        self.assertEqual((status, b"login" in body), (200, True))
+        self.assertEqual(self.logins(), [])
+        self.assertEqual(self.login(window, cookies)[0], 403, "no name to bind: the form login is refused too")
+
+    # R7 K4 P2: concurrent windows of one session share one Cockpit login (unique cookies like Cockpit).
+    def test_8f_concurrent_windows_keep_a_working_cookie(self):
+        NO_PASSWORD[0] = UNIQUE_PAM[0] = True
+        self.addCleanup(NO_PASSWORD.__setitem__, 0, False)
+        self.addCleanup(UNIQUE_PAM.__setitem__, 0, False)
+        windows = [self.entered() for _ in range(3)]
+        UPSTREAM.clear()
+        results = [None] * 3
+        def load(i):
+            window, cookies = windows[i]
+            results[i] = request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)
+        threads = [threading.Thread(target=load, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        for i, (status, headers, body) in enumerate(results):
+            self.assertEqual(status, 200)
+            self.assertIn(b"<body>terminal</body>", body)
+            pam = headers.get_all("Set-Cookie")
+            s, ws = self.websocket(windows[i][0], windows[i][1] + "; " + jar(pam))
+            s.close()
+            self.assertEqual(ws, 101, "window %d got a cookie the proxy no longer accepts" % i)
+        self.assertEqual(len(self.logins()), 1, "one Cockpit login for the session")
+
+    # R7 K4 P2: a PAM conversation continues only for the window and session it was started for.
+    def test_8g_conversation_bound_to_window_and_session(self):
+        mine, cookies = self.entered()
+        login = lambda window, jar_, auth: request(8444, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                                                   [("Cookie", jar_), ("Authorization", auth)] + SAME)
+        status, headers, _ = login(mine, cookies, self.basic("synthetic:synthetic-mfa"))
+        self.assertEqual(status, 401)
+        challenge = headers["WWW-Authenticate"]
+        self.assertTrue(challenge.startswith("X-Conversation conv"), challenge)
+        ident = challenge.split(" ")[1]
+        answer = "X-Conversation " + ident + " QW5zd2Vy"
+        # Another session (another owner) and another window of the same session cannot continue it.
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1001)
+        theirs, their_cookies = self.entered(other)
+        second, _ = self.entered()
+        UPSTREAM.clear()
+        self.assertEqual(login(theirs, their_cookies, answer)[0], 403, "another session")
+        self.assertEqual(login(second, cookies, answer)[0], 403, "another window")
+        self.assertEqual(login(mine, cookies, "X-Conversation conv-unknown QW5zd2Vy")[0], 403, "unknown id")
+        self.assertEqual(self.logins(), [], "nothing reaches Cockpit")
+        status, headers, _ = login(mine, cookies, answer)
+        self.assertEqual(status, 200, "the window that started it continues")
+        self.assertTrue(headers.get_all("Set-Cookie"))
+        self.assertEqual(login(mine, cookies, answer)[0], 403, "a finished conversation is not reused")
+
+    # R7 PAM 2: the window is not approved while its entry is still being checked.
+    def test_9f_window_not_approved_during_entry(self):
+        first, cookies = self.entered()
+        proof, window = self.ticket()
+        started, release = threading.Event(), threading.Event()
+        calls = [0]
+        def slow(owner):
+            calls[0] += 1
+            if calls[0] == 1:
+                started.set()
+                release.wait(5)
+            return SESSIONS.authorized(owner)
+        result = []
+        with patch.object(GRANT, "authorized", slow):
+            t = threading.Thread(target=lambda: result.append(enter(proof)[0]))
+            t.start()
+            self.assertTrue(started.wait(5))
+            self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 403,
+                             "approved before the entry finished")
+            release.set()
+            t.join(10)
+        self.assertEqual(result, [303])
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 200)
+
+    # 9) Pokyn 10: the window ticket is bound to the verified Nexus owner session, its device and the
+    # client that requested it; short-lived and single-use; void after logout and device revocation.
+    def ws_closes(self, window, cookies, revoke):
+        s, status = self.websocket(window, cookies)
+        self.assertEqual(status, 101)
+        s.settimeout(6)
+        revoke()
+        started = real_monotonic()
+        try:
+            while s.recv(4096):
+                pass
+        except OSError:
+            pass
+        s.close()
+        return real_monotonic() - started
+
+    def test_9a_ticket_from_another_session_or_client_is_refused(self):
+        other = "console-key-other-" + os.urandom(4).hex()
+        SESSIONS.add(other, 1000)       # the same owner, another browser session
+        theirs, their_window = self.ticket(other)
+        # A ticket requested by one client cannot be entered from another client.
+        self.assertEqual(enter(theirs, source=OTHER_LAN)[0], 403, "ticket entered from another client")
+        self.assertEqual(enter(theirs)[0], 403, "a refused attempt voids the ticket")
+        # Another session's grant cookie never opens this session's window, and vice versa.
+        window, cookies = self.entered()
+        window2, cookies2 = self.entered(other)
+        self.assertEqual(request(8444, "GET", self.frame(window2), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies2)] + NAV)[0], 403)
+        # The window and its grant cookie only serve the client that requested the ticket.
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV, source=OTHER_LAN)[0], 403)
+        self.assertEqual(request(8444, "GET", "/cockpit+nx" + window + term.LOGIN[len(term.PREFIX):],
+                                 [("Cookie", cookies), ("Authorization", "Basic c3ludGhldGljOnN5bnRoZXRpYw==")] + SAME,
+                                 source=OTHER_LAN)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(window), [("Cookie", cookies)] + NAV)[0], 200)
+
+    def test_9e_ticket_of_another_session_from_the_same_address_is_refused(self):
+        # Pokyn 11: the same client address, another Nexus session (the same owner on another
+        # browser, and another signed-in user). The address check alone would let them in.
+        same_owner = "console-key-same-owner-" + os.urandom(4).hex()
+        other_user = "console-key-other-user-" + os.urandom(4).hex()
+        SESSIONS.add(same_owner, 1000)
+        SESSIONS.add(other_user, 1001)
+        for thief in (same_owner, other_user):
+            proof, window = self.ticket()
+            UPSTREAM.clear()
+            self.assertEqual(enter(proof, key=thief)[0], 403, "entered with another session's proof")
+            self.assertEqual(enter(proof)[0], 403, "the failed try voids the ticket")
+            proof, window = self.ticket()
+            self.assertEqual(enter(proof, body=("proof=" + proof).encode())[0], 403, "ticket without a session proof")
+            # R7 P3: a malformed handoff is refused before the ticket is read and does not consume it:
+            # the issuing session's correct proof right after it still enters.
+            self.assertEqual(enter(proof)[0], 303, "the malformed try did not consume the ticket")
+            proof, window = self.ticket()
+            self.assertEqual(enter(proof, key="console-key-not-a-session")[0], 403, "forged session proof")
+            self.assertEqual(UPSTREAM, [], "nothing reaches Cockpit")
+        # The issuing session itself still enters from the same address.
+        proof, window = self.ticket()
+        self.assertEqual(enter(proof)[0], 303)
+
+    def test_9b_ticket_after_logout_is_refused(self):
+        proof, window = self.ticket()
+        entered, cookies = self.entered()
+        pam_window, pam_cookies = self.pam_session()
+        took = self.ws_closes(pam_window, pam_cookies, lambda: self.assertEqual(console_post("/browser/logout", self.key, {})[0], 200))
+        self.assertLess(took, 4, "open terminal closed after logout")
+        self.assertEqual(enter(proof)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(entered), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(console_post("/terminal/open", self.key, {})[0], 403)
+
+    def test_9c_ticket_after_device_revocation_is_refused(self):
+        # Device revocation ends the session in the session authority (BROWSER_REVOKE or a forgotten
+        # device: uid_for_digest() is None); the terminal is not told separately.
+        proof, window = self.ticket()
+        entered, cookies = self.entered()
+        pam_window, pam_cookies = self.pam_session()
+        took = self.ws_closes(pam_window, pam_cookies, lambda: SESSIONS.keys.pop(self.key))
+        self.assertLess(took, 4, "open terminal closed after device revocation")
+        self.assertEqual(enter(proof)[0], 403)
+        self.assertEqual(request(8444, "GET", self.frame(entered), [("Cookie", cookies)] + NAV)[0], 403)
+        self.assertEqual(console_post("/terminal/open", self.key, {})[0], 403)
+
+    def test_9d_ticket_is_single_use_and_short_lived(self):
+        proof, window = self.ticket()
+        self.assertEqual(enter(proof)[0], 303)
+        self.assertEqual(enter(proof)[0], 403, "second use")
+        self.assertEqual(enter(proof, source=OTHER_LAN)[0], 403, "second use from another client")
+        late, _ = self.ticket()
+        CLOCK[0] += 61
+        self.assertEqual(enter(late)[0], 403, "older than 60 s")
+
+
 
 PEER = "100.64.0.7"     # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
 PEER2 = "100.64.0.8"    # check-public: allow private-ip (isolated network namespace fixture, RFC 6598)
@@ -552,6 +840,38 @@ def wireguard_link(argv, **_kw):
     return SimpleNamespace(stdout=json.dumps([{"ifindex": 1, "linkinfo": {"info_kind": "wireguard"}}]).encode())
 
 
+class NoPasswordStep(unittest.TestCase):
+    """K4: the proxy tries the form-free sign-in only when the node step covers exactly this owner."""
+    def test_private_stack_rule(self):
+        guard = "auth requisite pam_succeed_if.so quiet user = %s\n"
+        rule = "auth       sufficient   pam_succeed_if.so quiet_fail user = %s\n"
+        rest = "auth       substack     common-auth\n"
+        cases = [(guard % "qa" + rule % "qa" + rest, True),
+                 (guard % "qa" + rule.replace("quiet_fail", "quiet") % "qa" + rest, True),   # r1 of the step
+                 (guard % "qa" + rest, False), (guard % "qa" + rule % "qb" + rest, False),
+                 (guard % "qb" + rule % "qa" + rest, False), (rest + guard % "qa" + rule % "qa", False),
+                 (guard % "qa" + rule.replace("sufficient", "optional") % "qa", False), ("", False)]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "pam"
+            with patch.object(term, "PRIVATE_PAM", f):
+                self.assertFalse(term.no_password_step("qa"), "missing private stack")
+                for text, want in cases:
+                    f.write_text(text)
+                    self.assertEqual(term.no_password_step("qa"), want, text)
+
+    def test_owner_name_only_from_the_binding(self):
+        for uid in (None, 0, 999, "1000", True, 1000.0):
+            self.assertIsNone(term.owner_name(uid), uid)
+        account = lambda name: patch.object(term.pwd, "getpwuid", return_value=type("P", (), {"pw_name": name})())
+        with account("qa-x"):
+            self.assertEqual(term.owner_name(1500), "qa-x")
+        for bad in ("Bad Name", "a:b", "", "x" * 40):
+            with account(bad):
+                self.assertIsNone(term.owner_name(1500), bad)
+        with patch.object(term.pwd, "getpwuid", side_effect=KeyError(1500)):
+            self.assertIsNone(term.owner_name(1500))
+
+
 class TerminalVpn(unittest.TestCase):
     """Split mode with a VPN policy: the VPN console also offers the terminal origin.
 
@@ -571,7 +891,8 @@ class TerminalVpn(unittest.TestCase):
         cls.upstream = Upstream(str(upstream_path), Cockpit)
         os.chmod(upstream_path, 0o600)
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
-        cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path)]
+        cls.patches = [patch.object(term, "ASSETS", assets), patch.object(term, "SOCKET", upstream_path),
+                       patch.object(term, "owner_name", OWNER_NAMES.get, create=True)]
         for p in cls.patches:
             p.start()
         lan.RUN = root / "run"
@@ -638,7 +959,7 @@ class TerminalVpn(unittest.TestCase):
         ticket = json.loads(body)
         self.assertEqual(ticket["entry"], origin + "/terminal/enter")
         form = [("Content-Type", "application/x-www-form-urlencoded")]
-        entry = ("proof=" + ticket["proof"]).encode()
+        entry = entry_body(ticket["proof"], self.key)
         # Separate-port policy on the VPN terminal socket: wrong Origin, a top-level
         # document and the console credential are refused before the proof is used.
         for bad in ([("Origin", origin)] + NAV, [("Origin", "https://%s:8443" % ADDRESS)] + NAV,
@@ -764,7 +1085,7 @@ class TerminalVpn(unittest.TestCase):
                                      ("Content-Type", "application/json")], b"{}", source=PEER)[0], 403)
             self.assertEqual(request(console, "GET", "/terminal/status", source=PEER)[0], 403)
         # No ticket: the VPN terminal admits no entry, frame, login or WebSocket.
-        forged = ("proof=" + "A" * 43).encode()
+        forged = entry_body("A" * 43, self.key)
         self.assertEqual(request(terminal, "POST", "/terminal/enter", [("Origin", parent)] + NAV + form, forged, source=PEER)[0], 403)
         window = "0123456789abcdef"
         frame = "/cockpit+nx" + window + "/@localhost/system/terminal.html"

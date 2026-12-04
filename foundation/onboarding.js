@@ -222,8 +222,18 @@ function showOnboarding(parent,chat,providerKey) {
           mode.focus({preventScroll:true});
         });
       }
-      if((method.app_installed ?? slot.app_installed) && chat.openTerminal && !chat.terminalRouteMissing?.()){
-        const open=button(controls,'Otvoriť terminál Ubuntu',()=>chat.openTerminal(open));
+      if((method.app_installed ?? slot.app_installed) && chat.openTerminal){
+        // Offered only once the terminal route is known to work; it follows later route changes.
+        const place=add(controls,'div');
+        let open=null;
+        const render=()=>{
+          if(!place.isConnected){document.removeEventListener('nexus:terminal-route',render);return;}
+          const usable=chat.terminalRoute?.()==='ok';
+          if(usable && !open)open=button(place,'Otvoriť terminál Ubuntu',()=>chat.openTerminal(open));
+          else if(!usable && open){open.remove();open=null;}
+        };
+        render();
+        document.addEventListener('nexus:terminal-route',render);
       }
       const code=add(controls,'code',method.command);
       code.tabIndex=-1;
@@ -290,7 +300,10 @@ function showOnboarding(parent,chat,providerKey) {
       try{
         const state=await request('/terminal/status');
         if(!active())return;
-        const usable=state.available===true && state.purposes?.includes('claude_manager')===true;
+        // The drawer shares this answer, so a restored route also lets the terminal open.
+        chat.noteTerminalStatus?.(state);
+        const usable=state.available===true && state.purposes?.includes('claude_manager')===true &&
+          chat.terminalRoute?.()!=='missing';
         offer(usable);
         const report=state.claude_personal;
         notice.textContent=report?.reported_at && report.login_state==='ready'?
@@ -308,7 +321,15 @@ function showOnboarding(parent,chat,providerKey) {
         if(active())timer=setTimeout(check,15000);
       }
     };
-    stopWatching=()=>clearTimeout(timer);
+    // A route change seen by the drawer updates this screen at once.
+    const follow=()=>{
+      if(!active()){document.removeEventListener('nexus:terminal-route',follow);return;}
+      if(chat.terminalRoute?.()==='missing'){
+        offer(false);accountStatus.textContent=terminalUnavailableText('terminal_origin_unavailable');
+      }else void check();
+    };
+    document.addEventListener('nexus:terminal-route',follow);
+    stopWatching=()=>{clearTimeout(timer);document.removeEventListener('nexus:terminal-route',follow);};
     action(controls,'Obnoviť stav',check);
     void check();
 

@@ -15,7 +15,7 @@ async function terminalServer(){
     '-nodes','-keyout','-','-out','-','-days','1','-subj','/CN=localhost',
     '-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],{stdio:['ignore','pipe','ignore']}).toString();
   const pin=crypto.createHash('sha256').update(new crypto.X509Certificate(pem).publicKey.export({format:'der',type:'spki'})).digest('base64');
-  const proofs=new Set(),receipts=[];
+  const proofs=new Map(),receipts=[];  // ticket -> console session key it was issued to
   const server=https.createServer({key:pem,cert:pem},async(req,res)=>{
     if(req.url==='/' && req.headers.host.startsWith('127.0.0.1:')){
       res.writeHead(200,{'Content-Type':'text/html'}).end(await fs.readFile(path.join(root,'index.html')));return;
@@ -23,7 +23,9 @@ async function terminalServer(){
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const form=new URLSearchParams(Buffer.concat(chunks).toString());
     const ok=req.method==='POST' && req.url==='/terminal/enter' && req.headers.host.startsWith('localhost:') &&
-      req.headers.origin===origin && !req.headers['x-nexus-key'] && Array.from(form.keys()).join()==='proof' && proofs.delete(form.get('proof'));
+      req.headers.origin===origin && !req.headers['x-nexus-key'] && Array.from(form.keys()).join()==='proof,session' && proofs.has(form.get('proof')) &&
+      form.get('session')===crypto.createHmac('sha256',crypto.createHash('sha256').update(proofs.get(form.get('proof'))).digest())
+        .update(form.get('proof')).digest('base64url') && proofs.delete(form.get('proof'));
     if(req.url==='/terminal/enter')receipts.push(ok);
     res.writeHead(ok?200:403,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(ok?
       '<button>Fixture</button><script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{window.qaTheme=e.data})</script>':'Denied');
@@ -50,6 +52,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const official=process.argv.includes('--official-terminal');
   // Pokyn 3: --no-route = the connection has no terminal route (terminal_origin_unavailable).
   const noRoute=process.argv.includes('--no-route');
+  // R7 K2 P2-1: --route-late holds the status answers until released, then reports no route.
+  // R7 K2 P2-2: --route-restored starts without a route; the test restores it on the open page.
+  const late=process.argv.includes('--route-late'),restored=process.argv.includes('--route-restored');
+  let routeGone=noRoute || late || restored,releaseRoute=()=>{};
+  const routeHold=late?new Promise(resolve=>{releaseRoute=resolve;}):null;
   let reported=false;
   if(official){
     const method=slots.find(slot=>slot.provider_key==='claude').access.methods.find(m=>m.id==='claude_manager_terminal');
@@ -104,11 +111,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       if(u.origin!==origin)return r.abort();
       if(revisit && u.pathname==='/terminal/open'){
         const request=r.request().postDataJSON();opened.push(request);
-        const proof=crypto.randomBytes(32).toString('base64url');terminalFixture.proofs.add(proof);
+        const proof=crypto.randomBytes(32).toString('base64url');terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);
         return r.fulfill({json:{entry:terminalFixture.peer+'/terminal/enter',
           window:opened.length.toString(16).padStart(16,'0'),proof}});
       }
-      if(u.pathname==='/terminal/status'){await r.fulfill({json:noRoute?{available:false,reason:'terminal_origin_unavailable'}:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
+      if(u.pathname==='/terminal/status'){if(routeHold)await routeHold;await r.fulfill({json:routeGone?{available:false,reason:'terminal_origin_unavailable'}:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
       if((deviceFlow || denied) && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
@@ -324,6 +331,18 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await provider.selectOption('claude');
       assert.equal(await mode.inputValue(),'claude_manager_terminal');
       await mode.selectOption('claude_personal');
+      if(late && installed){
+        // Before the first status answer the route is unknown: no terminal control is offered yet.
+        await account.getByRole('button',{name:'Použiť účet pre manažéra'}).waitFor();
+        assert.equal(await page.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).count(),0,'offered before the route is known');
+        releaseRoute();
+        await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab')?.hidden===true);
+        await page.waitForTimeout(300);
+        assert.equal(await page.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).count(),0,'dead button after no route');
+        assert.equal(await page.locator('button:disabled').filter({hasText:/Claude Code|[Tt]ermin/}).count(),0);
+        assert.deepEqual(errors,[]);
+        console.log(width,'late status without a route: no terminal control at any time PASS');return;
+      }
       await account.getByRole('button',{name:'Použiť účet pre manažéra'}).click();
       assert.equal(await mode.inputValue(),'claude_manager_terminal');
       const info=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
@@ -347,6 +366,22 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         assert.equal(await page.locator('#nx-terminal').isVisible(),false);
         assert.deepEqual(opened,[]);assert.deepEqual(errors,[]);
         console.log(width,'no terminal route: one sentence, no terminal control PASS');return;
+      }
+      if(restored){
+        // The route comes back while the page stays open: the offered button must really open the terminal.
+        const gone='Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.';
+        await account.getByText(gone,{exact:true}).waitFor();
+        await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab')?.hidden===true);
+        routeGone=false;
+        await account.getByRole('button',{name:'Obnoviť stav',exact:true}).click();
+        const openCode=account.getByRole('button',{name:'Otvoriť Claude Code'});
+        await openCode.waitFor();
+        await openCode.click();
+        await page.locator('#nx-terminal:visible').waitFor({timeout:8000});
+        assert.equal(await page.locator('body > .nx-terminal-tab').isVisible(),true);
+        assert.notEqual(await account.getByText('Pripojenie zatiaľ nie je dostupné.',{exact:true}).count(),1);
+        assert.deepEqual(errors,[]);
+        console.log(width,'route restored on the open page: the offered button opens the terminal PASS');return;
       }
       await account.getByRole('button',{name:'Otvoriť Claude Code'}).click();
       await page.locator('#nx-terminal:visible').waitFor();
@@ -481,7 +516,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(route.endsWith('/open') && holdOpen)await holdOpen;
         if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
         const proof=crypto.randomBytes(32).toString('base64url');
-        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.add(proof);}
+        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);}
         await r.fulfill({json:route.endsWith('/status')?{available,reason,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
           {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
       });

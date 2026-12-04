@@ -316,7 +316,7 @@ function renderFirstChat(item, heading, detail) {
       if(!account){
         const node=add(parent,'div');
         const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
-          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),terminalRouteMissing:()=>ownerTerminal?.routeMissing()===true,connectionState:()=>wizard.reload(true),
+          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
@@ -409,7 +409,16 @@ function createOwnerTerminal(session){
   const life=new AbortController();
   const events={signal:life.signal};
   // Without a terminal route (no terminal origin on this connection) nothing offers the terminal.
-  let chat,threadId,opener,editing,scrollBefore,selected,number=0,issued=false,routeMissing=false;
+  // One route state for the drawer and the onboarding buttons: unknown until the first status answer.
+  let chat,threadId,opener,editing,scrollBefore,selected,number=0,issued=false,routeMissing=false,routeKnown=false;
+  function noteRoute(state){
+    const missing=state?.available!==true && state?.reason==='terminal_origin_unavailable';
+    const changed=!routeKnown || missing!==routeMissing;
+    const restored=routeMissing && !missing;
+    routeKnown=true;routeMissing=missing;
+    if(missing)hide(false);else if(restored)sync();
+    if(changed)document.dispatchEvent(new CustomEvent('nexus:terminal-route'));
+  }
   const windows=[];
   const valid=()=>!life.signal.aborted && token===session;
   const unlocked=()=>valid() && !host.hasAttribute('data-risk-pending');
@@ -548,10 +557,9 @@ function createOwnerTerminal(session){
     try{
       const state=await request('/terminal/status');
       if(!live() || !unlocked())return;
-      routeMissing=state.available!==true && state.reason==='terminal_origin_unavailable';
+      noteRoute(state);
       if(state.available!==true){
         status.textContent=terminalUnavailableText(state.reason);
-        if(routeMissing)hide(false);
         window.retry.hidden=false;
         return;
       }
@@ -572,6 +580,14 @@ function createOwnerTerminal(session){
       if(!live()){revoke(window.id).catch(()=>{});return;}
       if(result.entry!==terminal.origin+'/terminal/enter' || typeof result.proof!=='string' ||
          !/^[A-Za-z0-9_-]{43}$/.test(result.proof))throw Error('terminal entry');
+      // Bind the ticket to this Nexus session: HMAC-SHA256 keyed with sha256(session key) over the
+      // ticket. The session key itself never leaves this origin.
+      const text=new TextEncoder();
+      const digest=await crypto.subtle.digest('SHA-256',text.encode(session));
+      const mac=await crypto.subtle.importKey('raw',digest,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      const signed=new Uint8Array(await crypto.subtle.sign('HMAC',mac,text.encode(result.proof)));
+      const bound=btoa(String.fromCharCode(...signed)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      if(!live()){revoke(window.id).catch(()=>{});return;}
       const frame=document.createElement('iframe');
       frame.name='nx-terminal-'+crypto.randomUUID();
       frame.title='Terminál Ubuntu';frame.referrerPolicy='no-referrer';
@@ -582,7 +598,9 @@ function createOwnerTerminal(session){
       handoff.hidden=true;handoff.method='post';handoff.action=result.entry;handoff.target=frame.name;
       const proof=document.createElement('input');
       proof.type='hidden';proof.name='proof';proof.value=result.proof;
-      handoff.append(proof);panel.append(handoff);
+      const owner=document.createElement('input');
+      owner.type='hidden';owner.name='session';owner.value=bound;
+      handoff.append(proof,owner);panel.append(handoff);
       try{handoff.submit();}finally{handoff.remove();}
       status.textContent='';
     }catch(error){
@@ -695,7 +713,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(sync);
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,routeMissing:()=>routeMissing,dispose(tabOnly=false){
+  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:createWindow,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(tabOnly=false){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     if(tabOnly){
       for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});

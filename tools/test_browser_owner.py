@@ -121,7 +121,8 @@ def check(db, work):
         assert not terms["accepted"]
         payload = {"version":terms["version"],"sequence":terms["sequence"],"decision":"accept"}
         assert api("/consent","POST",payload,token)["accepted"]
-        assert api("/terminal/status",token=token)["available"] is False
+        # A pairing-code session has no device binding: the terminal refuses it (R7 PAM 3).
+        api("/terminal/status",token=token,expected=403)
         api("/terminal/open","POST",{},token,expected=403)
         api("/terminal/status",token=ssh,tls=False,expected=403)
         assert "revision" in api("/setup",token=token)
