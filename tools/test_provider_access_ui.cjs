@@ -50,6 +50,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const official=process.argv.includes('--official-terminal');
   // Pokyn 3: --no-route = the connection has no terminal route (terminal_origin_unavailable).
   const noRoute=process.argv.includes('--no-route');
+  // R7 K2 P2-1: --route-late holds the status answers until released, then reports no route.
+  // R7 K2 P2-2: --route-restored starts without a route; the test restores it on the open page.
+  const late=process.argv.includes('--route-late'),restored=process.argv.includes('--route-restored');
+  let routeGone=noRoute || late || restored,releaseRoute=()=>{};
+  const routeHold=late?new Promise(resolve=>{releaseRoute=resolve;}):null;
   let reported=false;
   if(official){
     const method=slots.find(slot=>slot.provider_key==='claude').access.methods.find(m=>m.id==='claude_manager_terminal');
@@ -108,7 +113,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         return r.fulfill({json:{entry:terminalFixture.peer+'/terminal/enter',
           window:opened.length.toString(16).padStart(16,'0'),proof}});
       }
-      if(u.pathname==='/terminal/status'){await r.fulfill({json:noRoute?{available:false,reason:'terminal_origin_unavailable'}:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
+      if(u.pathname==='/terminal/status'){if(routeHold)await routeHold;await r.fulfill({json:routeGone?{available:false,reason:'terminal_origin_unavailable'}:(official || revisit)?{available:true,origin:terminalFixture?.peer || 'https://terminal.fixture.invalid',purposes:['claude_manager'],claude_personal:{reported_at:reported?'2026-01-01T10:00:00Z':null,login_state:reported?'ready':'unknown',automatic_calls:false}}:{available:false}});initialTerminal();return;}
       if((deviceFlow || denied) && u.pathname==='/consent' && r.request().method()==='POST'){
         assert.equal(r.request().postDataJSON().decision,'accept');
         counts.consent++;data['/consent'].accepted=true;
@@ -324,6 +329,18 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await provider.selectOption('claude');
       assert.equal(await mode.inputValue(),'claude_manager_terminal');
       await mode.selectOption('claude_personal');
+      if(late && installed){
+        // Before the first status answer the route is unknown: no terminal control is offered yet.
+        await account.getByRole('button',{name:'Použiť účet pre manažéra'}).waitFor();
+        assert.equal(await page.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).count(),0,'offered before the route is known');
+        releaseRoute();
+        await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab')?.hidden===true);
+        await page.waitForTimeout(300);
+        assert.equal(await page.getByRole('button',{name:'Otvoriť terminál Ubuntu'}).count(),0,'dead button after no route');
+        assert.equal(await page.locator('button:disabled').filter({hasText:/Claude Code|[Tt]ermin/}).count(),0);
+        assert.deepEqual(errors,[]);
+        console.log(width,'late status without a route: no terminal control at any time PASS');return;
+      }
       await account.getByRole('button',{name:'Použiť účet pre manažéra'}).click();
       assert.equal(await mode.inputValue(),'claude_manager_terminal');
       const info=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
@@ -347,6 +364,22 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         assert.equal(await page.locator('#nx-terminal').isVisible(),false);
         assert.deepEqual(opened,[]);assert.deepEqual(errors,[]);
         console.log(width,'no terminal route: one sentence, no terminal control PASS');return;
+      }
+      if(restored){
+        // The route comes back while the page stays open: the offered button must really open the terminal.
+        const gone='Terminál sa cez toto pripojenie zatiaľ nedá otvoriť, ostatné časti konzoly fungujú ďalej.';
+        await account.getByText(gone,{exact:true}).waitFor();
+        await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab')?.hidden===true);
+        routeGone=false;
+        await account.getByRole('button',{name:'Obnoviť stav',exact:true}).click();
+        const openCode=account.getByRole('button',{name:'Otvoriť Claude Code'});
+        await openCode.waitFor();
+        await openCode.click();
+        await page.locator('#nx-terminal:visible').waitFor({timeout:8000});
+        assert.equal(await page.locator('body > .nx-terminal-tab').isVisible(),true);
+        assert.notEqual(await account.getByText('Pripojenie zatiaľ nie je dostupné.',{exact:true}).count(),1);
+        assert.deepEqual(errors,[]);
+        console.log(width,'route restored on the open page: the offered button opens the terminal PASS');return;
       }
       await account.getByRole('button',{name:'Otvoriť Claude Code'}).click();
       await page.locator('#nx-terminal:visible').waitFor();
