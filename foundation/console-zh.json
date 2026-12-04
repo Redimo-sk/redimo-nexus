@@ -662,5 +662,8 @@
   "Hlavného adresáta sa nepodarilo overiť.": "无法验证默认收件人。",
   "Hlavný adresát je uložený.": "已保存默认收件人设置。",
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "未能确认保存结果。请检查当前选择。",
-  "Zrušiť predvýber pre túto správu": "清除此消息的默认选择"
+  "Zrušiť predvýber pre túto správu": "清除此消息的默认选择",
+  "Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.": "请勿在此填写客户数据：价格、合同、客户或其员工的姓名。",
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "该消息暂不会交给 AI 经理。",
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "发给 AI 经理的消息暂时关闭。文本既不会保存也不会转交。数据保护获批后将会开启。"
 }

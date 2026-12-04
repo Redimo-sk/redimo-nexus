@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
+import maria_owner
 from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, SchemaNotVerified, require_active_owner
 import vault_health
 from owner_access import OwnerAccess
@@ -646,6 +647,9 @@ def main():
                     except (RuntimeError, OSError):
                         return self.respond(502,b'{"error":"provider_unavailable"}')
                     return self.respond(200,json.dumps(result).encode())
+                # While messages to AI managers are off, the message field has no route: nothing is written, 404.
+                if self.path=="/change" and payload.get("action")=="message" and store and not maria_owner.ai_manager_messages_enabled():
+                    return self.respond(404,b'{}')
                 if self.path=="/change" and "primary_preference" in payload and ("recipients" not in payload or not store):
                     return self.respond(400,b'{"error":"invalid_preference"}')
                 if "recipients" in payload and (payload.get("recipients")!=[] or store):

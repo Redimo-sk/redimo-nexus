@@ -662,5 +662,8 @@
   "Hlavného adresáta sa nepodarilo overiť.": "No se pudo verificar el destinatario predeterminado.",
   "Hlavný adresát je uložený.": "Se guardó la configuración del destinatario predeterminado.",
   "Uloženie hlavného adresáta sa nepotvrdilo. Skontroluj aktuálny výber.": "No se pudo confirmar el cambio. Revisa la selección actual.",
-  "Zrušiť predvýber pre túto správu": "Quitar la selección predeterminada de este mensaje"
+  "Zrušiť predvýber pre túto správu": "Quitar la selección predeterminada de este mensaje",
+  "Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.": "No escriba aquí datos de clientes: precios, contratos ni nombres de clientes o de sus empleados.",
+  "Správa sa AI manažérom zatiaľ neodovzdá.": "El mensaje todavía no se entregará a los gestores de IA.",
+  "Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.": "Los mensajes a los gestores de IA están desactivados por ahora. El texto no se guarda ni se entrega. Se activarán cuando se apruebe la protección de datos."
 }

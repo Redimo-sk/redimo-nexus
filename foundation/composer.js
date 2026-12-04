@@ -118,7 +118,7 @@ function displayLocalRecipients(parent,row){
   add(line,'span','Adresát');line.append(' · ');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   add(line,'strong',keys.map(key=>names.get(key) || key).join(', ')).dataset.userContent='';
-  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
+  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');add(parent,'small','Správa sa AI manažérom zatiaľ neodovzdá.');return;}
   const delivery=row.manager_delivery;
   if(delivery?.state==='sent'){
     add(parent,'small','Doručenie potvrdené');
@@ -128,8 +128,10 @@ function displayLocalRecipients(parent,row){
     }
   }else if(delivery?.state==='uncertain'){
     add(parent,'small','Doručenie je neisté. Správu neposielaj znova.');
-  }else if(keys[0]==='claude' && row.thread===db.first)add(parent,'small','Správa zostáva uložená vo vlákne.');
-  else add(parent,'small','Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.');
+  }else{
+    add(parent,'small','Správa zostáva uložená vo vlákne.');
+    add(parent,'small','Správa sa AI manažérom zatiaľ neodovzdá.');
+  }
 }
 function managerMessageAction(parent,item,row,onRefresh){
   if(!item || item.archived || !Array.isArray(row.recipients))return;
@@ -554,6 +556,8 @@ function composeChat(form,thread,onSent){
   const panel=add(form,'fieldset');panel.className='nx-address-panel';panel.hidden=true;
   panel.id='recipients-'+uid;toggle.setAttribute('aria-controls',panel.id);
   add(panel,'legend','Adresát');
+  // The administrator's switch: while off, no AI manager can be chosen and nothing for one is stored.
+  let aiOff=db.ai_manager_messages===false;
   const options=add(panel,'div');
   const empty=add(panel,'p','Toto vlákno nemá dostupných adresátov. Správa sa uloží do vlákna.');
   const unavailable=add(panel,'p','Zoznam adresátov sa nepodarilo overiť.');
@@ -569,6 +573,10 @@ function composeChat(form,thread,onSent){
   const row=add(form,'div');row.className='nx-compose-row';
   const text=add(row,'textarea');text.id=label.htmlFor;text.name='body';
   text.maxLength=12000;text.required=true;
+  // Permanent notice at the message field; the AI managers' text route is closed in this release.
+  const warning=add(form,'p','Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.');warning.className='nx-compose-warning';warning.id='message-warning-'+uid;
+  text.setAttribute('aria-describedby',warning.id);
+  const switchedOff=add(form,'p','Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.');switchedOff.className='nx-address-off';switchedOff.id='message-off-'+uid;switchedOff.hidden=true;
   const actions=add(row,'div');actions.className='nx-compose-actions';
   const picker=add(form,'input');picker.type='file';picker.multiple=true;picker.hidden=true;
   const clip=composerIcon(actions,'clip','Priložiť súbor');
@@ -600,7 +608,7 @@ function composeChat(form,thread,onSent){
   }
   function usePreference(){
     chosen.clear();bound=null;
-    if(projection?.preferred){
+    if(projection?.preferred && !aiOff){
       const {provider,connection_id}=projection.preferred;
       chosen.add(provider);bound={provider,connection_id,revision:projection.revision};
     }
@@ -625,7 +633,9 @@ function composeChat(form,thread,onSent){
     count.textContent=chosen.size?chosen.size+' / '+members.size:'';
     count.setAttribute('aria-hidden','true');
     toggle.title=chosen.size?'Vybrať adresátov':'Správa bez priameho adresáta';
-    for(const box of options.querySelectorAll('input'))box.checked=chosen.has(box.value);
+    for(const box of options.querySelectorAll('input')){box.checked=chosen.has(box.value);box.disabled=aiOff;}
+    switchedOff.hidden=!aiOff;text.setAttribute('aria-describedby',aiOff?warning.id+' '+switchedOff.id:warning.id);
+    for(const control of panel.querySelectorAll('.nx-primary-choice'))control.hidden=aiOff;
     const stale=[...chosen].some(key=>!members.has(key)) || !primaryMatches();
     reset.textContent=hasPrimary && !manual && (!primaryMatches() || mustReview)?'Zrušiť predvýber pre túto správu':'Použiť dostupný výber';
     unavailable.hidden=reload.hidden=!rosterUnknown;
@@ -636,6 +646,8 @@ function composeChat(form,thread,onSent){
   function updateMembers(state){
     const chat=state.item?.find(i=>i.kind==='chat' && i.id===thread);
     const roster=Array.isArray(chat?.recipients)?chat.recipients:[];
+    aiOff=state.ai_manager_messages===false;
+    // The chosen recipients stay with the draft while off; they are only disabled (paintSelection).
     const next=new Map(roster.filter(m=>m && typeof m.provider_key==='string' && typeof m.display_name==='string')
       .map(m=>[m.provider_key,m.display_name]));
     const key=JSON.stringify([...next]);
@@ -692,6 +704,8 @@ function composeChat(form,thread,onSent){
   form.onsubmit=async event=>{
     event.preventDefault();
     if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
+    // Off: the message field has no route at all; the text and the chosen recipients stay with the draft.
+    if(aiOff){feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';return;}
     const checkingPrior=pendingId!==null && pendingId===draftId;
     if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || !primaryMatches() || [...chosen].some(key=>!members.has(key)))){
       setOpen(true);(rosterUnknown?reload:reset).focus();return;
@@ -722,12 +736,18 @@ function composeChat(form,thread,onSent){
       try{
         const state=await request('/state');
         if(form.isConnected){updateMembers(state);onSent(state);
-          if(targets.length)feedback.textContent='Uložené vo vlákne. Prevzatie agentmi zatiaľ nie je potvrdené.';
+          if(targets.length)feedback.textContent='Správa sa AI manažérom zatiaľ neodovzdá.';
         }
-      }catch{feedback.textContent='Správa je uložená. Históriu sa nepodarilo obnoviť.';}
+      }catch{
+        // Stored, but the history could not be refreshed: the closed AI route must still be stated.
+        feedback.replaceChildren();add(feedback,'span','Správa je uložená. Históriu sa nepodarilo obnoviť.');
+        if(targets.length){feedback.append(' ');add(feedback,'span','Správa sa AI manažérom zatiaľ neodovzdá.');}
+      }
     }catch(e){
       if(e.status===409)pendingId=null;
-      if(form.isConnected && e.code==='recipient_unavailable'){
+      if(form.isConnected && (e.code==='ai_messages_disabled' || e.status===404)){
+        aiOff=true;paintSelection();feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';
+      }else if(form.isConnected && e.code==='recipient_unavailable'){
         mustReview=true;setOpen(true);await Promise.all([refreshMembers(),primary?.refresh()]);paintSelection();
         feedback.textContent='Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.';
       }else if(form.isConnected)feedback.textContent=e.message;

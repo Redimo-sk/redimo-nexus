@@ -13,7 +13,7 @@ import grok_account
 import manager_bootstrap
 import risk_consent
 from l0_catalog import retired_api
-from maria_owner import require_active_owner
+from maria_owner import ai_manager_messages_enabled, require_active_owner
 from owner_setup import SetupConflict
 
 
@@ -282,6 +282,9 @@ def handle(onboarding, payload):
     action = payload.get("action")
     if action == "team_targets":
         return _team_targets(onboarding, payload)
+    # The administrator's switch: while it is off, no stored text is previewed for or handed to an AI manager.
+    if not ai_manager_messages_enabled():
+        raise SetupConflict("ai_messages_disabled")
     if action in ("preview_ceo_pickup", "approve_ceo_pickup"):
         return _ceo_pickup(onboarding, payload)
     if action in ("preview_pickup", "approve_pickup"):
