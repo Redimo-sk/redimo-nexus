@@ -50,7 +50,7 @@ start_private_db() {
 start_private_db "$D/data"
 mkdir -m 755 "$D/pkg"
 cp "$PWD"/foundation/*.sql "$PWD"/foundation/init-owner-db.sh "$PWD"/foundation/nexus_migrate.py "$PWD"/foundation/schema-migrations.json "$D/pkg/"
-if [[ $2 = task-book || $2 = task-book-upgrade || $2 = k1-schema-transition || $2 = history-runner ]]; then
+if [[ $2 = task-book || $2 = task-book-upgrade || $2 = k1-schema-transition ]]; then
     # Install the predecessor's 32 immutable units to exercise real historical data.
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));m["units"]=m["units"][:32];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
@@ -62,9 +62,9 @@ if [[ $2 = task-book-upgrade ]]; then
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));f=[u["file"] for u in m["units"]];m["units"]=m["units"][:f.index("m3-task-recipient-scope.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
-if [[ $2 = historical ]]; then
-    # Unsupported history: an installation registered before the handbook existed, which then got the handbook
-    # units by hand outside the runner. Later units build on the handbook, so the register ends before it.
+if [[ $2 = historical || $2 = history-runner ]]; then
+    # An installation registered before the handbook existed. historical (unsupported) then gets the handbook
+    # units by hand outside the runner; history-runner upgrades it through the runner. The register ends before it.
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));f=[u["file"] for u in m["units"]];m["units"]=m["units"][:f.index("manager-bootstrap.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
@@ -106,8 +106,9 @@ if [[ $2 = k1-schema-transition ]]; then
     exit 0
 fi
 if [[ $2 = history-runner ]]; then
-    # Supported migration path for historical data: an answered attempt in the predecessor's register
-    # (32 units), upgraded through nexus_migrate.py as in k1-schema-transition; the brief and answer stay.
+    # Supported migration path for historical data: an answered attempt in an installation registered before
+    # the handbook (as in historical), then upgraded through nexus_migrate.py instead of by hand. The fixture
+    # has no running writers, so the fenced contract units are applied with --fenced.
     rid=$(db nexus -sNe "SELECT UUID()")
     db nexus <<SQL
 CALL owner_change_setup_roster(UUID(),0,'managers','1','["codex"]');
@@ -117,11 +118,15 @@ INSERT INTO owner_migration_attempt(request_id,thread_id,provider_id,attempt_no,
 SELECT '$rid',t.id,p.id,1,UUID(),'answered','ORIGINAL_REPLY','OpenAI Codex' FROM owner_thread t JOIN provider p
 WHERE t.thread_key='first' AND p.provider_key='codex';
 SQL
-    python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" apply
+    if python3 -B foundation/nexus_migrate.py apply --socket "$D/db.sock" > "$D/apply1" 2>&1; then
+        echo "Unfenced runner applied the contract units" >&2; exit 1
+    fi
+    grep -q 'requires a separately approved fenced upgrade' "$D/apply1" || { cat "$D/apply1" >&2; exit 1; }
+    python3 -B foundation/nexus_migrate.py apply --fenced --socket "$D/db.sock"
     db -e 'SHUTDOWN'
     wait "$pid"; pid=
     start_private_db "$D/data"
-    python3 -B tools/test_k1_fenced_transition.py "$B" "$D/db.sock" verify
+    python3 -B foundation/nexus_migrate.py status --socket "$D/db.sock" | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["state"]=="ok",s'
     [[ $(db nexus -sNe "SELECT reply FROM owner_migration_attempt WHERE request_id='$rid'") = ORIGINAL_REPLY ]]
     owner tools/test_manager_bootstrap.py "$D/db.sock" "$rid" preserved
     exit 0
