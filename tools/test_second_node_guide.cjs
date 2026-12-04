@@ -47,6 +47,10 @@ async function check(browser,width,target,catalogue){
     });
     await ctx.addInitScript(s=>sessionStorage.setItem('access',s),crypto.randomBytes(32).toString('base64url'));
     await page.goto(origin);
+    // Below 900 px one workspace box is visible at a time: the settings live in the context box.
+    await page.locator('.first-conversation').waitFor({state:'attached'});
+    const show=async box=>{const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');if(await choice.isVisible())await choice.click();};
+    await show('context');
 
     const cta='Pripraviť druhý uzol', link='/START-VM.html#priprava-druheho-uzla';
     const settings=page.locator('.manager-settings');

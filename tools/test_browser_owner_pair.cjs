@@ -16,7 +16,7 @@ async function run(browser,origin,width,available=true,personal=false){
   const code=Array.from(crypto.randomBytes(26),b=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[b%32]).join('');
   let accepted=false,authorized=true,pairError=0,pairs=0,tickets=0,stateReads=0;
   const instance=crypto.randomUUID(), certificate=crypto.randomBytes(32).toString('hex');
-  let saved=null,claims=0;
+  let saved=null,claims=0,logouts=0;
   const challenges=new Map();
   try {
     await ctx.route('**/*',async r=>{
@@ -51,7 +51,7 @@ async function run(browser,origin,width,available=true,personal=false){
           pairs++;assert.deepEqual(req.postDataJSON(),{code});assert.equal(req.method(),'POST');
           return pairError?body(pairError,{error:'invalid_code'}):body(200,{session:token});
         case '/pair':tickets++;return body(200,{session:token});
-        case '/browser/logout':assert.equal(req.headers()['x-nexus-key'],token);return body(200,{});
+        case '/browser/logout':logouts++;assert.equal(req.headers()['x-nexus-key'],token);return body(200,{});
         case '/consent':
           if(!authorized || req.headers()['x-nexus-key']!==token)return body(403,{error:'forbidden'});
           if(req.method()==='POST')accepted=req.postDataJSON().decision==='accept';
@@ -110,7 +110,34 @@ async function run(browser,origin,width,available=true,personal=false){
     const storage=await tab.evaluate(()=>[JSON.stringify(localStorage),JSON.stringify(sessionStorage)]);
     assert(!storage.join('').includes(code));assert(!storage[0].includes(token));
     await tab.locator('#risk-accept').click();await tab.locator('#content h1').waitFor();assert.equal(stateReads,1);
-    await tab.getByRole('button',{name:'Odpojiť prehliadač'}).click();await tab.locator('#public-risk-next').click();await form.waitFor();
+    // Sign out is the last header control; the side panel no longer carries a disconnect button.
+    assert.equal(await tab.locator('.sidebar').getByRole('button',{name:/Odpojiť prehliadač|Odhlásiť/}).count(),0);
+    assert.equal(await tab.getByRole('button',{name:'Odpojiť prehliadač'}).count(),0);
+    const signOut=tab.locator('header.rd-header').getByRole('button',{name:'Odhlásiť',exact:true});
+    await signOut.waitFor();
+    assert.equal(await signOut.getAttribute('title'),'Odhlásiť');
+    assert(await signOut.evaluate(b=>b.closest('.rd-header__toolbar')?.lastElementChild?.contains(b)));
+    const signOutBox=await signOut.boundingBox();
+    assert(signOutBox && signOutBox.x+signOutBox.width<=width && signOutBox.width>=24 && signOutBox.height>=24);
+    // A hidden, disabled or consent-covered sign out must not act even when activated by script.
+    const before=logouts;
+    for(const [hide,show] of [
+      [()=>document.body.setAttribute('data-risk-pending',''),()=>document.body.removeAttribute('data-risk-pending')],
+      [()=>{document.querySelector('#nx-logout').hidden=true;},()=>{document.querySelector('#nx-logout').hidden=false;}],
+      [()=>{document.querySelector('#nx-logout').disabled=true;},()=>{document.querySelector('#nx-logout').disabled=false;}]
+    ]){
+      await tab.evaluate(hide);
+      assert.equal(await tab.evaluate(()=>typeof document.querySelector('#nx-logout').onclick),'function');
+      await tab.evaluate(()=>{document.querySelector('#nx-logout').click();});
+      // Let any started request reach the fixture before counting.
+      await tab.evaluate(()=>fetch('/state-probe').catch(()=>{}));
+      assert.equal(logouts-before,0,'hidden sign out sent /browser/logout');
+      await tab.evaluate(show);
+    }
+    assert.equal(await tab.locator('#content h1').isVisible(),true);
+    await signOut.click();await tab.locator('#public-risk-next').click();await form.waitFor();
+    assert.equal(logouts-before,1);
+    assert.equal(await tab.locator('#nx-logout').isVisible(),false);
     await tab.goto(origin+'/#ticket=fixture');await tab.reload();await tab.locator('#public-risk-next').click();await tab.locator('#content h1').waitFor();await tab.reload();await tab.locator('#content h1').waitFor();
     assert.equal(tickets,1);assert.equal(pairs,5);
     authorized=false;await tab.reload();await tab.locator('#public-risk-next').click();await form.waitFor();assert.equal(await tab.evaluate(()=>sessionStorage.getItem('access')),null);
@@ -124,6 +151,6 @@ async function run(browser,origin,width,available=true,personal=false){
     await run(browser,'http://127.0.0.1:48231',360);
     await run(browser,'http://nexus.invalid',360);
     await run(browser,'http://127.0.0.1:48231',360,false);
-    console.log('PASS RAM-only tab key with IndexedDB unavailable, same-document signed return and fresh authentication after reload; desktop HTTPS, mobile verified loopback, insecure origin refusal, expiry, consent, refresh, session, logout and SSH ticket');
+    console.log('PASS RAM-only tab key with IndexedDB unavailable, same-document signed return and fresh authentication after reload; desktop HTTPS, mobile verified loopback, insecure origin refusal, expiry, consent, refresh, session, header sign-out and SSH ticket');
   } finally {await browser.close();}
 })().catch(err=>{console.error(err.message);process.exitCode=1;});

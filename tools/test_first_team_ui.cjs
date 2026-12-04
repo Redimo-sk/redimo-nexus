@@ -62,6 +62,9 @@ async function scenario(browser,catalog,individual,width){
     const manager=setup.locator('[name=manager_account]'),mode=setup.locator('.first-provider:visible [name=mode]');
     const editor=page.locator('textarea[name=body]:visible');
     await editor.fill(draft);
+    // Below 900 px one workspace box is visible at a time: setup lives in the context box.
+    const show=async box=>{const choice=page.locator('.nx-box-switch button[data-nx-box="'+box+'"]');if(await choice.isVisible())await choice.click();};
+    await show('context');
     const button=(scope,name)=>scope.getByRole('button',{name,exact:true});
     const direct=page.getByRole('button',{name:/Odoslať zobrazené zadanie agentovi/});
     if(individual){
@@ -101,6 +104,7 @@ async function scenario(browser,catalog,individual,width){
       assert.equal(await direct.count(),0);
       assert.equal(await team.getByRole('button').count(),0);
     }
+    await show('chat');
     assert.equal(await editor.inputValue(),draft);
     assert.deepEqual(posts.filter(([p,a])=>p!=='/provider' || a!=='status'),[]);
     assert.deepEqual(errors,[]);
