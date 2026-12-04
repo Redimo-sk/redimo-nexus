@@ -6,6 +6,7 @@ a) a link at any level, b) another owner, c) group or other permissions, d) the 
 e) a marker in config/ is never opened, changed or shown, f) G6 after a restart, g) no inherited
 API or cloud variable, h) static use of the config/ path.
 """
+import io
 import json
 import os
 from pathlib import Path
@@ -136,7 +137,9 @@ class Base(unittest.TestCase):
             fake.mkdir()
             (fake / "getent").write_text('#!/bin/bash\n[[ $1 == passwd && $2 == "$EUID" ]] || exit 2\n'
                                          'echo "owner:x:$EUID:$EUID::%s:/bin/bash"\n' % self.home)
-            (fake / "stat").write_text('#!/bin/bash\nif [[ $1 == -f ]]; then echo "$SYNTHETIC_FS"; exit 0; fi\n'
+            (fake / "stat").write_text('#!/bin/bash\nif [[ $1 == -f ]]; then\n'
+                                       '  if [[ -n ${SYNTHETIC_CONFIG_FS:-} && ${!#} == */config ]]; then echo "$SYNTHETIC_CONFIG_FS"\n'
+                                       '  else echo "$SYNTHETIC_FS"; fi; exit 0\nfi\n'
                                        'exec /usr/bin/stat "$@"\n')
             for name in ("getent", "stat"):
                 (fake / name).chmod(0o755)
@@ -266,6 +269,24 @@ class Location(Base):
             with self.subTest(personal=kind):
                 (self.app / "launch.json").unlink(missing_ok=True)
                 code, output = self.personal(kind)
+                self.assertEqual(code, 1, output)
+                self.assertIn(b"persistent local disk", output)
+                self.assertFalse((self.app / "launch.json").exists())
+
+    def test_k3_finding2_a_separately_mounted_config_must_be_on_a_persistent_disk(self):
+        """KOP K3 nález 2: the file system of CLAUDE_CONFIG_DIR itself is checked (both launchers)."""
+        manager.Profile().prepare()
+        for kind in ("tmpfs", "nfs", "fuse.sshfs", "cifs"):
+            for part in ("config", "work", "tmp"):
+                with self.subTest(kind=kind, part=part), patch.object(
+                        manager, "_filesystem", side_effect=lambda path, part=part, kind=kind:
+                        kind if path == self.profile / part else "ext2/ext3"):
+                    self.assertIn("persistent local disk", self.refused())
+        self.assertEqual(self.personal()[0], 0)
+        for kind in ("tmpfs", "nfs", "fuseblk"):
+            with self.subTest(personal=kind):
+                (self.app / "launch.json").unlink(missing_ok=True)
+                code, output = self.personal(extra={"SYNTHETIC_CONFIG_FS": kind})
                 self.assertEqual(code, 1, output)
                 self.assertIn(b"persistent local disk", output)
                 self.assertFalse((self.app / "launch.json").exists())
@@ -452,6 +473,73 @@ class Restart(Base):
                 if seal.is_symlink():
                     seal.unlink()
 
+    def quiet(self):
+        sink = open(os.devnull, "w")
+        self.addCleanup(sink.close)
+        return patch.object(sys, "stdout", sink), patch.object(sys, "stderr", sink)
+
+    def test_k3_finding1_only_the_accepted_generation_is_recorded_and_used(self):
+        """KOP K3 nález 1: nomination with another generation in the scope read afterwards; YES uses a fresh scope."""
+        profile = self.profile_object
+        offer = (self.generation, 8, 1, 7, "Skúšobný projekt")
+        other = (8, str(uuid.uuid4()), 1, str(uuid.uuid4()))
+        out, err = self.quiet()
+        with out, err, patch.object(bridge, "nominated_project", return_value=offer), \
+                patch.object(bridge, "accept_nomination", return_value=True), \
+                patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                patch.object(bridge, "read_scope", side_effect=[None, other]), patch("builtins.input", return_value="A"):
+            self.assertIsNone(manager._authorized_scope(profile, self.pin))
+        self.assertFalse((profile.root / "binding.json").exists())
+        self.assertEqual(manager.binding(profile, self.pin, other[1]), "unverified")
+        # YES: the scope read before the question is never returned.
+        fresh = (8, self.generation, 2, str(uuid.uuid4()))
+        for after, expected in ((fresh, fresh), (other, None), (None, None)):
+            manager._seal(profile, "b" * 64, self.generation)  # another account: the owner is asked
+            out, err = self.quiet()
+            with self.subTest(after=None if after is None else after[1][:8]), out, err, \
+                    patch.object(bridge, "read_scope", side_effect=[self.scope, after]), \
+                    patch.object(bridge, "confirm_account", return_value=True), \
+                    patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                    patch("builtins.input", return_value="YES"):
+                self.assertEqual(manager._authorized_scope(profile, self.pin), expected)
+
+    def test_k3_finding3_no_database_change_without_a_boot_and_a_failed_record_is_reported(self):
+        """KOP K3 nález 3: boot_id is checked before the database; a failed binding.json is not 'refused'."""
+        profile = self.profile_object
+        self.boot.unlink()
+        out, err = self.quiet()
+        with out, err, patch.object(os, "isatty", return_value=True), \
+                patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                patch.object(bridge, "read_scope", return_value=self.scope), \
+                patch.object(bridge, "nominated_project", return_value=(self.generation, 8, 1, 7, "P")), \
+                patch.object(bridge, "accept_nomination", return_value=True) as accept, \
+                patch("builtins.input", return_value="YES"):
+            self.assertEqual(manager.main(["confirm-account", self.generation]), 1)
+            self.assertIsNone(manager._verified_scope(profile, self.scope, self.pin))
+            with patch.object(bridge, "read_scope", return_value=None), patch("builtins.input", return_value="A"):
+                self.assertIsNone(manager._authorized_scope(profile, self.pin))
+            confirm.assert_not_called()
+            accept.assert_not_called()
+        self.reboot()
+        failing = patch.object(manager, "_replace", side_effect=OSError("synthetic write failure"))
+        for path in ("action", "yes"):
+            captured = io.StringIO()
+            with self.subTest(path=path), patch.object(sys, "stderr", captured), self.quiet()[0], \
+                    patch.object(os, "isatty", return_value=True), \
+                    patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
+                    patch.object(bridge, "confirm_account", return_value=True) as confirm, \
+                    patch.object(bridge, "read_scope", return_value=self.scope), failing, \
+                    patch("builtins.input", return_value="YES"):
+                if path == "action":
+                    self.assertEqual(manager.main(["confirm-account", self.generation]), 3)
+                else:
+                    self.assertIsNone(manager._verified_scope(profile, self.scope, self.pin))
+                confirm.assert_called_once_with(self.generation, self.pin)
+                self.assertIn("Databáza väzbu potvrdila", captured.getvalue())
+                self.assertNotIn("No matching assignment", captured.getvalue())
+                self.assertEqual(manager.binding(profile, self.pin, self.generation), "unverified")
+
     def test_g6_confirm_account_action_records_the_owner_confirmation(self):
         with patch.object(os, "isatty", return_value=True), \
                 patch.object(manager, "_sign_in", return_value=(self.pin, None)), \
@@ -487,11 +575,28 @@ class Environment(Base):
     def test_launcher_keeps_the_profile_and_empties_only_tmp(self):
         self.assertEqual(self.personal()[0], 0)
         personal = self.state / "claude-personal"
-        (personal / "tmp" / "left").write_text("x")
         (personal / "work" / "kept").write_text("x")
         self.assertEqual(self.personal()[0], 0)
         self.assertEqual(list((personal / "tmp").iterdir()), [])
         self.assertTrue((personal / "work" / "kept").exists())
+
+    def test_k3_finding4_a_concurrent_session_keeps_its_temporary_files(self):
+        """KOP K3 nález 4: each start has its own temporary directory; another session's files survive."""
+        self.assertEqual(self.personal()[0], 0)
+        personal = self.state / "claude-personal"
+        running = personal / "tmp" / "run.othersession"
+        running.mkdir(mode=0o700)
+        (running / "live").write_text("x")
+        seen = []
+        for unused in range(2):
+            self.assertEqual(self.personal()[0], 0)
+            seen.append(Path(json.loads((self.app / "launch.json").read_text())["env"]["TMPDIR"]))
+        self.assertTrue((running / "live").exists())
+        self.assertNotEqual(seen[0], seen[1])
+        for folder in seen:
+            self.assertEqual(folder.parent, personal / "tmp")
+            self.assertFalse(folder.exists())
+        self.assertEqual(sorted(path.name for path in (personal / "tmp").iterdir()), ["run.othersession"])
 
 
 class Static(unittest.TestCase):
@@ -507,14 +612,23 @@ class Static(unittest.TestCase):
         ])
         shell = (FOUNDATION / "claude-personal.sh").read_text()
         uses = [line.strip() for line in shell.splitlines() if "config" in line and not line.lstrip().startswith("#")]
-        self.assertEqual(len(uses), 2, uses)
+        self.assertEqual(len(uses), 3, uses)
         self.assertIn('"$personal:077" "$personal/config:077"', uses[0])
-        self.assertIn('CLAUDE_CONFIG_DIR="$personal/config"', uses[1])
+        # K3 nález 2: the file system check of the directory passed as CLAUDE_CONFIG_DIR.
+        self.assertEqual('"$personal/config" "$personal/work" "$personal/tmp"; do', uses[1])
+        self.assertIn('CLAUDE_CONFIG_DIR="$personal/config"', uses[2])
+        # K3 nález 4: exactly one temporary directory per start, only below tmp/, removed without rm -rf.
+        self.assertEqual(shell.count("mktemp"), 1)
+        self.assertIn('run=$(mktemp -d -- "$personal/tmp/run.XXXXXXXX")', shell)
+        self.assertIn("trap 'find \"$run\" -delete' EXIT", shell)
         for text in (source, shell, (FOUNDATION / "claude-manager.sh").read_text(),
                      (FOUNDATION / "claude_manager_scope.py").read_text()):
-            for forbidden in ("/run/user", "tmpfs", "memory-backed", "rm -rf", "shutil", ".credentials", "mktemp",
+            for forbidden in ("/run/user", "tmpfs", "memory-backed", "rm -rf", "shutil", ".credentials",
                               "XDG_", "expanduser", "os.environ['HOME']", "$HOME"):
                 self.assertFalse(forbidden in text, forbidden)
+        for text in (source, (FOUNDATION / "claude-manager.sh").read_text(),
+                     (FOUNDATION / "claude_manager_scope.py").read_text()):
+            self.assertNotIn("mktemp", text)
         self.assertEqual(source.count("os.environ"), 1)
 
 

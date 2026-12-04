@@ -99,10 +99,17 @@ class Profile:
         return [(part, 0o022) for part in upper] + [(part, 0o077) for part in
                                                     (self.base, self.root, self.config, self.work, self.tmp)]
 
+    def _on_disk(self):
+        """Every level, including the directory passed as CLAUDE_CONFIG_DIR, is on a persistent local disk.
+
+        A separately mounted config/, work/ or tmp/ (memory, network or FUSE) is refused as well.
+        """
+        return all(_durable(part) for part, _ in self._path())
+
     def usable(self):
         try:
             return (os.geteuid() != 0 and self.home.is_absolute()
-                    and all(_owned(part, mask) for part, mask in self._path()) and _durable(self.root))
+                    and all(_owned(part, mask) for part, mask in self._path()) and self._on_disk())
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -130,7 +137,7 @@ class Profile:
                         pass
                 if not _owned(part, mask):
                     raise ProfileError('The manager profile has an unexpected owner, type or mode.')
-            durable = _durable(self.root)
+            durable = self._on_disk()
         except (OSError, subprocess.SubprocessError):
             raise ProfileError('The manager profile cannot be prepared.') from None
         if not durable:
@@ -502,6 +509,36 @@ def _seal(profile, pin, generation):
     return True
 
 
+CONFIRMED, REFUSED, NO_BOOT, UNRECORDED = 'confirmed', 'refused', 'no_boot', 'unrecorded'
+
+
+def _confirm(profile, generation, observed):
+    """The existing database confirmation, then the local record. Never a database change without a boot.
+
+    'unrecorded' means the database has confirmed the binding but binding.json could not be written;
+    the confirmation is idempotent, so running it again records it.
+    """
+    import claude_manager_scope as bridge
+    if not _pin(observed):
+        return REFUSED
+    if _boot() is None:
+        return NO_BOOT
+    if not bridge.confirm_account(generation, observed):
+        return REFUSED
+    try:
+        recorded = _seal(profile, observed, generation)
+    except OSError:
+        recorded = False
+    return CONFIRMED if recorded else UNRECORDED
+
+
+def _explain(result):
+    print({NO_BOOT: 'Chýba identifikátor štartu systému (boot_id). Nič sa nepotvrdilo ani nezmenilo.',
+           UNRECORDED: 'Databáza väzbu potvrdila, ale lokálne potvrdenie (binding.json) sa nepodarilo uložiť. '
+                       'Projekt sa neotvorí. Over priečinok profilu a spusti potvrdenie znova.',
+           REFUSED: 'Väzbu sa nepodarilo potvrdiť.'}[result], file=sys.stderr, flush=True)
+
+
 def _verified_scope(profile, scope, pin):
     import claude_manager_scope as bridge
     if binding(profile, pin, scope[1]) == 'verified':
@@ -524,9 +561,16 @@ def _verified_scope(profile, scope, pin):
         return None
     if accepted:
         current, _ = _sign_in(profile, binding=True)
-        if current == pin and bridge.confirm_account(scope[1], current) and _seal(profile, current, scope[1]):
-            return scope
-        print('Väzbu sa nepodarilo potvrdiť. Otvorí sa osobná aplikácia bez projektu.', flush=True)
+        result = _confirm(profile, scope[1], current) if current == pin else REFUSED
+        if result == CONFIRMED:
+            # The assignment or its validity may have changed while the owner answered: use only a
+            # freshly read scope of the same generation, never the one read before the question.
+            fresh = bridge.read_scope(current)
+            if fresh and fresh[1] == scope[1]:
+                return fresh
+            result = REFUSED
+        _explain(result)
+        print('Otvorí sa osobná aplikácia bez projektu.', flush=True)
     return None
 
 
@@ -550,10 +594,22 @@ def _authorized_scope(profile, pin=None):
         return None
     if accepted:
         current, _ = _sign_in(profile, binding=True)
+        if _boot() is None:
+            _explain(NO_BOOT)
+            return None
         if current == pin and bridge.accept_nomination(offer,pin):
             scope = bridge.read_scope(pin)
-            # The owner has just accepted this generation with this account in this boot.
-            return scope if scope and _seal(profile, pin, scope[1]) else None
+            # Only the generation the owner has just accepted is recorded and used (offer[0]).
+            if not scope or scope[1] != offer[0]:
+                _explain(REFUSED)
+                return None
+            try:
+                recorded = _seal(profile, pin, scope[1])
+            except OSError:
+                recorded = False
+            if recorded:
+                return scope
+            _explain(UNRECORDED)
     return None
 
 
@@ -608,13 +664,16 @@ def main(arguments):
             print('Confirm this generation only if it matches the assignment you accepted: ' + key)
             if input('Bind the currently signed-in personal Claude account to it? Type YES: ') != 'YES':
                 return 1
-            import claude_manager_scope
             observed, _ = _sign_in(profile, binding=True)
-            if claude_manager_scope.confirm_account(key, observed) and _seal(profile, observed, key):
+            result = _confirm(profile, key, observed)
+            if result == CONFIRMED:
                 print('Confirmed for this connection. The project still requires a valid work lease.')
                 return 0
-            print('No matching assignment or verified personal sign-in.',file=sys.stderr)
-            return 1
+            if result == REFUSED:
+                print('No matching assignment or verified personal sign-in.',file=sys.stderr)
+                return 1
+            _explain(result)
+            return 3 if result == UNRECORDED else 1
         lock = _single(profile)
         if lock is None:
             print('Claude Code is already open with this manager profile in another terminal.', file=sys.stderr)

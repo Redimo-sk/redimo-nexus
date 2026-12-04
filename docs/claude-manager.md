@@ -33,7 +33,8 @@ reads or changes the saved manager roster or the database.
   another owner, write access for group or others on `<home>`, `.local` and `.local/state`, any
   access for group or others on `redimo-nexus` and below, and a file system other than a
   persistent local disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`, network, FUSE and
-  overlay file systems are refused).
+  overlay file systems are refused). The file system is checked on every level, also on `config/`
+  itself, so a separately mounted `config/`, `work/` or `tmp/` is refused.
 - Builds the process environment from nothing: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`,
   `LANG`, `TERM` and `DISABLE_UPDATES=1`. No API key, token, cloud provider or endpoint variable
   of the calling shell reaches the application, so its own sign-in is the only credential.
@@ -41,8 +42,9 @@ reads or changes the saved manager roster or the database.
   pass `--resume`, and a second launcher for the same profile is refused.
 
 The profile is separate from the web service, from the profile of `claude-personal.sh`
-(`<home>/.local/state/redimo-nexus/claude-personal`, same checks, kept after exit; only its
-`tmp/` is emptied) and from the homes of other managers.
+(`<home>/.local/state/redimo-nexus/claude-personal`, same checks, kept after exit; each start
+gets its own `tmp/run.XXXXXXXX` as `TMPDIR`, removed at its end, so a concurrent session keeps
+its temporary files) and from the homes of other managers.
 
 It does not read, copy or move the application's credential file, and it does not read the
 sign-in output or code. It does not use print mode, bare mode or a permission bypass.

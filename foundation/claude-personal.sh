@@ -41,13 +41,19 @@ for part in "$home:022" "$home/.local:022" "$home/.local/state:022" "$home/.loca
     [[ $folder == "$home" || -e $folder || -L $folder ]] || mkdir -m 700 -- "$folder"
     owned "$folder" "8#${part##*:}" || refuse 'The personal Claude profile has an unexpected owner, type or mode.'
 done
-durable "$personal" || refuse 'The home directory of this Ubuntu account must be on a persistent local disk.'
+# Every level, also the directory passed as CLAUDE_CONFIG_DIR, must be on a persistent local disk.
+for folder in "$home/.local" "$home/.local/state" "$home/.local/state/redimo-nexus" "$personal" \
+        "$personal/config" "$personal/work" "$personal/tmp"; do
+    durable "$folder" || refuse 'The home directory of this Ubuntu account must be on a persistent local disk.'
+done
 # The application keeps its own sign-in in config/. It stays for the next start; this script never
-# reads, copies or removes it. Only the temporary files are cleared at the end.
-trap 'find "$personal/tmp" -mindepth 1 -delete' EXIT
+# reads, copies or removes it. Each start has its own temporary directory, removed at the end, so a
+# concurrent session keeps its temporary files.
+run=$(mktemp -d -- "$personal/tmp/run.XXXXXXXX")
+trap 'find "$run" -delete' EXIT
 cd "$personal/work"
 # The unmodified app owns its interactive terminal, sign-in choices and credentials.
 # A fresh process environment prevents accidental use of the caller's API/cloud billing.
-env -i HOME="$personal" CLAUDE_CONFIG_DIR="$personal/config" TMPDIR="$personal/tmp" \
+env -i HOME="$personal" CLAUDE_CONFIG_DIR="$personal/config" TMPDIR="$run" \
     PATH=/usr/bin:/bin LANG=C.UTF-8 TERM="${TERM:-xterm}" \
     /opt/redimo-nexus-claude/claude

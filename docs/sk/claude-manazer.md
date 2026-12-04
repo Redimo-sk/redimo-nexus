@@ -33,7 +33,8 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
   po profil, cudzieho vlastníka, zápis pre skupinu alebo ostatných na `<domov>`, `.local`
   a `.local/state`, akékoľvek práva skupiny alebo ostatných od `redimo-nexus` nižšie a iný
   súborový systém než trvalý lokálny disk (`ext2/ext3`, `xfs`, `btrfs`, `zfs`; `tmpfs`, `ramfs`,
-  sieťové, FUSE aj overlay odmietne).
+  sieťové, FUSE aj overlay odmietne). Súborový systém overí na každej úrovni vrátane samotného
+  `config/`, takže samostatne pripojený `config/`, `work/` alebo `tmp/` odmietne.
 - Prostredie procesu zostaví od nuly: `HOME`, `CLAUDE_CONFIG_DIR`, `TMPDIR`, `PATH`, `LANG`,
   `TERM` a `DISABLE_UPDATES=1`. Do aplikácie sa z volajúceho shellu nedostane kľúč API, token,
   voľba cloudového poskytovateľa ani adresa služby. Jediným poverením je teda jej vlastné
@@ -42,8 +43,9 @@ nečíta ani nemení uloženú zostavu manažérov ani databázu.
   `--resume`. Druhý spúšťač nad tým istým profilom odmietne.
 
 Profil je oddelený od webovej služby, od profilu `claude-personal.sh`
-(`<domov>/.local/state/redimo-nexus/claude-personal`, rovnaké kontroly, po skončení ostáva,
-vyprázdni sa len `tmp/`) aj od domovských priečinkov ostatných manažérov.
+(`<domov>/.local/state/redimo-nexus/claude-personal`, rovnaké kontroly, po skončení ostáva;
+každé spustenie dostane vlastný `tmp/run.XXXXXXXX` ako `TMPDIR`, ktorý sa na jeho konci zmaže,
+takže súbežná relácia si dočasné súbory ponechá) aj od domovských priečinkov ostatných manažérov.
 
 Nečíta, nekopíruje ani nepresúva súbor s prihlásením aplikácie a nečíta výstup prihlásenia ani
 kód. Nepoužíva tlačový režim (`print`), režim `bare` ani obchádzanie povolení.
