@@ -32,8 +32,8 @@ directive() { sed -n "s/^$1=//p" "$UNIT"; }
     bad "WantedBy: $(directive WantedBy)"
 [[ $(directive Restart) = on-failure ]] && ok "Restart=on-failure for a crash of the core itself" || bad "Restart"
 
-state=$(systemctl is-system-running 2>/dev/null)
-if [[ $$ = 1 || ! -d /run/systemd/system || ! ( $state = running || $state = degraded ) ]]; then
+state=$(systemctl is-system-running 2>&1)
+if [[ $(cat /proc/1/comm) != systemd || ! -d /run/systemd/system ]]; then
     echo "SKIP live systemd part: systemd is not PID 1 here (state ${state:-none})"
     [[ $fail = 0 ]] && echo "PASS task-core-unit (static only)" || echo "FAIL task-core-unit"
     exit $fail
