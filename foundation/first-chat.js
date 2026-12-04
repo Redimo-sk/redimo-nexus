@@ -398,6 +398,12 @@ function createOwnerTerminal(session){
   const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):hide(true));
   trigger.classList.add('nx-terminal-tab');
   const panel=add(host,'div');
+  // The console CSS (site-studio.css, @layer base) forces every [hidden] to display:none !important,
+  // which beats an unlayered override and would collapse the terminal viewport to 0x0. The panel
+  // therefore keeps its box while closed: closed = data-closed (visibility hidden, no pointer
+  // events) + inert; panel.hidden reads and writes that state.
+  Object.defineProperty(panel,'hidden',{configurable:true,
+    get(){return panel.hasAttribute('data-closed');},set(value){panel.toggleAttribute('data-closed',!!value);}});
   panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;panel.inert=true;
   panel.setAttribute('role','region');panel.setAttribute('aria-label','Terminál Ubuntu');
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
@@ -513,7 +519,8 @@ function createOwnerTerminal(session){
     paintNames();
     for(const entry of windows){
       const on=entry===selected;
-      entry.view.hidden=!on;entry.view.inert=!on;entry.tab.tabIndex=on?0:-1;
+      // Background windows keep their viewport size too (same closed marker as the panel, no [hidden]).
+      entry.view.toggleAttribute('data-closed',!on);entry.view.inert=!on;entry.tab.tabIndex=on?0:-1;
       entry.tab.setAttribute('aria-selected',String(on));
     }
     plus.disabled=windows.length>=6;minus.disabled=rename.disabled=!window;
