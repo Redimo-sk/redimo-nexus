@@ -2,7 +2,7 @@
 // Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
 // The message field with the AI managers' text route closed. The server answers come from a capture of the real
 // console code on a clean installation (tools/fixtures/adresat-closed-route.json, written by
-// tools/test_adresat_closed_route.py). Checks: the permanent notice at the field (also its translations), the clear
+// tools/test_adresat_closed_route.py). Checks: the visible recipient chips, the clear
 // state that nothing is handed to an AI manager after sending and under every stored message, the refused
 // selection, and that no text anywhere claims a delivery. Run with Playwright and the installed Chrome, like
 // tools/test_primary_recipient_ui.cjs; no external host is contacted.
@@ -11,7 +11,6 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const WARNING='Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.';
 const CLOSED='Správa sa AI manažérom zatiaľ neodovzdá.';
 const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté','Prevzatie potvrdené','Text je schválený na prevzatie.',
   'Claude prevzal schválený text.','Agent odpovedal'];
@@ -63,23 +62,15 @@ async function check(browser,width,capture){
   });
   try{
     await page.goto(origin);
-    const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
+    const form=page.locator('.first-composer'),toggle=form.locator('.nx-address-toggle');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
     const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
     async function open(){await checkbox('Codex').waitFor();}  // no disclosure (CEO, B2 a)
-    // The permanent notice sits at the field and describes it.
-    const warning=form.locator('.nx-compose-warning');
-    assert.equal(await warning.textContent(),WARNING);
-    assert.equal(await editor.getAttribute('aria-describedby'),await warning.getAttribute('id'));
-    assert.ok(await warning.isVisible());
-    // The permanent notice is visible next to the recipient list (condition of the RSaK). The CEO removed the
-    // disclosure of Adresát (B2 a), so there is no closed or open state any more: the list is always shown.
-    assert.ok(await form.locator('.nx-recipient-list').isVisible(),'recipient list shown');
+    // The three recipient chips are visible as soon as the first conversation finishes loading.
+    await open();
+    assert.ok(await form.locator('.nx-manager-chips').isVisible(),'recipient list shown');
     assert.ok(await toggle.isHidden(),'no disclosure toggle');
-    assert.ok(await warning.isVisible(),'notice visible with the list');
-    assert.equal(await warning.textContent(),WARNING);
     await checkbox('Codex').focus();
-    assert.ok(await warning.isVisible(),'notice visible while the list has focus');
     // The stored message to Claude says that nothing is handed to the AI manager.
     await page.getByText(CLOSED,{exact:true}).first().waitFor();
     async function noClaim(){
@@ -96,7 +87,6 @@ async function check(browser,width,capture){
       await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
       await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
       await noClaim();
-      assert.ok(await warning.isVisible(),'notice stays after sending');
     }
     // Each of the four stored AI messages shows the closed state in its own entry (not counting the form feedback).
     const bodies=data.message.map(m=>m.body.split('\n')[0]);  // the first line is unique per message
@@ -119,8 +109,10 @@ async function check(browser,width,capture){
     await open();
     for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(await box.isChecked())await box.uncheck();}
     await checkbox('Codex').check();
+    await form.getByRole('button',{name:'Použiť dostupný výber'}).click();
+    assert.equal(await editor.inputValue(),'Synthetic UI note for all three');
     await editor.fill('Synthetic UI note with the history refresh failing');
-    failState=1;  // the next /state, the refresh after storing, fails (entering the list also reads /state)
+    failState=1;  // fail the history refresh after storing
     await send.click();
     await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
     await page.waitForFunction(()=>{
@@ -132,15 +124,14 @@ async function check(browser,width,capture){
     // Translations: English and Czech say the same.
     for(const language of ['en','cs']){
       const dictionary=JSON.parse(await fs.readFile(path.join(root,'console-'+language+'.json'),'utf8'));
-      assert.ok(dictionary[WARNING] && dictionary[CLOSED],'translated: '+language);
+      assert.ok(dictionary[CLOSED],'translated: '+language);
       await page.locator('[data-page-language='+language+']').evaluate(a=>a.click());
-      await page.getByText(dictionary[WARNING],{exact:true}).waitFor();
       await page.getByText(dictionary[CLOSED],{exact:true}).first().waitFor();
     }
     await page.locator('[data-page-language=sk]').evaluate(a=>a.click());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    console.log('PASS',width,'notice at the field, closed state after sending and under each stored message, also when the history refresh fails, refused selection, no delivery claim, en/cs');
+    console.log('PASS',width,'visible recipient chips, closed state after sending and under each stored message, also when the history refresh fails, refused selection, no delivery claim, en/cs');
   }finally{await page.close();}
 }
 (async()=>{

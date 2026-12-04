@@ -19,14 +19,14 @@ const topics=Array.from({length:12},(_,i)=>({title:'Kapitola '+(i+1),guidance:te
 const message=Array.from({length:30},(_,i)=>({id:i+1,thread:37,body:'Skúšobná správa '+(i+1),created_at:'2026-02-01 09:00:00',attachments:[]}));
 // Enough records to overflow the menu box (level 3 lists the conversations) at every tested size.
 const chats=Array.from({length:40},(_,i)=>({id:100+i,kind:'chat',name:'Syntetický rozhovor '+(i+1),detail:'Vlákno.',recipients:[]}));
-const recipients=Array.from({length:24},(_,i)=>({provider_key:'synthetic-'+(i+1),display_name:'Syntetický adresát '+(i+1)}));
+const recipients=['codex','claude','grok'].map(provider_key=>({provider_key,display_name:provider_key,modes:[]}));
 const data={
  '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
  '/state':{mode:'owner-mariadb',first:37,onboarding:true,
    kind:[{code:'chat',label:'Rozhovory'}],
-   item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients},...chats],l0_providers:[],message,link:[],subscription:[]},
+   item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients},...chats],l0_providers:recipients,message,link:[],subscription:[]},
  '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
- '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
+ '/setup':{revision:0,manager_draft:null,managers_target:recipients.length,manager_providers:recipients.map(r=>r.provider_key),nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
  '/handbook':{topics},'/onboarding':{guide_revision:1,guide:['Príručka manažéra',...Array(6).fill(text)].join('\n\n'),attempts:[]},
  '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
  '/transcribe/status':{available:false}
@@ -141,6 +141,11 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     await page.waitForFunction(()=>document.querySelector('.first-conversation .first-log article') &&
       document.querySelector('main[data-nx-box]') && document.querySelector('#nx-logout:not([hidden])') &&
       document.documentElement.style.getPropertyValue('--nx-footer-h') && document.fonts.status==='loaded');
+    // The band height is published by a ResizeObserver after the workspace first paints.
+    await page.waitForFunction(()=>{
+      const band=document.querySelector('#nx-level2').getBoundingClientRect();
+      return band.height>0 && getComputedStyle(document.querySelector('main')).getPropertyValue('--nx-level2-h').trim()===Math.ceil(band.height)+'px';
+    });
     if(level2){
       // The second menu level grows by 48 px; its measured height (--nx-level2-h) follows and the boxes shrink.
       // The value is read on main, which the boxes' height uses, and main itself must be 48 px lower.
@@ -152,11 +157,9 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       const after=await page.evaluate(()=>document.querySelector('main').getBoundingClientRect().height);
       check(Math.abs(before.main-after-level2)<=1,`boxes did not shrink by the ${level2} px the band grew (main ${before.main} -> ${after})`);
     }
-    // A long synthetic recipient list, opened in the composer, makes the conversation box
-    // itself (not only its history) overflow. Moving focus elsewhere closes the list again.
-    const openRecipients=async()=>{
+    const checkRecipients=async()=>{
       // B2 (a), CEO: the recipients are listed without a disclosure; the available ones are the conversation's.
-      await until(page,n=>document.querySelectorAll('.first-composer .nx-recipient:not([data-unavailable]) input[type=checkbox]').length===n,
+      await until(page,n=>document.querySelectorAll('.first-composer .nx-manager-chip:not([data-unavailable]) input[type=checkbox]').length===n,
         recipients.length,'synthetic recipients not listed');
     };
     const frames=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
@@ -178,9 +181,26 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     };
     // Each shown box overflows and scrolls on its own: the others and the page stay put.
     const checkScroll=async name=>{
-      if(!await until(page,([sel,n])=>{const b=[...document.querySelectorAll(sel)].find(x=>x.classList.contains(n));
-        return b && b.scrollHeight>b.clientHeight+40;},[boxSelector,name],`${name} does not overflow`))return;
-      const r=await page.evaluate(scrollOne,[boxSelector,name]);
+      // Exercise the outer conversation box as well as its independently scrolling history.
+      // Keep the real three-manager roster. Supply long content only for this scroll measurement.
+      const sample=name==='first-conversation'?await page.locator('.first-conversation').evaluateHandle(box=>{
+        const section=document.createElement('section');
+        for(let i=0;i<30;i++){
+          const paragraph=document.createElement('p');
+          paragraph.textContent='Syntetický odsek na overenie samostatného posúvania rozhovoru. '.repeat(3);
+          section.append(paragraph);
+        }
+        box.append(section);
+        return section;
+      }):null;
+      let r;
+      try{
+        if(!await until(page,([sel,n])=>{const b=[...document.querySelectorAll(sel)].find(x=>x.classList.contains(n));
+          return b && b.scrollHeight>b.clientHeight+40;},[boxSelector,name],`${name} does not overflow`))return;
+        r=await page.evaluate(scrollOne,[boxSelector,name]);
+      }finally{
+        if(sample){await sample.evaluate(node=>node.remove());await sample.dispose();}
+      }
       check(r.moved>0,`${name} did not scroll (scrollTop ${r.moved}, overflow ${r.overflow})`);
       check(r.othersStill,`scrolling ${name} moved another box`);
       check(r.pageStill,`scrolling ${name} moved the page`);
@@ -189,7 +209,7 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
     if(!narrow){
       check(m.visibleCount===3,`expected 3 visible boxes, got ${m.visibleCount}`);
       check(m.switcher.length===0,'switcher shown at full width');
-      await openRecipients();m=await page.evaluate(measure,boxSelector);
+      await checkRecipients();m=await page.evaluate(measure,boxSelector);
       await checkLayout(m,'all');
       for(const name of Object.values(boxName))await checkScroll(name);
     }else{
@@ -198,7 +218,7 @@ async function run(browser,{theme:[themeName,stored,scheme],width,level2=0,force
       for(const box of ['nav','context','chat']){
         await page.locator(`.nx-box-switch button[data-nx-box="${box}"]`).click();
         await until(page,b=>document.querySelector('main').dataset.nxBox===b,box,`${box}: switch did not apply`);
-        if(box==='chat')await openRecipients();
+        if(box==='chat')await checkRecipients();
         const s=await page.evaluate(measure,boxSelector);
         check(s.visibleCount===1,`${box}: ${s.visibleCount} boxes visible`);
         check(s.switcher.filter(([,p])=>p==='true').map(([n])=>n).join()===box,`${box}: aria-pressed ${JSON.stringify(s.switcher)}`);

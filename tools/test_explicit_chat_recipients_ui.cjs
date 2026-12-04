@@ -21,7 +21,8 @@ async function check(browser,width){
     '/vault/status':{state:'ready'},'/handbook':{topics:[]},'/agent-readiness':{agents:[]},'/subscription-calendar':{items:[]}};
   const mime={html:'text/html',js:'text/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml'};
   const messages=[],errors=[],unexpected=[];
-  let primaryRequests=0,rejectNext=false;
+  const receipts=new Map();
+  let primaryRequests=0,rejectNext=false,loseNextReceipt=false;
   await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
   page.on('pageerror',err=>errors.push(err.message));
   await page.route('**/*',async r=>{
@@ -34,7 +35,11 @@ async function check(browser,width){
     if(url.pathname==='/change'){
       const q=r.request().postDataJSON();messages.push(q);
       if(rejectNext){rejectNext=false;return r.fulfill({status:404,json:{error:'ai_messages_disabled'}});}
-      return ok({id:thread,message_id:messages.length,delivery_state:'local_receipt',agent_received:false,recipients:q.recipients});
+      if(!receipts.has(q.request_id)){
+        receipts.set(q.request_id,{id:thread,message_id:receipts.size+1,delivery_state:'local_receipt',agent_received:false,recipients:q.recipients});
+      }
+      if(loseNextReceipt){loseNextReceipt=false;return r.abort('failed');}
+      return ok(receipts.get(q.request_id));
     }
     if(r.request().method()!=='GET'){unexpected.push(url.pathname);return r.abort();}
     if(Object.hasOwn(fixtures,url.pathname))return ok(fixtures[url.pathname]);
@@ -71,6 +76,7 @@ async function check(browser,width){
     assert.ok(boxes.every(([left,right,center])=>left>=0 && right<=width && Math.abs(center-boxes[0][2])<2),'all three checkboxes fit the same row');
     await editor.fill('Synthetic draft');
     const settings=group.getByRole('button',{name:'Claude',exact:true});
+    assert.ok(await settings.evaluate(button=>button.closest('label')===null),'account action is outside the checkbox label');
     await codex.check();
     await settings.press('Enter');
     const account=page.locator('.manager-settings [name=manager_account]');
@@ -88,10 +94,13 @@ async function check(browser,width){
     await sendTo([]);
     await claude.press('Space');await sendTo(['claude']);
     await codex.check();await claude.check();await editor.fill('Retained selection');
+    await settings.focus();
     Object.assign(slots[1],{display_name:'Claude QA',model:'Revised model'});
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     const current=checkbox('Claude QA');await current.waitFor();
     assert.equal(await current.inputValue(),'claude');assert.equal(await claude.count(),0);
+    const renamedAccount=group.getByRole('button',{name:'Claude QA',exact:true});
+    assert.ok(await renamedAccount.evaluate(button=>button===document.activeElement),'account name retains focus after the roster refresh');
     assert.ok(await codex.isChecked() && await current.isChecked());
     assert.equal(await chip('claude').locator('.nx-recipient-meta').innerText(),'Anthropic · Revised model');
     assert.equal(await editor.inputValue(),'Retained selection');
@@ -100,6 +109,15 @@ async function check(browser,width){
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await page.waitForFunction(()=>!document.querySelector('.first-composer input[value=grok]').disabled);
     await codex.check();await current.check();await grok.check();await sendTo(['claude','codex','grok']);
+    // A lost local receipt is retried with the exact original selection and id.
+    const writes=receipts.size,requests=messages.length;
+    await current.check();await editor.fill('Local receipt lost in transit');loseNextReceipt=true;await send.click();
+    await page.waitForFunction(()=>document.querySelector('.nx-compose-feedback').textContent && !document.querySelector('.first-composer button[type=submit]').disabled);
+    assert.equal(await editor.inputValue(),'Local receipt lost in transit');assert.ok(await current.isChecked());
+    await send.click();
+    await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+    assert.equal(messages.length,requests+2);assert.equal(receipts.size,writes+1);
+    assert.deepEqual(messages[requests+1],messages[requests]);assert.deepEqual(messages[requests].recipients,['claude']);
     await grok.check();chat.recipients=slots.slice(0,2);
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await page.waitForFunction(()=>document.querySelector('.first-composer input[value=grok]').disabled);

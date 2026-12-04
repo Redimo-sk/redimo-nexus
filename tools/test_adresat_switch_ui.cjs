@@ -3,16 +3,14 @@
 // The administrator's switch for messages to AI managers, in the message field. The server answers come from a
 // capture of the real console code on a clean installation (tools/fixtures/adresat-closed-route.json, written by
 // tools/test_adresat_closed_route.py): /state with the switch file absent, unreadable for the console account and
-// set to off, and the refusal of the server. Checks for each case: the switched-off text at the field, the AI
-// managers cannot be chosen, the permanent notice stays, and a refusal by the server stores nothing and claims no
-// delivery. Run with Playwright and the installed Chrome, like tools/test_adresat_closed_route_ui.cjs; no external
+// set to off, and the refusal of the server. The composer disables unavailable choices, preserves the draft
+// after an actual refusal, and reports no delivery. Run with Playwright and the installed Chrome, like tools/test_adresat_closed_route_ui.cjs; no external
 // host is contacted.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const WARNING='Nepíšte sem údaje klientov: ceny, zmluvy, mená klientov a ich zamestnancov.';
 const OFF='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';
 const REMOVED=['Správy AI manažérom sú vypnuté. Uložiť tento text len do vlákna?','Uložiť len do vlákna'];
 const CASES=['switch absent','switch unreadable for the console account','switch off'];
@@ -58,30 +56,23 @@ async function check(browser,width,capture,label,flag){
   });
   try{
     await page.goto(origin);
-    const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
+    const form=page.locator('.first-composer');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
-    const off=form.locator('.nx-address-off'),warning=form.locator('.nx-compose-warning');
-    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});
     async function open(){await checkbox('Codex').waitFor();}  // no disclosure (CEO, B2 a)
     async function noClaim(){
       const text=await page.locator('body').innerText();
       for(const claim of CLAIMS)assert.ok(!text.includes(claim),'no delivery claim: '+claim);
     }
-    assert.equal(await warning.textContent(),WARNING);
+    assert.equal(await form.locator('.nx-compose-warning').count(),0);
     if(flag){
       // The page loaded with the switch on; the administrator switched it off before sending.
-      assert.ok(await off.isHidden());
       await open();await checkbox('Codex').check();
       await editor.fill('Synthetic UI note after the switch went off');await send.click();
       await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,OFF);
       assert.equal(posts.length,1);assert.deepEqual(posts[0].recipients,['codex']);
       assert.equal(await editor.inputValue(),'Synthetic UI note after the switch went off','text stays only in the field');
     }
-    await off.waitFor();
-    assert.equal(await off.textContent(),OFF);
-    assert.ok(await warning.isVisible(),'permanent notice stays');
-    const described=(await editor.getAttribute('aria-describedby')).split(' ');
-    assert.deepEqual(described,[await warning.getAttribute('id'),await off.getAttribute('id')]);
     await open();
     for(const n of ['Claude','Codex','Grok']){
       const box=checkbox(n);
@@ -115,15 +106,12 @@ async function check(browser,width,capture,label,flag){
       const dictionary=JSON.parse(await fs.readFile(path.join(root,'console-'+language+'.json'),'utf8'));
       assert.ok(dictionary[OFF],'translated: '+language);
       await page.locator('[data-page-language='+language+']').evaluate(a=>a.click());
-      await page.waitForFunction(([w,o])=>{
-        const form=document.querySelector('.first-composer'),off=form?.querySelector('.nx-address-off');
-        return form?.querySelector('.nx-compose-warning')?.textContent===w && off?.textContent===o && !off.hidden;
-      },[dictionary[WARNING],dictionary[OFF]]);
+      await page.waitForFunction(o=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===o,dictionary[OFF]);
     }
     await page.locator('[data-page-language=sk]').evaluate(a=>a.click());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    console.log('PASS',width,label+':','switched-off text at the field, AI managers cannot be chosen, notice stays, Send three times sends and stores nothing, no thread-only path, selection kept, no claim, en/cs');
+    console.log('PASS',width,label+':','switched-off text at the field, AI managers cannot be chosen, no permanent notice, Send three times sends and stores nothing, no thread-only path, selection kept, no claim, en/cs');
   }finally{await page.close();}
 }
 // A 404 with another cause (no code) while the switch is on: a plain failure, not the switched-off state.
@@ -156,15 +144,13 @@ async function checkOther404(browser,width,capture){
   });
   try{
     await page.goto(origin);
-    const form=page.locator('.first-composer'),panel=form.locator('.nx-address-panel'),toggle=form.locator('.nx-address-toggle');
+    const form=page.locator('.first-composer');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]'),feedback=form.locator('.nx-compose-feedback');
-    const off=form.locator('.nx-address-off');
-    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});  // chips (B2 a) or the panel list
+    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});
     await checkbox('Codex').waitFor();await checkbox('Codex').check();
     await editor.fill('Synthetic UI note with another 404');await send.click();
     await page.waitForFunction(()=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent==='Zápis zlyhal. Skontroluj názov, hodnoty a väzby.');
     assert.equal(posts.length,1);
-    assert.ok(await off.isHidden(),'another 404 is not the switched-off state');
     assert.notEqual(await feedback.textContent(),OFF);
     await checkbox('Codex').waitFor();
     assert.ok(!(await checkbox('Codex').isDisabled()) && await checkbox('Codex').isChecked(),'selection stays usable');
