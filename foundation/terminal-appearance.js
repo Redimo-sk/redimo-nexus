@@ -35,7 +35,7 @@
   // canvas is invisible. Remap its native black/white endpoints in sRGB; the
   // intermediate levels retain distinct ANSI colors, including truecolor.
   function updateSurface() {
-    const selector = document.querySelector('#theme-select');
+    const selector = document.querySelector('select[aria-labelledby~="theme-select"], select#theme-select');
     if (!selector || !theme) return;
     const light = theme === 'light';
     const native = light ? 'white-theme' : 'black-theme';
