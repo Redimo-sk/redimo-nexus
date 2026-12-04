@@ -779,5 +779,31 @@ class TerminalVpn(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertTrue(all("Authorization:" not in head for head in UPSTREAM))
 
+    # Pokyn 3: two distinct clients are admitted; after one is removed from the list and
+    # the policy is reloaded (the listener restarts), the removed one is refused
+    # on the console and the terminal while the other stays admitted.
+    def test_g_removed_client_refused_after_policy_reload(self):
+        console, terminal = 10043, 10044
+        cfg = dict(self.cfg, terminal_port=terminal)
+        self.assertNotEqual(PEER, PEER2)
+        servers, _ = self.start(console, cfg)
+        for source in (PEER, PEER2):
+            self.enter_from(source, console, terminal)
+        for source in (STRANGER, ADDRESS):
+            self.assertTrue(refused(console, source), source)
+            self.assertTrue(refused(terminal, source), source)
+        # Reload: stop the listeners, remove PEER from the policy file, start again.
+        self.open.pop().__exit__(None, None, None)
+        servers, calls = self.start(console, cfg, policy={"interface": "nxtest", "clients": [PEER2 + "/32"]})
+        self.assertEqual([row[4] for row in self.shape(servers)], [None, (PEER2,), None, (PEER2,)])
+        self.assertEqual(len(calls), 2)
+        for vpn_socket in (servers[1], servers[3]):
+            self.assertEqual([vpn_socket.verify_request(None, (a, 1)) for a in (PEER, PEER2, STRANGER, ADDRESS)],
+                             [False, True, False, False])
+        for source in (PEER, STRANGER):
+            self.assertTrue(refused(console, source), source)
+            self.assertTrue(refused(terminal, source), source)
+        self.enter_from(PEER2, console, terminal)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
