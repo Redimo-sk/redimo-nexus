@@ -20,23 +20,74 @@ function localTime(raw){
   }).format(date);
 }
 
+function managerRecord(agents,provider){
+  const matches=agents.filter(a=>a.provider===provider && a.role==='L0+');
+  const candidate=matches.length===1?matches[0]:null;
+  return candidate?.id && !candidate.id.startsWith('manager-slot:') && candidate.state!=='unbound'?candidate:null;
+}
+
+function verifiedLimits(agent){
+  const usable=agent && (['ready','busy','quota_exhausted'].includes(agent.state) || agent.reason==='quota_unknown');
+  return usable?(agent.limits || []).filter(w=>w.freshness==='fresh' && localTime(w.observed_at) &&
+    ['provider_portal','device_app'].includes(w.source) && ((Number.isFinite(w.used_percent) && w.used_percent>=0 && w.used_percent<=100) || w.remaining!=null) &&
+    (!w.reset_at || Date.parse(w.reset_at)>Date.now())):[];
+}
+
+// Coalesce simultaneous renders in one conversation. A failed refresh clears its measured badges.
+const chipRosters=new WeakMap();
+export async function refreshRecipientIndicators(group,request){
+  if(!group.childElementCount)return;
+  let cache=chipRosters.get(group);
+  if(!cache || Date.now()>=cache.expires){
+    cache={expires:Date.now()+10000,agents:request('/agent-readiness').then(r=>Array.isArray(r.agents)?r.agents:[],()=>[])};
+    chipRosters.set(group,cache);
+  }
+  const agents=await cache.agents;
+  if(!group.isConnected || chipRosters.get(group)!==cache)return;
+  for(const chip of group.children){
+    const target=chip.querySelector('.nx-recipient-facts');
+    if(!target)continue;
+    const agent=managerRecord(agents,chip.dataset.provider);
+    const status=agent && Object.hasOwn(states,agent.state)?agent.state:'unknown';
+    const windows=verifiedLimits(agent);
+    const details=windows.map(w=>{
+      const value=Number.isFinite(w.used_percent) && w.used_percent>=0 && w.used_percent<=100 ?
+        new Intl.NumberFormat(document.documentElement.lang || 'sk',{style:'percent',maximumFractionDigits:2}).format(w.used_percent/100):String(w.remaining);
+      return (windowNames[w.window] || w.window)+' · '+value;
+    }).join(', ');
+    const signature=JSON.stringify([status,details]);
+    if(target.dataset.signature===signature)continue;
+    target.dataset.signature=signature;
+    target.replaceChildren();
+    function badge(glyph,label,detail=''){
+      const badge=add(target,'span');
+      badge.className='nx-chip-icon';
+      badge.title=detail || label;
+      const description=add(badge,'span');
+      add(description,'span',label);
+      description.className='nx-chip-assist';
+      if(detail)description.append(' · '+detail);
+      badge.append(NexusMenu.icon(glyph));
+      return badge;
+    }
+    const glyph={ready:'zap',busy:'listclock',quota_exhausted:'lock',offline:'lock'}[status] || 'monitor';
+    badge(glyph,states[status]).dataset.readiness=status;
+    if(details)badge('scale','Limity',details).dataset.verifiedLimit='';
+  }
+}
+
 export async function renderManagerFacts(container,provider,{add,request}){
   const [roster,calendar]=await Promise.allSettled([request('/agent-readiness'),request('/subscription-calendar')]);
   if(!container.isConnected)return;
   container.replaceChildren();
-  const matches=(roster.value?.agents || []).filter(a=>a.provider===provider && a.role==='L0+');
-  const candidate=matches.length===1?matches[0]:null;
-  const agent=candidate?.id && !candidate.id.startsWith('manager-slot:') && candidate.state!=='unbound'?candidate:null;
+  const agent=managerRecord(roster.value?.agents || [],provider);
   const missing='Údaj zatiaľ nie je napojený.';
   function field(dl,label,value){
     add(dl,'dt',label);const cell=add(dl,'dd',value??missing);
     if(value!=null)cell.dataset.userContent='';
   }
   add(container,'strong','Limity');
-  const usable=agent && (['ready','busy','quota_exhausted'].includes(agent.state) || agent.reason==='quota_unknown');
-  const limits=usable?(agent.limits || []).filter(w=>w.freshness==='fresh' && localTime(w.observed_at) &&
-    ['provider_portal','device_app'].includes(w.source) && (Number.isFinite(w.used_percent) || w.remaining!=null) &&
-    (!w.reset_at || Date.parse(w.reset_at)>Date.now())):[];
+  const limits=verifiedLimits(agent);
   if(!limits.length){
     const dl=add(container,'dl');field(dl,'Využitie',null);field(dl,'Obnovenie limitu',null);
   }

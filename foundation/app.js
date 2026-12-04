@@ -212,9 +212,10 @@ function openItem(id){
     function paintMessages(){
       history.replaceChildren();
       for(const msg of db.message.filter(m=>m.thread===id)){
-        add(history,'p',msg.at+' UTC · CEO\n'+msg.body).dataset.userContent='';
-        displayLocalRecipients(history,msg);displayChatFiles(history,msg);
-        managerMessageAction(history,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();});
+        const owner=chatEntry(history,'owner','CEO',chatTime(msg.at));
+        const body=add(owner,'p',msg.body);body.className='first-owner-text';body.dataset.userContent='';
+        showChatRecipients(owner,msg);displayChatFiles(owner,msg);
+        managerMessageAction(owner,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();});
       }
     }
     paintMessages();

@@ -145,22 +145,6 @@ function renderFirstChat(item, heading, detail) {
   }
   goalForm.onsubmit=event=>{event.preventDefault();const text=goalInput.value.trim();if(text)writeGoal(text);};
 
-  function timestamp(value) {
-    const utc=String(value || '').replace(' ','T');
-    const date=new Date(/[Z+-]\d\d:\d\d$|Z$/i.test(utc)?utc:utc+'Z');
-    return Number.isFinite(date.valueOf())?date:null;
-  }
-  function entry(parent,author,when) {
-    const box=block(parent,'article','first-entry');
-    const meta=block(box,'div','first-entry-meta');
-    add(meta,'strong',author);
-    const date=timestamp(when);
-    if(date){
-      const time=add(meta,'time',date.toLocaleString(document.documentElement.lang || 'sk',{dateStyle:'short',timeStyle:'short'}));
-      time.dateTime=date.toISOString();
-    }
-    return box;
-  }
   function paintTranscript() {
     if(typeof latest?.guide==='string' && handbook.dataset.revision!==String(latest.guide_revision)){
       const [heading,...paragraphs]=latest.guide.split('\n\n');
@@ -183,15 +167,16 @@ function renderFirstChat(item, heading, detail) {
       events.push({at:row.submitted_at,key:row.request_id+'-brief',row,kind:'brief'});
       events.push({at:row.answered_at || row.submitted_at,key:row.request_id,row,kind:'answer'});
     }
-    events.sort((a,b)=>(timestamp(a.at)?.valueOf() || 0)-(timestamp(b.at)?.valueOf() || 0));
+    events.sort((a,b)=>(chatTime(a.at).valueOf() || 0)-(chatTime(b.at).valueOf() || 0));
     const content=document.createDocumentFragment();
     for(const event of events) {
       const row=event.row;
       if(event.kind==='answer'){
         const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
-        const answer=entry(content,row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),row.answered_at);
+        const answer=chatEntry(content,row.status==='not_sent'?'system':'agent',row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),chatTime(row.answered_at));
         answer.dataset.eventId=event.key;
+        if(row.reply && row.status!=='not_sent')chatAddress(answer,'CEO');
         if(Number.isSafeInteger(row.task_id) && row.task_id>0){
           const label=add(answer,'small');
           add(label,'span','Úloha');label.append(' #'+row.task_id);
@@ -199,12 +184,13 @@ function renderFirstChat(item, heading, detail) {
         if(row.reply)renderAgentMessage(add(answer,'div'),row.reply);
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');
       } else {
-        const ownerEntry=entry(content,'CEO',event.at);
+        const ownerEntry=chatEntry(content,'owner','CEO',chatTime(event.at));
         ownerEntry.dataset.eventId=event.key;
         block(ownerEntry,'p','first-owner-text',event.kind==='brief'?row.brief:row.body).dataset.userContent='';
-        if(row.recipients?.length)displayLocalRecipients(ownerEntry,row);
+        if(row.recipients?.length)showChatRecipients(ownerEntry,row);
+        else if(event.kind==='brief' && row.provider)chatAddress(ownerEntry,names[row.provider] || row.provider);
         else if(row.draft_for){
-          add(ownerEntry,'strong',names[row.draft_for] || row.draft_for);
+          chatAddress(ownerEntry,names[row.draft_for] || row.draft_for);
           add(ownerEntry,'p','Koncept je uložený v tomto Nexuse. Agent ho zatiaľ nedostal.');
         }
         if(event.kind==='note'){

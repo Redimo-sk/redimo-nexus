@@ -16,7 +16,7 @@ records[0].limits=[
   {window:'weekly',remaining:'0.00',used_percent:100,reset_at:null,source:null,observed_at:null,freshness:'stale'}
 ];
 const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
-  item:[{id:1,kind:'chat',name:'First',detail:''}],message:[],link:[],subscription:[]};
+  item:[{id:1,kind:'chat',name:'First',detail:''}],message:[],link:[],subscription:[],l0_providers:[]};
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking']});
   try {
@@ -27,13 +27,12 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
       await page.route('**/*',async r=>{
         const url=new URL(r.request().url()),path=url.pathname;
         if(url.hostname!=='test.invalid')return r.abort();
-        if(path==='/')return r.fulfill({contentType:'text/html',body:`<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/first-chat.css"><body class="nexus-console"><main><aside class="sidebar"><nav id="nav"></nav><input id="search"></aside><section id="content"></section></main><p id="status"></p><script>
-        function verifyRisk(){return openWorkspace()} function lockScreen(e){throw Error(e)}
-        function showSetupFlow(){return {reload(){}}}
-        function composeChat(form){const input=document.createElement('textarea');input.id='draft';form.append(input);return {updateMembers(){}}}
-        </script><script src="/first-chat.js"></script><script src="/nexus-menu.js"></script><script src="/app.js"></script></body></html>`});
-        if(['/app.js','/first-chat.js','/nexus-menu.js','/style.css','/first-chat.css','/agent-readiness.js'].includes(path))
-          return r.fulfill({contentType:path.endsWith('css')?'text/css':'text/javascript',body:readFileSync(resolve(src,path.slice(1)))});
+        // Exercise the real shell: it owns the route, narrow box switch and draft editor.
+        const fixtures={'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
+          '/setup':{revision:1,manager_providers:[],managers_target:1,ready_providers:[],nodes_target:1,verified_nodes:1,path:'new'},
+          '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/vault/status':{state:'ready'},
+          '/terminal/status':{available:false},'/handbook':{topics:[]}};
+        if(Object.hasOwn(fixtures,path))return r.fulfill({json:fixtures[path]});
         if(path==='/state')return r.fulfill({json:state});
         if(path==='/goal')return r.fulfill({json:{tasks:[]}});
         if(path==='/onboarding')return r.fulfill({json:{attempts:[]}});
@@ -43,11 +42,22 @@ const state={mode:'owner-mariadb',first:1,onboarding:true,kind:[{code:'chat',lab
           assert.equal(r.request().headers()['x-nexus-key'],'fixture');
           return failure?r.fulfill({status:failure,body:'{}'}):r.fulfill({json:{agents}});
         }
+        const name=path.slice(1)||'index.html';
+        if(/^[\w.-]+$/.test(name)){
+          const types={html:'text/html',js:'text/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml',webp:'image/webp',woff2:'font/woff2'};
+          try{return await r.fulfill({contentType:types[name.split('.').at(-1)],body:readFileSync(resolve(src,name))});}catch{}
+        }
         return r.abort();
       });
       await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
-      await page.goto('http://test.invalid/');
-      const draft=page.locator('#draft');await draft.fill('synthetic draft');
+      await page.goto('https://test.invalid/#/nexus/rozhovory/1');
+      async function showBox(key){
+        const tab=page.locator('.nx-box-switch [data-nx-box="'+key+'"]');
+        if(await tab.isVisible())await tab.click();
+      }
+      await showBox('chat');
+      const draft=page.locator('.first-composer textarea');await draft.fill('synthetic draft');
+      await showBox('context');
       assert.equal(reads,0);
       const disclosure=page.locator('.nx-readiness-disclosure > summary');
       await disclosure.focus();await disclosure.press('Enter');

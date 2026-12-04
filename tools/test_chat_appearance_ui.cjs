@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Chrome uses the release UI and synthetic saved conversation data. No provider is contacted.
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+const root=process.env.CHAT_UI_FOUNDATION || path.resolve(__dirname,'../foundation');
+const baseline=process.argv.includes('--before');
+const output=process.env.CHAT_UI_EVIDENCE;
+const origin='https://owner.invalid';
+const b=(value)=>Math.round(value*10)/10;
+const slots=['Codex','Claude','Grok'].map(name=>({provider_key:name.toLowerCase(),display_name:name,modes:[]}));
+const conversation=id=>({id,kind:'chat',name:id===17?'Prvý rozhovor':'Projektový rozhovor',detail:'',archived:false,recipients:slots.slice(0,2)});
+const teamText='Podklad je skontrolovaný.';
+const teamMessage={id:3,thread:17,at:'2026-12-04 10:03:00',body:'Skontroluj podklad.',recipients:['claude']};
+const dualMessage={...teamMessage,id:4,body:'Skontroluj doplnenie.',manager_delivery:{state:'sent',reply:'Doplnenie je potvrdené.'}};
+const stored=id=>({id,thread:id===1?17:18,at:id===1?'2026-12-04 10:10:00':'2026-12-04T11:10:00+01:00',body:'Porovnaj prosím návrhy.',recipients:['codex'],
+  manager_delivery:{state:'sent',reply:'Oba návrhy sú pripravené na porovnanie.'}});
+const fixtures={
+  '/state':{first:17,mode:'owner-mariadb',onboarding:true,ai_manager_messages:true,item:[conversation(17),conversation(18)],kind:[{code:'chat',label:'Rozhovory'}],message:[stored(1),stored(2),teamMessage,dualMessage],link:[],subscription:[],l0_providers:slots},
+  '/onboarding':{guide:'Príručka',guide_revision:1,brief:'',attempts:[{provider:'claude',runtime_app:'Claude',mode:'subscription',task_id:3,
+    request_id:'fixture-attempt',brief:'Skontroluj termín.',reply:'Termín je potvrdený.',status:'answered',submitted_at:'2026-12-04 10:00:00',answered_at:'2026-12-04 10:01:00'}]},
+  '/setup':{revision:1,manager_providers:slots.map(s=>s.provider_key),managers_target:3,ready_providers:['claude','codex'],nodes_target:1,verified_nodes:1,path:'new'},
+  '/goal':{revision:1,phase:'direction',text:'Porovnať návrhy.',tasks:[]},
+  '/consent':{accepted:true,text:'Skúška',version:'a'.repeat(64),sequence:1},
+  '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/terminal/status':{available:false},
+  '/vault/status':{state:'ready'},'/handbook':{topics:[]},'/subscription-calendar':{plans:[]},
+  '/agent-readiness':{agents:['codex','claude'].map((provider,i)=>({id:provider,role:'L0+',provider,state:'ready',limits:[{
+    window:'five_hour',used_percent:30,source:'provider_portal',freshness:i?'stale':'fresh',observed_at:new Date().toISOString()}]}))}
+};
+const mime={html:'text/html',js:'text/javascript',json:'application/json',css:'text/css',woff2:'font/woff2',svg:'image/svg+xml',webp:'image/webp'};
+async function check(browser,width,forced){
+  const page=await browser.newPage({viewport:{width,height:width===390?844:900},locale:'sk-SK',reducedMotion:forced?'reduce':'no-preference',
+    colorScheme:width===390?'light':'dark',forcedColors:forced?'active':'none',serviceWorkers:'block'});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.setDefaultTimeout(7500);
+  await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
+  await page.route('**/*',async r=>{
+    const url=new URL(r.request().url());
+    if(url.origin!==origin)return r.abort();
+    if(url.pathname==='/manager-message' && r.request().method()==='POST'){
+      const {thread,message,action}=r.request().postDataJSON();
+      if(action==='team_targets' && thread===17 && [3,4].includes(message)){
+        const target={state:'answered',provider:'claude',task_id:message+20,connection_id:'11111111-1111-4111-8111-111111111111',
+          reply:message===3?teamText:dualMessage.manager_delivery.reply};
+        return r.fulfill({json:{thread,message,targets:[target]}});
+      }
+    }
+    if(r.request().method()!=='GET')return r.abort();
+    if(Object.hasOwn(fixtures,url.pathname))return r.fulfill({json:fixtures[url.pathname]});
+    const file=url.pathname.slice(1)||'index.html';
+    if(/^[\w.-]+$/.test(file)){
+      try{return await r.fulfill({body:await fs.readFile(path.join(root,file)),contentType:mime[file.split('.').at(-1)]||'application/octet-stream'});}catch{}
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  async function chat(){
+    const tab=page.locator('.nx-box-switch [data-nx-box=chat]');
+    if(await tab.isVisible())await tab.click();
+    await page.locator('.first-transcript [data-event-id="m1"]').waitFor();
+    await page.locator('.nx-manager-chip[data-provider=grok]').waitFor();
+    await page.evaluate(()=>document.fonts.ready);
+  }
+  async function capture(label){
+    if(output)await page.screenshot({path:path.join(output,[baseline?'before':'after',width,forced?'hc':'theme',label].join('-')+'.png')});
+  }
+  const metrics={width,forced,baseline};
+  try{
+    await page.goto(origin+'/#/nexus/rozhovory/17');
+    await chat();
+    const nav=page.locator('#nx-level2 a').first();
+    await nav.scrollIntoViewIfNeeded();
+    metrics.menuGap=b(await nav.evaluate(el=>el.getBoundingClientRect().top-document.querySelector('header').getBoundingClientRect().bottom));
+    metrics.menuHit=b((await nav.boundingBox()).height);
+    assert.ok(metrics.menuHit>=44);
+    if(!baseline)assert.ok(metrics.menuGap>=6 && metrics.menuGap<=8);
+    await nav.hover();
+    const tip=nav.locator('.nx-tip');
+    assert.ok(await tip.evaluate(el=>{const r=el.getBoundingClientRect();return getComputedStyle(el).opacity==='1' && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+    if(!baseline)await capture('menu-hover');
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0,0);
+    if(!baseline){
+      await nav.focus();await nav.press('End');
+      const focused=page.locator('#nx-level2 a:focus-visible');
+      assert.ok(await focused.locator('.nx-tip').evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return getComputedStyle(el).opacity==='1' && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      assert.equal(metrics.menuGap,b(await nav.evaluate(el=>el.getBoundingClientRect().top-document.querySelector('header').getBoundingClientRect().bottom)));
+      await capture('menu-focus');await focused.press('Escape');
+    }
+    if(baseline){await capture('chat');return metrics;}
+    const getChip=key=>page.locator('.nx-manager-chip[data-provider='+key+']');
+    const limit=getChip('codex').locator('[data-verified-limit]');
+    await limit.waitFor();assert.match(await limit.innerText(),/30\s*%/);
+    assert.equal(await getChip('claude').locator('[data-verified-limit]').count(),0);
+    assert.ok(await getChip('grok').getByRole('checkbox').isDisabled());
+    assert.match(await getChip('grok').getByRole('button').getAttribute('aria-describedby'),/description/);
+    metrics.maxChipOffset=b(await page.locator('.nx-manager-chip').evaluateAll(chips=>Math.max(...chips.map(ch=>{
+      const mid=e=>{const r=e.getBoundingClientRect();return r.top+r.height/2};
+      const controls=[ch.querySelector('input'),ch.querySelector('button'),...[...ch.querySelectorAll('svg')].filter(s=>s.checkVisibility())];
+      return Math.max(...controls.map(mid))-Math.min(...controls.map(mid));
+    }))));
+    assert.ok(metrics.maxChipOffset<=2);
+    async function sides(group){
+      const coords=await group.evaluate(el=>{
+        const bubble=el.getBoundingClientRect(), track=el.parentElement.getBoundingClientRect();
+        const sender=el.querySelector('.nx-chat-sender').getBoundingClientRect(),address=el.querySelector('.nx-message-address').getBoundingClientRect();
+        return {who:el.dataset.speaker,left:bubble.left-track.left,right:track.right-bubble.right,senderCenter:sender.x+sender.width/2,addressCenter:address.x+address.width/2};
+      });
+      const owner=coords.who==='owner';
+      assert.ok(owner?coords.left>coords.right+3:coords.right>coords.left+3,JSON.stringify(coords));
+      assert.ok(owner?coords.senderCenter>coords.addressCenter:coords.addressCenter>coords.senderCenter);
+      return Object.fromEntries(Object.entries(coords).map(([k,v])=>[k,typeof v==='number'?b(v):v]));
+    }
+    const teamReply=page.locator('[data-replies-to="3"] .first-entry');
+    await teamReply.waitFor();await sides(teamReply);
+    assert.equal(await teamReply.locator('.nx-manager-reply').textContent(),teamText);
+    await page.locator('[data-event-id="m4"] .nx-team-review').getByText('Agent odpovedal').waitFor();
+    assert.equal(await page.getByText(dualMessage.manager_delivery.reply,{exact:true}).count(),1);
+    const saved=page.locator('[data-event-id="reply-1"]');
+    metrics.owner=await sides(page.locator('[data-event-id="m1"]'));metrics.reply=await sides(saved);
+    await sides(page.locator('[data-event-id="fixture-attempt"]'));
+    assert.equal(await saved.locator('.nx-manager-reply').innerText(),stored(1).manager_delivery.reply);
+    assert.equal(await saved.locator('.nx-message-address strong').innerText(),'CEO');
+    await page.locator('[data-event-id="m1"]').evaluate(el=>{
+      const log=el.closest('.first-log');log.scrollTop+=el.getBoundingClientRect().top-log.getBoundingClientRect().top-4;
+    });
+    await capture('chat');
+    const editor=page.locator('.first-composer textarea');await editor.fill('Rozpísaná správa');
+    const box=getChip('codex').getByRole('checkbox');await box.focus();await box.press('Space');await box.press('Tab');
+    assert.ok(await box.isChecked());
+    assert.ok(await getChip('codex').locator('button').evaluate(e=>e===document.activeElement && e.matches(':focus-visible')));
+    assert.equal(await editor.inputValue(),'Rozpísaná správa');
+    await page.reload();await chat();await sides(saved);await teamReply.waitFor();await sides(teamReply);
+    assert.equal(await page.locator('[data-event-id="reply-1"]').count(),1);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.goto(origin+'/#/nexus/rozhovory/18');
+    const generic=page.locator('#content .first-entry[data-speaker=agent]');
+    await generic.waitFor();await sides(generic);
+    assert.equal(await page.locator('#content .first-entry[data-speaker=owner] time').getAttribute('datetime'),'2026-12-04T10:10:00.000Z');
+    assert.equal(await generic.locator('.nx-manager-reply').innerText(),stored(2).manager_delivery.reply);
+    assert.deepEqual(errors,[]);
+    return metrics;
+  }finally{await page.close();}
+}
+(async()=>{
+  if(output)await fs.mkdir(output,{recursive:true});
+  const browser=await chromium.launch({channel:'chrome'});
+  try{
+    const rows=[];
+    for(const width of [390,1440])for(const forced of baseline?[false]:[false,true])rows.push(await check(browser,width,forced));
+    const report={chrome:browser.version(),synthetic:true,rows};
+    if(output)await fs.writeFile(path.join(output,baseline?'before.json':'after.json'),JSON.stringify(report,null,2));
+    console.log(JSON.stringify(report));
+  }finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

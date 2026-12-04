@@ -7,19 +7,27 @@
 .nx-compose-row {
   display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
 }
-.nx-compose-head {display:flex;align-items:center;gap:.45rem;min-inline-size:0;}
+.nx-compose-head,.nx-manager-chips {display:flex;align-items:center;gap:.35rem;min-inline-size:0;}
+.nx-compose-head {align-items:baseline;}
 .nx-compose-head > span {flex:none;font-weight:600;}
-.nx-manager-chips {display:flex;align-items:stretch;gap:.3rem;min-inline-size:0;max-inline-size:100%;}
-#content .nx-manager-chip {display:inline-grid;grid-template-columns:1.55rem minmax(0,1fr);align-content:start;align-items:center;
-  min-inline-size:0;border:1px solid var(--line);border-radius:.7rem;}
-#content .nx-manager-chip label {display:grid;place-items:center;align-self:stretch;cursor:pointer;margin:0;padding-inline:.25rem;}
+.nx-manager-chips {flex-wrap:wrap;max-inline-size:100%;}
+#content .nx-manager-chip {display:inline-flex;align-items:center;gap:.15rem;min-inline-size:0;max-inline-size:100%;
+  padding-inline:.15rem .3rem;border:1px solid var(--line);border-radius:.7rem;background:var(--raised);}
+#content .nx-manager-chip label {display:grid;place-items:center;align-self:stretch;min-inline-size:26px;margin:0;cursor:pointer;}
 #content .nx-manager-chip input[type=checkbox] {width:1rem;height:1rem;min-height:0;margin:0;accent-color:var(--link);}
-#content .nx-manager-chip .nx-manager-name {min-inline-size:0;min-height:44px;margin:0;padding:.15rem .3rem;
-  font:inherit;line-height:1.15;white-space:normal;overflow-wrap:anywhere;}
-.nx-manager-chip :is(.nx-recipient-meta,.nx-recipient-state) {grid-column:1/-1;min-inline-size:0;text-align:center;
-  padding-inline:.2rem;font-size:.8em;line-height:1.2;overflow-wrap:anywhere;color:var(--muted,currentColor);}
-.nx-manager-chip .nx-recipient-state {font-style:italic;}
-@media (forced-colors:active) {.nx-manager-chip .nx-recipient-state {color:GrayText;}}
+#content .nx-manager-chip .nx-manager-name {min-inline-size:0;min-height:44px;margin:0;padding:.1rem .22rem;
+  font:inherit;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  color:var(--link);background:transparent;border:0;box-shadow:none;}
+#content .nx-manager-chip .nx-manager-name:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:.18em;}
+.nx-chip-description,.nx-recipient-facts,.nx-chip-icon {display:inline-flex;align-items:center;gap:.15rem;flex:none;color:var(--muted);}
+.nx-chip-icon .nx-icon {display:block;width:1em;height:1em;}
+.nx-chip-icon[data-readiness=ready],.nx-chip-icon[data-verified-limit] {color:var(--link);}
+.nx-manager-chip[data-unavailable] .nx-recipient-facts {display:none;}
+.nx-chip-assist {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+@media (forced-colors:active) {
+  #content .nx-manager-chip {border-color:ButtonText;}
+  #content .nx-chip-icon {color:CanvasText;}
+}
 #content .nx-composer [hidden] {display:none!important;}
 .nx-compose-row > textarea {grid-column:1;grid-row:1;min-inline-size:0;width:100%;box-sizing:border-box;}
 .nx-compose-actions {grid-row:1;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
@@ -41,12 +49,6 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
 /* Keep space for a readable 18-character draft beside three touch targets. */
 @container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-compose-head,.nx-manager-chips {gap:.15rem;}
-  .nx-manager-chips {flex:auto;display:grid;grid-auto-flow:column;grid-auto-columns:auto;}
-  #content .nx-manager-chip {grid-template-columns:minmax(0,1fr);grid-template-rows:1.55rem auto;}
-  #content .nx-manager-chip label {padding:0;}
-  #content .nx-manager-chip .nx-manager-name {place-self:stretch;text-align:center;padding:0 .1rem;
-    min-height:1.55rem;font-size:.85rem;}
   .nx-compose-row > textarea {grid-column:1/-1;}
   .nx-compose-actions {
     grid-column:1/-1;grid-row:2;justify-content:center;

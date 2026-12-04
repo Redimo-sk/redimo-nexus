@@ -46,10 +46,26 @@ html body.nexus-console main #content section.first-provider {
   overflow-wrap:anywhere; border-block:1px solid var(--line);
   padding:.2rem .65rem .65rem .25rem; line-height:1.55; scroll-padding-block:.65rem;
 }
-.first-entry {min-width:0; padding:.9rem 0;}
-.first-entry + .first-entry {border-block-start:1px solid var(--line);}
-.first-entry-meta {display:flex; flex-wrap:wrap; align-items:baseline; gap:.2rem .65rem; margin-bottom:.45rem;}
-.first-entry-meta time {color:var(--muted); font-variant-numeric:tabular-nums; font-size:.9em;}
+.first-entry {
+  inline-size:fit-content; min-inline-size:min(75%,18rem); max-inline-size:min(88%,72ch); box-sizing:border-box; margin-block:.55rem;
+  padding:.55rem .75rem; border:1px solid var(--line); border-radius:.8rem;
+  overflow-wrap:anywhere; background:var(--sheet); color:var(--ink);
+}
+.first-entry[data-speaker=owner] {margin-left:auto;background:var(--raised);}
+.first-entry[data-speaker=agent] {margin-right:auto;}
+.first-entry[data-speaker=system] {margin-inline:auto;}
+.first-entry-meta {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:baseline;gap:.12rem .45rem;margin-bottom:.35rem;direction:ltr;}
+.first-entry-meta > * {min-width:0;unicode-bidi:plaintext;}
+.first-entry-meta .nx-chat-sender,.first-entry-meta time {grid-column:1; text-align:left;}
+.first-entry-meta .nx-chat-sender,.first-entry-meta .nx-message-address {grid-row:1;}
+.first-entry-meta .nx-message-address {grid-column:2;margin:0;text-align:right;font-size:.86em;color:var(--muted);}
+.first-entry[data-speaker=owner] .nx-chat-sender {grid-column:2;text-align:right;}
+.first-entry[data-speaker=owner] .first-entry-meta time {text-align:right;}
+.first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {grid-column:1;text-align:left;}
+.first-entry[data-speaker] .first-entry-meta time {grid-column:1/-1;grid-row:2;color:var(--muted);font-variant-numeric:tabular-nums;font-size:.8em;}
+.first-entry .first-owner-text {margin-block:.35rem;}
+.first-entry > small {display:block;color:var(--muted);}
+@media (forced-colors:active) {.first-entry[data-speaker] {background:Canvas;color:CanvasText;border-color:CanvasText;}}
 .first-owner-text {white-space:pre-wrap;}
 .first-conversation .agent-message {font-size:1rem; line-height:1.55; overflow-wrap:anywhere;}
 .first-conversation .agent-message :is(h2,h3,h4,h5,h6) {margin:1rem 0 .4rem; font-size:1.13em;}

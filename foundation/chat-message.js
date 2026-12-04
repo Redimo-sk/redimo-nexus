@@ -1,5 +1,54 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+// Attach author, destination and time to the same entry in both conversation views.
+function chatEntry(parent, speaker, author, when) {
+  const box=add(parent,'article');
+  box.className='first-entry';
+  box.dataset.speaker=speaker;
+  const meta=add(box,'div');meta.className='first-entry-meta';
+  const sender=add(meta,'strong',author);sender.className='nx-chat-sender';sender.dataset.userContent='';
+  if(when && Number.isFinite(when.valueOf())){
+    const time=add(meta,'time',when.toLocaleString(document.documentElement.lang || 'sk',{dateStyle:'short',timeStyle:'short'}));
+    time.dateTime=when.toISOString();
+  }
+  return box;
+}
+
+function chatTime(value) {
+  const utc=String(value || '').replace(' ','T');
+  return new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(utc)?utc:utc+'Z');
+}
+
+function chatAddress(box, name) {
+  const line=add(box.querySelector('.first-entry-meta'),'p');
+  line.className='nx-message-address';
+  add(line,'span','Adresát');line.append(' · ');
+  add(line,'strong',name).dataset.userContent='';
+}
+
+const savedChatReplies=new WeakMap();
+function chatReply(parent,author,text){
+  const reply=chatEntry(parent,'agent',author);
+  chatAddress(reply,'CEO');
+  const body=add(reply,'p',text);
+  body.className='nx-manager-reply';body.dataset.userContent='';
+  return reply;
+}
+
+function showChatRecipients(owner, row) {
+  const delivery=row.manager_delivery;
+  const hasReply=row.recipients?.length===1 && delivery?.state==='sent' && typeof delivery.reply==='string' && delivery.reply.trim();
+  // Keep the delivery receipt on the outgoing entry. A stored reply is its own incoming entry.
+  displayLocalRecipients(owner,hasReply?{...row,manager_delivery:{...delivery,reply:''}}:row);
+  const address=owner.querySelector(':scope > .nx-message-address');
+  if(address)owner.querySelector('.first-entry-meta').append(address);
+  if(hasReply){
+    const reply=chatReply(owner.parentNode,address.querySelector('strong').textContent,delivery.reply);
+    savedChatReplies.set(owner,{provider:row.recipients[0],text:delivery.reply});
+    reply.dataset.eventId='reply-'+row.id;
+  }
+}
+
 // Provider replies are untrusted text. Only these locally created elements can be rendered.
 function renderAgentMessage(parent, text) {
   const doc = parent.ownerDocument;

@@ -128,7 +128,8 @@ async function check(browser,width){
     if(solo){
       const first=page.locator('[data-event-id="m29"] .nx-team-review');
       const second=page.locator('[data-event-id="m30"] .nx-team-review');
-      const heading=first.locator('summary'),reply=first.locator('.nx-manager-reply');
+      const heading=first.locator('summary'),reply=page.locator('[data-replies-to="29"] .nx-manager-reply');
+      const secondReply=page.locator('[data-replies-to="30"] .nx-manager-reply');
       async function reopen(){
         await heading.press('Enter');await first.locator('li').first().waitFor({state:'detached'});
         await heading.press('Enter');
@@ -185,7 +186,7 @@ async function check(browser,width){
         await page.reload();await openReview(first);await approved.waitFor();assert.equal(approvals(),count);
         states.claude='ceo_picked_up';await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
         await received.waitFor();assert.equal(await approved.count(),0);assert.equal(approvals(),count);
-        await openReview(second);await second.getByText(otherReply,{exact:true}).waitFor();assert.equal(await second.getByText(text).count(),0);
+        await openReview(second);await secondReply.waitFor();assert.equal(await secondReply.textContent(),otherReply);assert.equal(await second.getByText(text).count(),0);
         assert.ok(calls.every(q=>['team_targets','preview_ceo_pickup','approve_ceo_pickup'].includes(q.action)));
         assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
         console.log('PASS',width,'scoped Claude export, mismatches, literal text, keyboard, separate approval, pickup and reload');return;
@@ -198,7 +199,7 @@ async function check(browser,width){
       await first.getByRole('button',{name:'Povoliť lokálne prevzatie podkladu'}).press('Enter');
       await first.getByText('Lokálne prevzatie podkladu povolené').waitFor();
       states.claude='picked_up';await refresh.press('Enter');await first.getByText('Podklad prevzatý v Nexuse').waitFor();
-      await second.getByText(otherReply,{exact:true}).waitFor();assert.equal(await reply.count(),0);
+      await secondReply.waitFor();assert.equal(await secondReply.textContent(),otherReply);assert.equal(await reply.count(),0);
       states.claude='answered';wrongMessage=true;
       await first.getByRole('button',{name:'Obnoviť stav'}).press('Enter');
       await first.getByText('Náhľad sa nepodarilo overiť.').waitFor();assert.equal(await reply.count(),0);
@@ -209,9 +210,9 @@ async function check(browser,width){
       await reopen();await reply.waitFor();
       assert.equal(await heading.evaluate(el=>document.activeElement===el),true);
       assert.equal(await editor.inputValue(),expectedDraft);
-      await page.reload();await reply.waitFor();await second.locator('.nx-manager-reply').waitFor();
+      await page.reload();await reply.waitFor();await secondReply.waitFor();
       assert.equal(await reply.count(),1);assert.equal(await reply.textContent(),persistedReply);
-      assert.equal(await second.locator('.nx-manager-reply').textContent(),otherReply);
+      assert.equal(await secondReply.textContent(),otherReply);
       assert.equal(await reply.locator('*').count(),0);
       assert.equal(await reply.evaluate(el=>el.hasAttribute('data-user-content') &&
         getComputedStyle(el).whiteSpace==='pre-wrap' && el.scrollWidth<=el.clientWidth+1),true);

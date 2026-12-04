@@ -200,6 +200,23 @@ function teamMessageActions(parent,scope,recipients){
   }else heading.textContent='Adresáti zadania';
   const body=add(details,'div');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
+  // Replies sit beside their outgoing message, independently of the disclosure and the composer.
+  const replies=document.createElement('div');
+  replies.dataset.repliesTo=String(scope.message);
+  const seen=new Set();
+  let matchedSaved=false;
+  function showReply(target){
+    const key=JSON.stringify([target.provider,target.connection_id,target.task_id ?? null,target.assignment_id ?? null]);
+    if(seen.has(key))return;
+    seen.add(key);
+    const saved=savedChatReplies.get(parent);
+    if(!matchedSaved && saved?.provider===target.provider && saved.text===target.reply){
+      matchedSaved=true;
+      return;
+    }
+    if(!replies.isConnected)parent.after(replies);
+    chatReply(replies,names.get(target.provider) || target.provider,target.reply);
+  }
   let revision=0;
   async function readTargets(){
     const data=await request('/manager-message',{...scope,action:'team_targets'});
@@ -224,6 +241,7 @@ function teamMessageActions(parent,scope,recipients){
   }
   async function load(){
     const seq=++revision;
+    seen.clear();matchedSaved=false;replies.replaceChildren();
     body.replaceChildren();add(body,'p','Načítava sa…');
     try{
       const targets=await readTargets();
@@ -298,8 +316,7 @@ function teamMessageActions(parent,scope,recipients){
           add(box,'p','Náhľad sa nepodarilo overiť.');return;
         }
         add(box,'p','Agent odpovedal');
-        const reply=add(box,'p',target.reply);
-        reply.className='nx-manager-reply';reply.dataset.userContent='';
+        showReply(target);
         return;
       }
       const ceo=['ceo_review','ceo_approved','ceo_picked_up'].includes(target.state);
@@ -316,7 +333,7 @@ function teamMessageActions(parent,scope,recipients){
         approved_for_pickup:'Lokálne prevzatie podkladu povolené',picked_up:'Podklad prevzatý v Nexuse'};
       if(Object.hasOwn(labels,target.state)){
         add(box,'p',labels[target.state]);
-        if(target.state==='sent' && typeof target.reply==='string' && target.reply)add(box,'p',target.reply).dataset.userContent='';
+        if(target.state==='sent' && typeof target.reply==='string' && target.reply.trim())showReply(target);
         if(singleClaude && ['approved_for_pickup','picked_up'].includes(target.state)){
           button(box,'Obnoviť stav',()=>{heading.focus();void load();});
         }
@@ -581,9 +598,7 @@ function composeChat(form,thread,onSent,openManager=null){
     const entries=providers.map(key=>{
       const slot=slots.get(key);
       const name=members.get(key) || slot?.display_name || key;
-      const label=slot?.selector_label;
-      const provider=typeof label==='string' && label.includes('/') ? label.split('/').pop().trim() : slot?.application;
-      return {key,name,meta:[provider,slot?.model].filter(value=>typeof value==='string' && value.trim()).join(' · ')};
+      return {key,name};
     });
     const signature=JSON.stringify(entries);
     if(signature!==rosterKey){
@@ -591,7 +606,7 @@ function composeChat(form,thread,onSent,openManager=null){
       const active=options.contains(document.activeElement)?document.activeElement:null;
       const previous=active?.closest('.nx-manager-chip')?.dataset.provider;
       const fragment=document.createDocumentFragment();
-      entries.forEach(({key,name,meta},index)=>{
+      entries.forEach(({key,name},index)=>{
         const chip=add(fragment,'span');chip.className='nx-manager-chip';chip.dataset.provider=key;
         const label=add(chip,'label');const box=add(label,'input');box.type='checkbox';box.value=key;
         let control;
@@ -608,11 +623,13 @@ function composeChat(form,thread,onSent,openManager=null){
         control.classList.add('nx-manager-name');
         control.id='manager-'+uid+'-'+index;control.dataset.userContent='';
         box.setAttribute('aria-labelledby',control.id);
-        if(meta){
-          const details=add(chip,'span',meta);details.className='nx-recipient-meta';details.dataset.userContent='';
-        }
-        const reason=add(chip,'span','Nedostupný');reason.className='nx-recipient-state';
-        reason.id=control.id+'-state';
+        const description=add(chip,'span');description.className='nx-chip-description';description.id=control.id+'-description';
+        const facts=add(description,'span');facts.className='nx-recipient-facts';
+        const reason=add(description,'span');reason.className='nx-recipient-state nx-chip-icon';
+        reason.id=control.id+'-state';reason.title='Nedostupný';
+        add(reason,'span','Nedostupný').className='nx-chip-assist';
+        reason.append(NexusMenu.icon('lock'));
+        control.setAttribute('aria-describedby',description.id);
         box.onchange=()=>{
           if(box.checked)chosen.add(key);else chosen.delete(key);
           selectAvailableIfEmpty();changedChoice=true;remember();draftId=null;paintSelection();
@@ -626,6 +643,9 @@ function composeChat(form,thread,onSent,openManager=null){
         (focus || text).focus({preventScroll:true});
       }
     }else paintSelection();
+    if(options.childElementCount)import('/agent-readiness.js').then(
+      module=>module.refreshRecipientIndicators(options,request)
+    ).catch(()=>{});
   }
   function updateMembers(state){
     const chat=state.item?.find(item=>item.kind==='chat' && item.id===thread);

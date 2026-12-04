@@ -66,14 +66,17 @@ async function check(browser,width){
     assert.equal(await reason.innerText(),'Nedostupný');
     assert.equal(await grok.getAttribute('aria-describedby'),await reason.getAttribute('id'));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
-    assert.equal(await chip('claude').locator('.nx-recipient-meta').innerText(),'Anthropic · Fixture model');
+    assert.doesNotMatch(await chip('claude').innerText(),/Anthropic|Fixture model/);
     assert.equal(await form.locator('select,legend,.nx-address-toggle,.nx-primary-choice,.nx-compose-warning').count(),0);
     assert.doesNotMatch(await form.innerText(),/Tento rozhovor|Hlavný adresát|Nepíšte sem údaje klientov/);
     assert.equal(await editor.getAttribute('aria-describedby'),null);
     assert.equal(await form.locator('input:checked').count(),2);
     assert.equal(await form.getByText('Adresát:',{exact:true}).count(),1);
-    const boxes=await group.locator('input').evaluateAll(nodes=>nodes.map(el=>{const b=el.getBoundingClientRect();return [b.left,b.right,b.top+b.height/2]}));
-    assert.ok(boxes.every(([left,right,center])=>left>=0 && right<=width && Math.abs(center-boxes[0][2])<2),'all three checkboxes fit the same row');
+    const positions=await group.locator('.nx-manager-chip').evaluateAll(nodes=>nodes.map(el=>{
+      const check=el.querySelector('input').getBoundingClientRect(),name=el.querySelector('button').getBoundingClientRect();
+      return {left:check.left,right:name.right,dy:Math.abs(check.top+check.height/2-name.top-name.height/2)};
+    }));
+    assert.ok(positions.every(p=>p.left>=0 && p.right<=width && p.dy<2),'each chip keeps its checkbox and name on one line');
     await editor.fill('Synthetic draft');
     const settings=group.getByRole('button',{name:'Claude',exact:true});
     assert.ok(await settings.evaluate(button=>button.closest('label')===null),'account action is outside the checkbox label');
@@ -102,7 +105,7 @@ async function check(browser,width){
     const renamedAccount=group.getByRole('button',{name:'Claude QA',exact:true});
     assert.ok(await renamedAccount.evaluate(button=>button===document.activeElement),'account name retains focus after the roster refresh');
     assert.ok(await codex.isChecked() && await current.isChecked());
-    assert.equal(await chip('claude').locator('.nx-recipient-meta').innerText(),'Anthropic · Revised model');
+    assert.doesNotMatch(await chip('claude').innerText(),/Anthropic|Revised model/);
     assert.equal(await editor.inputValue(),'Retained selection');
     await sendTo(['claude','codex']);
     chat.recipients=slots;

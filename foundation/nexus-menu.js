@@ -10,8 +10,7 @@
 // items do not fit in one row; it never scrolls sideways.
 // Every icon name (the whole header: levels 1, search, alerts, language, theme, sign out; and level 2) uses one mechanism (WCAG 2.1
 // SC 1.4.13): a host [data-nx-tip] holds its caption .nx-tip; the caption stays while the
-// pointer moves onto it, Escape hides it without moving focus, and it sits in the strip
-// reserved between the header and level 2, so it covers no other control.
+// pointer moves onto it, and Escape hides it without moving focus.
 // Icon paths come from the Redimo brand definition (brand.json, key "icons").
 (() => {
   const icons = {
@@ -160,23 +159,37 @@
   // Icon names (WCAG 1.4.13). Delegated, so hosts added later (level 2) need no setup.
   // A host dismissed with Escape stays hidden until both the pointer and focus have left it.
   const hostOf = node => node instanceof Element ? node.closest('[data-nx-tip]') : null;
-  // Places a caption, measured while it is laid out: a header name starts just below the header
-  // (not below its own icon, which may end higher than the logo), and every name stays in the window.
+  // Measure the actual row after wrapping and keep the caption inside the window.
   function fit(host) {
     const tip = host?.querySelector('.nx-tip');
     if (!tip || getComputedStyle(tip).position !== 'absolute') return;
     // Without transitions while measuring: a transition (also a near-zero reduced-motion one) would
     // report the old place.
+    const band = host.closest('.nx-level2');
+    if (band) host.toggleAttribute('data-tip-above', host.getBoundingClientRect().top > band.querySelector('a').getBoundingClientRect().bottom);
     tip.style.transition = 'none';
     tip.style.removeProperty('--nx-tip-dx');
     tip.style.removeProperty('--nx-tip-dy');
     const r = tip.getBoundingClientRect(), room = document.documentElement.clientWidth, edge = 4;
     const dx = r.left < edge ? edge - r.left : r.right > room - edge ? room - edge - r.right : 0;
     const header = host.closest('header');
-    const gap = parseFloat(getComputedStyle(tip).getPropertyValue('--nx-tip-gap')) || 0;
-    const dy = header ? Math.max(0, header.getBoundingClientRect().bottom + gap - r.top) : 0;
+    let dy = 0;
+    if (header) {
+      const row = document.querySelector('.nx-level2:not([hidden])');
+      const bottom = header.getBoundingClientRect().bottom;
+      // Use the lower inset of the header while the band is next to it. When it scrolls
+      // away, the caption still belongs to the fixed header.
+      dy = row && Math.abs(row.getBoundingClientRect().top - bottom) < 2
+        ? row.querySelector('a').getBoundingClientRect().top - r.bottom
+        : Math.max(0, bottom + 1 - r.top);
+    } else if (band) {
+      // Percent positioning uses the padding box. Include the thicker high-contrast border
+      // so a name that spans two icons clears both of their hit areas.
+      const bounds=host.getBoundingClientRect();
+      dy = host.hasAttribute('data-tip-above') ? Math.floor(bounds.top-r.bottom) : Math.ceil(bounds.bottom-r.top);
+    }
     if (dx) tip.style.setProperty('--nx-tip-dx', Math.round(dx) + 'px');
-    if (dy) tip.style.setProperty('--nx-tip-dy', Math.ceil(dy) + 'px');
+    if (dy) tip.style.setProperty('--nx-tip-dy', Math.floor(dy) + 'px');
     void getComputedStyle(tip).translate;
     tip.style.removeProperty('transition');
   }

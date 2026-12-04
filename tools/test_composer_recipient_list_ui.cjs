@@ -69,12 +69,12 @@ async function check(browser,width,rtl){
     assert.ok(await form.locator('.nx-address-toggle').isHidden(),'no disclosure');
     assert.ok(!(await form.innerText()).includes('Tento rozhovor'),'no "Tento rozhovor"');
     assert.equal(await form.locator('fieldset legend').count(),0,'no framed panel with a heading');
-    // 2.–3. "Adresát:" followed by every L0+ manager: checkbox, name, provider and model in one row each.
+    // 2.–3. "Adresát:" followed by every L0+ manager: checkbox, name and state indicators in a single chip.
     assert.equal((await form.locator('.nx-compose-head > span').innerText()).replace(/\s+/g,' ').trim().slice(0,8),'Adresát:');
     assert.equal(await group.locator('.nx-manager-chip').count(),3,'all three L0+ managers');
     const entry=n=>group.locator('.nx-manager-chip').filter({has:page.getByRole('checkbox',{name:n,exact:true})});
-    assert.equal(await entry('Claude').locator('.nx-recipient-meta').innerText(),'Anthropic · Opus 5.5');
-    assert.equal(await entry('Codex').locator('.nx-recipient-meta').innerText(),'OpenAI');
+    assert.doesNotMatch(await entry('Claude').innerText(),/Anthropic|Opus 5\.5/);
+    assert.doesNotMatch(await entry('Codex').innerText(),/OpenAI/);
     for(const n of ['Codex','Claude']){
       const [a,b]=[await box(n).boundingBox(),await link(n).boundingBox()];
       const container=await entry(n).boundingBox();
@@ -110,7 +110,7 @@ async function check(browser,width,rtl){
     const body=await page.locator('body').innerText();
     for(const claim of CLAIMS)assert.ok(!body.includes(claim),'no silent delivery claim: '+claim);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    console.log('PASS',width,rtl?'rtl':'ltr','Adresát: all L0+ managers listed directly, provider and model, card link, explicit recipients, unavailable grey, keyboard, no overflow');
+    console.log('PASS',width,rtl?'rtl':'ltr','Adresát: all L0+ managers listed directly, compact names, card link, explicit recipients, unavailable grey, keyboard, no overflow');
   }finally{await page.close();}
 }
 (async()=>{
