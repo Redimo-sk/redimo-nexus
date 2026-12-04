@@ -18,8 +18,8 @@
    "message": {
     "id": 1,
     "thread": 1,
-    "body": "Adresat 04469f5428700 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x0\nDruhy riadok 04469f542870y0\npassword = <generated>",
-    "at": "2026-12-04 01:46:47.997408",
+    "body": "Adresat 126708fa61380 pre KLIENT-SYNT-0001: cennik a zmluva 126708fa6138x0\nDruhy riadok 126708fa6138y0\npassword = <generated>",
+    "at": "2026-12-04 03:23:16.480468",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -773,8 +773,8 @@
    "message": {
     "id": 2,
     "thread": 1,
-    "body": "Adresat 04469f5428701 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x1\nDruhy riadok 04469f542870y1\npassword = <generated>",
-    "at": "2026-12-04 01:46:48.156116",
+    "body": "Adresat 126708fa61381 pre KLIENT-SYNT-0001: cennik a zmluva 126708fa6138x1\nDruhy riadok 126708fa6138y1\npassword = <generated>",
+    "at": "2026-12-04 03:23:16.712591",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -1532,8 +1532,8 @@
    "message": {
     "id": 3,
     "thread": 1,
-    "body": "Adresat 04469f5428702 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x2\nDruhy riadok 04469f542870y2\npassword = <generated>",
-    "at": "2026-12-04 01:46:48.231680",
+    "body": "Adresat 126708fa61382 pre KLIENT-SYNT-0001: cennik a zmluva 126708fa6138x2\nDruhy riadok 126708fa6138y2\npassword = <generated>",
+    "at": "2026-12-04 03:23:16.811025",
     "draft_for": null,
     "attachments": [],
     "recipients": [
@@ -2293,10 +2293,16 @@
    "message": {
     "id": 4,
     "thread": 1,
-    "body": "Adresat 04469f5428703 pre KLIENT-SYNT-0001: cennik a zmluva 04469f542870x3\nDruhy riadok 04469f542870y3\npassword = <generated>",
-    "at": "2026-12-04 01:46:48.301652",
+    "body": "Adresat 126708fa61383 pre KLIENT-SYNT-0001: cennik a zmluva 126708fa6138x3\nDruhy riadok 126708fa6138y3\npassword = <generated>",
+    "at": "2026-12-04 03:23:16.898159",
     "draft_for": null,
-    "attachments": [],
+    "attachments": [
+     {
+      "id": 1,
+      "name": "synthetic.txt",
+      "size": 39
+     }
+    ],
     "recipients": [
      "codex",
      "grok"
@@ -3044,6 +3050,17 @@
     "grok"
    ],
    "error": "RecipientUnavailable"
+  },
+  {
+   "recipients": [],
+   "project": true,
+   "receipt": {
+    "id": 3,
+    "message_id": 6,
+    "recipients": [],
+    "delivery_state": "thread_local",
+    "agent_received": false
+   }
   }
  ],
  "ai_manager_messages": true,

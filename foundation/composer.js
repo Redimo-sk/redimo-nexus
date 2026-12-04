@@ -736,7 +736,11 @@ function composeChat(form,thread,onSent){
         if(form.isConnected){updateMembers(state);onSent(state);
           if(targets.length)feedback.textContent='Správa sa AI manažérom zatiaľ neodovzdá.';
         }
-      }catch{feedback.textContent='Správa je uložená. Históriu sa nepodarilo obnoviť.';}
+      }catch{
+        // Stored, but the history could not be refreshed: the closed AI route must still be stated.
+        feedback.replaceChildren();add(feedback,'span','Správa je uložená. Históriu sa nepodarilo obnoviť.');
+        if(targets.length){feedback.append(' ');add(feedback,'span','Správa sa AI manažérom zatiaľ neodovzdá.');}
+      }
     }catch(e){
       if(e.status===409)pendingId=null;
       if(form.isConnected && e.code==='ai_messages_disabled'){

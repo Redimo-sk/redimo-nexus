@@ -25,7 +25,7 @@ async function check(browser,width,capture){
     message:[stored.message],link:[],subscription:[],l0_providers:capture.cases.find(c=>c.l0_providers).l0_providers};
   const page=await browser.newPage({viewport:{width,height:900},reducedMotion:'reduce'});
   page.setDefaultTimeout(7500);
-  const posts=[],errors=[],unexpected=[];
+  const posts=[],errors=[],unexpected=[];let failState=0;
   page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(()=>sessionStorage.setItem('access','fixture'));
   const mime={html:'text/html',js:'application/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml'};
@@ -46,7 +46,10 @@ async function check(browser,width,capture){
       const c=capture.cases.find(x=>x.message && x.message.id===q.message);
       return ok(c?.team_targets||{thread:q.thread,message:q.message,targets:[]});
     }
+    // The owner's local attachment check (the pair message carries the synthetic attachment); not a manager path.
+    if(url.pathname==='/attachment/inspect')return r.fulfill({status:404,json:{}});
     if(req.method()!=='GET'){unexpected.push(url.pathname);return r.abort();}
+    if(url.pathname==='/state' && failState>0){failState--;return r.fulfill({status:503,json:{error:'unavailable'}});}
     const fixtures={'/state':data,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
       '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:['codex','claude','grok'],ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
       '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture',attempts:[]},'/goal':{revision:1,phase:'direction',text:'Fixture',tasks:[]},
@@ -80,14 +83,22 @@ async function check(browser,width,capture){
       await open();
       for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(await box.isChecked())await box.uncheck();}
       for(const n of names)await checkbox(n).check();
-      await editor.fill('Synthetic UI note for '+names.join(' and '));
+      await editor.fill('Synthetic UI note ('+names.join(' and ')+')');
       await send.click();
       await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
       await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
       await noClaim();
       assert.ok(await warning.isVisible(),'notice stays after sending');
     }
-    assert.equal(await page.getByText(CLOSED,{exact:true}).count()>=4,true,'every stored AI message shows the closed state');
+    // Each of the four stored AI messages shows the closed state in its own entry (not counting the form feedback).
+    const bodies=data.message.map(m=>m.body.split('\n')[0]);  // the first line is unique per message
+    assert.equal(bodies.length,4);
+    const perMessage=await page.evaluate(([bodies,closed])=>bodies.map(body=>{
+      const entries=[...document.querySelectorAll('.nx-message-address')].map(line=>line.parentElement)
+        .filter(entry=>entry.textContent.includes(body));
+      return entries.length===1 && [...entries[0].querySelectorAll('small')].some(s=>s.textContent===closed);
+    }),[bodies,CLOSED]);
+    assert.deepEqual(perMessage,[true,true,true,true],'closed state under every stored AI message: '+JSON.stringify(perMessage));
     // All three at once: the server refuses (Claude is the primary recipient only); nothing is stored or claimed.
     const before=data.message.length;
     await open();for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(!(await box.isChecked()))await box.check();}
@@ -95,6 +106,19 @@ async function check(browser,width,capture){
     await form.getByText('Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.').first().waitFor();
     assert.equal(data.message.length,before);assert.equal(await editor.inputValue(),'Synthetic UI note for all three');
     assert.notEqual(await feedback.textContent(),CLOSED);
+    await noClaim();
+    // Stored, but the history refresh fails: the closed AI route is still stated next to the refresh error.
+    failState=1;
+    await open();
+    for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(await box.isChecked())await box.uncheck();}
+    await checkbox('Codex').check();
+    await editor.fill('Synthetic UI note with the history refresh failing');await send.click();
+    await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+    await page.waitForFunction(()=>{
+      const spans=[...document.querySelectorAll('.first-composer .nx-compose-feedback span')].map(s=>s.textContent);
+      return spans.length===2 && spans[0]==='Správa je uložená. Históriu sa nepodarilo obnoviť.' && spans[1]==='Správa sa AI manažérom zatiaľ neodovzdá.';
+    });
+    assert.equal(failState,0,'the refresh after storing failed');
     await noClaim();
     // Translations: English and Czech say the same.
     for(const language of ['en','cs']){
@@ -107,11 +131,12 @@ async function check(browser,width,capture){
     await page.locator('[data-page-language=sk]').evaluate(a=>a.click());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    console.log('PASS',width,'notice at the field, closed state after sending and under stored messages, refused selection, no delivery claim, en/cs');
+    console.log('PASS',width,'notice at the field, closed state after sending and under each stored message, also when the history refresh fails, refused selection, no delivery claim, en/cs');
   }finally{await page.close();}
 }
 (async()=>{
   const capture=JSON.parse(await fs.readFile(path.join(__dirname,'fixtures','adresat-closed-route.json'),'utf8'));
+  capture.cases=capture.cases.filter(c=>!c.project);  // the project-thread message is for the MCP path test only
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try{for(const width of [320,1440])await check(browser,width,capture);}finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

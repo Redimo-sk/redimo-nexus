@@ -26,6 +26,7 @@ must not be able to create the switch. The remaining checks run with the switch 
 import base64
 import hashlib
 import json
+import re
 import os
 import secrets
 import shutil
@@ -95,6 +96,24 @@ class Leak:
         return any(p in data for p in self.parts if p.strip())
 
 
+def error_code(stderr):
+    """The SIGNAL text of a refused call (a fixed code) or the MariaDB error number; never other output."""
+    last = (stderr.strip().splitlines() or [""])[-1]
+    m = re.search(r"ERROR (\d+) \(\w+\)(?: at line \d+)?: ([a-z_]{3,40})$", last)
+    if m:
+        return m.group(2)
+    m = re.search(r"ERROR (\d+)", last)
+    return "mariadb_error_" + m.group(1) if m else fp(last)
+
+
+def fp(value):
+    """A diagnostic note: a fixed error code as it is, anything else only as a fingerprint."""
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+    if re.fullmatch(r"[a-z_]{3,40}|mariadb_error_\d{4}", text or ""):
+        return text
+    return "sha256:" + hashlib.sha256((text or "").encode()).hexdigest()[:16]
+
+
 def evidence(path, login, data, ran, leaked, note=None):
     data = data if isinstance(data, bytes) else data.encode("utf-8", "replace")
     print("EVIDENCE " + json.dumps({"path": path, "login": login, "ran": ran, "contains_text_part": leaked,
@@ -120,12 +139,15 @@ def capture(sock, out, specs):
     first = store.state(participants=True)["first"]
     cases = []
     for spec in json.loads(Path(specs).read_text()):
-        data = {"action": "message", "thread": first, "request_id": spec["request_id"], "body": spec["body"],
+        thread = spec.get("thread", first)
+        data = {"action": "message", "thread": thread, "request_id": spec["request_id"], "body": spec["body"],
                 "recipients": spec["recipients"]}
         if spec.get("attachment"):
             data["attachments"] = [{"name": "synthetic.txt", "data": spec["attachment"]}]
         case = {"recipients": spec["recipients"]}
-        if spec["recipients"] == ["claude"]:
+        if thread != first:
+            case["project"] = True
+        elif spec["recipients"] == ["claude"]:
             # Claude in the first conversation is addressed as the primary recipient (unit 0054), as the console does.
             view = store.thread_primary(first)
             choice = next(c for c in view["choices"] if c["provider"] == "claude")
@@ -141,6 +163,9 @@ def capture(sock, out, specs):
             cases.append(case)
             continue
         mid = case["receipt"]["message_id"]
+        if thread != first:
+            cases.append(case)
+            continue
         state = store.state(participants=True)
         case["message"] = next((m for m in state.get("message", []) if m.get("id") == mid), None)
         case["item"] = next((i for i in state.get("item", []) if i.get("id") == first), None)
@@ -166,6 +191,8 @@ def capture_off(sock, out, specs):
     first = store.state(participants=True)["first"]
     results = {"state_flag": store.state(participants=True).get("ai_manager_messages")}
     for spec in json.loads(Path(specs).read_text()):
+        if spec.get("thread"):
+            continue  # the project-thread message has no AI recipient; the switch does not concern it
         data = {"action": "message", "thread": first, "request_id": spec["request_id"], "body": spec["body"],
                 "recipients": spec["recipients"]}
         try:
@@ -322,11 +349,19 @@ def run(work, sock, out):
                 f"Druhy riadok {marker}y{i}\npassword = {secret}")
         spec = {"recipients": targets, "body": body, "request_id": str(uuid.uuid4())}
         texts.append(body)
-        if i == 4:
+        if targets == ["codex", "grok"]:  # a selection the server accepts carries the attachment
             att = f"Priloha {marker}z {CLIENT_CODE}\n".encode()
             spec["attachment"] = base64.b64encode(att).decode()
             texts.append(att)
         specs.append(spec)
+    # The same field in the project conversation, the only thread the MCP lease can reach (mcp_thread_live).
+    project_thread = int(val(sock, f"""SELECT s.thread_id FROM task_agent_scope s JOIN owner_thread t ON t.id=s.thread_id
+                                       WHERE s.agent_id={aid} AND t.project_id IS NOT NULL ORDER BY s.thread_id LIMIT 1"""))
+    pbody = (f"Projekt {marker}p pre {CLIENT_CODE}: cennik {marker}q\nDruhy riadok {marker}r\npassword = {secret}")
+    texts.append(pbody)
+    # Claude is addressable only as the primary recipient of the first conversation, so this message has no AI
+    # recipient; the owner then makes a task from it for Claude (owner_task_create with the message).
+    specs.append({"recipients": [], "body": pbody, "request_id": str(uuid.uuid4()), "thread": project_thread})
     leak = Leak(texts)
     # A fresh readiness report of the terminal, as the running terminal sends it.
     sql(sock, f"CALL readiness_local_report('claude','subscription','claude_manager_terminal','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL)", CONSOLE)
@@ -402,17 +437,37 @@ def run(work, sock, out):
     ok(captured["ai_manager_messages"] is True, "switch on: /state reports messages to AI managers on")
     captured["switch_off_states"] = off_states
     captured["switch_refusal"] = "ai_messages_disabled"
-    mids = [c["receipt"]["message_id"] for c in captured["cases"] if "receipt" in c]
-    errors = {"+".join(c["recipients"]): c.get("error") for c in captured["cases"]}
+    key = lambda c: ("project:" if c.get("project") else "") + "+".join(c["recipients"])
+    errors = {key(c): c.get("error") for c in captured["cases"]}
     print("SELECTIONS " + json.dumps(errors, sort_keys=True), flush=True)
-    ok(errors["claude"] is None and errors["codex"] is None and errors["grok"] is None, ("single selections stored", errors))
-    for c in (c for c in captured["cases"] if "receipt" in c):
+    ok(all(errors[k] is None for k in ("claude", "codex", "grok", "codex+grok", "project:")),
+       ("single selections, the pair and the project message stored", errors))
+    ok(errors["claude+codex+grok"] == "RecipientUnavailable", ("all three refused", errors))
+    # Both results on the real store.
+    by_rid = {sp["request_id"]: sp for sp in specs}
+    stored = {}
+    for c, sp in zip(captured["cases"], specs):
+        row = val(sock, f"SELECT id FROM owner_message WHERE request_id='{sp['request_id']}'")
+        stored[key(c)] = row
+    ok(stored["claude+codex+grok"] == "", "all three: no message row on the store")
+    triple_rid = specs[SELECTIONS.index(["claude", "codex", "grok"])]["request_id"]
+    ok(val(sock, f"SELECT COUNT(*) FROM owner_message_upload u JOIN owner_message m ON m.id=u.message_id WHERE m.request_id='{triple_rid}'") == "0",
+       "all three: no upload row on the store")
+    pair_mid = stored["codex+grok"]
+    ok(pair_mid != "", "pair: message row on the store")
+    ok(val(sock, f"SELECT GROUP_CONCAT(p.provider_key ORDER BY p.provider_key) FROM owner_message_recipient r JOIN provider p ON p.id=r.provider_id WHERE r.message_id={pair_mid}") == "codex,grok",
+       "pair: both recipients on the store")
+    pair_spec = specs[SELECTIONS.index(["codex", "grok"])]
+    ok(val(sock, f"SELECT COUNT(*) FROM owner_message_upload WHERE message_id={pair_mid} AND content=FROM_BASE64('{pair_spec['attachment']}')") == "1",
+       "pair: the attachment is stored with the message")
+    mids = [c["receipt"]["message_id"] for c in captured["cases"] if "receipt" in c and not c.get("project")]
+    project_mid = next(c["receipt"]["message_id"] for c in captured["cases"] if c.get("project"))
+    ok(int(val(sock, f"SELECT thread_id FROM owner_message WHERE id={project_mid}")) == project_thread, "project message in the project thread")
+    for c in (c for c in captured["cases"] if "receipt" in c and not c.get("project")):
         ok(c["receipt"]["delivery_state"] == "local_receipt" and c["receipt"]["agent_received"] is False,
            "server receipt: stored locally, not received by an agent")
         ok(not (c.get("message") or {}).get("manager_delivery"), "no manager delivery recorded")
-        print("DIAG preview", "+".join(c["recipients"]), c.get("preview_refused"),
-              {k: (v if k in ("state", "provider", "reason") else type(v).__name__) for k, v in (c.get("preview") or {}).items()},
-              file=sys.stderr)
+        print("DIAG preview", key(c), c.get("preview_refused"), fp(c.get("preview")), file=sys.stderr)
         ok(not leak.found(json.dumps(c.get("preview"), default=str)) and not leak.found(json.dumps(c.get("team_targets"), default=str)),
            "path 13: preview and team targets carry no part of the text")
         ok("preview_refused" in c or not (c.get("preview") or {}).get("preview"), "path 13: no reviewed export to send (no reporter)")
@@ -422,6 +477,15 @@ def run(work, sock, out):
         rid = val(sock, f"SELECT request_id FROM owner_message WHERE id={mid}")
         sql(sock, f"CALL owner_task_create('{rid}',{first},{mid},NULL,NULL,0,0)", CONSOLE)  # one task per named recipient
         tids += [int(x) for x in val(sock, f"SELECT GROUP_CONCAT(id) FROM task WHERE message_id={mid}").split(",")]
+    # The task from the project message, assigned to the Claude worker as the owner does (the MCP's own case).
+    prid = val(sock, f"SELECT request_id FROM owner_message WHERE id={project_mid}")
+    sql(sock, f"CALL owner_task_create('{prid}',{project_thread},{project_mid},NULL,'{agent}',0,0)", CONSOLE)
+    project_task = int(val(sock, f"SELECT id FROM task WHERE message_id={project_mid}"))
+    if val(sock, f"SELECT assigned_agent_id FROM task WHERE id={project_task}") in ("", "NULL"):
+        version = val(sock, f"SELECT row_version FROM task WHERE id={project_task}")
+        sql(sock, f"CALL owner_task_assign({project_task},{version},UUID(),'{agent}')", CONSOLE)
+    ok(val(sock, f"SELECT assigned_agent_id FROM task WHERE id={project_task}") == str(aid), "project message task assigned to Claude")
+    ok(not leak.found(val(sock, f"SELECT title FROM task WHERE id={project_task}")), "path 17: project task title carries no text")
     # Every manager works in the first conversation (scope set by the installation for its worker).
     sql(sock, f"INSERT IGNORE INTO task_agent_scope SELECT agent_id,{first} FROM owner_manager_identity")
     # The owner assigns each message task to the manager it is addressed to.
@@ -433,7 +497,7 @@ def run(work, sock, out):
             version, key = row.split()
             r = sql(sock, f"CALL owner_task_assign({tid},{version},UUID(),'{key}')", CONSOLE, check=False)
             evidence("assignment of a message task", CONSOLE, r.stdout + r.stderr, r.returncode == 0, leak.found(r.stdout + r.stderr),
-                     None if r.returncode == 0 else r.stderr.strip().splitlines()[-1][:80])
+                     None if r.returncode == 0 else fp(error_code(r.stderr)))
     control_title = "Kontrola bez spravy " + secrets.token_hex(6)  # independent of the message text
     sql(sock, f"CALL owner_task_create(UUID(),{first},NULL,'{control_title}','{agent}',0,0)", CONSOLE)
     control = int(val(sock, f"SELECT id FROM task WHERE title='{control_title}'"))
@@ -456,7 +520,7 @@ def run(work, sock, out):
         r = sql(sock, statement, login, check=False)
         data = r.stdout + r.stderr
         leaked = leak.found(data)
-        evidence(path, login, data, r.returncode == 0, leaked, r.stderr.strip().splitlines()[-1][:80] if r.returncode else None)
+        evidence(path, login, data, r.returncode == 0, leaked, fp(error_code(r.stderr)) if r.returncode else None)
         if must_run:
             ok(r.returncode == 0, f"{path}: runs")
         ok(not leaked, f"{path}: no part of the text")
@@ -483,10 +547,14 @@ def run(work, sock, out):
         for tid in tids:
             sql_path("10 agent_task_read (codex worker)", f"CALL agent_task_read({tid})", login=OTHER, must_run=False)
     print("CODEX_WORKER " + ("bound" if codex_agent else "no task assigned to Codex (scope_unavailable without a Codex connection)"))
-    sql_path("11 agent_first_team_next", "CALL agent_first_team_next()", must_run=False)
+    if "agent_first_team_next" in val(sock, f"SHOW GRANTS FOR '{WORKER}'@'localhost'"):
+        r = sql_path("11 agent_first_team_next", "CALL agent_first_team_next()")
+        ok(not any(str(t) in r.stdout.split() for t in tids), "11 agent_first_team_next: no message task offered")
+    else:
+        ok(False, "11 agent_first_team_next: the worker login holds the routine")
     # --- MCP as the Claude terminal's worker (paths 1-8) ------------------------------------------------------
     calls = [("inbox", {}), ("next_event", {"timeout_seconds": 1})] + [("read", {"task_id": t}) for t in tids] + \
-            [("read", {"task_id": mcp_control}), ("agents_available", {})] + \
+            [("read", {"task_id": mcp_control}), ("read", {"task_id": project_task}), ("agents_available", {})] + \
             [("pickup_public", {"task_id": t}) for t in tids] + [("reply_public", {"task_id": tids[0], "reply": "x"})]
     names, results, mcp_err = mcp(sock, lease, main_thread, cid, epoch, calls)
     ok({"inbox", "read", "next_event", "pickup_public", "reply_public"} <= set(names), "MCP tools listed")
@@ -496,27 +564,53 @@ def run(work, sock, out):
         leaked = leak.found(raw)
         tag = {"inbox": "1", "read": "2", "next_event": "3", "agents_available": "5", "pickup_public": "7", "reply_public": "8"}[name]
         evidence(f"{tag} mcp {name}", WORKER, raw, not refused, leaked,
-                 str((res.get("content") or [{}])[0].get("text"))[:80] if refused else None)
+                 fp(str((res.get("content") or [{}])[0].get("text") or answer.get("error"))) if refused else None)
         ok(not leaked, f"MCP {name}: no part of the text")
-        if name in ("inbox", "next_event", "agents_available") or (name == "read" and json.loads(args)["task_id"] == mcp_control):
+        if name in ("inbox", "next_event", "agents_available") or (name == "read" and json.loads(args)["task_id"] in (mcp_control, project_task)):
             ok(not refused, f"MCP {name}: runs")
         if name in ("pickup_public", "reply_public"):
             ok(refused, f"MCP {name}: refused for a message task")
     inbox = results[("inbox", "{}")][0]["result"]["structuredContent"]["tasks"]
     ok(any(t.get("task_id") == mcp_control and t.get("title") == mcp_title for t in inbox), "1 mcp inbox: positive control title")
     ok(all(t.get("title") is None for t in inbox if t.get("task_id") in tids), "1 mcp inbox: message tasks without title")
+    # Positive control on a task from a message: the inbox lists it, and read reaches the text protection itself.
+    row = next((t for t in inbox if t.get("task_id") == project_task), None)
+    ok(row is not None, "1 mcp inbox: the task from the project message is listed")
+    # task_view (nexus_mcp.py) withholds the content: no title key, content_state and the withheld hint.
+    ok(row.get("title") is None and row.get("content_state") == "awaiting_approved_export" and "hint" in row,
+       "1 mcp inbox: message task listed without title, content awaiting an approved export")
+    r = results[("read", json.dumps({"task_id": project_task}, sort_keys=True))][0]["result"]
+    sc = r.get("structuredContent") or {}
+    ok(not r.get("isError") and sc.get("task_id") == project_task, "2 mcp read: the message task is read (scope passed)")
+    ok(sc.get("content_state") == "awaiting_approved_export" and sc.get("title") is None and sc.get("description") is None
+       and "hint" in sc,
+       "2 mcp read: stopped by the text protection (title and description withheld)")
+    # First-conversation message tasks: refused exactly at the thread scope (no project), never by another error.
     for t in claude_tids:
         r = results[("read", json.dumps({"task_id": t}, sort_keys=True))][0].get("result", {})
-        ok(r.get("isError") or r["structuredContent"].get("content_state") == "awaiting_approved_export",
-           "2 mcp read: message task refused or content withheld")
+        code = str((r.get("content") or [{}])[0].get("text"))
+        ok(r.get("isError") and "scope_unavailable" in code, "2 mcp read: first-conversation message task outside the MCP scope")
     r = results[("read", json.dumps({"task_id": mcp_control}, sort_keys=True))][0]["result"]
     ok(not r.get("isError") and r["structuredContent"].get("title") == mcp_title, "2 mcp read: positive control title")
     ok(not leak.found(mcp_err), "MCP stderr: no part of the text")
     # --- claim and release (path 4) --------------------------------------------------------------------------
-    names, results, _ = mcp(sock, lease, main_thread, cid, epoch, [("claim", {"task_id": claude_tids[0], "expected_version": 1})])
-    for (name, _a), (answer, raw) in results.items():
-        evidence("4 mcp claim", WORKER, raw, not (answer.get("result") or {}).get("isError"), leak.found(raw))
-        ok(not leak.found(raw), "4 mcp claim: no part of the text")
+    def mcp_step(path, name, args):
+        _n, res, err = mcp(sock, lease, main_thread, cid, epoch, [(name, args)])
+        answer, raw = res[(name, json.dumps(args, sort_keys=True))]
+        result = answer.get("result") or {}
+        evidence(path, WORKER, raw, not result.get("isError") and "error" not in answer, leak.found(raw))
+        ok(not leak.found(raw) and not leak.found(err), f"{path}: no part of the text")
+        ok(not result.get("isError") and "error" not in answer, f"{path}: runs")
+        return result.get("structuredContent") or {}
+    version = int(row["row_version"])
+    ok(version == int(val(sock, f"SELECT row_version FROM task WHERE id={project_task}")), "4 claim: the real version from the inbox")
+    mcp_step("4 mcp claim", "claim", {"task_id": project_task, "version": version, "request_key": str(uuid.uuid4())})
+    ok(val(sock, f"SELECT state FROM task WHERE id={project_task}") == "claimed", "4 mcp claim: task claimed on the store")
+    version, lease_epoch = val(sock, f"SELECT CONCAT_WS(' ',row_version,lease_epoch) FROM task WHERE id={project_task}").split()
+    mcp_step("4 mcp release", "release", {"task_id": project_task, "reason": "handoff", "version": int(version),
+                                          "epoch": int(lease_epoch), "request_key": str(uuid.uuid4())})
+    after = val(sock, f"SELECT CONCAT_WS(' ',state,row_version) FROM task WHERE id={project_task}").split()
+    ok(after[0] != "claimed" and int(after[1]) > int(version), ("4 mcp release: claim released on the store", after[0]))
     # --- other paths ------------------------------------------------------------------------------------------
     outbox = sql(sock, "SELECT * FROM task_outbox").stdout
     evidence("12 task_outbox (dispatcher wakes)", "root", outbox, True, leak.found(outbox))
