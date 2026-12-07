@@ -18,7 +18,7 @@ import manager_bootstrap
 from maria_owner import require_active_owner
 from owner_setup import SetupConflict
 from provider_observations import collect
-from l0_catalog import retired_api, selected_local_connections
+from l0_catalog import unavailable_manager_api, selected_local_connections
 
 DURATIONS = {300: "five_hour", 1440: "daily", 10080: "weekly"}
 # Each listed native connect/finish requires a model reply to the authorized test prompt.
@@ -307,7 +307,7 @@ class AgentDispatch:
                 return  # At most one bounded native observation per tick.
 
     def require(self,thread_id,provider,mode,method,ready,expected=None,*,own_request_id=None):
-        if retired_api(provider, mode, method):
+        if unavailable_manager_api(provider, mode, method):
             raise SetupConflict("unsupported_mode")
         session = self.sessions.get(provider)
         if not session or not session.confirmed_action or (session.mode,session.method)!=(mode,method):
