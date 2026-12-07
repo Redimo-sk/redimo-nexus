@@ -312,7 +312,22 @@
           fallback = user?.name ? user.name+'@'+host : host;
           publishTitle();
         }
+        watchTransport();
       } finally { bus.close(); }
+    }
+    // A restart of the Nexus terminal service ends this Cockpit session, while the owner's
+    // tmux session keeps running. Tell the console once, so it asks for a new ticket for the
+    // same workspace window and attaches again. Only a loss of the transport counts: the
+    // D-Bus client already answered, and a close without a problem is our own.
+    let leaving = false, reported = false;
+    window.addEventListener('pagehide', () => { leaving = true; });
+    function watchTransport() {
+      const link = window.cockpit.dbus('org.freedesktop.hostname1');
+      link.addEventListener('close', (event, options) => {
+        if (leaving || reported || !['disconnected','terminated','no-session','timeout'].includes(options?.problem)) return;
+        reported = true;
+        parent.postMessage({type:'nexus-terminal-disconnected'}, parentOrigin);
+      });
     }
     readIdentity().catch(() => {});
   }
