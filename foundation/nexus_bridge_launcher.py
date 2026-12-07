@@ -81,12 +81,22 @@ class Config:
 
 def spawn(entry, argv, env):
     """Direct child under entry's uid/gid without groups or capabilities; dies with the launcher."""
+    # Without CAP_KILL a parent-death signal is not delivered across uids, so bridge_child_guard.py (under
+    # the child's own uid) ends the program when the launcher's end of this pipe closes. Same pid as before.
+    life_r, life_w = os.pipe2(os.O_CLOEXEC)
     cmd = [SETPRIV, f'--reuid={entry.pw_uid}', f'--regid={entry.pw_gid}', '--clear-groups',
            '--inh-caps=-all', '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs',
-           '--pdeathsig=SIGTERM', '--', *argv]
-    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             env=env, cwd='/', close_fds=True, bufsize=0)
+           '--pdeathsig=SIGTERM', '--', PYTHON, '-I', '-B', str(HERE / 'bridge_child_guard.py'), str(life_r), '--', *argv]
+    try:
+        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env, cwd='/', close_fds=True, pass_fds=(life_r,), bufsize=0)
+    except BaseException:
+        os.close(life_w)
+        raise
+    finally:
+        os.close(life_r)
     child.nexus_entry = entry
+    child.nexus_life = life_w
     deadline = time.monotonic() + 3
     want = str(entry.pw_uid)
     while time.monotonic() < deadline and child.poll() is None:
@@ -127,6 +137,10 @@ def _signal(child, sig):
 def stop(child):
     if child is None:
         return
+    life = getattr(child, 'nexus_life', None)
+    if life is not None:
+        child.nexus_life = None
+        os.close(life)  # the guard under the child's uid sends SIGTERM, then SIGKILL after 5 s
     try:
         if child.poll() is None:
             _signal(child, signal.SIGTERM)

@@ -61,7 +61,10 @@ class SpawnTest(unittest.TestCase):
         for flag in ("--reuid=4242", "--regid=4343", "--clear-groups", "--inh-caps=-all", "--ambient-caps=-all",
                      "--bounding-set=-all", "--no-new-privs", "--pdeathsig=SIGTERM"):
             self.assertIn(flag, cmd)
-        self.assertEqual(cmd[cmd.index("--") + 1:], ["/usr/bin/true"])
+        guard = cmd[cmd.index("--") + 1:]
+        self.assertEqual(guard[:3], ["/usr/bin/python3", "-I", "-B"])
+        self.assertTrue(guard[3].endswith("/bridge_child_guard.py") and guard[4].isdigit())
+        self.assertEqual(guard[5:], ["--", "/usr/bin/true"])
         self.assertEqual(seen["kw"]["env"], {"PATH": "/usr/bin:/bin"})
         self.assertTrue(seen["kw"]["close_fds"])
         print("PASS setpriv: own uid/gid, no groups, no capabilities, pdeathsig, explicit environment")

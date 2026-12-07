@@ -89,6 +89,7 @@ bridge-launch-context.sql
 bridge_launcher_seccomp.py
 bridge_provider_start.py
 nexus_bridge_launcher.py
+bridge_child_guard.py
 redimo-nexus-bridge-launcher.service
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
