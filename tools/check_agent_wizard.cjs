@@ -9,6 +9,10 @@
 // key is not sent again; error codes are said in words; without K9 (404) the key form is not shown.
 // Escape and "Zavrieť" close it (with a question when something is typed) and focus returns to the
 // opener; at 375 and 1440 CSS px and in Arabic it has no horizontal overflow.
+// Two clicks for an API key: from "Pripojiť kľúčom API" one click on the provider puts the cursor in the
+// key field (label proposed, the only vault method taken by itself), the paste and one click on
+// "Pripojiť" store and verify. The click on "Pripojiť" is the consent, said in a sentence tied to it.
+// Mutants of each of these steps must be caught.
 // Every request is answered by the fixture below; no external host is contacted.
 const fs=require('node:fs/promises');
 const path=require('node:path');
@@ -43,7 +47,7 @@ const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>re
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 
 // k9: null = no K9 route (404); otherwise a function (body,state) -> {status,json} or 'abort'.
-async function open(browser,width,{k9=null,lang=null}={}){
+async function open(browser,width,{k9=null,lang=null,mutate=null}={}){
   const data=fixture();
   const ctx=await browser.newContext({viewport:{width,height:820},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
   const posts=[],urls=[];const k9state={accounts:[],verifyCalls:0};
@@ -70,7 +74,9 @@ async function open(browser,width,{k9=null,lang=null}={}){
     if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
     if(/^[\w.-]+$/.test(name)){
-      try{return await r.fulfill({body:await fs.readFile(path.join(assets,name)),contentType:mime[path.extname(name)]||'application/octet-stream'});}catch{}
+      let body=null;try{body=await fs.readFile(path.join(assets,name));}catch{}
+      if(body){if(mutate && name==='agent-wizard.js')body=mutate(String(body));
+        return r.fulfill({body,contentType:mime[path.extname(name)]||'application/octet-stream'});}
     }
     return r.fulfill({status:404,json:{}});
   });
@@ -104,9 +110,25 @@ async function start(page,how='api'){
   await frames(page);
 }
 async function choose(page,provider){
-  await page.locator(`.nx-wizard-providers input[value="${provider}"]`).check();
-  await page.locator('.nx-wizard-actions button[data-act=next]').click();
+  await page.locator(`.nx-wizard-providers button[data-provider="${provider}"]`).click();
   await page.waitForFunction(()=>[...document.querySelectorAll('.nx-wizard-steps li')].indexOf(document.querySelector('.nx-wizard-steps li[aria-current="step"]'))===1);
+}
+// The key form once the methods are loaded: proposed label, method, cursor and the consent sentence.
+async function keyFormFacts(page){
+  await page.waitForSelector('.nx-wizard-k9 input[name=credential]:not(:disabled)',{timeout:5000});
+  await frames(page);
+  return page.evaluate(()=>{const f=document.querySelector('.nx-wizard-k9 form');const b=f.querySelector('button[data-act=store]');
+    return {label:f.querySelector('input[name=label]')?.value,method:f.querySelector('.nx-wizard-method bdi')?.textContent || null,
+      select:!!f.querySelector('select[name=access_method]'),hidden:f.querySelector('input[type=hidden][name=access_method]')?.value || null,
+      focus:document.activeElement?.name || null,checkbox:!!f.querySelector('input[type=checkbox]'),
+      consent:/Kliknutím na Pripojiť súhlasíš/.test(document.getElementById('nx-wizard-k9-consent')?.textContent || ''),
+      submit:b?.textContent,described:b?.getAttribute('aria-describedby')==='nx-wizard-k9-consent'};});
+}
+function formChecks(check,form){
+  check(form.label==='Gemini 1','label not proposed '+JSON.stringify(form));
+  check(form.method==='Gemini API cez trezor' && !form.select && form.hidden==='gemini_vault_api','the only vault method not taken by itself '+JSON.stringify(form));
+  check(form.focus==='credential','cursor not in the key field '+JSON.stringify(form));
+  check(!form.checkbox && form.consent && form.submit==='Pripojiť' && form.described,'consent is not the click on Pripojiť '+JSON.stringify(form));
 }
 const secretSeen=(page,key)=>page.evaluate(k=>{
   const all=[document.documentElement.outerHTML,[...document.querySelectorAll('input')].map(i=>i.value).join('|'),location.href,
@@ -134,7 +156,7 @@ async function runMain(browser,width,failures,lang=null){
     check(w.open && w.modal,'not a modal dialog '+JSON.stringify(w));
     check(w.steps[0]==='step' && w.focusInside,'step 1 not current or focus outside '+JSON.stringify(w));
     check(w.overflow<=0 && w.bodyOverflow<=0,'horizontal overflow '+JSON.stringify(w));
-    const listed=await page.locator('.nx-wizard-providers input').evaluateAll(n=>n.map(i=>i.value));
+    const listed=await page.locator('.nx-wizard-providers button').evaluateAll(n=>n.map(i=>i.dataset.provider));
     check(JSON.stringify(listed)===JSON.stringify(['claude','codex','gemini']),'providers not as in the catalogue: '+listed);
     const inert=await page.evaluate(()=>{const o=document.getElementById('test-opener');o.focus();return document.activeElement!==o;});
     check(inert,'the page under the dialog can still take focus');
@@ -153,9 +175,8 @@ async function runMain(browser,width,failures,lang=null){
     await page.waitForSelector('.nx-wizard-k9 input[name=credential]');
     const field=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>({type:n.type,auto:n.autocomplete}));
     check(field.type==='password' && field.auto==='off','key field '+JSON.stringify(field));
-    await page.locator('.nx-wizard-k9 input[name=label]').fill('Syntetický účet 1');
+    formChecks(check,await keyFormFacts(page));
     await page.locator('.nx-wizard-k9 input[name=credential]').fill(KEY);
-    await page.locator('.nx-wizard-k9 input[name=api_consent]').check();
     await page.locator('.nx-wizard-k9 button[data-act=store]').click();
     const cleared=await page.locator('.nx-wizard-k9 input[name=credential]').first().inputValue().catch(()=>'');
     check(cleared==='','key field not empty right after sending');
@@ -166,6 +187,7 @@ async function runMain(browser,width,failures,lang=null){
     const withKey=posts.filter(p=>p.body.includes(KEY));
     check(withKey.length===1 && JSON.parse(withKey[0].body).action==='store','the key went into '+withKey.length+' requests');
     check(withKey.length===1 && JSON.parse(withKey[0].body).access_method==='gemini_vault_api','store did not use the vault method');
+    check(withKey.length===1 && JSON.parse(withKey[0].body).label==='Gemini 1','store did not send the proposed label');
     const facts=await page.locator('.nx-wizard-accounts').textContent();
     check(lang || (/Kľúč uložený/.test(facts) && /Spojenie overené/.test(facts) && !/Prístup povolený/.test(facts)),'account facts '+JSON.stringify(facts));
     check(!urls.some(u=>u.includes(KEY)),'the key is in a URL');
@@ -204,7 +226,6 @@ async function runErrors(browser,failures){
     const send=async()=>{
       await page.locator('.nx-wizard-k9 input[name=label]').fill('Syntetický účet 2');
       await page.locator('.nx-wizard-k9 input[name=credential]').fill(KEY);
-      await page.locator('.nx-wizard-k9 input[name=api_consent]').check();
       await page.locator('.nx-wizard-k9 button[data-act=store]').click();
     };
     await send();
@@ -232,6 +253,47 @@ async function runErrors(browser,failures){
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
+}
+// Entry "Pripojiť kľúčom API": provider (click 1), cursor already in the key field, paste, "Pripojiť" (click 2).
+async function runKeyEntry(browser,failures,mutate=null){
+  const label=mutate ? 'key entry mutant' : 'key entry';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate});
+  try{
+    const entry=page.locator('button',{hasText:'Pripojiť kľúčom API'});
+    check(await entry.count()===1,'setup summary has no single "Pripojiť kľúčom API" button');
+    // The entry sits in the folded setup summary; its own click handler opens the wizard (origin = the button).
+    await entry.first().evaluate(b=>{b.focus();b.click();});
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+    let clicks=0;
+    await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();clicks++;
+    formChecks(check,await keyFormFacts(page));
+    await page.keyboard.insertText(KEY);
+    await page.locator('.nx-wizard-k9 button[data-act=store]').click();clicks++;
+    await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:15000});
+    const acts=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body).action);
+    check(acts.includes('store') && acts.indexOf('verify')>acts.indexOf('store'),'store and verify not one after the other: '+acts);
+    check(clicks===2,'clicks '+clicks);
+    check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
+const mutants=[
+  ['provider click goes on',"const choice=btn(set,'',()=>{s.provider=key;go(1);},'provider');","const choice=btn(set,'',()=>{s.provider=key;},'provider');"],
+  ['entry opens the key way',"way:options.way==='key' ? 'key' : null","way:null"],
+  ['cursor goes to the key',"if(!form.contains(document.activeElement))key.focus({preventScroll:false});",""],
+  ['only vault method taken by itself',"if(methods.length===1){","if(false){"],
+  ['label proposed',"labelField.value=labelField.dataset.default=","labelField.dataset.default="],
+];
+async function runMutants(browser,failures){
+  const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');let caught=0;
+  for(const [name,from,to] of mutants){
+    if(!src.includes(from)){failures.push(`mutant ${name}: anchor missing`);continue;}
+    const seen=[];
+    try{await runKeyEntry(browser,seen,text=>text.replace(from,to));}catch(err){seen.push(String(err.message || err).split('\n')[0]);}
+    if(seen.length)caught++;else failures.push(`mutant not caught: ${name}`);
+  }
+  return `mutants caught ${caught}/${mutants.length}`;
 }
 // K9 is there, but the catalogue has no vault method for the provider (none, or only the retired api_key flow).
 async function runNoMethod(browser,failures){
@@ -272,10 +334,11 @@ async function runNoK9(browser,failures){
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[];
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
-    ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures)];
+    ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),
+    ()=>runKeyEntry(browser,failures),()=>runMutants(browser,failures)];
   try{
     for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
-  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow');
+  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť), mutants caught 5/5');
 })().catch(err=>{console.error(err);process.exitCode=1;});
