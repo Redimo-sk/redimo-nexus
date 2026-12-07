@@ -28,6 +28,7 @@ APPS = {
     "groq": ("install-groq.sh", "/opt/redimo-nexus-groq/1.0.2", "groq_native", "installed"),
     "groq-chat": ("install-groq-chat.sh", "/opt/redimo-nexus-groq-chat/34da4ef1f97c362eff5f02d297cee3aece112fb0", "groq_chat", "available"),
     "mistral-chat": ("install-mistral-chat.sh", "/opt/redimo-nexus/providers/mistral-agents-1.1.3", "mistral_chat", "available"),
+    "gemini": ("install-gemini.sh", "/opt/redimo-nexus/providers/gemini-cli", "gemini_native", "installed"),
 }
 
 
@@ -39,6 +40,7 @@ def packaged(name):
         "dictation-sk": ("speech-requirements.lock","speech-model.sha256","transcription.py","speech_worker.py"),
         "groq-chat": (module + ".py", "install_groq_chat.py", "groq-chat-lock.json"),
         "mistral-chat": (module + ".py", "mistral-chat-requirements.lock"),
+        "gemini": (module + ".py",),
     }
     return all((RELEASE / item).is_file() for item in (script, *supporting.get(name, ())))
 

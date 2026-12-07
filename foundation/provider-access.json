@@ -485,6 +485,45 @@
       "note_en": "Nexus uses the official Cerebras Python SDK with API billing. Cerebras Code subscriptions have a separate workflow.",
       "console_url": "https://cloud.cerebras.ai/",
       "install_flag": "--with-cerebras"
+    },
+    "gemini": {
+      "application": "Gemini CLI",
+      "app_status": "official_app",
+      "note_sk": "Účet Google aj API kľúč sa nastavujú priamo v Gemini CLI v osobnom termináli. Pre každý účet použi vlastný profil.",
+      "note_en": "Set up a Google account or an API key directly in Gemini CLI in your personal terminal. Use a separate profile for each account.",
+      "console_url": "https://aistudio.google.com/apikey",
+      "install_flag": "--with-gemini",
+      "sources": [
+        "https://github.com/google-gemini/gemini-cli",
+        "https://geminicli.com/docs/get-started/authentication/"
+      ],
+      "methods": [
+        {
+          "id": "gemini_google_account",
+          "billing": "subscription",
+          "flow": "browser",
+          "nexus_mode": null,
+          "label_sk": "Účet Google v Gemini CLI",
+          "label_en": "Google account in Gemini CLI",
+          "guide_sk": "Spusť Gemini CLI v osobnom termináli a vyber prihlásenie cez Google. Pri viacerých účtoch nastav GEMINI_CLI_HOME na iný súkromný priečinok pre každý profil.",
+          "guide_en": "Start Gemini CLI in your personal terminal and choose Google sign-in. For multiple accounts, set GEMINI_CLI_HOME to a different private directory for each profile.",
+          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
+          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/gemini.mjs"
+        },
+        {
+          "id": "gemini_api_key",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": null,
+          "label_sk": "API kľúč v Gemini CLI",
+          "label_en": "API key in Gemini CLI",
+          "guide_sk": "V osobnom termináli nastav GEMINI_API_KEY podľa návodu a v Gemini CLI vyber prístup cez API kľúč. Pre každý účet použi vlastný profil GEMINI_CLI_HOME a jeho kľúč.",
+          "guide_en": "Set GEMINI_API_KEY in your personal terminal as described in the guide, then select API key access in Gemini CLI. Use a separate GEMINI_CLI_HOME profile and its own key for each account.",
+          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
+          "console_url": "https://aistudio.google.com/apikey",
+          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/gemini.mjs"
+        }
+      ]
     }
   }
 }

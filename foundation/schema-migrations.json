@@ -540,6 +540,20 @@
    ]
   },
   {
+   "id": "0063",
+   "file": "gemini-provider-catalog.sql",
+   "kind": "expand",
+   "sha256": "454233550b82883aee1ca4d9e017444df163c18b0e03429addfa1f81b8a06611",
+   "rerunnable": true,
+   "rollback": "Fence writers and preserve proposals, provider IDs and any account history. Restore the 0006 view and proposal procedure through a compensating migration if keeping this schema. To restore the 0061 release with its strict schema gate, use the verified pre-upgrade backup and reconcile later writes before reopening.",
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "Keep Gemini's provider ID on retry and refresh only its own catalogue slot."
+    }
+   ]
+  },
+  {
    "id": "0064",
    "file": "addressed-message-bridge.sql",
    "kind": "expand",
