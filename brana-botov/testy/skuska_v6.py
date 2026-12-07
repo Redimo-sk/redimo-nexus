@@ -17,6 +17,12 @@ def bod(kod, popis, ok, detail=""):
     print("%s %s %s%s" % ("OK  " if ok else "ZLE ", kod, popis, "" if ok else "  <- %s" % (detail,)))
 
 
+def _videl(u, identita):
+    """Ako handler mostu: po uspesnom over_kontext zapise lastSeen (v6 osobitne; v5 to robi over_kontext sam)."""
+    if hasattr(u, "zaznamenaj_ucastnika"):
+        u.zaznamenaj_ucastnika(identita)
+
+
 def skus(f):
     try:
         return f()
@@ -48,6 +54,7 @@ def n1a(tmp):
                                               "text": "otazka", "to": ["bot-a"]}, overuj=False)
     pid = "con_" + "c" * 16
     ja = u.over_kontext("bot-a", idt, "L1", lvl, pid, "1")          # hlavicky su v poriadku ...
+    _videl(u, "bot-a")
     msg = u.neprecitane(ja, 5)[0][0]["id"]
     t_ok = skus(lambda: u.zapis_ulohu(ja, {"agentId": "bot-a", "projectId": "p1", "ownerAgentId": "bot-a", "title": "pred", "description": ""}))
     u.odvolaj_pripojenie(pid, 1)                                      # ... potom pride odvolanie, az potom zapis
@@ -467,6 +474,7 @@ def n7(tmp):
         most.UloziskoSqlite.zapis_spravu(u, None, {"agentId": "vlastnik", "projectId": "p1", "threadId": "v1", "type": "update",
                                                   "text": ("%d" % i) * (300 * 1024), "to": ["bot-a"]}, overuj=False)
     ja = u.over_kontext("bot-a", idt, "L1", lvl, "con_" + "f" * 16, "1")
+    _videl(u, "bot-a")
     for i in range(6):
         u.zapis_ulohu(ja, {"agentId": "bot-a", "projectId": "p1", "ownerAgentId": "bot-a", "title": "u%d" % i, "description": "d" * (300 * 1024)})
     most.MAX_STRANA = 1024 * 1024
@@ -523,6 +531,7 @@ def r12(tmp):
     zapisy = "bez id operacie"
     try:
         ja = u.over_kontext("bot-a", idt, "L1", lvl, "con_" + "a" * 16, "1", op)
+        _videl(u, "bot-a")
     except TypeError:
         ja = None
     if ja:
@@ -642,6 +651,7 @@ def n5(tmp):
 
     def zapis(i, u):
         ja = u.over_kontext("bot-n5", idt, "L1", lvl, "con_" + "e" * 16, "1")
+        _videl(u, "bot-n5")
         bariera.wait()
         try:
             vys[i] = u.zapis_spravu(ja, {"agentId": "bot-n5", "projectId": "p1", "threadId": "v5", "type": "update", "text": "rovnaky",

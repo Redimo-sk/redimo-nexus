@@ -137,15 +137,58 @@ def main():
                "povolenia": [{"identita": "claude-code-vlastnik", "uroven": "L0+", "rola": "manazer-l0p", "projekty": ["1"]},
                              {"identita": "x-bot", "uroven": "L0+", "rola": "manazer-l0p", "projekty": ["3"]}]},
               open(sub_zly, "w", encoding="utf-8"))
-    s1 = skus(lambda: most.nacitaj_povolenia(u, sub_ok, suchy=True))
+    zn = {"claude-code-vlastnik", "x-bot"}
+    s1 = skus(lambda: most.nacitaj_povolenia(u, sub_ok, suchy=True, zname=zn))
     pred = u.povolenia()
-    s2 = skus(lambda: most.nacitaj_povolenia(u, sub_zly))
+    s2 = skus(lambda: most.nacitaj_povolenia(u, sub_zly, zname=zn))
     po_zlom = u.povolenia()
-    s3 = skus(lambda: most.nacitaj_povolenia(u, sub_ok))
+    s3 = skus(lambda: most.nacitaj_povolenia(u, sub_ok, zname=zn))
     r = u.autorizuj(principal, "connect", "L0+", "claude-code-vlastnik", None)
     bod("P12", "nacitaj-povolenia: --suchy nic nezapise, zly subor nezapise nic, dobry subor zapise a connect prejde",
         s1 == 0 and "manazer-l0p" not in pred["roly"] and "mimo urovne" in str(s2) and "manazer-l0p" not in po_zlom["roly"]
         and s3 == 0 and r.get("allowed") is True, [s1, s2, s3, r])
+
+    # P13 neznama identita (nie je agent_key jadra) sa zamietne aj pri suchom behu a nezalozi sa; bez zoznamu sa nenacita nic
+    import sqlite3
+    def identity():
+        with sqlite3.connect(os.path.join(tmp, "most.sqlite")) as c:
+            return sorted(r[0] for r in c.execute("SELECT meno FROM identity"))
+    sub_nez = os.path.join(tmp, "neznama.json")
+    json.dump({"roly": {"manazer-l0p": list(most.KATALOG_OPERACII)},
+               "povolenia": [{"identita": "neznamy-bot", "uroven": "L0+", "rola": "manazer-l0p", "projekty": ["1"]}]},
+              open(sub_nez, "w", encoding="utf-8"))
+    pred_id = identity()
+    n1 = skus(lambda: most.nacitaj_povolenia(u, sub_nez, suchy=True, zname={"claude-code-vlastnik"}))
+    n2 = skus(lambda: most.nacitaj_povolenia(u, sub_nez, zname={"claude-code-vlastnik"}))
+    n3 = skus(lambda: most.nacitaj_povolenia(u, sub_ok))
+    most.SQLITE = os.path.join(tmp, "most.sqlite")   # CLI nesmie siahnut na predvolene ulozisko
+    n4 = skus(lambda: most.hlavna(["povolenie", "--identita", "neznamy-bot", "--uroven", "L0+", "--rola", "manazer-l0p",
+                                   "--projekty", "1", "--zname-identity", "claude-code-vlastnik"]))
+    po_id = identity()
+    rn = u.autorizuj(principal, "connect", "L0+", "neznamy-bot", None)
+    bod("P13", "neznama identita: suchy beh aj zapis ju zamietnu, bez zoznamu agent_key sa nenacita nic, identita sa nezalozi, connect neznama-identita",
+        "neznama identita" in str(n1) and "neznama identita" in str(n2) and "chyba zoznam" in str(n3) and n4 == 1
+        and pred_id == po_id and "neznamy-bot" not in po_id and rn == {"allowed": False, "code": "neznama-identita"},
+        [str(n1)[:90], str(n2)[:60], str(n3)[:60], n4, po_id, rn])
+
+    # P14 over_kontext je ciste citanie (lastSeen nezapise); zapis lastSeen robi handler az po uspesnom overeni
+    def ucastnik(meno):
+        with sqlite3.connect(os.path.join(tmp, "most.sqlite")) as c:
+            r = c.execute("SELECT lastSeen FROM ucastnici WHERE id = ?", (meno,)).fetchone()
+            return r[0] if r else None
+    idv = skus(lambda: u.zapis_povolenie("claude-code-vlastnik", "L0+", "manazer-l0p", ["1"], "skuska"))
+    pred_ls = ucastnik("claude-code-vlastnik")
+    ja = skus(lambda: u.over_kontext("claude-code-vlastnik", idv, "L0+", lvl["L0+"], "con_" + "c" * 16, "1"))
+    po_ov = ucastnik("claude-code-vlastnik")
+    hz = dict(hlavicky("claude-code-vlastnik", idv), **{"x-nexus-identity-id": "idt_" + "0" * 16})
+    zle = klient.get("/api/agents/claude-code-vlastnik/inbox", headers=hz)
+    po_zlom_ls = ucastnik("claude-code-vlastnik")
+    dob = klient.get("/api/agents/claude-code-vlastnik/inbox", headers=hlavicky("claude-code-vlastnik", idv))
+    po_dob = ucastnik("claude-code-vlastnik")
+    bod("P14", "over_kontext nic nezapise; odmietnuta poziadavka lastSeen nezapise; uspesna ho zapise handler",
+        isinstance(ja, dict) and po_ov == pred_ls and zle.status_code == 403 and po_zlom_ls == pred_ls
+        and dob.status_code == 200 and po_dob is not None and po_dob != pred_ls,
+        [pred_ls, po_ov, zle.status_code, po_zlom_ls, dob.status_code, po_dob])
 
     print("SPOLU: OK %d, ZLE %d" % (POCTY["OK"], POCTY["ZLE"]))
     return 1 if POCTY["ZLE"] else 0

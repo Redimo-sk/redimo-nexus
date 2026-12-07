@@ -97,8 +97,16 @@ jadro vráti `403 nepovolena_operacia` (dôvod `zoznam_povoleni`). Projekt mimo 
 Odobratie väzby alebo roly platí od nasledujúcej požiadavky.
 
 Zápis (`UloziskoSqlite`): `python most.py rola --meno <rola> --operacie op1,op2`, `python most.py povolenie --identita <i>
---uroven <L> --rola <r> --projekty p1[,p2] [--zdroj <z>]`, `python most.py odober-povolenie …`, `python most.py povolenia`,
-`python most.py nacitaj-povolenia <subor.json> [--suchy]` (najprv overí celý súbor, potom zapisuje).
+--uroven <L> --rola <r> --projekty p1[,p2] [--zdroj <z>] --zname-identity <agent_key,…|@subor>`, `python most.py odober-povolenie …`,
+`python most.py povolenia`, `python most.py nacitaj-povolenia <subor.json> --zname-identity <agent_key,…|@subor> [--suchy]`
+(najprv overí celý súbor, potom zapisuje).
+
+`--zname-identity` je povinný zoznam `agent_key` z `owner_manager_identity` jadra (čiarkou alebo `@subor`, jeden na riadok),
+ktorý Nasadzovanie prečíta naživo pri zápise. Identita mimo neho sa zamietne aj pri `--suchy` a nezaloží sa; bez zoznamu sa
+nenačíta nič. Suchý beh vypíše pri každej identite, či už existuje, alebo sa založí.
+
+Overenie hlavičiek bota (`over_kontext`) je čisté čítanie. `lastSeen` účastníka (a jeho registráciu ako adresáta) zapisuje
+osobitne `zaznamenaj_ucastnika`, ktoré handler volá až po úspešnom overení; odmietnutá požiadavka nič nezapíše.
 
 ### `POST /api/connections/revoke`
 Telo: `{"connection": "con_…", "revoked_generation": <n>}`. Odpoveď `{"ok": true}`.

@@ -151,9 +151,11 @@ Vlastný kód (Claude, Opus 5.5), nič cudzie sa neprevzalo. Jadro (`most.py`) p
 riadku identita → id úrovne → rola → projekt. Neznáma identita, rola alebo väzba znamená zamietnutie. Nič sa neodvodzuje
 z mena úrovne (ani `L0+`) ani z D0–D4. Pripojenie už neznámu identitu nezakladá. `renew` potrebuje `pripojenie.renew`,
 `revoke` ostáva bez roly. Každá cesta bota zúži kontext na projekty, kde má identita danú operáciu (inak `403
-nepovolena_operacia`). Príkazy `rola`, `povolenie`, `odober-povolenie`, `povolenia`, `nacitaj-povolenia [--suchy]`.
+nepovolena_operacia`). Príkazy `rola`, `povolenie`, `odober-povolenie`, `povolenia`, `nacitaj-povolenia [--suchy]`;
+`povolenie` a `nacitaj-povolenia` založia identitu len zo zoznamu `--zname-identity` (agent_key jadra), inak zamietnu.
+`over_kontext` nič nezapisuje; `lastSeen` zapíše handler osobitne po úspešnom overení (podmienky architekta 2, 3 a 8).
 Návrh pre prvého manažéra a dispečera je v `povolenia-navrh-prvy-manazer.json` (nezapísaný, čaká na schválenie).
-Skúška `testy/skuska_povolenia.py`: 12 bodov, na v5 zlyhá, na v6 prejde. Opravy nálezov R7 k2 (N1–N7) nasledujú
+Skúška `testy/skuska_povolenia.py`: 14 bodov, na v5 zlyhá, na v6 prejde. Opravy nálezov R7 k2 (N1–N7) nasledujú
 v ďalších krokoch v6.
 
 ## Cudzie závislosti a ich licencie

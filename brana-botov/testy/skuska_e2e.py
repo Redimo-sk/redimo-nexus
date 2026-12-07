@@ -340,11 +340,13 @@ def skusky(tmp):
     LID = {m: tab.get(m, {}).get("id") for m in ("L0", "L1", "L2", "LX", "LY")}
     # v6: bez vyslovneho povolenia sa nikto nepripoji; skusobne identity dostanu plnu rolu na svojej urovni
     rp_ = [most_cli(env_most, "rola", "--meno", "skuska-plna", "--operacie", ",".join(KATALOG))]
+    zn = "bot-skuska-1,bot-skuska-2,bot-skuska-3,bot-skuska-4,bot-skuska-5,bot-skuska-9,bot-skuska-kniznica,bot-skuska-p,bot-skuska-r,bot-skuska-verejny"
     rp_ += [most_cli(env_most, "povolenie", "--identita", i, "--uroven", "L1", "--rola", "skuska-plna", "--projekty",
-                     "skusobny-projekt,prazdny-projekt") for i in ("bot-skuska-1", "bot-skuska-2", "bot-skuska-4", "bot-skuska-5",
+                     "skusobny-projekt,prazdny-projekt", "--zname-identity", zn) for i in ("bot-skuska-1", "bot-skuska-2", "bot-skuska-4", "bot-skuska-5",
                                                                "bot-skuska-9", "bot-skuska-kniznica", "bot-skuska-p", "bot-skuska-r",
                                                                "bot-skuska-verejny")]
-    rp_ += [most_cli(env_most, "povolenie", "--identita", "bot-skuska-3", "--uroven", "L2", "--rola", "skuska-plna", "--projekty", "projekt-l2")]
+    rp_ += [most_cli(env_most, "povolenie", "--identita", "bot-skuska-3", "--uroven", "L2", "--rola", "skuska-plna", "--projekty", "projekt-l2",
+                      "--zname-identity", zn)]
     bod("0e", "most.py rola/povolenie: plna rola a vazby skusobnych identit zapisane", [x[0] for x in rp_] == [0] * len(rp_), rp_)
     bod("0d", "most.py uroven/urovne: stabilne id lvl_<hex>, nadradena podla id, projekty, uid principalov",
         [v[0] for v in vys] == [0] * 5 and all(re.fullmatch(r"lvl_[0-9a-f]{16}", x or "") for x in LID.values())

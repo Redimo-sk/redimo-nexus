@@ -25,7 +25,7 @@ Pomocne prikazy (subor sqlite z NEXUS_MOST_SQLITE):
   python most.py povolenie --identita <i> --uroven <L> --rola <r> --projekty p1 [--zdroj z] -> zapise vazbu identity
   python most.py odober-povolenie --identita <i> --uroven <L> [--rola <r>] [--projekt <p>] -> zmaze vazby
   python most.py povolenia                                                                 -> roly a vazby
-  python most.py nacitaj-povolenia <subor.json> [--suchy]                                  -> roly a vazby zo suboru
+  python most.py nacitaj-povolenia <subor.json> --zname-identity <agent_key,..|@subor> [--suchy]  -> roly a vazby zo suboru
   python most.py vloz --od <kto> --pre <identita> --projekt <p> --vlakno <v> --text <t>    -> vypise id spravy
   python most.py stav-spravy <id>                                                          -> tri stavy a text odpovede
   python most.py                                                                           -> spusti sluzbu
@@ -117,7 +117,12 @@ class Ulozisko:
         raise NotImplementedError
 
     def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia, operacia="-"):
-        """Overi hlavicky bota; vrati kontext ja (aj s id operacie brany na audit vysledku) alebo vyhodi Odmietnute."""
+        """Overi hlavicky bota; vrati kontext ja (aj s id operacie brany na audit vysledku) alebo vyhodi Odmietnute.
+        Ciste citanie: nic nezapisuje (lastSeen zapisuje zaznamenaj_ucastnika)."""
+        raise NotImplementedError
+
+    def zaznamenaj_ucastnika(self, identita):
+        """Zapis lastSeen ucastnika; vola ho handler az po uspesnom over_kontext."""
         raise NotImplementedError
 
     def neprecitane(self, ja, limit=20, po=None, vsetky=False):
@@ -420,12 +425,17 @@ class UloziskoSqlite(Ulozisko):
             o = db.execute("SELECT generacia FROM odvolania WHERE pripojenie = ?", (pripojenie,)).fetchone()
             if o and int(generacia) <= o["generacia"]:
                 raise Odmietnute("pripojenie_odvolane", "pripojenie bolo odvolane", 403)
-            db.execute("INSERT INTO ucastnici (id, lastSeen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen",
-                       (identita, teraz()))
             projekty = set(json.loads(u["projekty"]))
             return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "projekty": projekty,
                     "operacie": self._operacie(db, identita_id, uroven_id, projekty), "pripojenie": pripojenie,
                     "generacia": int(generacia), "operacia": operacia}
+
+    def zaznamenaj_ucastnika(self, identita):
+        """Osobitny zapis lastSeen (a registracia ucastnika ako adresata) po uspesnom overeni kontextu. over_kontext je
+        tym cisto citacie (podmienka 8 architekta k zoznamu povoleni, 7. 12. 2026)."""
+        with self.zamok, closing(self._db()) as db, db:
+            db.execute("INSERT INTO ucastnici (id, lastSeen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen",
+                       (identita, teraz()))
 
     @staticmethod
     def _audit_zapisu(db, ja, udalost, objekt, opakovane):
@@ -796,11 +806,13 @@ def aplikacia(ulozisko, token):
             return None, zle
         h = request.headers
         try:
-            return ulozisko.over_kontext(h.get("x-nexus-identity", ""), h.get("x-nexus-identity-id", ""), h.get("x-nexus-uroven", ""),
-                                         h.get("x-nexus-uroven-id", ""), h.get("x-nexus-pripojenie", ""), h.get("x-nexus-generacia", ""),
-                                         h.get("x-nexus-operacia", "-")), None
+            ja = ulozisko.over_kontext(h.get("x-nexus-identity", ""), h.get("x-nexus-identity-id", ""), h.get("x-nexus-uroven", ""),
+                                       h.get("x-nexus-uroven-id", ""), h.get("x-nexus-pripojenie", ""), h.get("x-nexus-generacia", ""),
+                                       h.get("x-nexus-operacia", "-"))
         except Odmietnute as e:
             return None, odmietnute(e)
+        ulozisko.zaznamenaj_ucastnika(ja["identita"])   # zapis az po uspesnom overeni; overenie samo je citanie
+        return ja, None
 
     async def telo(request):
         """Telo JSON objekt; nad MAX_TELO -> Privelke uz pocas citania (Content-Length aj skutocna dlzka)."""
@@ -1042,9 +1054,26 @@ def sluzba():
     uvicorn.run(aplikacia(ulozisko, token), host="127.0.0.1", port=PORT, log_level="warning", access_log=False)
 
 
-def nacitaj_povolenia(u, subor, suchy=False):
+def zname_identity(hodnota):
+    """--zname-identity: agent_key z owner_manager_identity jadra, ciarkou, alebo @subor (jeden na riadok)."""
+    if hodnota is None:
+        raise ValueError("chyba zoznam agent_key jadra (--zname-identity); identitu mimo neho most nezalozi")
+    if hodnota.startswith("@"):
+        hodnota = open(hodnota[1:], encoding="utf-8").read().replace("\n", ",")
+    vys = {x.strip() for x in hodnota.split(",") if x.strip()}
+    if not vys or not all(IDENTITA_RE.match(x) for x in vys):
+        raise ValueError("zoznam agent_key jadra je prazdny alebo ma zly tvar")
+    return vys
+
+
+def nacitaj_povolenia(u, subor, suchy=False, zname=None):
     """JSON {"roly": {meno: [operacie]}, "povolenia": [{identita, uroven, rola, projekty, zdroj?}]}. Najprv sa overi cely
-    subor (katalog operacii, roly v subore alebo v ulozisku, existujuce urovne a ich projekty); az potom sa zapisuje."""
+    subor (katalog operacii, roly v subore alebo v ulozisku, existujuce urovne a ich projekty, identita presne ako
+    agent_key v owner_manager_identity jadra zo zoznamu zname); az potom sa zapisuje. Neznama identita = chyba, nic sa
+    nezapise ani nezalozi (aj pri --suchy)."""
+    if zname is None:
+        raise ValueError("chyba zoznam agent_key jadra (--zname-identity); identitu mimo neho most nezalozi")
+    zname = set(zname)
     d = json.load(open(subor, encoding="utf-8"))
     roly, vazby = d.get("roly") or {}, d.get("povolenia") or []
     if not isinstance(roly, dict) or not isinstance(vazby, list):
@@ -1058,6 +1087,8 @@ def nacitaj_povolenia(u, subor, suchy=False):
     for v in vazby:
         if not isinstance(v, dict) or not IDENTITA_RE.match(str(v.get("identita") or "")):
             raise ValueError("zla vazba: " + json.dumps(v, ensure_ascii=False)[:120])
+        if v["identita"] not in zname:
+            raise ValueError("neznama identita (nie je agent_key v owner_manager_identity jadra), nic nezapisane: " + v["identita"])
         if v.get("uroven") not in urovne:
             raise ValueError("uroven neexistuje: " + str(v.get("uroven")))
         if v.get("rola") not in zname_roly:
@@ -1065,6 +1096,12 @@ def nacitaj_povolenia(u, subor, suchy=False):
         if not v.get("projekty") or not set(v["projekty"]) <= urovne[v["uroven"]]:
             raise ValueError("projekt mimo urovne: " + str(v.get("identita")))
     if suchy:
+        with u.zamok, closing(u._db()) as db:
+            existuju = {r["meno"] for r in db.execute("SELECT meno FROM identity")}
+        for v in vazby:
+            print("identita %s: %s (uroven %s, rola %s, projekty %s)" % (
+                v["identita"], "existuje" if v["identita"] in existuju else "zalozi sa (je v agent_key jadra)",
+                v["uroven"], v["rola"], ",".join(v["projekty"])))
         print("subor je v poriadku: %d rol, %d vazieb (nic nezapisane)" % (len(roly), len(vazby)))
         return 0
     for meno, ops in roly.items():
@@ -1102,6 +1139,7 @@ def hlavna(argv=None):
     po.add_argument("--rola", required=True)
     po.add_argument("--projekty", required=True)
     po.add_argument("--zdroj", default="cli")
+    po.add_argument("--zname-identity", required=True, help="agent_key z owner_manager_identity jadra, ciarkou, alebo @subor")
     od = sub.add_parser("odober-povolenie", help="zmaze vazby identity (vsetky alebo podla roly a projektu)")
     od.add_argument("--identita", required=True)
     od.add_argument("--uroven", required=True)
@@ -1111,6 +1149,7 @@ def hlavna(argv=None):
     na = sub.add_parser("nacitaj-povolenia", help="nacita roly a vazby z JSON (roly, povolenia); --suchy len overi")
     na.add_argument("subor")
     na.add_argument("--suchy", action="store_true")
+    na.add_argument("--zname-identity", required=True, help="agent_key z owner_manager_identity jadra, ciarkou, alebo @subor")
     a = p.parse_args(argv)
     if a.prikaz in (None, "sluzba"):
         return sluzba()
@@ -1139,13 +1178,15 @@ def hlavna(argv=None):
             print(",".join(u.zapis_rolu(a.meno, a.operacie.split(","))))
             return 0
         if a.prikaz == "povolenie":
+            if a.identita not in zname_identity(a.zname_identity):
+                raise ValueError("neznama identita (nie je agent_key v owner_manager_identity jadra), nic nezapisane: " + a.identita)
             print(u.zapis_povolenie(a.identita, a.uroven, a.rola, a.projekty.split(","), a.zdroj))
             return 0
         if a.prikaz == "odober-povolenie":
             print(u.odober_povolenie(a.identita, a.uroven, a.rola or None, a.projekt or None))
             return 0
         if a.prikaz == "nacitaj-povolenia":
-            return nacitaj_povolenia(u, a.subor, a.suchy)
+            return nacitaj_povolenia(u, a.subor, a.suchy, zname_identity(a.zname_identity))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
