@@ -256,6 +256,38 @@
       },true);
     }
     installSelectionControls();
+    // Cockpit sizes the PTY from its cell grid only on a window resize event. A terminal that
+    // starts while its panel is closed measures no cells (rows -1, cols -3) and keeps that grid,
+    // so the panel stays blank until the owner folds a side panel. Ask Cockpit to measure again
+    // when the terminal becomes visible or its box changes size. Equal dimensions are a no-op
+    // in Cockpit, so a running PTY keeps its size and its session.
+    function keepGridMeasured() {
+      let frame = 0, screen = null;
+      const remeasure = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => {
+          frame = 0;
+          window.dispatchEvent(new Event('resize'));
+        }); });
+      };
+      const shown = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting)) remeasure();
+      });
+      const sized = new ResizeObserver(remeasure);
+      function watch() {
+        if (screen?.isConnected) return;
+        const next = document.querySelector('#the-terminal .xterm-screen');
+        const box = document.getElementById('the-terminal');
+        if (!next || !box) return;
+        shown.disconnect(); sized.disconnect();
+        screen = next;
+        shown.observe(screen); sized.observe(box);
+      }
+      new MutationObserver(watch).observe(document.getElementById('terminal') || document.body,
+        {childList:true, subtree:true});
+      watch();
+    }
+    keepGridMeasured();
     function attach() {
       titleNode = document.querySelector('.terminal-group > .terminal-title');
       if (!titleNode) return false;
