@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Stage unnumbered P4 SQL only inside an isolated disposable MariaDB test."""
+"""Test the registered 0057 migration in an isolated disposable MariaDB."""
 import argparse
 import hashlib
 import json
@@ -16,7 +16,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("maria_prefix", type=Path)
     parser.add_argument("--upgrade", action="store_true")
-    parser.add_argument("--predecessor", type=Path, help="Verified 0056 foundation source for testing from an older checkout")
     args = parser.parse_args()
     if sys.platform != "linux" or os.getuid() != 0:
         parser.error("Use an isolated Ubuntu mount and network namespace as its root.")
@@ -31,29 +30,15 @@ def main():
         foundation = work/"foundation"
         manifest = foundation/"schema-migrations.json"
         doc = json.loads(manifest.read_bytes())
-        # Load the exact approved predecessor unit without rewriting its historical bytes.
-        revision="c15b8b3a58302d7c4f86cc93ce29923282fb8dc9"
-        def previous_blob(file):
-            if args.predecessor:
-                return (args.predecessor/file).read_bytes()
-            return subprocess.check_output(["git","-C",str(source),"show",revision+":foundation/"+file])
-        if doc["units"][-1]["id"]=="0055":
-            prior=json.loads(previous_blob("schema-migrations.json"))["units"][-1]
-            assert prior["id"]=="0056" and prior["sha256"]=="aa5426bed78a55b32703216b02bc5863e30bc92c63b41cf5c6be7aa4da753622"
-            raw=previous_blob(prior["file"])
-            assert hashlib.sha256(raw).hexdigest()==prior["sha256"]
-            (foundation/prior["file"]).write_bytes(raw)
-            doc["units"].append(prior)
-        assert doc["units"][-1]["id"]=="0056"
-        manifest.write_text(json.dumps(doc,indent=1)+"\n",encoding="utf-8")
+        unit=doc["units"][-1]
+        assert [u["id"] for u in doc["units"][-2:]]==["0056","0057"]
+        assert doc["units"][-2]["sha256"]=="aa5426bed78a55b32703216b02bc5863e30bc92c63b41cf5c6be7aa4da753622"
+        assert hashlib.sha256((foundation/unit["file"]).read_bytes()).hexdigest()==unit["sha256"]
         if args.upgrade:
-            shutil.copytree(foundation,work/"previous")
-        unit=json.loads((work/"tools/pending-migrations/p4-0057.json").read_bytes())
-        payload=(work/"tools/pending-migrations"/unit["file"]).read_bytes()
-        assert unit["id"]=="0057" and hashlib.sha256(payload).hexdigest()==unit["sha256"]
-        (foundation/unit["file"]).write_bytes(payload)
-        doc["units"].append(unit)
-        manifest.write_text(json.dumps(doc,indent=1)+"\n",encoding="utf-8")
+            previous=work/"previous"
+            shutil.copytree(foundation,previous)
+            (previous/unit["file"]).unlink()
+            (previous/"schema-migrations.json").write_text(json.dumps({**doc,"units":doc["units"][:-1]},indent=1)+"\n",encoding="utf-8")
         env = dict(os.environ,NEXUS_QA_CEO_DLP="focused",NEXUS_QA_P4_SYNTHETIC_OTHERS="1")
         if args.upgrade:
             env["NEXUS_QA_P4_PREDECESSOR"] = str(work/"previous")
