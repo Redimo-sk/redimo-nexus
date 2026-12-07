@@ -164,7 +164,7 @@ class Workspace:
                         "WHERE enrollment_id=%s ORDER BY provider", (scope,))
             recipients = list(cur.fetchall())
         for item in items:
-            item.update(kind="chat",detail="",archived=False,recipients=recipients)
+            item.update(kind="chat",is_system_coordination=False,detail="",archived=False,recipients=recipients)
         cur.execute("SELECT id,thread_id AS thread,request_id,body,provider,recipient_id,receipt_id,"
                     "DATE_FORMAT(submitted_at,'%%Y-%%m-%%d %%H:%%i:%%s') AS at FROM qa_message "
                     "WHERE enrollment_id=%s ORDER BY id", (scope,))

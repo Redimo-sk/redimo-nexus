@@ -132,6 +132,7 @@ def exercise(sock, cli):
     empty = http("/state",200)
     assert empty["mode"] == "qa" and empty["principal"] == {"role":"qa","enrollment":scope}
     assert [row["name"] for row in empty["item"]] == ["A","B"] and not empty["l0_providers"]
+    assert all(row["is_system_coordination"] is False for row in empty["item"])
     for path in ("/terminal","/terminal/session","/browser/device/request","/onboarding","/vector-documents","/provider-requests"):
         http(path,403,{})
     request = dict(action="message",body="NEXUS-QA-"+new_id(),thread=1,request_id=new_id(),recipients=[recipient])
