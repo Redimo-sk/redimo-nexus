@@ -220,8 +220,9 @@ def main():
             return consent.snapshot(risk_consent.unix_actor(uid))["accepted"]
         except (DatabaseUnavailable,InactiveOwner,risk_consent.RiskOwnerRequired,OSError):
             return False
-    terminal=terminal_access.Terminal(terminal_authorized)
-    bootstrap = BootstrapAccess(store,browser_sessions) if store else None
+    terminal=terminal_access.Terminal(terminal_authorized,
+        session_uid=lambda key: browser_sessions.uid_for_digest(key,require_device=True))
+    bootstrap = BootstrapAccess(store,browser_sessions,consent,terminal) if store else None
     first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)
@@ -293,8 +294,10 @@ def main():
                 if not self.https() or not access:
                     self.respond(403, b"{}")
                 elif self.path == "/browser/status" and method == "GET":
+                    login = bool(bootstrap and bootstrap.available())
                     self.respond(200, json.dumps({"available":True,"transport":"https",
-                                 "ubuntu_login":bool(bootstrap and bootstrap.available())}).encode("ascii"))
+                                 "first_consent":bootstrap.first_consent_offer(self) if login else None,
+                                 "ubuntu_login":login}).encode("ascii"))
                 elif self.path == "/browser/login" and method == "POST" and bootstrap:
                     bootstrap.login(self)
                 elif self.path in ("/browser/device/request","/browser/device/claim") and method == "POST" and first_device:

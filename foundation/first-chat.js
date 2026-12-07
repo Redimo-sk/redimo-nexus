@@ -168,6 +168,7 @@ function renderFirstChat(item, heading, detail) {
     }
     events.sort((a,b)=>(chatTime(a.at).valueOf() || 0)-(chatTime(b.at).valueOf() || 0));
     const content=document.createDocumentFragment();
+    const latestOwnerMessage=events.findLast(event=>event.kind==='note')?.row;
     for(const event of events) {
       const row=event.row;
       if(event.kind==='answer'){
@@ -195,7 +196,7 @@ function renderFirstChat(item, heading, detail) {
         }
         if(event.kind==='note'){
           displayChatFiles(ownerEntry,row);
-          managerMessageAction(ownerEntry,item,row);
+          managerMessageAction(ownerEntry,item,row,null,row===latestOwnerMessage);
         }
       }
     }

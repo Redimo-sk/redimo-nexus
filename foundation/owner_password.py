@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """One-shot private PAM broker and unprivileged client. No session or enrollment authority."""
+import base64
 import fcntl
+import http.client
+import importlib.util
+import json
 import hmac
 import os
 from pathlib import Path
@@ -10,6 +14,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import time
 
 SOCKET = "/run/redimo-nexus-owner-password.sock"
@@ -76,13 +81,25 @@ def allow_attempt():
         rate.truncate()
         return True
 
-def call_pam(user, secret):
+def trusted_pam():
     trusted(PAM)
     source=Path(__file__).resolve(strict=True).with_name("redimo-nexus-owner.pam")
     trusted(source)
     if PAM.read_bytes()!=source.read_bytes():
         raise OSError("PAM service mismatch")
     trusted(Path(PROGRAM))
+
+
+def account_allowed(user):
+    trusted_pam()
+    return subprocess.run([PROGRAM,"redimo-nexus-owner",user.decode("ascii"),"acct_mgmt"],
+                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                          env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C"},
+                          cwd="/",timeout=2,close_fds=True,start_new_session=True).returncode == 0
+
+
+def call_pam(user, secret):
+    trusted_pam()
     # No PTY; the one password line is written only to this official local program.
     secret.append(10)
     completed=subprocess.run([PROGRAM,"redimo-nexus-owner",user.decode("ascii"),
@@ -92,6 +109,177 @@ def call_pam(user, secret):
                              cwd="/",timeout=8,close_fds=True,start_new_session=True)
     return completed.returncode==0
 
+COCKPIT_SOCKET = Path("/run/redimo-nexus-cockpit.sock")
+LOGIN = "/cockpit+nexus/login"
+COOKIE = "cockpit+nexus"
+HANDLE = re.compile(r"[A-Za-z0-9_+=/.-]{1,2048}")
+WANT_COCKPIT = 0x8000
+
+
+def load_policy_module():
+    # The installed one-shot uses python -I; import only its root-owned sibling.
+    path = Path(__file__).resolve(strict=True).with_name("cockpit_owner_sso.py")
+    trusted(path)
+    spec = importlib.util.spec_from_file_location("cockpit_owner_sso", path)
+    if __name__ == "__main__":
+        # The verifier reuses this very broker's trusted() without adding any import search path.
+        sys.modules.setdefault("owner_password", sys.modules[__name__])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_policy_check():
+    return load_policy_module().verified_policy
+
+
+def local_cockpit(deadline):
+    trusted(COCKPIT_SOCKET.parent, directory=True)
+    before = COCKPIT_SOCKET.lstat()
+    console_uid = pwd.getpwnam("nexus-console").pw_uid
+    check_access = load_policy_module().socket_access
+    if not check_access(COCKPIT_SOCKET, console_uid):
+        raise OSError("Untrusted socket")
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        until(sock, deadline)
+        sock.connect(str(COCKPIT_SOCKET))
+        pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if ((pid, uid) != (1, 0) or not os.path.samestat(before, COCKPIT_SOCKET.lstat())
+                or not check_access(COCKPIT_SOCKET, console_uid)):
+            raise OSError("Untrusted listener")
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def until(sock, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Local verification timed out")
+    sock.settimeout(remaining)
+
+
+def local_get(headers, deadline):
+    with local_cockpit(deadline) as sock:
+        conn = http.client.HTTPConnection("localhost")
+        conn.sock = sock
+        try:
+            conn.request("GET", LOGIN, headers={"Host": "localhost", "Origin": "http://localhost",
+                         "X-Superuser": "none", **headers})
+            with conn.getresponse() as response:
+                body = response.read(32769)
+                if len(body) > 32768:
+                    raise ValueError("Invalid local reply")
+                return response.status, response.headers, body
+        finally:
+            conn.close()
+
+
+def cockpit_identity(session, name, uid, deadline):
+    from wsproto import WSConnection, ConnectionType
+    from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage, Ping
+    wire = WSConnection(ConnectionType.CLIENT)
+    channel = "identity"
+    with local_cockpit(deadline) as sock:
+        def send(event):
+            until(sock, deadline)
+            sock.sendall(wire.send(event))
+
+        def packet(which, obj):
+            send(TextMessage(data=which+"\n"+json.dumps(obj)))
+
+        send(Request(host="localhost", target="/cockpit+nexus/socket", subprotocols=["cockpit1"],
+                     extra_headers=[(b"origin", b"http://localhost"), (b"cookie", (COOKIE+"="+session).encode("ascii"))]))
+        phase, text, received = "handshake", "", 0
+        while received < 65536:
+            until(sock, deadline)
+            data = sock.recv(8192)
+            if not data:
+                break
+            received += len(data)
+            wire.receive_data(data)
+            for event in wire.events():
+                if isinstance(event, Ping):
+                    send(event.response())
+                    continue
+                if isinstance(event, AcceptConnection) and phase == "handshake" and event.subprotocol == "cockpit1":
+                    phase = "init"
+                    continue
+                if not isinstance(event, TextMessage):
+                    return False
+                text += event.data
+                if not event.message_finished:
+                    continue
+                which, sep, payload = text.partition("\n")
+                text = ""
+                if not sep:
+                    return False
+                msg = json.loads(payload)
+                if not isinstance(msg, dict):
+                    return False
+                if phase == "init" and which == "" and msg.get("command") == "init" and msg.get("version") == 1:
+                    packet("", {"command":"init","version":1,"host":"localhost"})
+                    packet("", {"command":"open","channel":channel,"payload":"dbus-json3","bus":"internal","host":"localhost"})
+                    packet(channel, {"call":["/user","org.freedesktop.DBus.Properties","GetAll",["cockpit.User"]],
+                                     "id":"1","type":"s"})
+                    phase = "reply"
+                elif phase == "reply" and which == channel and msg.get("id") == "1":
+                    rows = msg.get("reply")
+                    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0],list)
+                            or len(rows[0]) != 1 or not isinstance(rows[0][0],dict)):
+                        return False
+                    actual = rows[0][0]
+                    valid = (actual.get("Name") == {"t":"s","v":name.decode("ascii")} and
+                             actual.get("Id") == {"t":"i","v":uid} and type(actual["Id"]["v"]) is int)
+                    packet("", {"command":"close","channel":channel})
+                    send(CloseConnection(code=1000))
+                    return valid
+                elif phase != "reply" or which or msg.get("command") not in ("ready", "ping", "pong"):
+                    return False
+    return False
+
+
+def cockpit_or_pam(name, uid, secret):
+    # No credential reaches Cockpit until its active instance and local prerequisites are attested.
+    try:
+        from wsproto.utilities import LocalProtocolError, RemoteProtocolError
+        verify_policy = load_policy_check()
+        status, _, _ = local_get({}, time.monotonic()+1)
+        proof = verify_policy(name.decode("ascii")) if status == 401 else None
+    except (OSError, ImportError, AttributeError, ValueError, subprocess.TimeoutExpired, http.client.HTTPException):
+        proof = None
+    if not proof:
+        return call_pam(name, secret), None
+
+    deadline = time.monotonic()+7
+    try:
+        basic = base64.b64encode(name+b":"+secret).decode("ascii")
+        status, headers, body = local_get({"Authorization": "Basic "+basic}, deadline)
+        if status in (401,403):
+            return False, None
+        if status != 200:
+            raise OSError("Unconfirmed login")
+        result = json.loads(body)
+        if not isinstance(result,dict) or ("user" in result and result["user"] != name.decode("ascii")):
+            raise OSError("Unexpected identity")
+        matches = [part[len(COOKIE)+1:] for raw in headers.get_all("Set-Cookie", [])
+                   if (part:=raw.split(";",1)[0]).startswith(COOKIE+"=")]
+        if len(matches) != 1 or not HANDLE.fullmatch(matches[0]):
+            raise OSError("Unconfirmed session")
+        session = matches[0]
+        if not cockpit_identity(session,name,uid,deadline):
+            raise OSError("Unconfirmed local account")
+        # Confirm the session remains usable after closing only the read-only identity channel.
+        if local_get({"Cookie":COOKIE+"="+session},deadline)[0] != 200 or verify_policy(name.decode("ascii")) != proof:
+            raise OSError("Session no longer verified")
+        return (True, session) if account_allowed(name) else (False, None)
+    except (http.client.HTTPException, LocalProtocolError, RemoteProtocolError, ValueError) as err:
+        raise OSError("Unconfirmed local session") from err
+
+
+
 def handle(sock):
     secret=bytearray()
     try:
@@ -100,6 +288,8 @@ def handle(sock):
             return DENIED
         sock.settimeout(2)
         nuser,nsecret=struct.unpack("!HH",exact(sock,4))
+        cockpit = bool(nuser & WANT_COCKPIT)
+        nuser &= ~WANT_COCKPIT
         if not 1<=nuser<=31 or not 1<=nsecret<=512:
             return DENIED
         user=exact(sock,nuser)
@@ -109,43 +299,59 @@ def handle(sock):
         if not allow_attempt():
             return LIMITED
         name,uid=bound_owner()
-        if not hmac.compare_digest(user,name) or not call_pam(name,secret):
+        if not hmac.compare_digest(user,name):
+            return DENIED
+        ok, session = cockpit_or_pam(name,uid,secret) if cockpit else (call_pam(name,secret),None)
+        if not ok:
             return DENIED
         if bound_owner()!=(name,uid):
             return DENIED
+        if session is not None:
+            return b"C "+str(uid).encode()+b" "+session.encode("ascii")+b"\n"
         return b"A "+str(uid).encode()+b"\n"
     except (OSError,ValueError,KeyError,subprocess.TimeoutExpired):
         return UNAVAILABLE
     finally:
         secret[:]=bytes(len(secret))
 
-def verify_owner(username,password):
-    """Return (authenticated, uid) or (denied/rate_limited/unavailable, None)."""
+def verify_owner_login(username,password, *, cockpit):
+    """Verify the installed owner and optionally acquire a separately attested private Cockpit session."""
     try:
         if not isinstance(username,str) or not isinstance(password,str) or len(username)>31 or len(password)>512:
-            return "denied",None
+            return "denied",None,None
         name=username.encode("ascii")
         secret=bytearray(password,"utf-8")
         try:
             if not USER.fullmatch(name) or not 1<=len(secret)<=512 or any(c in secret for c in (0,10,13)):
-                return "denied",None
+                return "denied",None,None
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
                 sock.settimeout(11)
                 sock.connect(SOCKET)
                 if struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=0:
-                    return "unavailable",None
-                sock.sendall(struct.pack("!HH",len(name),len(secret))+name)
+                    return "unavailable",None,None
+                sock.sendall(struct.pack("!HH",len(name)|(WANT_COCKPIT if cockpit is True else 0),len(secret))+name)
                 sock.sendall(secret)
                 sock.shutdown(socket.SHUT_WR)
                 with sock.makefile("rb") as response:
-                    reply=response.readline(24)
+                    reply=response.readline(2070)
+                    if response.read(1):
+                        return "unavailable",None,None
             if re.fullmatch(rb"A [1-9][0-9]{0,9}\n",reply):
-                return "authenticated",int(reply[2:])
-            return {DENIED:"denied",LIMITED:"rate_limited"}.get(reply,"unavailable"),None
+                return "authenticated",int(reply[2:]),None
+            if cockpit is True:
+                match=re.fullmatch(rb"C ([1-9][0-9]{0,9}) ([A-Za-z0-9_+=/.-]{1,2048})\n",reply)
+                if match:
+                    return "authenticated",int(match[1]),match[2].decode("ascii")
+            return {DENIED:"denied",LIMITED:"rate_limited"}.get(reply,"unavailable"),None,None
         finally:
             secret[:]=bytes(len(secret))
     except (OSError,ValueError):
-        return "unavailable",None
+        return "unavailable",None,None
+
+def verify_owner(username,password):
+    """Retain the original PAM-only request and response for existing callers."""
+    state, uid, _ = verify_owner_login(username,password,cockpit=False)
+    return state, uid
 
 if __name__=="__main__":
     with socket.socket(fileno=0) as connection:
