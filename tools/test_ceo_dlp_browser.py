@@ -72,7 +72,7 @@ def verify_browser(env, mid, thread, task, cid, project, safe_text, collect):
             collect(safe_text)
             request('POST',sid+'/refresh',{})
             until(open_detail)
-            until(appears,"Claude prevzal schválený text.")
+            until(appears,"Agent odpovedal")
             print("PASS Chrome", session["capabilities"]["browserVersion"], "real owner preview, approval, MCP pickup, "
                   "refreshed receipt; synthetic thread/message/task",thread,mid,task,flush=True)
         finally:

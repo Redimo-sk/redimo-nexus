@@ -3,6 +3,7 @@
 """Run by the disposable manager pickup scenario, using separate local socket identities."""
 import hashlib
 import os
+from pathlib import Path
 import subprocess
 import sys
 import uuid
@@ -67,12 +68,21 @@ def verify(local, scalar, project, cid, lease, thread, mid, tid, socket, env, co
         assert scalar(f"SELECT COUNT(*) FROM manager_public_pickup WHERE message_id={mid}")=="0"
     else:
         authorize()
-        collect(safe)
+        receipt=collect(safe)
+    if not os.environ.get("NEXUS_TEST_CHROME"):
+        reply=f"CALL agent_reply_ceo('{lease}',{tid},'{receipt}',NULL)"
+        assert attempt(reply,"bin")
+        local("root",f"UPDATE task SET attempt_no=attempt_no+1 WHERE id={tid}")
+        assert attempt(reply)
+        local("root",f"UPDATE task SET attempt_no=attempt_no-1 WHERE id={tid}")
     assert report().returncode
     assert scalar(f"SELECT COUNT(*) FROM ceo_text_assessment WHERE task_id={tid} AND collected_at IS NOT NULL")=="1"
     assert attempt("SELECT safe_text FROM ceo_text_assessment")
     local("root",f"UPDATE ceo_text_authority SET revoked_at=UTC_TIMESTAMP(6) WHERE id='{authority}'")
-
+    if not os.environ.get("NEXUS_TEST_CHROME"):
+        assert attempt(reply)
+    subprocess.run(["runuser","-u","nobody","--",sys.executable,str(Path(__file__).with_name("test_manager_public_pickup.py")),
+                    "--first",str(socket),str(thread),str(mid),str(tid),cid,"answered","0"],check=True,env=env)
 
 if __name__=="__main__":
     from test_manager_public_pickup import personal_http

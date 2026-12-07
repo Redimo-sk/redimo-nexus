@@ -55,10 +55,23 @@ def run(prefix, rotation_delay=0, personal_thread_check=None, start_fixture_serv
                     # (init-owner-db.sh): the owner service's schema gate then serves this database.
                     import hashlib
                     release=hashlib.sha256((FOUNDATION/"SHA256SUMS").read_bytes()).hexdigest()
-                    d=subprocess.run([sys.executable,"-I","-B",str(FOUNDATION/"nexus_migrate.py"),"apply","--clean",
+                    first_flags=["--clean"]
+                    if os.environ.get("NEXUS_QA_P4_PREDECESSOR"):
+                        previous=Path(os.environ["NEXUS_QA_P4_PREDECESSOR"])
+                        known=subprocess.run([sys.executable,"-I","-B",str(previous/"nexus_migrate.py"),"apply","--clean",
+                                              "--socket",str(sock),"--release",release,"--client",str(prefix/"bin/mariadb")],
+                                             env=env,capture_output=True,text=True)
+                        assert known.returncode==0,(known.stdout[-500:],known.stderr[-1500:])
+                        identity=sql("USE nexus; SELECT instance_uuid FROM instance_identity").stdout.strip()
+                        first_flags=[]
+                    d=subprocess.run([sys.executable,"-I","-B",str(FOUNDATION/"nexus_migrate.py"),"apply",*first_flags,
                                       "--socket",str(sock),"--release",release,"--client",str(prefix/"bin/mariadb")],
                                      env=env,capture_output=True,text=True)
                     assert d.returncode==0,("runner",d.stdout[-500:],d.stderr[-1500:])
+                    if not first_flags:
+                        subprocess.run(d.args,env=env,capture_output=True,check=True)
+                        assert sql("USE nexus; SELECT instance_uuid FROM instance_identity").stdout.strip()==identity
+                        print("PASS upgrade and replay on original database identity",flush=True)
                 else:
                     for name in (*DDL,"agent-readiness.sql","manager-threads.sql"):
                         d=sql((FOUNDATION/name).read_text(),check=False)
