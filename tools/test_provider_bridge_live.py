@@ -2,7 +2,8 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """The provider link against the real addressed message bridge and a disposable MariaDB.
 
-Run as root inside test-manager-bootstrap.sh after tools/pending-migrations/addressed-message-bridge.sql:
+Run by test-manager-bootstrap.sh in the case provider-bridge-live: unit 0064 is applied and the
+independent registrar is simulated only in that isolated DB (as for addressed-message-bridge):
     python3 -B tools/test_provider_bridge_live.py "$B" "$D/db.sock"
 The bridge runs as its own Unix account (runuser), the link runs a synthetic Grok application.
 """
@@ -90,16 +91,21 @@ def message(sid, text):
 
 
 def permit(sid, mid):
-    sql(f"""INSERT INTO bridge_manual_delivery(session_id,message_id,task_id,attempt_no,lease_epoch,source_sha,approval_ref,valid_until)
-      SELECT '{sid}',m.id,t.id,t.attempt_no,t.lease_epoch,SHA2(m.body,256),UUID(),task_now()+INTERVAL 1 HOUR
+    """The owner approves the exported text; the bridge delivers export_text, not the raw body."""
+    sql(f"""INSERT INTO bridge_manual_delivery(session_id,message_id,task_id,attempt_no,lease_epoch,source_sha,export_text,export_sha,approval_ref,valid_until)
+      SELECT '{sid}',m.id,t.id,t.attempt_no,t.lease_epoch,SHA2(m.body,256),CONCAT('approved: ',m.body),
+        SHA2(CONCAT('approved: ',m.body),256),UUID(),task_now()+INTERVAL 1 HOUR
       FROM owner_message m JOIN task t ON t.message_id=m.id WHERE m.id={int(mid)}""")
 
 
 def open_bridge(sid, cid):
-    """The launcher: start the bridge as the session's Unix account and register its peer."""
+    """The launcher: start the bridge as the session's Unix account; the simulated registrar enrols its peer.
+
+    In production only the independent registrar (bridge_register_local) may do this step.
+    """
     argv = ["runuser", "-u", USER, "--", "env", "NEXUS_LEASE_SESSION=" + sid,
             "PYTHONPATH=" + str(root / "foundation") + ":" + prefix + "/lib/python3/dist-packages",
-            sys.executable, "-B", str(root / "tools/pending-migrations/addressed_message_bridge.py"),
+            sys.executable, "-B", str(root / "foundation/addressed_message_bridge.py"),
             "--socket", socket, "--connection-id", cid]
     bridge = bridge_link.BridgeStdio(argv, {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}, sid, cid, timeout=20)
     peer, incarnation = int(bridge.peer["db_connection"]), bridge.peer["incarnation"]
@@ -157,7 +163,7 @@ def main():
         finally:
             bridge.close()
         invocations = (application().profile / "invocations").read_text().splitlines()
-        assert [line.rsplit('"', 2)[-2] for line in invocations] == ["first question", "second question"], invocations
+        assert [line.rsplit('"', 2)[-2] for line in invocations] == ["approved: first question", "approved: second question"], invocations
         assert all("question" not in repr(fields) for _, fields in events), events
         assert int(never) > 0
     print("PASS: provider link over the real bridge: approved messages answered once, conflict kept, "

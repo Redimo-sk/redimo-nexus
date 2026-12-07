@@ -21,14 +21,20 @@ reads it through bridge_read.
 
 Profile keys: connection_id (UUID), bridge_command (argv list, without --connection-id),
 bridge_env (object, optional), register_command (argv list; gets "bridge_peer <db> <incarnation>"
-and the session on stdin, exit 0 = registered), state_dir (persistent directory, 0700),
+and the session on stdin, exit 0 = registered, exit 75 = registrar unavailable, other = refused;
+null or missing = no registrar in this deployment), state_dir (persistent directory, 0700),
 poll_seconds (optional, default 5), timeout_seconds (optional, default 30).
+
+Only the independent registrar may register the bridge peer. When it is not available the relay
+does not start the bridge and the hooks report it with a fixed text; nothing here registers,
+retries another way or blocks the client.
 """
 import json
 import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,6 +45,12 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
 OWN_PREFIX = "nexus-most-"
 LINE_MAX = 1 << 20
+REGISTRAR_UNAVAILABLE_EXIT = 75          # EX_TEMPFAIL: the registrar exists but cannot act now
+UNAVAILABLE_TEXT = ("NEXUS bridge unavailable: the independent registrar is not available "
+                    "(bridge_registrar_unavailable), so no message reaches this session. Do not "
+                    "register or start the bridge another way; tell the owner the registrar is unavailable.")
+REFUSED_TEXT = ("NEXUS bridge refused: the registrar did not register this session "
+                "(bridge_registration_refused). Do not retry another way; tell the owner.")
 
 
 class ProfileError(Exception):
@@ -56,6 +68,9 @@ def load_profile(path=None):
         raise ProfileError("nexus_most_identity_invalid")
     for key in ("bridge_command", "register_command"):
         value = profile.get(key)
+        if key == "register_command" and value is None:
+            profile[key] = None                  # this deployment has no registrar
+            continue
         if not (isinstance(value, list) and value and all(isinstance(x, str) and x for x in value)):
             raise ProfileError("nexus_most_%s_invalid" % key)
     state_dir = Path(profile.get("state_dir", ""))
@@ -64,6 +79,12 @@ def load_profile(path=None):
     profile["session_id"] = session
     profile["state_dir"] = state_dir
     return profile
+
+
+def registrar_available(profile):
+    """True when the profile names a registrar program that exists and is executable."""
+    command = profile.get("register_command")
+    return bool(command) and shutil.which(command[0]) is not None
 
 
 def state_path(profile):
@@ -177,11 +198,15 @@ class Relay:
 
     # child -------------------------------------------------------------------------------
     def start_child(self):
+        if not registrar_available(self.profile):
+            self._update(lambda s: s.update(bridge="unavailable"))
+            raise ProfileError("bridge_registrar_unavailable")      # the bridge is not even started
         argv = [*self.profile["bridge_command"], "--connection-id", self.connection]
         env = {"PATH": "/usr/bin:/bin", **{str(k): str(v) for k, v in self.profile.get("bridge_env", {}).items()},
                "NEXUS_LEASE_SESSION": self.session}
         self.child = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, close_fds=True)
+        outcome = "refused"
         try:
             try:
                 line = _read_line(self.child.stderr.fileno(), bytearray(), time.monotonic() + self.timeout, 4096)
@@ -190,17 +215,24 @@ class Relay:
             parts = line.decode("utf-8", "replace").split()
             if len(parts) != 3 or parts[0] != "bridge_peer" or not parts[1].isdigit() or not UUID.fullmatch(parts[2]):
                 raise ProfileError("bridge_peer_missing")
-            registered = subprocess.run(self.profile["register_command"],
-                                        input=("bridge_peer %s %s\nsession %s\nconnection %s\n" % (
-                                            parts[1], parts[2], self.session, self.connection)).encode(),
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        timeout=self.timeout, close_fds=True)
+            try:
+                registered = subprocess.run(self.profile["register_command"],
+                                            input=("bridge_peer %s %s\nsession %s\nconnection %s\n" % (
+                                                parts[1], parts[2], self.session, self.connection)).encode(),
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                            timeout=self.timeout, close_fds=True)
+            except (FileNotFoundError, PermissionError):
+                outcome = "unavailable"
+                raise ProfileError("bridge_registrar_unavailable")
+            if registered.returncode == REGISTRAR_UNAVAILABLE_EXIT:
+                outcome = "unavailable"
+                raise ProfileError("bridge_registrar_unavailable")
             if registered.returncode:
                 raise ProfileError("bridge_registration_refused")
         except BaseException:
             self.child.kill()
             self.child.wait()
-            self._update(lambda s: s.update(bridge="refused"))
+            self._update(lambda s: s.update(bridge=outcome))
             raise
         threading.Thread(target=self._drain, args=(self.child.stderr,), daemon=True).start()
         self._update(lambda s: s.update(bridge="ready", peer=parts[1]))
@@ -339,6 +371,16 @@ def hook(event, data, profile):
     state = read_state(state_path(profile))
     session, connection = profile["session_id"], profile["connection_id"]
     waiting = state["waiting"]
+    blocked = state.get("bridge") if state.get("bridge") in ("unavailable", "refused") else None
+    if blocked is None and not registrar_available(profile):
+        blocked = "unavailable"
+    if blocked:
+        # Report, never work around it, and never hold the client in a Stop it cannot resolve.
+        if event == "Stop":
+            return None
+        text = "%s Session %s, connection %s." % (
+            UNAVAILABLE_TEXT if blocked == "unavailable" else REFUSED_TEXT, session, connection)
+        return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     if event == "Stop":
         if not waiting or data.get("stop_hook_active") is True:
             return None

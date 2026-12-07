@@ -34,11 +34,23 @@ profile never blocks the client: hooks exit 0 without output and write a fixed c
 ## Registrar
 
 The registrar is the independent authority of the bridge contract: it checks the Unix socket
-principal and the owner of the lock `nexus.bridge.<incarnation>` and inserts `bridge_live_peer`.
-Unit 0064 (24d78444) documents it but ships no registrar program; the profile names its command.
+principal and the owner of the lock `nexus.bridge.<incarnation>` and calls `bridge_register_local`
+(unit 0064, `tools/pending-migrations/local-bridge-registrar.md`). Only the registrar registers;
+neither `nexus-most`, its hooks nor the model ever do. Until a reviewed handoff of the original
+process handles is approved, the registrar is unavailable in operation.
+
+`nexus-most` reports this and does not work around it:
+
+- `register_command` is `null`, missing, not found or not executable, or it exits with 75
+  (EX_TEMPFAIL): state `unavailable`, code `bridge_registrar_unavailable`; the bridge is not started
+  (or is stopped) and `nexus-most mcp` exits with 78.
+- Any other non-zero exit: state `refused`, code `bridge_registration_refused`.
+- In both states `SessionStart` and `UserPromptSubmit` add one fixed line (no message text, no
+  bridge call to try) and `Stop` never blocks.
 
 ## Tests
 
 - `python3 -B tools/test_nexus_most.py`: relay and hooks against the bridge stand-in (no database).
 - `tools/test_provider_bridge_live.py`: the provider link against the real bridge and MariaDB
-  (root, inside `test-manager-bootstrap.sh addressed-message-bridge`).
+  (root, `test-manager-bootstrap.sh <prefix> provider-bridge-live`; the registrar is simulated only
+  in that isolated database, exactly as for `addressed-message-bridge`).

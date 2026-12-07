@@ -34,11 +34,23 @@ nezablokuje: háky skončia s 0 bez výstupu a na stderr zapíšu pevný kód.
 ## Registrátor
 
 Registrátor je nezávislá autorita kontraktu mosta: overí principála Unix socketu a vlastníka
-zámku `nexus.bridge.<inkarnácia>` a vloží `bridge_live_peer`. Jednotka 0064 (24d78444) ho opisuje,
-ale program registrátora neobsahuje; profil uvádza jeho príkaz.
+zámku `nexus.bridge.<inkarnácia>` a zavolá `bridge_register_local` (jednotka 0064,
+`tools/pending-migrations/local-bridge-registrar.md`). Registruje len registrátor; `nexus-most`,
+jeho háky ani model nikdy. Kým nie je schválené odovzdanie pôvodných procesov, registrátor je
+v prevádzke nedostupný.
+
+`nexus-most` to ohlási a neobchádza:
+
+- `register_command` je `null`, chýba, neexistuje alebo nie je spustiteľný, alebo skončí kódom 75
+  (EX_TEMPFAIL): stav `unavailable`, kód `bridge_registrar_unavailable`; most sa nespustí (alebo
+  sa zastaví) a `nexus-most mcp` skončí kódom 78.
+- Iný nenulový návrat: stav `refused`, kód `bridge_registration_refused`.
+- V oboch stavoch `SessionStart` a `UserPromptSubmit` pridajú jeden pevný riadok (bez textu správy,
+  bez výzvy skúšať most) a `Stop` nikdy neblokuje.
 
 ## Skúšky
 
 - `python3 -B tools/test_nexus_most.py`: sprostredkovateľ a háky proti náhrade mosta (bez DB).
 - `tools/test_provider_bridge_live.py`: linka poskytovateľa proti skutočnému mostu a MariaDB
-  (root, v `test-manager-bootstrap.sh addressed-message-bridge`).
+  (root, `test-manager-bootstrap.sh <prefix> provider-bridge-live`; registrátor sa simuluje len
+  v tejto izolovanej DB, rovnako ako pri `addressed-message-bridge`).

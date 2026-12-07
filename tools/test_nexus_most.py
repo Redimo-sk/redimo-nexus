@@ -75,9 +75,10 @@ class NexusMostTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def write_profile(self, bridge, registrar):
+        command = None if registrar is None else [sys.executable, "-I", "-c", registrar]
         with open(self.profile, "w", encoding="utf-8") as f:
             json.dump({"connection_id": CONN, "bridge_command": [sys.executable, "-I", bridge],
-                       "register_command": [sys.executable, "-I", "-c", registrar],
+                       "register_command": command,
                        "state_dir": self.state_dir, "poll_seconds": 0.1, "timeout_seconds": 5}, f)
 
     def hook(self, event, data=None):
@@ -146,6 +147,47 @@ class NexusMostTest(unittest.TestCase):
         self.assertEqual(done.returncode, 78)
         self.assertIn(b"bridge_registration_refused", done.stderr)
         self.assertEqual(self.state()[0]["bridge"], "refused")
+        start = self.hook("SessionStart")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("bridge_registration_refused", start)
+        self.assertIsNone(self.hook("Stop"))
+
+    def assert_unavailable_reported(self):
+        for event in ("SessionStart", "UserPromptSubmit"):
+            text = self.hook(event)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("bridge_registrar_unavailable", text)
+            self.assertIn(SESSION, text)
+            self.assertNotIn("bridge_read", text)               # no route around the registrar
+        self.assertIsNone(self.hook("Stop"))                     # never holds the client
+
+    def test_missing_registrar_is_reported_not_bypassed(self):
+        marker = os.path.join(self.tmp.name, "bridge-started")
+        bridge = os.path.join(self.tmp.name, "marker_bridge.py")
+        with open(bridge, "w", encoding="utf-8") as f:
+            f.write("open(%r, 'w').close()\n" % marker)
+        self.write_profile(bridge, None)
+        os.makedirs(self.state_dir, mode=0o700)
+        self.assert_unavailable_reported()                       # before the MCP server runs
+        done = subprocess.run([sys.executable, "-I", MOST, "mcp"], env=self.env, input=b"",
+                              capture_output=True, timeout=15)
+        self.assertEqual(done.returncode, 78)
+        self.assertIn(b"bridge_registrar_unavailable", done.stderr)
+        self.assertFalse(os.path.exists(marker))                 # the bridge was not started
+        state, path = self.state()
+        self.assertEqual(state["bridge"], "unavailable")
+        state["waiting"] = {"7": {"stage": "acked"}}             # even a stale wait does not block Stop
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        self.assert_unavailable_reported()
+
+    def test_registrar_tempfail_is_unavailable(self):
+        bridge = os.path.join(self.tmp.name, "fake_bridge.py")
+        self.write_profile(bridge, "import sys; sys.stdin.read(); sys.exit(75)")
+        done = subprocess.run([sys.executable, "-I", MOST, "mcp"], env=self.env, input=b"",
+                              capture_output=True, timeout=15)
+        self.assertEqual(done.returncode, 78)
+        self.assertIn(b"bridge_registrar_unavailable", done.stderr)
+        self.assertEqual(self.state()[0]["bridge"], "unavailable")
+        self.assert_unavailable_reported()
 
     def test_identity_comes_from_the_launch(self):
         env = dict(self.env, NEXUS_LEASE_SESSION="not-a-session")
