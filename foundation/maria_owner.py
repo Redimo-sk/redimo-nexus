@@ -357,6 +357,13 @@ class OwnerStore:
         with self.cursor() as cur:
             cur.execute("SELECT id,thread_key,title,project_name,detail FROM owner_console_threads ORDER BY id")
             rows = cur.fetchall()
+            # An older schema or role has no visible coordination projection.
+            cur.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() "
+                        "AND table_name='owner_console_coordination_threads' AND table_type='VIEW'")
+            coordination = set()
+            if cur.fetchone():
+                cur.execute("SELECT thread_id FROM owner_console_coordination_threads")
+                coordination = {row["thread_id"] for row in cur.fetchall()}
             live_managers = set()
             if any(row["thread_key"].startswith("mgr-") for row in rows):
                 cur.execute("SELECT thread_id FROM owner_manager_thread_live")
@@ -416,7 +423,7 @@ class OwnerStore:
         return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"ai_manager_messages":ai_manager_messages_enabled(),
                 "kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
-                "item":[{"id":r["id"],"kind":"chat","name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
+                "item":[{"id":r["id"],"kind":"chat","is_system_coordination":r["id"] in coordination,"name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
                          **({"archived":r["id"] not in live_managers} if r["thread_key"].startswith("mgr-") else {}),
                          **({"parent":parents[r["id"]]} if r["id"] in parents else {}),
                          "recipients":members.get(r["id"],[]),"project":r["project_name"] is not None} for r in rows],
