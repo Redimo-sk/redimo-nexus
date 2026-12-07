@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+// Dictation by the owner's path: one press records, also while the server is still checking the installed model.
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+async function run(){
+  const browser=await chromium.launch({channel:'chrome',args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
+  try{
+    const context=await browser.newContext();
+    await context.grantPermissions(['microphone'],{origin:'https://dictation.example'});
+    const page=await context.newPage();
+    const posts=[];let answer={status:200,body:{text:'prvá veta',language:'sk'},delay:0};
+    await page.route('https://dictation.example/',r=>r.fulfill({contentType:'text/html',body:'<html lang="sk"><main id="content"></main></html>'}));
+    await page.route('https://dictation.example/transcribe',async r=>{
+      const request=r.request();
+      posts.push({type:request.headers()['content-type'],size:(request.postDataBuffer()||Buffer.alloc(0)).length,head:(request.postDataBuffer()||Buffer.alloc(0)).subarray(0,4).toString('latin1')});
+      if(answer.delay)await new Promise(resolve=>setTimeout(resolve,answer.delay));
+      await r.fulfill({status:answer.status,contentType:'application/json',body:JSON.stringify(answer.body)});
+    });
+    await page.goto('https://dictation.example/');
+    await page.addScriptTag({path:path.join(__dirname,'..','foundation','composer.js')});
+    await page.evaluate(()=>{
+      window.pane=document.querySelector('main');window.token='test';
+      window.add=(p,t,v='')=>{const el=document.createElement(t);el.textContent=v;p.append(el);return el;};
+      window.button=(p,t,event)=>{const b=add(p,'button',t);b.type='button';b.onclick=event;return b;};
+      window.SpeechRecognition=window.webkitSpeechRecognition=undefined;
+      window.counts={mic:0,status:0};window.phase='checking';window.refuse='';
+      const capture=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia=async options=>{
+        counts.mic++;
+        if(refuse)throw new DOMException('refused',refuse);
+        return capture(options);
+      };
+      window.request=async route=>{
+        if(route!=='/transcribe/status')throw Error('unexpected route');
+        counts.status++;
+        return {state:phase,available:phase==='ready',preparation:'installed',language:'sk',
+          format:'wav-pcm16-mono-16000',max_seconds:30,max_bytes:964096};
+      };
+      window.db={item:[{id:1,recipients:[]}]};
+      composeChat(add(pane,'form'),1,()=>{});
+    });
+    const form=page.locator('form');
+    const text=form.locator('textarea');
+    const start=form.getByRole('button',{name:'Hlasové zadávanie'});
+    const stop=form.getByRole('button',{name:'Zastaviť diktovanie'});
+
+    // 1. The model is still being checked: the first press records at once, nothing asks for a second press.
+    await text.fill('koncept');
+    await start.click();
+    await form.getByText('Počúvam…').waitFor();
+    assert.equal(await page.evaluate(()=>counts.mic),1,'the first press opens the microphone');
+    assert.equal(await stop.getAttribute('aria-pressed'),'true');
+    await page.waitForTimeout(1200);
+    await stop.click();
+    await form.getByText('Prepisujem…').waitFor();
+    await page.waitForTimeout(2600);
+    assert.equal(posts.length,0,'no transcript is asked for before the model is ready');
+    await page.evaluate(()=>{phase='ready';});
+    await page.waitForFunction(()=>document.querySelector('textarea').value==='koncept prvá veta');
+    assert.equal(posts.length,1);
+    assert.equal(posts[0].type,'audio/wav');assert.equal(posts[0].head,'RIFF');
+    assert(posts[0].size>44 && posts[0].size<=964096,'one PCM16 recording within the server limit');
+    assert.equal(await form.locator('.nx-compose-feedback').textContent(),'');
+    assert.equal(await start.getAttribute('aria-pressed'),'false');
+    assert.equal(await form.getByRole('button',{name:/Odoslať správu|Uložiť správu/}).isDisabled(),false);
+
+    // 2. A ready model: one press, a slow transcript says where it runs, the text lands at the caret.
+    answer={status:200,body:{text:'druhá veta',language:'sk'},delay:6000};
+    await start.click();await form.getByText('Počúvam…').waitFor();
+    await page.waitForTimeout(800);await stop.click();
+    await form.getByText('Prepisujem… Prepis beží na serveri a môže trvať až minútu.').waitFor({timeout:9000});
+    await page.waitForFunction(()=>document.querySelector('textarea').value==='koncept prvá veta druhá veta',null,{timeout:9000});
+    assert.equal(posts.length,2);
+
+    // 3. The recognizer is busy with another recording: said in words, the draft stays.
+    answer={status:429,body:{error:'dictation_busy'},delay:0};
+    await start.click();await form.getByText('Počúvam…').waitFor();
+    await page.waitForTimeout(600);await stop.click();
+    await form.getByText('Prepis práve spracúva inú nahrávku. Skús to o chvíľu.').waitFor();
+    assert.equal(await text.inputValue(),'koncept prvá veta druhá veta');
+
+    // 4. The model did not pass its check: the recording is not sent and the owner learns it.
+    await page.evaluate(()=>{phase='checking';});
+    await start.click();await form.getByText('Počúvam…').waitFor();
+    await page.waitForTimeout(600);await stop.click();
+    await form.getByText('Prepisujem…').waitFor();
+    await page.evaluate(()=>{phase='unavailable';});
+    await form.getByText('Prepis sa nepodaril. Skús to znova.').waitFor({timeout:6000});
+    assert.equal(posts.length,3,'an unavailable model receives no recording');
+
+    // 5. A refused or missing microphone is named with the way out.
+    await page.evaluate(()=>{phase='ready';refuse='NotAllowedError';});
+    await start.click();
+    await form.getByText('Prístup k mikrofónu nebol povolený. Povoľ ho pre túto stránku v nastaveniach prehliadača a stlač mikrofón znova.').waitFor();
+    await page.evaluate(()=>{refuse='NotFoundError';});
+    await start.click();
+    await form.getByText('Mikrofón sa nenašiel. Pripoj ho a stlač mikrofón znova.').waitFor();
+    assert.equal(await start.isDisabled(),false);
+    console.log('PASS Chrome dictation: first press records while the model is checked, transcript waits for readiness, slow and busy states in words, refused and missing microphone named.');
+  }finally{await browser.close();}
+}
+run().catch(e=>{console.error(e.message);process.exitCode=1;});

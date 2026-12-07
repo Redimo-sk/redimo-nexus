@@ -192,6 +192,7 @@ function renderFirstChat(item, heading, detail) {
         const answer=chatEntry(content,row.status==='not_sent'?'system':'agent',row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),chatTime(row.answered_at));
         attemptEntries.push(answer);
         if(row.status!=='not_sent' && slot)cardName(answer.querySelector('.nx-chat-sender'),row.runtime_app || names[row.provider] || row.provider,row.provider);
+        attemptEntries.push(answer);
         answer.dataset.eventId=event.key;
         if(row.reply && row.status!=='not_sent')chatAddress(answer,'CEO');
         if(Number.isSafeInteger(row.task_id) && row.task_id>0){
