@@ -465,6 +465,20 @@
    "sha256": "aa5426bed78a55b32703216b02bc5863e30bc92c63b41cf5c6be7aa4da753622",
    "rerunnable": true,
    "rollback": "Earlier releases ignore these tables and views. Preserve their contents when reverting application code."
+  },
+  {
+   "id": "0057",
+   "file": "p4-owner-chat-assignment.sql",
+   "kind": "expand",
+   "sha256": "ccec34ed650464d253c7b110302ef11853082c487d08ccb6280c65eb199f6986",
+   "rerunnable": true,
+   "rollback": "Fence writers and restore the previous application. Preserve intake, receipts and replies; old code ignores them.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "Only a new personal recipient insert marked by the owner service stores provenance. A failure on this marked write aborts the whole message transaction."
+    }
+   ]
   }
  ]
 }

@@ -690,6 +690,10 @@ def main(arguments):
         signed_out_at_open = key is None and (not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin))
         scope = _authorized_scope(profile,pin) if key is None and not signed_out_at_open else None
         launch = _launch_args(profile, scope, key, action == 'new')
+        sealed = _sealed(profile) if signed_out_at_open else None
+        if sealed:
+            import claude_manager_scope
+            launch[0].extend(claude_manager_scope.waiting_arguments(sealed['generation']))
     except (ProfileError, OSError) as problem:
         print(problem if isinstance(problem, ProfileError) else 'The manager profile cannot be prepared.',
               file=sys.stderr)
@@ -703,7 +707,9 @@ def main(arguments):
           'itself when the same account and generation are confirmed; otherwise Nexus asks you.'
           + ('' if shared else '\nNexus will not show this sign-in state: its shared status directory is unavailable.'),
           flush=True)
-    if signed_out_at_open:
+    if signed_out_at_open and sealed:
+        print('Po prihlásení v tomto okne môže pridelený manažér vyžiadať úlohu v prvom rozhovore.',flush=True)
+    elif signed_out_at_open:
         print('Po osobnom prihlásení zavri Claude Code. V tomto termináli potom môžeš potvrdiť pridelený projekt.',flush=True)
     result = _foreground(launch, profile, shared)
     if result == 0 and signed_out_at_open:

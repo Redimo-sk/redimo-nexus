@@ -234,6 +234,7 @@ owner_checklists.py
 owner_overview.py
 owner_password.py
 owner_setup.py
+p4-owner-chat-assignment.sql
 personal_sudo.py
 project-import.js
 project-import.sql

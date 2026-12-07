@@ -669,7 +669,10 @@ def main():
                     # Disconnect and local delivery share the lifecycle lock. A retry of
                     # an already stored UUID compares its receipt without dispatching.
                     with onboarding.lock:
-                        saved=store.post_addressed(payload)
+                        uid=self.owner_uid()
+                        if uid is None:
+                            return self.respond(403,b'{}')
+                        saved=store.post_addressed(payload,personal_actor=risk_consent.unix_actor(uid))
                     return self.respond(200,json.dumps(saved).encode())
                 item=store.change(payload) if store else change(db,payload)
             except SetupSchemaUnavailable:

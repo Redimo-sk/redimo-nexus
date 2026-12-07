@@ -44,6 +44,10 @@ def account_pin(report):
     return hashlib.sha256(('claude-terminal-v1\0' + email + '\0' + org).encode('utf-8')).hexdigest()
 
 
+class OwnerChatScope(tuple):
+    """The same four expected values, restricted to first-conversation operations."""
+
+
 def read_scope(account_pin):
     """Only the calling OS login can resolve its current authorized Claude scope."""
     if not isinstance(account_pin, str) or not re.fullmatch('[0-9a-f]{64}', account_pin):
@@ -61,15 +65,24 @@ def read_scope(account_pin):
                              read_timeout=2, write_timeout=2) as db, db.cursor() as cur:
             cur.execute('CALL mcp_terminal_resume_scope(%s,%s)', (lease, account_pin))
             rows = cur.fetchmany(2)
+            if not rows:
+                while cur.nextset():
+                    pass
+                cur.execute('CALL mcp_owner_chat_open(%s,%s,NULL)', (lease, account_pin))
+                rows=cur.fetchmany(2)
+                protocol=2
+            else:
+                protocol=1
             if len(rows) != 1 or len(rows[0]) != 4:
                 return None
             version, thread, generation, epoch = rows[0]
-            if (type(version) is not int or version != 1 or type(thread) is not int
+            if (type(version) is not int or version != protocol or type(thread) is not int
                     or not 1 <= thread <= 4294967295 or type(epoch) is not int
                     or not 1 <= epoch <= 4294967295 or not isinstance(generation, str)
                     or str(uuid.UUID(generation)) != generation):
                 return None
-            return thread, generation, epoch, lease
+            values=(thread,generation,epoch,lease)
+            return OwnerChatScope(values) if protocol==2 else values
     except (pymysql.MySQLError, KeyError, ValueError, OSError):
         return None
 
@@ -145,10 +158,23 @@ def arguments(scope):
     server['args'].extend(['--expect-thread', str(thread), '--expect-generation', generation,
                            '--expect-epoch', str(epoch)])
     server['args'].append('--terminal-account')
+    if isinstance(scope,OwnerChatScope):
+        server['args'].append('--owner-chat')
     # The lease (class T4) never enters argv: the configuration keeps the ${NEXUS_LEASE_SESSION}
     # placeholder of manager_mcp_config and the launcher passes the value in the process environment.
     return ['--strict-mcp-config', '--mcp-config', json.dumps(config, separators=(',', ':')),
             '--permission-mode', 'default']
+
+
+def waiting_arguments(generation):
+    """Fixed first-chat-only MCP for an already personally confirmed manager."""
+    import manager_mcp_config
+    config=manager_mcp_config.config(str(PACKAGE/'nexus_mcp.py'),SOCKET)
+    server=config['mcpServers']['nexus']
+    server.pop('env')
+    server['args'].extend(['--terminal-account','--await-chat-generation',generation])
+    return ['--strict-mcp-config','--mcp-config',json.dumps(config,separators=(',', ':')),
+            '--permission-mode','default']
 
 
 def environment(scope):

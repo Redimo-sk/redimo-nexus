@@ -325,10 +325,14 @@ function teamMessageActions(parent,scope,recipients,latest){
         showReply(target);
         return;
       }
-      const ceo=['ceo_review','ceo_approved','ceo_picked_up'].includes(target.state);
+      const ceo=['ceo_review','ceo_approved','ceo_issued','ceo_picked_up'].includes(target.state);
       if(ceo){
         if(entries.length!==1 || !validCeoAssignment(scope,target)){
           add(box,'p','Platné pridelenie pre túto úlohu sa nepodarilo overiť.');return;
+        }
+        if(target.state==='ceo_issued'){
+          add(box,'p','Text bol vydaný. Čaká sa na potvrdenie prevzatia.');
+          button(box,'Obnoviť stav',()=>{heading.focus();void load();});return;
         }
         if(target.state!=='ceo_review'){
           add(box,'p',target.state==='ceo_approved'?'Text je schválený na prevzatie.':'Claude prevzal schválený text.');
@@ -508,6 +512,8 @@ function composeChat(form,thread,onSent,openManager=null){
   const addressLabel=add(head,'span','Adresát:');addressLabel.id='address-'+uid;
   const options=add(head,'div');options.className='nx-manager-chips';
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',addressLabel.id);
+  const privacy=add(form,'small','Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.');
+  privacy.hidden=true;
   const review=add(form,'div');review.hidden=true;
   const note=add(review,'span');note.setAttribute('role','status');
   const reset=button(review,'Použiť dostupný výber',()=>{
@@ -584,6 +590,7 @@ function composeChat(form,thread,onSent,openManager=null){
     initializeChoice();paintSelection();
   }
   function paintSelection(){
+    privacy.hidden=!firstConversation || !chosen.size;
     for(const box of options.querySelectorAll('input')){
       box.checked=chosen.has(box.value);
       const missing=!available(box.value);

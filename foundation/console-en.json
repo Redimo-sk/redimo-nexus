@@ -640,6 +640,8 @@
   "Skontrolovať text pre Claude": "Review text for Claude",
   "Sprístupniť tento text pre Claude": "Share this text with Claude",
   "Text je schválený na prevzatie.": "The text is approved for pickup.",
+  "Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.": "Use this manager chat for your own work instructions. Keep client data and secrets out of it.",
+  "Text bol vydaný. Čaká sa na potvrdenie prevzatia.": "The text was issued. Waiting for the recipient to confirm receipt.",
   "Claude prevzal schválený text.": "Claude picked up the approved text.",
   "Projekt": "Project",
   "Verzia pravidiel": "Policy version",
