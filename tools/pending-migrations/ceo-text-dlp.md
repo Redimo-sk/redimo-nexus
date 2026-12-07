@@ -15,3 +15,14 @@ NEXUS_QA_CEO_DLP=focused unshare -m -n -- python3 -B tools/test_manager_public_p
 ```
 
 The fixture uses synthetic socket identities, the normal owner HTTP route, and a real local MCP stdio worker. The classifier and its production policy must be validated independently.
+
+
+The local MCP result includes an ephemeral receipt. Its digest is recorded with the
+assignment, approval, Unix actor and lease in the same transaction as collection.
+Until the receiving process returns it with ack_ceo (or reply_ceo), owner status is
+ceo_issued. Confirmation proves possession by the authorized MCP client. An
+identical reply is idempotent and conflicts are refused. Only the original
+owner-visible message exposes the reply, including after revocation. No account is
+granted EXECUTE on agent_reply_ceo by installation. Enrollment can grant it to
+the separately approved worker alongside agent_pickup_ceo_text. This optional
+project-scoped contract does not authorize ordinary projectless chat exports.
