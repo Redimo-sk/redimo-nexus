@@ -3,6 +3,7 @@
 # Additional terms in ADDITIONAL-TERMS.md.
 """Local single-owner catalogue. Python 3.10+."""
 import maria_owner
+import owner_checklists
 from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, SchemaNotVerified, require_active_owner
 import vault_health
 from owner_access import OwnerAccess
@@ -381,6 +382,11 @@ def main():
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
             if not self.local_host():
                 return self.respond(403,b"{}")
+            if self.path.partition("?")[0] == "/checklists":
+                if not access or not store or not self.permitted():
+                    return self.respond(403,b"{}")
+                status,result=owner_checklists.response(store,self.path.partition("?")[2])
+                return self.respond(status,json.dumps(result).encode())
             if self.path == "/organization":
                 if not access or not store or not self.permitted():
                     return self.respond(403,b"{}")

@@ -519,3 +519,29 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
 @media (forced-colors: active) {
   body.nx-workspace .nx-box-switch button[aria-pressed=true] { border: 3px solid Highlight; }
 }
+
+/* The checklist shares the lens material and the reserved space of the right rail. */
+#nx-checklist-trigger[hidden], #nx-checklists[hidden], body[data-risk-pending] :is(#nx-checklist-trigger,#nx-checklists) {display:none;}
+#nx-checklists {
+  box-sizing:border-box; position:absolute; z-index:71; right:max(54px,calc(env(safe-area-inset-right) + 52px));
+  top:.35rem; bottom:.35rem; width:min(25rem,calc(100% - 60px - env(safe-area-inset-right)));
+  display:flex; flex-direction:column; padding:.75rem; border:1px solid var(--edge);
+  border-radius:var(--radius,12px); color:var(--ink); background:var(--sheet);
+  overflow-wrap:anywhere; box-shadow:0 .4rem 1rem #0003;
+}
+#nx-checklists header {display:flex; align-items:center; justify-content:space-between; gap:.5rem;}
+#nx-checklists h2 {margin:0; font-size:1.2rem;}
+#nx-checklists h3 {margin:.75rem 0 .4rem; font-size:1.05rem;}
+#nx-checklists h4 {margin:.75rem 0 .25rem;}
+#nx-checklists .nx-checklist-body {overflow:auto; overscroll-behavior:contain; min-block-size:0; padding:.25rem;}
+#nx-checklists button {min-width:44px; min-height:44px; color:var(--ink); background:var(--raised); border:1px solid var(--edge); border-radius:.5rem;}
+#nx-checklists header button {font-size:1.3rem; flex:none;}
+#nx-checklists ul {list-style:none; margin:0; padding:0;}
+#nx-checklists li {display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .75rem; justify-content:space-between; padding:.45rem 0; border-block-end:1px solid var(--edge);}
+#nx-checklists small {color:var(--muted);}
+#nx-checklists [role=status]:empty {margin:0;}
+html[data-theme=hc] #nx-checklist-trigger {background:Canvas; color:ButtonText; border-color:ButtonText;}
+@media (forced-colors:active) {
+  #nx-checklist-trigger {background:ButtonFace; color:ButtonText; border-color:ButtonText;}
+}
+@media print {#nx-checklists {display:none;}}
