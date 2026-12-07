@@ -36,6 +36,7 @@ async function run(){
       window.request=async route=>{
         if(route!=='/transcribe/status')throw Error('unexpected route');
         counts.status++;
+        if(window.hang){counts.hung=(counts.hung || 0)+1;return new Promise(()=>{});}
         return {state:phase,available:phase==='ready',preparation:'installed',language:'sk',
           format:'wav-pcm16-mono-16000',max_seconds:30,max_bytes:964096};
       };
@@ -99,7 +100,37 @@ async function run(){
     await start.click();
     await form.getByText('Mikrofón sa nenašiel. Pripoj ho a stlač mikrofón znova.').waitFor();
     assert.equal(await start.isDisabled(),false);
-    console.log('PASS Chrome dictation: first press records while the model is checked, transcript waits for readiness, slow and busy states in words, refused and missing microphone named.');
+    // 6. A check of the transcriber that never answers ends with the operation: sending and the draft come back.
+    const send=form.getByRole('button',{name:/Odoslať správu|Uložiť správu/});
+    const draft=await text.inputValue(), asked=posts.length;
+    await page.evaluate(()=>{refuse='';phase='checking';});
+    await page.clock.install();
+    await start.click();await form.getByText('Počúvam…').waitFor();
+    await page.evaluate(()=>{window.hang=true;});
+    await page.waitForTimeout(800);await page.clock.runFor(800);await stop.click();
+    await form.getByText(/^Prepisujem…/).waitFor();
+    await page.clock.runFor(21000);
+    assert.ok(await page.evaluate(()=>counts.hung)>=2,'an unanswered check is asked again');
+    assert.equal(await send.isDisabled(),true);
+    // The model has 90 seconds to get ready, also when its checks stay unanswered.
+    await page.clock.runFor(75000);
+    await form.getByText('Prepis sa nepodaril. Skús to znova.').waitFor();
+    assert.equal(posts.length,asked,'no transcript is asked for after the limit');
+    assert.equal(await text.inputValue(),draft,'the draft stays');
+    assert.equal(await send.isDisabled(),false);
+    assert.equal(await start.getAttribute('aria-pressed'),'false');
+    // 7. Leaving the conversation ends the same wait; nothing is asked for afterwards.
+    await page.evaluate(()=>{window.hang=false;});
+    await start.click();await form.getByText('Počúvam…').waitFor();
+    await page.evaluate(()=>{window.hang=true;});
+    await page.waitForTimeout(800);await page.clock.runFor(800);await stop.click();
+    await form.getByText(/^Prepisujem…/).waitFor();
+    const hung=await page.evaluate(()=>counts.hung);
+    await form.evaluate(node=>node.remove());
+    await page.clock.runFor(200000);
+    assert.equal(await page.evaluate(()=>counts.hung)-hung<=1,true,'the checks stop after leaving');
+    assert.equal(posts.length,asked);
+    console.log('PASS Chrome dictation: first press records while the model is checked, transcript waits for readiness, slow and busy states in words, refused and missing microphone named, an unanswered check ends with the operation.');
   }finally{await browser.close();}
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1;});
