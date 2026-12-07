@@ -145,6 +145,17 @@ Zmenené a pridané:
 - `nexus-bot`: `--pripojenie`, `--verejny-klient`; stav ukazuje generáciu a nahradené pripojenia.
 - Skúška `testy/skuska_e2e.py`: 73 bodov vrátane [R1]–[R15], na .230 7. 12. 2026 20:41Z OK 73, ZLE 0.
 
+## Šiesta verzia 8. 12. 2026, krok 1: zoznam povolení (priorita CEO)
+
+Vlastný kód (Claude, Opus 5.5), nič cudzie sa neprevzalo. Jadro (`most.py`) povoľuje operáciu len podľa výslovného
+riadku identita → id úrovne → rola → projekt. Neznáma identita, rola alebo väzba znamená zamietnutie. Nič sa neodvodzuje
+z mena úrovne (ani `L0+`) ani z D0–D4. Pripojenie už neznámu identitu nezakladá. `renew` potrebuje `pripojenie.renew`,
+`revoke` ostáva bez roly. Každá cesta bota zúži kontext na projekty, kde má identita danú operáciu (inak `403
+nepovolena_operacia`). Príkazy `rola`, `povolenie`, `odober-povolenie`, `povolenia`, `nacitaj-povolenia [--suchy]`.
+Návrh pre prvého manažéra a dispečera je v `povolenia-navrh-prvy-manazer.json` (nezapísaný, čaká na schválenie).
+Skúška `testy/skuska_povolenia.py`: 12 bodov, na v5 zlyhá, na v6 prejde. Opravy nálezov R7 k2 (N1–N7) nasledujú
+v ďalších krokoch v6.
+
 ## Cudzie závislosti a ich licencie
 
 Podľa metadát balíkov v prostredí (venv) po `pip install -r requirements.txt`, 7. 12. 2026. Len výpis, bez posúdenia.

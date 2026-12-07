@@ -1,4 +1,4 @@
-# Tvar API mosta a jadra (čo brána od jadra Nexusu čaká) – v5
+# Tvar API mosta a jadra (čo brána od jadra Nexusu čaká) – v6
 
 Tvar je odvodený zo spôsobu, akým brána (`brana_boti.py`) odpovede číta. Most (`most.py`) je jeho vzor a skúšobná
 implementácia. Kto napája jadro Nexusu (`UloziskoNexus`), musí zachovať polia označené **číta brána** a všetky pravidlá
@@ -54,12 +54,14 @@ Volá brána z riadiaceho socketu (príkaz `nexus-bot`). Stačí `X-Nexus-Most-T
 posiela len pri `revoke` a `renew`, pre každé pripojenie zvlášť.
 
 Odpoveď **povolené**: `{"allowed": true, "level": {"id", "name"}, "identity": {"id", "name"}, "visible_level_ids": [...]}`
-- `identity` pri `connect`, `revoke`, `renew`; pri `connect` jadro identitu založí (s vlastníckou úrovňou), ak ešte nie je;
+- `identity` pri `connect`, `revoke`, `renew`; pri `connect` musí identita už byť v zozname povolení tejto úrovne
+  (v6 ju jadro pri pripojení nezakladá);
 - `visible_level_ids` pri `list`: úrovne, ktorých pripojenia volajúci vidí; `level` môže byť `null`, keď `level` nebol daný.
 
 Odpoveď **zamietnuté**: `{"allowed": false, "code": "<kód>"}`. Kódy: `nepovolene-uid`, `neznama-uroven`,
 `nepovolena-uroven` (principal nesmie konať za úroveň), `cudzia-uroven` (pripojenie nezaložila táto úroveň ani jej
-podriadená), `identita-inej-urovne`, `neznama-identita`, `nezname-pripojenie`, `neznama-operacia`.
+podriadená), `identita-inej-urovne`, `neznama-identita` (identita nie je v zozname povolení), `nezname-pripojenie`,
+`neznama-operacia`, `nepovolena-operacia` (rola identity nemá `pripojenie.connect` alebo `pripojenie.renew`).
 
 **Fail-closed:** keď jadro neodpovie, odpovie inak ako `200 application/json` alebo v zlom tvare, brána nič nepovolí
 (kód `most-nedostupny`).
@@ -68,6 +70,28 @@ Pravidlá vzoru (`UloziskoSqlite`): principal smie konať za úrovne z tabuľky 
 úroveň a všetky podriadené; `revoke` a `renew` smie úroveň, ktorá pripojenie založila, alebo jej nadradená. Úrovne
 a principálov zapisuje `python most.py uroven --meno <L1> [--nadradena <L0>] [--projekty p1,p2] [--uid 1000,0]`,
 vypíše `python most.py urovne`.
+
+### Zoznam povolení (v6)
+
+Každá operácia identity platí len vtedy, keď ju výslovne povoľuje riadok **identita → id úrovne → rola → projekt**
+a rola tú operáciu obsahuje. Neznáma identita, rola alebo väzba znamená zamietnutie. Nič sa neodvodzuje z mena úrovne
+(ani `L0+`) ani z úrovne dôveryhodnosti D0–D4.
+
+| Operácia | Kde ju jadro vyžaduje |
+|---|---|
+| `pripojenie.connect`, `pripojenie.renew` | `POST /api/levels/authorize` (`connect`, `renew`); `revoke` rolu nevyžaduje, odvolať smie vždy úroveň podľa pravidiel vyššie |
+| `spravy.citat` | inbox, správa podľa id, vlákno, `GET /api/state` |
+| `spravy.pisat`, `spravy.potvrdit` | `POST /api/messages`, `POST /api/messages/{id}/ack` |
+| `ulohy.citat`, `ulohy.zalozit` | `GET /api/tasks`, `GET /api/tasks/{id}`, `POST /api/tasks` |
+| `ulohy.<akcia>` | `PATCH /api/tasks/{id}` pre akcie `accept`, `start`, `report`, `note`, `submit`, `return`, `approve`, `cancel` |
+
+Kontext bota sa pri každej požiadavke zúži na projekty, v ktorých má identita danú operáciu. Bez takého projektu
+jadro vráti `403 nepovolena_operacia` (dôvod `zoznam_povoleni`). Projekt mimo úrovne ostáva `404 nenajdene` ako doteraz.
+Odobratie väzby alebo roly platí od nasledujúcej požiadavky.
+
+Zápis (`UloziskoSqlite`): `python most.py rola --meno <rola> --operacie op1,op2`, `python most.py povolenie --identita <i>
+--uroven <L> --rola <r> --projekty p1[,p2] [--zdroj <z>]`, `python most.py odober-povolenie …`, `python most.py povolenia`,
+`python most.py nacitaj-povolenia <subor.json> [--suchy]` (najprv overí celý súbor, potom zapisuje).
 
 ### `POST /api/connections/revoke`
 Telo: `{"connection": "con_…", "revoked_generation": <n>}`. Odpoveď `{"ok": true}`.
@@ -148,6 +172,7 @@ akciu smie vlastník alebo zadávateľ, inak `403 cudzia_uloha`.
 | `zly_token` | 401 | chýba alebo nesedí `X-Nexus-Most-Token` |
 | `zla_identita`, `zle_pripojenie`, `neznama_uroven` | 403 | hlavičky bota nesedia s autoritou jadra |
 | `pripojenie_odvolane` | 403 | generácia pripojenia je odvolaná |
+| `nepovolena_operacia` | 403 | zoznam povolení identite túto operáciu v projekte nedáva (dôvod `zoznam_povoleni`) |
 | `nenajdene` | 404 | objekt mimo dosahu (dôvod v `audit_reason`: `neexistuje`, `mimo_urovne`, `nie_je_ucastnik`, `nie_je_prijemca`, `nejednoznacne`, `zly_tvar`, `cudzi_inbox`, `odpoved_na_cudziu_spravu`) |
 | `mimo_urovne` | 403 | zápis do projektu mimo úrovne |
 | `chyba_odosielatela` | 403 | `agentId` v tele nesedí s identitou |

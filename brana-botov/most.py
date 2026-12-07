@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-most - most REDIMO Nexus pre branu cloudovych botov (v5).
+most - most REDIMO Nexus pre branu cloudovych botov (v6).
 
 Mala HTTP sluzba (len 127.0.0.1), ktora navonok hovori presne tym tvarom API, ktory brana (brana_boti.py) vola. Tvar je
 opisany v TVAR-API.md. Je to vzor rozhrania jadra a skusobny most: autorita urovni a identit (POST /api/levels/authorize),
@@ -12,11 +12,20 @@ nesu navyse identitu a uroven (meno aj stabilne id), id a generaciu pripojenia. 
 ze pripojenie nie je odvolane (generacia vacsia ako odvolana) a obmedzi citanie aj zapis na projekty urovne. Objekt,
 ktory identita nesmie vidiet, vracia 404 s kodom nenajdene; skutocny dovod ide len do pola audit_reason (audit brany).
 
+Zoznam povoleni (v6): kazda operacia identity plati len vtedy, ked ju vyslovne povoluje riadok identita -> id urovne ->
+rola -> projekt a rola obsahuje tu operaciu. Neznama identita, rola alebo vazba = zamietnutie. Nic sa neodvodzuje
+z mena urovne (ani L0+) ani z urovne doveryhodnosti D0-D4. Odvolanie pripojenia ostava pravom urovne (bezpecnost).
+
 Ulozisko je vymenitelne rozhranie (trieda Ulozisko): UloziskoSqlite (plne funkcne, skusky a vzor), UloziskoNexus (kostra).
 
 Pomocne prikazy (subor sqlite z NEXUS_MOST_SQLITE):
   python most.py uroven --meno <L0> [--nadradena <meno>] [--projekty p1,p2] [--uid 1000,0]  -> zapise uroven, vypise jej id
   python most.py urovne                                                                    -> tabulka urovni a identit
+  python most.py rola --meno <rola> --operacie op1,op2                                     -> zapise rolu (len operacie z katalogu)
+  python most.py povolenie --identita <i> --uroven <L> --rola <r> --projekty p1 [--zdroj z] -> zapise vazbu identity
+  python most.py odober-povolenie --identita <i> --uroven <L> [--rola <r>] [--projekt <p>] -> zmaze vazby
+  python most.py povolenia                                                                 -> roly a vazby
+  python most.py nacitaj-povolenia <subor.json> [--suchy]                                  -> roly a vazby zo suboru
   python most.py vloz --od <kto> --pre <identita> --projekt <p> --vlakno <v> --text <t>    -> vypise id spravy
   python most.py stav-spravy <id>                                                          -> tri stavy a text odpovede
   python most.py                                                                           -> spusti sluzbu
@@ -42,6 +51,12 @@ OPERACIE = ("list", "connect", "revoke", "renew")
 # akcia nad ulohou -> novy stav (None = stav sa nemeni, len zaznam v historii)
 AKCIE = {"accept": "accepted", "start": "in-progress", "report": None, "note": None, "submit": "submitted-for-review",
          "return": "returned", "approve": "done", "cancel": "cancelled"}
+# katalog operacii zoznamu povoleni (rola smie obsahovat len tieto)
+OPERACIE_BOTA = ("spravy.citat", "spravy.pisat", "spravy.potvrdit", "ulohy.citat", "ulohy.zalozit") + tuple("ulohy." + a for a in AKCIE)
+OPERACIE_PRIPOJENIA = ("pripojenie.connect", "pripojenie.renew")
+KATALOG_OPERACII = OPERACIE_BOTA + OPERACIE_PRIPOJENIA
+ROLA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+PROJEKT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 
 def teraz():
@@ -59,6 +74,15 @@ class Odmietnute(Exception):
     def __init__(self, kod, text, http=400, dovod=""):
         super().__init__(text)
         self.kod, self.text, self.http, self.dovod = kod, text, http, dovod
+
+
+def obmedz(ja, operacia, projekt=None):
+    """Kontext bota zuzeny na projekty, kde zoznam povoleni dava identite operaciu. Ziadny taky projekt = 403
+    nepovolena_operacia. Projekt mimo urovne necha na ulozisko (navonok 404 nenajdene ako doteraz)."""
+    smie = {p for p, ops in (ja.get("operacie") or {}).items() if operacia in ops and p in ja["projekty"]}
+    if not smie or (isinstance(projekt, str) and projekt in ja["projekty"] and projekt not in smie):
+        raise Odmietnute("nepovolena_operacia", "operacia nie je v zozname povoleni", 403, "zoznam_povoleni")
+    return dict(ja, projekty=smie)
 
 
 def nenajdene(dovod):
@@ -138,6 +162,9 @@ class UloziskoSqlite(Ulozisko):
     CREATE TABLE IF NOT EXISTS principaly (uid INTEGER NOT NULL, uroven_id TEXT NOT NULL, PRIMARY KEY (uid, uroven_id));
     CREATE TABLE IF NOT EXISTS identity (id TEXT PRIMARY KEY, meno TEXT NOT NULL UNIQUE, uroven_id TEXT NOT NULL, zalozene TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS odvolania (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, ts TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS roly (meno TEXT PRIMARY KEY, operacie TEXT NOT NULL, zapisane TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS povolenia (identita_id TEXT NOT NULL, uroven_id TEXT NOT NULL, rola TEXT NOT NULL, projekt TEXT NOT NULL,
+        zdroj TEXT NOT NULL, zapisane TEXT NOT NULL, PRIMARY KEY (identita_id, uroven_id, rola, projekt));
     CREATE TABLE IF NOT EXISTS idempotencia (identita_id TEXT NOT NULL, kluc TEXT NOT NULL, druh TEXT NOT NULL, telo_hash TEXT NOT NULL,
         vysledok TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (identita_id, kluc));
     CREATE INDEX IF NOT EXISTS dorucenia_prijemca ON dorucenia (prijemca, potvrdene);
@@ -218,11 +245,95 @@ class UloziskoSqlite(Ulozisko):
                 vys.append(r["id"])
         return vys
 
+    # ---------- zoznam povoleni: identita -> uroven -> rola -> operacie ----------
+    def zapis_rolu(self, meno, operacie):
+        """Rola = vymenovany zoznam operacii z KATALOG_OPERACII; prazdna rola alebo neznama operacia = chyba."""
+        if not ROLA_RE.match(meno or ""):
+            raise ValueError("zle meno roly")
+        ops = sorted({str(o).strip() for o in operacie if str(o).strip()})
+        nezname = [o for o in ops if o not in KATALOG_OPERACII]
+        if nezname:
+            raise ValueError("nezname operacie: " + ",".join(nezname))
+        if not ops:
+            raise ValueError("rola bez operacii")
+        with self.zamok, closing(self._db()) as db, db:
+            db.execute("INSERT INTO roly (meno, operacie, zapisane) VALUES (?, ?, ?) ON CONFLICT(meno) DO UPDATE SET "
+                       "operacie = excluded.operacie, zapisane = excluded.zapisane", (meno, json.dumps(ops), teraz()))
+        return ops
+
+    def zapis_povolenie(self, identita, uroven_meno, rola, projekty, zdroj="cli"):
+        """Vazba identity na uroven a rolu pre vymenovane projekty urovne. Identita sa tu zalozi (s vlastnickou urovnou)
+        alebo uz musi patrit tejto urovni. Vrati stabilne id identity."""
+        if not IDENTITA_RE.match(identita or ""):
+            raise ValueError("zly tvar identity")
+        projekty = sorted({str(p).strip() for p in projekty if str(p).strip()})
+        if not projekty or not all(PROJEKT_RE.match(p) for p in projekty):
+            raise ValueError("chyba projekt alebo ma zly tvar")
+        with self.zamok, closing(self._db()) as db, db:
+            u = db.execute("SELECT * FROM urovne WHERE meno = ?", (uroven_meno or "",)).fetchone()
+            if not u:
+                raise ValueError("uroven neexistuje")
+            mimo = [p for p in projekty if p not in json.loads(u["projekty"])]
+            if mimo:
+                raise ValueError("projekt mimo urovne: " + ",".join(mimo))
+            if not db.execute("SELECT 1 FROM roly WHERE meno = ?", (rola or "",)).fetchone():
+                raise ValueError("rola neexistuje")
+            i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
+            if i and i["uroven_id"] != u["id"]:
+                raise ValueError("identita patri inej urovni")
+            if not i:
+                db.execute("INSERT INTO identity (id, meno, uroven_id, zalozene) VALUES (?, ?, ?, ?)",
+                           ("idt_" + secrets.token_hex(8), identita, u["id"], teraz()))
+                i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
+            for p in projekty:
+                db.execute("INSERT OR IGNORE INTO povolenia (identita_id, uroven_id, rola, projekt, zdroj, zapisane) VALUES (?, ?, ?, ?, ?, ?)",
+                           (i["id"], u["id"], rola, p, str(zdroj)[:120], teraz()))
+            return i["id"]
+
+    def odober_povolenie(self, identita, uroven_meno, rola=None, projekt=None):
+        with self.zamok, closing(self._db()) as db, db:
+            i = db.execute("SELECT i.id FROM identity i JOIN urovne u ON u.id = i.uroven_id WHERE i.meno = ? AND u.meno = ?",
+                           (identita or "", uroven_meno or "")).fetchone()
+            if not i:
+                return 0
+            sql, par = "DELETE FROM povolenia WHERE identita_id = ?", [i["id"]]
+            if rola:
+                sql, par = sql + " AND rola = ?", par + [rola]
+            if projekt:
+                sql, par = sql + " AND projekt = ?", par + [projekt]
+            return db.execute(sql, par).rowcount
+
+    def povolenia(self):
+        with self.zamok, closing(self._db()) as db:
+            return {"roly": {r["meno"]: json.loads(r["operacie"]) for r in db.execute("SELECT * FROM roly ORDER BY meno")},
+                    "povolenia": [dict(r) for r in db.execute(
+                        "SELECT i.meno AS identita, p.identita_id, u.meno AS uroven, p.uroven_id, p.rola, p.projekt, p.zdroj, p.zapisane "
+                        "FROM povolenia p JOIN identity i ON i.id = p.identita_id JOIN urovne u ON u.id = p.uroven_id "
+                        "ORDER BY i.meno, p.rola, p.projekt")]}
+
+    @staticmethod
+    def _operacie(db, identita_id, uroven_id, projekty_urovne):
+        """{projekt: {operacie}} z vyslovnych vazieb; rola musi existovat (JOIN), projekt musi byt stale v urovni."""
+        vys = {}
+        for r in db.execute("SELECT p.projekt, r.operacie FROM povolenia p JOIN roly r ON r.meno = p.rola "
+                            "WHERE p.identita_id = ? AND p.uroven_id = ?", (identita_id, uroven_id)):
+            if r["projekt"] in projekty_urovne:
+                vys.setdefault(r["projekt"], set()).update(o for o in json.loads(r["operacie"]) if o in KATALOG_OPERACII)
+        return vys
+
+    def _ma_operaciu(self, db, identita_id, uroven_id, operacia):
+        u = db.execute("SELECT projekty FROM urovne WHERE id = ?", (uroven_id,)).fetchone()
+        if not u:
+            return False
+        return any(operacia in ops for ops in self._operacie(db, identita_id, uroven_id, set(json.loads(u["projekty"]))).values())
+
     def autorizuj(self, principal, operacia, uroven, identita, pripojenie):
         """Pravidla vzoru: principal (uid zo SO_PEERCRED) smie konat len za urovne, ktore ma v tabulke principaly.
         list -> vidi pripojenia svojej urovne a jej podriadenych; connect -> identita je nova (zalozi sa s vlastnickou
         urovnou) alebo uz patri tejto urovni; revoke/renew -> pripojenie zalozila tato uroven alebo jej podriadena a
-        identita pripojenia sedi."""
+        identita pripojenia sedi.
+        v6: connect len pre identitu zo zoznamu povoleni tejto urovne s operaciou pripojenie.connect (neznama identita sa
+        uz nezaklada); renew len ak ma identita na svojej urovni pripojenie.renew; revoke ostava bez roly (bezpecnost)."""
         def nie(kod):
             return {"allowed": False, "code": kod}
         if not isinstance(principal, dict) or isinstance(principal.get("uid"), bool) or not isinstance(principal.get("uid"), int):
@@ -251,15 +362,17 @@ class UloziskoSqlite(Ulozisko):
                 if i and i["uroven_id"] != u["id"]:
                     return nie("identita-inej-urovne")
                 if not i:
-                    db.execute("INSERT INTO identity (id, meno, uroven_id, zalozene) VALUES (?, ?, ?, ?)",
-                               ("idt_" + secrets.token_hex(8), identita, u["id"], teraz()))
-                    i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
+                    return nie("neznama-identita")
+                if not self._ma_operaciu(db, i["id"], u["id"], "pripojenie.connect"):
+                    return nie("nepovolena-operacia")
                 return {"allowed": True, "level": lvl, "identity": {"id": i["id"], "name": i["meno"]}}
             c = pripojenie if isinstance(pripojenie, dict) else {}
             if not i or c.get("identity_id") != i["id"] or not PRIPOJENIE_RE.match(str(c.get("id") or "")):
                 return nie("nezname-pripojenie")
             if c.get("level_id") not in self._podriadene(db, u["id"]):
                 return nie("cudzia-uroven")
+            if operacia == "renew" and not self._ma_operaciu(db, i["id"], i["uroven_id"], "pripojenie.renew"):
+                return nie("nepovolena-operacia")
             return {"allowed": True, "level": lvl, "identity": {"id": i["id"], "name": i["meno"]}}
 
     def odvolaj_pripojenie(self, pripojenie, generacia):
@@ -287,7 +400,9 @@ class UloziskoSqlite(Ulozisko):
                 raise Odmietnute("pripojenie_odvolane", "pripojenie bolo odvolane", 403)
             db.execute("INSERT INTO ucastnici (id, lastSeen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen",
                        (identita, teraz()))
-            return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "projekty": set(json.loads(u["projekty"]))}
+            projekty = set(json.loads(u["projekty"]))
+            return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "projekty": projekty,
+                    "operacie": self._operacie(db, identita_id, uroven_id, projekty)}
 
     # ---------- spravy ----------
     @staticmethod
@@ -583,6 +698,13 @@ def aplikacia(ulozisko, token):
             return chyba(401, "zly_token", "chyba alebo zly token mosta")
         return None
 
+    def smie(ja, operacia, projekt=None):
+        """(kontext zuzeny na povolene projekty, None) alebo (None, 403 nepovolena_operacia)."""
+        try:
+            return obmedz(ja, operacia, projekt), None
+        except Odmietnute as e:
+            return None, odmietnute(e)
+
     def over(request):
         """Vrati (kontext ja, None) alebo (None, odpoved s chybou)."""
         zle = over_token(request)
@@ -664,6 +786,9 @@ def aplikacia(ulozisko, token):
             return zle
         if request.path_params["id"] != ja["identita"]:
             return chyba(404, "nenajdene", "nenajdene", "cudzi_inbox")
+        ja, zle = smie(ja, "spravy.citat")
+        if zle:
+            return zle
         vsetky = request.query_params.get("unread", "true").lower() != "true"
         try:
             ms, dalsi = ulozisko.neprecitane(ja, cislo(request, "limit", 20), request.query_params.get("after") or None, vsetky)
@@ -681,6 +806,9 @@ def aplikacia(ulozisko, token):
                 return chyba(400, "chyba_vlakno", "chyba parameter thread")
             if not projekt:
                 return chyba(400, "chyba_projekt", "chyba parameter project")
+            ja, zle = smie(ja, "spravy.citat", projekt)
+            if zle:
+                return zle
             try:
                 return JSONResponse({"messages": ulozisko.vlakno(ja, projekt, vlakno, cislo(request, "limit", 30))})
             except Odmietnute as e:
@@ -693,6 +821,9 @@ def aplikacia(ulozisko, token):
             return zle
         if d.get("agentId") != ja["identita"]:
             return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
+        ja, zle = smie(ja, "spravy.pisat", d.get("projectId"))
+        if zle:
+            return zle
         text, komu = d.get("text"), d.get("to")
         if not isinstance(text, str) or not text.strip():
             return chyba(400, "prazdny_text", "chyba text spravy")
@@ -711,6 +842,9 @@ def aplikacia(ulozisko, token):
         ja, zle = over(request)
         if zle:
             return zle
+        ja, zle = smie(ja, "spravy.citat")
+        if zle:
+            return zle
         try:
             return JSONResponse({"message": ulozisko.sprava(ja, request.path_params["id"])})
         except Odmietnute as e:
@@ -725,6 +859,9 @@ def aplikacia(ulozisko, token):
             return zle
         if d.get("agentId") not in (None, ja["identita"]):
             return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
+        ja, zle = smie(ja, "spravy.potvrdit")
+        if zle:
+            return zle
         try:
             ulozisko.potvrd(ja, request.path_params["id"])
         except Odmietnute as e:
@@ -735,6 +872,9 @@ def aplikacia(ulozisko, token):
         ja, zle = over(request)
         if zle:
             return zle
+        ja, zle = smie(ja, "spravy.citat")
+        if zle:
+            return zle
         return JSONResponse(ulozisko.stav(ja))
 
     async def ulohy(request):
@@ -742,6 +882,9 @@ def aplikacia(ulozisko, token):
         if zle:
             return zle
         if request.method == "GET":
+            ja, zle = smie(ja, "ulohy.citat", request.query_params.get("project") or None)
+            if zle:
+                return zle
             return JSONResponse({"tasks": ulozisko.ulohy(ja, request.query_params.get("owner") or None, request.query_params.get("project") or None,
                                                          cislo(request, "limit", 500))})
         k, zle = idem(request)
@@ -754,6 +897,9 @@ def aplikacia(ulozisko, token):
             return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
         if not isinstance(d.get("title"), str) or not d["title"].strip():
             return chyba(400, "chyba_nazov", "chyba nazov ulohy (title)")
+        ja, zle = smie(ja, "ulohy.zalozit", d.get("projectId"))
+        if zle:
+            return zle
         try:
             tid, opak = ulozisko.zapis_ulohu(ja, {"agentId": ja["identita"], "projectId": d.get("projectId"), "ownerAgentId": d.get("ownerAgentId") or ja["identita"],
                                                   "title": d["title"], "description": d.get("description") or ""}, k)
@@ -767,12 +913,15 @@ def aplikacia(ulozisko, token):
             return zle
         try:
             if request.method == "GET":
-                return JSONResponse({"task": ulozisko.uloha(ja, request.path_params["id"])})
+                return JSONResponse({"task": ulozisko.uloha(obmedz(ja, "ulohy.citat"), request.path_params["id"])})
             d, zle = await nacitaj(request)
             if zle:
                 return zle
             if d.get("agentId") != ja["identita"]:
                 return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
+            akcia = str(d.get("action") or "")
+            if akcia in AKCIE:
+                ja = obmedz(ja, "ulohy." + akcia)
             t = ulozisko.zmen_ulohu(ja, request.path_params["id"], str(d.get("action") or ""), str(d.get("note") or ""))
         except Odmietnute as e:
             return odmietnute(e)
@@ -803,6 +952,39 @@ def sluzba():
     uvicorn.run(aplikacia(ulozisko, token), host="127.0.0.1", port=PORT, log_level="warning", access_log=False)
 
 
+def nacitaj_povolenia(u, subor, suchy=False):
+    """JSON {"roly": {meno: [operacie]}, "povolenia": [{identita, uroven, rola, projekty, zdroj?}]}. Najprv sa overi cely
+    subor (katalog operacii, roly v subore alebo v ulozisku, existujuce urovne a ich projekty); az potom sa zapisuje."""
+    d = json.load(open(subor, encoding="utf-8"))
+    roly, vazby = d.get("roly") or {}, d.get("povolenia") or []
+    if not isinstance(roly, dict) or not isinstance(vazby, list):
+        raise ValueError("subor musi mat roly (objekt) a povolenia (zoznam)")
+    for meno, ops in roly.items():
+        if not ROLA_RE.match(meno) or not isinstance(ops, list) or not ops or any(o not in KATALOG_OPERACII for o in ops):
+            raise ValueError("zla rola: " + str(meno))
+    stav = u.urovne()
+    urovne = {x["meno"]: set(x["projekty"]) for x in stav["urovne"]}
+    zname_roly = set(roly) | set(u.povolenia()["roly"])
+    for v in vazby:
+        if not isinstance(v, dict) or not IDENTITA_RE.match(str(v.get("identita") or "")):
+            raise ValueError("zla vazba: " + json.dumps(v, ensure_ascii=False)[:120])
+        if v.get("uroven") not in urovne:
+            raise ValueError("uroven neexistuje: " + str(v.get("uroven")))
+        if v.get("rola") not in zname_roly:
+            raise ValueError("rola neexistuje: " + str(v.get("rola")))
+        if not v.get("projekty") or not set(v["projekty"]) <= urovne[v["uroven"]]:
+            raise ValueError("projekt mimo urovne: " + str(v.get("identita")))
+    if suchy:
+        print("subor je v poriadku: %d rol, %d vazieb (nic nezapisane)" % (len(roly), len(vazby)))
+        return 0
+    for meno, ops in roly.items():
+        u.zapis_rolu(meno, ops)
+    for v in vazby:
+        u.zapis_povolenie(v["identita"], v["uroven"], v["rola"], v["projekty"], v.get("zdroj") or os.path.basename(subor))
+    print("zapisane: %d rol, %d vazieb" % (len(roly), len(vazby)))
+    return 0
+
+
 def hlavna(argv=None):
     p = argparse.ArgumentParser(description="Most REDIMO Nexus pre branu cloudovych botov.")
     sub = p.add_subparsers(dest="prikaz")
@@ -821,6 +1003,24 @@ def hlavna(argv=None):
     r.add_argument("--projekty", default="", help="zoznam projektov oddeleny ciarkou")
     r.add_argument("--uid", default="", help="uid principalov, ktori smu konat za uroven (ciarkou)")
     sub.add_parser("urovne", help="vypise urovne a identity")
+    ro = sub.add_parser("rola", help="zapise rolu: vymenovane operacie z katalogu")
+    ro.add_argument("--meno", required=True)
+    ro.add_argument("--operacie", required=True, help="ciarkou; katalog: " + ",".join(KATALOG_OPERACII))
+    po = sub.add_parser("povolenie", help="zapise vazbu identita -> uroven -> rola -> projekty")
+    po.add_argument("--identita", required=True)
+    po.add_argument("--uroven", required=True)
+    po.add_argument("--rola", required=True)
+    po.add_argument("--projekty", required=True)
+    po.add_argument("--zdroj", default="cli")
+    od = sub.add_parser("odober-povolenie", help="zmaze vazby identity (vsetky alebo podla roly a projektu)")
+    od.add_argument("--identita", required=True)
+    od.add_argument("--uroven", required=True)
+    od.add_argument("--rola", default="")
+    od.add_argument("--projekt", default="")
+    sub.add_parser("povolenia", help="vypise roly a vazby")
+    na = sub.add_parser("nacitaj-povolenia", help="nacita roly a vazby z JSON (roly, povolenia); --suchy len overi")
+    na.add_argument("subor")
+    na.add_argument("--suchy", action="store_true")
     a = p.parse_args(argv)
     if a.prikaz in (None, "sluzba"):
         return sluzba()
@@ -843,6 +1043,24 @@ def hlavna(argv=None):
         return 0
     if a.prikaz == "urovne":
         print(json.dumps(u.urovne(), ensure_ascii=False, indent=1))
+        return 0
+    try:
+        if a.prikaz == "rola":
+            print(",".join(u.zapis_rolu(a.meno, a.operacie.split(","))))
+            return 0
+        if a.prikaz == "povolenie":
+            print(u.zapis_povolenie(a.identita, a.uroven, a.rola, a.projekty.split(","), a.zdroj))
+            return 0
+        if a.prikaz == "odober-povolenie":
+            print(u.odober_povolenie(a.identita, a.uroven, a.rola or None, a.projekt or None))
+            return 0
+        if a.prikaz == "nacitaj-povolenia":
+            return nacitaj_povolenia(u, a.subor, a.suchy)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    if a.prikaz == "povolenia":
+        print(json.dumps(u.povolenia(), ensure_ascii=False, indent=1))
         return 0
     st = u.stav_spravy(a.id)
     if not st:

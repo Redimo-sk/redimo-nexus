@@ -104,6 +104,11 @@ def socket_raw(sock, poziadavka):
     return json.loads(b.decode())
 
 
+KATALOG = ("spravy.citat", "spravy.pisat", "spravy.potvrdit", "ulohy.citat", "ulohy.zalozit", "ulohy.accept", "ulohy.start",
+           "ulohy.report", "ulohy.note", "ulohy.submit", "ulohy.return", "ulohy.approve", "ulohy.cancel", "pripojenie.connect",
+           "pripojenie.renew")
+
+
 def most_cli(env, *args):
     r = subprocess.run([PY, os.path.join(BALIK, "most.py"), *args], capture_output=True, text=True, timeout=30, env=env, cwd=BALIK)
     return r.returncode, r.stdout.strip(), r.stderr.strip()
@@ -333,6 +338,14 @@ def skusky(tmp):
     rc, out, err = most_cli(env_most, "urovne")
     tab = {u["meno"]: u for u in json.loads(out)["urovne"]} if rc == 0 else {}
     LID = {m: tab.get(m, {}).get("id") for m in ("L0", "L1", "L2", "LX", "LY")}
+    # v6: bez vyslovneho povolenia sa nikto nepripoji; skusobne identity dostanu plnu rolu na svojej urovni
+    rp_ = [most_cli(env_most, "rola", "--meno", "skuska-plna", "--operacie", ",".join(KATALOG))]
+    rp_ += [most_cli(env_most, "povolenie", "--identita", i, "--uroven", "L1", "--rola", "skuska-plna", "--projekty",
+                     "skusobny-projekt,prazdny-projekt") for i in ("bot-skuska-1", "bot-skuska-2", "bot-skuska-4", "bot-skuska-5",
+                                                               "bot-skuska-9", "bot-skuska-kniznica", "bot-skuska-p", "bot-skuska-r",
+                                                               "bot-skuska-verejny")]
+    rp_ += [most_cli(env_most, "povolenie", "--identita", "bot-skuska-3", "--uroven", "L2", "--rola", "skuska-plna", "--projekty", "projekt-l2")]
+    bod("0e", "most.py rola/povolenie: plna rola a vazby skusobnych identit zapisane", [x[0] for x in rp_] == [0] * len(rp_), rp_)
     bod("0d", "most.py uroven/urovne: stabilne id lvl_<hex>, nadradena podla id, projekty, uid principalov",
         [v[0] for v in vys] == [0] * 5 and all(re.fullmatch(r"lvl_[0-9a-f]{16}", x or "") for x in LID.values())
         and tab["L1"]["nadradena"] == LID["L0"] and tab["L2"]["projekty"] == ["projekt-l2"] and tab["LY"]["uid"] == [99999], out + err)
