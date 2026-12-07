@@ -1,0 +1,9 @@
+{
+  "connection_id": "00000000-0000-4000-8000-000000000000",
+  "bridge_command": ["/usr/bin/python3", "-B", "/opt/redimo-nexus/tools/pending-migrations/addressed_message_bridge.py", "--socket", "/run/mysqld/mysqld.sock"],
+  "bridge_env": {"PYTHONPATH": "/opt/redimo-nexus/foundation"},
+  "register_command": ["/opt/redimo-nexus/bin/nexus-bridge-register"],
+  "state_dir": "/var/lib/redimo-nexus/most/claude",
+  "poll_seconds": 5,
+  "timeout_seconds": 30
+}
