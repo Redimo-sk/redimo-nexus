@@ -29,7 +29,7 @@ def sql(query, user="root", success=True, expected_error=None):
     return result.stdout.strip()
 
 
-def setup(user):
+def setup(user, *, canonical=False):
     sid, cid = str(uuid.uuid4()), str(uuid.uuid4())
     sql(f"""
     CREATE USER {user}@localhost IDENTIFIED VIA unix_socket;
@@ -58,12 +58,15 @@ def setup(user):
     SET @project=LAST_INSERT_ID();
     INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
       VALUES(@project,@a,'developer','fixture','fixture');
-    INSERT INTO owner_thread(thread_key,owner_id,project_id,title) VALUES('{user}',@o,@project,'test');
+    INSERT INTO owner_thread(thread_key,owner_id,project_id,title) VALUES('{user}',@o,{'NULL' if canonical else '@project'},'test');
     SET @th=LAST_INSERT_ID();
+    {"CALL owner_canonical_project_thread_bind(@th,@project,'grok');" if canonical else ""}
     INSERT INTO task_agent_scope VALUES(@a,@th);
     INSERT INTO task_agent_binding(login_name,agent_id,valid_from) VALUES('{user}',@a,task_now());
-    INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until)
-      SELECT '{sid}','{user}',@a,connection_id,generation,@project,@th,task_now()+INTERVAL 1 HOUR FROM readiness_connection WHERE connection_id='{cid}';
+    INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,canonical_generation,canonical_scope_epoch)
+      SELECT '{sid}','{user}',@a,c.connection_id,c.generation,@project,@th,task_now()+INTERVAL 1 HOUR,v.generation,v.scope_epoch
+      FROM readiness_connection c LEFT JOIN owner_canonical_project_thread v ON v.thread_id=@th AND v.project_id=@project AND v.owner_id=@o
+      WHERE c.connection_id='{cid}';
     """)
     return user, sid, cid
 
@@ -160,7 +163,9 @@ def client(route, *, enroll):
             p.wait(timeout=8)
 
 
-a, b = setup("daemon"), setup("bin")
+assert sql("SELECT sha256 FROM schema_migration WHERE unit_id='0061' AND file_name='canonical-project-thread.sql'") == "3754341a6a40e301f84613b27ff509db996ddf6e1875ae9036b1e53bd65fa63e"
+a, b = setup("daemon"), setup("bin", canonical=True)
+assert sql("SELECT COUNT(*) FROM owner_canonical_project_thread live JOIN owner_thread th ON th.id=live.thread_id WHERE th.project_id IS NULL AND th.thread_key='bin'") == "1"
 a1, a2, never = [message(a,x) for x in ("lower id approved later","first delivery","unapproved")]
 b1 = message(b,"other project")
 permit(a,a2)
@@ -240,20 +245,40 @@ with client(a,enroll=True) as ca, client(b,enroll=True) as cb:
     ca("bridge_read",initial,"bridge_unavailable")
     ca("bridge_reply",{**key,"text":"answer"},"bridge_unavailable")
     assert cb("bridge_read",initial)["message"]["message_id"] == b1
-    # Same connection and same local login, new session. Old process must lose read and write.
+    bkey = {"session_id":b[1],"message_id":b1}
+    assert cb("bridge_ack",bkey)["state"] == "received"
+    assert cb("bridge_reply",{**bkey,"text":"original scope answer"})["state"] == "answered"
+    # An authorization scoped to a permanent generation cannot follow its replacement.
+    oldgen, epoch = sql("SELECT generation,scope_epoch FROM owner_canonical_project_thread").split()
+    sql(f"CALL owner_canonical_project_thread_rotate({int(oldgen)},NULL)")
+    newgen, newepoch = sql("SELECT generation,scope_epoch FROM owner_canonical_project_thread").split()
+    assert oldgen != newgen and epoch != newepoch
+    cb("bridge_read",initial,"bridge_unavailable")
+    cb("bridge_ack",bkey,"bridge_unavailable")
+    cb("bridge_reply",{**bkey,"text":"original scope answer"},"bridge_unavailable")
+    sql(f"UPDATE bridge_work_session SET canonical_generation={int(newgen)},canonical_scope_epoch='{newepoch}' WHERE session_id='{b[1]}'",
+        success=False,expected_error="bridge_session_immutable")
+    # Same connection and same local login, new independently registered session. Old approvals stay closed.
     replacement = str(uuid.uuid4())
     sql(f"""START TRANSACTION; UPDATE bridge_work_session SET ended_at=task_now() WHERE session_id='{b[1]}';
-      INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until)
-      SELECT '{replacement}',login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until
+      INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,canonical_generation,canonical_scope_epoch)
+      SELECT '{replacement}',login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,{int(newgen)},'{newepoch}'
       FROM bridge_work_session WHERE session_id='{b[1]}'; COMMIT""")
     cb("bridge_read",initial,"bridge_unavailable")
     cb("bridge_ack",{"session_id":b[1],"message_id":b1},"bridge_unavailable")
     with client((b[0],replacement,b[2]),enroll=True) as fresh:
         assert fresh("bridge_read",initial)["message"] is None
         fresh("bridge_ack",{"session_id":replacement,"message_id":b1},"bridge_unavailable")
+        authorized = (b[0],replacement,b[2])
+        new_mid = message(authorized,"new authorized scope")
+        permit(authorized,new_mid)
+        assert fresh("bridge_read",initial)["message"] == {"message_id":new_mid,"text":"new authorized scope"}
+        nk = {"session_id":replacement,"message_id":new_mid}
+        assert fresh("bridge_ack",nk)["state"] == "received"
+        assert fresh("bridge_reply",{**nk,"text":"new answer"})["state"] == "answered"
         # A revoked worker cannot borrow the replacement's public UUID or physical metadata.
         sql(f"CALL bridge_read('{replacement}','{b[2]}',0)",b[0],False,"bridge_unavailable")
         sql(f"DELETE FROM bridge_live_peer WHERE session_id='{replacement}'")
         fresh("bridge_read",initial,"bridge_unavailable")
-assert sql("SELECT COUNT(*) FROM bridge_manual_delivery WHERE acknowledged_at IS NOT NULL AND answered_at IS NOT NULL")=="1"
-print("PASS: real MariaDB + MCP stdio, two projects and OS principals, ordered late approval, stable retries, rotation and denial.")
+assert sql("SELECT COUNT(*) FROM bridge_manual_delivery WHERE acknowledged_at IS NOT NULL AND answered_at IS NOT NULL")=="3"
+print("PASS: real MariaDB + MCP stdio, released 0061, ordinary and canonical threads, three manual operations, two Unix principals, rotation and independent reauthorization.")
