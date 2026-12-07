@@ -931,7 +931,19 @@ function bindComposerVoice(form,text,mic,feedback,send){
     stop=()=>engine.stop();cancel=()=>engine.abort();
     engine.start();state('listening');feedback.textContent='Počúvam…';
   }
-  async function serverDictation(service){
+  // After each start the server first proves that it can load the model (about half a minute on a small
+  // machine). The owner does not wait for that proof: the recording starts at the first press and the
+  // transcript is asked for as soon as the model is ready.
+  async function whenReady(service){
+    const until=Date.now()+90000;
+    while(service.available!==true){
+      if(service.state!=='checking' || Date.now()>until)throw new Error('Dictation not ready');
+      await new Promise(resolve=>setTimeout(resolve,2000));
+      if(!alive || !form.isConnected)throw new Error('Composer closed');
+      service=await request('/transcribe/status');
+    }
+  }
+  async function serverDictation(service,warming=false){
     const seconds=Math.min(30,service.max_seconds);
     const stream=await navigator.mediaDevices.getUserMedia({audio:true});
     const release=()=>stream.getTracks().forEach(track=>track.stop());
@@ -946,15 +958,27 @@ function bindComposerVoice(form,text,mic,feedback,send){
       recorder.onstop=async()=>{
         release();clearTimeout(timer);if(discarded || !alive || !form.isConnected)return;
         state('transcribing');feedback.textContent='Prepisujem…';
+        // The transcript runs on the server's processor. Say so once it takes longer, and never wait without an end.
+        const abort=new AbortController();
+        const slow=setTimeout(()=>{
+          if(alive && form.isConnected && active==='transcribing')feedback.textContent='Prepisujem… Prepis beží na serveri a môže trvať až minútu.';
+        },5000);
+        const limit=setTimeout(()=>abort.abort(),150000);
+        cancel=()=>abort.abort();
         try{
           const wav=await dictationWav(new Blob(chunks,{type:recorder.mimeType}),seconds);
           if(!alive || !form.isConnected)return;
           if(wav.size>service.max_bytes)throw new Error('Audio limit');
-          const response=await fetch('/transcribe',{method:'POST',headers:{'X-Nexus-Key':token,'Content-Type':'audio/wav'},body:wav});
+          if(warming)await whenReady(service);
+          if(abort.signal.aborted)throw new DOMException('Too slow','AbortError');
+          const response=await fetch('/transcribe',{method:'POST',headers:{'X-Nexus-Key':token,'Content-Type':'audio/wav'},body:wav,signal:abort.signal});
+          if(response.status===429){finish('Prepis práve spracúva inú nahrávku. Skús to o chvíľu.');return;}
           if(!response.ok)throw new Error('Transcription failed');
           const result=await response.json();
           insert(result.text);finish(result.text.trim()?'':'Nepodarilo sa rozpoznať reč.');
-        }catch{finish('Prepis sa nepodaril. Skús to znova.');}
+        }catch(e){
+          finish(e?.name==='AbortError'?'Prepis trval príliš dlho. Skús kratšiu nahrávku.':'Prepis sa nepodaril. Skús to znova.');
+        }finally{clearTimeout(slow);clearTimeout(limit);}
       };
       recorder.start();state('listening');feedback.textContent='Počúvam…';timer=setTimeout(stop,seconds*1000);
     }catch(e){release();throw e;}
@@ -985,7 +1009,10 @@ function bindComposerVoice(form,text,mic,feedback,send){
         }catch{why='unreachable';}
       }
       if(!alive)return;
-      if(local){await serverDictation(local);return;}
+      const warming=!local && service?.state==='checking' && service.preparation==='installed' &&
+        service.language===lang.split('-')[0] && service.format==='wav-pcm16-mono-16000' &&
+        service.max_seconds>0 && service.max_bytes>44;
+      if(local || warming){await serverDictation(service,warming);return;}
       if(service?.preparation && service.language===lang.split('-')[0]){showPreparation(service,round,true);return;}
       if(availability==='downloadable' && Recognition.install){
         finish();
@@ -1005,7 +1032,11 @@ function bindComposerVoice(form,text,mic,feedback,send){
       }else{
         finish('Lokálne diktovanie pre tento jazyk nie je dostupné.');
       }
-    }catch(e){finish(e.name==='NotAllowedError'?'Prístup k mikrofónu nebol povolený.':'Diktovanie sa nepodarilo. Skontroluj mikrofón.');}
+    }catch(e){
+      finish(e.name==='NotAllowedError'?'Prístup k mikrofónu nebol povolený. Povoľ ho pre túto stránku v nastaveniach prehliadača a stlač mikrofón znova.':
+        e.name==='NotFoundError'?'Mikrofón sa nenašiel. Pripoj ho a stlač mikrofón znova.':
+        'Diktovanie sa nepodarilo. Skontroluj mikrofón.');
+    }
   };
   return {busy:()=>!!active};
 }
