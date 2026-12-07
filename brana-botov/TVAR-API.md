@@ -99,7 +99,9 @@ Odobratie väzby alebo roly platí od nasledujúcej požiadavky.
 Zápis (`UloziskoSqlite`): `python most.py rola --meno <rola> --operacie op1,op2`, `python most.py povolenie --identita <i>
 --uroven <L> --rola <r> --projekty p1[,p2] [--zdroj <z>] --zname-identity <agent_key,…|@subor>`, `python most.py odober-povolenie …`,
 `python most.py povolenia`, `python most.py nacitaj-povolenia <subor.json> --zname-identity <agent_key,…|@subor> [--suchy]`
-(najprv overí celý súbor, potom zapisuje).
+(najprv overí celý súbor, potom zapisuje). Suchý beh overí tie isté podmienky ako zápis, vrátane toho, že existujúca
+identita patrí tej istej úrovni a že súbor neviaže jednu identitu na dve úrovne. Zápis celého súboru (roly aj väzby)
+je jedna transakcia: chyba v ktoromkoľvek riadku nezmení nič, ani rolu zo súboru (R7 k3, nález 2).
 
 `--zname-identity` je povinný zoznam `agent_key` z `owner_manager_identity` jadra (čiarkou alebo `@subor`, jeden na riadok),
 ktorý Nasadzovanie prečíta naživo pri zápise. Identita mimo neho sa zamietne aj pri `--suchy` a nezaloží sa; bez zoznamu sa
@@ -107,6 +109,8 @@ nenačíta nič. Suchý beh vypíše pri každej identite, či už existuje, ale
 
 Overenie hlavičiek bota (`over_kontext`) je čisté čítanie. `lastSeen` účastníka (a jeho registráciu ako adresáta) zapisuje
 osobitne `zaznamenaj_ucastnika`, ktoré handler volá až po úspešnom overení; odmietnutá požiadavka nič nezapíše.
+Aj tento zápis beží v transakcii s opätovným overením registra odvolaní, takže odvolané pripojenie nezapíše `lastSeen`
+(R7 k3, nález 1).
 
 #### Vydané pravidlá politiky (architekt 7. 12. 2026 23:52 SEČ)
 
@@ -228,7 +232,8 @@ akciu smie vlastník alebo zadávateľ, inak `403 cudzia_uloha`.
 
 Poradie kontrol pri zápise: idempotencia, úroveň (`mimo_urovne`), existencia projektu, adresáti, väzba odpovede.
 
-**Zápis je jedna transakcia (v6, N1 a N5).** Každý zápis bota (správa, potvrdenie, úloha, akcia nad úlohou) začne
+**Zápis je jedna transakcia (v6, N1 a N5).** Každý zápis bota (správa, potvrdenie, úloha, akcia nad úlohou, aj
+zápis `prevzate` pri čítaní schránky a zápis `lastSeen` podľa R7 k3) začne
 zapisovaciu transakciu (`BEGIN IMMEDIATE` vo vzore) **pred** čítaním idempotencie a autorizačných podmienok
 a drží ju až po uloženie výsledku. V tej istej transakcii znova overí register odvolaní pre id a generáciu
 pripojenia z hlavičiek; odvolanie potvrdené po overení hlavičiek, ale pred zápisom, zápis zastaví

@@ -121,8 +121,8 @@ class Ulozisko:
         Ciste citanie: nic nezapisuje (lastSeen zapisuje zaznamenaj_ucastnika)."""
         raise NotImplementedError
 
-    def zaznamenaj_ucastnika(self, identita):
-        """Zapis lastSeen ucastnika; vola ho handler az po uspesnom over_kontext."""
+    def zaznamenaj_ucastnika(self, ja):
+        """Zapis lastSeen ucastnika; vola ho handler az po uspesnom over_kontext, v transakcii s overenim odvolania."""
         raise NotImplementedError
 
     def neprecitane(self, ja, limit=20, po=None, vsetky=False):
@@ -281,38 +281,55 @@ class UloziskoSqlite(Ulozisko):
         if not ops:
             raise ValueError("rola bez operacii")
         with self.zamok, closing(self._db()) as db, db:
-            db.execute("INSERT INTO roly (meno, operacie, zapisane) VALUES (?, ?, ?) ON CONFLICT(meno) DO UPDATE SET "
-                       "operacie = excluded.operacie, zapisane = excluded.zapisane", (meno, json.dumps(ops), teraz()))
+            self._uloz_rolu(db, meno, ops)
         return ops
+
+    @staticmethod
+    def _uloz_rolu(db, meno, ops):
+        db.execute("INSERT INTO roly (meno, operacie, zapisane) VALUES (?, ?, ?) ON CONFLICT(meno) DO UPDATE SET "
+                   "operacie = excluded.operacie, zapisane = excluded.zapisane", (meno, json.dumps(ops), teraz()))
 
     def zapis_povolenie(self, identita, uroven_meno, rola, projekty, zdroj="cli"):
         """Vazba identity na uroven a rolu pre vymenovane projekty urovne. Identita sa tu zalozi (s vlastnickou urovnou)
         alebo uz musi patrit tejto urovni. Vrati stabilne id identity."""
+        with self.zamok, closing(self._db()) as db, db:
+            return self._uloz_povolenie(db, identita, uroven_meno, rola, projekty, zdroj)
+
+    def nacitaj_povolenia_naraz(self, roly, vazby, zdroj):
+        """R7 k3: cely import (roly aj vazby) v jednej transakcii BEGIN IMMEDIATE. Chyba v ktoromkolvek riadku vrati
+        vsetko spat: ziadna rola ani vazba zo suboru neostane ucinna."""
+        with self.zamok, closing(self._db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for meno, ops in roly.items():
+                self._uloz_rolu(db, meno, sorted({str(o).strip() for o in ops if str(o).strip()}))
+            for v in vazby:
+                self._uloz_povolenie(db, v["identita"], v["uroven"], v["rola"], v["projekty"], v.get("zdroj") or zdroj)
+
+    def _uloz_povolenie(self, db, identita, uroven_meno, rola, projekty, zdroj):
         if not IDENTITA_RE.match(identita or ""):
             raise ValueError("zly tvar identity")
         projekty = sorted({str(p).strip() for p in projekty if str(p).strip()})
         if not projekty or not all(PROJEKT_RE.match(p) for p in projekty):
             raise ValueError("chyba projekt alebo ma zly tvar")
-        with self.zamok, closing(self._db()) as db, db:
-            u = db.execute("SELECT * FROM urovne WHERE meno = ?", (uroven_meno or "",)).fetchone()
-            if not u:
-                raise ValueError("uroven neexistuje")
-            mimo = [p for p in projekty if p not in json.loads(u["projekty"])]
-            if mimo:
-                raise ValueError("projekt mimo urovne: " + ",".join(mimo))
-            if not db.execute("SELECT 1 FROM roly WHERE meno = ?", (rola or "",)).fetchone():
-                raise ValueError("rola neexistuje")
+        u = db.execute("SELECT * FROM urovne WHERE meno = ?", (uroven_meno or "",)).fetchone()
+        if not u:
+            raise ValueError("uroven neexistuje")
+        mimo = [p for p in projekty if p not in json.loads(u["projekty"])]
+        if mimo:
+            raise ValueError("projekt mimo urovne: " + ",".join(mimo))
+        if not db.execute("SELECT 1 FROM roly WHERE meno = ?", (rola or "",)).fetchone():
+            raise ValueError("rola neexistuje")
+        i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
+        if i and i["uroven_id"] != u["id"]:
+            raise ValueError("identita patri inej urovni")
+        if not i:
+            db.execute("INSERT INTO identity (id, meno, uroven_id, zalozene) VALUES (?, ?, ?, ?)",
+                       ("idt_" + secrets.token_hex(8), identita, u["id"], teraz()))
             i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
-            if i and i["uroven_id"] != u["id"]:
-                raise ValueError("identita patri inej urovni")
-            if not i:
-                db.execute("INSERT INTO identity (id, meno, uroven_id, zalozene) VALUES (?, ?, ?, ?)",
-                           ("idt_" + secrets.token_hex(8), identita, u["id"], teraz()))
-                i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
-            for p in projekty:
-                db.execute("INSERT OR IGNORE INTO povolenia (identita_id, uroven_id, rola, projekt, zdroj, zapisane) VALUES (?, ?, ?, ?, ?, ?)",
-                           (i["id"], u["id"], rola, p, str(zdroj)[:120], teraz()))
-            return i["id"]
+        for p in projekty:
+            db.execute("INSERT OR IGNORE INTO povolenia (identita_id, uroven_id, rola, projekt, zdroj, zapisane) VALUES (?, ?, ?, ?, ?, ?)",
+                       (i["id"], u["id"], rola, p, str(zdroj)[:120], teraz()))
+        return i["id"]
 
     def odober_povolenie(self, identita, uroven_meno, rola=None, projekt=None):
         with self.zamok, closing(self._db()) as db, db:
@@ -430,12 +447,14 @@ class UloziskoSqlite(Ulozisko):
                     "operacie": self._operacie(db, identita_id, uroven_id, projekty), "pripojenie": pripojenie,
                     "generacia": int(generacia), "operacia": operacia}
 
-    def zaznamenaj_ucastnika(self, identita):
+    def zaznamenaj_ucastnika(self, ja):
         """Osobitny zapis lastSeen (a registracia ucastnika ako adresata) po uspesnom overeni kontextu. over_kontext je
-        tym cisto citacie (podmienka 8 architekta k zoznamu povoleni, 7. 12. 2026)."""
+        tym cisto citacie (podmienka 8 architekta k zoznamu povoleni, 7. 12. 2026). R7 k3: zapis bezi v transakcii
+        BEGIN IMMEDIATE s opatovnym overenim odvolania (_zapis_zacni); odvolane pripojenie nezapise nic."""
         with self.zamok, closing(self._db()) as db, db:
+            self._zapis_zacni(db, ja)
             db.execute("INSERT INTO ucastnici (id, lastSeen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen",
-                       (identita, teraz()))
+                       (ja["identita"], teraz()))
 
     @staticmethod
     def _audit_zapisu(db, ja, udalost, objekt, opakovane):
@@ -485,7 +504,9 @@ class UloziskoSqlite(Ulozisko):
         return c, i
 
     def neprecitane(self, ja, limit=20, po=None, vsetky=False):
-        """Nepotvrdene spravy pre identitu v projektoch urovne (najstarsie prve), stranka po kurzore. Vydanim sa zapise 'prevzate'."""
+        """Nepotvrdene spravy pre identitu v projektoch urovne (najstarsie prve), stranka po kurzore. Vydanim sa zapise 'prevzate'.
+        R7 k3: vydanie aj zapis 'prevzate' bezia v transakcii BEGIN IMMEDIATE s opatovnym overenim odvolania (_zapis_zacni);
+        po potvrdenom odvolani sa nevyda nic a nevznikne nove prevzatie ani v subehu."""
         sql_in, par_in = self._in(ja["projekty"])
         q = ("SELECT s.* FROM spravy s JOIN dorucenia d ON d.sprava_id = s.id WHERE d.prijemca = ?" + ("" if vsetky else " AND d.potvrdene IS NULL")
              + " AND s.projectId " + sql_in)
@@ -495,6 +516,7 @@ class UloziskoSqlite(Ulozisko):
             q, par = q + " AND (s.createdAt > ? OR (s.createdAt = ? AND s.id > ?))", par + [c, c, i]
         limit = max(1, min(100, int(limit)))
         with self.zamok, closing(self._db()) as db, db:
+            self._zapis_zacni(db, ja)
             ms = [self._sprava(r) for r in db.execute(q + " ORDER BY s.createdAt, s.id LIMIT ?", par + [limit + 1])]
             viac = len(ms) > limit
             ms = ms[:limit]
@@ -811,7 +833,10 @@ def aplikacia(ulozisko, token):
                                        h.get("x-nexus-operacia", "-"))
         except Odmietnute as e:
             return None, odmietnute(e)
-        ulozisko.zaznamenaj_ucastnika(ja["identita"])   # zapis az po uspesnom overeni; overenie samo je citanie
+        try:
+            ulozisko.zaznamenaj_ucastnika(ja)   # zapis az po uspesnom overeni, v transakcii s overenim odvolania (R7 k3)
+        except Odmietnute as e:
+            return None, odmietnute(e)
         return ja, None
 
     async def telo(request):
@@ -1083,6 +1108,9 @@ def nacitaj_povolenia(u, subor, suchy=False, zname=None):
             raise ValueError("zla rola: " + str(meno))
     stav = u.urovne()
     urovne = {x["meno"]: set(x["projekty"]) for x in stav["urovne"]}
+    id_urovne = {x["meno"]: x["id"] for x in stav["urovne"]}
+    existuju = {i["meno"]: i["uroven_id"] for i in stav["identity"]}
+    v_subore = {}
     zname_roly = set(roly) | set(u.povolenia()["roly"])
     for v in vazby:
         if not isinstance(v, dict) or not IDENTITA_RE.match(str(v.get("identita") or "")):
@@ -1091,23 +1119,23 @@ def nacitaj_povolenia(u, subor, suchy=False, zname=None):
             raise ValueError("neznama identita (nie je agent_key v owner_manager_identity jadra), nic nezapisane: " + v["identita"])
         if v.get("uroven") not in urovne:
             raise ValueError("uroven neexistuje: " + str(v.get("uroven")))
+        # R7 k3: ta ista podmienka ako zapis (_uloz_povolenie): existujuca identita musi patrit tej istej urovni a subor
+        # nesmie tu istu identitu viazat na dve urovne
+        ciel = id_urovne[v["uroven"]]
+        if existuju.get(v["identita"], ciel) != ciel or v_subore.setdefault(v["identita"], ciel) != ciel:
+            raise ValueError("identita patri inej urovni, nic nezapisane: " + v["identita"])
         if v.get("rola") not in zname_roly:
             raise ValueError("rola neexistuje: " + str(v.get("rola")))
         if not v.get("projekty") or not set(v["projekty"]) <= urovne[v["uroven"]]:
             raise ValueError("projekt mimo urovne: " + str(v.get("identita")))
     if suchy:
-        with u.zamok, closing(u._db()) as db:
-            existuju = {r["meno"] for r in db.execute("SELECT meno FROM identity")}
         for v in vazby:
             print("identita %s: %s (uroven %s, rola %s, projekty %s)" % (
                 v["identita"], "existuje" if v["identita"] in existuju else "zalozi sa (je v agent_key jadra)",
                 v["uroven"], v["rola"], ",".join(v["projekty"])))
         print("subor je v poriadku: %d rol, %d vazieb (nic nezapisane)" % (len(roly), len(vazby)))
         return 0
-    for meno, ops in roly.items():
-        u.zapis_rolu(meno, ops)
-    for v in vazby:
-        u.zapis_povolenie(v["identita"], v["uroven"], v["rola"], v["projekty"], v.get("zdroj") or os.path.basename(subor))
+    u.nacitaj_povolenia_naraz(roly, vazby, os.path.basename(subor))   # R7 k3: jedna transakcia
     print("zapisane: %d rol, %d vazieb" % (len(roly), len(vazby)))
     return 0
 

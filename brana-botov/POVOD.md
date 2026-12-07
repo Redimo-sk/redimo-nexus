@@ -158,6 +158,12 @@ Návrh pre prvého manažéra a dispečera je v `povolenia-navrh-prvy-manazer.js
 Skúška `testy/skuska_povolenia.py`: 14 bodov, na v5 zlyhá, na v6 prejde. Opravy nálezov R7 k2 (N1–N7) nasledujú
 v ďalších krokoch v6.
 
+Opravy nálezov R7 k3 (Codex, 8. 12. 2026), vlastný kód (Claude, Opus 5.5): čítanie schránky (`neprecitane`, zápis
+`prevzate`) a zápis `lastSeen` (`zaznamenaj_ucastnika`) bežia v transakcii s opätovným overením odvolania ako ostatné
+zápisy (nález 1). Suchý beh `nacitaj-povolenia` overí aj úroveň existujúcej identity a rozpor v súbore a celý import
+(roly aj väzby) je jedna transakcia (nález 2). Skúška `testy/skuska_r7k3.py`: 7 bodov, na 7966c72 zlyhá 5 (K2 je
+súbeh a na starom kóde môže prejsť náhodou), po oprave prejde všetkých 7.
+
 ## Cudzie závislosti a ich licencie
 
 Podľa metadát balíkov v prostredí (venv) po `pip install -r requirements.txt`, 7. 12. 2026. Len výpis, bez posúdenia.
