@@ -255,6 +255,28 @@ class Validation(unittest.TestCase):
             self.assertEqual(k9_console.handle(body, socket_path='/nonexistent/k9.sock', actor=actor), want)
             self.assertNotIn('credential', body)
 
+    def test_k9_never_unseals_or_holds_recovery(self):
+        """Codex condition 2: no K9 component calls an unseal, rekey, root or recovery generation or raft
+        snapshot endpoint, or handles key shares or a root token."""
+        folder = Path(__file__).resolve().parents[1] / 'foundation'
+        sources = sorted(folder.glob('k9*.py')) + [folder / 'k9-admin.py', folder / 'install-k9.sh']
+        self.assertGreaterEqual(len(sources), 8)
+        for path in sources:
+            text = path.read_text(encoding='utf-8')
+            for word in ('sys/unseal', 'sys/rekey', 'sys/generate-root', 'sys/generate-recovery', 'raft/snapshot',
+                         'unseal_keys', 'recovery_keys', 'root_token', 'keys_base64'):
+                self.assertNotIn(word, text, (path.name, word))
+
+    def test_lease_request_names_only_the_ticket(self):
+        """Codex condition 1: a lease or consume request that also names an account, a reference or a connection
+        is refused before any ticket lookup."""
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        for extra in ({'account_id': '0f0e0d0c-0b0a-4000-8000-000000000001'}, {'ref': 'bao:x'}, {'connection_id': 'c'}):
+            for action in ('lease', 'consume'):
+                with self.assertRaises(wire.Refused) as caught:
+                    broker.reader(0, dict({'action': action, 'ticket': 't'}, **extra))
+                self.assertEqual(caught.exception.code, 'invalid_request')
+
     def test_consent_needs_version_language_and_actor(self):
         good = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk',
                 'actor': 'unix:1000:owner'}

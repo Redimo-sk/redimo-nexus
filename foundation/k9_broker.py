@@ -585,7 +585,9 @@ class Broker:
 
     def reader(self, uid, data):
         action, ticket = data.get('action'), data.get('ticket')
-        wire.require(action in ('lease', 'consume') and isinstance(ticket, str))
+        # Only the ticket names what is leased: a request that also names an account, a reference or a connection
+        # is refused (Codex condition 1), so no changed UUID can point a lease at another account.
+        wire.require(set(data) == {'action', 'ticket'} and action in ('lease', 'consume') and isinstance(ticket, str))
         if action == 'consume':
             self.release(ticket=ticket)
             return {'released': True}
