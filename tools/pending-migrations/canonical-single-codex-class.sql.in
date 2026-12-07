@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Render with the owner-assigned ID in the same migration as codex_single_intake.
+-- This classifies the references; lifecycle deletion and export grants are separate.
+USE nexus;
+DELIMITER //
+BEGIN NOT ATOMIC
+ DECLARE unit CHAR(4);
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ IF '@UNIT_ID@' NOT REGEXP '^[0-9]{4}$' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='unassigned classification unit'; END IF;
+ SET unit='@UNIT_ID@';
+ START TRANSACTION;
+ INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,unit_id)
+ SELECT 'codex_single_intake',d.col,'T3','while_active',d.purpose,unit
+ FROM (SELECT '' AS col,'single addressed message tied to a personal account and nominated project membership' AS purpose
+       UNION ALL SELECT 'message_id','reference to the addressed owner message'
+       UNION ALL SELECT 'connection_id','correlates an enrolled personal account across records'
+       UNION ALL SELECT 'membership_id','reference to the personally nominated project membership') d
+ WHERE NOT EXISTS (SELECT 1 FROM data_class a WHERE a.table_name='codex_single_intake' AND a.column_name=d.col);
+ IF (SELECT COUNT(*) FROM data_class WHERE table_name='codex_single_intake'
+     AND BINARY class='T3' AND BINARY retention_profile='while_active' AND BINARY unit_id=BINARY unit
+     AND BINARY purpose=BINARY CASE column_name
+       WHEN '' THEN 'single addressed message tied to a personal account and nominated project membership'
+       WHEN 'message_id' THEN 'reference to the addressed owner message'
+       WHEN 'connection_id' THEN 'correlates an enrolled personal account across records'
+       WHEN 'membership_id' THEN 'reference to the personally nominated project membership' END)<>4 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='conflicting pre-existing classification';
+ END IF;
+ COMMIT;
+END//
+DELIMITER ;

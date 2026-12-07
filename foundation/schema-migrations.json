@@ -502,6 +502,20 @@
    "sha256": "ee318225ad85a0568eb32beb4a1bf883b2d6cc0c95623287bd4b284fe8088676",
    "rerunnable": true,
    "rollback": "Fence writers; use the verified pre-upgrade backup and the announced 0058 release. Reconcile any subsequent delivery receipts before reopening writers."
+  },
+  {
+   "id": "0060",
+   "file": "canonical-single-codex.sql",
+   "kind": "expand",
+   "sha256": "6b7bb979f42b8b388db198933825ef88d6aa21ecbce0c5471e3f74075aa20097",
+   "rerunnable": false,
+   "rollback": "Fence writers and restore the previous application and views. Preserve all received messages, effects and generation bindings.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "Capture only a nominated, explicitly addressed Codex account inside the same message transaction. Failure of its reference insert aborts that transaction."
+    }
+   ]
   }
  ]
 }

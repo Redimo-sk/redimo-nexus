@@ -13,7 +13,7 @@ import grok_account
 import manager_bootstrap
 import risk_consent
 from l0_catalog import retired_api
-from maria_owner import ai_manager_messages_enabled, require_active_owner
+from maria_owner import ai_manager_messages_enabled, require_active_owner, single_codex_effects_available
 from owner_setup import SetupConflict
 
 
@@ -204,6 +204,27 @@ def _grok_receipts(cur, thread, message, target=None):
     return cur.fetchall()
 
 
+def _delivery_receipts(addressed, targets):
+    """Report durable evidence separately from actions available on the current connection."""
+    states = {"uncertain": "uncertain", "ceo_issued": "issued", "picked_up": "collected",
+              "ceo_picked_up": "received", "sent": "answered", "answered": "answered"}
+    deliveries = {provider: [] for provider in sorted(addressed)}
+    for row in targets:
+        provider, state = row["provider"], states.get(row["state"])
+        if provider not in deliveries or state is None:
+            continue
+        receipt = {key: row[key] for key in ("connection_id", "task_id", "assignment_id", "reply")
+                   if row.get(key) is not None}
+        deliveries[provider].append(dict(receipt, state=state))
+    return deliveries
+
+
+def _single_codex_installed(cur):
+    cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                   AND TABLE_NAME='owner_codex_single_candidate'""")
+    return cur.fetchone() is not None
+
+
 def _team_targets(onboarding, payload):
     """List actions for the addressed message without reading previews or starting any app."""
     if set(payload) != {"action", "thread", "message"} or any(
@@ -213,6 +234,7 @@ def _team_targets(onboarding, payload):
     thread, message = payload["thread"], payload["message"]
     ordinary = getattr(onboarding, "ordinary_codex_pair_enabled", False) is True
     targets = []
+    single_effects = []
     blocked = []
     with onboarding.store.cursor() as cur:
         require_active_owner(cur)
@@ -221,7 +243,15 @@ def _team_targets(onboarding, payload):
             raise SetupConflict("message_unavailable")
         cur.execute("SELECT provider_key FROM owner_console_message_recipients WHERE message_id=%s", (message,))
         addressed = {entry["provider_key"] for entry in cur.fetchall()}
-        if len(addressed) > 1:
+        if addressed == {"codex"} and single_codex_effects_available(cur):
+            # The single-recipient sender records the approved message and effect, but no
+            # connection ID. Never attribute old replies to the currently selected account.
+            cur.execute("SELECT reply FROM manager_message_effect WHERE message_id=%s", (message,))
+            effect = cur.fetchone()
+            if effect:
+                state = "sent" if effect["reply"] is not None else "uncertain"
+                single_effects.append(dict(effect, provider="codex", state=state))
+        if len(addressed) > 1 or (addressed == {"codex"} and not single_effects and _single_codex_installed(cur)):
             if "codex" in addressed and getattr(onboarding, "pair_export_enabled", False) is True:
                 # The pair sender currently supports only Codex. Its receipt survives expiry
                 # of a preview and prevents offering a second send after a lost response.
@@ -259,6 +289,14 @@ def _team_targets(onboarding, payload):
                 receipts = list(cur.fetchall())
                 blocked = [dict(row, provider="claude", reason="public_pickup_project_lease_required")
                            for row in _missing_pickup_leases(cur, terms, thread=thread, message=message)]
+            else:
+                cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                               AND TABLE_NAME='owner_public_pickup_status'""")
+                if cur.fetchone():
+                    cur.execute("""SELECT task_id,connection_id,state FROM owner_public_pickup_status
+                                   WHERE thread=%s AND message=%s AND state='picked_up' ORDER BY task_id""",
+                                (thread, message))
+                    receipts = list(cur.fetchall())
             # Earlier installations have no optional reply view. Completed replies remain
             # readable to their owner when the pilot is disabled or its generation changes.
             cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
@@ -282,7 +320,8 @@ def _team_targets(onboarding, payload):
     for row in targets:
         if row.get("reply") is None:
             row.pop("reply", None)
-    result = {"thread": thread, "message": message, "targets": targets}
+    result = {"thread": thread, "message": message, "targets": targets,
+              "delivery_receipts": _delivery_receipts(addressed, targets + single_effects)}
     if blocked:
         result["blocked"] = blocked
     return result
@@ -415,7 +454,14 @@ def handle(onboarding, payload):
                 raise SetupConflict("agent_readiness_required")
             if target is not None:
                 if thread != main:
-                    raise SetupConflict("manager_pair_export_unavailable")
+                    if (provider != "codex" or result.get("recipients") != "codex" or
+                            not _single_codex_installed(cur)):
+                        raise SetupConflict("manager_pair_export_unavailable")
+                    cur.execute("""SELECT message FROM owner_codex_single_candidate
+                                   WHERE thread=%s AND message=%s AND connection_id=%s FOR UPDATE""",
+                                (thread, message, cid))
+                    if not cur.fetchone():
+                        raise SetupConflict("manager_pair_export_unavailable")
                 from pymysql.err import MySQLError
                 try:
                     if provider == "grok":

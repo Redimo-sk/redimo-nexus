@@ -94,10 +94,54 @@ def check_direct(local,root,aid,thread,cid,pin,make_task,server,socket,env):
             assert tool(70,"next")["structuredContent"]["assignment"] is None
         print("PASS newly typed content distinguished from server addition, agent, attachment and historical replay")
 
+    def interleaved(tool):
+        # Both assignments use the same actor, first thread, generation and lease.
+        # Only the source message/task and its individual receipt distinguish them.
+        rows = []
+        for label in ("alpha", "beta"):
+            body = f"Synthetic folder {label}."
+            message = owner("post", str(uuid.uuid4()), thread, body, "codex,claude,grok")["message_id"]
+            rows.append((message, make_task(message), body, hashlib.sha256(body.encode()).hexdigest()))
+        # Model exact separately approved outputs, without re-reading private message bodies.
+        permits = " UNION ALL ".join(
+            f"SELECT {mid} AS message_id, '{digest}' AS source_sha, "
+            f"CONVERT(0x{body.encode().hex()} USING utf8mb4) AS export_text, '{digest}' AS export_sha"
+            for mid, _, body, digest in rows
+        )
+        local("root", "CREATE OR REPLACE SQL SECURITY DEFINER VIEW p4_chat_content_permit AS " + permits)
+        receipts = []
+        for idx, (mid, task, body, digest) in enumerate(rows):
+            result = tool(100+idx, "next")
+            assert not result.get("isError"), result.get("content")
+            assert result["structuredContent"]["assignment"] == dict(task_id=task, message_id=mid, thread_id=thread)
+            picked = tool(102+idx, "pickup_ceo", task_id=task)["structuredContent"]
+            assert (picked["task_id"], picked["safe_text"], picked["safe_sha256"]) == (task, body, digest)
+            receipts.append(picked["receipt"])
+        assert receipts[0] != receipts[1]
+        for idx in (1, 0):
+            mid, task, body, _ = rows[idx]
+            wrong, right = receipts[1-idx], receipts[idx]
+            for action, args in (("ack_ceo", {}), ("reply_ceo", {"reply":body})):
+                assert tool(104+idx, action, task_id=task, receipt=wrong, **args)["isError"]
+            assert owner("state", thread, mid)["targets"][0]["state"] == "ceo_issued"
+            assert tool(106+idx, "ack_ceo", task_id=task, receipt=right)["structuredContent"]["state"] == "received"
+            assert tool(108+idx, "reply_ceo", task_id=task, receipt=right, reply=body)["structuredContent"]["state"] == "answered"
+        for mid, task, body, _ in rows:
+            assert owner("state", thread, mid)["targets"] == [dict(task_id=task, connection_id=cid, state="answered", reply=body, provider="claude")]
+        for _ in range(2):
+            for mid, task, body, _ in reversed(rows):
+                history = owner("state", thread, mid)
+                assert (history["thread"], history["message"]) == (thread, mid)
+                assert history["delivery_receipts"] == {
+                    "codex": [], "grok": [],
+                    "claude": [dict(task_id=task, connection_id=cid, state="answered", reply=body)]}
+        print("PASS two messages on one thread and lease: swapped receipts rejected, reverse replies correlated in owner history")
+
     def check(tool):
         excluded_origins(tool)
         conversation(tool,"claude")
         conversation(tool,"codex,claude,grok")
+        interleaved(tool)
     mcp_pickup(server,socket,env,0,lease,thread,cid,epoch,chat=check,waiting=True)
     print("PASS projectless personal HTTP compose, authorized restricted stdio worker, synthetic-only content, receipt and fresh owner history")
 

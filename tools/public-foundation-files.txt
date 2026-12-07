@@ -286,6 +286,7 @@ redimo-nexus.service
 redimo-studio.lock.json
 redimo-znak.webp 61165e04ed783aa4168fbcadf64cfc0b25331b326221c03aefe32d98d0c9e26a
 reviewed-codex-pair.sql
+canonical-single-codex.sql
 risk-consent.sql
 risk-screen.js
 risk_consent.py
