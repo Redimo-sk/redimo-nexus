@@ -120,19 +120,25 @@ def _command(model, subscription=False, method=DEFAULT_METHOD):
             '--system-prompt', 'Produce a text answer only.', '-p', 'Answer the supplied task.']
 
 
+def _answer(events):
+    init, result = events[0], events[-1]
+    if (init.get('subtype') != 'init' or init.get('tools') != [] or
+            init.get('mcp_servers') != [] or init.get('qwen_code_version') != VERSION or
+            result.get('type') != 'result' or result.get('is_error') is not False or
+            result.get('subtype') != 'success' or type(result.get('num_turns')) is not int
+            or result['num_turns'] != 1):
+        raise ValueError()
+    answer = result['result']
+    if not isinstance(answer,str) or not 1 <= len(answer.strip()) <= 24000:
+        raise ValueError()
+    return answer.strip()
+
+
 def _result(raw, code):
     try:
-        events = json.loads(raw)
-        init, result = events[0], events[-1]
-        if (code or init.get('subtype') != 'init' or init.get('tools') != [] or
-                init.get('mcp_servers') != [] or init.get('qwen_code_version') != VERSION or
-                result.get('type') != 'result' or result.get('is_error') is not False or
-                result.get('subtype') != 'success' or result.get('num_turns') != 1):
+        if code:
             raise ValueError()
-        answer = result['result']
-        if not isinstance(answer,str) or not 1 <= len(answer.strip()) <= 24000:
-            raise ValueError()
-        return answer.strip()
+        return _answer(json.loads(raw))
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
         raise ProviderError('Qwen Code neposkytol platnú textovú odpoveď. Over kľúč, model a limity účtu.') from None
 

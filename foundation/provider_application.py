@@ -192,7 +192,7 @@ class ProviderApplication:
         with tempfile.TemporaryDirectory(prefix="turn-", dir=self.profile) as tmp:
             prompt_file = Path(tmp) / "prompt.txt"
             _write_private(prompt_file, prompt.encode("utf-8"))
-            argv = [str(self.provider.binary), *(arg.format(prompt_file=prompt_file,
+            argv = [str(self.provider.binary), *(arg.format(prompt_file=prompt_file, profile=self.profile,
                                                             provider_session_id=provider_session_id)
                                                 for arg in command)]
             if key is not None:

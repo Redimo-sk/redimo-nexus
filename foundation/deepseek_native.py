@@ -137,9 +137,12 @@ def _runtime():
     return tempfile.TemporaryDirectory(dir=RUNTIME,prefix="deepseek-")
 
 
-def _environment(private,key):
-    return {"HOME":str(private),"TMPDIR":str(private),"DSH_HOME":str(private/".dsh"),
-            "PATH":str(NODE.parent)+":/usr/bin:/bin","LANG":"C.UTF-8","DEEPSEEK_API_KEY":key}
+def _environment(private, key=None):
+    env = {"HOME":str(private),"TMPDIR":str(private),"DSH_HOME":str(private/".dsh"),
+           "PATH":str(NODE.parent)+":/usr/bin:/bin","LANG":"C.UTF-8"}
+    if key is not None:
+        env["DEEPSEEK_API_KEY"] = key
+    return env
 
 
 def _result(raw,code):
@@ -148,10 +151,13 @@ def _result(raw,code):
     try:
         frames = [json.loads(line) for line in raw.splitlines() if line.strip()]
         final = frames[-1]
-        if (any(not isinstance(f,dict) or f.get("type") not in {"session","status","text","final"} for f in frames)
+        if (any(f.get("type") not in {"session","status","text","final"}
+                or f.get("role") == "tool" or f.get("tool_calls") for f in frames)
                 or sum(f["type"]=="final" for f in frames)!=1 or final.get("type")!="final"
-                or final.get("reason",{}).get("kind")!="completed"
-                or any(f.get("phase")=="step_start" and f.get("step")!=1 for f in frames)):
+                or final.get("reason",{}).get("kind")!="completed"):
+            raise ValueError()
+        steps = [f.get("step") for f in frames if f.get("phase") == "step_start"]
+        if len(steps) > 1 or any(type(step) is not int or step != 1 for step in steps):
             raise ValueError()
         answer = final["text"].strip()
         if not 1<=len(answer)<=24000:
