@@ -13,8 +13,8 @@ import subprocess
 import sys
 import types
 
-B2 = "03cfdadb9564841664aa40630a8592ca5e91fc0436b625c13896fdcfa380923a"
-Z7 = "535ec3e2670a01a465b57d2a4c974a30e3f578de7be0a137b4c29b067d1e4bdf"
+B2 = "c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b"
+Z7 = "ed26e421374c6bf321b493e495abc18941dc0396446758c2d5ab80fb3c135a82"
 GATE = "1c80a50da6b172c7c2957c78cf2a792a1838f047c036c112cd91b96cc239248f"
 BASE = Path("/opt/redimo-nexus")
 STATE = Path("/var/lib/redimo-nexus-setup")
@@ -23,10 +23,10 @@ HELPER = "attach-personal-terminal.py"
 TEMPLATES = {"redimo-nexus-pty.service": "redimo-nexus-pty@.service",
              "redimo-nexus-pty-control.service": "redimo-nexus-pty-control@.service",
              "redimo-nexus-pty-control.socket": "redimo-nexus-pty-control@.socket"}
-MARK = "operator-b2-z7-v1"
+MARK = "operator-8bb-v4z7-v1"
 COCKPIT = "redimo-nexus-cockpit"
 JOURNAL = "upgrade-pending.json"
-RECEIPT = "upgrade-b2-z7.json"
+RECEIPT = "upgrade-8bb-v4z7.json"
 
 
 def insist(ok, message):
@@ -66,7 +66,7 @@ def pair(g, old, target, files):
 
 def archive_contents(g, archive):
     insist(archive is not None, "provide the released Z7 archive")
-    pin = "001722619f371a04ef4477e2ccda84dc63a834e25d19776c8226a749b2a27896"
+    pin = "e32a5223f42fe9a9b0d729db8865b370bf44f657214025df69eb00a21e5fe2ab"
     fd = os.open(archive, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source, tempfile.TemporaryDirectory() as tmp:
         info = os.fstat(source.fileno())

@@ -43,7 +43,7 @@ import hashlib,sys,zipfile
 r=Path(sys.argv[1])
 with zipfile.ZipFile(r/'root/b2.zip') as pkg:
     pin=hashlib.sha256(pkg.read("SHA256SUMS")).hexdigest()
-    assert pin=="03cfdadb9564841664aa40630a8592ca5e91fc0436b625c13896fdcfa380923a"
+    assert pin=="c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b"
     slot=r/'opt/redimo-nexus/releases'/pin
     slot.mkdir()
     for name in pkg.namelist():
@@ -74,8 +74,8 @@ EOF
 cat > "$root/root/probe.sh" <<'EOF'
 set -eu
 exec >/root/qa-log 2>&1
-b2=03cfdadb9564841664aa40630a8592ca5e91fc0436b625c13896fdcfa380923a
-z7=535ec3e2670a01a465b57d2a4c974a30e3f578de7be0a137b4c29b067d1e4bdf
+b2=c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b
+z7=ed26e421374c6bf321b493e495abc18941dc0396446758c2d5ab80fb3c135a82
 gate=(/usr/bin/python3 -IB /root/upgrade_b2_z7.py)
 systemctl start redimo-nexus.service redimo-nexus-cockpit.socket
 # Enforce the package owner boundary and fail closed on a preexisting unit override.
