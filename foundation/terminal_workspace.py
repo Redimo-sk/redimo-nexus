@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Personal terminal window metadata. The per-UID tmux service owns the actual processes."""
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,7 @@ class WorkspaceStore:
     """Private, boot-local layout. No credentials, PTY data or provider links enter this store."""
     def __init__(self, directory=Path("/run/redimo-nexus/personal-terminals"), controller=None):
         self.directory = Path(directory)
+        self.codex_allowed = None
         self.controller = ControllerClient() if controller is None else controller
 
     def available(self, uid):
@@ -109,6 +111,7 @@ class WorkspaceStore:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("CREATE TABLE IF NOT EXISTS layout (slot INTEGER PRIMARY KEY CHECK(slot=1), "
                            "active TEXT, visible INTEGER NOT NULL, revision INTEGER NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS codex_windows (id TEXT PRIMARY KEY,generation TEXT NOT NULL,profile TEXT NOT NULL,command TEXT NOT NULL)")
                 # Closed IDs remain consumed. Their labels and purposes are removed.
                 db.execute("CREATE TABLE IF NOT EXISTS windows (id TEXT UNIQUE NOT NULL, purpose TEXT, "
                            "title TEXT NOT NULL DEFAULT '', started INTEGER NOT NULL DEFAULT 0, "
@@ -122,9 +125,9 @@ class WorkspaceStore:
                         raise WorkspaceError(503, "terminal_service_unavailable")
                     for window in windows:
                         if (not isinstance(window, dict) or not valid_id(window.get("id"))
-                                or window.get("purpose") not in ("shell", "claude_manager")):
+                                or window.get("purpose") not in ("shell", "claude_manager", "codex_account")):
                             raise WorkspaceError(503, "terminal_service_unavailable")
-                        purpose = None if window["purpose"] == "shell" else "claude_manager"
+                        purpose = None if window["purpose"] == "shell" else window["purpose"]
                         db.execute("INSERT INTO windows (id,purpose,started) VALUES (?,?,1)", (window["id"],purpose))
                     active = windows[0]["id"] if windows else None
                     db.execute("INSERT INTO layout VALUES (1,?,0,?)", (active,int(bool(windows))))
@@ -156,15 +159,39 @@ class WorkspaceStore:
         with self.transaction(uid) as db:
             return self.entry(db, ident)[0]
 
+    def prepare_codex(self,uid,generation,profile,command,request_id):
+        # Idempotent per explicit click. A reused/closed window never becomes a new login.
+        ident=hashlib.sha256(("codex:"+str(uid)+":"+generation+":"+profile+":"+command+":"+request_id).encode("ascii")).hexdigest()[:32]
+        if not self.available(uid):
+            raise WorkspaceError(503,"terminal_service_unavailable")
+        with self.transaction(uid) as db:
+            existing=db.execute("SELECT purpose,closed FROM windows WHERE id=?",(ident,)).fetchone()
+            if existing is None:
+                if len(self.snapshot(db)["windows"])>=MAX_WINDOWS:
+                    raise WorkspaceError(429,"window_capacity")
+                db.execute("INSERT INTO windows (id,purpose) VALUES (?,'codex_account')",(ident,))
+                db.execute("INSERT INTO codex_windows VALUES (?,?,?,?)",(ident,generation,profile,command))
+            elif existing!=("codex_account",0):
+                raise WorkspaceError(409,"window_id_used")
+            db.execute("UPDATE layout SET active=?,visible=1,revision=revision+1 WHERE active IS NOT ? OR visible=0",(ident,ident))
+            return {"workspace_id":ident,"workspace":self.snapshot(db)}
+
     def attach(self, uid, ident, expected_purpose):
         # Called only by the authenticated Cockpit WebSocket upon a valid PTY channel open.
         with self.transaction(uid) as db:
             purpose, started = self.entry(db, ident)
             if purpose != expected_purpose:
                 raise WorkspaceError(409, "purpose_mismatch")
+            target = purpose or "shell"
+            if target=="codex_account":
+                args=db.execute("SELECT generation,profile,command FROM codex_windows WHERE id=?",(ident,)).fetchone()
+                if not args or not self.codex_allowed or not self.codex_allowed(uid,*args):
+                    raise WorkspaceError(403,"personal_scope_unavailable")
             if not started:
-                target = purpose or "shell"
-                result = self.controller.request(uid, "create", id=ident, purpose=target)
+                if target=="codex_account":
+                    result=self.controller.request(uid,"codex-window",id=ident,generation=args[0],profile=args[1],command=args[2])
+                else:
+                    result = self.controller.request(uid, "create", id=ident, purpose=target)
                 if (result.get("id") != ident or result.get("purpose") != target
                         or result.get("state") not in ("created", "existing")):
                     raise WorkspaceError(503, "terminal_service_unavailable")
