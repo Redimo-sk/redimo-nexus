@@ -70,6 +70,10 @@ def _read(cur, thread, message, target=None, *, grok_pilot=False):
         cur.execute("SELECT * FROM manager_pair_effect WHERE message_id=%s AND connection_id=%s", (message, target))
     effect = cur.fetchone()
     if effect:
+        if target is not None:
+            manual = _bridge_prior(cur,thread,message,target)
+            if manual:
+                return manual
         link = {"assignment_id": effect["task_assignment_id"]} if effect.get("task_assignment_id") else {}
         if effect.get("native_envelope"):
             link["accepted_envelope"] = effect["native_envelope"]
@@ -81,15 +85,22 @@ def _read(cur, thread, message, target=None, *, grok_pilot=False):
     return _result(thread, message, "saved_local", target=target)
 
 
-def _bridge_read(cur, thread, message, target, result):
+def _bridge_prior(cur, thread, message, target):
     cur.execute("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_bridge_history'")
     if cur.fetchone() is None:
-        raise SetupConflict("manual_bridge_unavailable")
+        return None
     cur.execute("SELECT state,task_id,connection_id,digest,reply FROM owner_bridge_history "
                 "WHERE thread=%s AND message=%s AND connection_id=%s", (thread,message,target))
     old = cur.fetchone()
-    if old:
-        return dict(old, thread=thread, message=message, provider="codex", transport="manual_work_session")
+    return dict(old, thread=thread, message=message, provider="codex", transport="manual_work_session") if old else None
+
+
+def _bridge_read(cur, thread, message, target, result):
+    if result.get("transport") == "manual_work_session":
+        return result
+    cur.execute("SELECT 1 FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE() AND ROUTINE_NAME='owner_bridge_offer'")
+    if cur.fetchone() is None:
+        raise SetupConflict("manual_bridge_unavailable")
     if target is None or result.get("state") != "needs_approval" or result.get("provider") != "codex" or "assignment_id" in result:
         raise SetupConflict("manual_bridge_unavailable")
     cur.execute("CALL owner_bridge_offer(%s,%s,%s)", (thread, message, target))
@@ -417,6 +428,8 @@ def handle(onboarding, payload):
                                          or payload.get("connection_id") != target):
                     raise SetupConflict("manager_export_review_changed")
                 return result
+    if result.get("transport") == "manual_work_session" and result["state"] != "needs_approval":
+        return result
     if target is not None and result["state"] != "saved_local":
         grok = result.get("provider") == "grok" or "accepted_envelope" in result
         if not (grok_pilot if grok else codex_pilot):
@@ -427,7 +440,7 @@ def handle(onboarding, payload):
             and getattr(onboarding, "ordinary_codex_pair_enabled", False) is not True):
         raise SetupConflict("public_team_brief_required")
     if action == "preview":
-        return result
+        return {k:v for k,v in result.items() if k not in ("base_decision","route_digest")} if bridge else result
     if result["state"] in ("sent", "uncertain"):
         if payload.get("accepted_envelope") != result.get("accepted_envelope"):
             raise SetupConflict("grok_pilot_approval_changed")
@@ -468,6 +481,8 @@ def handle(onboarding, payload):
                     if result["digest"] != payload["digest"]:
                         raise SetupConflict("manager_export_review_changed")
                     return result
+            if result.get("transport") == "manual_work_session" and result["state"] != "needs_approval":
+                return result
             if result["state"] in ("sent", "uncertain"):
                 if payload.get("accepted_envelope") != result.get("accepted_envelope"):
                     raise SetupConflict("grok_pilot_approval_changed")

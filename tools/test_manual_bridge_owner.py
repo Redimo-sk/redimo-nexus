@@ -61,12 +61,17 @@ def owner_phase(phase,tid,mid,cid,approval=None):
         try: call(bad)
         except SetupConflict: pass
         else: raise AssertionError("changed review accepted")
+    if phase=="refused_insert":
+        try:call(args)
+        except SetupConflict as exc:assert str(exc)=="manual_bridge_unavailable"
+        else:raise AssertionError("refused insert committed")
+        return
     row=call(args)
     assert row["state"]=="bridge_queued"
     assert call(args)["state"]=="bridge_queued"
     # The original direct sender must never dispatch after the manual route has reserved this exact recipient.
     direct=call(dict(args,action="send"))
-    assert direct["state"]=="uncertain"
+    assert direct["state"]=="bridge_queued"
 
 
 def main(prefix, db):
@@ -77,7 +82,7 @@ def main(prefix, db):
     sql=peer.sql
     owner=lambda text:sql(text,"nobody")
     assert set(name for _,name in socket.if_nameindex())=={"lo"}
-    assert sql("SELECT COUNT(*) FROM owner_message")=="0"
+    assert sql("SELECT COUNT(*),SUM(body='SYNTHETIC_PRIVATE_MESSAGE') FROM owner_message").split()==["1","1"]
     assert sql("SELECT COUNT(*) FROM owner_canonical_project_thread")=="0"
     _,digest=terms(ROOT/"foundation/START.md")
     actor=unix_actor(pwd.getpwnam("nobody").pw_uid)
@@ -136,7 +141,14 @@ def main(prefix, db):
         with peer.client(holder,enroll=True) as worker:
             token=phase("review");assert len(token)==64
             assert worker("bridge_read",{"after_id":"0"})["message"] is None
+            sql("CREATE TRIGGER qa_refuse_bridge BEFORE INSERT ON bridge_manual_delivery FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='manual_bridge_changed'")
+            phase("refused_insert",token)
+            assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={mid}")==sql(f"SELECT COUNT(*) FROM bridge_manual_delivery WHERE message_id={mid}")=="0"
+            sql("DROP TRIGGER qa_refuse_bridge")
             phase("approve",token)
+            sql("UPDATE reviewed_codex_pair_setting SET enabled=0 WHERE singleton=1")
+            worker("bridge_read",{"after_id":"0"},"bridge_unavailable")
+            sql("UPDATE reviewed_codex_pair_setting SET enabled=1 WHERE singleton=1")
             assert sql(f"SELECT COUNT(*) FROM bridge_manual_delivery WHERE message_id={mid}")==sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={mid}")=="1"
             item=worker("bridge_read",{"after_id":"0"})["message"]
             assert item=={"message_id":str(mid),"text":"Approved example only."}

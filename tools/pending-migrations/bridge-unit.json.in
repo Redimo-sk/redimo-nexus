@@ -1,5 +1,5 @@
 {
- "id": "@UNIT_ID@",
+ "id": "0064",
  "file": "addressed-message-bridge.sql",
  "kind": "expand",
  "sha256": "@SHA256_FINAL_SQL@",

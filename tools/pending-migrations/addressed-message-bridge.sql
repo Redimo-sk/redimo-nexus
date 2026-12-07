@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
--- Unnumbered candidate. No accounts, grants, message permits or session registrations are created.
+-- Unit 0064 source input. Only the existing owner console gets narrowly scoped offer, commit and history privileges.
+-- No Unix/DB login, worker grant, message permit or session registration is provisioned.
 USE nexus;
 
 CREATE TABLE IF NOT EXISTS bridge_work_session (
@@ -58,6 +59,8 @@ CREATE TABLE IF NOT EXISTS bridge_manual_delivery (
 DELIMITER //
 CREATE OR REPLACE FUNCTION bridge_local_grant_live(sid UUID,cid CHAR(36),th INT UNSIGNED,proj BIGINT UNSIGNED)
 RETURNS BOOL DETERMINISTIC NO SQL RETURN FALSE//
+CREATE OR REPLACE FUNCTION bridge_local_holder(sid UUID,cid CHAR(36),th INT UNSIGNED,proj BIGINT UNSIGNED)
+RETURNS VARCHAR(80) CHARACTER SET ascii DETERMINISTIC NO SQL RETURN NULL//
 DELIMITER ;
 
 -- This initial product route covers Codex accounts with an existing reviewed export.
@@ -94,8 +97,8 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_bridge_history AS
  WHEN d.acknowledged_at IS NOT NULL THEN 'bridge_received' ELSE 'bridge_queued' END AS state,d.answer AS reply
  FROM owner_console_messages m JOIN bridge_manual_delivery d ON d.message_id=m.id AND d.owner_decision IS NOT NULL
  JOIN bridge_work_session g ON g.session_id=d.session_id AND g.thread_id=m.thread_id
- JOIN task t ON t.id=d.task_id AND t.message_id=m.id AND t.thread_id=m.thread_id
- JOIN provider p ON p.id=t.recipient_provider_id;
+ JOIN manager_pair_target target ON target.message_id=m.id AND target.connection_id=g.connection_id
+ JOIN provider p ON p.id=target.provider_id;
 GRANT SELECT ON nexus.owner_bridge_history TO nexus_owner_console;
 DELIMITER //
 CREATE OR REPLACE PROCEDURE owner_bridge_offer(IN thr INT UNSIGNED,IN mid BIGINT UNSIGNED,IN cid CHAR(36))
@@ -109,14 +112,21 @@ CREATE OR REPLACE PROCEDURE owner_bridge_commit(IN thr INT UNSIGNED,IN mid BIGIN
  IN shown_route CHAR(64),IN base_decision CHAR(64),IN shown_decision CHAR(64))
 SQL SECURITY DEFINER MODIFIES SQL DATA
 BEGIN
- INSERT INTO bridge_manual_delivery(session_id,message_id,task_id,attempt_no,lease_epoch,source_sha,export_text,
-    export_sha,approval_ref,owner_decision,valid_until)
- SELECT v.session_id,v.message,v.task_id,v.attempt_no,v.lease_epoch,v.source_sha256,v.preview,v.export_sha256,
-    v.route_digest,shown_decision,v.deadline FROM bridge_reviewed_offer v JOIN manager_pair_effect effect
+ DECLARE sid UUID;
+ DECLARE t_id,epoch BIGINT UNSIGNED;
+ DECLARE n_attempt INT UNSIGNED;
+ DECLARE sha_src,sha_safe CHAR(64) CHARACTER SET ascii;
+ DECLARE safe_text TEXT CHARACTER SET utf8mb4;
+ DECLARE deadline_value DATETIME(6);
+ SELECT v.session_id,v.task_id,v.attempt_no,v.lease_epoch,v.source_sha256,v.preview,v.export_sha256,v.deadline
+ INTO sid,t_id,n_attempt,epoch,sha_src,safe_text,sha_safe,deadline_value FROM bridge_reviewed_offer v JOIN manager_pair_effect effect
     ON effect.message_id=v.message AND effect.connection_id=v.connection_id AND effect.approval=BINARY shown_decision
  WHERE v.thread=thr AND v.message=mid AND v.connection_id=BINARY cid AND v.route_digest=BINARY shown_route
- AND shown_decision=BINARY SHA2(CONCAT('bridge-review-v1:',base_decision,':',shown_route),256);
- IF ROW_COUNT()<>1 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='manual_bridge_changed'; END IF;
+ AND shown_decision=BINARY SHA2(CONCAT('bridge-review-v1:',base_decision,':',shown_route),256) FOR UPDATE;
+ IF sid IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='manual_bridge_changed'; END IF;
+ INSERT INTO bridge_manual_delivery(session_id,message_id,task_id,attempt_no,lease_epoch,source_sha,export_text,
+    export_sha,approval_ref,owner_decision,valid_until)
+ VALUES(sid,mid,t_id,n_attempt,epoch,sha_src,safe_text,sha_safe,shown_route,shown_decision,deadline_value);
 END//
 DELIMITER ;
 GRANT EXECUTE ON PROCEDURE nexus.owner_bridge_offer TO nexus_owner_console;
@@ -180,7 +190,7 @@ BEGIN
         OR (th.project_id IS NULL AND g.canonical_generation IS NOT NULL))
  JOIN task_agent_scope ts ON ts.thread_id=th.id AND ts.agent_id=g.agent_id
  WHERE bridge_local_grant_live(g.session_id,g.connection_id,g.thread_id,g.project_id)
- AND g.session_id=sid AND g.connection_id=BINARY cid AND g.login_name=BINARY mcp_socket_login()
+ AND g.session_id=sid AND g.connection_id=BINARY cid AND g.login_name=BINARY bridge_local_holder(g.session_id,g.connection_id,g.thread_id,g.project_id)
  AND g.ended_at IS NULL AND g.valid_until>task_now()
  AND b.valid_from<=task_now() AND (b.valid_to IS NULL OR b.valid_to>task_now())
  AND a.valid_from<=CURRENT_TIMESTAMP(3) AND (a.valid_to IS NULL OR a.valid_to>CURRENT_TIMESTAMP(3))
@@ -211,7 +221,7 @@ BEGIN
  JOIN task t ON t.id=d.task_id AND t.project_id=g.project_id AND t.thread_id=g.thread_id
    AND t.message_id=d.message_id AND t.assigned_agent_id=g.agent_id AND t.origin='owner'
    AND t.created_by_agent_id IS NULL AND t.lease_epoch=d.lease_epoch AND t.attempt_no=d.attempt_no
-   AND t.state IN ('claimed','in_progress') AND t.lease_login=BINARY USER()
+   AND t.state IN ('claimed','in_progress') AND t.lease_login=BINARY CONCAT(g.login_name,'@localhost')
    AND t.lease_session=BINARY CAST(sid AS CHAR) AND t.lease_expires_at>task_now()
  JOIN owner_message m ON m.id=t.message_id AND m.thread_id=g.thread_id AND m.draft_provider_id IS NULL
  JOIN owner_message_recipient rec ON rec.message_id=m.id AND rec.provider_id=t.recipient_provider_id
