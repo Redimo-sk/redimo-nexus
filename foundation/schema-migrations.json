@@ -457,6 +457,20 @@
      "reason": "k3_team_class_delta is a session-local temporary table. Its preamble, exception handler and successful completion clean it up; the runner uses a new connection per unit."
     }
    ]
+  },
+  {
+   "id": "0056",
+   "file": "owner-checklists.sql",
+   "kind": "expand",
+   "sha256": "aa5426bed78a55b32703216b02bc5863e30bc92c63b41cf5c6be7aa4da753622",
+   "rerunnable": true,
+   "rollback": "Earlier releases ignore these tables and views. Preserve their contents when reverting application code.",
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "On a duplicate data_class primary key (table_name, column_name), the checklist registration updates only the spelling of table_name matching that key. The existing classification, retention profile, purpose and unit_id are preserved."
+    }
+   ]
   }
  ]
 }

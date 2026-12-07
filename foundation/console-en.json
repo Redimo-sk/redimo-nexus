@@ -702,5 +702,18 @@
   "Počet záznamov": "Number of records",
   "Adresát:": "Recipient:",
   "Zbaliť panel": "Collapse panel",
-  "Rozbaliť panel": "Expand panel"
+  "Rozbaliť panel": "Expand panel",
+  "Kontrolné zoznamy": "Checklists",
+  "Čaká": "Pending",
+  "Prebieha": "In progress",
+  "Zablokované": "Blocked",
+  "Preskočené": "Skipped",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "The checklist source has not been configured yet.",
+  "Zatiaľ bez položiek.": "No items yet.",
+  "Kontrolný zoznam vlákna": "Thread checklist",
+  "Systémový koordinačný zoznam": "System coordination checklist",
+  "Tento kontrolný zoznam nie je prístupný.": "You do not have access to this checklist.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "The checklist could not be loaded.",
+  "Skúsiť znova": "Try again",
+  "Kontrolný zoznam projektu": "Project checklist"
 }
