@@ -64,6 +64,15 @@ async function check(browser,width,rtl){
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
     const box=n=>group.getByRole('checkbox',{name:n,exact:true});
     const link=n=>group.getByRole('button',{name:n,exact:true});
+    // With the agent card module present the name opens a modal card over the content (B2(b)); the user
+    // closes it (Escape) before going on, and focus returns to the name. Without the module nothing opens.
+    const closeCard=async()=>{
+      const layer=page.locator('.nx-agent-card-layer');
+      if(!(await layer.count()))return;
+      await page.keyboard.press('Escape');
+      await layer.waitFor({state:'detached',timeout:5000});
+      assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Codex','focus returns to the name after the card closes');
+    };
     await group.waitFor();
     // 1. No disclosure, no "Tento rozhovor", no framed panel with the heading "Adresát".
     assert.ok(await form.locator('.nx-address-toggle').isHidden(),'no disclosure');
@@ -87,15 +96,17 @@ async function check(browser,width,rtl){
     assert.equal(await entry('Grok').getAttribute('data-unavailable'),'');
     assert.ok((await entry('Grok').innerText()).includes('Nedostupný'),'Grok says why');
     // 4. The name opens the agent card and leaves the checkbox.
-    await link('Codex').click();await showChat();
-    assert.deepEqual(await page.evaluate(()=>window.__cards),[{agent_id:'codex',provider:'codex',thread}]);
+    await link('Codex').click();await closeCard();await showChat();
+    // With the card module the composer hands the card the shown name too (f19f1a3); without it the fallback does not.
+    const named=await page.evaluate(()=>Boolean(window.NexusAgentCard));
+    assert.deepEqual(await page.evaluate(()=>window.__cards),[{agent_id:'codex',provider:'codex',thread,...(named?{name:'Codex'}:{})}]);
     assert.ok(await box('Codex').isChecked(),'the name leaves the checkbox');
     // 7. Keyboard: Space checks, Tab reaches the name link, Enter opens the card.
     await box('Codex').uncheck();await box('Codex').focus();await page.keyboard.press('Space');
     assert.ok(await box('Codex').isChecked(),'Space checks');
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Codex');
-    await page.keyboard.press('Enter');await showChat();
+    await page.keyboard.press('Enter');await closeCard();await showChat();
     assert.equal(await page.evaluate(()=>window.__cards.length),2,'Enter on the name opens the card');
     // 5. Wraps over the full width without overflow (also RTL).
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width,'no horizontal overflow');

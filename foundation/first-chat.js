@@ -67,12 +67,6 @@ function renderFirstChat(item, heading, detail) {
   log.tabIndex=0;
   log.setAttribute('role','region');
   log.setAttribute('aria-label','História rozhovoru');
-  const handbook=block(log,'details','first-handbook');
-  handbook.hidden=true;
-  const handbookTitle=add(handbook,'summary','');
-  const handbookContent=add(handbook,'div','');
-  handbookTitle.dataset.userContent=handbookContent.dataset.userContent='';
-  renderStartGuide(log);
   const transcript=block(log,'div','first-transcript');
   const feedStatus=block(chat,'p','first-feed-status');
   feedStatus.setAttribute('role','status');
@@ -145,14 +139,19 @@ function renderFirstChat(item, heading, detail) {
   }
   goalForm.onsubmit=event=>{event.preventDefault();const text=goalInput.value.trim();if(text)writeGoal(text);};
 
+  // A manager's name opens its agent card; the rest of the sender line stays plain text.
+  function cardName(sender,name,key){
+    if(!sender || !window.NexusAgentCard || !name || !sender.textContent.startsWith(name))return;
+    const rest=sender.textContent.slice(name.length);
+    sender.textContent='';
+    NexusAgentCard.link(sender,name,{agent_id:key,provider:key});
+    if(rest)sender.append(rest);
+  }
   function paintTranscript() {
-    if(typeof latest?.guide==='string' && handbook.dataset.revision!==String(latest.guide_revision)){
-      const [heading,...paragraphs]=latest.guide.split('\n\n');
-      handbookTitle.textContent=heading;
-      handbookContent.replaceChildren();
-      for(const paragraph of paragraphs)add(handbookContent,'p',paragraph);
-      handbook.dataset.revision=String(latest.guide_revision);
-      handbook.hidden=false;
+    // The handbook from /state opens in the right strip's panel (Príručka), not in the conversation.
+    if(typeof latest?.guide==='string' && guideBook?.revision!==String(latest.guide_revision)){
+      guideBook={text:latest.guide,revision:String(latest.guide_revision)};
+      ownerTerminal?.sync();
     }
     const attempts=latest?.attempts || [];
     const key=JSON.stringify([latest?.brief,attempts,ownerMessages]);
@@ -175,6 +174,7 @@ function renderFirstChat(item, heading, detail) {
         const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
         const answer=chatEntry(content,row.status==='not_sent'?'system':'agent',row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),chatTime(row.answered_at));
+        if(row.status!=='not_sent' && slot)cardName(answer.querySelector('.nx-chat-sender'),row.runtime_app || names[row.provider] || row.provider,row.provider);
         answer.dataset.eventId=event.key;
         if(row.reply && row.status!=='not_sent')chatAddress(answer,'CEO');
         if(Number.isSafeInteger(row.task_id) && row.task_id>0){
@@ -316,33 +316,6 @@ function renderFirstChat(item, heading, detail) {
   sync();
 }
 
-function renderStartGuide(chat){
-  const startGuide=add(chat,'details');
-  startGuide.className='first-handbook';
-  startGuide.lang='sk';
-  add(startGuide,'summary','Ako spravovať ekosystém');
-  const topics=add(startGuide,'div');
-  topics.lang='sk';
-  topics.dataset.userContent='';
-  let topicsState='idle';
-  startGuide.ontoggle=async()=>{
-    if(!startGuide.open || topicsState!=='idle')return;
-    topicsState='loading';
-    topics.textContent='Načítava sa…';
-    try{
-      const data=await request('/handbook');
-      if(!Array.isArray(data.topics) || !data.topics.length)throw Error('empty handbook');
-      topics.replaceChildren();
-      const {renderTopics}=await import('/owner-overview.js');
-      renderTopics(topics,data.topics,add);
-      topicsState='loaded';
-    }catch{
-      topicsState='idle';
-      topics.textContent='Príručka sa nenačítala. Zatvor ju a znova otvor.';
-    }
-  };
-}
-
 // Serialize opening and revoking the browser grant across remounts within this tab.
 let terminalOperation=Promise.resolve();
 function queueTerminal(operation){
@@ -363,17 +336,49 @@ function endOwnerTerminal(){
   ownerTerminal?.dispose();
   ownerTerminal=null;
 }
+// "Ako spravovať ekosystém": the topics load when its right-strip panel first opens (again after a failure).
+function renderStartGuide(parent){
+  const topics=add(parent,'div');
+  topics.lang='sk';
+  topics.dataset.userContent='';
+  let topicsState='idle';
+  return async()=>{
+    if(topicsState!=='idle')return;
+    topicsState='loading';
+    topics.textContent='Načítava sa…';
+    try{
+      const data=await request('/handbook');
+      if(!Array.isArray(data.topics) || !data.topics.length)throw Error('empty handbook');
+      topics.replaceChildren();
+      const {renderTopics}=await import('/owner-overview.js');
+      renderTopics(topics,data.topics,add);
+      topicsState='loaded';
+    }catch{
+      topicsState='idle';
+      topics.textContent='Príručka sa nenačítala. Zatvor ju a znova otvor.';
+    }
+  };
+}
+// The latest handbook text from /state ({text,revision}); the right strip's Príručka panel shows it.
+let guideBook=null;
+// The right strip lives in the terminal section, which is loaded on its own in the drawer tests: it uses the
+// console's section heading (app.js) where that is loaded and a plain heading otherwise.
+function stripHeading(parent,tag,text){
+  return typeof addStudioHeading==='function'?addStudioHeading(parent,tag,text):add(parent,tag,text);
+}
 // The round lens button (44 px). The terminal toolbar uses it for its icons.
+// The glyph is text or a catalogue icon (NexusMenu.icon).
 function lensIcon(parent,glyph,label,fn){
   const b=button(parent,'',fn);
   b.className='nx-terminal-icon';b.setAttribute('aria-label',label);b.title=label;
-  add(b,'span',glyph).setAttribute('aria-hidden','true');
+  const face=add(b,'span',typeof glyph==='string'?glyph:'');face.setAttribute('aria-hidden','true');
+  if(typeof glyph!=='string')face.append(glyph);
   return b;
 }
-// The one control that folds and unfolds a panel from its edge: the terminal and the left box.
+// The one control that folds and unfolds a panel from its edge: the terminal, the repository and the left box.
 // It starts folded; its owner keeps aria-expanded and the label current.
-function panelToggle(parent,label,controls,fn){
-  const b=lensIcon(parent,'❯',label,fn);
+function panelToggle(parent,label,controls,fn,glyph='❯'){
+  const b=lensIcon(parent,glyph,label,fn);
   b.setAttribute('aria-expanded','false');
   b.setAttribute('aria-controls',controls);
   return b;
@@ -381,7 +386,9 @@ function panelToggle(parent,label,controls,fn){
 function createOwnerTerminal(session){
   const host=document.body;
   const icon=lensIcon;
-  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):dismiss());
+  // The right strip, top to bottom: the terminal, the repository, the handbook and "Ako spravovať ekosystém".
+  // All four are the same toggle (panelToggle) and open the same panel type; only one panel is open at a time.
+  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):dismiss(),'❯_');
   trigger.classList.add('nx-terminal-tab');
   const panel=add(host,'div');
   // The console CSS (site-studio.css, @layer base) forces every [hidden] to display:none !important,
@@ -392,6 +399,59 @@ function createOwnerTerminal(session){
     get(){return panel.hasAttribute('data-closed');},set(value){panel.toggleAttribute('data-closed',!!value);}});
   panel.className='nx-terminal-panel'; panel.id='nx-terminal';panel.hidden=true;panel.inert=true;
   panel.setAttribute('role','region');panel.setAttribute('aria-label','Terminál Ubuntu');
+  const sides=[];
+  function side(id,label,title,glyph,openLabel){
+    const s={label,title,openLabel,focus:null,load:null,when:null};
+    s.trigger=panelToggle(host,label,id,()=>s.panel.hidden?openSide(s):hideSide(s,true),glyph);
+    s.trigger.classList.add('nx-repo-tab');s.trigger.title=title;s.trigger.hidden=true;
+    s.panel=add(host,'div');
+    s.panel.className='nx-terminal-panel nx-repo-panel';s.panel.id=id;s.panel.hidden=true;
+    s.panel.setAttribute('role','region');s.panel.setAttribute('aria-label',label);
+    sides.push(s);return s;
+  }
+  const repo=side('nx-repo','Repozitár','Repozitár (Git)',window.NexusMenu?.icon('branch') || '⑂','Skryť repozitár');
+  const repoTrigger=repo.trigger,repoPanel=repo.panel;
+  // Only what /state really sends: commit and release appear when present, otherwise nothing stands in for them.
+  stripHeading(repoPanel,'h2','Zdroj tejto verzie');
+  const facts=add(repoPanel,'dl');facts.hidden=true;
+  const sourceLink=add(add(repoPanel,'p'),'a','Otvoriť zdroj tejto verzie');sourceLink.href='/source';
+  add(repoPanel,'p','Repozitár na zariadení a GitHub sa pripravujú.');
+  repo.focus=sourceLink;
+  let releaseKey='';
+  function paintRelease(){
+    const known=[['Commit',db?.release?.commit],['Vydanie',db?.release?.version]]
+      .filter(([,value])=>typeof value==='string' && value.trim());
+    const key=JSON.stringify(known);
+    if(key===releaseKey)return;
+    releaseKey=key;facts.replaceChildren();
+    for(const [name,value] of known){add(facts,'dt',name);add(facts,'dd',value.trim()).dataset.userContent='';}
+    facts.hidden=!known.length;
+  }
+  const book=side('nx-book','Príručka prvého manažéra L0+','Príručka prvého manažéra L0+',window.NexusMenu?.icon('book') || '▤');
+  book.when=()=>!!guideBook;
+  const bookTitle=stripHeading(book.panel,'h2','');bookTitle.tabIndex=-1;
+  const bookBody=add(book.panel,'div');
+  bookTitle.dataset.userContent=bookBody.dataset.userContent='';
+  book.focus=bookTitle;
+  function paintBook(){
+    if(!guideBook || book.panel.dataset.revision===guideBook.revision)return;
+    const [heading,...paragraphs]=guideBook.text.split('\n\n');
+    bookTitle.textContent=heading;
+    bookBody.replaceChildren();
+    for(const paragraph of paragraphs)add(bookBody,'p',paragraph);
+    book.panel.dataset.revision=guideBook.revision;
+    // The handbook's own title (with its revision) names the button and the panel.
+    if(heading.trim()){
+      book.label=book.title=heading.trim();
+      book.trigger.setAttribute('aria-label',book.label);book.trigger.title=book.title;
+      book.panel.setAttribute('aria-label',book.label);
+    }
+  }
+  const compass=document.createElement('span');compass.className='nx-compass';
+  const guide=side('nx-guide','Ako spravovať ekosystém','Ako spravovať ekosystém',compass);
+  const guideTitle=stripHeading(guide.panel,'h2','Ako spravovať ekosystém');guideTitle.tabIndex=-1;
+  guide.load=renderStartGuide(guide.panel);
+  guide.focus=guideTitle;
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
   const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
   tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Terminál Ubuntu');
@@ -714,32 +774,79 @@ function createOwnerTerminal(session){
     const view=chat.closest('.nx-scroll').getBoundingClientRect();
     const top=view.top,bottom=view.bottom;
     const left=mobile?0:chat.getBoundingClientRect().left;
+    // The button column stands at the conversation's own edge and every panel starts right of it: the gap
+    // between the boxes is narrower than a button, so the column must not reach into the left block.
+    // The terminal keeps this box while closed (Z7: same width off screen, the PTY is not resized).
+    const gutter=mobile?0:(trigger.offsetWidth || 44)+4;
     if(bottom>top && left<innerWidth){
-      panel.style.setProperty('--nx-terminal-left',left+'px');
-      Object.assign(panel.style,{top:top+'px',height:(bottom-top)+'px'});
+      for(const node of [panel,...sides.map(s=>s.panel)]){
+        node.style.setProperty('--nx-terminal-left',(left+gutter)+'px');
+        Object.assign(node.style,{top:top+'px',height:(bottom-top)+'px'});
+      }
     }
-    if(!panel.hidden){
+    // The other buttons stand below the terminal button, one button and a 4 px gap apart.
+    const step=(trigger.offsetHeight || 44)+4;
+    const below=sides.map(s=>s.trigger).filter(node=>!node.hidden);
+    for(const node of [trigger,...sides.map(s=>s.trigger)])for(const edge of ['left','right','top'])node.style.removeProperty(edge);
+    const shown=!panel.hidden?panel:sides.find(s=>!s.panel.hidden)?.panel;
+    if(shown){
       if(!mobile){
-        trigger.style.left=Math.max(0,left-44)+'px';
-        trigger.style.top=((top+bottom)/2)+'px';
+        const middle=(top+bottom)/2-below.length*step/2;
+        for(const [i,node] of [trigger,...below].entries())
+          Object.assign(node.style,{left:left+'px',right:'auto',top:(middle+i*step)+'px'});
         return;
       }
     }
-    trigger.style.removeProperty('left');trigger.style.removeProperty('top');
     if(trigger.hidden)return;
     const edge=trigger.getBoundingClientRect();
+    const column=edge.bottom+below.length*step;
     const occupied=[...document.querySelectorAll('.nx-scene-rail :is(button[aria-pressed], #nx-checklist-trigger)')]
       .map(node=>node.getBoundingClientRect())
       .filter(box=>box.width && box.height && box.right>edge.left && box.left<edge.right);
-    if(occupied.some(box=>box.top<edge.bottom+3 && box.bottom>edge.top-3)){
+    // Without an inline top the terminal button sits at top:50% (fixed); read that, not a rect still in transition.
+    let middle=innerHeight/2;
+    if(occupied.some(box=>box.top<column+3 && box.bottom>edge.top-3)){
       const firstTop=Math.min(...occupied.map(box=>box.top));
-      trigger.style.top=Math.max(top+edge.height/2,firstTop-4-edge.height/2)+'px';
+      middle=Math.max(top+edge.height/2,firstTop-4-edge.height/2-below.length*step);
+      trigger.style.top=middle+'px';
     }
+    for(const [i,node] of below.entries())node.style.top=(middle+(i+1)*step)+'px';
+  }
+  function showSides(){
+    for(const s of sides)s.trigger.hidden=trigger.hidden || (s.when?!s.when():false);
+    for(const s of sides)if(s.trigger.hidden && !s.panel.hidden)hideSide(s,false);
+  }
+  function hideSide(s,restore){
+    if(!s.panel.hidden){
+      s.panel.hidden=true;s.panel.inert=true;
+      if(chat && panel.hidden && sides.every(o=>o.panel.hidden))chat.inert=false;
+      if(restore && chat?.isConnected){
+        s.trigger.focus({preventScroll:true});
+        if(scrollBefore!==undefined)chat.closest('.nx-scroll').scrollTop=scrollBefore;
+      }
+    }
+    s.trigger.setAttribute('aria-expanded','false');
+    s.trigger.setAttribute('aria-label',s.label);s.trigger.title=s.title;
+    position();
+  }
+  function openSide(s){
+    if(!chat?.isConnected || !unlocked() || trigger.hidden || s.trigger.hidden)return;
+    if(!s.panel.hidden){s.trigger.focus();return;}
+    if(workspace?.visible)enqueue(()=>change({action:'visibility',visible:false}));
+    hide(false);
+    for(const other of sides)if(other!==s)hideSide(other,false);
+    scrollBefore=chat.closest('.nx-scroll').scrollTop;
+    s.panel.hidden=false;s.panel.inert=false;s.trigger.setAttribute('aria-expanded','true');
+    position();
+    chat.inert=true;
+    if(s.openLabel){s.trigger.setAttribute('aria-label',s.openLabel);s.trigger.title=s.openLabel;}
+    s.load?.();
+    s.focus.focus({preventScroll:true});
   }
   function hide(restore){
     finishName(false);
     trigger.hidden=!chat?.isConnected || !unlocked() || routeMissing;
-    trigger.style.removeProperty('left');trigger.style.removeProperty('top');
+    showSides();
     if(!panel.hidden){
       panel.hidden=true;panel.inert=true;
       if(chat)chat.inert=false;
@@ -882,6 +989,7 @@ function createOwnerTerminal(session){
   function showPanel(source,focus){
     if(!chat?.isConnected || !unlocked() || routeMissing)return;
     if(!panel.hidden){if(focus)trigger.focus();return;}
+    for(const s of sides)hideSide(s,false);
     opener=source || opener || trigger;
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
     panel.hidden=false;panel.inert=false;trigger.hidden=false;trigger.setAttribute('aria-expanded','true');
@@ -899,20 +1007,27 @@ function createOwnerTerminal(session){
     const isChat=db.item.some(item=>item.id===id && item.kind==='chat');
     const current=isChat?(pane.querySelector('.first-conversation') || pane):null;
     if(current!==chat || threadId!==id){
-      const reopen=!panel.hidden && !!current && threadId===id;
-      if(!reopen)hide(false);
+      const reopen=(!panel.hidden || sides.some(s=>!s.panel.hidden)) && !!current && threadId===id;
+      if(!reopen){hide(false);for(const s of sides)hideSide(s,false);}
       if(chat)chat.inert=false;
       size.disconnect();chat=current;threadId=id;
       if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));
         if(workspace?.visible && panel.hidden && !routeMissing)showPanel(null,false);}
     }
     trigger.hidden=!chat || routeMissing;
+    paintRelease();paintBook();showSides();
     position();
   }
   trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)dismiss();});
   panel.addEventListener('keydown',event=>{
     if(event.key==='Escape'){event.preventDefault();dismiss();}
   });
+  for(const s of sides){
+    s.trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !s.panel.hidden)hideSide(s,true);});
+    s.panel.addEventListener('keydown',event=>{
+      if(event.key==='Escape'){event.preventDefault();hideSide(s,true);}
+    });
+  }
   document.addEventListener('nexus:navigated',sync,events);
   document.addEventListener('scroll',position,{capture:true,signal:life.signal});
   window.addEventListener('resize',position,events);
@@ -926,6 +1041,7 @@ function createOwnerTerminal(session){
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
   return {matches:key=>valid() && key===session,open,openManager,sync,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
+    for(const s of sides){s.panel.remove();s.trigger.remove();}
     for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
   }};
 }

@@ -14,6 +14,22 @@ history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
 let db;
 // Element.checkVisibility() is missing in older browsers (Safari before 17.4); a rendered element has client rects.
 function rendered(node){return node.getClientRects().length>0;}
+// For an action that must not run from a control the user cannot see (sign out): the native check where it
+// exists; otherwise rendered and under no ancestor that hides its content (content-visibility: hidden), for
+// which a browser may still compute geometry on request.
+function shownToUser(node){
+  if(typeof node.checkVisibility==='function')return node.checkVisibility();
+  if(!rendered(node))return false;
+  for(let up=node.parentElement;up;up=up.parentElement)if(getComputedStyle(up).contentVisibility==='hidden')return false;
+  return true;
+}
+// One way to refresh the shared state: an answer older than one already taken never replaces it.
+let stateAsked=0,stateTaken=0;
+async function refreshState(){
+  const turn=++stateAsked,next=await request('/state');
+  if(turn<stateTaken)return false;
+  stateTaken=turn;db=next;return true;
+}
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
 }
@@ -95,11 +111,12 @@ function formFor(action,extra,label) {
   form.oninput=()=>{requestId=crypto.randomUUID();};
   form.onsubmit=async event=>{
     event.preventDefault();
+    // The route is read before the first wait: a late answer acts and reports only where it was asked for.
+    const open=routeStillOpen();
     try {
       const result=await request('/change',{...Object.fromEntries(new FormData(form)),...extra,action,request_id:requestId});
-      const open=routeStillOpen();
-      db=await request('/state'); if(!form.isConnected || !open())return; openItem(result.id); statusBox.textContent='';
-    } catch(e){statusBox.textContent=e.message;}
+      await refreshState(); if(!form.isConnected || !open())return; openItem(result.id); statusBox.textContent='';
+    } catch(e){if(form.isConnected && open())statusBox.textContent=e.message;}
   };
   return [form,()=>add(form,'button',label)];
 }
@@ -124,7 +141,7 @@ function list(kind){
   if(kind==='project'){
     const section=add(pane,'section'),open=routeStillOpen();
     import('/project-import.js').then(({projectImport})=>{
-      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{db=await request('/state');if(section.isConnected && open())list(kind);}});
+      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{await refreshState();if(section.isConnected && open())list(kind);}});
     }).catch(()=>{if(section.isConnected && open())section.textContent='Import projektov sa nepodarilo otvoriť.';});
   }
   // The records themselves are level 3 of the menu, in the left box; this box keeps import and the form.
@@ -267,7 +284,7 @@ function workspaceBoxes(){
   // Enter in the record search opens the first record it left in the menu (level 3).
   document.querySelector('#search').addEventListener('keydown',event=>{
     const first=event.key==='Enter' && document.querySelector('#nav a[data-nx-record]');
-    if(first){event.preventDefault();first.click();}
+    if(first){event.preventDefault();searchJump=true;first.click();}
   });
   // The conversation shortcut inside the context box opens the conversation box first.
   document.addEventListener('click',event=>{
@@ -327,6 +344,9 @@ function sidebarCollapse(){
 let boxFocus=null;
 // Set by a click on Prehľad: once its tiles are shown, focus goes to their heading.
 let overviewFocus=false;
+// Set by Enter in the record search (under the header lens): in the one-box layout focus follows the record
+// into the shown box, as it did when the field was in the menu box.
+let searchJump=false;
 function showBox(){
   const chat=Boolean(pane.querySelector('.first-conversation'));
   const shown=preferredBox==='chat' && !chat ? 'context' : preferredBox;
@@ -338,7 +358,9 @@ function showBox(){
   }
   // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
   const toOverview=overviewFocus;overviewFocus=false;
+  const fromSearch=searchJump;searchJump=false;
   if(!rendered(boxSwitch))return;
+  if(fromSearch && shown!=='nav'){focusBox(shown);return;}
   if(toOverview && shown==='context' && pane.querySelector('.nx-tiles')){focusBox(shown);return;}
   const active=document.activeElement;
   const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !rendered(active);
@@ -551,7 +573,8 @@ async function openCalendar(agent=null){
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();db=await request('/state');if(container.isConnected && open())openItem(id);},calendar:openCalendar});
+    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();await refreshState();if(container.isConnected && open())openItem(id);},calendar:openCalendar,
+      openCard:window.NexusAgentCard ? detail=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail})) : null});
   } catch {
     if(container.isConnected) {
       container.replaceChildren();
@@ -562,8 +585,11 @@ async function showAgentReadiness(container) {
 }
 async function openOverview(){
   const open=routeStillOpen();
-  const {overview}=await import('/owner-overview.js');
-  if(open())overview({pane,title,add,button,request});
+  try{
+    const {overview}=await import('/owner-overview.js');
+    if(!open())return;
+    await overview({pane,title,add,button,request});
+  }catch{if(open())statusBox.textContent='Prehľad ekosystému sa nepodarilo načítať.';}
 }
 async function openOrganization(){
   const open=routeStillOpen();
@@ -574,11 +600,11 @@ async function openOrganization(){
     if(panel.isConnected && open())await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
       const still=routeStillOpen();
       try{
-        const latest=await request('/state');
+        await refreshState();
         if(!panel.isConnected || !still())return;
-        if(!latest.item.some(item=>item.id===id))throw Error();
-        db=latest;openItem(id);
-      }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
+        if(!db.item.some(item=>item.id===id))throw Error();
+        openItem(id);
+      }catch{if(panel.isConnected && still())statusBox.textContent='Register sa nepodarilo načítať.';}
     }});
   }catch{if(panel.isConnected && open())add(panel,'p','Register sa nepodarilo načítať.');}
 }
@@ -799,7 +825,8 @@ function paintMenu(){
     nav.replaceChildren(...parts);
     if(active && !active.isConnected){
       const same=[...nav.querySelectorAll('a[data-nx-level3]')].find(a=>a.dataset.nxLevel3===active.dataset.nxLevel3 && a.dataset.nxRecord===active.dataset.nxRecord);
-      (same || nav.querySelector('a') || document.querySelector('#search')).focus();
+      // The record search lives under the header lens; a list left empty hands focus to a shown control.
+      (same || nav.querySelector('a') || (rendered(sidebarToggle) ? sidebarToggle : document.querySelector('#nx-search-trigger'))).focus();
     }
   }
   for(const link of nav.querySelectorAll('a[data-nx-level3]')){
@@ -837,13 +864,51 @@ document.addEventListener('click',event=>{
   if(hash!==location.hash)history.pushState(null,'',hash);
   go(next);
 });
+// The agent card reads the loaded state and existing GET endpoints only; it opens a manager's
+// settings in the first conversation and a conversation the card was opened from.
+function connectAgentCard(){
+  window.NexusAgentCard?.connect({request:path=>request(path),state:()=>db,
+    // A change the setup flow can already write: the same attempt (setupAttempt) and the same POST /setup.
+    setupAttempt:typeof setupAttempt==='function' ? setupAttempt : null,saveSetup:attempt=>request('/setup',attempt),
+    // A message being written in the view under the card would be lost if a link redrew that view.
+    draftAtRisk:()=>[...pane.querySelectorAll('textarea')].some(node=>node.value.trim()!==''),
+    settingsHere:()=>!!pane.querySelector('details.manager-settings'),
+    openThread:id=>{if(db.item.some(item=>item.id===id))openItem(id);},
+    openSettings:key=>{
+      const reveal=()=>{
+        const panel=pane.querySelector('details.manager-settings');
+        if(!panel)return false;
+        panel.open=true;
+        // At a narrow width the settings live in the context box: show it so the card's link leads there.
+        const toContext=document.querySelector('.nx-box-switch [data-nx-box=context]');
+        if(toContext && toContext.offsetParent && toContext.getAttribute('aria-pressed')!=='true')toContext.click();
+        const control=panel.querySelector('[name=manager_account]');
+        if(control && [...control.options].some(option=>option.value===key) && control.value!==key){
+          control.value=key;control.dispatchEvent(new Event('change'));
+        }
+        panel.querySelector('summary')?.focus();
+        return true;
+      };
+      if(reveal())return;
+      if(db.first==null || !db.item.some(item=>item.id===db.first)){statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';return;}
+      openItem(db.first);
+      if(reveal())return;
+      const watch=new MutationObserver(()=>{if(reveal()){watch.disconnect();clearTimeout(stop);}});
+      const stop=setTimeout(()=>{watch.disconnect();if(!reveal())statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';},5000);
+      watch.observe(pane,{childList:true,subtree:true});
+    }});
+}
 async function openWorkspace(){
-  db=await request('/state');
+  await refreshState();
+  connectAgentCard();
   workspaceBoxes();
   menuGroups=buildMenuGroups();paintedKey=null;
-  // The record search filters the records listed in the left box (level 3).
+  // The record search (under the header lens, rd-header-search) filters the records listed in the left box
+  // (level 3); a folded box opens and the one-box layout shows the menu, so the filtered list is visible.
   document.querySelector('#search').oninput=e=>{
     menuQuery=e.target.value.trim().toLocaleLowerCase();
+    if(sidebarCollapsed() && rendered(sidebarToggle))setSidebar(false,true);
+    preferredBox='nav';showBox();
     paintMenu();
   };
   if(devicePair.hasGrant() || sessionStorage.getItem('nx-browser-session')==='1'){
@@ -852,7 +917,7 @@ async function openWorkspace(){
     logout.hidden=false;
     logout.onclick=async()=>{
       // A hidden, disabled or consent-covered control must not act, even when activated by script.
-      if(logout.hidden || logout.disabled || !rendered(logout) || document.body.hasAttribute('data-risk-pending'))return;
+      if(logout.hidden || logout.disabled || !shownToUser(logout) || document.body.hasAttribute('data-risk-pending'))return;
       logout.disabled=true;
       try{
         const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
@@ -863,16 +928,9 @@ async function openWorkspace(){
       }catch{statusBox.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';logout.disabled=false;}
     };
   }
-  const search=document.querySelector('#search');
-  const searchTrigger=document.querySelector('#nx-search-trigger');
-  if(searchTrigger){
-    searchTrigger.hidden=false;
-    searchTrigger.onclick=()=>{
-      // The search field is in the left box; a folded box opens for it.
-      if(sidebarCollapsed() && rendered(sidebarToggle))setSidebar(false,true);
-      preferredBox='nav';showBox();search.focus();search.select();
-    };
-  }
+  // The header lens and its search panel are the catalogue's rd-header-search (header-search.js): it opens
+  // the panel on click, mouse hover or keyboard focus, keeps it while pointer or focus stay, closes it on Esc
+  // and returns focus to the lens. The field keeps its text while the panel is closed.
   if(!routing)window.addEventListener('hashchange',()=>{
     if(!location.hash.startsWith('#/'))return;
     const next=resolveRoute(parseRoute(location.hash) || landingRoute());

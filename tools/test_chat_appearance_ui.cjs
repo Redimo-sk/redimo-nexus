@@ -109,10 +109,15 @@ async function check(browser,width,forced){
       const coords=await group.evaluate(el=>{
         const bubble=el.getBoundingClientRect(), track=el.parentElement.getBoundingClientRect();
         const sender=el.querySelector('.nx-chat-sender').getBoundingClientRect(),address=el.querySelector('.nx-message-address').getBoundingClientRect();
-        return {who:el.dataset.speaker,left:bubble.left-track.left,right:track.right-bubble.right,senderCenter:sender.x+sender.width/2,addressCenter:address.x+address.width/2};
+        const time=el.querySelector('.first-entry-meta time')?.getBoundingClientRect(),own=el.querySelector('.first-owner-text');
+        return {who:el.dataset.speaker,left:bubble.left-track.left,right:track.right-bubble.right,senderCenter:sender.x+sender.width/2,addressCenter:address.x+address.width/2,
+          timeOff:time?Math.abs(time.x+time.width/2-(bubble.x+bubble.width/2)):null,timeAbove:time?time.bottom<=sender.top+1:null,ownAlign:own?getComputedStyle(own).textAlign:null};
       });
       const owner=coords.who==='owner';
-      assert.ok(owner?coords.left>coords.right+3:coords.right>coords.left+3,JSON.stringify(coords));
+      // Owner's request of 7. 12.: every message takes the whole width; date and time are centred above the names; the owner's text is set right.
+      assert.ok(Math.abs(coords.left-coords.right)<=1 && coords.left<=16,JSON.stringify(coords));
+      if(coords.timeOff!==null)assert.ok(coords.timeOff<=2 && coords.timeAbove,JSON.stringify(coords));
+      if(owner && coords.ownAlign!==null)assert.equal(coords.ownAlign,'right');
       assert.ok(owner?coords.senderCenter>coords.addressCenter:coords.addressCenter>coords.senderCenter);
       return Object.fromEntries(Object.entries(coords).map(([k,v])=>[k,typeof v==='number'?b(v):v]));
     }

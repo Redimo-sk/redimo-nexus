@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+// Agent card: one card for every agent, opened over the current content of the window by the
+// document event "nexus-agent-card-open" with detail {agent_id, provider?, thread?, name?}.
+// For L0+ managers agent_id is the provider key. The card reads the loaded state and the existing GET
+// endpoints /setup, /agent-readiness and /subscription-calendar. Its one write is a change the setup
+// flow already makes (the roster of L0+ managers, POST /setup through setupAttempt), only after
+// "Uložiť zmeny". It never changes the route or the address and never redraws the content under it.
+// Every value comes from one of those sources; a value without a source is shown as "Pripravuje sa".
+(()=>{
+'use strict';
+const pending='Pripravuje sa';
+const eventName='nexus-agent-card-open';
+const connection={ready:'Pripojený',disconnected:'Nepripojený',unavailable:'Nedostupný',unknown:'Stav neznámy'};
+const readinessStates={ready:'Pripravený',busy:'Pracuje',offline:'Offline',stale:'Zastarané',quota_exhausted:'Limit vyčerpaný',
+  unknown:'Stav neznámy',unbound:'Bez overeného priradenia',unavailable:'Nedostupný'};
+// Why the state is what it is, in words (codes of /agent-readiness); no_source: nothing reports this agent.
+const reasons={authentication_unknown:'Prihlásenie účtu nie je overené.',connection_changed:'Pripojenie sa zmenilo, čaká sa na nové overenie.',
+  identity_unverified:'Totožnosť agenta nie je overená.',not_measured:'Stav ešte nebol zmeraný.',stale:'Posledné meranie je zastarané.',
+  availability_unknown:'Dostupnosť sa nepodarilo zistiť.',quota_exhausted:'Limit je vyčerpaný.',quota_unknown:'Limit sa nepodarilo zistiť.',
+  quota_stale:'Údaj o limite je zastaraný.',no_source:'Základ o tomto agentovi neposiela stav pripojenia.'};
+// A value the base does not confirm today (account, sign-in method, model, client version, node, project binding):
+// said in a word, never guessed from an old sign-in attempt or from the catalogue of possible methods.
+const unverified='Neoverené';
+const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
+let hooks={};
+let layer=null,opener=null,sequence=0,escape=null;
+
+function add(parent,tag,text){
+  const node=document.createElement(tag);
+  if(text!=null)node.textContent=text;
+  parent.append(node);return node;
+}
+// A value keeps its own reading order inside the mirrored card ("90.00 EUR", "5 h" in RTL): it is
+// isolated in <bdi>, while the cell itself still follows the direction of the page.
+function isolated(parent,tag,text){const node=add(parent,tag);add(node,'bdi',text);return node;}
+// A value from a data source is not translated; the placeholder for a missing source is.
+function value(parent,text){
+  if(text==null || text===''){const node=add(parent,'dd',pending);node.dataset.nxPending='';return node;}
+  const node=isolated(parent,'dd',String(text));node.dataset.userContent='';return node;
+}
+function row(dl,label,text){const line=add(dl,'div');add(line,'dt',label);return value(line,text);}
+function unconfirmed(dl,label){const node=local(dl,label,unverified);node.dataset.nxUnverified='';return node;}
+function local(dl,label,text){const line=add(dl,'div');add(line,'dt',label);return isolated(line,'dd',text);}
+function time(raw){
+  if(typeof raw!=='string' || !/(Z|[+-]\d\d:\d\d)$/i.test(raw))return null;
+  const date=new Date(raw);
+  if(!Number.isFinite(date.getTime()))return null;
+  return new Intl.DateTimeFormat(document.documentElement.lang||'sk',{day:'numeric',month:'numeric',year:'numeric',
+    hour:'2-digit',minute:'2-digit',timeZoneName:'short'}).format(date);
+}
+function day(raw){
+  if(typeof raw!=='string' || !/^\d{4}-\d\d-\d\d$/.test(raw))return null;
+  const date=new Date(raw+'T00:00:00Z');
+  if(!Number.isFinite(date.getTime()))return null;
+  return new Intl.DateTimeFormat(document.documentElement.lang||'sk',{dateStyle:'medium',timeZone:'UTC'}).format(date);
+}
+function percent(raw){
+  const n=typeof raw==='string' && raw.trim()!=='' ? Number(raw) : raw;
+  if(typeof n!=='number' || !Number.isFinite(n) || n<0 || n>100)return null;
+  return new Intl.NumberFormat(document.documentElement.lang||'sk',{style:'percent',maximumFractionDigits:2}).format(n/100);
+}
+function text(raw){return typeof raw==='string' && raw.trim() ? raw.trim() : null;}
+async function read(path){
+  if(typeof hooks.request!=='function')return null;
+  try{return await hooks.request(path);}catch{return null;}
+}
+
+function focusables(){
+  if(!layer)return [];
+  return [...layer.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter(node=>!node.disabled && node.checkVisibility());
+}
+// Tab and Shift+Tab stay inside the card; from the heading (focused on opening) Shift+Tab goes to the last control.
+function trapFocus(event){
+  if(event.key!=='Tab')return;
+  const nodes=focusables();
+  if(!nodes.length){event.preventDefault();return;}
+  const first=nodes[0],last=nodes.at(-1),active=document.activeElement;
+  const inside=layer.contains(active) && nodes.includes(active);
+  if(event.shiftKey && (!inside || active===first)){event.preventDefault();last.focus();}
+  else if(!event.shiftKey && (!inside || active===last)){event.preventDefault();first.focus();}
+}
+function close(){
+  if(!layer)return;
+  sequence++;
+  layer.remove();layer=null;loaded=null;edit=null;
+  document.removeEventListener('keydown',escape,true);escape=null;
+  const back=opener;opener=null;
+  if(back?.isConnected)back.focus();
+}
+
+function identify(detail,state,readiness){
+  const id=text(detail.agent_id) || text(detail.provider) || '';
+  const slot=(Array.isArray(state?.l0_providers) ? state.l0_providers : []).find(s=>s && s.provider_key===id) || null;
+  const agents=Array.isArray(readiness?.agents) ? readiness.agents : [];
+  const agent=agents.find(a=>a && a.id===id) || (slot ? agents.find(a=>a && a.provider===id) : null) || null;
+  let recipient=null,threads=0;const work=[];
+  for(const item of Array.isArray(state?.item) ? state.item : []){
+    const hit=(Array.isArray(item?.recipients) ? item.recipients : []).find(r=>r && r.provider_key===id);
+    if(hit){recipient=recipient || hit;threads++;if(Number.isSafeInteger(item.id) && text(item.name))work.push({id:item.id,name:item.name.trim()});}
+  }
+  const listed=Array.isArray(state?.item) && state.item.some(item=>Array.isArray(item?.recipients));
+  const name=text(slot?.display_name) || text(agent?.name) || text(recipient?.display_name) || text(detail.name) || id || pending;
+    // A count is shown only for an agent some source knows; for an unknown one it is not claimed.
+  const known=Boolean(slot || agent || recipient);
+  return {id,slot,agent,name,threads:listed && known ? threads : null,work};
+}
+
+// What the card edits, and how: the roster of L0+ managers is written here with the same attempt and
+// POST /setup as Správa manažérov L0+ (setupAttempt in setup-flow.js); provider and model are changed
+// in the existing manager settings; state and limits have no write path yet.
+const ways={here:'Priamo v karte',settings:'V nastavení manažéra',reconnect:'V nastavení manažéra, novým pripojením účtu',
+  pendingEdit:'Úprava sa pripravuje'};
+let loaded=null,edit=null;
+function freshEdit(id){return {id,add:false,attempt:null,notice:'',error:false,busy:false};}
+function canAppend(who,setup){
+  const roster=setup?.manager_providers;
+  return Boolean(who.slot && Number.isInteger(setup?.revision) && Array.isArray(roster) && roster.length>0 && roster.length<3 &&
+    !setup.manager_draft && !roster.includes(who.id) && typeof hooks.setupAttempt==='function' && typeof hooks.saveSetup==='function');
+}
+function setting(list,label,shown,way){
+  const item=add(list,'li');add(item,'strong',label);
+  if(shown!==undefined){
+    const current=add(item,'span');current.className='nx-agent-card-value';
+    if(shown==null || shown===''){current.textContent=pending;current.dataset.nxPending='';}
+    else {add(current,'bdi',String(shown));current.dataset.userContent='';}
+  }
+  const how=add(item,'span',ways[way]);how.className='nx-agent-card-way';
+  if(way==='pendingEdit')how.dataset.nxEditPending='';
+  return item;
+}
+// A link that would redraw the view under the card is not followed while a message is being written there.
+function leave(redraws,go){
+  if(redraws && typeof hooks.draftAtRisk==='function' && hooks.draftAtRisk()){
+    edit.notice='Prechod by zahodil rozpísanú správu. Najprv ju odošli, potom použi tento preklik.';edit.error=true;
+    repaint('.nx-agent-card-notice');return;
+  }
+  close();go();
+}
+async function save(who){
+  const setup=loaded?.setup;
+  if(!edit || edit.busy || !edit.add || !canAppend(who,setup))return;
+  const roster=setup.manager_providers;
+  edit.attempt=hooks.setupAttempt(edit.attempt,setup.revision,'managers',roster.length+1,who.id,roster);
+  edit.busy=true;edit.error=false;edit.notice='Ukladá sa…';
+  repaint('.nx-agent-card-notice');
+  const run=sequence,mine=edit;
+  try{
+    const next=await hooks.saveSetup(mine.attempt);
+    if(run!==sequence || !layer || edit!==mine)return;
+    if(next && typeof next==='object')loaded.setup=next;
+    mine.attempt=null;mine.add=false;mine.notice='Uložené. Zostava manažérov L0+ sa zmenila.';
+  }catch(error){
+    if(run!==sequence || !layer || edit!==mine)return;
+    mine.error=true;
+    if(error?.status===409){
+      mine.attempt=null;
+      mine.notice='Nastavenie sa medzitým zmenilo. Skontroluj stav a ulož znova.';
+      const latest=await read('/setup');
+      if(run!==sequence || !layer || edit!==mine)return;
+      if(latest)loaded.setup=latest;
+    }else mine.notice='Zmenu sa nepodarilo uložiť. Voľba ostala v karte, ulož ju znova.';
+  }finally{mine.busy=false;}
+  repaint('.nx-agent-card-notice');
+}
+function repaint(focus){
+  if(!layer || !loaded)return;
+  const card=layer.querySelector('.nx-agent-card');
+  const heading=paint(card);
+  const target=focus && card.querySelector(focus);
+  (target || heading).focus();
+}
+
+function paint(card){
+  const {detail,state,setup,readiness,calendar}=loaded;
+  const who=identify(detail,state,readiness);
+  if(!edit || edit.id!==who.id)edit=freshEdit(who.id);
+  card.replaceChildren();
+  // The head (name, role, "Zavrieť") stays in place; only the body scrolls when it has to.
+  const head=add(card,'div');head.className='nx-agent-card-head';
+  const titles=add(head,'div');titles.className='nx-agent-card-titles';
+  const heading=add(titles,'h2');heading.id='nx-agent-card-title';heading.tabIndex=-1;
+  const name=add(heading,'span',who.name);name.className='rd-kristal';
+  if(who.name!==pending)name.dataset.userContent='';
+  const role=add(titles,'p');role.className='nx-agent-card-role';
+  if(who.slot)role.textContent='Manažér L0+';
+  else if(text(who.agent?.role)){role.textContent=who.agent.role.trim();role.dataset.userContent='';}
+  else {role.textContent=pending;role.dataset.nxPending='';}
+  const shut=add(head,'button','Zavrieť');shut.type='button';shut.className='nx-agent-card-close';
+  shut.onclick=close;
+  const body=add(card,'div');body.className='nx-agent-card-body';
+
+  const status=add(body,'section');add(status,'h3','Stav pripojenia');
+  const statusList=add(status,'dl');
+  const setupState=who.slot && setup?.provider_states && typeof setup.provider_states==='object' ? setup.provider_states[who.id] : undefined;
+  let connected=null;
+  if(Object.hasOwn(connection,setupState ?? ''))connected=connection[setupState];
+  else if(who.agent && Object.hasOwn(readinessStates,who.agent.state ?? ''))connected=readinessStates[who.agent.state];
+  // The state is always said in words: without a source it is "Stav neznámy" with the reason, never an empty cell.
+  local(statusList,'Pripojenie',connected || connection.unknown);
+  const why=connected ? (Object.hasOwn(reasons,who.agent?.reason ?? '') ? reasons[who.agent.reason] : null) : reasons.no_source;
+  if(why)local(statusList,'Dôvod',why);
+  if(who.agent)local(statusList,'Možno mu zadať prácu',who.agent.eligible===true ? 'Áno' : 'Nie');
+  row(statusList,'Posledná kontrola',time(who.agent?.observed_at));
+  row(statusList,'Posledné prevzatie',time(who.agent?.last_agent_ack_at));
+  row(statusList,'Posledná odpoveď',time(who.agent?.last_agent_reply_at));
+
+  const info=add(body,'section');add(info,'h3','Informácie');
+  const infoList=add(info,'dl');
+  const provider=text(who.agent?.provider) || text(detail.provider) || (who.slot ? who.id : null);
+  row(infoList,'Identifikátor',who.id || null);
+  row(infoList,'Rozhovory s agentom',who.threads==null ? null : who.threads);
+  const account=add(body,'section');add(account,'h3','Poskytovateľ a účet');
+  const accountList=add(account,'dl');
+  row(accountList,'Poskytovateľ',provider);
+  unconfirmed(accountList,'Spôsob prihlásenia');
+  unconfirmed(accountList,'Model');
+  unconfirmed(accountList,'Verzia nástroja');
+  // The account is shown by a label only once the base confirms it; never an address, a key or a path.
+  unconfirmed(accountList,'Účet');
+  row(infoList,'Zariadenie',text(who.agent?.device));
+  unconfirmed(infoList,'Uzol');
+  unconfirmed(infoList,'Projekt a vlákno');
+
+  // The agent's conversations and tasks: each opens the record (the view under the card is then redrawn).
+  const jobs=add(body,'section');jobs.className='nx-agent-card-work';add(jobs,'h3','Rozhovory a úlohy agenta');
+  if(who.threads==null){const p=add(jobs,'p',pending);p.dataset.nxPending='';}
+  else if(!who.work.length)add(jobs,'p','Zatiaľ žiadne.');
+  else {
+    const items=add(jobs,'ul');
+    for(const job of who.work.slice(0,12)){
+      const item=add(items,'li');
+      if(typeof hooks.openThread==='function'){
+        const go=add(item,'button');go.type='button';add(go,'bdi',job.name);go.dataset.userContent='';
+        go.onclick=()=>leave(true,()=>hooks.openThread(job.id));
+      }else add(item,'bdi',job.name).dataset.userContent='';
+    }
+    if(who.work.length>12)add(jobs,'p','a ďalšie ('+(who.work.length-12)+')');
+  }
+
+  const manager=Boolean(who.slot);
+  const settings=add(body,'section');settings.className='nx-agent-card-settings';add(settings,'h3',manager ? 'Nastavenia manažéra' : 'Nastavenia');
+  const list=add(settings,'ul');
+  setting(list,'Poskytovateľ',provider,manager ? 'settings' : 'pendingEdit');
+  // No read source names the model of an account yet (/agent-readiness has none), so it is not shown.
+  setting(list,'Model',null,manager ? 'reconnect' : 'pendingEdit');
+  const appendable=canAppend(who,setup);
+  if(manager){
+    const roster=Array.isArray(setup?.manager_providers) ? setup.manager_providers : null;
+    const item=setting(list,'Zostava manažérov L0+',roster ? (roster.includes(who.id) ? 'V zostave' : 'Mimo zostavy') : null,appendable ? 'here' : 'settings');
+    if(appendable){
+      const choice=add(item,'label');choice.className='nx-agent-card-choice';
+      const box=add(choice,'input');box.type='checkbox';box.name='nx_agent_card_roster';box.checked=edit.add;box.disabled=edit.busy;
+      add(choice,'span','Zaradiť do zostavy manažérov');
+      box.onchange=()=>{edit.add=box.checked;edit.notice='';edit.error=false;
+        const saveButton=card.querySelector('.nx-agent-card-save');if(saveButton)saveButton.disabled=!edit.add || edit.busy;
+        const notice=card.querySelector('.nx-agent-card-notice');if(notice)notice.textContent='';};
+    }
+  }
+  setting(list,'Stav',undefined,'pendingEdit');
+  setting(list,'Limity',undefined,'pendingEdit');
+  const actions=add(settings,'div');actions.className='nx-agent-card-actions';
+  if(appendable){
+    const store=add(actions,'button','Uložiť zmeny');store.type='button';store.className='nx-agent-card-save';
+    store.disabled=!edit.add || edit.busy;store.onclick=()=>{void save(who);};
+  }
+  const threadId=Number(detail.thread);
+  const thread=Number.isSafeInteger(threadId) && (state?.item || []).some(item=>item?.id===threadId) ? threadId : null;
+  if(manager && typeof hooks.openSettings==='function'){
+    const open=add(actions,'button','Otvoriť nastavenie manažéra');open.type='button';
+    open.onclick=()=>{const key=who.id;leave(!(typeof hooks.settingsHere==='function' && hooks.settingsHere()),()=>hooks.openSettings(key));};
+  }
+  if(thread!=null && typeof hooks.openThread==='function'){
+    const open=add(actions,'button','Otvoriť rozhovor');open.type='button';
+    open.onclick=()=>leave(true,()=>hooks.openThread(thread));
+  }
+  if(!actions.childElementCount){const p=add(actions,'p',pending);p.dataset.nxPending='';}
+  const notice=add(settings,'div',edit.notice);notice.className='nx-agent-card-notice';notice.tabIndex=-1;
+  notice.setAttribute('role',edit.error ? 'alert' : 'status');
+  if(edit.error)notice.dataset.error='';
+  const source=add(settings,'div');source.className='nx-agent-card-source';
+  add(source,'p',appendable || edit.notice ?
+    'Karta mení len zostavu manažérov L0+: rovnaká požiadavka POST /setup s revíziou a request_id ako v Správe manažérov L0+. Nič neodíde pred stlačením „Uložiť zmeny“.' :
+    'Karta sama nič nemení. Poskytovateľa a model meníš v nastavení manažéra; stav a limity sa zatiaľ meniť nedajú.');
+  add(source,'p','Zdroj údajov: /setup, /agent-readiness, /subscription-calendar a stav pracoviska (/state).');
+
+  const limits=add(body,'section');add(limits,'h3','Limity a ich obnova');
+  const windows=Array.isArray(who.agent?.limits) ? who.agent.limits : [];
+  if(!windows.length){const p=add(limits,'p',pending);p.dataset.nxPending='';}
+  for(const limit of windows){
+    const group=add(limits,'div');group.className='nx-agent-card-window';
+    const label=add(group,'strong'),shown=add(label,'bdi');
+    if(Object.hasOwn(windowNames,limit?.window ?? ''))shown.textContent=windowNames[limit.window];
+    else {shown.textContent=text(limit?.window) || pending;if(text(limit?.window))label.dataset.userContent='';}
+    const dl=add(group,'dl');
+    row(dl,'Využitie',percent(limit?.used_percent));
+    if(limit?.remaining!=null)row(dl,'Zostatok',limit.remaining);
+    row(dl,'Obnovenie limitu',time(limit?.reset_at));
+    // When the value was measured and by what: one line, so the usual card still fits without scrolling.
+    const measured=[time(limit?.observed_at),text(limit?.source)].filter(Boolean).join(' · ');
+    row(dl,'Údaj z',measured || null);
+    if(limit?.freshness==='stale')local(dl,'Čerstvosť','Zastaraný údaj');
+  }
+
+  const plans=add(body,'section');add(plans,'h3','Predplatné');
+  const own=(Array.isArray(calendar?.plans) ? calendar.plans : []).filter(plan=>plan &&
+    ((Array.isArray(plan.agents) && plan.agents.some(a=>a?.key===who.id)) || (who.slot && plan.provider===who.id)));
+  if(!own.length){const p=add(plans,'p',pending);p.dataset.nxPending='';}
+  for(const plan of own){
+    const dl=add(plans,'dl');dl.className='nx-agent-card-plan';
+    row(dl,'Plán',text(plan.plan));
+    local(dl,'Overenie plánu',plan.plan_verified===true ? 'Overený' : plan.manual===true ? 'Zadaný ručne' : unverified);
+    // The payment is said only as in order or overdue: no amount, no card, no date of the charge.
+    const iso=/^\d{4}-\d\d-\d\d$/,today=text(calendar?.today);
+    if(iso.test(plan.due ?? '') && iso.test(today ?? ''))local(dl,'Platba',plan.due>=today ? 'V poriadku' : 'Po splatnosti');
+    else row(dl,'Platba',null);
+  }
+  return heading;
+}
+
+async function open(detail){
+  if(!detail || typeof detail!=='object')detail={};
+  const first=!layer;
+  if(first){
+    opener=document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
+    layer=document.createElement('div');layer.className='nx-agent-card-layer';
+    const card=add(layer,'section');card.className='nx-agent-card';
+    card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');
+    card.setAttribute('aria-labelledby','nx-agent-card-title');
+    layer.addEventListener('keydown',trapFocus);
+    layer.addEventListener('click',event=>{if(event.target===layer)close();});
+    escape=event=>{if(event.key==='Escape' && layer){event.preventDefault();event.stopPropagation();close();}};
+    document.addEventListener('keydown',escape,true);
+    document.body.append(layer);
+  }
+  const card=layer.querySelector('.nx-agent-card');
+  const run=++sequence;
+  const state=typeof hooks.state==='function' ? hooks.state() : null;
+  card.setAttribute('aria-busy','true');
+  loaded={detail,state,setup:null,readiness:null,calendar:null};
+  paint(card).focus();
+  const [setup,readiness,calendar]=await Promise.all(['/setup','/agent-readiness','/subscription-calendar'].map(read));
+  if(run!==sequence || !layer)return;
+  const focused=card.contains(document.activeElement) && document.activeElement.id!=='nx-agent-card-title' ? null : true;
+  loaded={detail,state:typeof hooks.state==='function' ? hooks.state() : state,setup,readiness,calendar};
+  const heading=paint(card);
+  card.removeAttribute('aria-busy');
+  if(focused || !card.contains(document.activeElement))heading.focus();
+}
+
+document.addEventListener(eventName,event=>{void open(event.detail);});
+window.NexusAgentCard={
+  connect(next){hooks={...next};},
+  // A control that opens the card of one agent; the content under it stays as it is.
+  link(parent,label,detail){
+    const node=add(parent,'button',label);node.type='button';node.className='nx-agent-card-open';
+    node.setAttribute('aria-haspopup','dialog');
+    node.addEventListener('click',()=>document.dispatchEvent(new CustomEvent(eventName,{detail})));
+    return node;
+  },
+  close
+};
+})();
