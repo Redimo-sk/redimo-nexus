@@ -41,7 +41,7 @@ function showOnboarding(parent,chat,providerKey) {
     const personal=providerKey==='claude'?methods.get('claude_personal'):null;
     const manager=providerKey==='claude'?methods.get('claude_manager_terminal'):null;
     const defaultMethod=manager || personal;
-    const forManager=method=>Boolean(method.nexus_mode) || officialTerminal(method);
+    const forManager=method=>Boolean(method.nexus_mode) || officialTerminal(method) || method.flow==='vault_worker_api';
     for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
       const entries=[...methods].filter(([,method])=>forManager(method)===connected);
       if(!entries.length)continue;
@@ -205,6 +205,10 @@ function showOnboarding(parent,chat,providerKey) {
     const access=slot.access;
     if(!method){
       if(!methods.size)add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
+      return;
+    }
+    if(method.flow==='vault_worker_api'){
+      vendorText(controls,'p',method,'guide').setAttribute('role','status');
       return;
     }
     if(!method.nexus_mode){

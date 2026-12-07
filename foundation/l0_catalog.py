@@ -43,9 +43,22 @@ def access_catalogue():
     return release["providers"]
 
 
+# These methods advertise an explicit new choice. Until the dedicated vault
+# worker exists, neither selection nor status creates a connection or grant.
+VAULT_API_METHODS = {"codex": "openai_vault_api", "claude": "anthropic_vault_api"}
+
+
+def vault_api_choice(provider, method):
+    return provider in VAULT_API_METHODS and method == VAULT_API_METHODS[provider]
+
+
 def retired_api(provider, mode, method=None):
     removed = {"codex": "openai_api", "claude": "anthropic_api"}
-    return provider in removed and (mode == "api" or method == removed[provider])
+    return provider in removed and not vault_api_choice(provider, method) and (mode == "api" or method == removed[provider])
+
+
+def unavailable_manager_api(provider, mode, method=None):
+    return retired_api(provider, mode, method) or vault_api_choice(provider, method)
 
 
 def selected_local_connections(cur):
@@ -56,6 +69,8 @@ def selected_local_connections(cur):
 
 
 def application(name, method=None):
+    if vault_api_choice(name, method):
+        return None, False, []
     detail = METHOD_APPS.get(method)
     if detail and detail[0] == name and name in API_APPS:
         return detail[3], API_APPS[name].available(), ["api"]
@@ -102,6 +117,11 @@ def catalogue(cur, key=None):
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)
+            if vault_api_choice(provider, method["id"]):
+                method.update(nexus_mode=None, application=None, app_installed=False, prepare_allowed=False,
+                              prepare_state="vault_worker_unavailable", install_flag=None)
+                methods.append(method)
+                continue
             if method["flow"] in ("hosted_app", "hosted_service") and method["nexus_mode"] is None:
                 method.update(application=None, app_installed=False, prepare_allowed=False,
                               prepare_state="unavailable", install_flag=None)

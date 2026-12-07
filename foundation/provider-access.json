@@ -21,6 +21,17 @@
           "guide_url": "https://developers.openai.com/codex/auth/",
           "label_en": "ChatGPT account",
           "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check that the account has access to Codex and confirm the displayed code. Return to Nexus. The status updates automatically."
+        },
+        {
+          "id": "openai_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": null,
+          "label_sk": "OpenAI API cez trezor",
+          "label_en": "OpenAI API via the vault",
+          "guide_url": "https://developers.openai.com/codex/auth/",
+          "guide_sk": "Služba na pripojenie účtu cez trezor zatiaľ nie je dostupná. Výber nič neposiela a nevytvára poplatok. API má vlastné účtovanie v účte OpenAI.",
+          "guide_en": "The service that connects an account through the vault is currently unavailable. Choosing this option sends nothing and incurs no charge. API usage is billed separately to your OpenAI account."
         }
       ],
       "note_en": "Sign in with a ChatGPT account that includes Codex access. Confirm the sign-in in your browser with OpenAI."
@@ -63,6 +74,17 @@
           "guide_url": "https://code.claude.com/docs/en/authentication",
           "guide_sk": "Prihlás sa osobne v aplikácii Claude Code. Prvýkrát môže terminál vyžiadať prihlásenie do Ubuntu.",
           "guide_en": "Sign in personally in Claude Code. The terminal may first ask you to sign in to Ubuntu."
+        },
+        {
+          "id": "anthropic_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": null,
+          "label_sk": "Anthropic API cez trezor",
+          "label_en": "Anthropic API via the vault",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "guide_sk": "Služba na pripojenie účtu cez trezor zatiaľ nie je dostupná. Výber nič neposiela a nevytvára poplatok. API má vlastné účtovanie v účte Anthropic.",
+          "guide_en": "The service that connects an account through the vault is currently unavailable. Choosing this option sends nothing and incurs no charge. API usage is billed separately to your Anthropic account."
         }
       ],
       "note_en": "Open the manager terminal and sign in with a personal or work account that includes Claude Code access. The official application shows your sign-in status."

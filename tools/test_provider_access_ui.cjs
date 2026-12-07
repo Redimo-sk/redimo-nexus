@@ -200,6 +200,29 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }}));
     await ctx.addInitScript(s=>sessionStorage.setItem('access',s),crypto.randomBytes(32).toString('base64url'));
     await page.goto(origin);
+    if(process.argv.includes('--vault-api-choice')){
+      await showBox('chat');
+      const setup=page.locator('#first-setup'), editor=page.locator('.first-composer textarea');
+      const sample='fixture';
+      await editor.fill(sample);await revealContext();
+      for(const [provider,key] of [['codex','openai_vault_api'],['claude','anthropic_vault_api']]){
+        await setup.locator('[name=manager_provider]').selectOption(provider);
+        const account=setup.locator('.first-provider:visible'), selector=account.locator('select[name=mode]');
+        assert.notEqual(await selector.inputValue(),key);
+        assert.equal(await selector.locator('optgroup[label="Pripojenie manažéra k Nexusu"] option[value="'+key+'"]').count(),1);
+        await selector.selectOption(key);
+        await account.getByRole('status').filter({hasText:'Služba na pripojenie účtu cez trezor'}).waitFor();
+        assert.equal(await account.locator('input[type=password],input[name=credential]').count(),0);
+        const index=mutations.length;
+        await selector.focus();await page.keyboard.press('Tab');
+        await page.waitForTimeout(100);
+        assert.equal(mutations.length,index);assert.equal(await editor.inputValue(),sample);
+      }
+      assert.equal(mutations.filter(x=>['connect','login','prepare','assign','disconnect'].includes(x)).length,0);
+      assert.deepEqual(errors,[]);
+      console.log(width,'explicit vault API choices for both managers, no credential form or operation PASS');
+      return;
+    }
     if(denied){
       const setup=page.locator('#first-setup'),editor=page.locator('.first-composer textarea');
       const originalDocument=await page.locator('html').elementHandle();
@@ -334,6 +357,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     const account=page.locator('#first-setup .first-provider:visible');
     const mode=account.locator('select[name=mode]');
     if(retiredCheck){
+      await revealContext();
       await provider.selectOption('claude');
       assert.equal(await mode.inputValue(),'claude_manager_terminal');
       assert.equal(await mode.locator('option[value=api]').count(),0);
@@ -922,6 +946,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   if(process.argv.includes('--terminal') || process.argv.includes('--revisit-manager'))terminalFixture=await terminalServer();
   const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,ignoreDefaultArgs:['--disable-popup-blocking'],args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
+    if(process.argv.includes('--vault-api-choice')){
+      for(const width of [390,1440])await check(browser,width,true,catalogue);return;
+    }
     if(process.argv.includes('--retired-cleanup')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;
     }

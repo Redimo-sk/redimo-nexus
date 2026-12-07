@@ -17,6 +17,46 @@ from owner_setup import OwnerSetup, SetupConflict
 from agent_dispatch import Session
 
 
+def check_vault_api_choice(service):
+    from l0_catalog import retired_api, unavailable_manager_api
+    from unittest.mock import Mock, patch
+    for provider,method,old in (("codex","openai_vault_api","openai_api"),("claude","anthropic_vault_api","anthropic_api")):
+        slot=service.invoke({"action":"access","provider":provider})
+        row=next(m for m in slot["access"]["methods"] if m["id"]==method)
+        assert row["flow"]=="vault_worker_api" and row["billing"]=="api" and row["nexus_mode"] is None
+        assert row["prepare_state"]=="vault_worker_unavailable" and not row["prepare_allowed"]
+        assert row["app_installed"] is False and row["install_flag"] is None and "api" not in slot["modes"]
+        assert not retired_api(provider,"api",method) and retired_api(provider,"api",old)
+        assert unavailable_manager_api(provider,"api",old) and unavailable_manager_api(provider,"api",method)
+        data=dict(provider=provider,mode="api",access_method=method)
+        assert service.invoke(dict(data,action="status"))==dict(provider=provider,mode="api",ready=False,
+                   login_state="unavailable",reason="vault_worker_unavailable")
+        assert not service.ready(provider,"api",method)
+        with ExitStack() as stack:
+            forbidden=[stack.enter_context(patch(target,side_effect=AssertionError(target))) for target in (
+                "codex_adapter.connect_api","claude_native.finish","provider_prepare.request_install",
+                "local_vault.read_lease")]
+            forbidden.extend(stack.enter_context(patch.object(service.dispatch,target,side_effect=AssertionError(target)))
+                             for target in ("begin_action","revoke_local"))
+            for payload in (dict(data,action="connect",api_consent=True,credential="fixture",model="fake"),
+                            dict(data,action="connect",grant_id=str(uuid.uuid4())),dict(data,action="login"),
+                            dict(data,action="assign",send_brief=True),dict(data,action="prepare",install_consent=True),
+                            dict(data,action="disconnect",connection_id=str(uuid.uuid4())),
+                            dict(data,action="status",credential="fixture"), dict(data,action="status",mode="subscription"),
+                            dict(provider=provider,action="status",access_method=method),
+                            dict(data,action="status",provider="claude" if provider=="codex" else "codex")):
+                try: service.invoke(payload)
+                except ValueError as exc: assert str(exc)=="unsupported_mode",(provider,method,str(exc))
+                else: raise AssertionError((provider,method,payload["action"]))
+            ready=Mock(side_effect=AssertionError("unexpected readiness probe"))
+            try: service.dispatch.require(1,provider,"api",method,ready)
+            except SetupConflict: pass
+            else: raise AssertionError("unavailable worker admitted work")
+            ready.assert_not_called()
+            for guard in forbidden: guard.assert_not_called()
+    print("PASS two explicit vault API catalogue choices, legacy IDs distinct, no secret input, no lease, no login, no generation, no send")
+
+
 def check_retired_cleanup(service, setup):
     from agent_readiness import transition
     store = service.store
@@ -139,7 +179,7 @@ def main():
             assert removed not in [method["id"] for method in slot["access"]["methods"]]
             if provider == "claude":
                 assert {m["id"]: m["billing"] for m in slot["access"]["methods"]} == {
-                    "claude_manager_terminal": "subscription", "claude_personal": "subscription"}
+                    "claude_manager_terminal": "subscription", "claude_personal": "subscription", "anthropic_vault_api": "api"}
             assert "api" not in slot["modes"] and not slot.get("console_url")
             generation = str(uuid.uuid4())
             session = Session("api", removed, generation, True)
@@ -215,6 +255,7 @@ def main():
                             credential='fixture', model='qwen-test'))
         connect.assert_called_with('fixture','qwen-test',qwen_native.DEFAULT_METHOD)
     assert not service.status()['attempts']
+    check_vault_api_choice(service)
     check_retired_cleanup(service, setup)
     print("PASS official-application gate: catalogue preserved, no fallback, no dispatch or recorded attempts")
 

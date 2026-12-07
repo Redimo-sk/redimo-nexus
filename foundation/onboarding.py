@@ -11,7 +11,7 @@ import uuid
 import threading
 import time
 
-from l0_catalog import retired_api
+from l0_catalog import VAULT_API_METHODS, retired_api, vault_api_choice
 import codex_adapter
 import kimi_native
 import meta_api_native
@@ -349,6 +349,13 @@ class Onboarding:
         # Older clients omit mode and retain their original billing route.
         mode = data.get('mode', self.default_mode(name))
         action = data['action']
+        method_requested = data.get('access_method')
+        if method_requested in VAULT_API_METHODS.values():
+            if (vault_api_choice(name, method_requested) and mode == 'api' and action == 'status' and
+                    set(data) == {'action', 'provider', 'mode', 'access_method'}):
+                return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable',
+                        'reason': 'vault_worker_unavailable'}
+            raise ValueError('unsupported_mode')
         if retired_api(name, data.get('mode'), data.get('access_method')) or (
                 name == 'claude' and action in ('connect', 'login') and 'mode' not in data):
             if action == 'status':
