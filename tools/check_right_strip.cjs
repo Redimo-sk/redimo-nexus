@@ -251,10 +251,22 @@ async function runCeo(browser,theme,mutant=null){
     const where=()=>page.evaluate(()=>Object.fromEntries([...document.querySelectorAll('body > [aria-controls]:not([hidden])')]
       .map(b=>{const r=b.getBoundingClientRect();return [b.getAttribute('aria-controls'),{x:Math.round(r.left),right:Math.round(r.right),y:Math.round(r.top),
         glyph:getComputedStyle(b,'::before').content}];})));
-    const folded=await where();
+    // Opening the terminal goes through its queue (asynchronous): wait until the button says its box is open or
+    // folded, then until the move has ended, so the move is not measured before it has started.
+    const toggle=async(id,state)=>{
+      await page.locator(`body > [aria-controls="${id}"]`).click();
+      await page.waitForFunction(([i,v])=>document.querySelector(`body > [aria-controls="${i}"]`)?.getAttribute('aria-expanded')===v,[id,state],{timeout:10000});
+      await settle(page);
+    };
+    // The column may still move once after loading (the scene rail settles): measure only a position that holds.
+    const steady=async()=>{let a=await where();
+      for(let i=0;i<20;i++){await page.waitForTimeout(100);await settle(page);const b=await where();
+        if(JSON.stringify(a)===JSON.stringify(b))return b;a=b;}
+      return a;};
+    const folded=await steady();
     for(const id of Object.keys(folded)){
-      await page.locator(`body > [aria-controls="${id}"]`).click();await settle(page);
-      const now=await where();
+      await toggle(id,'true');
+      const now=await steady();
       const box=await page.evaluate(i=>{const p=document.getElementById(i);const r=p.getBoundingClientRect();
         const lum=c=>{const m=c.match(/[\d.]+/g).map(Number);const [r1,g,b]=m.slice(0,3).map(v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4;});return .2126*r1+.7152*g+.0722*b;};
         const bg=n=>{for(let e=n;e;e=e.parentElement){const c=getComputedStyle(e).backgroundColor;const a=c.match(/[\d.]+/g);if(a && (a.length<4 || +a[3]>.5))return c;}return 'rgb(255,255,255)';};
@@ -269,8 +281,8 @@ async function runCeo(browser,theme,mutant=null){
       check(/❯/.test(now[id].glyph),`${id}: the open button does not show ❯ (${now[id].glyph})`);
       check(others.every(o=>box.right<=now[o].x),`${id}: the box reaches under the column ${JSON.stringify([box.right,now])}`);
       check(!box.low.length,`${id}: contrast below 4.5:1 ${JSON.stringify(box.low)}`);
-      await page.locator(`body > [aria-controls="${id}"]`).click();await settle(page);
-      const back=await where();
+      await toggle(id,'false');
+      const back=await steady();
       check(back[id].x===folded[id].x && back[id].y===folded[id].y && !/❯/.test(back[id].glyph),`${id}: the button did not go back ${JSON.stringify(back[id])}`);
     }
     check(!errors.length,'page errors: '+errors.join(' | '));
