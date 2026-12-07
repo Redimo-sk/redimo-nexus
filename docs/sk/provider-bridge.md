@@ -1,0 +1,65 @@
+# Zapojenie mosta poskytovateľov
+
+Linka doručí ručne adresované správy vlastníka jednému spojeniu poskytovateľa a odpoveď aplikácie
+vráti cez most bežných správ (`addressed_message_bridge.py`, nástroje `bridge_read`, `bridge_ack`,
+`bridge_reply`). Spojenie je poskytovateľ + spôsob prihlásenia + poradie účtu + manažérska úroveň.
+Nikde sa neposudzuje, čí alebo aký účet je prihlásený.
+
+```python
+from bridge_link import BridgeStdio
+from provider_application import Connection, ProviderApplication
+from provider_bridge import ProviderLink
+from provider_bridge_catalog import PROVIDERS
+
+bridge = BridgeStdio(
+    [python, "-I", ".../addressed_message_bridge.py", "--connection-id", connection_id],
+    env={"NEXUS_LEASE_SESSION": session_id, "PATH": "/usr/bin:/bin", "PYTHONPATH": foundation},
+    session_id=session_id, connection_id=connection_id,
+)
+register_peer(bridge.peer)          # registrátor zapíše bridge_live_peer (pozri kontrakt mosta)
+connection = Connection(connection_id, "grok", login_method, account_number, manager_level)
+application = ProviderApplication(PROVIDERS["grok"], connection, owner_state,
+                                  get_api_key=read_key_from_vault)
+ProviderLink(bridge, application).run(shutdown_event)
+```
+
+Čo dodá jadro a spúšťač:
+
+- pracovnú reláciu (`NEXUS_LEASE_SESSION`) a UUID spojenia, pre ktoré je relácia schválená;
+- registráciu procesu mosta: `BridgeStdio` prečíta zo súkromného stderr dieťaťa riadok
+  `bridge_peer <DB id> <inkarnácia>` a vystaví ho v `bridge.peer`; registrátor ho overí a zapíše;
+- stavový adresár vlastníka na trvalom úložisku (nie `/run`, nie `/dev/shm`), ten istý po reštarte;
+- pri režime API funkciu `read_key_from_vault(connection)`, ktorá vráti kľúč z trezoru Nexusu len
+  pre aktuálne volanie; kľúč ide len do prostredia procesu aplikácie, nikdy do argumentov, logu,
+  stavu ani odpovede.
+
+Poradie jedného kroku: `bridge_read` (jedna správa a kurzor `<relácia>:<poradie>`) → `bridge_ack` →
+spustenie aplikácie → `bridge_reply` → uloženie kurzora. Kurzor sa ukladá až po prijatí odpovede.
+Odpoveď aplikácie sa pred odoslaním uloží do `provider-bridge/<connection_id>/state.json` (0600),
+takže opakovanie po výpadku pošle rovnaký text a nevznikne `bridge_reply_conflict`. Ak most už má
+inú odpoveď, linka ju neprepíše, zapíše `reply_conflict` a ide ďalej. Nová relácia začína od `"0"`
+(most nové relácii staré správy nepreberá). Chyba aplikácie sa vráti ako pevný kód
+(`provider_failed`, `provider_timeout`, `provider_output_too_large`, `provider_invalid_output` …),
+nikdy ako jej výstup. Kroky jedného spojenia bežia pod zámkom profilu, dva pracovníky teda aplikáciu
+pre jednu správu nespustia dvakrát. Pri `bridge_channel` (proces mosta skončil) `run()` skončí
+výnimkou a spúšťač založí novú schválenú reláciu.
+
+Profily sú v `providers/<poskytovateľ>/<poradie>/<spôsob>/` s právami 0700. Inštaláciu schválenú
+vlastníkom rieši existujúci katalóg (`provider_prepare.request_install("grok")`). Prihlásenie
+predplatného `application.login(on_output)` posiela výzvu aplikácie do rozhrania vlastníka;
+výstup aplikácie sa nevypisuje do logu. `application.check_login()` overí prístup krátkou
+požiadavkou (môže čerpať limit).
+
+Ďalšie opisy pridaj do `PROVIDERS` po overení nainštalovanej verzie aplikácie. Šablóna argv pre
+jednu správu používa `{prompt}`, šablóna obnovenia aj `{provider_session_id}`.
+
+Skúšky bez siete a databázy:
+
+```
+python3 -B tools/test_bridge_link.py        # kontrakt mosta: pamäť aj proces po stdio
+python3 -B tools/test_provider_bridge.py    # linka s falošnou aplikáciou Groku
+```
+
+Známe obmedzenie: text správy ide aplikácii ako argument príkazu (`-p {prompt}`), takže ho na
+stroji vidí v zozname procesov každý miestny používateľ, ak `/proc` nie je pripojený s `hidepid=2`.
+Na VM 119 treba `hidepid` overiť, kým aplikácie nebudú čítať správu zo stdin.
