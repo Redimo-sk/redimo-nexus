@@ -121,7 +121,7 @@ async function keyFormFacts(page){
     return {label:f.querySelector('input[name=label]')?.value,method:f.querySelector('.nx-wizard-method bdi')?.textContent || null,
       select:!!f.querySelector('select[name=access_method]'),hidden:f.querySelector('input[type=hidden][name=access_method]')?.value || null,
       focus:document.activeElement?.name || null,checkbox:!!f.querySelector('input[type=checkbox]'),
-      consent:/Kliknutím na Pripojiť súhlasíš/.test(document.getElementById('nx-wizard-k9-consent')?.textContent || ''),
+      consent:/^Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa\. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet\./.test(document.getElementById('nx-wizard-k9-consent')?.textContent || ''),
       submit:b?.textContent,described:b?.getAttribute('aria-describedby')==='nx-wizard-k9-consent'};});
 }
 function formChecks(check,form){
