@@ -229,7 +229,9 @@ function keyForm(host){
     const chosen=fields.disabled ? '' : form.querySelector('[name=access_method]')?.value;
     if(!chosen){secret='';note.setAttribute('role','alert');note.textContent='Vyber spôsob pripojenia.';return;}
     const requestId=crypto.randomUUID();
-    const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,request_id:requestId};
+    // The record of the consent names the wording the owner saw (version and language); the server adds owner and time.
+    const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,
+      consent_version:consent.dataset.version,consent_lang:consent.lang,request_id:requestId};
     secret='';
     if(model.value.trim())data.model=model.value.trim();
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
