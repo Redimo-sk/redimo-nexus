@@ -891,35 +891,40 @@ document.addEventListener('click',event=>{
 });
 // The agent card reads the loaded state and existing GET endpoints only; it opens a manager's
 // settings in the first conversation and a conversation the card was opened from.
+let pendingReveal=null;
+function cancelReveal(){const stop=pendingReveal;pendingReveal=null;stop?.();}
 function connectAgentCard(){
   window.NexusAgentCard?.connect({request:path=>request(path),state:()=>db,
     // A change the setup flow can already write: the same attempt (setupAttempt) and the same POST /setup.
     setupAttempt:typeof setupAttempt==='function' ? setupAttempt : null,saveSetup:attempt=>request('/setup',attempt),
+    adoptSetup:data=>{const flow=window.nxSetupFlow;if(flow?.connected())flow.adopt(data);},
     // A message being written in the view under the card would be lost if a link redrew that view.
     draftAtRisk:()=>[...pane.querySelectorAll('textarea')].some(node=>node.value.trim()!==''),
     settingsHere:()=>!!pane.querySelector('details.manager-settings'),
     openThread:id=>{if(db.item.some(item=>item.id===id))openItem(id);},
     openSettings:key=>{
+      cancelReveal();
+      // Success only when the settings of exactly this manager are open (setup flow openManagerSettings).
       const reveal=()=>{
-        const panel=pane.querySelector('details.manager-settings');
-        if(!panel)return false;
-        panel.open=true;
+        const flow=window.nxSetupFlow;
+        if(!flow?.connected())return false;
+        if(!flow.openManagerSettings(key))return false;
         // At a narrow width the settings live in the context box: show it so the card's link leads there.
         const toContext=document.querySelector('.nx-box-switch [data-nx-box=context]');
         if(toContext && toContext.offsetParent && toContext.getAttribute('aria-pressed')!=='true')toContext.click();
-        const control=panel.querySelector('[name=manager_account]');
-        if(control && [...control.options].some(option=>option.value===key) && control.value!==key){
-          control.value=key;control.dispatchEvent(new Event('change'));
-        }
-        panel.querySelector('summary')?.focus();
         return true;
       };
       if(reveal())return;
       if(db.first==null || !db.item.some(item=>item.id===db.first)){statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';return;}
       openItem(db.first);
       if(reveal())return;
-      const watch=new MutationObserver(()=>{if(reveal()){watch.disconnect();clearTimeout(stop);}});
-      const stop=setTimeout(()=>{watch.disconnect();if(!reveal())statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';},5000);
+      // The wait belongs to this one route: leaving it, or a new request, ends it without touching another view.
+      const route=location.hash,events=new AbortController();
+      const watch=new MutationObserver(()=>{if(location.hash!==route){cancelReveal();return;}if(reveal())cancelReveal();});
+      const stop=setTimeout(()=>{const shown=location.hash===route && reveal();cancelReveal();
+        if(!shown && location.hash===route)statusBox.textContent='Nastavenie manažéra sa nepodarilo otvoriť.';},5000);
+      window.addEventListener('hashchange',()=>cancelReveal(),{signal:events.signal});
+      pendingReveal=()=>{watch.disconnect();clearTimeout(stop);events.abort();};
       watch.observe(pane,{childList:true,subtree:true});
     }});
 }

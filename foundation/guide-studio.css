@@ -1352,6 +1352,13 @@ html[data-theme=hc] .nx-level3 a[aria-current] { border-width: 3px; }
   overflow: hidden; overscroll-behavior: contain;
   background: rgb(4 12 18 / .55);
 }
+/* The layer is a native modal dialog over the whole window; only the dialog defaults are reset here. */
+dialog.nx-agent-card-layer {
+  inline-size: 100%; block-size: 100%; max-inline-size: none; max-block-size: none;
+  margin: 0; border: 0; color: inherit;
+}
+dialog.nx-agent-card-layer:not([open]) { display: none; }
+dialog.nx-agent-card-layer::backdrop { background: transparent; }
 /* The card takes the whole window but its margin: the head stays, only the body scrolls. */
 .nx-agent-card {
   box-sizing: border-box; flex: 1 1 auto; min-width: 0; min-height: 0;
