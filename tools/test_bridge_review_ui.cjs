@@ -115,7 +115,13 @@ async function check(browser,width,mode){
     await page.getByText('Synthetic bridge reply.',{exact:true}).waitFor();
     assert.equal(await mark(),'Agent odpovedal');
     assert.equal(calls.filter(q=>q.action==='approve_bridge').length,1);
-    return 'bridge approved, taken and answered';
+    // An answer without a documented reply is never shown as answered; the last documented step stays.
+    history={state:'answered',reply:'   '};
+    await chip.click();await chip.click();
+    await team.getByText('Náhľad sa nepodarilo overiť.').waitFor();
+    assert.equal(await mark(),'Prevzaté');
+    assert.equal(await team.getByRole('button',{name:/Schváliť|Odoslať/}).count(),0);
+    return 'bridge approved, taken and answered, empty answer stays taken';
   }finally{
     assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
     await page.close();

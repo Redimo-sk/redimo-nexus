@@ -35,6 +35,22 @@ class DeliveryReceiptTests(unittest.TestCase):
             self.assertEqual(_delivery_receipts({"claude", "grok"}, [item]),
                              {"claude": [dict(task_id=7, state=expected, connection_id="old")], "grok": []})
 
+    def test_answered_needs_a_named_addressee_and_a_reply(self):
+        # A sent effect is answered only with a documented, non-empty reply bound to its connection.
+        for reply in (None, "", "   " + chr(10) + chr(9)):
+            item = dict(provider="codex", connection_id="c1", assignment_id=5, state="sent", reply=reply)
+            receipt = _delivery_receipts({"codex"}, [item])["codex"][0]
+            self.assertEqual(receipt["state"], "uncertain", reply)
+        item = dict(provider="codex", connection_id="c1", assignment_id=5, state="sent", reply="Done.")
+        self.assertEqual(_delivery_receipts({"codex"}, [item])["codex"][0]["state"], "answered")
+        # An older record of a single addressee (no connection) follows the same rule.
+        for reply, expected in ((None, "uncertain"), (" ", "uncertain"), ("Done.", "answered")):
+            item = dict(provider="codex", state="sent", reply=reply)
+            self.assertEqual(_delivery_receipts({"codex"}, [item])["codex"][0]["state"], expected)
+        for reply in (None, " "):
+            item = dict(provider="claude", connection_id="c2", task_id=8, state="answered", reply=reply)
+            self.assertEqual(_delivery_receipts({"claude"}, [item])["claude"][0]["state"], "received")
+
 
 if __name__ == "__main__":
     unittest.main()

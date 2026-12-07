@@ -280,7 +280,10 @@ function teamMessageActions(parent,scope,recipients,latest){
     if(entries.some(target=>target.reason===pickupLeaseReason && !target.state))return 'waiting';
     // Issued to an addressee whose receipt is not yet confirmed: approved, waiting to be taken.
     if(has('approved_for_pickup','ceo_approved','ceo_issued','bridge_queued'))return 'approved';
-    if(has('answered') || entries.some(target=>target.state==='sent' && typeof target.reply==='string' && target.reply.trim()))return 'answered';
+    // Answered only for a named addressee with a documented, non-empty reply; an answer without it stays taken.
+    if(entries.some(target=>['answered','sent'].includes(target.state) && typeof target.connection_id==='string' &&
+      target.connection_id && typeof target.reply==='string' && target.reply.trim()))return 'answered';
+    if(has('answered'))return 'taken';
     if(has('picked_up','ceo_picked_up','bridge_received'))return 'taken';
     if(has('sent'))return 'delivered';
     return entries.length?'unknown':'saved';

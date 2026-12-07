@@ -245,6 +245,12 @@ def _delivery_receipts(addressed, targets):
         provider, state = row["provider"], states.get(row["state"])
         if provider not in deliveries or state is None:
             continue
+        reply = row.get("reply")
+        if state == "answered" and not (isinstance(reply, str) and reply.strip()):
+            # Answered only with a documented, non-empty reply of this addressee, also for older records;
+            # otherwise the last documented step stays (a sent effect without a reply is uncertain and is
+            # never sent again).
+            state = "uncertain" if row["state"] == "sent" else "received"
         receipt = {key: row[key] for key in ("connection_id", "task_id", "assignment_id", "reply")
                    if row.get(key) is not None}
         deliveries[provider].append(dict(receipt, state=state))
