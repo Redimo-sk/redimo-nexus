@@ -115,7 +115,7 @@ function measure(ids){
       role:p.getAttribute('role'),label:p.getAttribute('aria-label'),shown:shown(p),text:p.innerText,dd:p.querySelectorAll('dt,dd').length,
       chapters:p.querySelectorAll('details > summary').length,
       links:[...p.querySelectorAll('a')].map(a=>({href:a.getAttribute('href'),text:a.textContent.trim()}))}];})),
-    chat:{handbooks:chat?chat.querySelectorAll('details.first-handbook, details > summary').length:-1,text:chat?chat.innerText:''},
+    chat:{handbooks:chat?chat.querySelectorAll('details.first-handbook, details:not(.nx-manager-notice,.nx-team-review) > summary').length:-1,text:chat?chat.innerText:''},
     open:ids.filter(id=>shown(document.getElementById(id))),
     dialogs:document.querySelectorAll('dialog[open], [role=dialog]:not([hidden]), [aria-modal=true]').length,
     active:document.activeElement?.getAttribute('aria-controls') || null,
