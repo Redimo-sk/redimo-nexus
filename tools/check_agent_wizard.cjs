@@ -47,9 +47,9 @@ const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>re
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 
 // k9: null = no K9 route (404); otherwise a function (body,state) -> {status,json} or 'abort'.
-async function open(browser,width,{k9=null,lang=null,mutate=null}={}){
+async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scale=1}={}){
   const data=fixture();
-  const ctx=await browser.newContext({viewport:{width,height:820},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
+  const ctx=await browser.newContext({viewport:{width,height},deviceScaleFactor:scale,locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
   const posts=[],urls=[];const k9state={accounts:[],verifyCalls:0};
   await ctx.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url());urls.push(req.url());
@@ -273,7 +273,36 @@ async function runKeyEntry(browser,failures,mutate=null){
     const acts=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body).action);
     check(acts.includes('store') && acts.indexOf('verify')>acts.indexOf('store'),'store and verify not one after the other: '+acts);
     check(clicks===2,'clicks '+clicks);
+    const consented=posts.filter(p=>p.path==='/api-key-account' && 'api_consent' in JSON.parse(p.body));
+    check(consented.length===1 && JSON.parse(consented[0].body).action==='store' && JSON.parse(consented[0].body).api_consent===true,
+      'api_consent not sent only by the Pripojiť action: '+consented.map(p=>JSON.parse(p.body).action));
     check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
+// The consent sentence stands right above "Pripojiť": when the button is reached, the whole sentence is in view
+// too (320 CSS px, and 1280x800 at 200 % zoom = 640x400 CSS px), with no horizontal overflow.
+async function runConsentView(browser,failures,width,height,scale){
+  const label=`consent view ${width}x${height}@${scale}`;const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors}=await open(browser,width,{k9:happy,height,scale});
+  try{
+    await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+    await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();
+    await keyFormFacts(page);
+    await page.locator('.nx-wizard-k9 button[data-act=store]').evaluate(b=>b.scrollIntoView({block:'end'}));
+    await frames(page);
+    const v=await page.evaluate(()=>{
+      const body=document.querySelector('.nx-wizard-body').getBoundingClientRect();
+      const c=document.getElementById('nx-wizard-k9-consent').getBoundingClientRect(),b=document.querySelector('.nx-wizard-k9 button[data-act=store]').getBoundingClientRect();
+      const inside=r=>r.top>=Math.max(body.top,0)-1 && r.bottom<=Math.min(body.bottom,innerHeight)+1 && r.left>=-1 && r.right<=innerWidth+1;
+      const d=document.querySelector('dialog.nx-wizard');
+      return {sentence:inside(c),button:inside(b),above:c.bottom<=b.top+1 && b.top-c.bottom<48,overflow:d.scrollWidth-d.clientWidth,
+        rects:[Math.round(c.top),Math.round(c.bottom),Math.round(b.top),Math.round(b.bottom),Math.round(body.top),Math.round(body.bottom)]};
+    });
+    check(v.sentence && v.button && v.above,'sentence and button not in view together '+JSON.stringify(v));
+    check(v.overflow<=0,'horizontal overflow '+JSON.stringify(v));
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -335,10 +364,11 @@ async function runNoK9(browser,failures){
   const failures=[];
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
     ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),
-    ()=>runKeyEntry(browser,failures),()=>runMutants(browser,failures)];
+    ()=>runKeyEntry(browser,failures),()=>runConsentView(browser,failures,320,568,1),()=>runConsentView(browser,failures,640,400,2),
+    ()=>runMutants(browser,failures)];
   try{
     for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
-  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť), mutants caught 5/5');
+  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť, api_consent only from Pripojiť, sentence in view with the button at 320 px and 200 % zoom), mutants caught 5/5');
 })().catch(err=>{console.error(err);process.exitCode=1;});
