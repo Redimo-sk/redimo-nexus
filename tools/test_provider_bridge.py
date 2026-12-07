@@ -44,18 +44,28 @@ if args == ["login", "--device-auth"]:
     print("Device challenge", flush=True, file=sys.stderr)
     (profile / "fixture-session").touch()
     sys.exit(0)
-assert not sys.stdin.read()
+import stat
+stdin = sys.stdin.read()
 assert Path(os.environ["GROK_HOME"]) == profile / ".grok"
 assert Path(os.environ["TMPDIR"]) == Path.cwd().parent
 assert Path.cwd() != profile
 assert os.environ["GROK_TELEMETRY_ENABLED"] == "0"
 assert os.environ["GROK_SESSION_SUMMARY_MODEL"] == "grok-build"
-assert args[-2] == "-p"
+if args[-2:-1] == ["--prompt-file"]:
+    assert not stdin
+    source = Path(args[-1])
+    assert source.parent == Path(os.environ["TMPDIR"])
+    assert stat.S_IMODE(source.stat().st_mode) == 0o600
+    prompt = source.read_text(encoding="utf-8")
+    args = args[:-1] + [prompt]                      # the record shows the prompt, never the path
+else:
+    prompt = stdin                                   # prompt_stdin
+    args = args + ["<stdin>", prompt]
 key = os.environ.get("XAI_API_KEY")
 assert not key or all(key not in arg for arg in sys.argv)
+assert all(prompt not in arg for arg in sys.argv[1:])
 with (profile / "invocations").open("a") as stream:
     stream.write(json.dumps(args) + "\\n")
-prompt = args[-1]
 answer = "Answer " + prompt
 if prompt == "fail":
     print(prompt, key, file=sys.stderr)
@@ -243,16 +253,35 @@ class ProviderBridgeTest(unittest.TestCase):
             "--verbatim", "--model", GROK_MODEL, "--tools", "", "--disallowed-tools", grok_native.DENIED,
             "--no-memory", "--no-plan", "--no-subagents", "--disable-web-search", "--max-turns", "1",
             "--permission-mode", "dontAsk", "--system-prompt", "Answer in plain text.",
-            "--output-format", "streaming-messages-json", "-p", "{prompt}",
+            "--output-format", "streaming-messages-json", "--prompt-file", "{prompt_file}",
         ))
         self.assertFalse(provider.resume_command)
         application = self.application(provider=replace(self.provider, resume_command=(
-            "--synthetic-resume", "{provider_session_id}", "-p", "{prompt}",
+            "--synthetic-resume", "{provider_session_id}", "--prompt-file", "{prompt_file}",
         )))
         self.bridge(1).deliver(1, "continue")
         ProviderLink(self.bridge(1), application, provider_session_id="native-id").run_once()
-        self.assertEqual(self.invocations(application), [["--synthetic-resume", "native-id", "-p", "continue"]])
+        self.assertEqual(self.invocations(application),
+                         [["--synthetic-resume", "native-id", "--prompt-file", "continue"]])
         self.assertIn("1", self.bridge(1).acked)
+
+    def test_prompt_never_in_argv(self):
+        for name, provider in PROVIDERS.items():
+            with self.subTest(provider=name):
+                for command in (provider.command, provider.resume_command):
+                    self.assertFalse(any("{prompt}" in arg for arg in command))
+        legacy = self.application(provider=replace(self.provider, command=("-p", "{prompt}")))
+        self.bridge(1).deliver(1, "secret question")
+        ProviderLink(self.bridge(1), legacy).run_once()
+        self.assertEqual(self.bridge(1).replies["1"], "provider_prompt_in_argv")
+        self.assertEqual(self.invocations(legacy), [])
+
+    def test_prompt_on_stdin(self):
+        application = self.application(provider=replace(self.provider, command=("--json",), prompt_stdin=True))
+        self.bridge(1).deliver(1, "from stdin")
+        ProviderLink(self.bridge(1), application).run_once()
+        self.assertEqual(self.bridge(1).replies["1"], "Answer from stdin")
+        self.assertEqual(self.invocations(application), [["--json", "<stdin>", "from stdin"]])
 
 
 if __name__ == "__main__":

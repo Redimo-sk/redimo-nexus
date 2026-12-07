@@ -53,7 +53,9 @@ application output is never logged. `application.check_login()` checks access wi
 (it may use quota).
 
 Add further descriptions to `PROVIDERS` after verifying the installed application version. The argv
-template for one message uses `{prompt}`; a resume template may also use `{provider_session_id}`.
+template never carries the message: it uses `{prompt_file}` (the message in a 0600 file in the private
+turn directory) or sets `prompt_stdin` (the message on standard input); `{prompt}` is refused with
+`provider_prompt_in_argv`. A resume template may also use `{provider_session_id}`.
 
 Tests without network and database:
 
@@ -62,6 +64,6 @@ python3 -B tools/test_bridge_link.py        # bridge contract: in memory and ove
 python3 -B tools/test_provider_bridge.py    # the link with a synthetic Grok application
 ```
 
-Known limitation: the message text reaches the application as a command argument (`-p {prompt}`),
-so any local user can see it in the process list unless `/proc` is mounted with `hidepid=2`. Check
-`hidepid` on the target host until applications read the message from stdin.
+The message text never appears in the process list: `/proc` on VM 119 has no `hidepid` (checked
+7 Dec 2026), so argv must not carry it. Grok CLI reads it with `--prompt-file` (checked live with
+1.0.77), Mistral Vibe reads it from stdin with `-p` and no text.
