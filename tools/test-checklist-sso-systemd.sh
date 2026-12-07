@@ -98,6 +98,17 @@ survives() {
     test "$pid" = "$("${tm[@]}" display-message -t qa-proof -p '#{pane_pid}')"
     systemctl is-active --quiet redimo-nexus-pty-control@1010.socket
 }
+endpoint=/run/redimo-nexus-pty-control/1010.sock
+test "$(stat -c '%u:%g:%a' "$endpoint")" = 1011:1012:660
+for attr in wrong-group wrong-owner wrong-mode; do
+    case $attr in
+        wrong-group) chgrp root "$endpoint" ;;
+        wrong-owner) chown root "$endpoint" ;;
+        wrong-mode) chmod 0666 "$endpoint" ;;
+    esac
+    if "${gate[@]}" plan --archive /root/z7.zip --approve-manifest "$new"; then exit 3; fi
+    chown 1011:1012 "$endpoint"; chmod 0660 "$endpoint"
+done
 "${gate[@]}" plan --archive /root/z7.zip --approve-manifest "$new"
 if "${gate[@]}" apply --archive /root/z7.zip --approve-manifest "$new"; then exit 2; fi
 stop

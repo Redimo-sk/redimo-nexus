@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Private operator proposal. Only the exact 9bc14bb9 -> d0b37fc3 release pair."""
 import argparse
+import grp
 import hashlib
 import json
 import os
@@ -69,6 +70,21 @@ class Host:
             self.g.secure(dest,stat.S_ISREG)
             require(dest.read_bytes()==(self.node.base/"releases"/OLD/source).read_bytes(),
                     "persistent terminal prerequisite changed")
+        self.pty_control()
+
+    def pty_control(self):
+        owner=(self.node.state/"owner").read_text().strip()
+        uid=pwd.getpwnam(owner).pw_uid
+        console=pwd.getpwnam("nexus-console")
+        group=grp.getgrnam("nexus-owners").gr_gid
+        require(console.pw_gid==group, "unexpected console primary group")
+        endpoint=Path("/run/redimo-nexus-pty-control")/(str(uid)+".sock")
+        trusted(self.g,endpoint.parent)
+        meta=endpoint.lstat()
+        require(stat.S_ISSOCK(meta.st_mode) and meta.st_uid==console.pw_uid and
+                meta.st_gid==group and stat.S_IMODE(meta.st_mode)==0o660 and
+                "system.posix_acl_access" not in os.listxattr(endpoint, follow_symlinks=False),
+                "unexpected owner, group, ACL or mode of persistent terminal control socket")
         for p in RESOURCES.values():
             trusted(self.g,p.parent)
         require(os.readlink(UNITS/"cockpit.socket")=="/dev/null","stock listener must stay masked")
@@ -98,6 +114,7 @@ class Host:
         self.node.systemctl("daemon-reload")
 
     def verify(self,rev):
+        self.pty_control()
         require(self.node.systemctl("show","-p","NeedDaemonReload","--value",SOCKET)[1].strip()=="no","unit not loaded")
         require(self.node.systemctl("is-active","--quiet",SOCKET,check=False)[0]==0,"socket is not active")
         require(self.node.systemctl("is-active","--quiet","cockpit.socket",check=False)[0]!=0,"stock listener is active")

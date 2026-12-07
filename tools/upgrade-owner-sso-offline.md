@@ -17,3 +17,5 @@ The database, user workspaces, credentials, original approval and personal tmux 
 Isolated test: `python3 -IB tools/test_upgrade_owner_sso_offline.py OLD.zip NEW.zip`. It uses both original distribution ZIPs and the production archive validation, staging, atomic writes and slot checks. The host layer and service health are simulated. The production installer and kernel socket access have separate Ubuntu regressions, including restoration of both external artifacts. Run the composed transition on the team's isolated systemd fixture before considering a real maintenance window.
 
 Both endpoints already have scoped checklists and the existing per-owner PTY services. Verify and keep the original pane identity on the isolated rehearsal. The operator verifies the installed PTY unit/helper bytes and does not stop or change those four files.
+
+Planning and verification require the owner's existing PTY control socket to belong to nexus-console and its primary group nexus-owners, with mode 0660 and no extended access ACL. Numeric IDs are resolved locally. A mismatch stops the operator without changing ownership, group membership, ACL or mode.
