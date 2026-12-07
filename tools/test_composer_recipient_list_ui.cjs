@@ -5,14 +5,14 @@
 // to the universal agent card, event nexus-agent-card-open), provider and model. The list wraps over the full width.
 // The author chooses each recipient explicitly. A manager not available in the conversation is grey,
 // disabled and says so. Accessible: a group named "Adresát", named checkboxes and links, keyboard; no overflow at 320,
-// 375 and 1440 px and in RTL. A message goes only to the checked managers, with the closed-route notice and never a
+// 375 and 1440 px and in RTL. A message goes only to the checked managers, with the local-save notice and never a
 // silent "sent". Run with Playwright and the installed Chrome; no external host is contacted.
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const CLOSED='Správa sa AI manažérom zatiaľ neodovzdá.';
+const SAVED_LOCAL='Správa zostáva uložená vo vlákne.';
 const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté'];
 
 async function check(browser,width,rtl){
@@ -57,7 +57,7 @@ async function check(browser,width,rtl){
     await page.goto(origin);
     if(rtl)await page.evaluate(()=>{document.documentElement.dir='rtl';});
     const chatTab=page.locator('.nx-box-switch [data-nx-box=chat]');
-    const showChat=async()=>{if(await chatTab.isVisible())await chatTab.click();};
+    const showChat=async()=>{if(await chatTab.isVisible() && await chatTab.getAttribute('aria-pressed')!=='true')await chatTab.click();};
     await showChat();
     const form=page.locator('.first-composer');
     const group=form.getByRole('group',{name:'Adresát:',exact:true});
@@ -117,7 +117,7 @@ async function check(browser,width,rtl){
     await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
     assert.deepEqual(messages.at(-1).recipients,['codex']);
     assert.ok(!Object.hasOwn(messages.at(-1),'primary_preference'));
-    await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
+    await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,SAVED_LOCAL);
     // Enter sends, Shift+Enter starts a new line (owner's request of 7. 12.).
     const sentBefore=messages.length;
     await editor.fill('Prvý riadok');await editor.press('Shift+Enter');await editor.pressSequentially('druhý');
