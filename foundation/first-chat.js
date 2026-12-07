@@ -603,6 +603,27 @@ function createOwnerTerminal(session){
     const w=windows.find(item=>item.origin===event.origin && item.frame && item.frame.contentWindow===event.source);
     if(w){w.osTitle=safeTitle(event.data.title.slice(0,1024));paintNames();}
   },events);
+  // The terminal page reports a lost Cockpit transport (service restart). The tmux session
+  // survives, so drop only the dead frame and its ticket and attach the same workspace window
+  // again; a hidden window attaches when it is chosen. A few spaced attempts while the service starts.
+  window.addEventListener('message',event=>{
+    if(!valid() || !unlocked() || event.data?.type!=='nexus-terminal-disconnected')return;
+    const w=windows.find(item=>item.origin===event.origin && item.frame && item.frame.contentWindow===event.source);
+    if(w)reattach(w);
+  },events);
+  async function reattach(w){
+    if(w.pending || !windows.includes(w))return;
+    w.frame?.remove();w.frame=null;
+    if(w.id){revoke(w.id).catch(()=>{});w.id=null;}
+    w.status.textContent='Spojenie sa obnovuje…';
+    for(const pause of [1000,3000,6000,12000]){
+      await new Promise(done=>setTimeout(done,pause));
+      if(!valid() || !windows.includes(w) || w.frame || w.pending)return;
+      if(panel.hidden || selected!==w)return;
+      await prepare(w);
+      if(w.frame)return;
+    }
+  }
   function selectWindow(window,focus=false){
     finishName(false);selected=window;
     paintNames();
