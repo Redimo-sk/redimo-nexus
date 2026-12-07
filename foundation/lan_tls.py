@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 import ssl
 import socket
+import stat
 import time
 import threading
 import lan_vpn_peer
@@ -55,7 +56,7 @@ def terminal_port(config):
 
 def terminal_on_own_port(config):
     return config.get("mode") == "temporary" or (
-        config.get("mode") == "vault" and config.get("terminal_on_own_port") is True
+        config.get("mode") in ("vault","systemd") and config.get("terminal_on_own_port") is True
     )
 
 
@@ -99,8 +100,68 @@ def fingerprint(pem):
 
 
 @contextmanager
+def systemd_tls_credentials(config):
+    """Use only the two immutable systemd credentials for this invocation."""
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    import hmac
+    directory=os.environ.get("CREDENTIALS_DIRECTORY","")
+    if (not os.path.isabs(directory) or config.get("terminal_on_own_port") is not True or terminal_port(config)!=TERMINAL_PORT
+            or any(k in config for k in ("hostname","terminal_host","key_ref","chain"))
+            or not re.fullmatch(r"[a-f0-9]{64}",config.get("leaf_sha256",""))):
+        raise ValueError("Invalid systemd TLS enrollment")
+    ip,_=address_scope(config["address"],config["clients"])
+    with ExitStack() as stack:
+        dfd=os.open(directory,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        stack.callback(os.close,dfd)
+        info=os.fstat(dfd)
+        if (info.st_uid not in (0,os.geteuid()) or info.st_mode & 0o022
+                or not os.fstatvfs(dfd).f_flag & os.ST_RDONLY):
+            raise ValueError("Unsafe credential directory")
+        def member(name,maximum):
+            fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=dfd)
+            handle=stack.enter_context(os.fdopen(fd,"rb"))
+            st=os.fstat(fd)
+            # systemd may expose root-owned 0440 with a POSIX ACL for the service user.
+            # The source in /run remains root:0600; this is its read-only invocation copy.
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid not in (0,os.geteuid()) or
+                    st.st_mode & 0o037 or not 1<=st.st_size<=maximum):
+                raise ValueError("Invalid TLS credential file")
+            return handle
+        chain=member("nexus-https-chain.pem",131072)
+        key=member("nexus-https.key",32768)
+        pem=chain.read(131073)
+        if not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+",pem):
+            raise ValueError("Invalid public certificate chain")
+        digest=fingerprint(pem)
+        if not hmac.compare_digest(digest,config["leaf_sha256"]):
+            raise ValueError("The approved certificate fingerprint differs")
+        try:
+            leaf=x509.load_pem_x509_certificate(pem)
+            names=leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            eku=leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+            is_ca=leaf.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+        except (x509.ExtensionNotFound,x509.DuplicateExtension,x509.UnsupportedGeneralNameType,x509.InvalidVersion):
+            raise ValueError("Invalid server certificate extensions") from None
+        if list(names)!=[x509.IPAddress(ip)] or ExtendedKeyUsageOID.SERVER_AUTH not in eku or is_ca or leaf.subject==leaf.issuer:
+            raise ValueError("Invalid IP server certificate")
+        cert="/proc/self/fd/"+str(chain.fileno())
+        validity=ssl._ssl._test_decode_cert(cert)
+        if not ssl.cert_time_to_seconds(validity["notBefore"])<=time.time()<ssl.cert_time_to_seconds(validity["notAfter"]):
+            raise ValueError("Certificate is outside its validity period")
+        # make_servers loads this exact pair into one SSLContext and verifies the private key match.
+        yield cert,"/proc/self/fd/"+str(key.fileno()),digest
+
+
+@contextmanager
 def credentials(config):
     """OpenSSL sees the private PEM only via an anonymous memory file."""
+    if os.environ.get("NEXUS_SYSTEMD_HTTPS")=="required" and config.get("mode")!="systemd":
+        raise ValueError("This service requires the enrolled systemd TLS identity")
+    if config["mode"]=="systemd":
+        with systemd_tls_credentials(config) as pair:
+            yield pair
+        return
     identity = public_identity(config)
     keyfd = os.memfd_create("nexus-https", os.MFD_CLOEXEC)
     os.fchmod(keyfd, 0o600)
@@ -363,6 +424,7 @@ def listener(handler, *, enabled):
     if not enabled or not CONFIG.is_file():
         yield
         return
+    settings = None
     try:
         settings = json.loads(CONFIG.read_bytes())
         with credentials(settings) as (cert, key, digest):
@@ -378,6 +440,11 @@ def listener(handler, *, enabled):
                 server.server_close()
             raise
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        if os.environ.get("NEXUS_SYSTEMD_HTTPS")=="required" or isinstance(settings,dict) and settings.get("mode")=="systemd":
+            try:
+                (RUN/"public.json").unlink(missing_ok=True)
+            except OSError:
+                logging.error("Could not remove the stale public HTTPS receipt.")
         logging.error("Nexus LAN HTTPS unavailable. Check the configured interface and TLS material.")
         yield
         return

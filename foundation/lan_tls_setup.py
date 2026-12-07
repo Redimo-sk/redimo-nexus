@@ -8,6 +8,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import ssl
@@ -78,6 +79,15 @@ def configure(args):
     if not any(item.ip == ip and clients.subnet_of(item.network) for item in connected):
         raise ValueError("Vyber pridelenú IPv4 a schválený podsieťový rozsah tejto sieťovej karty.")
     config = {"address":str(ip), "clients":str(clients), "mode":"temporary"}
+    pin=getattr(args,"systemd_tls_leaf_sha256",None)
+    if pin is not None:
+        if (not re.fullmatch(r"[a-f0-9]{64}",pin) or args.hostname or getattr(args,"terminal_host",None)
+                or args.cert or args.key_ref):
+            raise ValueError("Pre TLS údaje služby zadaj IP vstup a schválený SHA-256 listového certifikátu.")
+        config.update(mode="systemd",terminal_on_own_port=True,leaf_sha256=pin)
+        write_public(lan.CONFIG,(json.dumps(config,sort_keys=True)+"\n").encode())
+        print("Uložené. Pred štartom služby priprav schválený certifikát a kľúč pre LoadCredential.")
+        return
     if args.hostname:
         config["hostname"] = lan.hostname(args.hostname)
     alternate=getattr(args,"terminal_host",None)
@@ -98,7 +108,6 @@ def configure(args):
                 or local_vault.reference(*ref[1:]) != args.key_ref):
             raise ValueError("Neplatný odkaz na TLS kľúč v trezore.")
         pem = args.cert.read_bytes()
-        import re
         # Reject mixed PEMs before copying anything to disk.
         if len(pem) > 131072 or not re.fullmatch(rb"(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*)+", pem):
             raise ValueError("Zadaj iba verejný PEM reťazec certifikátov.")
@@ -158,6 +167,8 @@ def main():
     setup.add_argument("--terminal-host", help="Distinct terminal DNS name or the same server IPv4, covered by the certificate")
     setup.add_argument("--terminal-on-own-port", action="store_true",
                        help="Use the same certified console IP for the separate HTTPS terminal port")
+    setup.add_argument("--systemd-tls-leaf-sha256",metavar="HEX",
+                       help="Overený odtlačok certifikátu pre HTTPS konzolu a samostatný port terminálu cez systemd")
     setup.add_argument("--cert", type=Path, help="Public PEM chain")
     setup.add_argument("--key-ref", help="OpenBao reference for nexus-console:tls:server")
     defaults = sub.add_parser("install-defaults")
