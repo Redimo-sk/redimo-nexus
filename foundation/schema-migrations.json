@@ -471,6 +471,20 @@
      "reason": "On a duplicate data_class primary key (table_name, column_name), the checklist registration updates only the spelling of table_name matching that key. The existing classification, retention profile, purpose and unit_id are preserved."
     }
    ]
+  },
+  {
+   "id": "0057",
+   "file": "p4-owner-chat-assignment.sql",
+   "kind": "expand",
+   "sha256": "ccec34ed650464d253c7b110302ef11853082c487d08ccb6280c65eb199f6986",
+   "rerunnable": true,
+   "rollback": "Fence writers and restore the previous application. Preserve intake, receipts and replies; old code ignores them.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "Only a new personal recipient insert marked by the owner service stores provenance. A failure on this marked write aborts the whole message transaction."
+    }
+   ]
   }
  ]
 }

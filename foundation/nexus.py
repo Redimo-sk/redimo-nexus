@@ -586,6 +586,12 @@ def main():
                 payload=json.loads(self.rfile.read(size))
                 if not isinstance(payload,dict):
                     raise ValueError("Neplatná požiadavka")
+                # Capture the owner's original field before routing or any server enrichment.
+                owner_input = None
+                if self.path == "/change" and access and store and payload.get("action") == "message":
+                    uid = self.owner_uid()
+                    if uid is not None:
+                        owner_input = maria_owner.OwnerChatInput.from_request(risk_consent.unix_actor(uid), payload)
                 if size>32000 and self.path!="/agent-draft" and (self.path!="/change" or payload.get("action")!="message"):
                     return self.respond(413,b"{}")
                 if self.path in ("/attachment/inspect","/attachment/decision"):
@@ -669,7 +675,12 @@ def main():
                     # Disconnect and local delivery share the lifecycle lock. A retry of
                     # an already stored UUID compares its receipt without dispatching.
                     with onboarding.lock:
-                        saved=store.post_addressed(payload)
+                        uid=self.owner_uid()
+                        if uid is None:
+                            return self.respond(403,b'{}')
+                        if owner_input and owner_input.principal != risk_consent.unix_actor(uid):
+                            return self.respond(403,b'{}')
+                        saved=store.post_addressed(payload,owner_input=owner_input)
                     return self.respond(200,json.dumps(saved).encode())
                 item=store.change(payload) if store else change(db,payload)
             except SetupSchemaUnavailable:
