@@ -174,6 +174,15 @@ def dispatch(command,payload):
         if data['sealed']:
             raise ValueError('vault still sealed')
         return {'sealed':False,'cluster_id':data['cluster_id']}
+    if command=='k9-socket-acl':
+        from k9_vault import grant_socket
+        grant_socket()
+        return {'configured':True}
+    if command=='k9-provision':
+        from k9_vault import provision
+        if set(payload) != {'token'}:
+            raise ValueError('invalid K9 owner operation')
+        return provision(payload['token'])
     if command=='provision':
         vault.provision(payload['token'])
         return {'configured':True}

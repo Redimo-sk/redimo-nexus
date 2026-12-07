@@ -1,0 +1,17 @@
+[Unit]
+Description=Nexus API account lease-file publisher
+
+[Service]
+ExecStartPre=/usr/bin/findmnt -n -t tmpfs -T /run
+ExecStartPre=/usr/bin/install -d -o root -g root -m 0711 /run/redimo-nexus-vault-leases
+ExecStart=/usr/bin/python3 -B /opt/redimo-nexus/current/k9_lease_files.py
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0

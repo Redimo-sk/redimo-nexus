@@ -663,6 +663,8 @@ def main():
                 if self.path == "/provider":
                     if not onboarding or not isinstance(payload,dict):
                         return self.respond(403,b"{}")
+                    if 'credential' in payload and not self.https():
+                        return self.respond(403,b'{"error":"https_required"}')
                     try:
                         result = onboarding.invoke(payload)
                     except provider_requests.InactiveOwner:

@@ -1,0 +1,16 @@
+[Unit]
+Description=Nexus native API worker for %i
+
+[Service]
+User=nxv-%i
+ExecStart=/usr/bin/python3 -B /opt/redimo-nexus/current/k9_runtime.py %i
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0
+KillMode=control-group

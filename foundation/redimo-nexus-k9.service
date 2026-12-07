@@ -1,0 +1,26 @@
+[Unit]
+Description=Nexus API account broker
+Requires=redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
+Wants=redimo-nexus-vault.service mariadb.service
+After=redimo-nexus-vault.service mariadb.service
+ConditionPathExists=/etc/credstore.encrypted/redimo-nexus-k9.token
+
+[Service]
+User=nexus-k9
+Sockets=redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
+ExecStart=/usr/bin/python3 -B /opt/redimo-nexus/current/k9_broker.py
+LoadCredentialEncrypted=k9.token:/etc/credstore.encrypted/redimo-nexus-k9.token
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

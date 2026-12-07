@@ -1,0 +1,12 @@
+[Unit]
+Description=Nexus API account broker reader socket
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/readers.sock
+DirectoryMode=0755
+SocketMode=0666
+FileDescriptorName=readers
+Service=redimo-nexus-k9.service
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Nexus native API worker socket for %i
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/nxv-%i.sock
+DirectoryMode=0755
+SocketMode=0600
+SocketUser=nexus-k9
+FileDescriptorName=worker
+
+[Install]
+WantedBy=sockets.target

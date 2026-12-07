@@ -1,0 +1,58 @@
+{
+  "qwen_cloud_intl_standard": {
+    "provider": "qwen",
+    "env": "OPENAI_API_KEY"
+  },
+  "qwen_cloud_cn_standard": {
+    "provider": "qwen",
+    "env": "OPENAI_API_KEY"
+  },
+  "qwen_cloud_intl_token": {
+    "provider": "qwen",
+    "env": "OPENAI_API_KEY"
+  },
+  "qwen_cloud_cn_token": {
+    "provider": "qwen",
+    "env": "OPENAI_API_KEY"
+  },
+  "xai_api": {
+    "provider": "grok",
+    "env": "XAI_API_KEY"
+  },
+  "meta_api": {
+    "provider": "meta",
+    "env": null
+  },
+  "mistral_api": {
+    "provider": "mistral",
+    "env": "MISTRAL_API_KEY"
+  },
+  "mistral_agents_api": {
+    "provider": "mistral",
+    "env": "MISTRAL_API_KEY"
+  },
+  "deepseek_headless_api": {
+    "provider": "deepseek",
+    "env": "DEEPSEEK_API_KEY"
+  },
+  "kimi_membership_key": {
+    "provider": "kimi",
+    "env": "NEXUS_KIMI_KEY"
+  },
+  "moonshot_api": {
+    "provider": "kimi",
+    "env": "NEXUS_KIMI_KEY"
+  },
+  "groq_reference_tui": {
+    "provider": "groq",
+    "env": "GROQ_API_KEY"
+  },
+  "groq_mcp_api": {
+    "provider": "groq",
+    "env": "GROQ_API_KEY"
+  },
+  "cerebras_sdk_api": {
+    "provider": "cerebras",
+    "env": "CEREBRAS_API_KEY"
+  }
+}

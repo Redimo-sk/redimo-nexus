@@ -391,6 +391,26 @@ class Onboarding:
                 settings = cur.fetchone()
                 if settings and (settings["draft_target"] or (settings["managers_target"] or 0) > 1):
                     self.require_individual(cur, thread, name)
+        from l0_catalog import access_catalogue
+        from k9_console import invoke as k9_invoke
+
+        api_methods = [entry for entry in access_catalogue().get(name, {}).get('methods', ())
+                       if entry['nexus_mode'] == mode]
+        requested = data.get('access_method')
+        if requested is None and len(api_methods) == 1:
+            requested = api_methods[0]['id']
+        if requested is None and name == 'qwen' and mode == 'api':
+            requested = qwen_native.DEFAULT_METHOD
+        if action == 'list' and any(entry['flow'] == 'api_key' for entry in api_methods):
+            return k9_invoke(name, mode, data.get('access_method'), data)
+        if any(entry['id'] == requested and entry['flow'] == 'api_key' for entry in api_methods):
+            if action == 'status':
+                return k9_invoke(name, mode, requested, data)
+            if action in ('connect', 'rotate', 'remove'):
+                with self.lock, self.store.provider_lock(name):
+                    return k9_invoke(name, mode, requested, data)
+            if action == 'disconnect':
+                raise ValueError('use_api_account_remove')
         if not slot["app_installed"] or not slot["modes"]:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
@@ -427,8 +447,7 @@ class Onboarding:
                     return self.assign(name, mode, method, data)
             if name in self.active:
                 raise ValueError('busy')
-            allowed = action=='disconnect' or (action=='login' and selected['flow']!='api_key') or (
-                action=='connect' and selected['flow']=='api_key' and data.get('api_consent') is True)
+            allowed = action=='disconnect' or (action=='login' and selected['flow']!='api_key')
             if not allowed:
                 raise ValueError('unsupported_connection_action')
             session=self.dispatch.begin_action(name,mode,method,action)
@@ -453,17 +472,6 @@ class Onboarding:
                 result = SUBSCRIPTION_APPS[name].begin(session.generation)
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
                 result = SUBSCRIPTION_APPS[name].begin()
-            elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:
-                if name == 'kimi':
-                    kimi_native.connect(data['credential'], data['model'], method)
-                elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
-                    qwen_native.connect(data['credential'], data['model'], method)
-                elif name == 'meta':
-                    meta_api_native.finish(data['credential'], data['model'], api_consent=True)
-                elif name in API_APPS:
-                    API_APPS[name].connect(data['credential'], data['model'])
-                else:
-                    raise ValueError('official_application_unavailable')
             else:
                 raise ValueError()
             self.dispatch.confirm(name,session,action)

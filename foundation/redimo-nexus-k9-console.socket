@@ -1,0 +1,13 @@
+[Unit]
+Description=Nexus API account broker console socket
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/console.sock
+DirectoryMode=0755
+SocketMode=0600
+SocketUser=nexus-console
+FileDescriptorName=console
+Service=redimo-nexus-k9.service
+
+[Install]
+WantedBy=sockets.target

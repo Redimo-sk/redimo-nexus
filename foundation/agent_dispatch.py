@@ -123,7 +123,11 @@ class AgentDispatch:
         with self.store.cursor() as cur:
             require_active_owner(cur)
             registered = selected_local_connections(cur)
+        from k9_protocol import methods as k9_methods
+
         for provider, row in registered.items():
+            if k9_methods().get(row["access_method"], {}).get("provider") == provider:
+                continue
             self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"], on_restart=True)
 
     def revoke_local(self, provider, mode, method, generation, *, on_restart=False):

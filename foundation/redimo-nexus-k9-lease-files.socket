@@ -1,0 +1,12 @@
+[Unit]
+Description=Nexus API account lease-file socket
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/lease-files.sock
+DirectoryMode=0755
+SocketMode=0600
+SocketUser=nexus-k9
+FileDescriptorName=files
+
+[Install]
+WantedBy=sockets.target
