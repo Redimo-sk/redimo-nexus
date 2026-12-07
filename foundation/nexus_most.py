@@ -21,7 +21,9 @@ reads it through bridge_read.
 
 Profile keys: connection_id (UUID), bridge_command (argv list, without --connection-id),
 bridge_env (object, optional), register_command (argv list; gets "bridge_peer <db> <incarnation>"
-and the session on stdin, exit 0 = registered, exit 75 = registrar unavailable, other = refused;
+and the session on stdin, exit 0 = request accepted (a signal only: the evidence of the binding
+stays with the launcher or registrar that owns both processes), exit 75 = registrar unavailable,
+other = refused;
 null or missing = no registrar in this deployment), state_dir (persistent directory, 0700),
 poll_seconds (optional, default 5), timeout_seconds (optional, default 30).
 

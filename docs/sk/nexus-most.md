@@ -9,7 +9,7 @@ prihlásil; nič nekontroluje, čí je to účet. Ten istý profil poslúži ka�
 
 | Volanie | Spúšťa | Čo robí |
 |---|---|---|
-| `nexus-most mcp` | Claude Code ako server MCP `nexus-bridge` | Spustí most ako svoje dieťa s `--connection-id` z profilu, prečíta jeho riadok `bridge_peer <db> <inkarnácia>`, odovzdá ho nastavenému registrátorovi (stdin: riadok peer, relácia, spojenie; návrat 0 = zaregistrované) a potom prenáša riadky MCP bez zmeny. Sám sa pýta `bridge_read` (vlastné id, klientovi ich neposiela) a výsledky `bridge_read`, `bridge_ack` a `bridge_reply` zapisuje do stavového súboru. |
+| `nexus-most mcp` | Claude Code ako server MCP `nexus-bridge` | Spustí most ako svoje dieťa s `--connection-id` z profilu, prečíta jeho riadok `bridge_peer <db> <inkarnácia>`, odovzdá ho nastavenému registrátorovi (stdin: riadok peer, relácia, spojenie; návrat 0 = žiadosť prijatá, len signál) a potom prenáša riadky MCP bez zmeny. Sám sa pýta `bridge_read` (vlastné id, klientovi ich neposiela) a výsledky `bridge_read`, `bridge_ack` a `bridge_reply` zapisuje do stavového súboru. |
 | `nexus-most hook SessionStart` | hák Claude Code | Povie modelu reláciu, spojenie a čakajúcu správu aj s presnými volaniami. |
 | `nexus-most hook UserPromptSubmit` | hák Claude Code | To isté, len keď správa čaká. |
 | `nexus-most hook Stop` | hák Claude Code | Nedovolí skončiť ťah, kým schválená správa nemá odpoveď (`decision: block`); pri `stop_hook_active` nikdy neblokuje. |
@@ -32,6 +32,12 @@ súbor (0600) obsahuje len id a kurzory, nikdy text správy. Pokazený profil kl
 nezablokuje: háky skončia s 0 bez výstupu a na stderr zapíšu pevný kód.
 
 ## Registrátor
+
+Návratový kód `register_command` a všetko, čo vypíšu háky, sú signály, nie dôkaz.
+Ani jedno nedokazuje, že tento proces mosta patrí tejto relácii. Dôkaz dáva len spúšťač alebo
+registrátor, ktorý oba pôvodné procesy spustil a stále ich vlastní (alebo vopred dohodnutý kanál
+overený takým rodičom). Stav pre ľudí, napríklad „pracuje“, musí pochádzať od tohto vlastníka
+a sám exspirovať; hák oň len žiada.
 
 Registrátor je nezávislá autorita kontraktu mosta: overí principála Unix socketu a vlastníka
 zámku `nexus.bridge.<inkarnácia>` a zavolá `bridge_register_local` (jednotka 0064,
