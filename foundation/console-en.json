@@ -704,5 +704,18 @@
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
   "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Nexus has no approved delivery to this recipient for this message.",
-  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "In a shared conversation, Codex and Grok support the approved public migration task. An ordinary message addressed to both stays in the thread."
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "In a shared conversation, Codex and Grok support the approved public migration task. An ordinary message addressed to both stays in the thread.",
+  "Kontrolné zoznamy": "Checklists",
+  "Čaká": "Pending",
+  "Prebieha": "In progress",
+  "Zablokované": "Blocked",
+  "Preskočené": "Skipped",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "The checklist source has not been configured yet.",
+  "Zatiaľ bez položiek.": "No items yet.",
+  "Kontrolný zoznam vlákna": "Thread checklist",
+  "Systémový koordinačný zoznam": "System coordination checklist",
+  "Tento kontrolný zoznam nie je prístupný.": "You do not have access to this checklist.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "The checklist could not be loaded.",
+  "Skúsiť znova": "Try again",
+  "Kontrolný zoznam projektu": "Project checklist"
 }

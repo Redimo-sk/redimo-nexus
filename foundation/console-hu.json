@@ -690,5 +690,18 @@
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
   "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "A Nexus nem rendelkezik jóváhagyással ezen üzenet elküldésére ennek a címzettnek.",
-  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "A közös beszélgetésben a Codex és a Grok a jóváhagyott nyilvános migrációs feladatot támogatja. A mindkettőjüknek címzett hétköznapi üzenet a beszélgetésben marad."
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "A közös beszélgetésben a Codex és a Grok a jóváhagyott nyilvános migrációs feladatot támogatja. A mindkettőjüknek címzett hétköznapi üzenet a beszélgetésben marad.",
+  "Kontrolné zoznamy": "Ellenőrzőlisták",
+  "Čaká": "Függőben",
+  "Prebieha": "Folyamatban",
+  "Zablokované": "Akadályozva",
+  "Preskočené": "Kihagyva",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "Az ellenőrzőlista forrása még nincs beállítva.",
+  "Zatiaľ bez položiek.": "Még nincsenek elemek.",
+  "Kontrolný zoznam vlákna": "A beszélgetés ellenőrzőlistája",
+  "Systémový koordinačný zoznam": "Rendszerkoordinációs ellenőrzőlista",
+  "Tento kontrolný zoznam nie je prístupný.": "Ez az ellenőrzőlista nem érhető el számodra.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "Az ellenőrzőlistát nem sikerült betölteni.",
+  "Skúsiť znova": "Újrapróbálás",
+  "Kontrolný zoznam projektu": "Projekt-ellenőrzőlista"
 }

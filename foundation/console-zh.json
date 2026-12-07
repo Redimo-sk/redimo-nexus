@@ -690,5 +690,18 @@
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
   "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Nexus 目前没有将这条消息发送给该收件人的获准途径。",
-  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "在共享对话中，Codex 和 Grok 支持已批准的公开迁移任务。发给两者的普通消息会留在对话中。"
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "在共享对话中，Codex 和 Grok 支持已批准的公开迁移任务。发给两者的普通消息会留在对话中。",
+  "Kontrolné zoznamy": "检查清单",
+  "Čaká": "待处理",
+  "Prebieha": "进行中",
+  "Zablokované": "受阻",
+  "Preskočené": "已跳过",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "尚未配置检查清单的数据源。",
+  "Zatiaľ bez položiek.": "暂无条目。",
+  "Kontrolný zoznam vlákna": "会话检查清单",
+  "Systémový koordinačný zoznam": "系统协调清单",
+  "Tento kontrolný zoznam nie je prístupný.": "无法访问此检查清单。",
+  "Kontrolný zoznam sa nepodarilo načítať.": "未能加载检查清单。",
+  "Skúsiť znova": "重试",
+  "Kontrolný zoznam projektu": "项目检查清单"
 }

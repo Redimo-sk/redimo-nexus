@@ -690,5 +690,18 @@
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
   "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Für diese Nachricht ist kein genehmigter Versand an diesen Empfänger verfügbar.",
-  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "Im gemeinsamen Chat unterstützen Codex und Grok den genehmigten öffentlichen Migrationsauftrag. Eine gewöhnliche Nachricht an beide bleibt im Chat."
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "Im gemeinsamen Chat unterstützen Codex und Grok den genehmigten öffentlichen Migrationsauftrag. Eine gewöhnliche Nachricht an beide bleibt im Chat.",
+  "Kontrolné zoznamy": "Checklisten",
+  "Čaká": "Ausstehend",
+  "Prebieha": "In Bearbeitung",
+  "Zablokované": "Blockiert",
+  "Preskočené": "Übersprungen",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "Die Quelle für die Checkliste ist noch nicht eingerichtet.",
+  "Zatiaľ bez položiek.": "Noch keine Einträge.",
+  "Kontrolný zoznam vlákna": "Checkliste der Unterhaltung",
+  "Systémový koordinačný zoznam": "Checkliste zur Systemkoordination",
+  "Tento kontrolný zoznam nie je prístupný.": "Diese Checkliste ist nicht zugänglich.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "Die Checkliste konnte nicht geladen werden.",
+  "Skúsiť znova": "Erneut versuchen",
+  "Kontrolný zoznam projektu": "Projektcheckliste"
 }

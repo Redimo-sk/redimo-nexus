@@ -729,7 +729,7 @@ function createOwnerTerminal(session){
     trigger.style.removeProperty('left');trigger.style.removeProperty('top');
     if(trigger.hidden)return;
     const edge=trigger.getBoundingClientRect();
-    const occupied=[...document.querySelectorAll('.nx-scene-rail button[aria-pressed]')]
+    const occupied=[...document.querySelectorAll('.nx-scene-rail :is(button[aria-pressed], #nx-checklist-trigger)')]
       .map(node=>node.getBoundingClientRect())
       .filter(box=>box.width && box.height && box.right>edge.left && box.left<edge.right);
     if(occupied.some(box=>box.top<edge.bottom+3 && box.bottom>edge.top-3)){

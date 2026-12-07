@@ -690,5 +690,18 @@
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
   "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Nexus no dispone de un envío aprobado de este mensaje a este destinatario.",
-  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "En una conversación compartida, Codex y Grok admiten la tarea pública de migración aprobada. Un mensaje normal para ambos permanece en el hilo."
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "En una conversación compartida, Codex y Grok admiten la tarea pública de migración aprobada. Un mensaje normal para ambos permanece en el hilo.",
+  "Kontrolné zoznamy": "Listas de verificación",
+  "Čaká": "Pendiente",
+  "Prebieha": "En curso",
+  "Zablokované": "Bloqueado",
+  "Preskočené": "Omitido",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "Aún no se ha configurado la fuente de la lista.",
+  "Zatiaľ bez položiek.": "Todavía no hay elementos.",
+  "Kontrolný zoznam vlákna": "Lista de verificación de la conversación",
+  "Systémový koordinačný zoznam": "Lista de coordinación del sistema",
+  "Tento kontrolný zoznam nie je prístupný.": "No tienes acceso a esta lista.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "No se ha podido cargar la lista.",
+  "Skúsiť znova": "Volver a intentar",
+  "Kontrolný zoznam projektu": "Lista de verificación del proyecto"
 }

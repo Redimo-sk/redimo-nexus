@@ -73,6 +73,8 @@ cerebras_sdk.py
 chat-goal.sql
 chat-message.js
 chat_goal.py
+checklist-panel.js
+checklists-guide.sk.md
 claude-manager.sh
 claude-personal.sh
 claude-public-reply.sql
@@ -130,6 +132,7 @@ guide-studio.css
 harfa-banka-v1.json
 harfa-banka-v1.mp3 514fd8f25cbe04f5b82a774a4e2232d8cd7855caa1ea2ae2a430c94fda6305ac
 header-offers.js
+import-checklist.py
 index.html
 init-owner-db.sh
 install-cerebras.sh
@@ -223,9 +226,11 @@ opticky-znak-kontrast.svg
 organization-register.js
 organization-register.sql
 owner-chat.sql
+owner-checklists.sql
 owner-overview.js
 owner-setup.sql
 owner_access.py
+owner_checklists.py
 owner_overview.py
 owner_password.py
 owner_setup.py

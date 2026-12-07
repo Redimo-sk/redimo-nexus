@@ -690,5 +690,18 @@
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
   "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "لا يتوفر في Nexus إرسال معتمد لهذه الرسالة إلى هذا المستلم.",
-  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "في المحادثة المشتركة، يدعم Codex وGrok مهمة الترحيل العامة المعتمدة. وتبقى الرسالة العادية الموجهة إليهما في المحادثة."
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "في المحادثة المشتركة، يدعم Codex وGrok مهمة الترحيل العامة المعتمدة. وتبقى الرسالة العادية الموجهة إليهما في المحادثة.",
+  "Kontrolné zoznamy": "قوائم التحقق",
+  "Čaká": "قيد الانتظار",
+  "Prebieha": "قيد التنفيذ",
+  "Zablokované": "متعذّر",
+  "Preskočené": "تم تخطيه",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "لم يتم إعداد مصدر قائمة التحقق بعد.",
+  "Zatiaľ bez položiek.": "لا توجد بنود حتى الآن.",
+  "Kontrolný zoznam vlákna": "قائمة تحقق المحادثة",
+  "Systémový koordinačný zoznam": "قائمة تنسيق النظام",
+  "Tento kontrolný zoznam nie je prístupný.": "لا يمكنك الوصول إلى قائمة التحقق هذه.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "تعذر تحميل قائمة التحقق.",
+  "Skúsiť znova": "إعادة المحاولة",
+  "Kontrolný zoznam projektu": "قائمة تحقق المشروع"
 }
