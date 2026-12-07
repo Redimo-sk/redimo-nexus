@@ -69,7 +69,7 @@ function close(){
 function dirty(){
   if(!dlg)return false;
   return [...dlg.querySelectorAll('.nx-wizard-k9 input[name=label], .nx-wizard-k9 input[name=credential], .nx-wizard-k9 input[name=model]')]
-    .some(node=>node.value.trim());
+    .some(node=>node.value.trim() && node.value!==(node.dataset.default || ''));
 }
 function askClose(){
   if(!dirty()){close();return;}
@@ -101,20 +101,15 @@ function provider(body){
   const set=add(body,'fieldset');set.className='nx-wizard-providers';
   add(set,'legend','Poskytovateľ');
   if(!list.size)add(body,'p','Katalóg tejto inštalácie zatiaľ neponúka žiadneho poskytovateľa.');
+  // One click on a provider goes on to the next step (no separate "Pokračovať").
   for(const [key,label] of list){
-    const line=add(set,'label');
-    const radio=add(line,'input');radio.type='radio';radio.name='nx-wizard-provider';radio.value=key;
-    radio.checked=s.provider===key;
-    const text=add(line,'span');add(text,'bdi',label).dataset.userContent='';
+    const choice=btn(set,'',()=>{s.provider=key;go(1);},'provider');
+    choice.dataset.provider=key;
+    if(s.provider===key)choice.setAttribute('aria-current','true');
+    const text=add(choice,'span');add(text,'bdi',label).dataset.userContent='';
     const count=(s.accounts || []).filter(item=>item.provider===key).length;
     if(count)add(text,'small',count===1 ? '1 účet s kľúčom API' : count+' účty s kľúčom API');
-    radio.addEventListener('change',()=>{s.provider=key;});
   }
-  const row=add(body,'div');row.className='nx-wizard-actions';
-  btn(row,'Pokračovať',()=>{
-    if(!s.provider){status(body,'Vyber poskytovateľa.',true);return;}
-    s.way=null;go(1);
-  },'next');
   return heading;
 }
 function status(parent,text,error){
@@ -190,12 +185,16 @@ function keyForm(host){
   const methodsHost=add(fields,'div');
   const labelField=input(fields,'Označenie účtu','label','text');labelField.maxLength=60;labelField.required=true;
   labelField.autocomplete='off';
+  // A proposed label (provider and order); the owner may rewrite it.
+  const providerName=names().get(s.provider) || s.provider;
+  labelField.value=labelField.dataset.default=(providerName+' '+(mineAccounts.length+1)).slice(0,60);
   const model=input(fields,'Model (nepovinné)','model','text');model.autocomplete='off';
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
-  const consentLine=add(fields,'label');consentLine.className='nx-wizard-consent';
-  const consent=add(consentLine,'input');consent.type='checkbox';consent.name='api_consent';
-  add(consentLine,'span','Súhlasím, aby Nexus týmto kľúčom volal poskytovateľa. Overenie spojenia môže byť u poskytovateľa spoplatnené.');
-  const submit=add(fields,'button','Uložiť do trezoru');submit.type='submit';submit.dataset.act='store';
+  // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
+  const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Kľúč sa uloží do trezoru a spojenie sa hneď overí; overenie môže byť u poskytovateľa spoplatnené.');
+  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';
+  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='store';
+  submit.setAttribute('aria-describedby',consent.id);
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
   if(s.k9===false){why.textContent='Pripojenie kľúčom API bude dostupné po aktualizácii trezoru Nexusu.';return;}
   why.textContent='Načítavam spôsoby pripojenia…';
@@ -204,10 +203,19 @@ function keyForm(host){
     if(!slot){why.textContent='Spôsoby pripojenia sa nepodarilo načítať. Zatvor sprievodcu a skús to znova.';return;}
     const methods=(slot.access?.methods || []).filter(method=>method?.flow==='vault_worker_api' && typeof method.id==='string' && method.id);
     if(!methods.length){why.textContent='Pre tohto poskytovateľa Nexus pripojenie kľúčom API zatiaľ neponúka.';return;}
-    const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
-    const select=add(wrap,'select');select.name='access_method';
-    for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+    if(methods.length===1){
+      // The only vault method is taken without asking; it is named so the choice stays visible.
+      const only=add(methodsHost,'p');only.className='nx-wizard-method';only.append('Spôsob: ');
+      add(only,'bdi',methods[0].label_sk || methods[0].id).dataset.userContent='';
+      const hidden=add(methodsHost,'input');hidden.type='hidden';hidden.name='access_method';hidden.value=methods[0].id;
+    }else{
+      const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
+      const select=add(wrap,'select');select.name='access_method';
+      for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+    }
     why.textContent='';fields.disabled=false;
+    // The cursor goes to the key unless the owner has already moved elsewhere in the form.
+    if(!form.contains(document.activeElement))key.focus({preventScroll:false});
   });
   form.addEventListener('submit',async event=>{
     event.preventDefault();
@@ -217,8 +225,7 @@ function keyForm(host){
     const name=labelField.value.trim();
     if(!name || name.length>60){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.label_invalid;labelField.focus();return;}
     if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
-    if(!consent.checked){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.consent_required;consent.focus();return;}
-    const chosen=fields.disabled ? '' : form.querySelector('select[name=access_method]')?.value;
+    const chosen=fields.disabled ? '' : form.querySelector('[name=access_method]')?.value;
     if(!chosen){secret='';note.setAttribute('role','alert');note.textContent='Vyber spôsob pripojenia.';return;}
     const requestId=crypto.randomUUID();
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,request_id:requestId};
@@ -237,7 +244,7 @@ function keyForm(host){
       return;
     }
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
-    labelField.value='';model.value='';consent.checked=false;
+    labelField.value='';model.value='';
     stored(answer.body,host);
   });
 }
@@ -317,7 +324,7 @@ function done(body){
   if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
   s.connected=true;
   const row=add(body,'div');row.className='nx-wizard-actions';
-  btn(row,'Pridať ďalší účet',()=>{s.provider=null;s.way=null;s.connected=false;go(0);});
+  btn(row,'Pridať ďalší účet',()=>{s.provider=null;s.connected=false;go(0);});
   const key=s.provider;
   btn(row,'Otvoriť kartu agenta',()=>{opener=null;close();
     document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key}}));});
@@ -330,7 +337,10 @@ function open(options={}){
   if(dlg){dlg.querySelector('.nx-wizard-body h3')?.focus();return;}
   opener=options.origin instanceof HTMLElement ? options.origin :
     document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
-  s={step:0,provider:options.provider && names().has(options.provider) ? options.provider : null,way:null,accounts:[],k9:null,pending:null,notice:'',connected:false};
+  const preset=options.provider && names().has(options.provider) ? options.provider : null;
+  // way 'key': the entry "Pripojiť kľúčom API" goes straight to the key form after the provider is chosen.
+  s={step:0,provider:preset,way:options.way==='key' ? 'key' : null,accounts:[],k9:null,pending:null,notice:'',connected:false};
+  if(preset && s.way)s.step=1;
   dlg=document.createElement('dialog');dlg.className='nx-wizard';
   dlg.setAttribute('aria-labelledby','nx-wizard-title');
   const head=add(dlg,'header');head.className='nx-wizard-head';
