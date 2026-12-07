@@ -933,6 +933,30 @@ function connectAgentCard(){
       watch.observe(pane,{childList:true,subtree:true});
     }});
 }
+// CEO 7. 12.: a real mouse movement over the lens puts the cursor into the record search, so typing can start at
+// once; leaving without typing or clicking gives focus back and the element closes. The catalogue element itself
+// (Studio header-search) is locked; this only moves focus, which its own focus rules then follow.
+function hoverSearch(){
+  const host=document.querySelector('rd-header-search');
+  const field=host?.querySelector('input[type="search"]');
+  if(!field || host.dataset.nxHoverFocus!=null)return;
+  host.dataset.nxHoverFocus='';
+  let before=null,entered=null,clicked=false;
+  host.querySelector('button[aria-controls]')?.addEventListener('click',()=>{clicked=true;});
+  host.addEventListener('pointermove',event=>{
+    if(event.pointerType!=='mouse' || (!event.movementX && !event.movementY) || entered!==null)return;
+    if(host.contains(document.activeElement))return;
+    before=document.activeElement;entered=field.value;clicked=false;
+    field.focus({preventScroll:true});
+  });
+  host.addEventListener('pointerleave',event=>{
+    if(event.pointerType!=='mouse' || entered===null)return;
+    const keep=clicked || field.value!==entered;
+    const back=before;before=null;entered=null;
+    if(keep || !host.contains(document.activeElement))return;
+    if(back?.isConnected && back!==document.body)back.focus({preventScroll:true});else field.blur();
+  });
+}
 async function openWorkspace(){
   await refreshState();
   connectAgentCard();
@@ -940,6 +964,7 @@ async function openWorkspace(){
   menuGroups=buildMenuGroups();paintedKey=null;
   // The record search (under the header lens, rd-header-search) filters the records listed in the left box
   // (level 3); a folded box opens and the one-box layout shows the menu, so the filtered list is visible.
+  hoverSearch();
   document.querySelector('#search').oninput=e=>{
     menuQuery=e.target.value.trim().toLocaleLowerCase();
     if(sidebarCollapsed() && rendered(sidebarToggle))setSidebar(false,true);

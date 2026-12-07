@@ -239,7 +239,7 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
   return {label,failures};
 }
 
-// CEO 7. 12. on VM 119: the column stays on the right edge; only the open box's button moves to the box's left
+// CEO 7. 12. on the installed console: the column stays on the right edge; only the open box's button moves to the box's left
 // edge and shows ❯; the box ends before the column; box headings and texts keep WCAG AA contrast in every theme.
 async function runCeo(browser,theme,mutant=null){
   const label=`ceo-${theme}${mutant?'-mutant':''}`;const failures=[];const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};

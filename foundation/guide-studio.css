@@ -1233,6 +1233,12 @@ html body header.rd-header .nx-level1-link { color: var(--head-ink, currentColor
 .nexus-console .rd-header__toolbar-item--search { display: flex; position: relative; }
 body:is([data-risk-pending], .nx-guide) :is(.nx-level1, .nx-level2, #nx-search-trigger, rd-header-search),
 body:not(.nx-workspace) :is(.nx-level1, rd-header-search) { display: none !important; }
+/* The record search field draws its own edge in the text colour at the control height, so it is visible on
+   every theme (WCAG 1.4.11); the catalogue element leaves the field unstyled. */
+.nexus-console rd-header-search input[type="search"] {
+  min-block-size: 44px; padding-inline: .75rem; border: 1px solid currentColor; border-radius: .5rem;
+  color: inherit; background: var(--rd-surface, var(--sheet, Canvas));
+}
 /* The record search panel (catalogue rd-header-search) opens under the lens, above level 2 and the boxes. */
 .nexus-console rd-header-search { z-index: 6; }
 .nexus-console rd-header-search [data-rd-search-panel] .nx-field-label { display: block; margin-block-end: .3rem; }
@@ -1574,13 +1580,6 @@ rd-header-search input[type="search"] {
   box-sizing: border-box;
   inline-size: min(100%, 22rem);
   min-inline-size: 0;
-  min-block-size: var(--rd-control-height, 44px);
-  padding-inline: .75rem;
-  /* The field is drawn by its own edge in the text colour, so it is visible on every theme (WCAG 1.4.11). */
-  border: 1px solid currentColor;
-  border-radius: var(--rd-control-radius, .5rem);
-  color: inherit;
-  background: var(--rd-surface, var(--sheet, Canvas));
   font: inherit;
 }
 rd-header-search button[aria-controls] {
