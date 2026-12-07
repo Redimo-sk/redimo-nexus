@@ -268,7 +268,7 @@ def _team_targets(onboarding, payload):
             if _ceo_text_installed(cur):
                 _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
                 cur.execute("CALL owner_read_ceo_status(%s,%s,%s)", (thread,message,terms))
-                receipts.extend(cur.fetchall())
+                receipts.extend({k:v for k,v in row.items() if k != "reply" or v is not None} for row in cur.fetchall())
             targets.extend(dict(row, provider="claude") for row in receipts)
     result = {"thread": thread, "message": message, "targets": targets}
     if blocked:

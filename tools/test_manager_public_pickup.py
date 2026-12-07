@@ -164,9 +164,17 @@ def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False,ceo_tex
         if ceo_text:
             args={"name":"pickup_ceo","arguments":{"task_id":tid}}
             row=exchange(3,"tools/call",args)["structuredContent"]
+            receipt=row.pop("receipt")
+            assert len(receipt)==64
             assert row=={"task_id":tid,"safe_text":ceo_text,"safe_sha256":hashlib.sha256(ceo_text.encode()).hexdigest()}
             assert exchange(4,"tools/call",args)["isError"]
-            return
+            assert exchange(40,"tools/call",{"name":"ack_ceo","arguments":{"task_id":tid,"receipt":"A"*64}})["isError"]
+            assert exchange(41,"tools/call",{"name":"ack_ceo","arguments":{"task_id":tid,"receipt":receipt}})["structuredContent"]["state"]=="received"
+            for seq in (5,6):
+                result=exchange(seq,"tools/call",{"name":"reply_ceo","arguments":{"task_id":tid,"receipt":receipt,"reply":SAMPLE_REPLY}})
+                assert result.get("structuredContent")=={"state":"answered","task_id":tid},result
+            assert exchange(7,"tools/call",{"name":"reply_ceo","arguments":{"task_id":tid,"receipt":receipt,"reply":"different"}})["isError"]
+            return receipt
         result=exchange(3,"tools/call",{"name":"pickup_public","arguments":{"task_id":tid}})
         assert not result.get("isError"),result.get("content")
         row=result["structuredContent"]
@@ -550,6 +558,7 @@ def scenario(local,socket,env,private,codex,provider):
             assert local("daemon",f"CALL mcp_terminal_confirm_offer('{cid}',{personal_thread},{epoch},{project},'{account_pin}')").stdout.strip()=="1"
             local("root","GRANT EXECUTE ON PROCEDURE nexus.dlp_assess_ceo_text TO bin@localhost,daemon@localhost")
             local("root","GRANT EXECUTE ON PROCEDURE nexus.agent_pickup_ceo_text TO daemon@localhost,bin@localhost")
+            local("root","GRANT EXECUTE ON PROCEDURE nexus.agent_reply_ceo TO daemon@localhost,bin@localhost")
             for recipients in ("""'["claude"]'""","""'["claude","codex","grok"]'"""):
                 mid=int(local("nobody",f"""SET SESSION timestamp=DEFAULT;CALL owner_post_addressed({thread},UUID(),
                     'Synthetic source annotation and public planning note','[]',{recipients},{recipients})""").stdout)

@@ -206,6 +206,10 @@ TOOLS = [
      _obj({"task_id": TASK_ID}, ["task_id"])),
     ("pickup_ceo", "Collect only the owner-approved DLP output of this assigned task, once.",
      _obj({"task_id": TASK_ID}, ["task_id"])),
+    ("ack_ceo", "Acknowledge the exact owner-approved export you received. Use the receipt from pickup_ceo locally.",
+     _obj({"task_id": TASK_ID, "receipt": {"type": "string", "pattern": "^[0-9A-F]{64}$"}}, ["task_id", "receipt"])),
+    ("reply_ceo", "Reply locally to the owner of the exact personally approved CEO assignment you collected with this session. Repeat only identical text.",
+     _obj({"task_id": TASK_ID, "receipt": {"type": "string", "pattern": "^[0-9A-F]{64}$"}, "reply": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["task_id", "receipt", "reply"])),
     ("reply_public", "Reply locally to the owner of the exact public assignment you collected with this session. Repeat only identical text.",
      _obj({"task_id": TASK_ID, "reply": {"type": "string", "minLength": 1, "maxLength": 4000}}, ["task_id", "reply"])),
     ("read", "Read one task. A task from the owner chat shows identifiers only until an approved export exists.",
@@ -408,9 +412,22 @@ class Tools:
         row = self.optional_public_call("agent_pickup_ceo_text", [args["task_id"]])
         safe = row.get("safe_text")
         if (row.get("task_id") != args["task_id"] or not isinstance(safe,str) or not 1 <= len(safe) <= 12000
+                or not isinstance(row.get("receipt"),str) or not re.fullmatch(r"[0-9A-F]{64}",row["receipt"])
                 or hashlib.sha256(safe.encode("utf-8")).hexdigest() != row.get("safe_sha256")):
             raise ToolError("ceo_pickup_unavailable")
-        return {"task_id":args["task_id"],"safe_text":safe,"safe_sha256":row["safe_sha256"]}
+        return {"task_id":args["task_id"],"safe_text":safe,"safe_sha256":row["safe_sha256"],"receipt":row["receipt"]}
+
+    def ack_ceo(self, args, cancel):
+        row = self.optional_public_call("agent_reply_ceo", [args["task_id"], args["receipt"], None])
+        if row.get("task_id") != args["task_id"] or row.get("state") != "received":
+            raise ToolError("receipt_unavailable")
+        return {"task_id": args["task_id"], "state": "received"}
+
+    def reply_ceo(self, args, cancel):
+        row = self.optional_public_call("agent_reply_ceo", [args["task_id"], args["receipt"], args["reply"]])
+        if row.get("task_id") != args["task_id"] or row.get("state") != "answered":
+            raise ToolError("reply_unavailable")
+        return {"task_id": args["task_id"], "state": "answered"}
 
     def reply_public(self, args, cancel):
         row = self.optional_public_call("agent_reply_public", [args["task_id"], args["reply"]])

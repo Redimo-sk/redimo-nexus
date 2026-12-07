@@ -319,10 +319,14 @@ function teamMessageActions(parent,scope,recipients){
         showReply(target);
         return;
       }
-      const ceo=['ceo_review','ceo_approved','ceo_picked_up'].includes(target.state);
+      const ceo=['ceo_review','ceo_approved','ceo_issued','ceo_picked_up'].includes(target.state);
       if(ceo){
         if(entries.length!==1 || !validCeoAssignment(scope,target)){
           add(box,'p','Platné pridelenie pre túto úlohu sa nepodarilo overiť.');return;
+        }
+        if(target.state==='ceo_issued'){
+          add(box,'p','Text bol vydaný. Čaká sa na potvrdenie prevzatia.');
+          button(box,'Obnoviť stav',()=>{heading.focus();void load();});return;
         }
         if(target.state!=='ceo_review'){
           add(box,'p',target.state==='ceo_approved'?'Text je schválený na prevzatie.':'Claude prevzal schválený text.');
