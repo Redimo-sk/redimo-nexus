@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 # B1 live negative tests (architect 2(d)), run as nexus-bridge-registrar inside an isolated container.
-import ctypes, os, pwd, signal, socket, sys, threading, time
+import ctypes, os, pwd, signal, socket, subprocess, sys, threading, time
 sys.path.insert(0, '/opt/redimo-nexus/current')
 import nexus_bridge_launcher as L
 import bridge_launcher_seccomp as S
@@ -55,6 +55,15 @@ for name, entry in (('holder', h), ('worker', w)):
        and s['Groups'] == '' and s['NoNewPrivs'] == '1', s['Uid'] + '|' + s['Gid'] + '|' + s['Groups'])
     L.stop(c)
     ok(f'stop_{name}_child_ended', c.returncode is not None, str(c.returncode))
+    c = L.spawn(entry, ['/bin/sleep', '5'], dict(L.ENV_KEEP)); time.sleep(0.2)
+    L._signal(c, signal.SIGTERM)  # helper path only: the life pipe stays open
+    try:
+        c.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
+    ok(f'signal_{name}_via_pidfd_helper', c.returncode == -signal.SIGTERM, str(c.returncode))
+    L.stop(c)
+    ok(f'stop_{name}_pidfd_closed', getattr(c, 'nexus_pidfd', 0) is None, str(getattr(c, 'nexus_pidfd', 0)))
     e = L.spawn(entry, ['/usr/bin/python3', '-I', '-c', 'import os,time;time.sleep(.3);print(",".join(sorted(os.environ)))'], dict(L.ENV_KEEP))
     keys = e.stdout.read().decode().strip(); e.wait(5)
     ok(f'child_{name}_env_allowlist', keys == ",".join(sorted(L.ENV_KEEP)), keys)

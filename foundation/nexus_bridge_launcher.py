@@ -97,6 +97,11 @@ def spawn(entry, argv, env):
         os.close(life_r)
     child.nexus_entry = entry
     child.nexus_life = life_w
+    # A pidfd names this process, never a later one with the same pid (setpriv and the guard exec in place).
+    try:
+        child.nexus_pidfd = os.pidfd_open(child.pid)
+    except OSError:
+        child.nexus_pidfd = None
     deadline = time.monotonic() + 3
     want = str(entry.pw_uid)
     while time.monotonic() < deadline and child.poll() is None:
@@ -113,11 +118,14 @@ def spawn(entry, argv, env):
 
 
 def _signal(child, sig):
-    """Signal a direct child. The launcher has no CAP_KILL, so a child that already runs under its target
-    uid is signalled by a short helper under that same uid (setpriv, as in spawn; seccomp allows that uid).
-    The child is not reaped before this returns, so its pid cannot be reused meanwhile."""
+    """Signal a direct child through its pidfd, so a reused pid is never hit. The launcher has no CAP_KILL, so
+    a child that already runs under its target uid is signalled by a short helper under that same uid (setpriv,
+    as in spawn; seccomp allows that uid) which inherits the pidfd and uses pidfd_send_signal."""
+    pidfd = getattr(child, 'nexus_pidfd', None)
+    if pidfd is None:
+        return
     try:
-        os.kill(child.pid, sig)
+        signal.pidfd_send_signal(pidfd, sig)
         return
     except ProcessLookupError:
         return
@@ -128,10 +136,10 @@ def _signal(child, sig):
         return
     subprocess.run([SETPRIV, f'--reuid={entry.pw_uid}', f'--regid={entry.pw_gid}', '--clear-groups',
                     '--inh-caps=-all', '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs', '--',
-                    PYTHON, '-I', '-c', 'import os,sys;os.kill(int(sys.argv[1]),int(sys.argv[2]))',
-                    str(child.pid), str(int(sig))],
+                    PYTHON, '-I', '-c', 'import signal,sys\ntry:\n signal.pidfd_send_signal(int(sys.argv[1]),int(sys.argv[2]))'
+                    '\nexcept ProcessLookupError:\n pass', str(pidfd), str(int(sig))],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env=dict(ENV_KEEP), cwd='/', close_fds=True, timeout=10, check=False)
+                   env=dict(ENV_KEEP), cwd='/', close_fds=True, pass_fds=(pidfd,), timeout=10, check=False)
 
 
 def stop(child):
@@ -149,6 +157,10 @@ def stop(child):
             except subprocess.TimeoutExpired:
                 _signal(child, signal.SIGKILL); child.wait(5)
     finally:
+        pidfd = getattr(child, 'nexus_pidfd', None)
+        if pidfd is not None and getattr(child, "returncode", None) is not None:
+            child.nexus_pidfd = None
+            os.close(pidfd)
         for s in (child.stdin, child.stdout, child.stderr):
             try:
                 s and s.close()
