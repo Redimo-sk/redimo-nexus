@@ -187,6 +187,17 @@ akciu smie vlastník alebo zadávateľ, inak `403 cudzia_uloha`.
 
 Poradie kontrol pri zápise: idempotencia, úroveň (`mimo_urovne`), existencia projektu, adresáti, väzba odpovede.
 
+**Zápis je jedna transakcia (v6, N1 a N5).** Každý zápis bota (správa, potvrdenie, úloha, akcia nad úlohou) začne
+zapisovaciu transakciu (`BEGIN IMMEDIATE` vo vzore) **pred** čítaním idempotencie a autorizačných podmienok
+a drží ju až po uloženie výsledku. V tej istej transakcii znova overí register odvolaní pre id a generáciu
+pripojenia z hlavičiek; odvolanie potvrdené po overení hlavičiek, ale pred zápisom, zápis zastaví
+(`403 pripojenie_odvolane`). Odvolanie sa zapisuje tiež zapisovacou transakciou, takže je voči zápisom
+serializované aj medzi procesmi. Rovnaký kľúč idempotencie z dvoch procesov naraz vráti obom to isté id
+(druhému ako `replayed: true`). Skutočné jadro musí tieto záruky dodržať rovnako.
+
+**Oznámenie odvolania (v6, N1).** Brána uloží čakajúce oznámenie v tej istej transakcii ako lokálne odvolanie,
+opakuje ho (aj po reštarte) a zmaže až po odpovedi `200` s JSON `{"ok": true}`.
+
 ## Tri stavy správy (len `UloziskoSqlite`)
 
 Ku každej dvojici (správa, príjemca) je čas `prevzate`, `odpovedane` (s `odpoved_id`) a `potvrdene`.

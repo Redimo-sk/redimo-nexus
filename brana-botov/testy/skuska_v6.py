@@ -263,11 +263,56 @@ def n3(tmp):
         zle == [400] * 4 and n_zle == 0 and dobre == 200 and volane["n"] == 1, [zle, n_zle, dobre, volane["n"]])
 
 
+def n5(tmp):
+    """Dve nezavisle instancie uloziska (ako dva procesy mosta) zapisu sucasne s tym istym klucom idempotencie: obe
+    vratia to iste id, prave jedna ako opakovanie, ziadna chyba (BEGIN IMMEDIATE pred citanim idempotencie)."""
+    import threading
+    import most
+    cesta = os.path.join(tmp, "n5.sqlite")
+    a = most.UloziskoSqlite(cesta)
+    a.zapis_uroven("L1", "", ["p1"], [1])
+    if hasattr(a, "zapis_povolenie"):
+        a.zapis_rolu("plna", list(most.KATALOG_OPERACII))
+        a.zapis_povolenie("bot-n5", "L1", "plna", ["p1"])
+    else:
+        a.autorizuj({"uid": 1}, "connect", "L1", "bot-n5", None)
+    most.UloziskoSqlite.zapis_spravu(a, None, {"agentId": "vlastnik", "projectId": "p1", "threadId": "v5", "type": "question",
+                                              "text": "zaciatok", "to": ["bot-n5"]}, overuj=False)
+    b = most.UloziskoSqlite(cesta)
+    st = a.urovne()
+    lvl, idt = st["urovne"][0]["id"], [i for i in st["identity"] if i["meno"] == "bot-n5"][0]["id"]
+    povodne = most.UloziskoSqlite._idem
+
+    def pomaly(self, db, ja, idem, druh, telo):
+        v = povodne(self, db, ja, idem, druh, telo)
+        time.sleep(0.4)          # okno medzi citanim idempotencie a zapisom
+        return v
+    most.UloziskoSqlite._idem = pomaly
+    vys, bariera = [None, None], threading.Barrier(2)
+
+    def zapis(i, u):
+        ja = u.over_kontext("bot-n5", idt, "L1", lvl, "con_" + "e" * 16, "1")
+        bariera.wait()
+        try:
+            vys[i] = u.zapis_spravu(ja, {"agentId": "bot-n5", "projectId": "p1", "threadId": "v5", "type": "update", "text": "rovnaky",
+                                         "to": ["vlastnik"]}, "kluc-n5-0001")
+        except Exception as e:
+            vys[i] = "%s:%s" % (e.__class__.__name__, getattr(e, "kod", e))
+    try:
+        vl = [threading.Thread(target=zapis, args=(0, a)), threading.Thread(target=zapis, args=(1, b))]
+        [x.start() for x in vl]
+        [x.join(30) for x in vl]
+    finally:
+        most.UloziskoSqlite._idem = povodne
+    ok = all(isinstance(v, tuple) for v in vys) and vys[0][0] == vys[1][0] and sorted(v[1] for v in vys) == [False, True]
+    bod("N5", "[N5] dve instancie uloziska, ten isty kluc sucasne: rovnake id, prave jedno opakovanie, bez chyby", ok, vys)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
     # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
     os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
-    for f in (n1a, n1b, n2a, n2b, n2c, n3):
+    for f in (n1a, n1b, n2a, n2b, n2c, n3, n5):
         try:
             f(tmp)
         except Exception as e:
