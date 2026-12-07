@@ -560,6 +560,14 @@
    "sha256": "bd7d9bc2a29a82ecf240f999914826bae8b04286906644f58a90671e1b1eb211",
    "rerunnable": true,
    "rollback": "Earlier applications do not read this view; keep it. The canonical binding and its generations stay untouched."
+  },
+  {
+   "id": "0067",
+   "file": "bridge-launch-context.sql",
+   "kind": "expand",
+   "sha256": "12585c8220003c8fb3f30b57da6cb39f2701b9e9d8f7935d5aa2e6d9723791a0",
+   "rerunnable": true,
+   "rollback": "Earlier applications never call bridge_launch_context; keep it. bridge_claude_launch and the registration of unit 0064 stay untouched."
   }
  ]
 }

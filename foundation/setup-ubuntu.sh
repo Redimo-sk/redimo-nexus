@@ -26,6 +26,7 @@ lan_mode=auto
 lan_interface=
 dictation=0
 with_terminal=0
+with_bridge_launcher=0
 with_claude=1
 claude_flags=(--defer-temporary-download)
 with_meta=0
@@ -55,11 +56,12 @@ for option in "$@"; do
         --with-cerebras) with_cerebras=1 ;;
         --with-groq) with_groq=1 ;;
         --with-owner-access) owner_access=1 ;;
+        --with-bridge-launcher) with_bridge_launcher=1 ;;
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
             [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation, --with-terminal, --with-owner-access."
+        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation, --with-terminal, --with-owner-access."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
@@ -173,6 +175,19 @@ config=/etc/redimo-nexus
 [[ ! -L $config ]] || exit 1
 [[ -d $config ]] || install -d -o root -g root -m 0755 "$config"
 [[ $(stat -c %u "$config") = 0 && $(( 8#$(stat -c %a "$config") & 022 )) = 0 ]] || exit 1
+# Optional (B1): the local bridge launcher starts a manager's Claude Code under the owner's own account
+# and its addressed-message worker under nxbridge-<id>; only the registrar account may change identity.
+if [[ $with_bridge_launcher = 1 ]]; then
+    [[ -n $owner && $owner != root ]] || { echo "Spúšťač mosta potrebuje vlastníka (sudo z jeho účtu)." >&2; exit 2; }
+    bash "$target/bridge-accounts.sh" registrar
+    if [[ ! -e $config/bridge-launcher.json ]]; then
+        printf '{"holders":["%s"],"worker_uid_range":[61000,61999]}\n' "$owner" > "$config/bridge-launcher.json.new"
+        chown root:root "$config/bridge-launcher.json.new"; chmod 0644 "$config/bridge-launcher.json.new"
+        mv "$config/bridge-launcher.json.new" "$config/bridge-launcher.json"
+    fi
+    [[ ! -L $config/bridge-launcher.json && $(stat -c %u "$config/bridge-launcher.json") = 0 && $(( 8#$(stat -c %a "$config/bridge-launcher.json") & 022 )) = 0 ]] || exit 1
+    install -m 0644 "$target/redimo-nexus-bridge-launcher.service" /etc/systemd/system/redimo-nexus-bridge-launcher.service
+fi
 for file in updates.json publisher-ed25519.pem; do
     if [[ -e $config/$file || -L $config/$file ]]; then
         [[ ! -L $config/$file && -f $config/$file && $(stat -c %u "$config/$file") = 0 && $(( 8#$(stat -c %a "$config/$file") & 022 )) = 0 ]] || exit 1
@@ -201,6 +216,7 @@ if [[ $lan_mode != off ]]; then
     [[ -S /run/redimo-nexus-owner-password.sock ]] || exit 1
 fi
 systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer redimo-nexus-audit-seal.timer
+if [[ $with_bridge_launcher = 1 ]]; then systemctl enable --now redimo-nexus-bridge-launcher.service; fi
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }

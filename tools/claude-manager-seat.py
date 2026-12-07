@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
 import nexus_mcp  # noqa: E402
 
 TERMINAL_PROCEDURES = ("mcp_terminal_offer", "mcp_terminal_confirm_offer", "mcp_terminal_confirm",
-                       "mcp_terminal_launch_scope", "mcp_terminal_resume_scope")
+                       "mcp_terminal_launch_scope", "mcp_terminal_resume_scope", "bridge_launch_context")
 LOGIN = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 LOCK = "nexus.claude_manager_seat"
 # Test hook only (tools/test_claude_manager_seat.py, tools/test_claude_manager_seat_k2.py): a synthetic

@@ -84,6 +84,12 @@ nexus-most.claude-settings.json
 nexus-most.profile.example.json
 nexus_most.py
 local_bridge_registrar.py
+bridge-accounts.sh
+bridge-launch-context.sql
+bridge_launcher_seccomp.py
+bridge_provider_start.py
+nexus_bridge_launcher.py
+redimo-nexus-bridge-launcher.service
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py

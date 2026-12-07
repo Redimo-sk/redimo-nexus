@@ -1,0 +1,34 @@
+[Unit]
+Description=Redimo Nexus local bridge launcher (owner-approved manager answers)
+Documentation=file:///opt/redimo-nexus/current/docs/sk/provider-bridge.md
+Requires=mariadb.service
+After=mariadb.service network.target
+ConditionPathExists=/etc/redimo-nexus/bridge-launcher.json
+
+[Service]
+Type=simple
+User=nexus-bridge-registrar
+Group=nexus-bridge-registrar
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/nexus_bridge_launcher.py
+Environment=LANG=C.UTF-8
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+SecureBits=noroot noroot-locked
+ProtectSystem=strict
+ReadWritePaths=/home /var/lib/redimo-nexus
+PrivateTmp=yes
+RuntimeDirectory=redimo-nexus-bridge
+RuntimeDirectoryMode=0755
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

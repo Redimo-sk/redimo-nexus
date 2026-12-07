@@ -1,0 +1,30 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+# Root only. Provision the two minimal principals of the local bridge (unit 0064):
+#   registrar            -> Unix nexus-bridge-registrar + DB unix_socket login, EXECUTE bridge_register_local only
+#   worker <agent id>    -> Unix nxbridge-<id> (uid/gid 61000+id) + DB login, EXECUTE bridge_read/ack/reply only
+# Idempotent. Any other privilege of these logins makes bridge_minimal_principal() refuse them.
+set -euo pipefail
+[[ $EUID = 0 ]] || { echo "Run as root." >&2; exit 2; }
+db() { /usr/bin/mariadb --no-defaults --protocol=socket -N -B "$@"; }
+case "${1:-}" in
+  registrar)
+    getent passwd nexus-bridge-registrar >/dev/null || useradd --system --no-create-home --home-dir /nonexistent \
+      --shell /usr/sbin/nologin --user-group nexus-bridge-registrar
+    db -e "CREATE USER IF NOT EXISTS 'nexus-bridge-registrar'@localhost IDENTIFIED VIA unix_socket;
+           GRANT EXECUTE ON PROCEDURE nexus.bridge_register_local TO 'nexus-bridge-registrar'@localhost;" ;;
+  worker)
+    id=${2:-}; [[ $id =~ ^[1-9][0-9]{0,2}$ ]] || { echo "agent id 1..999" >&2; exit 2; }
+    name="nxbridge-$id"; uid=$((61000 + id))
+    if ! getent passwd "$name" >/dev/null; then
+      getent group "$name" >/dev/null || groupadd --system --gid "$uid" "$name"
+      useradd --system --uid "$uid" --gid "$uid" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$name"
+    fi
+    [[ $(id -u "$name") = "$uid" && $(id -g "$name") = "$uid" ]] || { echo "$name has an unexpected uid/gid" >&2; exit 3; }
+    db -e "CREATE USER IF NOT EXISTS '$name'@localhost IDENTIFIED VIA unix_socket;
+           GRANT EXECUTE ON PROCEDURE nexus.bridge_read TO '$name'@localhost;
+           GRANT EXECUTE ON PROCEDURE nexus.bridge_ack TO '$name'@localhost;
+           GRANT EXECUTE ON PROCEDURE nexus.bridge_reply TO '$name'@localhost;" ;;
+  *) echo "Usage: bridge-accounts.sh registrar | worker <agent id>" >&2; exit 2 ;;
+esac

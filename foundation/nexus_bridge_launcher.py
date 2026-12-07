@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Local bridge launcher: the trusted system gateway that owns both original bridge processes.
+
+Runs only as the non-root Unix account nexus-bridge-registrar (systemd unit
+redimo-nexus-bridge-launcher.service) with CAP_SETUID and CAP_SETGID. Before it reads any input it
+loads bridge_launcher_seccomp: identity changes are possible only to the configured holders and to
+the reserved nxbridge-* range; 0 and every other id end with EPERM.
+
+One cycle for a holder named in /etc/redimo-nexus/bridge-launcher.json (an explicit owner decision
+made at installation, see setup-ubuntu.sh --with-bridge-launcher):
+1. start bridge_provider_start.py under the holder (setpriv: no capabilities, no groups, pdeathsig);
+   it opens the holder's own verified manager scope and reports the attached lease context;
+2. start addressed_message_bridge.py under nxbridge-<agent id> the same way;
+3. hand ApprovedStart and both original Popen handles to local_bridge_registrar via
+   bridge_link.registered_stdio; the database verifies everything again (bridge_register_local);
+4. while the grant lives (at most five minutes) read approved messages, acknowledge one, give its
+   text to the provider application once and record its non-empty answer at the same message.
+An uncertain outcome is never retried by sending the text again. Logs carry codes, ids and lengths.
+The unix socket only wakes the loop of a configured holder (SO_PEERCRED); it never carries a decision.
+"""
+import json
+import os
+import pwd
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import bridge_launcher_seccomp as seccomp  # noqa: E402
+
+CONFIG = Path('/etc/redimo-nexus/bridge-launcher.json')
+SOCKET = Path('/run/redimo-nexus-bridge/launch.sock')
+REGISTRAR = 'nexus-bridge-registrar'
+SETPRIV = '/usr/bin/setpriv'
+PYTHON = '/usr/bin/python3'
+WORKER_PREFIX = 'nxbridge-'
+CONTEXT_SECONDS = 60
+ANSWER_SECONDS = 300
+POLL_SECONDS = 3
+GRANT_SECONDS = 280
+ENV_KEEP = {'LANG': 'C.UTF-8', 'PATH': '/usr/bin:/bin'}
+
+
+def log(event, **fields):
+    print(json.dumps({'event': event, **fields}, separators=(',', ':'), sort_keys=True), flush=True)
+
+
+class Config:
+    def __init__(self, raw):
+        if not isinstance(raw, dict) or not isinstance(raw.get('holders'), list):
+            raise ValueError('config')
+        lo, hi = raw.get('worker_uid_range', [61000, 61999])
+        if type(lo) is not int or type(hi) is not int or not 1000 <= lo <= hi < 65534:
+            raise ValueError('config_range')
+        self.range = (lo, hi)
+        self.holders = {}
+        for name in raw['holders']:
+            entry = pwd.getpwnam(name)
+            if entry.pw_uid in (0, os.getuid()) or lo <= entry.pw_uid <= hi:
+                raise ValueError('config_holder')
+            self.holders[name] = entry
+        if not self.holders:
+            raise ValueError('config_empty')
+
+    @classmethod
+    def load(cls, path=CONFIG):
+        st = path.stat()
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            raise ValueError('config_owner')
+        return cls(json.loads(path.read_text(encoding='utf-8')))
+
+
+def spawn(entry, argv, env):
+    """Direct child under entry's uid/gid without groups or capabilities; dies with the launcher."""
+    cmd = [SETPRIV, f'--reuid={entry.pw_uid}', f'--regid={entry.pw_gid}', '--clear-groups',
+           '--inh-caps=-all', '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs',
+           '--pdeathsig=SIGTERM', '--', *argv]
+    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=env, cwd='/', close_fds=True, bufsize=0)
+    deadline = time.monotonic() + 3
+    want = str(entry.pw_uid)
+    while time.monotonic() < deadline and child.poll() is None:
+        try:
+            with open(f'/proc/{child.pid}/status', encoding='ascii') as f:
+                row = next((x for x in f.read().splitlines() if x.startswith('Uid:')), '')
+            if row.split()[1:] == [want] * 4:
+                return child
+        except (OSError, IndexError):
+            pass
+        time.sleep(0.01)
+    stop(child)
+    raise RuntimeError('spawn_identity')
+
+
+def stop(child):
+    if child is None:
+        return
+    try:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                child.kill(); child.wait(5)
+    finally:
+        for s in (child.stdin, child.stdout, child.stderr):
+            try:
+                s and s.close()
+            except OSError:
+                pass
+
+
+def read_line(stream, seconds, limit=1 << 20):
+    data, deadline, fd = b'', time.monotonic() + seconds, stream.fileno()
+    while b'\n' not in data:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            raise TimeoutError
+        piece = os.read(fd, 65536)
+        if not piece:
+            raise EOFError
+        data += piece
+        if len(data) > limit:
+            raise ValueError('line')
+    line, rest = data.split(b'\n', 1)
+    return line, rest
+
+
+class Provider:
+    """The holder's application behind bridge_provider_start.py: one question, one final answer."""
+    def __init__(self, child, rest):
+        self.child, self.buf = child, rest
+
+    def ask(self, text, seconds=ANSWER_SECONDS):
+        msg = {'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
+        os.write(self.child.stdin.fileno(), (json.dumps(msg, ensure_ascii=False) + '\n').encode())
+        deadline = time.monotonic() + seconds
+        while True:
+            while b'\n' not in self.buf:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([self.child.stdout.fileno()], [], [], left)[0]:
+                    raise TimeoutError
+                piece = os.read(self.child.stdout.fileno(), 65536)
+                if not piece:
+                    raise EOFError
+                self.buf += piece
+            line, self.buf = self.buf.split(b'\n', 1)
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get('type') == 'result':
+                answer = event.get('result')
+                if event.get('is_error') or not isinstance(answer, str) or not answer.strip():
+                    raise ValueError('provider_answer')
+                return answer
+
+
+def cycle(cfg, holder):
+    import bridge_link
+    import local_bridge_registrar as reg
+    entry = cfg.holders[holder]
+    provider = worker = None
+    try:
+        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=holder, LOGNAME=holder)
+        provider = spawn(entry, [PYTHON, '-I', '-B', str(HERE / 'bridge_provider_start.py')], env)
+        line, rest = read_line(provider.stdout, CONTEXT_SECONDS)
+        ctx = json.loads(line)
+        agent = ctx['agent']
+        if type(agent) is not int or agent <= 0:
+            raise ValueError('context')
+        wentry = pwd.getpwnam(f'{WORKER_PREFIX}{agent}')
+        lo, hi = cfg.range
+        if not lo <= wentry.pw_uid <= hi or not lo <= wentry.pw_gid <= hi:
+            raise ValueError('worker_range')
+        wenv = dict(ENV_KEEP, HOME='/nonexistent', NEXUS_LEASE_SESSION=ctx['session'])
+        worker = spawn(wentry, [PYTHON, '-I', '-B', str(HERE / 'addressed_message_bridge.py'),
+                                '--connection-id', ctx['connection']], wenv)
+        start = reg.ApprovedStart('claude', 'confirmed-project-lease', ctx['owner'], ctx['connection'],
+                                  ctx['generation'], ctx['project'], ctx['thread'], holder, wentry.pw_name,
+                                  ctx['session'])
+        app = Provider(provider, rest)
+        log('cycle_registering', holder=holder, connection=ctx['connection'], project=ctx['project'],
+            thread=ctx['thread'])
+        with bridge_link.registered_stdio(start, provider, worker, timeout=30) as link:
+            log('cycle_registered', connection=ctx['connection'])
+            cursor, end = '0', time.monotonic() + GRANT_SECONDS
+            while time.monotonic() < end:
+                message, cursor = link.read(cursor)
+                if not message:
+                    time.sleep(POLL_SECONDS)
+                    continue
+                mid = str(message.get('message_id'))
+                receipt = link.ack(mid)
+                log('message_received', message_id=mid, state=receipt.get('state'),
+                    length=len(message.get('text') or ''))
+                if receipt.get('state') not in ('received',):
+                    continue  # already handled or not ours: never send the text a second time
+                try:
+                    answer = app.ask(message.get('text') or '')
+                except (TimeoutError, EOFError, ValueError) as problem:
+                    log('provider_no_answer', message_id=mid, code=type(problem).__name__)
+                    return 'provider'
+                result = link.reply(mid, answer)
+                log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
+        return 'ok'
+    except (KeyError, ValueError, TimeoutError, EOFError, RuntimeError, OSError) as problem:
+        log('cycle_unavailable', holder=holder, code=type(problem).__name__,
+            detail=str(problem)[:40] if isinstance(problem, (ValueError, RuntimeError)) else None)
+        return 'unavailable'
+    except Exception as problem:  # registrar Unavailable, bridge errors: codes only
+        log('cycle_refused', holder=holder, code=getattr(problem, 'code', None) or type(problem).__name__)
+        return 'refused'
+    finally:
+        stop(worker)
+        stop(provider)
+
+
+def peer_uid(conn):
+    raw = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+    return struct.unpack('3i', raw)[1]
+
+
+def listener(cfg, wake):
+    """Wake a holder's loop. Only a configured holder's own uid is accepted; nothing else is read."""
+    SOCKET.parent.mkdir(mode=0o755, exist_ok=True)
+    try:
+        SOCKET.unlink()
+    except FileNotFoundError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(SOCKET)); os.chmod(SOCKET, 0o666); srv.listen(8)
+    by_uid = {e.pw_uid: name for name, e in cfg.holders.items()}
+    while True:
+        conn, _ = srv.accept()
+        with conn:
+            name = by_uid.get(peer_uid(conn))
+            try:
+                conn.sendall(b'ok\n' if name else b'denied\n')
+            except OSError:
+                pass
+            if name:
+                wake[name].set()
+            log('wake' if name else 'wake_denied')
+
+
+def main():
+    if os.getuid() == 0 or os.getuid() != os.geteuid() or pwd.getpwuid(os.getuid()).pw_name != REGISTRAR:
+        print('bridge_launcher_identity', file=sys.stderr); return 2
+    cfg = Config.load()
+    lo, hi = cfg.range
+    seccomp.install([e.pw_uid for e in cfg.holders.values()], sorted({e.pw_gid for e in cfg.holders.values()}),
+                    [(lo, hi)], [(lo, hi)])
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    wake = {name: threading.Event() for name in cfg.holders}
+    threading.Thread(target=listener, args=(cfg, wake), daemon=True).start()
+    log('launcher_ready', holders=len(cfg.holders))
+
+    def loop(name):
+        delay = 5
+        while True:
+            outcome = cycle(cfg, name)
+            delay = 1 if outcome == 'ok' else min(delay * 2, 120)
+            wake[name].wait(delay); wake[name].clear()
+    workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders]
+    for t in workers:
+        t.start()
+    for t in workers:
+        t.join()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
