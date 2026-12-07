@@ -565,6 +565,8 @@ def scenario(local,socket,env,private,codex,provider):
                 tid=task(mid)
                 verify(local,scalar,project,cid,lease,thread,mid,tid,socket,env,
                     lambda text:mcp_pickup(server,socket,env,tid,lease,personal_thread,cid,epoch,ceo_text=text))
+            from test_owner_chat_assignment import isolated_scope
+            isolated_scope(local,ROOT,aid,thread,mid,tid,cid,account_pin)
             # Restore the historical membership for the independent API-upgrade scenario below.
             local("root",f"""UPDATE project_member SET source='fixture',source_ref=NULL,created_by='fixture',owner_person_id=NULL
                WHERE agent_id={aid} AND project_id={project} AND source='owner-manager-assignment' AND source_ref='{cid}'""")
