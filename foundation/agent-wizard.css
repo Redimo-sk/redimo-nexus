@@ -34,7 +34,10 @@ dialog.nx-wizard::backdrop { background: rgb(4 12 18 / .55); }
 .nx-wizard label > span { display: flex; flex-direction: column; gap: 2px; }
 .nx-wizard small { opacity: .85; }
 .nx-wizard-k9 form { display: grid; gap: 10px; max-inline-size: 34rem; }
-.nx-wizard-k9 form > label:not(.nx-wizard-consent) { display: grid; gap: 4px; }
+.nx-wizard-k9 form > fieldset { display: grid; gap: 10px; margin: 0; }
+.nx-wizard-k9 fieldset > label:not(.nx-wizard-consent), .nx-wizard-k9 fieldset > div > label { display: grid; gap: 4px; }
+.nx-wizard-k9-why:empty { display: none; }
+.nx-wizard-fact { display: block; font-size: .9em; }
 .nx-wizard-k9 input:not([type=checkbox]), .nx-wizard-k9 select { min-block-size: 44px; box-sizing: border-box; }
 .nx-wizard-consent { display: flex; gap: 10px; align-items: flex-start; }
 .nx-wizard-consent input { inline-size: 22px; block-size: 22px; margin: 2px 0 0; flex: none; }
