@@ -688,5 +688,18 @@
   "Počet záznamov": "Number of records",
   "Adresát:": "Recipient:",
   "Zbaliť panel": "Collapse panel",
-  "Rozbaliť panel": "Expand panel"
+  "Rozbaliť panel": "Expand panel",
+  "Kontrolné zoznamy": "Ellenőrzőlisták",
+  "Čaká": "Függőben",
+  "Prebieha": "Folyamatban",
+  "Zablokované": "Akadályozva",
+  "Preskočené": "Kihagyva",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "Az ellenőrzőlista forrása még nincs beállítva.",
+  "Zatiaľ bez položiek.": "Még nincsenek elemek.",
+  "Kontrolný zoznam vlákna": "A beszélgetés ellenőrzőlistája",
+  "Systémový koordinačný zoznam": "Rendszerkoordinációs ellenőrzőlista",
+  "Tento kontrolný zoznam nie je prístupný.": "Ez az ellenőrzőlista nem érhető el számodra.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "Az ellenőrzőlistát nem sikerült betölteni.",
+  "Skúsiť znova": "Újrapróbálás",
+  "Kontrolný zoznam projektu": "Projekt-ellenőrzőlista"
 }

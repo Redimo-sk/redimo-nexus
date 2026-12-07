@@ -695,5 +695,18 @@
   "Počet záznamov": "Počet záznamů",
   "Adresát:": "Adresát:",
   "Zbaliť panel": "Sbalit panel",
-  "Rozbaliť panel": "Rozbalit panel"
+  "Rozbaliť panel": "Rozbalit panel",
+  "Kontrolné zoznamy": "Kontrolní seznamy",
+  "Čaká": "Čeká",
+  "Prebieha": "Probíhá",
+  "Zablokované": "Zablokováno",
+  "Preskočené": "Přeskočeno",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "Zdroj kontrolního seznamu zatím není nastaven.",
+  "Zatiaľ bez položiek.": "Zatím bez položek.",
+  "Kontrolný zoznam vlákna": "Kontrolní seznam vlákna",
+  "Systémový koordinačný zoznam": "Systémový koordinační seznam",
+  "Tento kontrolný zoznam nie je prístupný.": "Tento kontrolní seznam není přístupný.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "Kontrolní seznam se nepodařilo načíst.",
+  "Skúsiť znova": "Zkusit znovu",
+  "Kontrolný zoznam projektu": "Kontrolní seznam projektu"
 }

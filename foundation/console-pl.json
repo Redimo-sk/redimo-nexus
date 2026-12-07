@@ -688,5 +688,18 @@
   "Počet záznamov": "Number of records",
   "Adresát:": "Recipient:",
   "Zbaliť panel": "Collapse panel",
-  "Rozbaliť panel": "Expand panel"
+  "Rozbaliť panel": "Expand panel",
+  "Kontrolné zoznamy": "Listy kontrolne",
+  "Čaká": "Oczekuje",
+  "Prebieha": "W toku",
+  "Zablokované": "Zablokowano",
+  "Preskočené": "Pominięto",
+  "Zdroj kontrolného zoznamu ešte nie je nastavený.": "Źródło listy kontrolnej nie zostało jeszcze skonfigurowane.",
+  "Zatiaľ bez položiek.": "Na razie brak pozycji.",
+  "Kontrolný zoznam vlákna": "Lista kontrolna wątku",
+  "Systémový koordinačný zoznam": "Lista koordynacji systemu",
+  "Tento kontrolný zoznam nie je prístupný.": "Ta lista kontrolna jest niedostępna.",
+  "Kontrolný zoznam sa nepodarilo načítať.": "Nie udało się wczytać listy kontrolnej.",
+  "Skúsiť znova": "Spróbuj ponownie",
+  "Kontrolný zoznam projektu": "Lista kontrolna projektu"
 }
