@@ -16,31 +16,29 @@ function composerIcon(parent,kind,label,type='button'){
   svg.append(path);control.append(svg);
   return control;
 }
-// Owner's request of 7. 12.: the state of delivery is a small mark above the name of each addressee in the heading
-// of the message. Every state has its own shape, so it is told apart without colour.
+// Owner's request of 7. 12.: the state of delivery is shown at the name of each addressee in the heading of the
+// message. The mark is the catalogue element recipient-state (agenda-controls.css); every state has its own glyph,
+// so it is told apart without colour, and the words of the state are its accessible name.
 const recipientMarks={
-  saved:['Uložené lokálne','M5 4h11l3 3v13H5V4Zm3 0v5h7V4M8 20v-6h8v6'],
-  approval:['Pripravené na schválenie','M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'],
-  waiting:['Čaká na pracovné spojenie','M7 3h10M7 21h10M8 3v4l4 5-4 5v4m8-18v4l-4 5 4 5v4'],
-  approved:['Schválené, čaká na prevzatie','M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4v5l3 2'],
-  taken:['Prevzaté','m4 12 6 6L20 6'],
-  delivered:['Doručenie potvrdené','m2 12 5 5L17 7m-5 8 2 2L23 7'],
-  answered:['Agent odpovedal','M4 4h16v12H9l-5 4V4Zm4 6 3 3 5-5'],
-  uncertain:['Výsledok je neurčitý','M12 3 2 20h20L12 3Zm0 6v5m0 3v.5'],
-  unknown:['Stav sa nepodarilo overiť','M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM8 12h8']
+  saved:['Uložené lokálne','stored'],
+  approval:['Pripravené na schválenie','pending'],
+  waiting:['Čaká na pracovné spojenie','pending'],
+  approved:['Schválené, čaká na prevzatie','pending'],
+  delivered:['Doručenie potvrdené','received'],
+  taken:['Prevzaté','bridge_ack'],
+  answered:['Agent odpovedal','bridge_reply'],
+  uncertain:['Výsledok je neurčitý',null],
+  unknown:['Stav sa nepodarilo overiť',null]
 };
 function recipientMark(chip,state){
-  const [label,shape]=recipientMarks[Object.hasOwn(recipientMarks,state)?state:'unknown'];
-  let mark=chip.querySelector(':scope > .nx-delivery-mark');
-  if(!mark){
-    mark=document.createElement('span');mark.className='nx-delivery-mark';mark.setAttribute('role','img');
-    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
-    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
-    svg.append(document.createElementNS(ns,'path'));mark.append(svg);chip.prepend(mark);
-  }
+  const [label,shown]=recipientMarks[Object.hasOwn(recipientMarks,state)?state:'unknown'];
+  chip.classList.add('rd-recipient-state');
+  let mark=chip.querySelector(':scope > .rd-state-marker');
+  if(!mark){mark=document.createElement('span');mark.className='rd-state-marker';mark.setAttribute('role','img');chip.prepend(mark);}
   if(chip.dataset.state===state)return;
   chip.dataset.state=state;mark.title=label;mark.setAttribute('aria-label',label);
-  mark.querySelector('path').setAttribute('d',shape);
+  // A state the catalogue does not name keeps its question mark.
+  if(shown)chip.dataset.rdState=shown; else delete chip.dataset.rdState;
 }
 // The states of one message are read once it is on the screen and are kept for the next drawing of the conversation.
 const teamTargetCache=new Map();
@@ -263,8 +261,9 @@ function teamMessageActions(parent,scope,recipients,latest){
   for(const provider of new Set(recipients)){
     const shown=[...parent.querySelectorAll(':scope > .first-entry-meta .nx-recipient')].find(node=>node.dataset.provider===provider);
     if(!shown)continue;
-    const chip=document.createElement('button');chip.type='button';chip.className='nx-recipient';
+    const chip=document.createElement('button');chip.type='button';chip.className=shown.className;
     chip.dataset.provider=provider;if(shown.dataset.state)chip.dataset.state=shown.dataset.state;
+    if(shown.dataset.rdState)chip.dataset.rdState=shown.dataset.rdState;
     chip.append(...shown.childNodes);shown.replaceWith(chip);
     chip.setAttribute('aria-expanded','false');chip.setAttribute('aria-controls',details.id);
     chip.addEventListener('click',()=>{details.open=!details.open;showOpen();});
