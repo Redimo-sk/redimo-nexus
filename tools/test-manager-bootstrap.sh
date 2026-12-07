@@ -153,7 +153,7 @@ if [[ $2 = bridge-0064-upgrade ]]; then
     echo "PASS: actual 0061 to 0064 test upgrade, unchanged repeat, classified tables, original message preserved, no registration."
     exit
 fi
-if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner ]]; then
+if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner || $2 = provider-bridge-live ]]; then
     [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
     # Simulate the independently owned registrar only in this isolated DB. The packaged default must be closed.
     [[ $(db -Ns nexus -e "SELECT bridge_local_grant_live(UUID(),UUID(),1,1)") = 0 ]]
@@ -173,6 +173,10 @@ if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner ]]; then
         python3 -B tools/test_manual_bridge_owner.py "$B" "$D/db.sock"
         umount /etc/redimo-nexus
         umount /etc
+        exit
+    fi
+    if [[ $2 = provider-bridge-live ]]; then
+        python3 -B tools/test_provider_bridge_live.py "$B" "$D/db.sock"
         exit
     fi
     python3 -B tools/test_addressed_message_bridge.py "$B" "$D/db.sock"

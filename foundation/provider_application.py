@@ -52,6 +52,9 @@ class Provider:
     prepare_turn: Callable[[Path], None] | None = None
     resume_command: tuple[str, ...] = ()
     turn_timeout: float = 120
+    # The prompt never goes into argv. It reaches the CLI as {prompt_file} (0600, private turn
+    # directory) or, with prompt_stdin, on standard input.
+    prompt_stdin: bool = False
 
 
 class ProviderFailure(RuntimeError):
@@ -66,12 +69,16 @@ def private_directory(path: Path) -> Path:
     return path
 
 
-def _execute(argv, env, cwd, timeout, *, on_output=None):
+def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None):
     deadline = time.monotonic() + timeout
     output = bytearray()
+    source = None
     try:
+        if stdin_path is not None:
+            source = open(stdin_path, "rb")              # a private file, never a pipe that could block
         with subprocess.Popen(
-            argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, env=env, cwd=cwd, stdin=source if source is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if on_output is None else subprocess.STDOUT,
             start_new_session=True, umask=0o077,
         ) as process:
@@ -102,6 +109,15 @@ def _execute(argv, env, cwd, timeout, *, on_output=None):
         raise ProviderFailure("provider_timeout") from None
     except (OSError, ValueError):
         raise ProviderFailure("provider_failed") from None
+    finally:
+        if source is not None:
+            source.close()
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
 
 
 class ProviderApplication:
@@ -166,20 +182,27 @@ class ProviderApplication:
             command = self.provider.resume_command
             if not command:
                 raise ProviderFailure("provider_resume_unavailable")
-        argv = [str(self.provider.binary), *(arg.format(prompt=prompt, provider_session_id=provider_session_id)
-                                            for arg in command)]
+        if any("{prompt}" in arg for arg in command):
+            raise ProviderFailure("provider_prompt_in_argv")    # /proc/<pid>/cmdline is readable by others
         if self.provider.prepare_turn is not None:
             self.provider.prepare_turn(self.profile)
         key = None
         if self.method.api_key_env is not None:
             key = self._key()
-            if any(key in arg for arg in argv):
-                raise ProviderFailure("provider_invalid_input")
-            env[self.method.api_key_env] = key
         with tempfile.TemporaryDirectory(prefix="turn-", dir=self.profile) as tmp:
+            prompt_file = Path(tmp) / "prompt.txt"
+            _write_private(prompt_file, prompt.encode("utf-8"))
+            argv = [str(self.provider.binary), *(arg.format(prompt_file=prompt_file,
+                                                            provider_session_id=provider_session_id)
+                                                for arg in command)]
+            if key is not None:
+                if any(key in arg for arg in argv):
+                    raise ProviderFailure("provider_invalid_input")
+                env[self.method.api_key_env] = key
             env["TMPDIR"] = tmp
             work = private_directory(Path(tmp) / "work")
-            raw = _execute(argv, env, work, self.provider.turn_timeout)
+            raw = _execute(argv, env, work, self.provider.turn_timeout,
+                           stdin_path=prompt_file if self.provider.prompt_stdin else None)
         try:
             answer = self.provider.decode_reply(raw)
             if not isinstance(answer, str) or not answer.strip():

@@ -50,8 +50,10 @@ predplatného `application.login(on_output)` posiela výzvu aplikácie do rozhra
 výstup aplikácie sa nevypisuje do logu. `application.check_login()` overí prístup krátkou
 požiadavkou (môže čerpať limit).
 
-Ďalšie opisy pridaj do `PROVIDERS` po overení nainštalovanej verzie aplikácie. Šablóna argv pre
-jednu správu používa `{prompt}`, šablóna obnovenia aj `{provider_session_id}`.
+Ďalšie opisy pridaj do `PROVIDERS` po overení nainštalovanej verzie aplikácie. Šablóna argv
+správu nikdy nenesie: používa `{prompt_file}` (správa v súbore 0600 v súkromnom priečinku ťahu) alebo
+nastaví `prompt_stdin` (správa na štandardnom vstupe); `{prompt}` sa odmietne kódom
+`provider_prompt_in_argv`. Šablóna obnovenia smie použiť aj `{provider_session_id}`.
 
 Skúšky bez siete a databázy:
 
@@ -60,6 +62,6 @@ python3 -B tools/test_bridge_link.py        # kontrakt mosta: pamäť aj proces 
 python3 -B tools/test_provider_bridge.py    # linka s falošnou aplikáciou Groku
 ```
 
-Známe obmedzenie: text správy ide aplikácii ako argument príkazu (`-p {prompt}`), takže ho na
-stroji vidí v zozname procesov každý miestny používateľ, ak `/proc` nie je pripojený s `hidepid=2`.
-Na VM 119 treba `hidepid` overiť, kým aplikácie nebudú čítať správu zo stdin.
+Text správy sa v zozname procesov nikdy neobjaví: `/proc` na VM 119 nemá `hidepid` (overené
+7. 12. 2026), preto argv správu niesť nesmie. Grok CLI ju číta cez `--prompt-file` (overené naživo
+na 1.0.77), Mistral Vibe zo stdin pri `-p` bez textu.
