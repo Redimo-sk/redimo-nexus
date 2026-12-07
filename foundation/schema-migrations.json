@@ -502,6 +502,14 @@
    "sha256": "ee318225ad85a0568eb32beb4a1bf883b2d6cc0c95623287bd4b284fe8088676",
    "rerunnable": true,
    "rollback": "Fence writers; use the verified pre-upgrade backup and the announced 0058 release. Reconcile any subsequent delivery receipts before reopening writers."
+  },
+  {
+   "id": "0061",
+   "file": "canonical-project-thread.sql",
+   "kind": "expand",
+   "sha256": "4f84ee5b0370f84700e9fcb217a60da140b95b914b462a4ad26d379f3ce47408",
+   "rerunnable": true,
+   "rollback": "Earlier releases ignore these tables, the view and the procedures. Keep the binding and its generations when reverting application code."
   }
  ]
 }
