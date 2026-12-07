@@ -40,8 +40,9 @@ class RepositoryManifest(unittest.TestCase):
         foundation = ROOT / "foundation"
         doc, _ = nm.load_manifest(foundation)
         i = next(i for i, unit in enumerate(doc["units"]) if unit["id"] == "0063")
-        previous, gemini = doc["units"][i - 1:i + 1]
-        self.assertEqual(previous["id"], "0061")
+        previous, gemini, nasledujuca = doc["units"][i - 1:i + 2]
+        # poradie podla rezervacie: 0062 (Codex) pred 0063, 0064 (most) po nej
+        self.assertEqual((previous["id"], nasledujuca["id"]), ("0062", "0064"))
         self.assertEqual(gemini["file"], "gemini-provider-catalog.sql")
         self.assertEqual(gemini["kind"], "expand")
         self.assertTrue(gemini["rerunnable"])
