@@ -3,6 +3,8 @@
 """Single-owner console transport over a local MariaDB Unix socket."""
 from l0_catalog import catalogue
 import json
+import hashlib
+from dataclasses import dataclass
 import os
 import pwd
 import stat
@@ -22,6 +24,32 @@ class InactiveOwner(PermissionError):
 # Principal recorded by the audit triggers (audit-triggers.sql) for writes of the current request.
 # Without it the audit row names the service account. Values never go to the audit row, only names.
 AUDIT_ACTOR = contextvars.ContextVar("nexus_audit_actor", default=None)
+
+
+@dataclass(frozen=True)
+class OwnerChatInput:
+    """Authenticated ingress for one unmodified text-only message in owner_manager_chat."""
+    principal: str
+    thread: int
+    request_id: str
+    recipients: tuple
+    source_sha: bytes
+
+    @classmethod
+    def from_request(cls, principal, data):
+        if (not principal or principal != AUDIT_ACTOR.get() or data.get("action") != "message"
+                or set(data) - {"action", "thread", "request_id", "recipients", "body", "attachments"}
+                or data.get("attachments", []) != []):
+            return None
+        thread, rid = data.get("thread"), data.get("request_id")
+        text, targets = data.get("body"), data.get("recipients")
+        if (type(thread) is not int or thread <= 0 or not isinstance(rid, str)
+                or not isinstance(text, str) or not text.strip() or len(text.strip()) > 12000
+                or not isinstance(targets, list) or not 1 <= len(targets) <= 3
+                or any(k not in ("claude", "codex", "grok") for k in targets)
+                or "claude" not in targets or len(set(targets)) != len(targets)):
+            return None
+        return cls(principal, thread, rid, tuple(targets), hashlib.sha256(text.encode("utf-8")).digest())
 
 
 @contextmanager
@@ -305,16 +333,19 @@ class OwnerStore:
                     cur.execute("SELECT RELEASE_LOCK(%s)",(lock_name,))
 
     def terminal_address(self, cur, thread):
-        try:
-            cur.execute("CALL owner_first_terminal_scope(%s)", (thread,))
-            row = cur.fetchone()
-            while cur.nextset():
-                pass
-        except self.driver.MySQLError as exc:
-            if exc.args[0] in (1142, 1146, 1305, 1356, 1370):
-                return None, "terminal_scope_unavailable"
-            raise
-        return (row["connection_id"], None) if row else (None, "terminal_project_session_required")
+        found=set()
+        for routine in ("owner_first_terminal_scope","owner_p4_terminal_address"):
+            try:
+                cur.execute(f"CALL {routine}(%s)",(thread,))
+                row=cur.fetchone()
+                while cur.nextset():
+                    pass
+                if row and row.get("connection_id"):
+                    found.add(row["connection_id"])
+            except self.driver.MySQLError as exc:
+                if exc.args[0] not in (1142,1146,1305,1356,1370):
+                    raise
+        return (found.pop(),None) if len(found)==1 else (None,"terminal_project_session_required")
 
     def state(self, participants=False):
         with self.cursor() as cur:
@@ -442,7 +473,7 @@ class OwnerStore:
             raise ValueError("invalid_connection")
         return provider,str(uuid.UUID(target["connection_id"]))
 
-    def post_addressed(self, data):
+    def post_addressed(self, data, *, owner_input=None):
         if set(data)-{"action","request_id","thread","body","attachments","recipients","primary_preference"} or data.get("action")!="message":
             raise ValueError("invalid_message")
         targets = data["recipients"]
@@ -460,6 +491,14 @@ class OwnerStore:
             require_active_owner(cur)
             slots = [slot for slot in catalogue(cur) if slot["provider_key"] in targets] if targets else []
             online = sorted(connected_recipients(slots))
+            # This context originates at the personal HTTP boundary and cannot be supplied in JSON.
+            # Only a new recipient INSERT on this connection can consume the marker.
+            direct = (type(owner_input) is OwnerChatInput
+                      and owner_input == OwnerChatInput.from_request(AUDIT_ACTOR.get(), data)
+                      and body == data["body"].strip())
+            cur.execute("SET @p4_direct_request=%s",(rid if direct else None,))
+            if direct and "claude" not in online and self.terminal_address(cur,dest)[0]:
+                online.append("claude")
             if "primary_preference" in data:
                 guard=data["primary_preference"]
                 if not isinstance(guard,dict) or set(guard)!={"revision","connection_id","provider"}:

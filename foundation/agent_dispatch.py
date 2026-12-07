@@ -214,7 +214,8 @@ class AgentDispatch:
         authenticated = ready(provider,session.mode,session.method)
         observed = utcnow()
         windows = []
-        if session.mode == "subscription" and provider in ("codex","meta") and authenticated:
+        if (session.mode == "subscription" and authenticated
+                and (provider in ("codex","meta") or (provider,session.method)==("grok","grok_device"))):
             observation = collect(provider,session.mode,seat_id=row["seat_id"],connection_generation=session.generation)
             expected = {"seat_id":row["seat_id"],"connection_generation":session.generation,"provider_key":provider,"mode":session.mode}
             if observation["binding"] != expected:
@@ -235,6 +236,11 @@ class AgentDispatch:
                         windows.append(dict(kind=DURATIONS[item["window_minutes"]], native_at=native_at,
                             used_pct=used if used <= 100 else None, source="device_app",
                             resets_at=datetime.fromtimestamp(item["resets_at"],timezone.utc).replace(tzinfo=None)))
+            elif provider == "grok":
+                observed = utcnow()
+                if observation["status"] == "observed" and type(stamp) is int and sampled-1 <= stamp <= time.time():
+                    for item in observation["windows"]:
+                        windows.append(dict(item, resets_at=datetime.fromtimestamp(item["resets_at"],timezone.utc).replace(tzinfo=None)))
             elif observation["status"]=="observed" and type(stamp) is int and sampled-1 <= stamp <= time.time()+1:
                 windows = convert_windows(observation["windows"])
             # Missing/failed windows remain unknown. The native session alone proves no quota.

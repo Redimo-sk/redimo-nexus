@@ -75,13 +75,13 @@ with tempfile.TemporaryDirectory(prefix="private-owner-pam-") as work:
         import owner_password as broker
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(broker.SOCKET);os.chmod(broker.SOCKET,0o666);server.listen(2)
-            def check(name,pw,expected,uid=21001):
+            def check(name,pw,expected,uid=21001,qa=False):
                 reader,writer=os.pipe()
                 child=os.fork()
                 if child==0:
                     try:
                         os.close(reader);os.setgroups([]);os.setgid(uid);os.setuid(uid)
-                        actual=broker.verify_owner(name,pw)
+                        actual=(broker.verify_qa if qa else broker.verify_owner)(name,pw)
                         os.write(writer,repr(actual).encode())
                     finally:
                         os._exit(0)
@@ -95,6 +95,16 @@ with tempfile.TemporaryDirectory(prefix="private-owner-pam-") as work:
                 result=os.read(reader,200).decode()
                 os.close(reader);os.waitpid(child,0)
                 assert result==repr(expected),(result,expected)
+            import json
+            check("other-person",password,("denied",None),qa=True)
+            broker.QA_CONFIG.parent.mkdir(mode=0o755)
+            broker.QA_CONFIG.write_text(json.dumps({"username":"other-person","uid":21003,
+                                            "enrollment":"a044eee8-7f6b-47dc-9531-6f9c2d12d60d"}))
+            check("other-person",password,("authenticated",21003),qa=True)
+            check("other-person",password+"bad",("denied",None),qa=True)
+            check("synthetic-owner",password,("denied",None),qa=True)
+            check("other-person",password+"bad",("denied",None),qa=True)
+            check("other-person",password,("rate_limited",None),qa=True)
             check("synthetic-owner",password,("authenticated",21002))
             check("synthetic-owner",password+"x",("denied",None))
             check("other-person",password,("denied",None))
@@ -124,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="private-owner-pam-") as work:
             (pd/"common-account").write_bytes(pamfiles["common-account"])
             (Path("/var/lib/redimo-nexus-setup")/"vault-bootstrap-owner").write_text("synthetic-owner 31002\n")
             check("synthetic-owner",password,("unavailable",None))
-        print("PASS Ubuntu PAM socket: positive, wrong password, other valid account, locked, account expired, password expired, policy denied, throttle, binding mismatch; no broker stdout/stderr.")
+        print("PASS Ubuntu PAM socket: bound owner and isolated QA login, wrong password/role, locked and expired account, policy denial, separate throttles and binding mismatch.")
     finally:
         # Temporary overlay backing files stay valid until explicitly detached.
         for directory in ("/usr/bin","/var/lib","/run","/opt","/etc"):

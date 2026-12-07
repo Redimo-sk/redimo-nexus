@@ -26,12 +26,14 @@ parser=argparse.ArgumentParser()
 parser.add_argument("--mariadb-prefix",type=Path,default=Path("/usr"))
 parser.add_argument("--pamtester",type=Path,default=Path("/usr/bin/pamtester"))
 parser.add_argument("--firefox-prefix",type=Path,help="Unpacked Firefox/NSS test tools for a browser-only first-use scenario")
+parser.add_argument("--previous-foundation",type=Path,help="Initialize the isolated DB using this prior release before applying the candidate")
 parser.add_argument("--inside",action="store_true")
 args=parser.parse_args()
 if not args.inside:
     os.execvp("unshare",["unshare","--mount","--net","--pid","--fork","--mount-proc","--",sys.executable,
                          __file__,"--inside","--mariadb-prefix",str(args.mariadb_prefix.resolve()),
                          "--pamtester",str(args.pamtester.resolve()),
+                         *(["--previous-foundation",str(args.previous_foundation.resolve())] if args.previous_foundation else []),
                          *(["--firefox-prefix",str(args.firefox_prefix.resolve())] if args.firefox_prefix else [])])
 assert os.geteuid()==0
 src=Path(__file__).resolve().parents[1]/"foundation"
@@ -62,16 +64,23 @@ with contextlib.ExitStack() as clean:
     upper,tmpwork=tmp/"upper",tmp/"work"
     upper.mkdir();tmpwork.mkdir()
     run("mount","-t","overlay","overlay","-o",f"lowerdir=/usr/bin,upperdir={upper},workdir={tmpwork}","/usr/bin")
+    # The migration runner uses the installation's absolute MariaDB client path.
+    # This /usr/bin is a private overlay inside the test mount namespace.
+    local_client = Path("/usr/bin/mariadb")
+    if prefix != Path("/usr") and not local_client.exists():
+        local_client.symlink_to(prefix / "bin/mariadb")
     exe=Path("/usr/bin/pamtester")
     exe.write_bytes(program);exe.chmod(0o755)
     for name,value in savedfiles.items():
         dest=Path(name);dest.parent.mkdir(exist_ok=True,parents=True);dest.write_bytes(value)
     Path("/etc/nsswitch.conf").write_text("passwd: files\nshadow: files\ngroup: files\n")
-    identities={"root":0,"nexus-console":21001,"synthetic-owner":21002,"other-person":21003,"nexus-update":21004}
+    identities={"root":0,"nexus-console":21001,"synthetic-owner":21002,"other-person":21003,"nexus-update":21004,"qa-fixture":21006,"qa-receiver":21007}
     Path("/etc/passwd").write_text("".join(f"{n}:x:{u}:{u}::/nonexistent:/bin/sh\n" for n,u in identities.items()))
     Path("/etc/group").write_text("".join(f"{n}:x:{u}:\n" for n,u in identities.items())+"nexus-owners:x:21005:synthetic-owner,nexus-console\n")
     hashed=run("openssl","passwd","-6","-stdin",input=(pw+"\n").encode(),capture_output=True).stdout.strip().decode()
-    shadow=Path("/etc/shadow");shadow.write_text("".join(f"{n}:{hashed if n in ('synthetic-owner','other-person') else '!'}:{int(time.time()//86400)}:0:99999:7:::\n" for n in identities));shadow.chmod(0o600)
+    qa_password=secrets.token_urlsafe(27)
+    qa_hash=run("openssl","passwd","-6","-stdin",input=(qa_password+"\n").encode(),capture_output=True).stdout.strip().decode()
+    shadow=Path("/etc/shadow");shadow.write_text("".join(f"{n}:{qa_hash if n=='qa-fixture' else hashed if n in ('synthetic-owner','other-person') else '!'}:{int(time.time()//86400)}:0:99999:7:::\n" for n in identities));shadow.chmod(0o600)
     app=Path("/opt/redimo-nexus/current")
     release=app.parent/"releases"/("a"*64)
     shutil.copytree(src,release,ignore=shutil.ignore_patterns("__pycache__"))
@@ -111,11 +120,19 @@ with contextlib.ExitStack() as clean:
                              env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0)
         return db
     db=start_db()
-    run("/bin/sh",app/"init-owner-db.sh",dbsock,"nexus-console",env=env,stdout=sp.DEVNULL)
+    previous=args.previous_foundation or app
+    run("/bin/sh",previous/"init-owner-db.sh",dbsock,"nexus-console",env=env,stdout=sp.DEVNULL)
     run("/bin/sh",app/"bind-risk-owner.sh",dbsock,env=env,stdout=sp.DEVNULL)
     def count(query):
         return run(prefix/"bin/mariadb","--no-defaults","--socket="+dbsock,"--user=root","-Ns","nexus","-e",query,
                    capture_output=True,env=env).stdout.strip()
+    if args.previous_foundation:
+        query="SELECT unit_id,sha256,state FROM schema_migration ORDER BY seq"
+        before=count(query)
+        assert len(before.splitlines())==57 and (previous/"schema-migrations.json").read_bytes()==(app/"schema-migrations.json").read_bytes()
+        run("/usr/bin/python3","-I","-B",app/"nexus_migrate.py","apply","--socket",dbsock,"--release",hashlib.sha256((app/"SHA256SUMS").read_bytes()).hexdigest(),env=env,stdout=sp.DEVNULL)
+        assert count(query)==before and count("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='nexus_qa'")==b"0"
+        print("PASS 57 original migration receipts unchanged after candidate apply; QA database absent until enrollment.")
     unit=configparser.ConfigParser();unit.read(app/"redimo-nexus-owner-password.socket")
     service=configparser.ConfigParser();service.read(app/"redimo-nexus-owner-password-worker.service")
     sock=Path(unit["Socket"]["ListenStream"])
@@ -207,6 +224,7 @@ else:
         exercise(args.firefox_prefix,tmp,ip,pw,count)
         sys.exit(0)
     assert api("/browser/status")["ubuntu_login"]
+    assert api("/browser/status")["qa_login"] is False
     api("/browser/login",{"username":"other-person","password":pw},expected=403)
     api("/browser/login",{"username":"synthetic-owner","password":pw+"x"},expected=403)
     api("/browser/login",{"username":"synthetic-owner","password":"synthetic-placeholder"},expected=403,secure=False)
@@ -244,3 +262,56 @@ else:
     api("/setup",token=normal,expected=403)
     assert count("SELECT COUNT(*) FROM risk_owner_decision")==b"1"
     print("PASS real pinned HTTPS/PAM/MariaDB, identity checks, independent consent, post-consent code on synthetic logind + real foreground PTY, replay rejected, bootstrap revocation and durable closure after application and DB restarts.")
+
+
+    # Exercise the separate QA enrollment with the owner's first-use login already closed.
+    registration, recipient = (str(uuid.uuid4()) for _ in range(2))
+    sql_cli = [prefix/"bin/mariadb","--no-defaults","--socket="+dbsock,"--user=root"]
+    run(*sql_cli,input=(app/"qa-workspace.sql").read_bytes(),env=env,stdout=sp.DEVNULL)
+    run(*sql_cli,input=(f"""
+        CREATE USER 'qa-receiver'@'localhost' IDENTIFIED VIA unix_socket;
+        GRANT nexus_qa_receiver TO 'qa-receiver'@'localhost';
+        GRANT nexus_qa_console TO 'nexus-console'@'localhost';
+        USE nexus_qa;
+        INSERT INTO enrollment VALUES ('{registration}',21006,'qa-fixture',1);
+        INSERT INTO qa_consent(enrollment_id) VALUES ('{registration}');
+        INSERT INTO qa_thread(enrollment_id,title) VALUES ('{registration}','Alpha'),('{registration}','Beta');
+        INSERT INTO recipient(id,enrollment_id,provider,display_name,db_login,enabled)
+          VALUES ('{recipient}','{registration}','codex','Fixture target','qa-receiver',1);
+    """).encode(),env=env,stdout=sp.DEVNULL)
+    (conf/"qa-account.json").write_text(json.dumps({"username":"qa-fixture","uid":21006,"enrollment":registration}))
+    (conf/"ai-manager-messages").write_text("on\n")
+    assert api("/browser/status")["qa_login"]
+    api("/browser/login",{"username":"synthetic-owner","password":pw},expected=403)
+    api("/browser/login",{"username":"qa-fixture","password":qa_password,"first_consent":{}},expected=403)
+    qa_token=api("/browser/login",{"username":"qa-fixture","password":qa_password})["session"]
+    qa_terms=api("/consent",token=qa_token)
+    api("/consent",{"version":qa_terms["version"],"sequence":qa_terms["sequence"],"decision":"accept"},qa_token)
+    def receiver(*args):
+        process=run("/usr/bin/python3","-B",app/"qa_receiver.py","--socket",dbsock,*args,
+                    env=env,user=21007,group=21007,extra_groups=(),capture_output=True)
+        return json.loads(process.stdout)
+    assert receiver("ready")["recipient_id"]==recipient
+    for path in ("/checklists?thread=1","/terminal/status","/setup"):
+        api(path,token=qa_token,expected=403)
+    api("/terminal/open",{},qa_token,403)
+    state=api("/state",token=qa_token)
+    assert state["principal"]=={"role":"qa","enrollment":registration}
+    assert [row["recipient_id"] for row in state["l0_providers"]]==[recipient]
+    first, other = (item["id"] for item in state["item"])
+    request_id=str(uuid.uuid4())
+    marker="NEXUS-QA-"+str(uuid.uuid4())
+    saved=api("/change",{"action":"message","thread":first,"request_id":request_id,
+                         "body":marker,"recipients":[recipient]},qa_token)
+    assert saved["recipient_id"]==recipient and not saved["agent_received"]
+    picked=receiver("pickup")
+    assert (picked["request_id"],picked["recipient_id"],picked["body"])==(request_id,recipient,marker)
+    receipt=str(uuid.uuid4())
+    assert receiver("received",request_id,recipient,receipt)["receipt_id"]==receipt
+    api("/browser/logout",{},qa_token)
+    qa_token=api("/browser/login",{"username":"qa-fixture","password":qa_password})["session"]
+    history=api("/state",token=qa_token)["message"]
+    assert len(history)==1 and history[0]["body"]==marker and history[0]["thread"]==first!=other
+    assert history[0]["qa_delivery"]=={"state":"received","recipient_id":recipient,"receipt_id":receipt}
+    assert count("SELECT COUNT(*) FROM risk_owner_decision")==b"1"
+    print("PASS isolated HTTPS QA login, registered receiver pickup and receipt, message persisted across logout and new login.")

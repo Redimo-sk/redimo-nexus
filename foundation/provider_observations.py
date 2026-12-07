@@ -6,6 +6,7 @@ import subprocess
 import time
 
 import codex_adapter
+import grok_account
 import meta_subscription
 from l0_catalog import access_catalogue
 
@@ -39,15 +40,19 @@ def collect(provider_key, mode, *, seat_id=None, connection_generation=None):
     result = {"binding": _binding(provider_key, mode, seat_id, connection_generation),
               "source": "external_monitor_required", "status": "unsupported",
               "observed_at": None, "windows": []}
-    if mode != "subscription" or provider_key not in ("codex", "meta"):
+    if mode != "subscription" or provider_key not in ("codex", "meta", "grok"):
         return result
-    result.update(source="codex_rate_limits" if provider_key == "codex" else "meta_allowance",
+    result.update(source={"codex":"codex_rate_limits","meta":"meta_allowance","grok":"grok_acp_billing"}[provider_key],
                   status="unavailable")
     try:
         if provider_key == "codex":
             windows = codex_adapter.read_subscription_windows()
             if windows:
                 result.update(status="observed", observed_at=int(time.time()), windows=windows)
+        elif provider_key == "grok":
+            window = grok_account.read_subscription_allowance(connection_generation)
+            if window is not None:
+                result.update(status="observed", observed_at=int(time.time()), windows=[window])
         else:
             observed = meta_subscription.read_subscription_allowance()
             if observed is not None:

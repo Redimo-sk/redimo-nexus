@@ -47,11 +47,16 @@ Apply the review migration after B1, K1 worker binding, the public pickup unit a
 The local administrator can run CALL team_pilot_set('grok',1) or CALL team_pilot_set('grok',0).
 This setting is independent of Codex and Claude. Team targets list a Grok task and assignment
 only while the reviewed lease, generation and positive quota measurement remain current.
-The owner still sees each stored sent/uncertain receipt after the quota changes, the assignment expires or the administrator disables Grok. Reviewing the original receipt causes no new request. The stock collector on this base has no Grok device quota writer. An unmeasured
-quota prevents a send. The official command `grok usage --json` requires the Grok
-background service. Both a direct read and a separate isolated leader trial exited 1 without usable data. Each real dispatch refresh also requires a fresh observation.
-The positive test explicitly provisions a synthetic, generation-bound credits observation.
-The test exercises the ordinary dispatcher's native refresh and current-generation gate. It does not demonstrate live account allowance or enable an unapproved quota writer.
+The owner still sees each stored sent/uncertain receipt after the quota changes, the assignment expires or the administrator disables Grok. Reviewing the original receipt causes no new request.
+
+The device login binds its private account directory to the connection UUID. The dispatch
+gate starts the pinned `grok agent --no-leader stdio` in that directory, initializes ACP v1
+and reads `_x.ai/billing`. The client fetches its own authenticated credits configuration.
+The database records the included usage percentage and the current period's end for the
+selected connection. An expired period, missing allowance or prepaid balance alone leaves
+the send unavailable. The legacy monthly limit and used cents are supported when the
+provider supplies both values and the current billing period. The last-minute check reads
+a fresh observation. It never submits a model prompt or changes billing settings.
 
 ## Repeat the isolated checks
 
@@ -60,3 +65,7 @@ verified K1 prerequisite checkout. Set `K1_WORKER_SOURCE`, `K1_GROK_BINARY`, and
 MariaDB prefix `B`, then run `bash tools/test-manager-bootstrap.sh grok-k1-pilot`.
 Repeat with `TEST_GROK_HTTP_503=1` for the uncertain receipt. Actual login, charges,
 production grants and communication between managers are outside these tests.
+
+For the read-only quota scenario, set `K1_GROK_BINARY` and `B` as above and run
+`bash tools/test-manager-bootstrap.sh grok-acp-quota`. This uses a fresh database and
+two synthetic device identities to check the native request and the dispatch gate.

@@ -633,6 +633,8 @@
   "Skontrolovať text pre Claude": "Revisar el texto para Claude",
   "Sprístupniť tento text pre Claude": "Compartir este texto con Claude",
   "Text je schválený na prevzatie.": "Se ha autorizado la recogida del texto.",
+  "Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.": "Usa este chat con los gestores para dar tus propias instrucciones. Evita los datos de clientes y los secretos.",
+  "Text bol vydaný. Čaká sa na potvrdenie prevzatia.": "Se ha entregado el texto. Se espera la confirmación de recepción.",
   "Claude prevzal schválený text.": "Claude ha recogido el texto aprobado.",
   "Projekt": "Proyecto",
   "Verzia pravidiel": "Versión de la política",

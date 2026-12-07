@@ -46,6 +46,12 @@ async function check(browser,width){
     const calls=[],writes=[],errors=[];
     let grokTarget=null,grokReason='unknown',assignment=81,previewOverride={},grokEffects=0;
     const leaseCheck=process.argv.includes('--blocked-lease');
+    const checkInitialRead=!solo && !savedPair && !leaseCheck;
+    let releaseHistory;
+    const historyReady=new Promise(resolve=>{releaseHistory=resolve;});
+    const attempt={request_id:'fixture-attempt',provider:'codex',status:'answered',
+      submitted_at:'2026-01-03T07:59:00Z',answered_at:'2026-01-03T08:01:00Z',
+      brief:'Earlier onboarding brief.',reply:'Later onboarding reply.'};
     let missingLease=leaseCheck,blockedReason=leaseReason,wrongMessage=false,singleReply=persistedReply;
     let crossed=!leaseCheck && !solo,codexReassigned=!leaseCheck,failRead=false;
     if(leaseCheck)grokTarget={provider:'grok',connection_id:grok,task_id:72,assignment_id:81,state:'sent'};
@@ -73,8 +79,8 @@ async function check(browser,width){
             if(ceo && first)Object.assign(item,targetPatch);
             return ok({thread:q.thread,message:first && wrongMessage?30:q.message,targets:ceo && first && ambiguous?[item,{...item,task_id:55}]:[item]});
           }
-          return ok({...scope,targets:[{provider:'codex',connection_id:codex,state:states.codex,assignment_id:46},
-            ...(missingLease?[]:[{...target,state:states.claude}]),...(grokTarget?[grokTarget]:[])],
+          return ok({...scope,targets:[{provider:'codex',connection_id:codex,state:states.codex,assignment_id:46,...(states.codex==='sent'?{reply:'Synthetic Codex reply'}:{})},
+            ...(missingLease?[]:[{...target,state:states.claude,...(states.claude==='answered'?{reply:'Synthetic Claude reply'}:{})}]),...(grokTarget?[grokTarget]:[])],
             ...(missingLease?{blocked:[{...target,reason:blockedReason}]}:{})});
         }
         if(ceo && q.action==='preview_ceo_pickup'){
@@ -94,6 +100,7 @@ async function check(browser,width){
             if(q.assignment_id!==assignment)return r.fulfill({status:409,json:{error:'grok_pilot_assignment_changed'}});
             assert.equal(q.accepted_envelope,envelope.version);assert.equal(q.accept_charges,true);
             grokEffects++;grokTarget.state=width===320?'uncertain':'sent';
+            if(grokTarget.state==='sent')grokTarget.reply='Synthetic Grok reply';
             return ok({...scope,state:grokTarget.state,accepted_envelope:envelope.version,assignment_id:assignment,connection_id:grok});
           }
         }
@@ -115,9 +122,10 @@ async function check(browser,width){
       if(url.pathname==='/agent-readiness'){
         return ok({agents:[{provider:'grok',role:'L0+',reason:grokReason,state:grokReason?'unknown':'ready',eligible:!grokReason}]});
       }
+      if(checkInitialRead && url.pathname==='/onboarding')await historyReady;
       const fixture={'/state':initial,'/consent':{accepted:true,text:'Fixture',version:'a'.repeat(64),sequence:1},
         '/setup':{revision:1,manager_draft:null,managers_target:3,manager_providers:members,ready_providers:[],nodes_target:1,verified_nodes:1,path:'migration'},
-        '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture brief',attempts:[]},
+        '/onboarding':{guide:'Fixture',guide_revision:1,brief:'Fixture brief',attempts:checkInitialRead?[attempt]:[]},
         '/goal':{revision:1,phase:'direction',text:'Fixture goal',tasks:[]},
         '/vault/status':{state:'ready'},'/terminal/status':{available:false},
         '/notifications':{notifications:[],unreadCount:0,totalCount:0,nextCursor:null},'/handbook':{topics:[]}};
@@ -132,6 +140,17 @@ async function check(browser,width){
     await page.goto(origin);
     const team=page.locator('.first-transcript .nx-team-review'), editor=page.locator('.first-composer textarea');
     await editor.fill(expectedDraft);
+    if(checkInitialRead){
+      await team.locator('li').first().waitFor();
+      const mounted=await team.elementHandle();
+      assert.deepEqual(calls,[{...scope,action:'team_targets'}]);
+      releaseHistory();
+      await page.getByText(attempt.reply,{exact:true}).waitFor();
+      assert.equal(await mounted.evaluate(el=>el.isConnected),true);
+      assert.deepEqual(await page.locator('.first-transcript > [data-event-id]').evaluateAll(entries=>
+        entries.map(el=>el.dataset.eventId)),['fixture-attempt-brief','m29','fixture-attempt']);
+      assert.equal(await editor.inputValue(),expectedDraft);
+    }
     if(solo){
       const first=page.locator('[data-event-id="m29"] .nx-team-review');
       const second=page.locator('[data-event-id="m30"] .nx-team-review');
@@ -290,7 +309,8 @@ async function check(browser,width){
       assert.equal(await approve.count(),0);assert.equal(await cl.locator('pre').count(),0);
       assert.equal(await cx.locator('pre').textContent(),text);await gr.getByText('Doručenie potvrdené').waitFor();
       blockedReason='unknown_fixture_reason';await retry.press('Enter');
-      await cl.getByText('Potvrdenie pre tohto adresáta nie je dostupné.').waitFor();
+      await cl.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.',{exact:true}).waitFor();
+      assert.equal(await cl.getByRole('button').count(),0);
       assert.equal(await cl.getByText(leaseText).count(),0);
       missingLease=false;states.claude='approved_for_pickup';await summary.press('Enter');await summary.press('Enter');
       await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
@@ -397,6 +417,17 @@ async function check(browser,width){
     grokReason='quota_exhausted';
     await reopen();await gr.getByText(stateLabel).waitFor();assert.equal(await review.count(),0);
     await page.reload();await gr.getByText(stateLabel).waitFor();
+    // A later stored receipt resolves the previously uncertain narrow-screen delivery.
+    Object.assign(grokTarget,{state:'sent',reply:'Synthetic Grok reply'});
+    states.claude='answered';
+    const readsBefore=calls.length;
+    await page.reload();
+    const replies=page.locator('.first-transcript [data-replies-to="29"] .nx-manager-reply');
+    for(const provider of ['Codex','Claude','Grok'])
+      await replies.filter({hasText:'Synthetic '+provider+' reply'}).waitFor();
+    assert.deepEqual(await replies.allTextContents(),['Synthetic Codex reply','Synthetic Claude reply','Synthetic Grok reply']);
+    await page.getByText(attempt.reply,{exact:true}).waitFor();
+    assert.deepEqual(calls.slice(readsBefore),[{...scope,action:'team_targets'}]);
     const grokSends=calls.filter(q=>q.target_connection_id===grok && q.action==='send');
     assert.deepEqual(grokSends,[81,82].map(id=>({...scope,action:'send',target_connection_id:grok,connection_id:grok,
       confirm:true,accept_charges:true,digest,assignment_id:id,accepted_envelope:envelope.version})));

@@ -75,7 +75,9 @@ function renderFirstChat(item, heading, detail) {
   const taskLabels={sending:'Odosielanie · čaká sa na odpoveď',answered:'Agent odpovedal',uncertain:'Výsledok nepotvrdený',not_sent:'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.'};
   const phaseLabels={direction:'Smerovanie vlastníka čaká na pridelenie.',sending:'Čaká sa na odpoveď agenta.',uncertain:'Výsledok nepotvrdený',not_sent:'Zadanie sa neodoslalo. Skontroluj dostupnosť agenta.',answered:'Agent odpovedal',awaiting_owner:'Agent čaká na odpoveď vlastníka.'};
   let goal=null, editRevision=0, pendingGoal=null, busyGoal=false;
-  let latest=null, rowsKey='', pendingSnapshot=null, pendingSync=null, timer;
+  let latest=null, notesKey='', historyKey='', pendingSnapshot=null, pendingSync=null, timer;
+  const noteEntries=new Map();
+  const attemptEntries=[];
   let ownerMessages=db.message.filter(row=>row.thread===item.id);
   const alive=()=>workspace.isConnected;
   let goalKey='';
@@ -154,13 +156,21 @@ function renderFirstChat(item, heading, detail) {
       ownerTerminal?.sync();
     }
     const attempts=latest?.attempts || [];
-    const key=JSON.stringify([latest?.brief,attempts,ownerMessages]);
-    if(key===rowsKey)return;
+    const nextNotes=JSON.stringify(ownerMessages);
+    const nextHistory=JSON.stringify([attempts,!ownerMessages.length && !attempts.length && !!latest]);
+    if(nextNotes===notesKey && nextHistory===historyKey)return;
+    const keepNotes=ownerMessages.length>0 && nextNotes===notesKey;
     const wasBottom=log.scrollHeight-log.scrollTop-log.clientHeight<24;
     const oldTop=log.scrollTop;
     const hadRows=transcript.querySelector('article')!==null;
-    const focusKey=transcript.contains(document.activeElement)?document.activeElement.closest('article')?.dataset.eventId:null;
-    rowsKey=key;
+    const focused=document.activeElement;
+    const focusKey=transcript.contains(focused)?focused.closest('article')?.dataset.eventId:null;
+    if(keepNotes){
+      for(const entry of attemptEntries)entry.remove();
+    }else noteEntries.clear();
+    attemptEntries.length=0;
+    notesKey=nextNotes;
+    historyKey=nextHistory;
     const events=ownerMessages.map(row=>({at:row.at,key:'m'+row.id,row,kind:'note'}));
     for(const row of attempts){
       events.push({at:row.submitted_at,key:row.request_id+'-brief',row,kind:'brief'});
@@ -171,10 +181,16 @@ function renderFirstChat(item, heading, detail) {
     const latestOwnerMessage=events.findLast(event=>event.kind==='note')?.row;
     for(const event of events) {
       const row=event.row;
+      // Insert updated onboarding history around the mounted messages and their replies.
+      if(keepNotes && event.kind==='note'){
+        noteEntries.get(row.id).before(content);
+        continue;
+      }
       if(event.kind==='answer'){
         const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
         const answer=chatEntry(content,row.status==='not_sent'?'system':'agent',row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),chatTime(row.answered_at));
+        attemptEntries.push(answer);
         if(row.status!=='not_sent' && slot)cardName(answer.querySelector('.nx-chat-sender'),row.runtime_app || names[row.provider] || row.provider,row.provider);
         answer.dataset.eventId=event.key;
         if(row.reply && row.status!=='not_sent')chatAddress(answer,'CEO');
@@ -186,6 +202,8 @@ function renderFirstChat(item, heading, detail) {
         else add(answer,'p',taskLabels[row.status] || 'Výsledok nepotvrdený');
       } else {
         const ownerEntry=chatEntry(content,'owner','CEO',chatTime(event.at));
+        if(event.kind==='note')noteEntries.set(row.id,ownerEntry);
+        else attemptEntries.push(ownerEntry);
         ownerEntry.dataset.eventId=event.key;
         block(ownerEntry,'p','first-owner-text',event.kind==='brief'?row.brief:row.body).dataset.userContent='';
         if(row.recipients?.length)showChatRecipients(ownerEntry,row);
@@ -201,8 +219,9 @@ function renderFirstChat(item, heading, detail) {
       }
     }
     if(!events.length)add(content,'p',latest?'Zatiaľ bez správ.':'Načítava sa…');
-    transcript.replaceChildren(content);
-    if(focusKey){
+    if(keepNotes)transcript.append(content);
+    else transcript.replaceChildren(content);
+    if(focusKey && !focused.isConnected){
       const previous=[...transcript.children].find(el=>el.dataset.eventId===focusKey);
       (previous?.querySelector('[tabindex]') || log).focus({preventScroll:true});
     }

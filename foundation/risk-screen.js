@@ -34,7 +34,7 @@ async function verifyRisk(recovered=false){
       await workspacePromise;
       if(stamp===riskCheck && !leftRisk){
         document.body.removeAttribute('data-risk-pending');
-        authorizedTerminal();
+        if(db.mode==='qa')endOwnerTerminal();else authorizedTerminal();
         document.querySelectorAll('body > .skip, header a.rd-header__logo').forEach(a=>a.setAttribute('href','#content'));
       }
       return;

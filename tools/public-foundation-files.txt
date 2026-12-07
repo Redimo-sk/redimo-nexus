@@ -120,7 +120,9 @@ first-terminal-address.sql
 first_device.py
 foundation-mariadb.sql
 grok-k1-pilot.sql
+grok-readiness-window.sql
 grok_account.py
+grok_billing.py
 grok_native.py
 groq-chat-lock.json
 groq_chat.py
@@ -236,6 +238,7 @@ owner_checklists.py
 owner_overview.py
 owner_password.py
 owner_setup.py
+p4-owner-chat-assignment.sql
 personal_sudo.py
 project-import.js
 project-import.sql
@@ -249,6 +252,9 @@ provider_observations.py
 provider_prepare.py
 provider_requests.py
 publish-release.py
+qa-workspace.sql
+qa_receiver.py
+qa_workspace.py
 qwen_native.py
 qwen_subscription.py
 redimo-nazov-svetly.svg
@@ -279,6 +285,7 @@ redimo-nexus-vector.service
 redimo-nexus.service
 redimo-studio.lock.json
 redimo-znak.webp 61165e04ed783aa4168fbcadf64cfc0b25331b326221c03aefe32d98d0c9e26a
+reviewed-codex-pair.sql
 risk-consent.sql
 risk-screen.js
 risk_consent.py

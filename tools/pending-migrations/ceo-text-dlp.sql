@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
--- Optional, unnumbered. Empty on installation. No worker or publisher login is granted.
+-- Disabled until independently provisioned. Empty on installation. No worker or publisher login is granted.
 USE nexus;
 CREATE TABLE IF NOT EXISTS ceo_text_authority (
  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY CHECK(id REGEXP '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'),
@@ -84,9 +84,19 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW ceo_text_scope AS
      AND (w.valid_to IS NULL OR w.valid_to>TIMESTAMPADD(MICROSECOND,CAST(UNIX_TIMESTAMP(SYSDATE(6))*1000000 AS SIGNED),'1970-01-01 00:00:00')))
  AND NOT EXISTS(SELECT 1 FROM risk_console_binding actor WHERE BINARY SUBSTRING_INDEX(actor.principal,':',-1)=BINARY auth.issuer);
 
-CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_ceo_text_offer AS
+CREATE TABLE IF NOT EXISTS ceo_text_reader (
+ task_id BIGINT UNSIGNED PRIMARY KEY REFERENCES ceo_text_assessment(task_id),
+ lease_uuid CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ agent_id BIGINT UNSIGNED NOT NULL REFERENCES agent(id),
+ approval CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ receipt_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, received_at DATETIME(6),
+ reply TEXT CHARACTER SET utf8mb4, answered_at DATETIME(6),
+ CHECK ((reply IS NULL)=(answered_at IS NULL))
+) ENGINE=InnoDB;
+
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW ceo_text_authorized AS
  SELECT s.task_id,s.message_id AS message,s.thread_id AS thread,s.project,s.connection_id,s.policy_revision,
- a.safe_text AS preview,a.safe_sha,a.approved,consent.digest AS terms,
+ s.agent,s.lease_uuid,a.collected_at,a.safe_text AS preview,a.safe_sha,a.approved,consent.digest AS terms,
  SHA2(JSON_ARRAY('ceo-own-v1',s.task_id,s.message_id,s.thread_id,s.project,s.connection_id,s.generation,s.attempt_no,
  s.lease_uuid,s.scope_epoch,s.authority_id,s.issuer,s.policy_revision,s.policy_sha,a.source_sha,a.safe_sha,
  a.measured,a.expires,consent.seq,consent.digest),256) AS approval
@@ -95,8 +105,10 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_ceo_text_offer AS
  AND a.scope_epoch=s.scope_epoch AND a.source_sha=BINARY s.source_sha
  JOIN risk_console_latest consent ON consent.accepted=1
  WHERE a.origin_class='ceo_own' AND a.context_class='owner_manager_chat' AND a.decision='allow'
- AND a.collected_at IS NULL AND a.safe_text IS NOT NULL AND BINARY SHA2(a.safe_text,256)=a.safe_sha
+ AND a.safe_text IS NOT NULL AND BINARY SHA2(a.safe_text,256)=a.safe_sha
  AND a.expires<=s.deadline AND a.expires>UTC_TIMESTAMP(6);
+CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_ceo_text_offer AS
+ SELECT * FROM ceo_text_authorized WHERE collected_at IS NULL;
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_ceo_text_status AS
  SELECT task_id,message,thread,connection_id,terms,IF(approved=BINARY approval,'ceo_approved','ceo_review') AS state
  FROM owner_ceo_text_offer
@@ -113,8 +125,9 @@ END//
 CREATE OR REPLACE PROCEDURE owner_read_ceo_status(IN thr INT UNSIGNED, IN mid BIGINT UNSIGNED, IN term_digest CHAR(64))
 SQL SECURITY DEFINER READS SQL DATA
 BEGIN
- SELECT task_id,connection_id,state FROM owner_ceo_text_status
- WHERE thread=thr AND message=mid AND (terms=BINARY term_digest OR state='ceo_picked_up') ORDER BY task_id;
+ SELECT s.task_id,s.connection_id,CASE WHEN r.reply IS NOT NULL THEN 'answered' WHEN s.state='ceo_picked_up' AND r.received_at IS NULL THEN 'ceo_issued' ELSE s.state END AS state,r.reply
+ FROM owner_ceo_text_status s LEFT JOIN ceo_text_reader r ON r.task_id=s.task_id AND s.state='ceo_picked_up'
+ WHERE s.thread=thr AND s.message=mid AND (s.terms=BINARY term_digest OR s.state='ceo_picked_up') ORDER BY s.task_id;
 END//
 CREATE OR REPLACE PROCEDURE dlp_assess_ceo_text(IN authority CHAR(36),IN revision_id VARCHAR(96),IN policy_hash CHAR(64),
  IN project_id BIGINT UNSIGNED,IN cid CHAR(36),IN version_id BIGINT UNSIGNED,IN tid BIGINT UNSIGNED,
@@ -170,7 +183,7 @@ END//
 CREATE OR REPLACE PROCEDURE agent_pickup_ceo_text(IN lease_id CHAR(36),IN tid BIGINT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
- DECLARE me BIGINT UNSIGNED; DECLARE trust CHAR(2); DECLARE locked CHAR(36); DECLARE material TEXT CHARACTER SET utf8mb4;
+ DECLARE me BIGINT UNSIGNED; DECLARE trust CHAR(2); DECLARE locked CHAR(36); DECLARE material TEXT CHARACTER SET utf8mb4; DECLARE receipt CHAR(64);
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  SET SESSION time_zone=DEFAULT; SET SESSION timestamp=DEFAULT; START TRANSACTION;
  CALL team_pilot_require('claude');
@@ -179,10 +192,39 @@ BEGIN
  SELECT o.preview INTO material FROM owner_ceo_text_offer o JOIN ceo_text_scope s ON s.task_id=o.task_id
  WHERE o.task_id=tid AND o.approved=BINARY o.approval AND s.lease_uuid=BINARY locked AND s.agent=me FOR UPDATE;
  IF material IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ceo_pickup_unavailable'; END IF;
+ SET receipt=HEX(RANDOM_BYTES(32));
+ INSERT INTO ceo_text_reader(task_id,lease_uuid,agent_id,approval,receipt_sha)
+ SELECT task_id,lease_uuid,agent,approval,SHA2(receipt,256) FROM owner_ceo_text_offer
+ WHERE task_id=tid AND lease_uuid=BINARY locked AND agent=me AND approved=BINARY approval;
+ IF ROW_COUNT()<>1 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ceo_pickup_unavailable'; END IF;
  UPDATE ceo_text_assessment SET collected_at=UTC_TIMESTAMP(6) WHERE task_id=tid AND collected_at IS NULL;
  IF ROW_COUNT()<>1 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ceo_pickup_unavailable'; END IF;
  COMMIT;
- SELECT tid AS task_id,material AS safe_text,SHA2(material,256) AS safe_sha256;
+ SELECT tid AS task_id,material AS safe_text,SHA2(material,256) AS safe_sha256,receipt AS receipt;
+END//
+CREATE OR REPLACE PROCEDURE agent_reply_ceo(IN lease_id CHAR(36),IN tid BIGINT UNSIGNED,IN receipt VARCHAR(128),IN answer TEXT CHARACTER SET utf8mb4)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE me BIGINT UNSIGNED; DECLARE trust CHAR(2); DECLARE locked CHAR(36);
+ DECLARE eligible BIGINT UNSIGNED; DECLARE prior TEXT CHARACTER SET utf8mb4;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ SET SESSION time_zone=DEFAULT; SET SESSION timestamp=DEFAULT; START TRANSACTION;
+ CALL team_pilot_require('claude');
+ SELECT lease_uuid INTO locked FROM mcp_launch_lease WHERE lease_uuid=BINARY lease_id FOR UPDATE;
+ CALL mcp_lease_check(lease_id,me,trust);
+ SELECT r.task_id,r.reply INTO eligible,prior FROM ceo_text_reader r
+ JOIN ceo_text_authorized a ON a.task_id=r.task_id AND a.collected_at IS NOT NULL AND a.agent=r.agent_id
+ AND a.lease_uuid=r.lease_uuid AND a.approval=BINARY r.approval AND a.approved=BINARY r.approval
+ WHERE r.task_id=tid AND r.lease_uuid=BINARY locked AND r.agent_id=me AND CHAR_LENGTH(receipt)=64 AND r.receipt_sha=BINARY SHA2(receipt,256) FOR UPDATE;
+ IF eligible IS NULL OR (answer IS NOT NULL AND (CHAR_LENGTH(answer) NOT BETWEEN 1 AND 4000 OR answer NOT REGEXP '[^[:space:]]'))
+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reply_unavailable'; END IF;
+ UPDATE ceo_text_reader SET received_at=COALESCE(received_at,UTC_TIMESTAMP(6)) WHERE task_id=eligible;
+ IF answer IS NOT NULL THEN
+   IF prior IS NULL THEN UPDATE ceo_text_reader SET reply=answer,answered_at=UTC_TIMESTAMP(6) WHERE task_id=eligible;
+   ELSEIF BINARY prior<>BINARY answer THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reply_conflict'; END IF;
+ END IF;
+ COMMIT;
+ SELECT tid AS task_id,IF(answer IS NULL,'received','answered') AS state;
 END//
 DELIMITER ;
 GRANT EXECUTE ON PROCEDURE nexus.owner_approve_ceo_text TO nexus_owner_console;

@@ -633,6 +633,8 @@
   "Skontrolovať text pre Claude": "核对发给 Claude 的文本",
   "Sprístupniť tento text pre Claude": "向 Claude 提供此文本",
   "Text je schválený na prevzatie.": "已批准领取此文本。",
+  "Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.": "在与管理者的对话中只输入你自己的工作指示。请勿包含客户数据或机密信息。",
+  "Text bol vydaný. Čaká sa na potvrdenie prevzatia.": "文本已发出，正在等待接收方确认。",
   "Claude prevzal schválený text.": "Claude 已领取获批的文本。",
   "Projekt": "项目",
   "Verzia pravidiel": "规则版本",

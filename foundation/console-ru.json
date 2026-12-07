@@ -633,6 +633,8 @@
   "Skontrolovať text pre Claude": "Проверить текст для Claude",
   "Sprístupniť tento text pre Claude": "Предоставить Claude доступ к этому тексту",
   "Text je schválený na prevzatie.": "Текст одобрен для получения.",
+  "Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.": "В этом чате с менеджерами указывайте только собственные рабочие задания. Не добавляйте данные клиентов и секреты.",
+  "Text bol vydaný. Čaká sa na potvrdenie prevzatia.": "Текст передан. Ожидается подтверждение получения.",
   "Claude prevzal schválený text.": "Claude получил одобренный текст.",
   "Projekt": "Проект",
   "Verzia pravidiel": "Версия правил",

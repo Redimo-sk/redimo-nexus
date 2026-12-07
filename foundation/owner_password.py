@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """One-shot private PAM broker and unprivileged client. No session or enrollment authority."""
 import base64
+from dataclasses import dataclass
 import fcntl
+import grp
 import http.client
 import importlib.util
 import json
+import uuid
 import hmac
 import os
 from pathlib import Path
@@ -63,8 +66,46 @@ def bound_owner():
         raise OSError("local owner mismatch")
     return name,account.pw_uid
 
-def allow_attempt():
-    fd=os.open(RATE,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+QA_CONFIG = Path("/etc/redimo-nexus/qa-account.json")
+
+@dataclass(frozen=True)
+class Binding:
+    username: str
+    uid: int
+    enrollment: str
+
+
+def qa_binding():
+    try:
+        trusted(QA_CONFIG)
+        if QA_CONFIG.stat().st_size > 512:
+            return None
+        values = json.loads(QA_CONFIG.read_bytes())
+        if set(values) != {"username", "uid", "enrollment"}:
+            return None
+        result = Binding(**values)
+        if type(result.uid) is not int or result.uid < 1000 or not USER.fullmatch(result.username.encode("ascii")):
+            return None
+        if str(uuid.UUID(result.enrollment, version=4)) != result.enrollment:
+            return None
+        account = pwd.getpwnam(result.username)
+        if account.pw_uid != result.uid or account.pw_name != result.username:
+            return None
+        with open("/etc/passwd", encoding="utf-8") as records:
+            local = [r.split(":")[:4] for r in records if r.startswith(result.username+":")]
+        if len(local) != 1 or local[0][2] != str(result.uid):
+            return None
+        groups = {grp.getgrgid(gid).gr_name for gid in os.getgrouplist(result.username, account.pw_gid)}
+        if groups.intersection({"root", "sudo", "wheel", "docker", "lxd", "nexus-owners"}):
+            return None
+        return result
+    except (OSError, KeyError, TypeError, ValueError, UnicodeError, AttributeError):
+        return None
+
+
+def allow_attempt(qa=False):
+    counter = RATE + "-qa" if qa else RATE
+    fd=os.open(counter,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
     with os.fdopen(fd,"r+b",buffering=0) as rate:
         fcntl.flock(fd,fcntl.LOCK_EX)
         entry=os.fstat(fd)
@@ -114,6 +155,7 @@ LOGIN = "/cockpit+nexus/login"
 COOKIE = "cockpit+nexus"
 HANDLE = re.compile(r"[A-Za-z0-9_+=/.-]{1,2048}")
 WANT_COCKPIT = 0x8000
+WANT_QA = 0x4000
 
 
 def load_policy_module():
@@ -288,16 +330,27 @@ def handle(sock):
             return DENIED
         sock.settimeout(2)
         nuser,nsecret=struct.unpack("!HH",exact(sock,4))
-        cockpit = bool(nuser & WANT_COCKPIT)
-        nuser &= ~WANT_COCKPIT
+        mode = nuser & (WANT_COCKPIT | WANT_QA)
+        if mode == (WANT_COCKPIT | WANT_QA):
+            return DENIED
+        cockpit = mode == WANT_COCKPIT
+        qa = mode == WANT_QA
+        nuser &= ~(WANT_COCKPIT | WANT_QA)
         if not 1<=nuser<=31 or not 1<=nsecret<=512:
             return DENIED
         user=exact(sock,nuser)
         secret=exact(sock,nsecret)
         if sock.recv(1) or not USER.fullmatch(user) or any(c in secret for c in (0,10,13)):
             return DENIED
-        if not allow_attempt():
+        if not allow_attempt(qa):
             return LIMITED
+        if qa:
+            current = qa_binding()
+            if not current or current.uid == bound_owner()[1] or not hmac.compare_digest(user,current.username.encode("ascii")):
+                return DENIED
+            if not call_pam(user,secret) or qa_binding() != current or current.uid == bound_owner()[1]:
+                return DENIED
+            return b"Q "+str(current.uid).encode()+b"\n"
         name,uid=bound_owner()
         if not hmac.compare_digest(user,name):
             return DENIED
@@ -316,6 +369,13 @@ def handle(sock):
 
 def verify_owner_login(username,password, *, cockpit):
     """Verify the installed owner and optionally acquire a separately attested private Cockpit session."""
+    return _verify_password(username,password,WANT_COCKPIT if cockpit is True else 0)
+
+def verify_qa(username,password):
+    state, uid, _ = _verify_password(username,password,WANT_QA)
+    return state, uid
+
+def _verify_password(username,password,mode):
     try:
         if not isinstance(username,str) or not isinstance(password,str) or len(username)>31 or len(password)>512:
             return "denied",None,None
@@ -329,16 +389,16 @@ def verify_owner_login(username,password, *, cockpit):
                 sock.connect(SOCKET)
                 if struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=0:
                     return "unavailable",None,None
-                sock.sendall(struct.pack("!HH",len(name)|(WANT_COCKPIT if cockpit is True else 0),len(secret))+name)
+                sock.sendall(struct.pack("!HH",len(name)|mode,len(secret))+name)
                 sock.sendall(secret)
                 sock.shutdown(socket.SHUT_WR)
                 with sock.makefile("rb") as response:
                     reply=response.readline(2070)
                     if response.read(1):
                         return "unavailable",None,None
-            if re.fullmatch(rb"A [1-9][0-9]{0,9}\n",reply):
+            if re.fullmatch((b"Q" if mode == WANT_QA else b"A")+rb" [1-9][0-9]{0,9}\n",reply):
                 return "authenticated",int(reply[2:]),None
-            if cockpit is True:
+            if mode == WANT_COCKPIT:
                 match=re.fullmatch(rb"C ([1-9][0-9]{0,9}) ([A-Za-z0-9_+=/.-]{1,2048})\n",reply)
                 if match:
                     return "authenticated",int(match[1]),match[2].decode("ascii")

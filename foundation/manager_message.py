@@ -178,12 +178,13 @@ def _codex_receipts(cur, thread, message, target=None):
                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_pair_dispatch_status'""")
     if not cur.fetchone():
         return []
-    query = """SELECT assignment_id,connection_id,state FROM owner_pair_dispatch_status
-               WHERE thread=%s AND message=%s AND BINARY state IN ('uncertain','sent')"""
+    query = """SELECT s.assignment_id,s.connection_id,s.state,e.reply FROM owner_pair_dispatch_status s
+               JOIN manager_pair_effect e ON e.message_id=s.message AND e.connection_id=s.connection_id
+               WHERE s.thread=%s AND s.message=%s AND BINARY s.state IN ('uncertain','sent')"""
     if target is None:
-        cur.execute(query + " ORDER BY connection_id", (thread, message))
+        cur.execute(query + " ORDER BY s.connection_id", (thread, message))
     else:
-        cur.execute(query + " AND connection_id=%s", (thread, message, target))
+        cur.execute(query + " AND s.connection_id=%s", (thread, message, target))
     return cur.fetchall()
 
 
@@ -193,12 +194,13 @@ def _grok_receipts(cur, thread, message, target=None):
                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_grok_k1_receipt'""")
     if not cur.fetchone():
         return []
-    query = """SELECT task_id,assignment_id,connection_id,state FROM owner_grok_k1_receipt
-               WHERE thread=%s AND message=%s"""
+    query = """SELECT s.task_id,s.assignment_id,s.connection_id,s.state,e.reply FROM owner_grok_k1_receipt s
+               JOIN manager_pair_effect e ON e.message_id=s.message AND e.connection_id=s.connection_id
+               WHERE s.thread=%s AND s.message=%s"""
     if target is None:
-        cur.execute(query + " ORDER BY connection_id", (thread, message))
+        cur.execute(query + " ORDER BY s.connection_id", (thread, message))
     else:
-        cur.execute(query + " AND connection_id=%s", (thread, message, target))
+        cur.execute(query + " AND s.connection_id=%s", (thread, message, target))
     return cur.fetchall()
 
 
@@ -209,6 +211,7 @@ def _team_targets(onboarding, payload):
     ):
         raise ValueError("invalid_manager_message")
     thread, message = payload["thread"], payload["message"]
+    ordinary = getattr(onboarding, "ordinary_codex_pair_enabled", False) is True
     targets = []
     blocked = []
     with onboarding.store.cursor() as cur:
@@ -222,11 +225,12 @@ def _team_targets(onboarding, payload):
             if "codex" in addressed and getattr(onboarding, "pair_export_enabled", False) is True:
                 # The pair sender currently supports only Codex. Its receipt survives expiry
                 # of a preview and prevents offering a second send after a lost response.
-                cur.execute("""SELECT connection_id,state,assignment_id FROM owner_pair_dispatch_status
-                               WHERE thread=%s AND message=%s ORDER BY connection_id""", (thread, message))
+                cur.execute("""SELECT s.connection_id,s.state,s.assignment_id,e.reply FROM owner_pair_dispatch_status s
+                               LEFT JOIN manager_pair_effect e ON s.state='sent' AND e.message_id=s.message AND e.connection_id=s.connection_id
+                               WHERE s.thread=%s AND s.message=%s ORDER BY s.connection_id""", (thread, message))
                 for row in cur.fetchall():
                     if (getattr(onboarding, "public_team_brief_only", False) and
-                            row["state"] == "review" and row["assignment_id"] is None):
+                            row["state"] == "review" and row["assignment_id"] is None and not ordinary):
                         continue
                     if row["assignment_id"] is None:
                         del row["assignment_id"]
@@ -268,8 +272,16 @@ def _team_targets(onboarding, payload):
             if _ceo_text_installed(cur):
                 _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
                 cur.execute("CALL owner_read_ceo_status(%s,%s,%s)", (thread,message,terms))
-                receipts.extend(cur.fetchall())
+                receipts.extend({k:v for k,v in row.items() if k != "reply" or v is not None} for row in cur.fetchall())
+            cur.execute("SELECT 1 FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=DATABASE() AND ROUTINE_NAME='owner_p4_chat_history'")
+            if cur.fetchone():
+                cur.execute("CALL owner_p4_chat_history(%s,%s)",(thread,message))
+                receipts.extend({k:v for k,v in row.items() if k != "reply" or v is not None} for row in cur.fetchall())
             targets.extend(dict(row, provider="claude") for row in receipts)
+    # Preserve the old shape for pending/uncertain rows. Only a completed effect has an answer.
+    for row in targets:
+        if row.get("reply") is None:
+            row.pop("reply", None)
     result = {"thread": thread, "message": message, "targets": targets}
     if blocked:
         result["blocked"] = blocked
@@ -332,7 +344,8 @@ def handle(onboarding, payload):
             raise SetupConflict("manager_pair_export_unavailable")
     if (target is not None and getattr(onboarding, "public_team_brief_only", False)
             and result["state"] == "needs_approval" and result.get("provider") == "codex"
-            and not manager_bootstrap.is_public_brief(result["preview"])):
+            and not manager_bootstrap.is_public_brief(result["preview"])
+            and getattr(onboarding, "ordinary_codex_pair_enabled", False) is not True):
         raise SetupConflict("public_team_brief_required")
     if action == "preview":
         return result
@@ -377,6 +390,16 @@ def handle(onboarding, payload):
                     raise SetupConflict("grok_pilot_assignment_changed" if result.get("accepted_envelope") else "codex_pilot_assignment_changed")
                 return result
             check(result)
+            if target is not None and provider == "codex" and getattr(onboarding, "public_team_brief_only", False):
+                if not ai_manager_messages_enabled():
+                    raise SetupConflict("ai_messages_disabled")
+                if not manager_bootstrap.is_public_brief(result["preview"]):
+                    if (mode, method) != ("subscription", "chatgpt_device"):
+                        raise SetupConflict("unsupported_mode")
+                    cur.execute("SELECT enabled FROM reviewed_codex_pair_setting WHERE singleton=1 LOCK IN SHARE MODE")
+                    setting = cur.fetchone()
+                    if not setting or not setting["enabled"]:
+                        raise SetupConflict("public_team_brief_required")
             manager_bootstrap.require_current(cur, result.get("manager_thread", thread), provider, mode, method, cid)
             _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
             cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s FOR UPDATE", (terms,))

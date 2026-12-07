@@ -40,7 +40,7 @@ def verify(sock, thread, message, cid, task, second, stage, directory=None):
             expected_state="uncertain" if os.environ.get("TEST_GROK_HTTP_503")=="1" else "sent"
             assert receipt["state"]==expected_state
             assert targets()==[dict(task_id=task,assignment_id=receipt["assignment_id"],connection_id=cid,
-                                    provider="grok",state=expected_state)]
+                                    provider="grok",state=expected_state,**({"reply":"OK"} if expected_state=="sent" else {}))]
             assert targets(second)==[]
             replay=dict(payload,action="send",connection_id=cid,assignment_id=receipt["assignment_id"],
                         confirm=True,digest="consumed",accepted_envelope=grok_account.PILOT_ENVELOPE,accept_charges=True)
@@ -89,7 +89,7 @@ def verify(sock, thread, message, cid, task, second, stage, directory=None):
         issuer.failure=failed
         receipt=manager_message.handle(service,send)
         assert receipt["state"]==("uncertain" if failed else "sent") and receipt.get("reply")== (None if failed else "OK")
-        assert targets()==[dict(expected,state=receipt["state"])] and targets(second)==[]
+        assert targets()==[dict(expected,state=receipt["state"],**({"reply":"OK"} if receipt["state"]=="sent" else {}))] and targets(second)==[]
         assert receipt["assignment_id"]==row["assignment_id"]
         assert receipt["accepted_envelope"]==grok_account.PILOT_ENVELOPE
         assert manager_message.handle(service,send)==receipt
@@ -136,7 +136,7 @@ def verify(sock, thread, message, cid, task, second, stage, directory=None):
     if stage in ("unknown","disabled","exhausted") or stage.startswith("history_"):
         check()
     else:
-        runpy.run_path(str(ROOT/"tools/test_grok_device.py"))["main"](Path(directory),check)
+        runpy.run_path(str(ROOT/"tools/test_grok_device.py"))["main"](Path(directory),check,generation=cid)
 
 
 if __name__=="__main__":

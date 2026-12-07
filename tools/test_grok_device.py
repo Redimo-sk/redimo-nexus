@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """The official Grok process performs its complete device flow in an offline namespace."""
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -31,8 +32,15 @@ class Issuer(BaseHTTPRequestHandler):
     def do_GET(self):
         if getattr(self.server,"trace_usage",False):
             print("Official fixture GET",self.path.split("?")[0])
-        if 'billing' in self.path:
-            body={"config":{"type":"individual","includedLimit":{"val":"10000"},"planUsage":{"usagePercent":15.0}}}
+        if self.path.partition('?')[0] == '/v1/billing':
+            identity = getattr(self.server, 'identity', 'fixture')
+            self.server.billing_requests = getattr(self.server, 'billing_requests', 0) + 1
+            if self.headers.get('Authorization') != 'Bearer ' + identity:
+                self.send(b'{}', code=401)
+                return
+            now = datetime.now(timezone.utc)
+            body = getattr(self.server, 'billing', {"config":{"creditUsagePercent":15.0, "currentPeriod":{
+                "start":(now-timedelta(days=1)).isoformat(), "end":(now+timedelta(days=6)).isoformat()}}})
         elif 'models' in self.path:
             body={'object':'list','data':[{'id':'grok-build','object':'model','owned_by':'xai'}]}
         else:
@@ -48,7 +56,7 @@ class Issuer(BaseHTTPRequestHandler):
             if self.server.refuse:
                 self.send(b'{"error":"access_denied"}',code=400)
                 return
-            body={'access_token':'fixture','token_type':'Bearer','expires_in':900,'refresh_token':'fixture'}
+            body={'access_token':getattr(self.server, 'identity', 'fixture'),'token_type':'Bearer','expires_in':900,'refresh_token':'fixture'}
         elif self.path.endswith('/chat/completions'):
             req=json.loads(self.rfile.read(int(self.headers['content-length'])))
             self.server.tasks.append(req)
@@ -119,7 +127,7 @@ def pilot(account, issuer, scratch):
                 issuer.failure = False
 
 
-def main(directory, approved_turn=None):
+def main(directory, approved_turn=None, *, generation=None, quota_only=None):
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(directory/'leaf.crt',directory/'leaf.key')
     with ThreadingHTTPServer(('127.0.0.1',443),Issuer) as issuer:
@@ -130,10 +138,17 @@ def main(directory, approved_turn=None):
         threading.Thread(target=issuer.serve_forever,daemon=True).start()
         with tempfile.TemporaryDirectory(dir='/dev/shm') as tmp:
             grok.RUNTIME=Path(tmp)
+            if quota_only:
+                try:
+                    quota_only(issuer)
+                finally:
+                    account.disconnect()
+                    issuer.shutdown()
+                return
             for refused in (True,False):
                 issuer.refuse=refused
                 issuer.tasks=[]
-                challenge=account.begin()
+                challenge=account.begin(generation)
                 assert challenge['code']=='TEST-CODE'
                 end=time.monotonic()+15
                 while account.status()['login_state']=='pending' and time.monotonic()<end:

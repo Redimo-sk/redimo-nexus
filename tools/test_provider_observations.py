@@ -65,7 +65,7 @@ class Observations(unittest.TestCase):
         with patch.object(cli, "read_subscription_windows") as codex, patch.object(meta, "read_subscription_allowance",return_value={"observed_at_ms":123000,"windows":[]}) as allowance:
             for provider in ("codex","meta","claude","qwen","grok","mistral","deepseek","kimi","groq","cerebras"):
                 for mode in ("api","subscription"):
-                    if mode == "subscription" and provider in ("meta","codex"):continue
+                    if mode == "subscription" and provider in ("meta","codex","grok"):continue
                     self.assertEqual(collect(provider,mode)["status"], "unsupported")
             codex.assert_not_called()
             allowance.assert_not_called()

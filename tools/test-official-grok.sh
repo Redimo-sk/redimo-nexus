@@ -4,13 +4,15 @@
 set -euo pipefail
 test_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ ${1:-} != --inside ]]; then
-    [[ ( $# = 1 || $# = 4 ) && -f $1 && $EUID = 0 ]]
+    [[ ( $# = 1 || $# = 4 || ( $# = 3 && $2 = billing ) ) && -f $1 && $EUID = 0 ]]
     exec unshare --mount --net --propagation private /bin/bash "$0" --inside "$(realpath -- "$1")" "${@:2}"
 fi
 mount -t tmpfs -o mode=0755 tmpfs /opt
 ip link set lo up
 bash "$test_dir/../foundation/install-grok.sh" --artifact "$2"
-setpriv --reuid=nobody --regid=nogroup --clear-groups --bounding-set=-all python3 -IB "$test_dir/test_grok_native.py"
+if [[ ${3:-} != billing ]]; then
+    setpriv --reuid=nobody --regid=nogroup --clear-groups --bounding-set=-all python3 -IB "$test_dir/test_grok_native.py"
+fi
 
 # Only this namespace trusts the throwaway device issuer.
 work=$(mktemp -d)
@@ -23,7 +25,9 @@ openssl x509 -req -in leaf.csr -days 1 -CA ca.pem -CAkey ca.key -CAcreateserial 
 echo '127.0.0.1 localhost auth.x.ai accounts.x.ai cli-chat-proxy.grok.com api.x.ai' > hosts
 mount --bind hosts /etc/hosts
 mount --bind ca.pem /etc/ssl/certs/ca-certificates.crt
-if [[ $# = 5 ]]; then
+if [[ ${3:-} = billing ]]; then
+    python3 -B "$test_dir/test_grok_billing.py" "$work" "$4"
+elif [[ $# = 5 ]]; then
     GROK_FIXTURE_TLS="$work" python3 -B "$test_dir/test_codex_k1_pilot.py" "$3" "$4" "$5" grok
 else
     python3 -IB "$test_dir/test_grok_device.py" "$work"

@@ -633,6 +633,8 @@
   "Skontrolovať text pre Claude": "مراجعة النص المخصّص لـ Claude",
   "Sprístupniť tento text pre Claude": "إتاحة هذا النص لـ Claude",
   "Text je schválený na prevzatie.": "تمت الموافقة على استلام النص.",
+  "Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.": "استخدم هذه المحادثة مع المديرين لإدخال تعليمات العمل الخاصة بك فقط. لا تُدرج بيانات العملاء أو الأسرار.",
+  "Text bol vydaný. Čaká sa na potvrdenie prevzatia.": "أُرسل النص. بانتظار تأكيد الاستلام.",
   "Claude prevzal schválený text.": "استلم Claude النص المعتمد.",
   "Projekt": "المشروع",
   "Verzia pravidiel": "إصدار السياسة",

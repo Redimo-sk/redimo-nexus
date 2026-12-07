@@ -66,6 +66,19 @@ class Onboarding:
         return self._pilot_enabled("codex")
 
     @property
+    def ordinary_codex_pair_enabled(self):
+        # A pilot approval alone does not authorize ordinary reviewed text.
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                           AND TABLE_NAME='reviewed_codex_pair_setting'""")
+            if not cur.fetchone():
+                return False
+            cur.execute("SELECT enabled FROM reviewed_codex_pair_setting WHERE singleton=1")
+            row = cur.fetchone()
+            return bool(row and row["enabled"])
+
+    @property
     def public_pickup_enabled(self):
         return self._pilot_enabled("claude")
 
@@ -436,6 +449,8 @@ class Onboarding:
                 result = kimi_native.begin()
             elif action == 'login' and name == 'codex' and mode == 'subscription':
                 result = codex_adapter.begin()
+            elif action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
+                result = SUBSCRIPTION_APPS[name].begin(session.generation)
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
                 result = SUBSCRIPTION_APPS[name].begin()
             elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:

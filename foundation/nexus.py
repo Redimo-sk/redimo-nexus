@@ -8,6 +8,7 @@ from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerSt
 import vault_health
 from owner_access import OwnerAccess
 from browser_owner import BrowserSessions
+import qa_workspace
 from bootstrap_access import BootstrapAccess
 from first_device import FirstDevice
 from notifications import Notifications
@@ -222,7 +223,8 @@ def main():
             return False
     terminal=terminal_access.Terminal(terminal_authorized,
         session_uid=lambda key: browser_sessions.uid_for_digest(key,require_device=True))
-    bootstrap = BootstrapAccess(store,browser_sessions,consent,terminal) if store else None
+    qa = qa_workspace.Workspace(args.mariadb_socket) if store and args.owner_socket else None
+    bootstrap = BootstrapAccess(store,browser_sessions,consent,terminal,qa=qa) if store else None
     first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)
@@ -284,6 +286,10 @@ def main():
             path=self.path.partition("?")[0]
             if method=="GET" and (path in files or self.path in ("/source", "/guide-source.html")):
                 return False
+            # A QA bearer can only use the QA workspace. The owner session registry
+            # never issues or validates its token, including on the terminal origin.
+            if qa and qa.http(self,method):
+                return True
             if store and not (self.path == "/browser/status" and method == "GET"):
                 schema = store.schema_status()
                 if schema["state"] != "ok":
@@ -295,9 +301,10 @@ def main():
                     self.respond(403, b"{}")
                 elif self.path == "/browser/status" and method == "GET":
                     login = bool(bootstrap and bootstrap.available())
+                    qa_login = bool(qa and qa.available())
                     self.respond(200, json.dumps({"available":True,"transport":"https",
                                  "first_consent":bootstrap.first_consent_offer(self) if login else None,
-                                 "ubuntu_login":login}).encode("ascii"))
+                                 "ubuntu_login":login or qa_login,"qa_login":qa_login}).encode("ascii"))
                 elif self.path == "/browser/login" and method == "POST" and bootstrap:
                     bootstrap.login(self)
                 elif self.path in ("/browser/device/request","/browser/device/claim") and method == "POST" and first_device:
@@ -586,6 +593,12 @@ def main():
                 payload=json.loads(self.rfile.read(size))
                 if not isinstance(payload,dict):
                     raise ValueError("Neplatná požiadavka")
+                # Capture the owner's original field before routing or any server enrichment.
+                owner_input = None
+                if self.path == "/change" and access and store and payload.get("action") == "message":
+                    uid = self.owner_uid()
+                    if uid is not None:
+                        owner_input = maria_owner.OwnerChatInput.from_request(risk_consent.unix_actor(uid), payload)
                 if size>32000 and self.path!="/agent-draft" and (self.path!="/change" or payload.get("action")!="message"):
                     return self.respond(413,b"{}")
                 if self.path in ("/attachment/inspect","/attachment/decision"):
@@ -669,7 +682,12 @@ def main():
                     # Disconnect and local delivery share the lifecycle lock. A retry of
                     # an already stored UUID compares its receipt without dispatching.
                     with onboarding.lock:
-                        saved=store.post_addressed(payload)
+                        uid=self.owner_uid()
+                        if uid is None:
+                            return self.respond(403,b'{}')
+                        if owner_input and owner_input.principal != risk_consent.unix_actor(uid):
+                            return self.respond(403,b'{}')
+                        saved=store.post_addressed(payload,owner_input=owner_input)
                     return self.respond(200,json.dumps(saved).encode())
                 item=store.change(payload) if store else change(db,payload)
             except SetupSchemaUnavailable:
