@@ -140,6 +140,10 @@ SQL
     owner tools/test_manager_bootstrap.py "$D/db.sock" "$rid" preserved
     exit 0
 fi
+if [[ $2 = manager-pair-export-sent || $2 = manager-pair-export-uncertain ]]; then
+    python3 -B tools/test_manager_pair_export.py --registered "$B" "$D/db.sock" "${2#manager-pair-export-}"
+    exit
+fi
 if [[ $2 = first-team-plan ]]; then
     # Exercise the historical plan before adding addressed tasks, using registered SQL.
     db < foundation/first-team-plan.sql

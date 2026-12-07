@@ -45,7 +45,8 @@ def execute(sock, thread, message, cid, task, second):
     def targets(mid):
         return manager_message.handle(service,dict(action="team_targets",thread=thread,message=mid))["targets"]
     def expected(state):
-        return [dict(provider="codex",connection_id=cid,assignment_id=preview["assignment_id"],state=state)]
+        return [dict(provider="codex",connection_id=cid,assignment_id=preview["assignment_id"],state=state,
+                     **({"reply":"Local plan."} if state=="sent" else {}))]
     assert targets(message)==expected("review") and targets(second)==expected("review")
     def submit():
         receipt=manager_message.handle(service,send)
@@ -60,7 +61,7 @@ def execute(sock, thread, message, cid, task, second):
     print("PASS B1 exact preview, mismatched and missing task attempt refused, confirmed single recipient, one execution and stable reply")
 
 
-def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
+def test(prefix,sock,worker_root,provider="codex",previous_sql=None,*,registered_scenario=None):
     assert provider in ("codex","grok")
     is_grok = provider == "grok"
     method = "grok_device" if is_grok else "chatgpt_device"
@@ -78,20 +79,21 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
         else: assert run.returncode==0,run.stderr
         return run.stdout.strip()
     assert sql("SELECT @@skip_networking")=="1" and Path(sql("SELECT @@datadir")).resolve()==Path(sock).parent/"data"
-    for filename,digest in [("foundation/first-team-plan.sql","bb7ac2aff92ef77673d9413bef3e6b71729a60ac1900a3e5c9f9e3ec708de81d"),("tools/pending-migrations/first-team-worker-binding.sql","ed26448447964ae69acdf8187a76ad018f282e72358f19a4b155e23d11b612ae")]:
-        content=(Path(worker_root)/filename).read_bytes();assert hashlib.sha256(content).hexdigest()==digest
-        sql(content.decode())
-    sql((ROOT/"foundation/task-book-mcp.sql").read_text())
-    for name in ("task-k1-message-protection","manager-pair-export","manager-public-pickup","codex-k1-pilot","codex-k1-pilot","grok-k1-pilot","grok-k1-pilot"):
-        unit = ROOT/"foundation"/(name+".sql")
-        if previous_sql and name=="manager-pair-export":
-            unit = Path(os.environ["K1_PREVIOUS_PAIR_SQL"])
-            assert hashlib.sha256(unit.read_bytes()).hexdigest()=="d0498a5a1437fee314bec34788b8b49b9b2e41b37080a520845e1ae2dd14e02f"
-        if previous_sql and name=="codex-k1-pilot":
-            unit=Path(previous_sql)
-            assert hashlib.sha256(unit.read_bytes()).hexdigest()=="9c0dc5165c8cc82e3cbf09ae73d7097fe5ff1b14d20e591943dd96468b0171ca"
-        sql(unit.read_text())
-    sql((ROOT/"tools/pending-migrations/team-pilot-control.sql").read_text())
+    if registered_scenario is None:
+        for filename,digest in [("foundation/first-team-plan.sql","bb7ac2aff92ef77673d9413bef3e6b71729a60ac1900a3e5c9f9e3ec708de81d"),("tools/pending-migrations/first-team-worker-binding.sql","ed26448447964ae69acdf8187a76ad018f282e72358f19a4b155e23d11b612ae")]:
+            content=(Path(worker_root)/filename).read_bytes();assert hashlib.sha256(content).hexdigest()==digest
+            sql(content.decode())
+        sql((ROOT/"foundation/task-book-mcp.sql").read_text())
+        for name in ("task-k1-message-protection","manager-pair-export","manager-public-pickup","codex-k1-pilot","codex-k1-pilot","grok-k1-pilot","grok-k1-pilot"):
+            unit = ROOT/"foundation"/(name+".sql")
+            if previous_sql and name=="manager-pair-export":
+                unit = Path(os.environ["K1_PREVIOUS_PAIR_SQL"])
+                assert hashlib.sha256(unit.read_bytes()).hexdigest()=="d0498a5a1437fee314bec34788b8b49b9b2e41b37080a520845e1ae2dd14e02f"
+            if previous_sql and name=="codex-k1-pilot":
+                unit=Path(previous_sql)
+                assert hashlib.sha256(unit.read_bytes()).hexdigest()=="9c0dc5165c8cc82e3cbf09ae73d7097fe5ff1b14d20e591943dd96468b0171ca"
+            sql(unit.read_text())
+        sql((ROOT/"tools/pending-migrations/team-pilot-control.sql").read_text())
     assert sql("SELECT SUM(enabled) FROM team_pilot_setting")=="0"
     if not is_grok:
         sql("CALL team_pilot_set('codex',1)")
@@ -162,6 +164,9 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None):
     tid,ver,_=sql("CALL agent_first_team_next()","www-data").split()
     sid=str(uuid.uuid4());sql(f"CALL agent_task_claim({tid},{ver},'{sid}','claim:{sid}')","www-data")
     assert own(query)=="1"
+    if registered_scenario is not None:
+        registered_scenario(sql, sock, thread, mid, second, tid, proj, cid, aid)
+        return
     if previous_sql:
         # The predecessor really admitted the active API account and stored its receipt.
         assignment = own(f"SELECT assignment_id FROM {view} WHERE message={mid}")
@@ -251,7 +256,7 @@ if __name__=="__main__":
             assert preview(second)["state"]=="saved_local"
         else:
             listed=manager_message.handle(service,dict(action="team_targets",thread=int(thread),message=int(mid)))
-            assert any(row["state"]=="sent" and row["connection_id"]==cid for row in listed["targets"])
+            assert any(row["state"]=="sent" and row["connection_id"]==cid and row.get("reply")=="Historical fixture reply" for row in listed["targets"])
             try: preview(second)
             except SetupConflict as exc: assert str(exc)=="manager_pair_export_unavailable"
             else: raise AssertionError("disabled pilot offered fresh work")

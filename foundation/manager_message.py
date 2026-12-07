@@ -178,12 +178,13 @@ def _codex_receipts(cur, thread, message, target=None):
                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_pair_dispatch_status'""")
     if not cur.fetchone():
         return []
-    query = """SELECT assignment_id,connection_id,state FROM owner_pair_dispatch_status
-               WHERE thread=%s AND message=%s AND BINARY state IN ('uncertain','sent')"""
+    query = """SELECT s.assignment_id,s.connection_id,s.state,e.reply FROM owner_pair_dispatch_status s
+               JOIN manager_pair_effect e ON e.message_id=s.message AND e.connection_id=s.connection_id
+               WHERE s.thread=%s AND s.message=%s AND BINARY s.state IN ('uncertain','sent')"""
     if target is None:
-        cur.execute(query + " ORDER BY connection_id", (thread, message))
+        cur.execute(query + " ORDER BY s.connection_id", (thread, message))
     else:
-        cur.execute(query + " AND connection_id=%s", (thread, message, target))
+        cur.execute(query + " AND s.connection_id=%s", (thread, message, target))
     return cur.fetchall()
 
 
@@ -193,12 +194,13 @@ def _grok_receipts(cur, thread, message, target=None):
                    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_grok_k1_receipt'""")
     if not cur.fetchone():
         return []
-    query = """SELECT task_id,assignment_id,connection_id,state FROM owner_grok_k1_receipt
-               WHERE thread=%s AND message=%s"""
+    query = """SELECT s.task_id,s.assignment_id,s.connection_id,s.state,e.reply FROM owner_grok_k1_receipt s
+               JOIN manager_pair_effect e ON e.message_id=s.message AND e.connection_id=s.connection_id
+               WHERE s.thread=%s AND s.message=%s"""
     if target is None:
-        cur.execute(query + " ORDER BY connection_id", (thread, message))
+        cur.execute(query + " ORDER BY s.connection_id", (thread, message))
     else:
-        cur.execute(query + " AND connection_id=%s", (thread, message, target))
+        cur.execute(query + " AND s.connection_id=%s", (thread, message, target))
     return cur.fetchall()
 
 
@@ -222,8 +224,9 @@ def _team_targets(onboarding, payload):
             if "codex" in addressed and getattr(onboarding, "pair_export_enabled", False) is True:
                 # The pair sender currently supports only Codex. Its receipt survives expiry
                 # of a preview and prevents offering a second send after a lost response.
-                cur.execute("""SELECT connection_id,state,assignment_id FROM owner_pair_dispatch_status
-                               WHERE thread=%s AND message=%s ORDER BY connection_id""", (thread, message))
+                cur.execute("""SELECT s.connection_id,s.state,s.assignment_id,e.reply FROM owner_pair_dispatch_status s
+                               LEFT JOIN manager_pair_effect e ON s.state='sent' AND e.message_id=s.message AND e.connection_id=s.connection_id
+                               WHERE s.thread=%s AND s.message=%s ORDER BY s.connection_id""", (thread, message))
                 for row in cur.fetchall():
                     if (getattr(onboarding, "public_team_brief_only", False) and
                             row["state"] == "review" and row["assignment_id"] is None):
@@ -274,6 +277,10 @@ def _team_targets(onboarding, payload):
                 cur.execute("CALL owner_p4_chat_history(%s,%s)",(thread,message))
                 receipts.extend({k:v for k,v in row.items() if k != "reply" or v is not None} for row in cur.fetchall())
             targets.extend(dict(row, provider="claude") for row in receipts)
+    # Preserve the old shape for pending/uncertain rows. Only a completed effect has an answer.
+    for row in targets:
+        if row.get("reply") is None:
+            row.pop("reply", None)
     result = {"thread": thread, "message": message, "targets": targets}
     if blocked:
         result["blocked"] = blocked
