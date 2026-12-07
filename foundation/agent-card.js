@@ -66,10 +66,33 @@ async function read(path){
   try{return await hooks.request(path);}catch{return null;}
 }
 
+// checkVisibility() is missing in some browsers (Safari before 17.4): the same answer from layout and style.
+function visible(node){
+  if(typeof node.checkVisibility==='function')return node.checkVisibility();
+  if(!node.getClientRects().length)return false;
+  for(let up=node;up;up=up.parentElement){const style=getComputedStyle(up);if(style.visibility==='hidden' || style.contentVisibility==='hidden')return false;}
+  return true;
+}
+// The control under focus is found again after a redraw by its section, kind and text.
+function focusKey(card){
+  const active=document.activeElement;
+  if(!card.contains(active) || active.id==='nx-agent-card-title')return null;
+  const section=active.closest('section');
+  return [section ? [...card.querySelectorAll('section')].indexOf(section) : -1,active.tagName,active.className,active.name || '',active.textContent.trim()];
+}
+function refocus(card,key){
+  if(!key)return false;
+  const sections=[...card.querySelectorAll('section')];
+  const scope=key[0]>=0 && sections[key[0]] ? sections[key[0]] : card;
+  const match=[...scope.querySelectorAll(key[1])].find(node=>node.className===key[2] && (node.name || '')===key[3] && node.textContent.trim()===key[4]);
+  if(!match || match.disabled)return false;
+  match.focus();return true;
+}
+let nextOpener=null;
 function focusables(){
   if(!layer)return [];
   return [...layer.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
-    .filter(node=>!node.disabled && node.checkVisibility());
+    .filter(node=>!node.disabled && visible(node));
 }
 // Tab and Shift+Tab stay inside the card; from the heading (focused on opening) Shift+Tab goes to the last control.
 function trapFocus(event){
@@ -84,17 +107,34 @@ function trapFocus(event){
 function close(){
   if(!layer)return;
   sequence++;
+  if(layer.open)layer.close();
   layer.remove();layer=null;loaded=null;edit=null;
   document.removeEventListener('keydown',escape,true);escape=null;
   const back=opener;opener=null;
-  if(back?.isConnected)back.focus();
+  if(back?.isConnected && visible(back)){back.focus();return;}
+  // The control that opened the card is gone: focus goes to the heading of the view under it.
+  const fallback=document.querySelector('#content h1');
+  if(fallback){if(!fallback.hasAttribute('tabindex'))fallback.tabIndex=-1;fallback.focus({preventScroll:true});}
 }
 
+// A manager is the provider key of an L0+ slot. Its readiness record is the one record with role "L0+"
+// of that provider (a bound agent, or "manager-slot:<key>" while unbound). The card opens with the key or
+// with the record id and always finds the same pair; with no or several such records it shows none,
+// and it never takes another agent of the same provider in its place.
+const slotPrefix='manager-slot:';
 function identify(detail,state,readiness){
-  const id=text(detail.agent_id) || text(detail.provider) || '';
-  const slot=(Array.isArray(state?.l0_providers) ? state.l0_providers : []).find(s=>s && s.provider_key===id) || null;
-  const agents=Array.isArray(readiness?.agents) ? readiness.agents : [];
-  const agent=agents.find(a=>a && a.id===id) || (slot ? agents.find(a=>a && a.provider===id) : null) || null;
+  const raw=text(detail.agent_id) || text(detail.provider) || '';
+  const slots=Array.isArray(state?.l0_providers) ? state.l0_providers : [];
+  const agents=Array.isArray(readiness?.agents) ? readiness.agents.filter(a=>a && typeof a==='object') : [];
+  const direct=agents.find(a=>a.id===raw) || null;
+  const manager=a=>a?.role==='L0+' && text(a.provider);
+  const id=raw.startsWith(slotPrefix) ? raw.slice(slotPrefix.length) : manager(direct) ? direct.provider.trim() : raw;
+  const slot=slots.find(s=>s && s.provider_key===id) || null;
+  let agent=direct;
+  if(slot){
+    const records=agents.filter(a=>manager(a) && a.provider.trim()===id);
+    agent=records.length===1 ? records[0] : null;
+  }
   let recipient=null,threads=0;const work=[];
   for(const item of Array.isArray(state?.item) ? state.item : []){
     const hit=(Array.isArray(item?.recipients) ? item.recipients : []).find(r=>r && r.provider_key===id);
@@ -149,7 +189,7 @@ async function save(who){
   try{
     const next=await hooks.saveSetup(mine.attempt);
     if(run!==sequence || !layer || edit!==mine)return;
-    if(next && typeof next==='object')loaded.setup=next;
+    if(next && typeof next==='object'){loaded.setup=next;hooks.adoptSetup?.(next);}
     mine.attempt=null;mine.add=false;mine.notice='Uložené. Zostava manažérov L0+ sa zmenila.';
   }catch(error){
     if(run!==sequence || !layer || edit!==mine)return;
@@ -159,7 +199,7 @@ async function save(who){
       mine.notice='Nastavenie sa medzitým zmenilo. Skontroluj stav a ulož znova.';
       const latest=await read('/setup');
       if(run!==sequence || !layer || edit!==mine)return;
-      if(latest)loaded.setup=latest;
+      if(latest){loaded.setup=latest;hooks.adoptSetup?.(latest);}
     }else mine.notice='Zmenu sa nepodarilo uložiť. Voľba ostala v karte, ulož ju znova.';
   }finally{mine.busy=false;}
   repaint('.nx-agent-card-notice');
@@ -167,9 +207,11 @@ async function save(who){
 function repaint(focus){
   if(!layer || !loaded)return;
   const card=layer.querySelector('.nx-agent-card');
+  const kept=focusKey(card);
   const heading=paint(card);
   const target=focus && card.querySelector(focus);
-  (target || heading).focus();
+  if(target){target.focus();return;}
+  if(!refocus(card,kept))heading.focus();
 }
 
 function paint(card){
@@ -304,17 +346,24 @@ function paint(card){
   }
 
   const plans=add(body,'section');add(plans,'h3','Predplatné');
-  const own=(Array.isArray(calendar?.plans) ? calendar.plans : []).filter(plan=>plan &&
-    ((Array.isArray(plan.agents) && plan.agents.some(a=>a?.key===who.id)) || (who.slot && plan.provider===who.id)));
+  const own=(Array.isArray(calendar?.plans) ? calendar.plans : []).filter(plan=>{
+    if(!plan)return false;
+    // A plan assigned to named agents belongs only to them; the provider decides only for a plan without names.
+    if(Array.isArray(plan.agents) && plan.agents.length)return plan.agents.some(a=>a?.key===who.id);
+    return Boolean(who.slot) && plan.provider===who.id;
+  });
   if(!own.length){const p=add(plans,'p',pending);p.dataset.nxPending='';}
   for(const plan of own){
     const dl=add(plans,'dl');dl.className='nx-agent-card-plan';
     row(dl,'Plán',text(plan.plan));
     local(dl,'Overenie plánu',plan.plan_verified===true ? 'Overený' : plan.manual===true ? 'Zadaný ručne' : unverified);
-    // The payment is said only as in order or overdue: no amount, no card, no date of the charge.
+    // The date says only whether the due term has passed. The payment is said only as in order or overdue,
+    // and only from a value that states it; no amount, no card, no date of the charge.
     const iso=/^\d{4}-\d\d-\d\d$/,today=text(calendar?.today);
-    if(iso.test(plan.due ?? '') && iso.test(today ?? ''))local(dl,'Platba',plan.due>=today ? 'V poriadku' : 'Po splatnosti');
-    else row(dl,'Platba',null);
+    if(iso.test(plan.due ?? '') && iso.test(today ?? ''))local(dl,'Termín splatnosti',plan.due>=today ? 'Ešte neuplynul' : 'Uplynul');
+    else row(dl,'Termín splatnosti',null);
+    const paid={ok:'V poriadku',paid:'V poriadku',overdue:'Po splatnosti'}[plan.payment_status];
+    if(paid)local(dl,'Platba',paid);else unconfirmed(dl,'Platba');
   }
   return heading;
 }
@@ -323,16 +372,19 @@ async function open(detail){
   if(!detail || typeof detail!=='object')detail={};
   const first=!layer;
   if(first){
-    opener=document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
-    layer=document.createElement('div');layer.className='nx-agent-card-layer';
+    const active=document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
+    opener=nextOpener?.isConnected ? nextOpener : active;nextOpener=null;
+    // A native modal dialog named after the agent: the page under it is inert in every browser.
+    layer=document.createElement('dialog');layer.className='nx-agent-card-layer';
+    layer.setAttribute('aria-labelledby','nx-agent-card-title');
+    layer.addEventListener('cancel',event=>{event.preventDefault();close();});
     const card=add(layer,'section');card.className='nx-agent-card';
-    card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');
-    card.setAttribute('aria-labelledby','nx-agent-card-title');
     layer.addEventListener('keydown',trapFocus);
     layer.addEventListener('click',event=>{if(event.target===layer)close();});
     escape=event=>{if(event.key==='Escape' && layer){event.preventDefault();event.stopPropagation();close();}};
     document.addEventListener('keydown',escape,true);
     document.body.append(layer);
+    layer.showModal();
   }
   const card=layer.querySelector('.nx-agent-card');
   const run=++sequence;
@@ -342,11 +394,11 @@ async function open(detail){
   paint(card).focus();
   const [setup,readiness,calendar]=await Promise.all(['/setup','/agent-readiness','/subscription-calendar'].map(read));
   if(run!==sequence || !layer)return;
-  const focused=card.contains(document.activeElement) && document.activeElement.id!=='nx-agent-card-title' ? null : true;
+  const kept=focusKey(card);
   loaded={detail,state:typeof hooks.state==='function' ? hooks.state() : state,setup,readiness,calendar};
   const heading=paint(card);
   card.removeAttribute('aria-busy');
-  if(focused || !card.contains(document.activeElement))heading.focus();
+  if(!refocus(card,kept))heading.focus();
 }
 
 document.addEventListener(eventName,event=>{void open(event.detail);});
@@ -356,7 +408,7 @@ window.NexusAgentCard={
   link(parent,label,detail){
     const node=add(parent,'button',label);node.type='button';node.className='nx-agent-card-open';
     node.setAttribute('aria-haspopup','dialog');
-    node.addEventListener('click',()=>document.dispatchEvent(new CustomEvent(eventName,{detail})));
+    node.addEventListener('click',()=>{nextOpener=node;document.dispatchEvent(new CustomEvent(eventName,{detail}));});
     return node;
   },
   close

@@ -525,13 +525,17 @@ function showSetupFlow(host, actions) {
       managedKey=key;managing=true;
       if(step!=='summary')goto('summary',false);
       const details=body.querySelector('.manager-settings'),control=details?.querySelector('[name=manager_account]');
-      if(!control)return false;
+      if(!control || ![...control.options].some(option=>option.value===key))return false;
       details.open=true;control.value=key;control.onchange();control.focus();return true;
     },
     openTeam(){if(teamPanel){teamPanel.open=true;teamPanel.querySelector('summary').focus();}},
     updateTeam(data){updateTeam?.(data);},
-    allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);}
+    allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);},
+    // A roster saved elsewhere (the agent card) replaces the shown one like a background read; a draft stays.
+    adopt(data){if(host.isConnected && data && typeof data==='object' && Number.isInteger(data.revision))accept(data);},
+    connected:()=>host.isConnected
   };
+  window.nxSetupFlow=api;
   // The wizard "Pridať agenta alebo účet" (agent-wizard.js) borrows the provider panel of this flow and gives it back.
   window.nxAgentWizard?.connect({mount:actions.mount,park:actions.park,
     restore(){if(host.isConnected && saved)render();},openManager:key=>api.openManagerSettings(key)});

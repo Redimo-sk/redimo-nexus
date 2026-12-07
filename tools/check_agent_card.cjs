@@ -43,10 +43,12 @@ function fixture(full){
     '/handbook':{topics:[]},'/onboarding':{guide_revision:1,guide:'Príručka manažéra',attempts:full ? [{request_id:'r-1',provider:'claude',
       submitted_at:'2026-12-04 09:00:00',answered_at:'2026-12-04 09:05:00',status:'answered',mode:'subscription',brief:'Syntetické zadanie',reply:null}] : []},
     '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
-    '/transcribe/status':{available:false},'/manager-thread':{threads:[{agent_key:'claude',thread_id:38,epoch:1}]}
+    '/transcribe/status':{available:false},'/manager-thread':{threads:[{agent_key:'agent-claude-1',thread_id:38,epoch:1}]}
   };
-  if(full)data['/agent-readiness']={agents:[{id:'claude',name:'Claude',provider:'claude',role:'Manažér',device:'Syntetický uzol',state:'ready',reason:'ready',
-      eligible:true,observed_at:'2026-12-04T10:00:00Z',last_agent_reply_at:'2026-12-04T09:58:00Z',last_agent_ack_at:'2026-12-04T09:57:00Z',limits:[limit]}]};
+  if(full)data['/agent-readiness']={agents:[{id:'agent-claude-1',name:'Claude',provider:'claude',role:'L0+',device:'Syntetický uzol',state:'ready',reason:'ready',
+      eligible:true,observed_at:'2026-12-04T10:00:00Z',last_agent_reply_at:'2026-12-04T09:58:00Z',last_agent_ack_at:'2026-12-04T09:57:00Z',limits:[limit]},
+      // Another agent of the same provider: never shown on the manager's card (A1).
+      {id:'agent-claude-2',name:'Pracovník',provider:'claude',role:null,device:'Iný uzol',state:'offline',reason:'offline',eligible:false,limits:[]}]};
   if(full)data['/subscription-calendar']={plans:[plan],providers:[],totals:{},today:'2026-12-04',until:'2027-01-03'};
   return data;
 }
@@ -55,7 +57,7 @@ const height=820;
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 
-async function open(browser,width,full,{forced=false,lang=null,theme=null,tall=height,mutate=null,post=null}={}){
+async function open(browser,width,full,{forced=false,lang=null,theme=null,tall=height,mutate=null,post=null,init=null,delay=null}={}){
   const data=fixture(full);
   if(mutate)mutate(data);
   const ctx=await browser.newContext({viewport:{width,height:tall},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
@@ -63,6 +65,7 @@ async function open(browser,width,full,{forced=false,lang=null,theme=null,tall=h
   const writes=[];
   await ctx.route('**/*',async r=>{
     const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+    if(delay && delay[u.pathname])await new Promise(done=>setTimeout(done,delay[u.pathname]));
     if(r.request().method()!=='GET'){writes.push(u.pathname);if(post)return post(r,u);}
     if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
@@ -74,6 +77,7 @@ async function open(browser,width,full,{forced=false,lang=null,theme=null,tall=h
   const session=crypto.randomBytes(32).toString('base64url');
   await ctx.addInitScript(([s,l,t])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
     if(l)localStorage.setItem('redimo-preferred-locale',l);if(t)localStorage.setItem('redimo-theme',t);},[session,lang,theme]);
+  if(init)await ctx.addInitScript(init);
   const page=await ctx.newPage();
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   await page.goto(origin+'/#/nexus/rozhovory/37');
@@ -101,7 +105,7 @@ const cardState=page=>page.evaluate(()=>{
   const pairs={};
   for(const line of card?.querySelectorAll('dl > div') || [])pairs[line.querySelector('dt').textContent.trim()+'@'+(line.closest('section')?.querySelector('h3')?.textContent.trim()||'')]=line.querySelector('dd').textContent.trim();
   const r=card?.getBoundingClientRect();
-  return {open:!!card,modal:card?.getAttribute('aria-modal'),label:document.getElementById(card?.getAttribute('aria-labelledby'))?.textContent.trim(),
+  return {open:!!card,modal:layer?.matches(':modal') ? 'true' : null,label:document.getElementById(layer?.getAttribute('aria-labelledby'))?.textContent.trim(),
     name:card?.querySelector('h2')?.textContent.trim(),role:card?.querySelector('.nx-agent-card-role')?.textContent.trim(),
     headingFocused:document.activeElement===card?.querySelector('h2'),pairs,
     sections:[...card?.querySelectorAll('section') || []].map(s=>[s.querySelector('h3').textContent.trim(),
@@ -130,7 +134,7 @@ async function run(browser,width,failures,options={}){
       reset:new Intl.DateTimeFormat('sk',{day:'numeric',month:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'}).format(new Date(l.reset_at)),
       due:new Intl.DateTimeFormat('sk',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(p.due+'T00:00:00Z'))}),[limit,plan]);
     const want={'Pripojenie@Stav pripojenia':'Pripojený','Využitie@Limity a ich obnova':expected.percent,
-      'Obnovenie limitu@Limity a ich obnova':expected.reset,'Plán@Predplatné':plan.plan,'Platba@Predplatné':'V poriadku','Overenie plánu@Predplatné':'Neoverené',
+      'Obnovenie limitu@Limity a ich obnova':expected.reset,'Plán@Predplatné':plan.plan,'Platba@Predplatné':'Neoverené','Termín splatnosti@Predplatné':'Ešte neuplynul','Overenie plánu@Predplatné':'Neoverené',
       'Rozhovory s agentom@Informácie':'2','Zariadenie@Informácie':'Syntetický uzol','Model@Poskytovateľ a účet':'Neoverené','Účet@Poskytovateľ a účet':'Neoverené',
       'Možno mu zadať prácu@Stav pripojenia':'Áno'};
     for(const [k,v] of Object.entries(want))check(s.pairs[k]===v,`value ${k}: "${s.pairs[k]}" expected "${v}"`);
@@ -223,7 +227,7 @@ async function run(browser,width,failures,options={}){
 // Round 2. The accessibility tree of the open card: aria snapshot for role, name and the close button,
 // the Chrome AX tree for aria-modal, which the aria snapshot does not print.
 async function axTree(page,label,check,name){
-  const snap=await page.locator('.nx-agent-card').ariaSnapshot();
+  const snap=await page.locator('.nx-agent-card-layer').ariaSnapshot();
   const first=snap.split('\n')[0].trim();
   check(first.startsWith(`- dialog "${name}"`),`AX: card is "${first}", expected dialog "${name}"`);
   check(/- button "Zavrieť"/.test(snap),`AX: no button "Zavrieť" in ${JSON.stringify(snap.slice(0,400))}`);
@@ -416,7 +420,7 @@ async function runLinks(browser,width,failures){
       await page.waitForFunction(()=>document.querySelector('details.manager-settings[open]'),null,{timeout:6000}).catch(()=>{});
       const s=await page.evaluate(()=>{const d=document.querySelector('details.manager-settings');
         return {card:!!document.querySelector('.nx-agent-card'),hash:location.hash,open:!!d?.open,
-          account:d?.querySelector('[name=manager_account]')?.value,summary:document.activeElement===d?.querySelector(':scope > summary'),
+          account:d?.querySelector('[name=manager_account]')?.value,summary:document.activeElement===d?.querySelector('[name=manager_account]'),
           title:d?.querySelector(':scope > summary')?.textContent.trim(),status:document.querySelector('#status, .status')?.textContent.trim()||''};});
       check(!s.card && /^#\/nexus\/rozhovory\/37$/.test(s.hash) && s.open && s.account==='claude' && s.summary && s.title==='Správa manažérov L0+',
         `Otvoriť nastavenie manažéra (${how}): ${JSON.stringify(s)}`);
@@ -618,13 +622,110 @@ async function runEdit(browser,width,failures){
   }finally{await ctx.close();}
   return label;
 }
+
+// R7 round 1 on the card: A1 one manager record, A3 settings of exactly that manager and only on its route,
+// A4 a native modal dialog (inert page, no checkVisibility needed, focus kept when data arrives, focus back
+// to the view when the opener is gone), A5 the setup flow gets the saved roster, A6 plans and payment.
+async function runFindings(browser,failures){
+  const label='r7';
+  const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
+  let {ctx,page,errors}=await open(browser,1440,true);
+  try{
+    await openCard(page,{agent_id:'agent-claude-1',provider:'claude'});
+    let s=await cardState(page);
+    check(s.role==='Manažér L0+' && s.pairs['Zariadenie@Informácie']==='Syntetický uzol',`A1 record id of the manager: ${JSON.stringify([s.role,s.pairs['Zariadenie@Informácie']])}`);
+    await page.keyboard.press('Escape');await frames(page);
+    await openCard(page,{agent_id:'agent-claude-2',provider:'claude'});
+    s=await cardState(page);
+    check(s.role!=='Manažér L0+' && s.pairs['Zariadenie@Informácie']==='Iný uzol',`A1 another agent of the provider: ${JSON.stringify([s.role,s.pairs['Zariadenie@Informácie']])}`);
+    await page.keyboard.press('Escape');await frames(page);
+    await openCard(page,{agent_id:'claude'});
+    s=await cardState(page);
+    check(s.pairs['Zariadenie@Informácie']==='Syntetický uzol',`A1 provider key: ${s.pairs['Zariadenie@Informácie']}`);
+    const inert=await page.evaluate(()=>{document.querySelector('#nx-search-trigger').focus();return document.querySelector('.nx-agent-card-layer').contains(document.activeElement);});
+    check(inert,'A4 the page under the card took focus');
+    await page.evaluate(()=>window.__opener.remove());
+    await page.keyboard.press('Escape');await frames(page);
+    check(await page.evaluate(()=>document.activeElement===document.querySelector('#content h1')),'A4 focus not on the view heading after the opener was removed');
+    check(!errors.length,'A1/A4 page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  // A4: a browser without checkVisibility; the readiness answer arrives after the user moved to "Zavrieť".
+  ({ctx,page,errors}=await open(browser,1440,true,{init:()=>{delete Element.prototype.checkVisibility;},delay:{'/agent-readiness':1500}}));
+  try{
+    await page.evaluate(()=>{document.querySelector('#nx-search-trigger').focus();
+      document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:'claude'}}));});
+    await page.waitForSelector('.nx-agent-card .nx-agent-card-close');
+    await page.locator('.nx-agent-card .nx-agent-card-close').focus();
+    await page.waitForFunction(()=>document.querySelector('.nx-agent-card:not([aria-busy])'),null,{timeout:8000});
+    await frames(page);
+    check(await page.evaluate(()=>document.activeElement?.classList.contains('nx-agent-card-close')),'A4 focus left "Zavrieť" when the data arrived');
+    for(let i=0;i<25;i++)await page.keyboard.press('Tab');
+    for(let i=0;i<25;i++)await page.keyboard.press('Shift+Tab');
+    check(await page.evaluate(()=>document.querySelector('.nx-agent-card-layer').contains(document.activeElement)),'A4 without checkVisibility Tab left the card');
+    check(!errors.length,'A4 without checkVisibility: page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  // A6: a plan named for another agent stays off this card; the payment comes from its own value.
+  ({ctx,page,errors}=await open(browser,1440,true,{mutate:data=>{
+    data['/subscription-calendar'].plans=[{...plan,payment_status:'overdue'},{...plan,id:6,plan:'Plán iného agenta',agents:[{key:'codex',name:'Codex'}]}];}}));
+  try{
+    await openCard(page,{agent_id:'claude'});
+    const plans=await page.evaluate(()=>[...document.querySelectorAll('.nx-agent-card-plan')].map(n=>n.textContent));
+    check(plans.length===1 && !plans[0].includes('Plán iného agenta'),`A6 plans on the card: ${JSON.stringify(plans)}`);
+    const s=await cardState(page);
+    check(s.pairs['Platba@Predplatné']==='Po splatnosti' && s.pairs['Termín splatnosti@Predplatné']==='Ešte neuplynul',
+      `A6 payment and due term: ${JSON.stringify([s.pairs['Platba@Predplatné'],s.pairs['Termín splatnosti@Predplatné']])}`);
+    check(!errors.length,'A6 page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  // A3: a manager outside the roster: no success is claimed and the settings of another manager do not take focus.
+  const qwen={...slot,provider_key:'qwen',display_name:'Qwen',selector_label:'Qwen'};
+  ({ctx,page,errors}=await open(browser,1440,true,{mutate:data=>{data['/state'].l0_providers=[slot,qwen];}}));
+  try{
+    await openCard(page,{agent_id:'qwen',provider:'qwen'});
+    await page.getByRole('button',{name:'Otvoriť nastavenie manažéra'}).click();
+    await page.waitForTimeout(5600);
+    const r=await page.evaluate(()=>{const c=document.querySelector('details.manager-settings [name=manager_account]');
+      return {focused:document.activeElement===c,value:c?.value,status:document.querySelector('#status, .status')?.textContent.trim()||''};});
+    check(!r.focused && /nepodarilo otvoriť/.test(r.status),`A3 manager outside the roster: ${JSON.stringify(r)}`);
+    check(!errors.length,'A3 page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  // A3: leaving the route while the settings load ends the wait; nothing is said or opened in the next view.
+  ({ctx,page,errors}=await open(browser,1440,true,{delay:{'/setup':2500}}));
+  try{
+    await page.evaluate(()=>{location.hash='#/nexus/rozhovory/38';});
+    await page.waitForFunction(()=>location.hash.endsWith('/38') && document.querySelector('#content h1'),null,{timeout:8000});
+    await frames(page);
+    await openCard(page,{agent_id:'claude'});
+    await page.getByRole('button',{name:'Otvoriť nastavenie manažéra'}).click();
+    await page.waitForFunction(()=>location.hash.endsWith('/37'),null,{timeout:5000});
+    await page.evaluate(()=>{location.hash='#/nexus/rozhovory/38';});
+    await page.waitForTimeout(6000);
+    const r=await page.evaluate(()=>({hash:location.hash,status:document.querySelector('#status, .status')?.textContent.trim()||'',
+      settings:!!document.querySelector('details.manager-settings[open]')}));
+    check(r.hash.endsWith('/38') && !/nepodarilo otvoriť/.test(r.status) && !r.settings,`A3 after leaving the route: ${JSON.stringify(r)}`);
+    check(!errors.length,'A3 route page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  // A5: a roster saved in the card reaches the open setup flow (new manager listed, new revision used).
+  const post=async(r)=>r.fulfill({json:{...saved,revision:4,managers_target:2,manager_providers:['claude','codex']}});
+  ({ctx,page,errors}=await open(browser,1440,true,{post,mutate:data=>{data['/state'].l0_providers=[slot,codex];data['/setup']=structuredClone(saved);}}));
+  try{
+    await openCard(page,{agent_id:'codex',provider:'codex'});
+    await page.getByRole('checkbox',{name:'Zaradiť do zostavy manažérov'}).check();
+    await page.getByRole('button',{name:'Uložiť zmeny',exact:true}).click();
+    await page.waitForFunction(()=>/Uložené/.test(document.querySelector('.nx-agent-card-notice')?.textContent || ''),null,{timeout:5000});
+    await page.keyboard.press('Escape');await frames(page);
+    const options=await page.evaluate(()=>[...document.querySelectorAll('details.manager-settings [name=manager_account] option')].map(o=>o.value));
+    check(options.includes('codex') && options.includes('claude'),`A5 the setup flow still shows the old roster: ${JSON.stringify(options)}`);
+    check(!errors.length,'A5 page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[];const runs=[[1440],[375],[375,{forced:true}]];
   const extra=[()=>runSurface(browser,1440,failures),()=>runSurface(browser,375,failures),()=>runEdit(browser,1440,failures),()=>runEdit(browser,375,failures),
     ()=>runRtl(browser,1440,failures),()=>runRtl(browser,375,failures),()=>runTree(browser,failures),
-    ()=>runLinks(browser,1440,failures),()=>runLinks(browser,375,failures),()=>runTheme(browser,'dark',failures),()=>runTheme(browser,'hc',failures)];
+    ()=>runFindings(browser,failures),()=>runLinks(browser,1440,failures),()=>runLinks(browser,375,failures),()=>runTheme(browser,'dark',failures),()=>runTheme(browser,'hc',failures)];
   try{
     // An exception in one run is one more failure; the checks collected before it are still printed.
     const guarded=async(name,step)=>{try{console.log('run '+await step());}catch(err){failures.push(`${name}: ${String(err.message||err).split('\n')[0]}`);}};
