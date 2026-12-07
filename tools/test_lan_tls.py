@@ -30,6 +30,12 @@ class Application(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def terminal_request(self, console_origin, terminal_origin):
+        assert console_origin == "https://" + authority
+        assert terminal_origin == "https://" + address + ":8444"
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self):
         self.send_error(403)  # Deliberately decline before reading a POST body.
 
@@ -109,6 +115,23 @@ with tempfile.TemporaryDirectory(dir="/dev/shm") as d:
                 verify()
                 assert json.loads((lan.RUN / "public.json").read_bytes())["sha256"] == lan.fingerprint(cert.read_bytes())
         assert reader.call_count == 2
+    # Explicitly enroll one IP for both HTTPS ports. Existing vault configurations
+    # with no terminal option still have only the console.
+    assert lan.terminal_identity(json.loads(lan.CONFIG.read_bytes()), cert) is None
+    args.terminal_on_own_port = True
+    setup.configure(args)
+    with patch.object(local_vault,"read_lease",return_value=key.read_text()):
+        for _ in range(2):
+            with lan.listener(Application, enabled=True):
+                context = ssl.create_default_context(cafile=str(cert))
+                for port, expected_status in [(lan.PORT, 200), (lan.TERMINAL_PORT, 204)]:
+                    with contextlib.closing(http.client.HTTPSConnection(address,port,context=context,timeout=3)) as client:
+                        client.connect()
+                        assert hashlib.sha256(client.sock.getpeercert(binary_form=True)).hexdigest() == lan.fingerprint(cert.read_bytes())
+                        client.request("GET", "/")
+                        assert client.getresponse().status == expected_status
+    args.terminal_on_own_port = False
+    setup.configure(args)
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
     from secrets import token_bytes

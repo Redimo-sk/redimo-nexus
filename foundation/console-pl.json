@@ -689,6 +689,8 @@
   "Adresát:": "Recipient:",
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
+  "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "Nexus nie ma zatwierdzonej możliwości wysłania tej wiadomości do tego odbiorcy.",
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "We wspólnej rozmowie Codex i Grok obsługują zatwierdzone publiczne zadanie migracji. Zwykła wiadomość do obu pozostaje w wątku.",
   "Kontrolné zoznamy": "Listy kontrolne",
   "Čaká": "Oczekuje",
   "Prebieha": "W toku",

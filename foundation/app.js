@@ -228,11 +228,13 @@ function openItem(id){
     const history=add(pane,'div');
     function paintMessages(){
       history.replaceChildren();
-      for(const msg of db.message.filter(m=>m.thread===id)){
+      const messages=db.message.filter(m=>m.thread===id);
+      const latest=messages.reduce((max,row)=>Math.max(max,row.id),0);
+      for(const msg of messages){
         const owner=chatEntry(history,'owner','CEO',chatTime(msg.at));
         const body=add(owner,'p',msg.body);body.className='first-owner-text';body.dataset.userContent='';
         showChatRecipients(owner,msg);displayChatFiles(owner,msg);
-        managerMessageAction(owner,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();});
+        managerMessageAction(owner,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();},msg.id===latest);
       }
     }
     paintMessages();
@@ -393,7 +395,19 @@ returnSetup.onclick=()=>{
   sessionStorage.removeItem(verificationKey);location.replace('/');
 };
 let checkingPair=false;
+let firstConsent=null;
+const loginConsent=document.querySelector('#ubuntu-first-consent');
+const loginAccept=document.querySelector('#ubuntu-first-accept');
+const loginTerms=document.querySelector('#ubuntu-first-terms');
+function displayFirstConsent(offer){
+  firstConsent=null;loginAccept.checked=false;loginConsent.hidden=true;loginTerms.textContent='';
+  if(!offer || typeof offer.text!=='string' || !offer.text ||
+     !/^[a-f0-9]{64}$/.test(offer.version) || !/^[A-Za-z0-9_-]{43}$/.test(offer.challenge))return;
+  firstConsent={version:offer.version,challenge:offer.challenge};
+  loginTerms.textContent=offer.text;loginConsent.hidden=false;
+}
 function clearLogin(){
+  displayFirstConsent(null);
   loginForm.hidden=true;
   loginForm.elements.password.value='';
   alternative.hidden=true;
@@ -481,6 +495,7 @@ async function showBrowserPair(expired=false){
       const state=res.ok && await res.json();
       usable=state.available===true && state.transport==='https';
       login=usable && state.ubuntu_login===true && !verifyingAccess();
+      if(login)displayFirstConsent(state.first_consent);
     }
     pairStatus.textContent=login ? 'Prihlás sa osobným účtom vlastníka tohto servera Ubuntu.' : usable ? (expired?'Prístup vypršal. Zadaj nový kód z konzoly svojho servera.':'Zadaj kód z konzoly svojho servera Nexus.') :
       'Otvor overenú adresu Nexusu alebo použi spúšťač SSH.';
@@ -502,13 +517,23 @@ loginForm.addEventListener('submit',async event=>{
   if(checkingPair || pairScreen.hidden || loginForm.hidden || !allowPairOrigin())return;
   checkingPair=true;
   loginForm.querySelector('button').disabled=true;alternative.disabled=true;
+  const choice=loginAccept.checked && firstConsent ? {...firstConsent,decision:'accept'} : null;
   try{
-    const body=JSON.stringify({username:loginForm.elements.username.value,password:loginForm.elements.password.value});
+    const body=JSON.stringify({username:loginForm.elements.username.value,password:loginForm.elements.password.value,
+      ...(choice?{first_consent:choice}:{})});
     loginForm.elements.password.value='';
     const res=await fetch('/browser/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
     if(res.status===200){await finishBrowserPair((await res.json()).session);return;}
-    if(res.status===429)pairStatus.textContent='Príliš veľa pokusov. Počkaj a skús znova.';
+    if(choice){
+      displayFirstConsent(null);
+      try{
+        const fresh=await fetch('/browser/status',{cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
+        if(fresh.ok)displayFirstConsent((await fresh.json()).first_consent);
+      }catch{}
+    }
+    if(res.status===409)pairStatus.textContent='Platnosť potvrdenia vypršala. Skontroluj aktuálne upozornenie a prihlás sa znova.';
+    else if(res.status===429)pairStatus.textContent='Príliš veľa pokusov. Počkaj a skús znova.';
     else if(res.status===401 || res.status===403)pairStatus.textContent='Prihlásenie sa nepodarilo. Skontroluj meno a heslo alebo použi párovanie.';
     else pairStatus.textContent='Prihlásenie heslom je dočasne nedostupné. Skús znova alebo použi párovanie.';
   }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}

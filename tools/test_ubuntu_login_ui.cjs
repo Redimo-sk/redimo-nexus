@@ -7,11 +7,12 @@ const {randomBytes}=require('node:crypto');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const sources=path.join(__dirname,'..','foundation');
-async function scenario(browser,origin,capability,alternate=false,bootstrap=null){
+async function scenario(browser,origin,capability,alternate=false,bootstrap=null,combined=false){
   const ctx=await browser.newContext({locale:'sk'});
   let login=0,devices=0,consent=0,verified=false,closed=false,finishes=0;
   const ordinary=randomBytes(32).toString('base64url');
   const code='A'.repeat(26);
+  const offer={text:'Terms shown on this form.',version:'a'.repeat(64),challenge:randomBytes(32).toString('base64url')};
   let serverStatus=401;
   const secret=randomBytes(24).toString('hex'),session=randomBytes(32).toString('base64url');
   try{
@@ -22,10 +23,10 @@ async function scenario(browser,origin,capability,alternate=false,bootstrap=null
       if(p.startsWith('/browser/') || ['/state','/pair','/consent','/setup'].includes(p))protectedCalls.push(p);
       const json=(status,obj)=>r.fulfill({status,contentType:'application/json',body:JSON.stringify(obj)});
       assert(!req.url().includes(secret));
-      if(p==='/browser/status')return json(200,{available:true,transport:'https',ubuntu_login:capability});
+      if(p==='/browser/status')return json(200,{available:true,transport:'https',ubuntu_login:capability,first_consent:combined?offer:null});
       if(p==='/browser/login'){
         assert.equal(req.method(),'POST');
-        assert.deepEqual(req.postDataJSON(),{username:'fixture',password:secret});
+        assert.deepEqual(req.postDataJSON(),{username:'fixture',password:secret,...(combined && [200,409].includes(serverStatus)?{first_consent:{decision:'accept',version:offer.version,challenge:offer.challenge}}:{})});
         login++;return json(serverStatus,serverStatus===200?{session}:{});
       }
       if(p.startsWith('/browser/device/')){
@@ -91,8 +92,10 @@ async function scenario(browser,origin,capability,alternate=false,bootstrap=null
     const username=form.locator('[autocomplete=username]'),password=form.locator('[autocomplete=current-password]');
     assert.equal(await password.getAttribute('type'),'password');
     await username.fill('fixture');
-    for(const code of [401,403,429,503,...(alternate?[]:[200])]){
+    if(combined){assert.equal(await page.locator("#ubuntu-first-terms").innerText(),offer.text);assert.equal(await page.locator("#ubuntu-first-accept").isChecked(),false);}
+    for(const code of [401,403,429,503,...(combined?[409]:[]),...(alternate?[]:[200])]){
       serverStatus=code;await password.fill(secret);
+      if(combined && [200,409].includes(code)){assert.equal(await page.locator("#ubuntu-first-accept").isChecked(),false);await page.locator("#ubuntu-first-accept").check();}
       const done=page.waitForResponse(r=>r.url()===origin+'/browser/login');
       await password.press('Enter');await done;
       await page.waitForFunction(()=>!document.querySelector('#ubuntu-login-form button').disabled);
@@ -130,6 +133,7 @@ async function scenario(browser,origin,capability,alternate=false,bootstrap=null
   try{
     for(const origin of ['https://owner.example','http://127.0.0.1:49160'])await scenario(browser,origin,true);
     for(const origin of ['https://owner.example','http://127.0.0.1:49160'])await scenario(browser,origin,true,false,'new');
+    await scenario(browser,'https://owner.example',true,false,'new',true);
     await scenario(browser,'https://owner.example',true,false,'old');
     await scenario(browser,'https://owner.example',true,true);
     await scenario(browser,'https://owner.example',false);

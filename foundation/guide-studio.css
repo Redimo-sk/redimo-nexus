@@ -589,6 +589,8 @@ html[data-theme=hc] #nx-checklist-trigger {background:Canvas; color:ButtonText; 
 }
 @media print {#nx-checklists {display:none;}}
 
+#ubuntu-first-terms { white-space: pre-line; }
+
 redimo-optics {
     --rd-day:1;--rd-hc:0;--rd-field:#edf1f8;
     display:block;position:absolute;inset:0;overflow:hidden;
