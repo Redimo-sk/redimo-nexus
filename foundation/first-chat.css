@@ -133,16 +133,25 @@ html body.nexus-console main #content section.first-provider {
 
 .first-conversation {isolation:isolate;}
 
-body.nexus-console > .nx-terminal-tab:not([hidden]) {
+/* The right strip: the repository, the handbook and "Ako spravovať ekosystém" stand below the terminal,
+   the same lens toggle on the same edge. */
+body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab):not([hidden]) {
   position:fixed; z-index:65; right:0; top:50%; transform:translateY(-50%);
 
 }
-body.nexus-console > .nx-terminal-tab[aria-expanded=true] {right:auto;}
-body.nexus-console > .nx-terminal-tab[aria-expanded=false] span {display:block;transform:rotate(180deg);}
+body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] {right:auto;}
+/* The terminal glyph ❯_ and the branch icon stay upright: aria-expanded, the label (show/hide) and the place
+   (the screen edge when folded, the panel's edge when open) carry the direction. */
+body.nexus-console > .nx-repo-tab svg {display:block;inline-size:1.25rem;block-size:1.25rem;}
+/* The Studio compass (compass.svg) as a mask in the text colour: visible in every theme and in forced colours. */
+body.nexus-console > .nx-repo-tab .nx-compass {display:block;inline-size:1.25rem;block-size:1.25rem;background:currentColor;
+  -webkit-mask:url(/compass.svg) center / contain no-repeat;mask:url(/compass.svg) center / contain no-repeat;forced-color-adjust:none;}
+/* ❯ is a mirrored character: keep ❯_ as written also in RTL (ar). */
+body.nexus-console > .nx-terminal-tab > span {direction:ltr;unicode-bidi:isolate;}
 /* The same toggle on the left box's right edge: unfolded points to fold (left), folded points to unfold. */
 #nx-sidebar-toggle[aria-expanded=true] span,[dir=rtl] #nx-sidebar-toggle[aria-expanded=false] span {display:block;transform:rotate(180deg);}
 [dir=rtl] #nx-sidebar-toggle[aria-expanded=true] span {transform:none;}
-body.nexus-console > .nx-terminal-tab[hidden] {display:none;}
+body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[hidden] {display:none;}
 body.nexus-console .nx-terminal-icon {
   display:inline-grid; place-items:center; flex:0 0 44px; min-width:44px; width:44px;
   height:44px; margin:0;padding:0;border:1px solid transparent; border-radius:50%;
@@ -170,18 +179,25 @@ body.nexus-console > .nx-terminal-tab > span {white-space:nowrap;flex:none;direc
 .nx-terminal-tabs button [data-user-content] {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .nx-terminal-tabs .nx-terminal-name {min-width:5rem;max-width:16rem;width:100%;height:44px;color:var(--ink);background:var(--sheet);border:1px solid var(--edge);}
 .nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border-color:currentColor;box-shadow:inset 0 -3px currentColor;}
-.nx-terminal-panel button:focus-visible,.nx-terminal-tab:focus-visible,#nx-sidebar-toggle:focus-visible {outline:3px solid var(--focus);outline-offset:-3px;}
+.nx-terminal-panel :is(button,a):focus-visible,:is(.nx-terminal-tab,.nx-repo-tab):focus-visible,#nx-sidebar-toggle:focus-visible {outline:3px solid var(--focus);outline-offset:-3px;}
 .nx-terminal-panel p {margin:.3rem .6rem;}
+.nx-repo-panel {padding:.4rem .2rem;overflow:auto;}
+/* The scene rail (play, sound) stands over the panel's right edge: the text keeps clear of it. */
+.nx-repo-panel {padding-right:calc(var(--nx-rail-room, 48px) + .2rem);}
+.nx-repo-panel h2 {margin:.3rem .6rem;font-size:1.1rem;}
+.nx-repo-panel dl {display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;margin:.3rem .6rem;}
+.nx-repo-panel dd {margin:0;}
 .nx-terminal-panel p:empty {display:none;}
 .nx-terminal-panel iframe {display:block;flex:1;min-height:0;width:100%;border:0;background:var(--sheet);}
 .nx-terminal-view:not([hidden]) {display:flex;flex-direction:column;flex:1;min-height:0;}
 @media (max-width:720px),(max-height:640px) {.first-conversation {position:relative;}}
 @media (max-width:720px) {
-  body.nexus-console > .nx-terminal-tab[aria-expanded=true] {right:0;}
+  body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] {right:0;}
   .nx-terminal-panel {border-radius:0;}
 }
 @media (forced-colors:active) {
   body.nexus-console .nx-terminal-icon {background:ButtonFace;color:ButtonText;border-color:ButtonText;}
+  body.nexus-console > .nx-repo-tab .nx-compass {background:ButtonText;}
   .nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border:3px solid Highlight;}
 }
 html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;color:CanvasText;border:1px solid CanvasText;}

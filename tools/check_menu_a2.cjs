@@ -217,16 +217,19 @@ async function run(browser,theme,width,failures){
     check(await focused()==='limity','Tab after sign out does not reach the open level 2 item');
     if(width>=900){
       await page.keyboard.press('Tab');
-      // B1: the left box starts with its fold grip, then the record search.
+      // B1: the left box starts with its fold grip, then its list (B2b-2: the record search is under the header lens).
       check(await page.evaluate(()=>document.activeElement?.matches('main > #nx-sidebar-toggle.nx-terminal-icon')),'Tab after level 2 does not reach the left box');
       await page.keyboard.press('Tab');
-      check(await page.evaluate(()=>document.activeElement?.id)==='search','Tab after the fold grip does not reach the record search');
+      check(await page.evaluate(()=>!!document.activeElement?.closest('#nav')),'Tab after the fold grip does not reach the left-box list');
+      check(await page.evaluate(()=>!document.querySelector('aside.sidebar input, aside.sidebar label')),'the left box still has a search field');
     }
     await page.locator('.nx-level1 a[aria-label="Domov"]').focus();await page.keyboard.press('Tab');
     check(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label'))==='Nexus','Tab after Domov does not reach Nexus');
-    // Search icon jumps to the record search in the left box.
+    // Search icon opens the record search under it (rd-header-search) and focuses the field.
     await page.locator('#nx-search-trigger').click();
-    check(await page.evaluate(()=>document.activeElement?.id)==='search','search icon does not focus the search field');
+    check(await page.evaluate(()=>document.activeElement?.id==='search' && !!document.activeElement.closest('header rd-header-search') &&
+      document.querySelector('#nx-search-trigger').getAttribute('aria-expanded')==='true'),'search icon does not open and focus the search field under it');
+    await page.keyboard.press('Escape');
     // Contrast of the open item in levels 2 and 3 (icon 3:1, caption text 4.5:1 when shown).
     const colours=await page.evaluate(()=>{
       const l2=document.querySelector('#nx-level2 a[aria-current]'),c2=getComputedStyle(l2);
@@ -247,7 +250,7 @@ async function run(browser,theme,width,failures){
       check(await page.waitForFunction(t=>getComputedStyle(t).opacity==='1',await target.locator('.nx-menu-caption').elementHandle(),{timeout:5000}).then(()=>true,()=>false),'caption hidden on hover');
       await page.mouse.move(0,0);
     }else{
-      await page.mouse.move(0,height-1);await page.locator('#search').focus();
+      await page.mouse.move(0,height-1);await page.evaluate(()=>document.activeElement?.blur());
       const shown=await page.evaluate(()=>[...document.querySelectorAll('.nx-level1 a[aria-current] .nx-menu-caption')]
         .map(c=>{const r=c.getBoundingClientRect(),st=getComputedStyle(c);return st.opacity==='1' && r.width>8 && r.right<=innerWidth && r.left>=0;}));
       check(shown.length===1 && shown.every(Boolean),`open agenda name not visible below 900 px ${shown}`);
@@ -363,16 +366,18 @@ async function levelThree(page,themeName,width,check){
   check(JSON.stringify(b.current)==='[["ulohy",null,"page"]]' && b.form && b.heading==='Úlohy',`kind page of tasks: ${JSON.stringify(b)}`);
   // Search filters the records in the left box; Enter opens the first one left.
   await menu();
-  await page.locator('#search').fill('kontrola');
+  // B2b-2: the field is under the header lens; the lens opens it.
+  const searchField=async()=>{if(!await page.locator('#search').isVisible())await page.locator('#nx-search-trigger').click();return page.locator('#search');};
+  await (await searchField()).fill('kontrola');
   await page.waitForFunction(()=>document.querySelectorAll('#nav a[data-nx-record]').length===1);
   b=await leftBox(page);
   check(b.records.join()==='Úloha kontrola' && b.hash==='#/nexus/rozhovory/ulohy',`search: ${JSON.stringify(b.records)} ${b.hash}`);
-  await page.locator('#search').fill('rozhovor 1');
+  await (await searchField()).fill('rozhovor 1');
   await page.waitForFunction(()=>document.querySelectorAll('#nav a[data-nx-record]').length>1);
   b=await leftBox(page);
   const want=names(r=>/rozhovor 1/i.test(r.name+' '+r.detail));
   check(JSON.stringify(b.records)===JSON.stringify(want),`search "rozhovor 1": ${b.records}`);
-  await page.locator('#search').press('Enter');
+  await (await searchField()).press('Enter');
   await page.waitForFunction(id=>document.querySelector(`#nav a[data-nx-record="${id}"][aria-current="page"]`),records.find(r=>r.name===want[0]).id);
   if(narrow){
     await page.waitForFunction(()=>{const a=document.activeElement;return a && a!==document.body && a.checkVisibility();});
@@ -380,7 +385,8 @@ async function levelThree(page,themeName,width,check){
     check(f.ok && f.shown==='context',`search Enter: focus ${f.element} outside the shown ${f.shown} box`);
   }
   await menu();
-  await page.locator('#search').fill('');
+  await (await searchField()).fill('');
+  await page.keyboard.press('Escape');
   await page.waitForFunction(n=>document.querySelectorAll('#nav a[data-nx-record]').length===n,names(r=>['chat','task'].includes(r.kind)).length);
   // Projekty: one kind, its records directly; the level-2 address shows import and the form.
   await open(page,'#/nexus/projekty');
@@ -824,7 +830,9 @@ async function iconNames(page,themeName,width,check){
   const narrow=width<900;
   const opacity=(sel,v,what)=>page.waitForFunction(([sel,v])=>getComputedStyle(document.querySelector(sel).querySelector('.nx-tip')).opacity===v,[sel,v],{timeout:5000})
     .then(()=>true,()=>{check(false,what);return false;});
-  const hosts=[['Domov','.nx-level1 a[aria-label="Domov"]'],['Hľadať','#nx-search-trigger'],['Odhlásiť','.rd-header__toolbar-item--logout'],
+  // B2b-2: the lens (Hľadať) opens its search panel on hover and focus; the panel names itself, so the
+  // lens is checked below like the other header panels instead of as a name host.
+  const hosts=[['Domov','.nx-level1 a[aria-label="Domov"]'],['Odhlásiť','.rd-header__toolbar-item--logout'],
     ['Prehľad','#nx-level2 a[data-nx-level2="prehlad"]'],['Zariadenia','#nx-level2 a[data-nx-level2="zariadenia"]'],
     ['Pamäť a znalosti','#nx-level2 a[data-nx-level2="pamat"]'],['Bezpečnosť','#nx-level2 a[data-nx-level2="bezpecnost"]'],['Prevádzka','#nx-level2 a[data-nx-level2="prevadzka"]']];
   const tipCheck=(t,what)=>{
@@ -859,8 +867,10 @@ async function iconNames(page,themeName,width,check){
   const viaTab=async(from,sel)=>{await page.locator(from).focus();await page.keyboard.press('Tab');
     return page.evaluate(sel=>{const h=document.querySelector(sel);return document.activeElement===h || h.contains(document.activeElement);},sel);};
   const keyboard=[['Domov','.nx-level1 a[aria-label="Domov"]',()=>viaTab('.rd-header__logo','.nx-level1 a[aria-label="Domov"]')],
-    ['Hľadať','#nx-search-trigger',()=>viaTab('.nx-level1 a[aria-label="Nexus"]','#nx-search-trigger')],
-    ['Upozornenia','#nx-notification-bell',()=>viaTab('#nx-search-trigger','#nx-notification-bell')],
+    // The lens's open panel holds the record search, so Tab from the lens reaches the field, then alerts.
+    ['Upozornenia','#nx-notification-bell',async()=>{await page.locator('#nx-search-trigger').focus();await page.keyboard.press('Tab');
+      if(await page.evaluate(()=>document.activeElement?.id)!=='search')return false;
+      await page.keyboard.press('Tab');return page.evaluate(()=>document.activeElement===document.querySelector('#nx-notification-bell'));}],
     ['Jazyk','[data-rd-locale-trigger]',()=>viaTab('#nx-notification-bell','[data-rd-locale-trigger]')],
     ['Téma','[data-rd-theme-trigger]',()=>viaTab('[data-rd-locale-trigger]','[data-rd-theme-trigger]')],
     ['Odhlásiť','.rd-header__toolbar-item--logout',()=>viaTab('[data-rd-theme-trigger]','.rd-header__toolbar-item--logout')],
@@ -868,6 +878,29 @@ async function iconNames(page,themeName,width,check){
       await page.locator('#nx-level2 a[aria-current]').focus();
       for(let i=0;i<12 && !await page.evaluate(()=>document.activeElement?.dataset.nxLevel2==='projekty');i++)await page.keyboard.press('ArrowRight');
       return page.evaluate(()=>document.activeElement?.dataset.nxLevel2==='projekty');}]];
+  // The lens: Tab from Nexus reaches it, pointing or focus opens its panel (rd-header-search) and hides its
+  // name (the panel names itself, as for alerts, language and theme); Escape closes it and keeps focus on the lens.
+  {
+    const lens='#nx-search-trigger',open=()=>page.evaluate(()=>document.querySelector('#nx-search-trigger').getAttribute('aria-expanded')==='true' &&
+      document.querySelector('#nx-search-panel').getClientRects().length>0);
+    await page.mouse.move(width/2,height-120);
+    if(!await viaTab('.nx-level1 a[aria-label="Nexus"]',lens))check(false,'Hľadať: not reached by keyboard');
+    else{
+      check(await open(),'Hľadať focus: panel not open');
+      await opacity(lens,'0','Hľadať focus: name shown over the open panel');
+      await page.keyboard.press('Escape');
+      check(!await open() && await page.evaluate(()=>document.activeElement?.id==='nx-search-trigger'),'Hľadať: Escape does not close the panel with focus on the lens');
+    }
+    await page.evaluate(()=>document.activeElement?.blur());
+    const b=await page.locator(lens).boundingBox();
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2);
+    await page.waitForFunction(()=>document.querySelector('#nx-search-trigger').getAttribute('aria-expanded')==='true',null,{timeout:5000})
+      .catch(()=>check(false,'Hľadať hover: panel not open'));
+    await opacity(lens,'0','Hľadať hover: name shown over the open panel');
+    await page.mouse.move(width/2,height-120);
+    await page.waitForFunction(()=>document.querySelector('#nx-search-trigger').getAttribute('aria-expanded')==='false',null,{timeout:5000})
+      .catch(()=>check(false,'Hľadať: panel stays after the pointer left'));
+  }
   for(const [name,sel,reach] of keyboard){
     if(!await reach()){check(false,`${name}: not reached by keyboard`);continue;}
     if(!await opacity(sel,'1',`${name} focus: name not shown`))continue;
