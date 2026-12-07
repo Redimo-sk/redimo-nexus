@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+// Wizard "Pridať agenta alebo účet": one native modal dialog over the window, three steps
+// (provider -> account and sign-in -> done). Opened by window.nxAgentWizard.open({origin}) or by the
+// document event "nexus-agent-wizard-open". The setup flow connects the hooks it already owns:
+// mount(parent,key) puts the existing provider panel (onboarding.js: sign-in by link, device code,
+// official terminal, provider methods) into the wizard, park() takes it back, restore() redraws the
+// setup flow, openManager(key) opens the manager settings. A new account with an API key goes only to
+// the Nexus vault through POST /api-key-account (K9); the key is never kept in the page, the draft,
+// the storage, the address or a message, and the field is emptied right after it is read.
+// No condition on the kind of account, its holder or its use for training is asked or checked here.
+(()=>{
+'use strict';
+const eventName='nexus-agent-wizard-open';
+const steps=['Poskytovateľ','Účet a prihlásenie','Hotovo'];
+const k9States={key_saved:'Kľúč je uložený v trezore',verifying:'Overuje sa spojenie',ready:'Pripojený',failed:'Overenie zlyhalo',
+  vault_locked:'Trezor je zamknutý',vault_unavailable:'Trezor nie je dostupný'};
+const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provider_unreachable:'Poskytovateľ nie je dostupný.',
+  model_unavailable:'Zvolený model nie je dostupný.',vault_locked:'Trezor je zamknutý.',vault_unavailable:'Trezor nie je dostupný.'};
+const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
+  consent_required:'Potvrď súhlas s použitím kľúča.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
+  not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
+  busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
+  vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.'};
+let hooks={},dlg=null,opener=null,run=0;
+let s=null; // {step,provider,way,accounts,k9,pending,notice,connected}
+
+function add(parent,tag,text){const node=document.createElement(tag);if(text!=null)node.textContent=text;parent.append(node);return node;}
+function btn(parent,text,action,act){const node=add(parent,'button',text);node.type='button';if(act)node.dataset.act=act;node.addEventListener('click',action);return node;}
+function names(){const data=typeof db!=='undefined' ? db : null;return new Map((data?.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name || slot.provider_key]));}
+function live(mine){return mine===run && dlg && dlg.open;}
+
+// K9 answers carry an error code in the body; the shared request() keeps it only for 404, so K9 has its own call.
+async function k9(data){
+  let response;
+  try{
+    response=await fetch('/api-key-account',{method:'POST',headers:{'X-Nexus-Key':typeof token!=='undefined' ? token : '','Content-Type':'application/json'},
+      body:JSON.stringify(data)});
+  }catch{return {uncertain:true};}
+  if(response.status===403 && typeof ownerAccessError==='function')return {error:(await ownerAccessError(response)).message,status:403};
+  const body=await response.json().catch(()=>null);
+  if(response.ok)return {body:body && typeof body==='object' ? body : {}};
+  const code=body && typeof body.error==='string' ? body.error : null;
+  return {status:response.status,code,error:k9Errors[code] || (response.status===404 ? null : 'Úkon sa nepodaril. Skús to znova.')};
+}
+async function loadAccounts(mine){
+  const answer=await k9({action:'list'});
+  if(!live(mine))return;
+  s.k9=!answer.status || answer.status!==404;
+  s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
+  if(answer.error)s.notice=answer.error;
+}
+async function access(key){
+  try{return await request('/provider',{action:'access',provider:key});}catch{return null;}
+}
+
+function close(){
+  if(!dlg)return;
+  run++;
+  try{hooks.park?.();}catch{}
+  const node=dlg;dlg=null;s=null;
+  node.close();node.remove();
+  try{hooks.restore?.();}catch{}
+  const back=opener;opener=null;
+  if(back?.isConnected)back.focus();
+}
+function dirty(){
+  if(!dlg)return false;
+  return [...dlg.querySelectorAll('.nx-wizard-k9 input[name=label], .nx-wizard-k9 input[name=credential], .nx-wizard-k9 input[name=model]')]
+    .some(node=>node.value.trim());
+}
+function askClose(){
+  if(!dirty()){close();return;}
+  const bar=dlg.querySelector('.nx-wizard-leave');
+  bar.hidden=false;bar.querySelector('button').focus();
+}
+
+function go(step){
+  run++;
+  try{hooks.park?.();}catch{}
+  s.step=step;s.notice='';
+  paint();
+}
+function paint(){
+  const body=dlg.querySelector('.nx-wizard-body');
+  body.replaceChildren();
+  dlg.querySelectorAll('.nx-wizard-steps li').forEach((li,index)=>{
+    if(index===s.step)li.setAttribute('aria-current','step');else li.removeAttribute('aria-current');
+  });
+  dlg.querySelector('.nx-wizard-leave').hidden=true;
+  const heading=[provider,account,done][s.step](body);
+  heading.tabIndex=-1;heading.focus({preventScroll:true});
+}
+
+// Step 1: every provider the catalogue of this installation returns, nothing added or hidden.
+function provider(body){
+  const heading=add(body,'h3','Koho chceš pripojiť?');
+  const list=names();
+  const set=add(body,'fieldset');set.className='nx-wizard-providers';
+  add(set,'legend','Poskytovateľ');
+  if(!list.size)add(body,'p','Katalóg tejto inštalácie zatiaľ neponúka žiadneho poskytovateľa.');
+  for(const [key,label] of list){
+    const line=add(set,'label');
+    const radio=add(line,'input');radio.type='radio';radio.name='nx-wizard-provider';radio.value=key;
+    radio.checked=s.provider===key;
+    const text=add(line,'span');add(text,'bdi',label).dataset.userContent='';
+    const count=(s.accounts || []).filter(item=>item.provider===key).length;
+    if(count)add(text,'small',count===1 ? '1 účet s kľúčom API' : count+' účty s kľúčom API');
+    radio.addEventListener('change',()=>{s.provider=key;});
+  }
+  const row=add(body,'div');row.className='nx-wizard-actions';
+  btn(row,'Pokračovať',()=>{
+    if(!s.provider){status(body,'Vyber poskytovateľa.',true);return;}
+    s.way=null;go(1);
+  },'next');
+  return heading;
+}
+function status(parent,text,error){
+  let node=parent.querySelector(':scope > .nx-wizard-status');
+  if(!node){node=add(parent,'p');node.className='nx-wizard-status';}
+  node.setAttribute('role',error ? 'alert' : 'status');
+  node.textContent=text;
+  return node;
+}
+
+// Step 2: the existing provider panel for sign-in, or a new account with an API key in the Nexus vault.
+function account(body){
+  const label=names().get(s.provider) || s.provider;
+  const heading=add(body,'h3');heading.append('Ako sa má ');add(heading,'bdi',label).dataset.userContent='';heading.append(' prihlásiť?');
+  const set=add(body,'fieldset');set.className='nx-wizard-ways';
+  add(set,'legend','Spôsob');
+  const ways=[['login','Prihlásenie u poskytovateľa','Predplatné (osobné alebo firemné) alebo spôsoby, ktoré ponúka poskytovateľ.'],
+    ['key','Nový účet s kľúčom API','Kľúč sa uloží len do trezoru Nexusu.']];
+  for(const [value,title,hint] of ways){
+    const line=add(set,'label');
+    const radio=add(line,'input');radio.type='radio';radio.name='nx-wizard-way';radio.value=value;radio.checked=s.way===value;
+    const text=add(line,'span',title);add(text,'small',hint);
+    radio.addEventListener('change',()=>{s.way=value;showWay(host);});
+  }
+  const host=add(body,'div');host.className='nx-wizard-way';
+  if(s.way)showWay(host);
+  const row=add(body,'div');row.className='nx-wizard-actions';
+  btn(row,'Späť',()=>go(0),'back');
+  btn(row,'Pokračovať',()=>go(2),'next');
+  if(s.notice)status(body,s.notice,true);
+  return heading;
+}
+function showWay(host){
+  run++;
+  try{hooks.park?.();}catch{}
+  host.replaceChildren();
+  if(s.way==='login'){
+    if(typeof hooks.mount!=='function'){add(host,'p','Prihlásenie poskytovateľa sa v tomto zobrazení nedá otvoriť. Otvor Správu manažérov L0+.');return;}
+    const place=add(host,'div');place.className='nx-wizard-login';
+    hooks.mount(place,s.provider);
+    watchTerminal();
+  }else keyForm(host);
+}
+// The official terminal opens in the right strip, outside this modal dialog: the wizard closes so the terminal can be used.
+let terminalWatch=null;
+function watchTerminal(){
+  terminalWatch?.disconnect();
+  const panel=document.getElementById('nx-terminal');
+  if(!panel)return;
+  terminalWatch=new MutationObserver(()=>{
+    if(!dlg){terminalWatch.disconnect();terminalWatch=null;return;}
+    if(!panel.hidden){terminalWatch.disconnect();terminalWatch=null;opener=null;close();
+      panel.querySelector('button, [tabindex="0"], textarea')?.focus();}
+  });
+  terminalWatch.observe(panel,{attributes:true,attributeFilter:['hidden']});
+}
+
+function keyForm(host){
+  const mine=run;
+  const box=add(host,'div');box.className='nx-wizard-k9';
+  if(s.k9===false){
+    add(box,'p','Uloženie kľúča do trezoru Nexusu táto verzia ešte nemá. Ak poskytovateľ ponúka kľúč API, nájdeš ho v spôsobe „Prihlásenie u poskytovateľa“.');
+    return;
+  }
+  const mineAccounts=(s.accounts || []).filter(item=>item.provider===s.provider);
+  if(mineAccounts.length){
+    add(box,'h4','Účty s kľúčom API');
+    const list=add(box,'ul');list.className='nx-wizard-accounts';
+    for(const item of mineAccounts)accountRow(list,item);
+  }
+  add(box,'h4','Nový účet');
+  const form=add(box,'form');form.noValidate=true;
+  const methodsHost=add(form,'div');
+  const labelField=input(form,'Označenie účtu','label','text');labelField.maxLength=60;labelField.required=true;
+  labelField.autocomplete='off';
+  const model=input(form,'Model (nepovinné)','model','text');model.autocomplete='off';
+  const key=input(form,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
+  const consentLine=add(form,'label');consentLine.className='nx-wizard-consent';
+  const consent=add(consentLine,'input');consent.type='checkbox';consent.name='api_consent';
+  add(consentLine,'span','Súhlasím, aby Nexus týmto kľúčom volal poskytovateľa. Overenie spojenia môže byť u poskytovateľa spoplatnené.');
+  const submit=add(form,'button','Uložiť do trezoru');submit.type='submit';submit.dataset.act='store';
+  const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
+  let methods=[];
+  access(s.provider).then(slot=>{
+    if(!live(mine))return;
+    methods=(slot?.access?.methods || []).filter(method=>method.flow==='api_key');
+    if(methods.length>1){
+      const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
+      const select=add(wrap,'select');select.name='access_method';
+      for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+    }else if(!methods.length && slot){
+      add(methodsHost,'p','Katalóg tejto inštalácie pre tohto poskytovateľa kľúč API zatiaľ neponúka. Uloženie môže server odmietnuť.');
+    }
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(submit.disabled)return;
+    // The key is read once and the field is emptied before anything else happens.
+    let secret=key.value;key.value='';
+    const name=labelField.value.trim();
+    if(!name || name.length>60){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.label_invalid;labelField.focus();return;}
+    if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
+    if(!consent.checked){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.consent_required;consent.focus();return;}
+    const chosen=form.querySelector('select[name=access_method]')?.value || methods[0]?.id || 'api_key';
+    const requestId=crypto.randomUUID();
+    const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,request_id:requestId};
+    secret='';
+    if(model.value.trim())data.model=model.value.trim();
+    submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
+    const answer=await k9(data);
+    data.credential='';
+    key.value='';
+    submit.disabled=false;
+    if(!live(mine))return;
+    if(answer.uncertain){
+      s.pending=requestId;
+      note.textContent='Výsledok uloženia nie je istý. Kľúč neposielaj znova – over výsledok.';
+      btn(form,'Overiť výsledok uloženia',()=>result(requestId,host),'result');
+      return;
+    }
+    if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
+    labelField.value='';model.value='';consent.checked=false;
+    stored(answer.body,host);
+  });
+}
+function input(form,label,name,type){
+  const wrap=add(form,'label');add(wrap,'span',label);
+  const node=add(wrap,'input');node.type=type;node.name=name;return node;
+}
+async function result(requestId,host){
+  const mine=run;
+  const answer=await k9({action:'result',request_id:requestId});
+  if(!live(mine))return;
+  if(answer.body?.account_id){s.pending=null;stored(answer.body,host);return;}
+  status(host,answer.body?.state==='unknown' ? 'Nexus o tomto uložení nevie. Kľúč môžeš vložiť znova.' :
+    answer.error || 'Výsledok sa nepodarilo overiť. Skús to o chvíľu.',true);
+}
+async function stored(item,host){
+  const mine=run;
+  s.accounts=[...(s.accounts || []).filter(other=>other.account_id!==item.account_id),{...item,provider:item.provider || s.provider}];
+  keyFormRedraw(host);
+  status(host,'Kľúč je uložený v trezore. Overujem spojenie…',false);
+  await verify(item.account_id,item.generation,host,mine);
+}
+function keyFormRedraw(host){host.replaceChildren();keyForm(host);}
+async function verify(id,generation,host,mine){
+  const start=await k9({action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()});
+  if(!live(mine))return;
+  if(start.error!=null || start.status){status(host,start.error || 'Overenie sa nepodarilo spustiť.',true);return;}
+  let answer=start.body,wait=2000;
+  for(let round=0;answer?.state==='verifying' && round<30;round++){
+    await new Promise(r=>setTimeout(r,wait));
+    if(!live(mine))return;
+    const next=await k9({action:'status',account_id:id});
+    if(!live(mine))return;
+    if(next.body)answer=next.body;
+    wait=Math.min(wait*1.5,8000);
+  }
+  update(id,answer || {});
+  keyFormRedraw(host);
+  const state=answer?.state;
+  if(state==='ready'){
+    s.connected=true;
+    document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
+    status(host,'Účet je pripojený.',false);
+  }else status(host,(k9States[state] || 'Stav neznámy')+'. '+(k9Reasons[answer?.reason] || ''),state!=='verifying');
+}
+function update(id,patch){
+  s.accounts=(s.accounts || []).map(item=>item.account_id===id ? {...item,...patch} : item);
+}
+function accountRow(list,item){
+  const line=add(list,'li');
+  add(line,'bdi',item.label || 'Bez označenia').dataset.userContent='';
+  const state=add(line,'span',k9States[item.state] || 'Stav neznámy');state.className='nx-wizard-state';
+  if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
+  if(item.state!=='verifying')btn(line,'Overiť spojenie',()=>{
+    const host=line.closest('.nx-wizard-way');
+    status(host,'Overujem spojenie…',false);
+    void verify(item.account_id,item.generation,host,run);
+  });
+}
+
+// Step 3: what is connected and where to go next; nothing is assigned here.
+function done(body){
+  const label=names().get(s.provider) || s.provider;
+  const heading=add(body,'h3','Hotovo');
+  const ready=(s.accounts || []).filter(item=>item.provider===s.provider && item.state==='ready');
+  const p=add(body,'p');
+  if(ready.length){p.append('Pripojené účty s kľúčom API pre ');add(p,'bdi',label).dataset.userContent='';p.append(': '+ready.length+'.');}
+  else{p.append('Stav prihlásenia ');add(p,'bdi',label).dataset.userContent='';p.append(' nájdeš v karte agenta.');}
+  add(body,'p','Do projektu a vlákna agenta zaradíš v Správe manažérov L0+ a v projekte.');
+  if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
+  s.connected=true;
+  const row=add(body,'div');row.className='nx-wizard-actions';
+  btn(row,'Pridať ďalší účet',()=>{s.provider=null;s.way=null;s.connected=false;go(0);});
+  const key=s.provider;
+  btn(row,'Otvoriť kartu agenta',()=>{opener=null;close();
+    document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key}}));});
+  if(typeof hooks.openManager==='function')btn(row,'Správa manažérov L0+',()=>{opener=null;close();hooks.openManager(key);});
+  btn(row,'Zavrieť',close,'close');
+  return heading;
+}
+
+function open(options={}){
+  if(dlg){dlg.querySelector('.nx-wizard-body h3')?.focus();return;}
+  opener=options.origin instanceof HTMLElement ? options.origin :
+    document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
+  s={step:0,provider:options.provider && names().has(options.provider) ? options.provider : null,way:null,accounts:[],k9:null,pending:null,notice:'',connected:false};
+  dlg=document.createElement('dialog');dlg.className='nx-wizard';
+  dlg.setAttribute('aria-labelledby','nx-wizard-title');
+  const head=add(dlg,'header');head.className='nx-wizard-head';
+  const title=add(head,'h2','Pridať agenta alebo účet');title.id='nx-wizard-title';
+  btn(head,'Zavrieť',askClose,'close-head').className='nx-wizard-close';
+  const list=add(dlg,'ol');list.className='nx-wizard-steps';
+  steps.forEach(name=>add(list,'li',name));
+  const leave=add(dlg,'div');leave.className='nx-wizard-leave';leave.hidden=true;leave.setAttribute('role','alertdialog');
+  leave.setAttribute('aria-label','Zahodiť rozpísané pripojenie?');
+  add(leave,'p','Zahodiť rozpísané pripojenie?');
+  btn(leave,'Pokračovať v sprievodcovi',()=>{leave.hidden=true;dlg.querySelector('.nx-wizard-body h3')?.focus();});
+  btn(leave,'Zahodiť',close,'discard');
+  const body=add(dlg,'div');body.className='nx-wizard-body';
+  dlg.addEventListener('cancel',event=>{event.preventDefault();askClose();});
+  document.body.append(dlg);
+  dlg.showModal();
+  paint();
+  const mine=run;
+  void loadAccounts(mine).then(()=>{if(live(mine) && s.step===0)paint();});
+}
+
+document.addEventListener(eventName,event=>open(event.detail || {}));
+window.nxAgentWizard={
+  connect(next){hooks={...next};},
+  open,
+  close
+};
+})();

@@ -226,7 +226,9 @@ function showSetupFlow(host, actions) {
     control.onchange=openAccount;
     if(managing)openAccount();
     showRequests(panel);
-    button(group(panel),'Zmeniť nastavenia',()=>{managing=false;goto('manager_count');});
+    const changes=group(panel);
+    button(changes,'Zmeniť nastavenia',()=>{managing=false;goto('manager_count');});
+    if(window.nxAgentWizard)button(changes,'Pridať agenta alebo účet',event=>window.nxAgentWizard.open({origin:event.currentTarget}));
     const accessStep=add(body,'section');
     accessStep.hidden=true;
     const showAccess=()=>showBootstrapAccess(accessStep,{report:text=>{notice.textContent=text;}});
@@ -512,7 +514,7 @@ function showSetupFlow(host, actions) {
       } else notice.textContent=e.message;
     } finally {busy=false;controls.forEach(node=>node.disabled=false);}
   }
-  return {
+  const api={
     reload,hasTeam,
     openManagerSettings(key){
       if(!saved || busy)return false;
@@ -530,4 +532,8 @@ function showSetupFlow(host, actions) {
     updateTeam(data){updateTeam?.(data);},
     allowsProvider(key){return !saved?.manager_providers || saved.manager_providers.includes(key);}
   };
+  // The wizard "Pridať agenta alebo účet" (agent-wizard.js) borrows the provider panel of this flow and gives it back.
+  window.nxAgentWizard?.connect({mount:actions.mount,park:actions.park,
+    restore(){if(host.isConnected && saved)render();},openManager:key=>api.openManagerSettings(key)});
+  return api;
 }
