@@ -35,7 +35,9 @@ Krok 2 (verejná adresa), skutočná aplikácia bota a jednotky systemd v tomto 
 
 Príkaz `nexus-bot` spúšťajte cez `sudo`. Bez `sudo` funguje len účtu, ktorého číslo (UID) je
 v `NEXUS_BRANA_VLASTNIK_UID` a ktorý je v skupine `redimo-nexus-brana`.
-Kto smie spúšťať `nexus-bot`, smie konať za ktorúkoľvek úroveň. Brána overuje len to, že úroveň existuje.
+Za ktorú úroveň smie volajúci konať, rozhoduje jadro Nexusu (most) podľa jeho overeného čísla účtu (UID), nie brána.
+Účet, ktorý jadro k úrovni nepriradilo, dostane odmietnutie „Tvoj účet nesmie konať za túto úroveň“.
+Keď jadro neodpovedá, brána nič nezaloží, neodvolá ani neobnoví.
 
 ## Krok 1: Zvoľte úroveň, meno bota a projekt
 
@@ -44,11 +46,13 @@ Kto smie spúšťať `nexus-bot`, smie konať za ktorúkoľvek úroveň. Brána 
 ```
 cd /opt/redimo-nexus-brana-boti
 sudo -u redimo-nexus-brana env NEXUS_MOST_SQLITE=/var/lib/redimo-nexus-most/most.sqlite \
-  venv/bin/python most.py uroven --id L1 --nadradena L0 --projekty skuska
+  venv/bin/python most.py uroven --meno L1 --nadradena L0 --projekty skuska --uid 0
 ```
 
-   `--nadradena` je úroveň nad ňou (smie pripojenia tejto úrovne odvolať), `--projekty` sú projekty, v ktorých bot smie pracovať.
-   Nadradenú úroveň zapíšte rovnako, ak má sama zakladať alebo odvolávať pripojenia.
+   `--nadradena` je úroveň nad ňou (smie pripojenia tejto úrovne odvolať), `--projekty` sú projekty, v ktorých bot smie
+   pracovať, `--uid` sú čísla účtov, ktoré smú za úroveň konať (`0` je `sudo`). Príkaz vypíše stabilné id úrovne
+   (`lvl_…`). Nadradenú úroveň zapíšte rovnako, ak má sama zakladať alebo odvolávať pripojenia.
+   Úrovne, ich principálov a identity vypíše `most.py urovne`.
 2. Zvoľte meno bota, napríklad `bot-1`. Povolené sú malé písmená, číslice a pomlčka. Meno patrí úrovni, ktorá ho pripojila prvá.
 3. Rozmyslite si, v ktorom projekte a vlákne budete s botom hovoriť. Projekt musí patriť úrovni bota.
 
@@ -133,12 +137,16 @@ Pri správe uvidíte tri časy: kedy ju bot prevzal, kedy odpovedal a kedy ju po
 - `sudo nexus-bot stav` ukáže pripojenia: bota, úroveň, stav a posledné volanie. `--uroven L1` ukáže len pripojenia jednej úrovne.
 - `sudo nexus-bot odvolaj --uroven L1 bot-1` bota okamžite odpojí. Jeho adresa aj prístup prestanú platiť.
   Odvolať smie úroveň, ktorá pripojenie založila, alebo jej nadradená. Iná úroveň dostane odmietnutie.
-- `sudo nexus-bot obnov --uroven L1 bot-1` odvolané pripojenie obnoví. Bot sa na pôvodnej adrese prihlási znova sám;
-  má na to rovnakú dobu ako pri novom pripojení. Platia rovnaké pravidlá ako pri novej adrese (pozri „Čo treba vedieť vopred“).
+- `sudo nexus-bot obnov --uroven L1 bot-1` za odvolané pripojenie vydá **novú** adresu (vyššia generácia). Pôvodná adresa
+  ani staré tokeny už neplatia. Novú adresu dajte botovi ako pri kroku 4; platia rovnaké pravidlá ako pri novej adrese
+  (pozri „Čo treba vedieť vopred“). V `stav` je pôvodné pripojenie označené ako nahradené.
+- `--pripojenie con_…` pri `odvolaj` a `obnov` vyberie jedno pripojenie, keď ich má bot viac.
 - `sudo nexus-bot texty --adresa ADRESA-PRIPOJENIA --identita bot-1` vypíše tri texty znova.
 
 ## Čo brána zapisuje
 
-Každé volanie bota a každé založenie, odvolanie a obnova pripojenia ide do súboru `audit.jsonl` v adresári z `NEXUS_BRANA_LOG`,
-spolu s úrovňou, ktorá krok urobila. Text správ sa do auditu nezapisuje.
-Prístupové tokeny a kód adresy pripojenia sa ukladajú len ako odtlačky, nie v čitateľnej podobe.
+Každé volanie bota a každé založenie, odvolanie a obnova pripojenia ide do tabuľky `audit` v úložisku `brana.sqlite`
+v adresári z `NEXUS_BRANA_STAV`, v tej istej transakcii ako samotná zmena, spolu s úrovňou, ktorá krok urobila,
+a s tým, o čo žiadala. Text správ sa do auditu nezapisuje.
+Prístupové tokeny a kód adresy pripojenia sa ukladajú len ako odtlačky (sha256), nie v čitateľnej podobe.
+Úložisko má práva 0600 a adresár 0700.

@@ -23,8 +23,7 @@ RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
 StateDirectory=redimo-nexus-brana-boti
 StateDirectoryMode=0700
-LogsDirectory=redimo-nexus-brana-boti
-LogsDirectoryMode=0750
+# audit je v úložisku brana.sqlite v StateDirectory (v5), samostatný adresár záznamov netreba
 
 NoNewPrivileges=yes
 ProtectSystem=strict

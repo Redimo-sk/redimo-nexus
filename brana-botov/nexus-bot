@@ -6,10 +6,12 @@ Pripojenie bota zaklada, odvolava a obnovuje manazerska uroven; clovek nic nepot
 Hovori s branou cez miestny riadiaci socket (jeden riadok JSON poziadavka, jeden riadok JSON odpoved).
 Bez zavislosti mimo standardnej kniznice. Texty su v slovniku texty.py (vedla tohto suboru).
 
-  nexus-bot pripoj --uroven <id> --identita <identita_bota> [--platnost 1800] [--texty]
-  nexus-bot stav [--uroven <id>]
-  nexus-bot odvolaj --uroven <id> <identita>
-  nexus-bot obnov --uroven <id> <identita> [--platnost 1800]
+  nexus-bot pripoj --uroven <meno> --identita <identita_bota> [--platnost 1800] [--verejny-klient] [--texty]
+  nexus-bot stav [--uroven <meno>]
+  nexus-bot odvolaj --uroven <meno> <identita> [--pripojenie con_...]
+  nexus-bot obnov --uroven <meno> <identita> [--pripojenie con_...] [--platnost 1800] [--verejny-klient]
+
+O tom, za ktoru uroven smie volajuci konat, rozhoduje jadro Nexusu (podla uid volajuceho). Obnova vyda NOVU adresu.
   nexus-bot texty --adresa <adresa pripojenia> --identita <identita_bota>
 """
 import argparse, json, os, re, socket, sys
@@ -61,8 +63,13 @@ def vypis_texty(adresa, identita):
 
 
 def prikaz_pripoj(a):
-    odp = volaj(a.socket, {"op": "pripoj", "uroven": a.uroven, "identita": a.identita, "platnost": a.platnost})
+    poz = {"op": "pripoj", "uroven": a.uroven, "identita": a.identita, "verejny_klient": a.verejny_klient}
+    if a.platnost is not None:
+        poz["platnost"] = a.platnost
+    odp = volaj(a.socket, poz)
     print(t("bot.pripoj.ok", identita=odp["identita"], uroven=odp["uroven"], adresa=odp["adresa"], plati_do=odp["plati_do"]))
+    if odp.get("client_id"):
+        print(t("bot.klient.ok", client_id=odp["client_id"]))
     if a.texty:
         print()
         vypis_texty(odp["adresa"], odp["identita"])
@@ -76,10 +83,11 @@ def prikaz_stav(a):
         v = p.get("posledne_volanie")
         posledne = "%s %s" % (v.get("ts"), v.get("nastroj")) if v else t("bot.stav.ziadne_volanie")
         stav = t("bot.stav." + p["stav"], plati_do=p.get("plati_do") or "-", spojene=p.get("spojene") or "-", klient=p.get("klient") or "-",
-                 odvolala=p.get("odvolala") or "-")
-        tok = p.get("tokeny") or {}
+                 odvolala=p.get("odvolal") or "-")
         print(t("bot.stav.riadok", identita=p["identita"], uroven=p["uroven"], stav=stav, pripojenie=p["pripojenie"],
-                at=tok.get("pristupove", 0), rt=tok.get("obnovovacie", 0), posledne=posledne))
+                generacia=p.get("generacia", "-"), posledne=posledne))
+        if p.get("nahradene_cim"):
+            print(t("bot.stav.nahradene", nahradene_cim=p["nahradene_cim"]))
     return 0
 
 
@@ -92,14 +100,17 @@ def hlavna(argv=None):
     x.add_argument("--identita", required=True, help=t("bot.pomoc.identita"))
     x.add_argument("--platnost", type=int, default=None, help=t("bot.pomoc.platnost"))
     x.add_argument("--texty", action="store_true", help=t("bot.pomoc.pripoj_texty"))
+    x.add_argument("--verejny-klient", action="store_true", help=t("bot.pomoc.verejny_klient"))
     x = sub.add_parser("stav", help=t("bot.pomoc.stav"))
     x.add_argument("--uroven", default="", help=t("bot.pomoc.uroven_filter"))
     for meno in ("odvolaj", "obnov"):
         x = sub.add_parser(meno, help=t("bot.pomoc." + meno))
         x.add_argument("--uroven", required=True, help=t("bot.pomoc.uroven"))
         x.add_argument("identita", help=t("bot.pomoc.identita"))
+        x.add_argument("--pripojenie", default="", help=t("bot.pomoc.pripojenie"))
         if meno == "obnov":
             x.add_argument("--platnost", type=int, default=None, help=t("bot.pomoc.platnost"))
+            x.add_argument("--verejny-klient", action="store_true", help=t("bot.pomoc.verejny_klient"))
     x = sub.add_parser("texty", help=t("bot.pomoc.texty"))
     x.add_argument("--adresa", required=True, help=t("bot.pomoc.adresa"))
     x.add_argument("--identita", required=True, help=t("bot.pomoc.identita"))
@@ -110,12 +121,21 @@ def hlavna(argv=None):
         if a.prikaz == "stav":
             return prikaz_stav(a)
         if a.prikaz == "odvolaj":
-            odp = volaj(a.socket, {"op": "odvolaj", "uroven": a.uroven, "identita": a.identita})
+            odp = volaj(a.socket, {"op": "odvolaj", "uroven": a.uroven, "identita": a.identita, "pripojenie": a.pripojenie})
             print(t("bot.odvolaj.ok", identita=a.identita, pripojeni=odp.get("pripojeni", 0), pocet=odp.get("zneplatnenych", 0)))
+            if odp.get("jadro") != "oznamene":
+                print(t("bot.odvolaj.jadro"), file=sys.stderr)
             return 0
         if a.prikaz == "obnov":
-            odp = volaj(a.socket, {"op": "obnov", "uroven": a.uroven, "identita": a.identita, "platnost": a.platnost})
+            poz = {"op": "obnov", "uroven": a.uroven, "identita": a.identita, "pripojenie": a.pripojenie, "verejny_klient": a.verejny_klient}
+            if a.platnost is not None:
+                poz["platnost"] = a.platnost
+            odp = volaj(a.socket, poz)
             print(t("bot.obnov.ok", identita=a.identita, pripojeni=odp.get("pripojeni", 0), platnost=odp.get("platnost_s", 0)))
+            for n in odp.get("nove") or []:
+                print(t("bot.obnov.riadok", adresa=n["adresa"], pripojenie=n["pripojenie"], nahrada_za=n["nahrada_za"], plati_do=n["plati_do"]))
+                if n.get("client_id"):
+                    print(t("bot.klient.ok", client_id=n["client_id"]))
             return 0
         if not ADRESA_RE.match(a.adresa):   # texty: adresu brana nepozna (v stave je len sha256 kodu), zadava ju volajuci
             raise Chyba(t("bot.chyba.zla-adresa"))

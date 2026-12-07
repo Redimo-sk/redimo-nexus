@@ -1,141 +1,166 @@
-# Tvar API mosta (čo brána od mosta čaká)
+# Tvar API mosta a jadra (čo brána od jadra Nexusu čaká) – v5
 
-Tvar je odvodený zo spôsobu, akým brána (`brana_boti.py`) odpovede číta. Most (`most.py`) ho dodržiava.
-Kto napája jadro Nexusu (`UloziskoNexus`), musí zachovať polia označené **číta brána**.
+Tvar je odvodený zo spôsobu, akým brána (`brana_boti.py`) odpovede číta. Most (`most.py`) je jeho vzor a skúšobná
+implementácia. Kto napája jadro Nexusu (`UloziskoNexus`), musí zachovať polia označené **číta brána** a všetky pravidlá
+z tohto dokumentu.
 
 ## Spoločné
 
-- Počúva len na `127.0.0.1`. Každá požiadavka nesie hlavičky:
-  - `X-Nexus-Most-Token` – token zo súboru mosta. Chýba alebo nesedí: `401`.
-  - `X-Nexus-Identity` – identita bota (`^[a-z0-9][a-z0-9-]{1,63}$`). Chýba alebo je zlá: `403`.
-  - `X-Nexus-Uroven` – manažérska úroveň, pod ktorou bot beží (`^[A-Za-z0-9][A-Za-z0-9+._-]{0,39}$`).
-    Chýba, je zlá alebo ju úložisko nepozná: `403`. Jedinou výnimkou je cesta `/api/levels/{id}`, ktorej stačí token mosta.
-- **Oprávnenie bota je oprávnenie jeho úrovne.** Bot vidí a píše len v projektoch svojej úrovne. Čítanie sa na ne ticho
-  obmedzí (inbox, vlákno, stav, úlohy). Výslovne vyžiadaný projekt mimo úrovne a každý zápis mimo nej (správa, potvrdenie,
-  úloha, akcia nad úlohou) most odmietne: `403`, kód `mimo_urovne`. Nadradená úroveň projekty podriadenej nededí.
-- Telo aj odpoveď sú JSON v UTF-8. Telo najviac 1 MiB.
-- Chyba: `{"ok": false, "code": "<kód dôvodu>", "error": "<text>"}` s kódom HTTP 400, 401, 403 alebo 404.
-  **Brána číta `code`.** Je to stabilný krátky kód (malé písmená, číslice, podčiarkovník; najviac 40 znakov).
-  Brána ho vráti botovi a zapíše do auditu, bez argumentov volania a bez obsahu správy. Ak `code` chýba alebo má iný tvar,
-  brána použije `http_<kód HTTP>`. Pole `error` je text pre človeka; nesmie obsahovať obsah správy a brána ho nikam neposiela.
-- Identita v ceste (`{id}` inboxu) a `agentId` v tele sa musia zhodovať s hlavičkou, inak `403`.
-- Id správy má tvar `msg_<uuid>`, id úlohy `task_<uuid>`. Brána podľa toho rozoznáva skrátené id (`msg_xxxxxxxx`)
-  a tieto id nemaskuje v audite. Časť id za znakom `#` brána odreže.
-- Časy sú ISO 8601 v UTC. Brána správy triedi podľa `createdAt` ako text.
+- Počúva len na `127.0.0.1`. Každá požiadavka nesie `X-Nexus-Most-Token` (token zo súboru mosta, 0600). Chýba alebo
+  nesedí: `401`, kód `zly_token`.
+- Požiadavky bota nesú navyše hlavičky, za ktoré ručí brána (z overeného tokenu a aktuálneho stavu pripojenia):
 
-## Čo musí vedieť jadro o úrovniach
+  | Hlavička | Obsah |
+  |---|---|
+  | `X-Nexus-Identity`, `X-Nexus-Identity-Id` | meno a stabilné id identity bota (`idt_<hex>`) |
+  | `X-Nexus-Uroven`, `X-Nexus-Uroven-Id` | meno a stabilné id úrovne (`lvl_<hex>`), pod ktorou bot beží |
+  | `X-Nexus-Pripojenie`, `X-Nexus-Generacia` | id pripojenia (`con_<hex>`) a jeho generácia |
+  | `X-Nexus-Operacia` | id operácie brány (na spárovanie auditov) |
+  | `Idempotency-Key` | len pri zápise, ak ho bot poslal |
 
-Úložisko (`Ulozisko.uroven(id)`) odpovedá na tri otázky. Nič viac brána ani most o úrovniach nepotrebujú.
+  Jadro overí: úroveň s týmto id existuje a má toto meno; identita s týmto id existuje, má toto meno a patrí tejto
+  úrovni; pripojenie nie je v registri odvolaní s generáciou väčšou alebo rovnou. Inak `403` (`zla_identita`,
+  `zle_pripojenie`, `neznama_uroven`, `pripojenie_odvolane`).
+- **Oprávnenie bota je oprávnenie jeho úrovne.** Bot vidí a píše len v projektoch svojej úrovne. Nadradená úroveň
+  projekty podriadenej nededí.
+- **Objekt mimo dosahu = `404`, kód `nenajdene`.** Platí pre správu a úlohu podľa id, vlákno, potvrdenie a odpoveď na
+  správu: či objekt neexistuje, patrí inej úrovni alebo identita nie je jeho účastníkom, navonok vyzerá rovnako. Skutočný
+  dôvod ide do poľa `audit_reason` (len do auditu brány, botovi nie). Zápis do projektu mimo úrovne je `403`
+  `mimo_urovne` (bot projekt sám pomenoval, nič sa tým neprezradí).
+- Telo aj odpoveď sú JSON v UTF-8. Telo najviac 1 MiB; väčšie `413` už počas čítania.
+- Chyba: `{"ok": false, "code": "<kód>", "audit_reason": "<dôvod, nepovinné>", "error": "<text>"}`.
+  **Brána číta `code` a `audit_reason`** (stabilné krátke kódy: malé písmená, číslice, podčiarkovník, najviac 40 znakov).
+  Iný tvar `code` brána nahradí `http_<kód HTTP>`. Pole `error` nesmie obsahovať obsah správy a brána ho nikam neposiela.
+- **Brána overí každú odpoveď:** stav 2xx, typ `application/json`, objekt a polia, ktoré číta, v správnom type.
+  Inak kód `neplatna_odpoved`. Odpoveď nad 8 MiB brána zahodí.
+- Identita v ceste (`{id}` inboxu) a `agentId` v tele sa musia zhodovať s hlavičkou: inbox inej identity `404`,
+  cudzie `agentId` `403` `chyba_odosielatela`.
+- Id správy má tvar `msg_<uuid>`, id úlohy `task_<uuid>`. Časy sú ISO 8601 v UTC.
 
-| Otázka | Kde sa použije |
-|---|---|
-| Existuje úroveň? | založenie, odvolanie a obnova pripojenia (`nexus-bot`); každá požiadavka bota |
-| Ktoré úrovne sú jej nadradené (celá reťaz)? | odvolať a obnoviť pripojenie smie úroveň, ktorá ho založila, alebo jej nadradená |
-| Ktoré projekty jej patria? | bot vidí a píše len v nich |
+## Autorita úrovní a identít
 
-### `GET /api/levels/{id}`
-Volá brána z riadiaceho socketu. Hlavička `X-Nexus-Most-Token`; identita ani úroveň sa neposielajú.
-Odpoveď: `{"ok": true, "level": {"id": "L1", "parent": "L0", "ancestors": ["L0"], "projects": ["…"]}}`.
-**Brána číta `level.id` a `level.ancestors`** (nadradené od najbližšej). Úroveň neexistuje: `404`, kód `neznama_uroven`.
-Keď most neodpovie, brána pripojenie nezaloží, neodvolá ani neobnoví.
+### `POST /api/levels/authorize`
+Volá brána z riadiaceho socketu (príkaz `nexus-bot`). Stačí `X-Nexus-Most-Token`. Telo:
 
-V `UloziskoSqlite` je to tabuľka `urovne` (`id`, `nadradena`, `projekty`); plní sa príkazom
-`python most.py uroven --id <id> [--nadradena <id>] [--projekty <p1,p2>]`, vypíše ju `python most.py urovne`.
+```json
+{"principal": {"uid": 1000, "gid": 1000, "pid": 4242},
+ "operation": "list | connect | revoke | renew",
+ "level": "<meno úrovne alebo prázdne pri list>", "identity": "<meno identity>",
+ "connection": {"id": "con_…", "generation": 1, "level_id": "lvl_…", "identity_id": "idt_…"},
+ "operation_id": "<id operácie brány>"}
+```
 
-Čo úložisko nerieši a jadro by malo: či smie byť dané meno bota identitou bota (brána stráži len to, že meno pripojila
-jedna úroveň; nevie, či rovnaké meno nenosí iný účastník v jadre).
+`principal` je overený subjekt volajúceho zo `SO_PEERCRED` (nie údaj, ktorý by si volajúci vybral). `connection` sa
+posiela len pri `revoke` a `renew`, pre každé pripojenie zvlášť.
+
+Odpoveď **povolené**: `{"allowed": true, "level": {"id", "name"}, "identity": {"id", "name"}, "visible_level_ids": [...]}`
+- `identity` pri `connect`, `revoke`, `renew`; pri `connect` jadro identitu založí (s vlastníckou úrovňou), ak ešte nie je;
+- `visible_level_ids` pri `list`: úrovne, ktorých pripojenia volajúci vidí; `level` môže byť `null`, keď `level` nebol daný.
+
+Odpoveď **zamietnuté**: `{"allowed": false, "code": "<kód>"}`. Kódy: `nepovolene-uid`, `neznama-uroven`,
+`nepovolena-uroven` (principal nesmie konať za úroveň), `cudzia-uroven` (pripojenie nezaložila táto úroveň ani jej
+podriadená), `identita-inej-urovne`, `neznama-identita`, `nezname-pripojenie`, `neznama-operacia`.
+
+**Fail-closed:** keď jadro neodpovie, odpovie inak ako `200 application/json` alebo v zlom tvare, brána nič nepovolí
+(kód `most-nedostupny`).
+
+Pravidlá vzoru (`UloziskoSqlite`): principal smie konať za úrovne z tabuľky `principaly` (uid → úroveň); `list` vidí
+úroveň a všetky podriadené; `revoke` a `renew` smie úroveň, ktorá pripojenie založila, alebo jej nadradená. Úrovne
+a principálov zapisuje `python most.py uroven --meno <L1> [--nadradena <L0>] [--projekty p1,p2] [--uid 1000,0]`,
+vypíše `python most.py urovne`.
+
+### `POST /api/connections/revoke`
+Telo: `{"connection": "con_…", "revoked_generation": <n>}`. Odpoveď `{"ok": true}`.
+Jadro si zapamätá najvyššiu odvolanú generáciu a odmietne každú požiadavku bota s touto alebo staršou generáciou
+pripojenia (`403 pripojenie_odvolane`). Brána volá po každom odvolaní; keď jadro neodpovie, brána volania pripojenia
+odmieta aj tak a `nexus-bot` vypíše upozornenie.
 
 ## Správa (objekt)
 
 | Pole | Typ | Číta brána | Poznámka |
 |---|---|---|---|
-| `id` | text | áno | `msg_<uuid>` |
+| `id` | text | áno | `msg_<uuid>` (overuje tvar) |
 | `agentId` | text | áno | odosielateľ; `hub_reply` mu posiela odpoveď |
 | `sessionId` | text alebo null | áno | značka bota `<identita>:<bot>` |
-| `projectId` | text alebo null | áno | |
-| `threadId` | text | áno | chýbajúce = `general` |
-| `type` | text | áno | napr. `update`, `reply`, `question` |
-| `subject` | text alebo null | áno | |
-| `text` | text | áno | celý text; na vstupe most prijme aj `body` |
-| `replyToMessageId` | text alebo null | áno | na vstupe most prijme aj `replyTo` |
-| `to` | zoznam textov | áno | brána pri `len_priame` žiada, aby v ňom bola identita |
+| `projectId` | text | áno | povinné |
+| `threadId` | text | áno | povinné; vlákno je dvojica (projekt, vlákno) |
+| `type`, `subject` | text alebo null | áno | |
+| `text` | text | áno | celý text |
+| `replyToMessageId` | text alebo null | áno | |
+| `to` | zoznam textov | áno | brána pri `len_priame` žiada identitu alebo `identita:*` |
 | `createdAt` | text | áno | |
 
 ## Cesty
 
-### `GET /api/agents/{id}/inbox?unread=true&limit=<n>&project=<p>`
-Nepotvrdené správy pre identitu, najstaršie prvé. `project` je nepovinný.
-Odpoveď: `{"messages": [<správa>, …], "nextCheckSeconds": 900}`.
-`nextCheckSeconds` brána vráti botovi ako `dalsia_kontrola_s` (platný rozsah 60 až 86400, inak 900).
-Vydaním správy most zapíše stav **prevzaté**.
-Brána volá inbox raz bez projektu a potom raz pre každý projekt z `/api/state`; výsledky spája podľa `id`.
+### `GET /api/agents/{id}/inbox?unread=true&limit=<1-100>&after=<kurzor>`
+Nepotvrdené správy pre identitu v projektoch úrovne, najstaršie prvé (podľa `createdAt`, potom `id`).
+Odpoveď: `{"messages": [...], "nextCursor": "<kurzor alebo null>", "nextCheckSeconds": 900}`.
+**Brána číta všetky tri.** Kurzor je nepriehľadný text (`[A-Za-z0-9_.:+-]{1,200}`); ďalšiu stranu bot vyžiada s `after`.
+Vydaním správy jadro zapíše stav **prevzaté**. Brána už nevolá inbox po projektoch.
+
+### `GET /api/messages/{id}`
+Správa podľa plného id alebo jednoznačného začiatku `msg_xxxxxxxx` medzi správami identity. Odpoveď `{"message": <správa>}`.
+Mimo dosahu alebo nejednoznačné: `404 nenajdene`.
 
 ### `GET /api/messages?thread=<v>&project=<p>&limit=<n>`
-Správy vlákna. Odpoveď: `{"messages": [<správa>, …]}`. Most ich vydá len účastníkovi vlákna.
+Správy vlákna (oba parametre povinné: `chyba_vlakno`, `chyba_projekt`). Odpoveď `{"messages": [...]}`. Vlákno vidí len
+jeho účastník (niečo v ňom poslal alebo dostal); inak `404 nenajdene`.
 
 ### `POST /api/messages`
-Telo: `agentId`, `to` (neprázdny zoznam), `text`; nepovinné `sessionId`, `projectId`, `threadId`, `type`, `subject`,
-`replyToMessageId`.
-Odpoveď: `{"ok": true, "messageId": "msg_…", "id": "msg_…"}`. **Brána číta `messageId`.**
-Ak je uvedené `replyToMessageId`, most zapíše k pôvodnej správe a jej príjemcovi (= odosielateľ odpovede) stav
-**odpovedané** s id odpovede.
+Telo: `agentId`, `to` (neprázdny zoznam), `text`, `projectId`, `threadId`; nepovinné `sessionId`, `type`, `subject`,
+`replyToMessageId`. Odpoveď: `{"ok": true, "messageId": "msg_…", "replayed": false}`. **Brána číta `messageId` a `replayed`.**
+- Bez `threadId`: `400 chyba_vlakno` (žiadne predvolené vlákno).
+- Odpoveď (`replyToMessageId`): pôvodná správa musí byť pre odosielateľa (inak `404 nenajdene`) a v tom istom projekte
+  a vlákne (inak `400 ine_vlakno`). Jadro zapíše k pôvodnej správe stav **odpovedané** s id odpovede.
+- Zápis do existujúceho vlákna bez odpovede smie len účastník vlákna (`403 cudzie_vlakno`).
+- `Idempotency-Key`: rovnaký kľúč a rovnaké telo vráti pôvodné id s `replayed: true`; rovnaký kľúč a iné telo `409
+  konflikt_idempotencie`. Kľúč platí pre identitu.
 
 ### `POST /api/messages/{id}/ack`
-Telo: `{"agentId": "<identita>"}`. Odpoveď: `{"ok": true}`. **Brána číta `ok`.**
-Správa neexistuje alebo nie je pre identitu: `404` (brána z neho robí zrozumiteľnú chybu pre bota).
-Opakované potvrdenie je povolené a čas prvého potvrdenia sa nemení. Zapíše stav **potvrdené**.
+Telo `{"agentId": "<identita>"}`. Odpoveď `{"ok": true}`. **Brána číta `ok`.** Mimo dosahu alebo nie pre identitu:
+`404 nenajdene`. Opakované potvrdenie je povolené; zapíše stav **potvrdené**.
 
 ### `GET /api/state`
 Odpoveď: `{"agents": [{"id", "status", "lastSeen", "role"}], "projects": [{"id", "name", "agents": [...]}]}`.
 Len projekty úrovne bota a ich členovia (a bot sám).
-Brána z `projects[].id` berie zoznam projektov pre inbox.
 
 ### `GET /api/tasks?limit=<n>&owner=<identita>&project=<p>`
-Odpoveď: `{"tasks": [<úloha>, …]}`.
-Úloha: `id`, `projectId`, `ownerAgentId`, `title`, `description`, `status`, `acceptedAt`, `updatedAt`, `createdAt`, `history`.
-**Brána číta** `id`, `projectId`, `status`, `ownerAgentId`, `title`, `acceptedAt`, `updatedAt`.
-Stavy, ktoré brána pozná: `done`, `cancelled` (vynechá ich pri `only_open`), `completed`, `rejected`,
-`submitted-for-review` a predpony `superseded`, `cancelled`, `canceled`, `archived` (neráta ich medzi neprevzaté).
+Odpoveď `{"tasks": [<úloha>, …]}` len z projektov úrovne. Úloha: `id`, `projectId`, `ownerAgentId`, `creatorAgentId`,
+`title`, `description`, `status`, `acceptedAt`, `updatedAt`, `createdAt`, `history`.
+
+### `GET /api/tasks/{id}`
+Odpoveď `{"task": <úloha>}`. Mimo projektov úrovne alebo neexistuje: `404 nenajdene`.
 
 ### `POST /api/tasks`
-Telo: `agentId`, `projectId`, `ownerAgentId`, `title`, `description`.
-Odpoveď: `{"ok": true, "taskId": "task_…"}`. Brána prijme aj `{"task": {"id"}}` alebo `{"id"}`.
+Telo: `agentId`, `projectId`, `ownerAgentId`, `title`, `description`. `Idempotency-Key` ako pri správe.
+Odpoveď `{"ok": true, "taskId": "task_…", "replayed": false}`.
 
 ### `PATCH /api/tasks/{id}`
-Telo: `{"agentId", "action", "note"}`. Odpoveď: `{"ok": true, "task": <úloha>}`. **Brána číta `task.status`.**
-Akcie a stavy v `UloziskoSqlite` (odhad, zdroj ich nepredpisuje): `accept` → `accepted` (zapíše `acceptedAt`),
-`start` → `in-progress`, `report` a `note` → stav sa nemení, `submit` → `submitted-for-review`, `return` → `returned`,
-`approve` → `done`, `cancel` → `cancelled`. Neznáma akcia: `400`. Akciu smie vykonať vlastník alebo zadávateľ, inak `403`.
+Telo `{"agentId", "action", "note"}`. Odpoveď `{"ok": true, "task": <úloha>}`. **Brána číta `task.status`.**
+Akcie v `UloziskoSqlite`: `accept` → `accepted`, `start` → `in-progress`, `report`, `note` (stav sa nemení), `submit` →
+`submitted-for-review`, `return` → `returned`, `approve` → `done`, `cancel` → `cancelled`. Neznáma akcia `400`;
+akciu smie vlastník alebo zadávateľ, inak `403 cudzia_uloha`.
 
-## Kódy dôvodu (`code`)
+## Kódy (`code`)
 
 | Kód | HTTP | Kedy |
 |---|---|---|
 | `zly_token` | 401 | chýba alebo nesedí `X-Nexus-Most-Token` |
-| `zla_identita` | 403 | chýba alebo je zlá `X-Nexus-Identity` |
-| `zla_uroven` | 403 | chýba alebo je zlá `X-Nexus-Uroven` |
-| `neznama_uroven` | 403 / 404 | úroveň z hlavičky neexistuje (403); `GET /api/levels/{id}` neznámej úrovne (404) |
-| `mimo_urovne` | 403 | projekt nepatrí úrovni bota: vyžiadané čítanie alebo akýkoľvek zápis mimo projektov úrovne |
-| `cudzi_inbox` | 403 | inbox inej identity |
+| `zla_identita`, `zle_pripojenie`, `neznama_uroven` | 403 | hlavičky bota nesedia s autoritou jadra |
+| `pripojenie_odvolane` | 403 | generácia pripojenia je odvolaná |
+| `nenajdene` | 404 | objekt mimo dosahu (dôvod v `audit_reason`: `neexistuje`, `mimo_urovne`, `nie_je_ucastnik`, `nie_je_prijemca`, `nejednoznacne`, `zly_tvar`, `cudzi_inbox`, `odpoved_na_cudziu_spravu`) |
+| `mimo_urovne` | 403 | zápis do projektu mimo úrovne |
 | `chyba_odosielatela` | 403 | `agentId` v tele nesedí s identitou |
-| `zle_telo` | 400 | telo nie je objekt JSON alebo je priveľké |
-| `prazdny_text` | 400 | správa bez textu |
-| `chyba_adresat` | 400 | chýba `to` |
-| `neznamy_projekt` | 400 | správa alebo úloha do projektu úrovne, ktorý ešte neexistuje |
-| `neznamy_adresat` | 400 | adresát správy alebo vlastník úlohy neexistuje |
-| `neznama_sprava` | 400 / 404 | odpoveď na správu, ktorá nie je pre odosielateľa (400); potvrdenie takej správy (404) |
-| `cudzie_vlakno` | 403 | zápis do existujúceho vlákna, ktorého odosielateľ nie je účastníkom |
-| `chyba_vlakno` | 400 | čítanie vlákna bez parametra `thread` |
-| `chyba_nazov` | 400 | úloha bez názvu |
-| `neznama_uloha` | 404 | úloha neexistuje |
+| `cudzie_vlakno` | 403 | zápis do vlákna, ktorého odosielateľ nie je účastníkom |
 | `cudzia_uloha` | 403 | akciu robí niekto iný ako vlastník alebo zadávateľ |
-| `neznama_akcia` | 400 | neznáma akcia nad úlohou |
+| `zle_telo`, `prazdny_text`, `chyba_adresat`, `chyba_nazov` | 400 | zlé telo |
+| `chyba_vlakno`, `chyba_projekt`, `ine_vlakno` | 400 | vlákno chýba alebo nesedí s pôvodnou správou |
+| `neznamy_projekt`, `neznamy_adresat` | 400 | projekt úrovne ešte neexistuje; adresát alebo vlastník úlohy neexistuje |
+| `neznama_akcia`, `zly_kurzor`, `zly_kluc_idempotencie` | 400 | |
+| `konflikt_idempotencie` | 409 | kľúč už bol použitý pre inú požiadavku |
+| `privelke_telo` | 413 | telo nad 1 MiB |
 
-Poradie kontrol pri zápise: najprv úroveň (`mimo_urovne`), až potom existencia projektu. Bot sa tak nedozvie,
-či projekt mimo jeho úrovne existuje.
-V `UloziskoSqlite` je projekt známy, keď v ňom už je správa alebo úloha; zakladá ho vlastník prvou správou
-(`most.py vloz`). Adresát je známy, keď už niečo poslal alebo sa hlásil mostu.
-Úložisko odmietnutie hlási výnimkou `Odmietnute(kod, text, http)`.
+Poradie kontrol pri zápise: idempotencia, úroveň (`mimo_urovne`), existencia projektu, adresáti, väzba odpovede.
 
 ## Tri stavy správy (len `UloziskoSqlite`)
 
@@ -144,5 +169,5 @@ Zobrazí ich `python most.py stav-spravy <id>`.
 
 ## Čo nie je overené
 
-Tvar skutočného API, z ktorého brána pochádza, je odvodený len z kódu brány. Polia, ktoré brána nečíta
-(napr. presné názvy stavov úloh), sú odhad.
+Tvar je vzor pre jadro; skutočné jadro Nexusu ho zatiaľ neimplementuje (`UloziskoNexus` je kostra). Názvy stavov
+úloh sú odhad.

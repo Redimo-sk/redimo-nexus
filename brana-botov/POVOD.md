@@ -108,6 +108,43 @@ Pridané:
 
 Zachované z medzistavu koordinátora: `args_audit` (audit bez textu správ) a skúška g3.
 
+## Piata verzia 8. 12. 2026: oprava 15 nálezov R7 (1. kolo)
+
+Tento oddiel nahrádza v štvrtej verzii: súborový stav `oauth.json`, súbor `audit.jsonl` (`NEXUS_BRANA_LOG`), spoločnú
+poistku `NEXUS_BRANA_ZLE_SPOLU`, `GET /api/levels/{id}`, obnovu pôvodnej adresy a predvolené vlákno `general`.
+
+Nové súbory: `ulozisko_brany.py` (transakčné úložisko brány). Všetky súbory balíka napísal Claude (Opus 5.5) pre tento
+balík; nič cudzie sa nepreberalo.
+
+Zmenené a pridané:
+
+- **Úložisko:** SQLite (WAL, `synchronous=FULL`, `BEGIN IMMEDIATE`) s tabuľkami pripojení, klientov, kódov, tokenov
+  (len sha256), použitých obnovovacích tokenov, botov, dispečera, odoslaných a auditu. Audit sa zapisuje v tej istej
+  transakcii ako zmena. Odmietnutie s vedľajším účinkom (`Odmietnutie`) zmenu aj audit potvrdí a chybu knižnice vyhodí až
+  po transakcii. Súbor 0600, adresár 0700.
+- **Autorita jadra:** pripojiť, odvolať, obnoviť aj vypísať pripojenia povolí len jadro (`POST /api/levels/authorize`)
+  podľa principála zo `SO_PEERCRED`. Pri chybe alebo nedostupnosti jadra brána nič nepovolí.
+- **Stabilné id:** úrovne `lvl_…`, identity `idt_…`, pripojenia `con_…`; brána ich posiela mostu v hlavičkách a most ich
+  overuje.
+- **Odvolanie:** register odvolaní v jadre (`POST /api/connections/revoke`); jadro odmietne generáciu pripojenia
+  menšiu alebo rovnú odvolanej.
+- **Obnova** vydá novú adresu a novú generáciu (`nahrada_za`); stará adresa ani tokeny už neplatia.
+- **OAuth:** kód sa spotrebuje až pri výmene; registrácia nad strop sa odmietne (nikto nevypadne); rotácia obnovovacieho
+  tokenu s odhalením opakovaného použitia (zneplatní celú sériu); kontrola `resource` pri `authorize` aj pri `/token`
+  (voliteľne povinná: `NEXUS_BRANA_RESOURCE_POVINNY`); verejný klient (`--verejny-klient`).
+- **Väzba odpovede:** odpoveď a správa s `reply_to` dedí projekt a vlákno pôvodnej správy; nesúlad je chyba. Vlákno je
+  povinné.
+- **Objekty mimo dosahu** vracajú `404 nenajdene`; skutočný dôvod ide len do auditu (`audit_reason`).
+- **Most:** idempotencia zápisov (`Idempotency-Key`, `409 konflikt_idempotencie`), stránkovanie inboxu (`after`,
+  `nextCursor`), `GET /api/messages/{id}`, `GET /api/tasks/{id}`, telo nad limit `413` už počas čítania.
+- **Stráž:** povolené `Host` a `Origin`, presné cesty (bez `%`, `//` a koncovej lomky), limity podľa pripojenia a adresy
+  aj podľa identity, poistka jedného pripojenia (`NEXUS_BRANA_ZLE_PRIPOJENIE`), adresa klienta z hlavičky len od
+  dôveryhodnej proxy (`NEXUS_BRANA_PROXY`), bezpečnostné hlavičky (`no-store`, `no-referrer`, `nosniff`), `WWW-Authenticate`
+  skladaný z overených polí, záznam prístupov `uvicorn` vypnutý.
+- **Overenie odpovedí mosta:** stav 2xx, JSON, objekt a typy čítaných polí; inak `neplatna_odpoved`.
+- `nexus-bot`: `--pripojenie`, `--verejny-klient`; stav ukazuje generáciu a nahradené pripojenia.
+- Skúška `testy/skuska_e2e.py`: 73 bodov vrátane [R1]–[R15], na .230 7. 12. 2026 20:41Z OK 73, ZLE 0.
+
 ## Cudzie závislosti a ich licencie
 
 Podľa metadát balíkov v prostredí (venv) po `pip install -r requirements.txt`, 7. 12. 2026. Len výpis, bez posúdenia.

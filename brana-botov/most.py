@@ -1,25 +1,27 @@
 # -*- coding: utf-8 -*-
 """
-most - most REDIMO Nexus pre branu cloudovych botov.
+most - most REDIMO Nexus pre branu cloudovych botov (v5).
 
-Mala HTTP sluzba (len 127.0.0.1), ktora navonok hovori presne tym tvarom API, ktory brana (brana_boti.py) vola:
-spravy (inbox, vlakno, odoslanie, potvrdenie), stav (ucastnici, projekty) a ulohy. Tvar je opisany v TVAR-API.md.
-Kazda poziadavka musi niest hlavicku X-Nexus-Most-Token (nahodny token, ktory most vygeneruje pri starte do suboru 0600)
-X-Nexus-Identity (identita bota, za ktoru brana ruci) a X-Nexus-Uroven (manazerska uroven, pod ktorou bot bezi).
-Opravnenie bota je opravnenie jeho urovne: vidi a pise len v projektoch svojej urovne, inak dostane kod mimo_urovne.
+Mala HTTP sluzba (len 127.0.0.1), ktora navonok hovori presne tym tvarom API, ktory brana (brana_boti.py) vola. Tvar je
+opisany v TVAR-API.md. Je to vzor rozhrania jadra a skusobny most: autorita urovni a identit (POST /api/levels/authorize),
+register odvolanych pripojeni (POST /api/connections/revoke), spravy (inbox so strankovanim, sprava podla id, vlakno,
+odoslanie s idempotenciou, potvrdenie), stav a ulohy.
 
-Ulozisko je vymenitelne rozhranie (trieda Ulozisko):
-- UloziskoSqlite - plne funkcne, na skusky a ako vzor;
-- UloziskoNexus  - kostra, napoji sa na rozhranie jadra Nexusu.
+Kazda poziadavka nesie X-Nexus-Most-Token (nahodny token, ktory most zapise pri starte do suboru 0600). Poziadavky bota
+nesu navyse identitu a uroven (meno aj stabilne id), id a generaciu pripojenia. Most overi, ze identita patri urovni,
+ze pripojenie nie je odvolane (generacia vacsia ako odvolana) a obmedzi citanie aj zapis na projekty urovne. Objekt,
+ktory identita nesmie vidiet, vracia 404 s kodom nenajdene; skutocny dovod ide len do pola audit_reason (audit brany).
 
-Pomocne prikazy (pracuju priamo so suborom sqlite z NEXUS_MOST_SQLITE):
-  python most.py vloz --od <kto> --pre <identita> --projekt <p> --vlakno <v> --text <t>   -> vypise id spravy
-  python most.py stav-spravy <id>                                                         -> tri stavy a text odpovede
-  python most.py uroven --id <id> [--nadradena <id>] [--projekty <p1,p2>]                 -> zapise uroven do tabulky urovni
-  python most.py urovne                                                                   -> vypise tabulku urovni
-  python most.py                                                                          -> spusti sluzbu
+Ulozisko je vymenitelne rozhranie (trieda Ulozisko): UloziskoSqlite (plne funkcne, skusky a vzor), UloziskoNexus (kostra).
+
+Pomocne prikazy (subor sqlite z NEXUS_MOST_SQLITE):
+  python most.py uroven --meno <L0> [--nadradena <meno>] [--projekty p1,p2] [--uid 1000,0]  -> zapise uroven, vypise jej id
+  python most.py urovne                                                                    -> tabulka urovni a identit
+  python most.py vloz --od <kto> --pre <identita> --projekt <p> --vlakno <v> --text <t>    -> vypise id spravy
+  python most.py stav-spravy <id>                                                          -> tri stavy a text odpovede
+  python most.py                                                                           -> spusti sluzbu
 """
-import argparse, hmac, json, os, re, secrets, sqlite3, sys, threading, uuid
+import argparse, base64, hashlib, hmac, json, os, re, secrets, sqlite3, sys, threading, uuid
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -31,6 +33,12 @@ ULOZISKO = os.environ.get("NEXUS_MOST_ULOZISKO", "sqlite")
 MAX_TELO = 1024 * 1024
 IDENTITA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 UROVEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,39}$")
+STABILNE_ID_RE = re.compile(r"^(?:lvl|idt)_[0-9a-f]{16}$")
+PRIPOJENIE_RE = re.compile(r"^con_[0-9a-f]{16}$")
+IDEM_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,80}$")
+MSG_RE = re.compile(r"^msg_[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$")
+TASK_RE = re.compile(r"^task_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+OPERACIE = ("list", "connect", "revoke", "renew")
 # akcia nad ulohou -> novy stav (None = stav sa nemeni, len zaznam v historii)
 AKCIE = {"accept": "accepted", "start": "in-progress", "report": None, "note": None, "submit": "submitted-for-review",
          "return": "returned", "approve": "done", "cancel": "cancelled"}
@@ -40,75 +48,75 @@ def teraz():
     return datetime.now(timezone.utc).isoformat()
 
 
-class Odmietnute(Exception):
-    """Ulozisko odmietlo zapis. kod je STABILNY kratky kod dovodu (pole "code" v odpovedi, TVAR-API.md); brana ho vrati
-    botovi a zapise do auditu. text je len pre cloveka a nesmie obsahovat obsah spravy."""
+def sha(t):
+    return hashlib.sha256(t.encode("utf-8")).hexdigest()
 
-    def __init__(self, kod, text, http=400):
+
+class Odmietnute(Exception):
+    """Ulozisko odmietlo poziadavku. kod = STABILNY kod (pole "code"); dovod = interny dovod len pre audit brany
+    (pole "audit_reason"); text je len pre cloveka a nesmie obsahovat obsah spravy."""
+
+    def __init__(self, kod, text, http=400, dovod=""):
         super().__init__(text)
-        self.kod, self.text, self.http = kod, text, http
+        self.kod, self.text, self.http, self.dovod = kod, text, http, dovod
+
+
+def nenajdene(dovod):
+    """Objekt mimo dosahu identity: navonok vzdy rovnako (404 nenajdene), dovod len do auditu."""
+    return Odmietnute("nenajdene", "nenajdene", 404, dovod)
 
 
 class Ulozisko:
-    """Rozhranie uloziska mosta. Spravy a ulohy su slovniky v tvare z TVAR-API.md (kluce agentId, projectId, threadId, ...).
+    """Rozhranie uloziska mosta (pre jadro Nexusu). Spravy a ulohy su slovniky v tvare z TVAR-API.md.
 
-    Parameter projekty = mnozina projektov urovne, pod ktorou bot bezi. None = bez obmedzenia (prikazy vlastnika).
-    Citanie sa na tieto projekty obmedzi; vyslovne vyziadany projekt mimo nich a kazdy zapis mimo nich = Odmietnute("mimo_urovne")."""
+    Parameter ja = overeny kontext poziadavky bota: {"identita", "identita_id", "uroven_id", "projekty"} (projekty urovne).
+    Citanie sa obmedzi na projekty urovne; objekt mimo nich alebo mimo ucasti identity = nenajdene (404)."""
 
-    def uroven(self, id_urovne):
-        """Manazerska uroven: {"id", "parent", "ancestors": [nadradene od najblizsej], "projects": [...]}; None = neexistuje.
-        Toto musi vediet jadro: ci uroven existuje, ktora je jej nadradena a ktore projekty jej patria."""
+    def autorizuj(self, principal, operacia, uroven, identita, pripojenie):
+        """Autorita urovni: smie overeny principal (uid) konat za uroven? Vrati odpoved v tvare TVAR-API.md."""
         raise NotImplementedError
 
-    def neprecitane(self, identita, projekt=None, limit=500, projekty=None):
-        """Nepotvrdene spravy pre identitu (najstarsie prve); vydanim sa pri kazdej zapise stav 'prevzate'."""
+    def odvolaj_pripojenie(self, pripojenie, generacia):
         raise NotImplementedError
 
-    def vlakno(self, identita, vlakno, projekt=None, limit=30, projekty=None):
-        """Spravy jedneho vlakna, ktore identita smie vidiet."""
+    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia):
+        """Overi hlavicky bota; vrati kontext ja alebo vyhodi Odmietnute."""
         raise NotImplementedError
 
-    def zapis_spravu(self, sprava, overuj=True, projekty=None):
-        """Ulozi spravu a vrati jej id; ak ma replyToMessageId, zapise k povodnej sprave stav 'odpovedane' s id odpovede.
-        overuj=True (zapis bota): pri odmietnuti vyhodi Odmietnute s kodom mimo_urovne, neznamy_projekt, neznamy_adresat,
-        neznama_sprava (odpoved na spravu, ktora nie je pre odosielatela) alebo cudzie_vlakno.
-        overuj=False = zapis vlastnika (zaklada projekt)."""
+    def neprecitane(self, ja, limit=20, po=None, vsetky=False):
         raise NotImplementedError
 
-    def potvrd(self, id_spravy, identita, projekty=None):
-        """Zapise stav 'potvrdene' (ack). Vrati False, ak sprava neexistuje alebo nie je pre identitu."""
+    def sprava(self, ja, id_alebo_predpona):
         raise NotImplementedError
 
-    def stav(self, projekty=None, identita=None):
-        """Ucastnici a projekty: {"agents": [...], "projects": [...]} - pri obmedzeni len projekty urovne a ich clenovia."""
+    def vlakno(self, ja, projekt, vlakno, limit=30):
         raise NotImplementedError
 
-    def ulohy(self, vlastnik=None, projekt=None, limit=500, projekty=None):
+    def zapis_spravu(self, ja, sprava, idem=None):
         raise NotImplementedError
 
-    def zapis_ulohu(self, uloha, projekty=None):
-        """Ulozi ulohu a vrati jej id. Pri odmietnuti vyhodi Odmietnute (mimo_urovne, neznamy_projekt,
-        neznamy_adresat = neznamy vlastnik ulohy)."""
+    def potvrd(self, ja, id_spravy):
         raise NotImplementedError
 
-    def zmen_ulohu(self, id_ulohy, identita, akcia, poznamka, projekty=None):
-        """Vykona akciu nad ulohou. Vrati ulohu; None = neexistuje; PermissionError = identita nie je vlastnik ani zadavatel;
-        ValueError = neznama akcia; Odmietnute("mimo_urovne") = uloha je v projekte mimo urovne."""
+    def stav(self, ja):
+        raise NotImplementedError
+
+    def ulohy(self, ja, vlastnik=None, projekt=None, limit=500):
+        raise NotImplementedError
+
+    def uloha(self, ja, id_ulohy):
+        raise NotImplementedError
+
+    def zapis_ulohu(self, ja, uloha, idem=None):
+        raise NotImplementedError
+
+    def zmen_ulohu(self, ja, id_ulohy, akcia, poznamka):
         raise NotImplementedError
 
 
 class UloziskoNexus(Ulozisko):
-    """Kostra: napoji sa na rozhranie jadra Nexusu (doplni sa neskor).
-
-    Kto ju bude doplnat, musi zachovat to, co brana od mosta caka (TVAR-API.md):
-    - neprecitane() vracia len spravy adresovane identite, ktore este nepotvrdila, a zapisuje stav 'prevzate';
-    - zapis_spravu() pri odpovedi (replyToMessageId) viaze odpoved na povodnu spravu a jej prijemcu;
-    - potvrd() je idempotentne a nikdy nepotvrdi spravu inej identity;
-    - odmietnuty zapis = vynimka Odmietnute so stabilnym kodom dovodu (zoznam kodov v TVAR-API.md), nikdy len holych 400;
-    - uroven() vracia z jadra: ci uroven existuje, jej nadradene urovne a jej projekty; kazde citanie aj zapis bota sa
-      obmedzi na projekty jeho urovne (parameter projekty), inak Odmietnute("mimo_urovne");
-    - id sprav maju tvar msg_<uuid>, id uloh task_<uuid> (brana podla toho rozoznava skratene id a nemaskuje ich v audite).
-    """
+    """Kostra: napoji sa na rozhranie jadra Nexusu. Musi zachovat vsetko, co je v TVAR-API.md (autorita urovni a identit,
+    odvolania podla generacie, vazba na projekt a vlakno, 404 nenajdene pre objekty mimo dosahu, idempotencia, strankovanie)."""
 
     def __init__(self, *a, **kw):
         raise NotImplementedError("UloziskoNexus sa napoji na rozhranie jadra Nexusu - zatial pouzi NEXUS_MOST_ULOZISKO=sqlite.")
@@ -119,24 +127,29 @@ class UloziskoSqlite(Ulozisko):
     prevzate (most spravu vydal v inboxe), odpovedane (prisla odpoved s replyTo; uklada sa id odpovede), potvrdene (ack)."""
 
     SCHEMA = """
-    CREATE TABLE IF NOT EXISTS spravy (id TEXT PRIMARY KEY, agentId TEXT NOT NULL, sessionId TEXT, projectId TEXT, threadId TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS spravy (id TEXT PRIMARY KEY, agentId TEXT NOT NULL, sessionId TEXT, projectId TEXT NOT NULL, threadId TEXT NOT NULL,
         type TEXT, subject TEXT, text TEXT NOT NULL, replyToMessageId TEXT, prijemcovia TEXT NOT NULL, createdAt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS dorucenia (sprava_id TEXT NOT NULL, prijemca TEXT NOT NULL, prevzate TEXT, odpovedane TEXT, odpoved_id TEXT,
         potvrdene TEXT, PRIMARY KEY (sprava_id, prijemca));
     CREATE TABLE IF NOT EXISTS ulohy (id TEXT PRIMARY KEY, projectId TEXT, ownerAgentId TEXT, creatorAgentId TEXT, title TEXT NOT NULL,
         description TEXT, status TEXT NOT NULL, acceptedAt TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, history TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ucastnici (id TEXT PRIMARY KEY, lastSeen TEXT NOT NULL, role TEXT);
-    CREATE TABLE IF NOT EXISTS urovne (id TEXT PRIMARY KEY, nadradena TEXT, projekty TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS urovne (id TEXT PRIMARY KEY, meno TEXT NOT NULL UNIQUE, nadradena TEXT, projekty TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS principaly (uid INTEGER NOT NULL, uroven_id TEXT NOT NULL, PRIMARY KEY (uid, uroven_id));
+    CREATE TABLE IF NOT EXISTS identity (id TEXT PRIMARY KEY, meno TEXT NOT NULL UNIQUE, uroven_id TEXT NOT NULL, zalozene TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS odvolania (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, ts TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS idempotencia (identita_id TEXT NOT NULL, kluc TEXT NOT NULL, druh TEXT NOT NULL, telo_hash TEXT NOT NULL,
+        vysledok TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (identita_id, kluc));
     CREATE INDEX IF NOT EXISTS dorucenia_prijemca ON dorucenia (prijemca, potvrdene);
-    CREATE INDEX IF NOT EXISTS spravy_vlakno ON spravy (threadId, createdAt);
+    CREATE INDEX IF NOT EXISTS spravy_vlakno ON spravy (projectId, threadId, createdAt);
     """
 
     def __init__(self, cesta):
         self.cesta = cesta
-        self.zamok = threading.Lock()
+        self.zamok = threading.RLock()
         d = os.path.dirname(cesta)
         if d:
-            os.makedirs(d, exist_ok=True)
+            os.makedirs(d, mode=0o700, exist_ok=True)
         with closing(self._db()) as db, db:
             db.executescript(self.SCHEMA)
 
@@ -144,6 +157,7 @@ class UloziskoSqlite(Ulozisko):
         db = sqlite3.connect(self.cesta, timeout=15)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
         return db
 
     @staticmethod
@@ -158,67 +172,202 @@ class UloziskoSqlite(Ulozisko):
                 "title": r["title"], "description": r["description"], "status": r["status"], "acceptedAt": r["acceptedAt"],
                 "createdAt": r["createdAt"], "updatedAt": r["updatedAt"], "history": json.loads(r["history"])}
 
-    def uroven(self, id_urovne):
-        with self.zamok, closing(self._db()) as db:
-            r = db.execute("SELECT * FROM urovne WHERE id = ?", (id_urovne,)).fetchone()
-            if not r:
-                return None
-            nadradene, x = [], r["nadradena"]
-            while x and x not in nadradene and x != id_urovne and len(nadradene) < 50:   # retaz nadradenych (bez cyklu)
-                nadradene.append(x)
-                n = db.execute("SELECT nadradena FROM urovne WHERE id = ?", (x,)).fetchone()
-                x = n["nadradena"] if n else None
-            return {"id": r["id"], "parent": r["nadradena"], "ancestors": nadradene, "projects": json.loads(r["projekty"])}
-
-    def zapis_uroven(self, id_urovne, nadradena, projekty):
+    # ---------- urovne, identity, principaly ----------
+    def zapis_uroven(self, meno, nadradena_meno, projekty, uid=()):
         with self.zamok, closing(self._db()) as db, db:
-            db.execute("INSERT INTO urovne (id, nadradena, projekty) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+            nad = None
+            if nadradena_meno:
+                x = db.execute("SELECT id FROM urovne WHERE meno = ?", (nadradena_meno,)).fetchone()
+                if not x:
+                    raise ValueError("nadradena uroven neexistuje")
+                nad = x["id"]
+            r = db.execute("SELECT id FROM urovne WHERE meno = ?", (meno,)).fetchone()
+            uid_ = r["id"] if r else "lvl_" + secrets.token_hex(8)
+            if nad == uid_:
+                raise ValueError("uroven nemoze byt sama sebe nadradena")
+            db.execute("INSERT INTO urovne (id, meno, nadradena, projekty) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                        "nadradena = excluded.nadradena, projekty = excluded.projekty",
-                       (id_urovne, nadradena or None, json.dumps(sorted(set(projekty)), ensure_ascii=False)))
+                       (uid_, meno, nad, json.dumps(sorted(set(projekty)), ensure_ascii=False)))
+            for u in uid:
+                db.execute("INSERT OR IGNORE INTO principaly (uid, uroven_id) VALUES (?, ?)", (int(u), uid_))
+            return uid_
 
     def urovne(self):
         with self.zamok, closing(self._db()) as db:
-            return [{"id": r["id"], "parent": r["nadradena"], "projects": json.loads(r["projekty"])}
-                    for r in db.execute("SELECT * FROM urovne ORDER BY id")]
+            return {"urovne": [{"id": r["id"], "meno": r["meno"], "nadradena": r["nadradena"], "projekty": json.loads(r["projekty"]),
+                                "uid": [x["uid"] for x in db.execute("SELECT uid FROM principaly WHERE uroven_id = ? ORDER BY uid", (r["id"],))]}
+                               for r in db.execute("SELECT * FROM urovne ORDER BY meno")],
+                    "identity": [dict(r) for r in db.execute("SELECT * FROM identity ORDER BY meno")]}
 
     @staticmethod
-    def _len_projekty(projekty, stlpec, vyziadany=None):
-        """Obmedzenie citania na projekty urovne -> (cast SQL, parametre). Vyslovne vyziadany projekt mimo urovne = odmietnutie."""
-        if projekty is None:
-            return "", []
-        if vyziadany and vyziadany not in projekty:
-            raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
-        if not projekty:
-            return " AND 0", []
-        return " AND %s IN (%s)" % (stlpec, ", ".join("?" * len(projekty))), sorted(projekty)
+    def _predkovia(db, uroven_id):
+        """Retaz nadradenych urovni od najblizsej (bez cyklu)."""
+        vys, x = [], db.execute("SELECT nadradena FROM urovne WHERE id = ?", (uroven_id,)).fetchone()
+        x = x["nadradena"] if x else None
+        while x and x not in vys and x != uroven_id and len(vys) < 50:
+            vys.append(x)
+            n = db.execute("SELECT nadradena FROM urovne WHERE id = ?", (x,)).fetchone()
+            x = n["nadradena"] if n else None
+        return vys
 
-    def videny(self, identita, rola=None):
-        with self.zamok, closing(self._db()) as db, db:
-            db.execute("INSERT INTO ucastnici (id, lastSeen, role) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen, "
-                       "role = COALESCE(excluded.role, ucastnici.role)", (identita, teraz(), rola))
+    def _podriadene(self, db, uroven_id):
+        """Uroven sama a vsetky jej podriadene."""
+        vys = [uroven_id]
+        for r in db.execute("SELECT id FROM urovne"):
+            if r["id"] != uroven_id and uroven_id in self._predkovia(db, r["id"]):
+                vys.append(r["id"])
+        return vys
 
-    def neprecitane(self, identita, projekt=None, limit=500, vsetky=False, projekty=None):
-        len_sql, len_par = self._len_projekty(projekty, "s.projectId", projekt)
-        q = ("SELECT s.* FROM spravy s JOIN dorucenia d ON d.sprava_id = s.id WHERE d.prijemca = ?"
-             + ("" if vsetky else " AND d.potvrdene IS NULL") + (" AND s.projectId = ?" if projekt else "") + len_sql
-             + " ORDER BY s.createdAt LIMIT ?")
-        par = [identita] + ([projekt] if projekt else []) + len_par + [max(1, min(500, int(limit)))]
+    def autorizuj(self, principal, operacia, uroven, identita, pripojenie):
+        """Pravidla vzoru: principal (uid zo SO_PEERCRED) smie konat len za urovne, ktore ma v tabulke principaly.
+        list -> vidi pripojenia svojej urovne a jej podriadenych; connect -> identita je nova (zalozi sa s vlastnickou
+        urovnou) alebo uz patri tejto urovni; revoke/renew -> pripojenie zalozila tato uroven alebo jej podriadena a
+        identita pripojenia sedi."""
+        def nie(kod):
+            return {"allowed": False, "code": kod}
+        if not isinstance(principal, dict) or isinstance(principal.get("uid"), bool) or not isinstance(principal.get("uid"), int):
+            return nie("nepovolene-uid")
+        if operacia not in OPERACIE:
+            return nie("neznama-operacia")
         with self.zamok, closing(self._db()) as db, db:
-            ms = [self._sprava(r) for r in db.execute(q, par)]
+            moje = {r["uroven_id"] for r in db.execute("SELECT uroven_id FROM principaly WHERE uid = ?", (principal["uid"],))}
+            if not moje:
+                return nie("nepovolene-uid")
+            if operacia == "list" and not uroven:
+                vidno = sorted({x for u in moje for x in self._podriadene(db, u)})
+                return {"allowed": True, "level": None, "visible_level_ids": vidno}
+            u = db.execute("SELECT * FROM urovne WHERE meno = ?", (uroven or "",)).fetchone()
+            if not u:
+                return nie("neznama-uroven")
+            if u["id"] not in moje:
+                return nie("nepovolena-uroven")
+            lvl = {"id": u["id"], "name": u["meno"]}
+            if operacia == "list":
+                return {"allowed": True, "level": lvl, "visible_level_ids": self._podriadene(db, u["id"])}
+            if not IDENTITA_RE.match(identita or ""):
+                return nie("neznama-identita")
+            i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
+            if operacia == "connect":
+                if i and i["uroven_id"] != u["id"]:
+                    return nie("identita-inej-urovne")
+                if not i:
+                    db.execute("INSERT INTO identity (id, meno, uroven_id, zalozene) VALUES (?, ?, ?, ?)",
+                               ("idt_" + secrets.token_hex(8), identita, u["id"], teraz()))
+                    i = db.execute("SELECT * FROM identity WHERE meno = ?", (identita,)).fetchone()
+                return {"allowed": True, "level": lvl, "identity": {"id": i["id"], "name": i["meno"]}}
+            c = pripojenie if isinstance(pripojenie, dict) else {}
+            if not i or c.get("identity_id") != i["id"] or not PRIPOJENIE_RE.match(str(c.get("id") or "")):
+                return nie("nezname-pripojenie")
+            if c.get("level_id") not in self._podriadene(db, u["id"]):
+                return nie("cudzia-uroven")
+            return {"allowed": True, "level": lvl, "identity": {"id": i["id"], "name": i["meno"]}}
+
+    def odvolaj_pripojenie(self, pripojenie, generacia):
+        with self.zamok, closing(self._db()) as db, db:
+            db.execute("INSERT INTO odvolania (pripojenie, generacia, ts) VALUES (?, ?, ?) ON CONFLICT(pripojenie) DO UPDATE SET "
+                       "generacia = MAX(odvolania.generacia, excluded.generacia), ts = excluded.ts", (pripojenie, generacia, teraz()))
+
+    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia):
+        def zle(kod):
+            return Odmietnute(kod, "poziadavka bota nesedi s autoritou jadra", 403)
+        if not IDENTITA_RE.match(identita) or not STABILNE_ID_RE.match(identita_id) or not UROVEN_RE.match(uroven) \
+                or not STABILNE_ID_RE.match(uroven_id):
+            raise zle("zla_identita")
+        if not PRIPOJENIE_RE.match(pripojenie) or not re.fullmatch(r"[0-9]{1,9}", generacia):
+            raise zle("zle_pripojenie")
+        with self.zamok, closing(self._db()) as db, db:
+            u = db.execute("SELECT * FROM urovne WHERE id = ?", (uroven_id,)).fetchone()
+            if not u or u["meno"] != uroven:
+                raise zle("neznama_uroven")
+            i = db.execute("SELECT * FROM identity WHERE id = ?", (identita_id,)).fetchone()
+            if not i or i["meno"] != identita or i["uroven_id"] != uroven_id:
+                raise zle("zla_identita")
+            o = db.execute("SELECT generacia FROM odvolania WHERE pripojenie = ?", (pripojenie,)).fetchone()
+            if o and int(generacia) <= o["generacia"]:
+                raise Odmietnute("pripojenie_odvolane", "pripojenie bolo odvolane", 403)
+            db.execute("INSERT INTO ucastnici (id, lastSeen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen",
+                       (identita, teraz()))
+            return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "projekty": set(json.loads(u["projekty"]))}
+
+    # ---------- spravy ----------
+    @staticmethod
+    def _in(projekty):
+        p = sorted(projekty)
+        return ("IN (%s)" % ", ".join("?" * len(p)) if p else "IN (NULL)"), p
+
+    @staticmethod
+    def _kurzor(m):
+        return base64.urlsafe_b64encode(("%s|%s" % (m["createdAt"], m["id"])).encode()).decode().rstrip("=")
+
+    @staticmethod
+    def _z_kurzora(k):
+        try:
+            c, _, i = base64.urlsafe_b64decode(k + "=" * (-len(k) % 4)).decode().partition("|")
+        except Exception:
+            raise Odmietnute("zly_kurzor", "zly kurzor", 400)
+        if not c or not MSG_RE.match(i):
+            raise Odmietnute("zly_kurzor", "zly kurzor", 400)
+        return c, i
+
+    def neprecitane(self, ja, limit=20, po=None, vsetky=False):
+        """Nepotvrdene spravy pre identitu v projektoch urovne (najstarsie prve), stranka po kurzore. Vydanim sa zapise 'prevzate'."""
+        sql_in, par_in = self._in(ja["projekty"])
+        q = ("SELECT s.* FROM spravy s JOIN dorucenia d ON d.sprava_id = s.id WHERE d.prijemca = ?" + ("" if vsetky else " AND d.potvrdene IS NULL")
+             + " AND s.projectId " + sql_in)
+        par = [ja["identita"]] + par_in
+        if po:
+            c, i = self._z_kurzora(po)
+            q, par = q + " AND (s.createdAt > ? OR (s.createdAt = ? AND s.id > ?))", par + [c, c, i]
+        limit = max(1, min(100, int(limit)))
+        with self.zamok, closing(self._db()) as db, db:
+            ms = [self._sprava(r) for r in db.execute(q + " ORDER BY s.createdAt, s.id LIMIT ?", par + [limit + 1])]
+            dalsi = self._kurzor(ms[limit - 1]) if len(ms) > limit else None
+            ms = ms[:limit]
             t = teraz()
             db.executemany("UPDATE dorucenia SET prevzate = ? WHERE sprava_id = ? AND prijemca = ? AND prevzate IS NULL",
-                           [(t, m["id"], identita) for m in ms])
-        return ms
+                           [(t, m["id"], ja["identita"]) for m in ms])
+        return ms, dalsi
 
-    def vlakno(self, identita, vlakno, projekt=None, limit=30, projekty=None):
-        len_sql, len_par = self._len_projekty(projekty, "s.projectId", projekt)
-        # identita vidi vlakno len ak je jeho ucastnikom (nieco v nom poslala alebo dostala)
-        q = ("SELECT s.* FROM spravy s WHERE s.threadId = ?" + (" AND s.projectId = ?" if projekt else "") + len_sql
-             + " AND EXISTS (SELECT 1 FROM spravy x LEFT JOIN dorucenia d ON d.sprava_id = x.id WHERE x.threadId = s.threadId"
-               " AND (x.agentId = ? OR d.prijemca = ?)) ORDER BY s.createdAt DESC LIMIT ?")
-        par = [vlakno] + ([projekt] if projekt else []) + len_par + [identita, identita, max(1, min(200, int(limit)))]
+    def _viditelna(self, db, ja, mid):
+        """Sprava, ktoru identita smie vidiet (je odosielatel alebo prijemca, projekt urovne); inak Odmietnute nenajdene."""
+        r = db.execute("SELECT * FROM spravy WHERE id = ?", (mid,)).fetchone()
+        if not r:
+            raise nenajdene("neexistuje")
+        if r["projectId"] not in ja["projekty"]:
+            raise nenajdene("mimo_urovne")
+        if r["agentId"] != ja["identita"] and not db.execute("SELECT 1 FROM dorucenia WHERE sprava_id = ? AND prijemca = ?",
+                                                             (mid, ja["identita"])).fetchone():
+            raise nenajdene("nie_je_ucastnik")
+        return r
+
+    def sprava(self, ja, id_alebo_predpona):
+        if not MSG_RE.match(id_alebo_predpona or ""):
+            raise nenajdene("zly_tvar")
         with self.zamok, closing(self._db()) as db:
-            return [self._sprava(r) for r in db.execute(q, par)][::-1]
+            if len(id_alebo_predpona) == 12:   # msg_ + 8 hex: jednoznacna predpona medzi spravami identity
+                sql_in, par_in = self._in(ja["projekty"])
+                kand = [r["id"] for r in db.execute(
+                    "SELECT DISTINCT s.id FROM spravy s LEFT JOIN dorucenia d ON d.sprava_id = s.id WHERE s.id LIKE ? AND s.projectId " + sql_in
+                    + " AND (s.agentId = ? OR d.prijemca = ?) LIMIT 2", [id_alebo_predpona + "-%"] + par_in + [ja["identita"], ja["identita"]])]
+                if len(kand) != 1:
+                    raise nenajdene("nejednoznacne" if kand else "neexistuje")
+                id_alebo_predpona = kand[0]
+            return self._sprava(self._viditelna(db, ja, id_alebo_predpona))
+
+    def vlakno(self, ja, projekt, vlakno, limit=30):
+        """Spravy jedneho vlakna (dvojica projekt + vlakno); identita ho vidi len ak je jeho ucastnikom."""
+        if projekt not in ja["projekty"]:
+            raise nenajdene("mimo_urovne")
+        with self.zamok, closing(self._db()) as db:
+            if not self._ucastnik(db, ja["identita"], projekt, vlakno):
+                raise nenajdene("nie_je_ucastnik")
+            return [self._sprava(r) for r in db.execute("SELECT * FROM spravy WHERE projectId = ? AND threadId = ? ORDER BY createdAt DESC, id DESC LIMIT ?",
+                                                         (projekt, vlakno, max(1, min(200, int(limit)))))][::-1]
+
+    @staticmethod
+    def _ucastnik(db, identita, projekt, vlakno):
+        return bool(db.execute("SELECT 1 FROM spravy x LEFT JOIN dorucenia d ON d.sprava_id = x.id WHERE x.projectId = ? AND x.threadId = ? "
+                               "AND (x.agentId = ? OR d.prijemca = ?) LIMIT 1", (projekt, vlakno, identita, identita)).fetchone())
 
     @staticmethod
     def _projekt_znamy(db, projekt):
@@ -226,71 +375,95 @@ class UloziskoSqlite(Ulozisko):
         return bool(projekt) and bool(db.execute("SELECT 1 FROM spravy WHERE projectId = ? UNION ALL SELECT 1 FROM ulohy WHERE projectId = ? LIMIT 1",
                                                  (projekt, projekt)).fetchone())
 
-    def zapis_spravu(self, sprava, overuj=True, projekty=None):
-        mid = "msg_" + str(uuid.uuid4())
-        t = teraz()
-        komu = [str(x) for x in sprava.get("to") or []]
+    def _idem(self, db, ja, idem, druh, telo):
+        """Idempotencia: rovnaky kluc a rovnake telo -> povodny vysledok; rovnaky kluc a ine telo -> 409."""
+        if not idem:
+            return None, None
+        h = sha(json.dumps(telo, sort_keys=True, ensure_ascii=False))
+        r = db.execute("SELECT * FROM idempotencia WHERE identita_id = ? AND kluc = ?", (ja["identita_id"], idem)).fetchone()
+        if r:
+            if r["druh"] != druh or r["telo_hash"] != h:
+                raise Odmietnute("konflikt_idempotencie", "kluc idempotencie bol pouzity pre inu poziadavku", 409)
+            return r["vysledok"], h
+        return None, h
+
+    def zapis_spravu(self, ja, sprava, idem=None, overuj=True):
+        """Ulozi spravu (vrati (id, opakovane)). Zapis bota (overuj=True): projekt urovne a znamy, adresati znami, vlakno
+        povinne; odpoved len na spravu pre odosielatela v TOM ISTOM projekte a vlakne; do existujuceho vlakna pise len ucastnik."""
+        komu = sorted({str(x) for x in sprava.get("to") or []})
         odpoved_na = sprava.get("replyToMessageId") or None
-        vlakno = sprava.get("threadId") or "general"
+        projekt, vlakno = sprava.get("projectId"), sprava.get("threadId")
+        if not vlakno:
+            raise Odmietnute("chyba_vlakno", "chyba vlakno", 400)
         with self.zamok, closing(self._db()) as db, db:
             if overuj:
-                if projekty is not None and sprava.get("projectId") not in projekty:
+                povodne, h = self._idem(db, ja, idem, "sprava", sprava)
+                if povodne:
+                    return povodne, True
+                if projekt not in ja["projekty"]:
                     raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
-                if not self._projekt_znamy(db, sprava.get("projectId")):
+                if not self._projekt_znamy(db, projekt):
                     raise Odmietnute("neznamy_projekt", "projekt neexistuje")
                 for k in sorted({k.split(":", 1)[0] for k in komu}):
                     if not db.execute("SELECT 1 FROM ucastnici WHERE id = ?", (k,)).fetchone():
                         raise Odmietnute("neznamy_adresat", "adresat neexistuje")
-                if odpoved_na and not db.execute("SELECT 1 FROM dorucenia WHERE sprava_id = ? AND prijemca = ?", (odpoved_na, sprava["agentId"])).fetchone():
-                    raise Odmietnute("neznama_sprava", "sprava, na ktoru sa odpoveda, neexistuje alebo nie je pre odosielatela")
-                if (db.execute("SELECT 1 FROM spravy WHERE threadId = ? AND projectId = ? LIMIT 1", (vlakno, sprava.get("projectId"))).fetchone()
-                        and not db.execute("SELECT 1 FROM spravy x LEFT JOIN dorucenia d ON d.sprava_id = x.id WHERE x.threadId = ? AND x.projectId = ? "
-                                           "AND (x.agentId = ? OR d.prijemca = ?) LIMIT 1", (vlakno, sprava.get("projectId"), sprava["agentId"], sprava["agentId"])).fetchone()):
+                if odpoved_na:
+                    o = db.execute("SELECT s.projectId, s.threadId FROM spravy s JOIN dorucenia d ON d.sprava_id = s.id "
+                                   "WHERE s.id = ? AND d.prijemca = ?", (odpoved_na, ja["identita"])).fetchone()
+                    if not o or o["projectId"] not in ja["projekty"]:
+                        raise nenajdene("odpoved_na_cudziu_spravu")
+                    if o["projectId"] != projekt or o["threadId"] != vlakno:
+                        raise Odmietnute("ine_vlakno", "odpoved musi ist do projektu a vlakna povodnej spravy", 400)
+                elif (db.execute("SELECT 1 FROM spravy WHERE projectId = ? AND threadId = ? LIMIT 1", (projekt, vlakno)).fetchone()
+                      and not self._ucastnik(db, ja["identita"], projekt, vlakno)):
                     raise Odmietnute("cudzie_vlakno", "odosielatel nie je ucastnikom vlakna", 403)
+            else:
+                h = None
+            mid, t = "msg_" + str(uuid.uuid4()), teraz()
             db.execute("INSERT INTO spravy (id, agentId, sessionId, projectId, threadId, type, subject, text, replyToMessageId, prijemcovia, createdAt) "
                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (mid, sprava["agentId"], sprava.get("sessionId"), sprava.get("projectId"), vlakno,
-                        sprava.get("type") or "update", sprava.get("subject"), sprava["text"], odpoved_na, json.dumps(komu, ensure_ascii=False), t))
+                       (mid, sprava["agentId"], sprava.get("sessionId"), projekt, vlakno, sprava.get("type") or "update", sprava.get("subject"),
+                        sprava["text"], odpoved_na, json.dumps(komu, ensure_ascii=False), t))
             for p in sorted({k.split(":", 1)[0] for k in komu}):
                 db.execute("INSERT OR IGNORE INTO dorucenia (sprava_id, prijemca) VALUES (?, ?)", (mid, p))
             if odpoved_na:
-                # odpoved sa viaze na povodnu spravu A jej prijemcu = odosielatela odpovede (prva odpoved ostava)
                 db.execute("UPDATE dorucenia SET odpovedane = ?, odpoved_id = ? WHERE sprava_id = ? AND prijemca = ? AND odpovedane IS NULL",
                            (t, mid, odpoved_na, sprava["agentId"]))
             db.execute("INSERT INTO ucastnici (id, lastSeen) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET lastSeen = excluded.lastSeen",
                        (sprava["agentId"], t))
-        return mid
+            if h:
+                db.execute("INSERT INTO idempotencia (identita_id, kluc, druh, telo_hash, vysledok, ts) VALUES (?, ?, 'sprava', ?, ?, ?)",
+                           (ja["identita_id"], idem, h, mid, t))
+        return mid, False
 
-    def potvrd(self, id_spravy, identita, projekty=None):
+    def potvrd(self, ja, id_spravy):
         with self.zamok, closing(self._db()) as db, db:
-            if not db.execute("SELECT 1 FROM dorucenia WHERE sprava_id = ? AND prijemca = ?", (id_spravy, identita)).fetchone():
-                return False
-            if projekty is not None:
-                r = db.execute("SELECT projectId FROM spravy WHERE id = ?", (id_spravy,)).fetchone()
-                if not r or r["projectId"] not in projekty:
-                    raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
-            db.execute("UPDATE dorucenia SET potvrdene = ? WHERE sprava_id = ? AND prijemca = ? AND potvrdene IS NULL", (teraz(), id_spravy, identita))
+            r = self._viditelna(db, ja, id_spravy)
+            if not db.execute("SELECT 1 FROM dorucenia WHERE sprava_id = ? AND prijemca = ?", (r["id"], ja["identita"])).fetchone():
+                raise nenajdene("nie_je_prijemca")
+            db.execute("UPDATE dorucenia SET potvrdene = ? WHERE sprava_id = ? AND prijemca = ? AND potvrdene IS NULL",
+                       (teraz(), r["id"], ja["identita"]))
         return True
 
-    def stav(self, projekty=None, identita=None):
+    def stav(self, ja):
         with self.zamok, closing(self._db()) as db:
             ag = [{"id": r["id"], "status": "active", "lastSeen": r["lastSeen"], "role": r["role"] or ""}
                   for r in db.execute("SELECT * FROM ucastnici ORDER BY id")]
             clenovia = {}
-            for r in db.execute("SELECT s.projectId p, s.agentId a FROM spravy s WHERE s.projectId IS NOT NULL AND s.projectId <> '' "
-                                "UNION SELECT s.projectId, d.prijemca FROM spravy s JOIN dorucenia d ON d.sprava_id = s.id "
-                                "WHERE s.projectId IS NOT NULL AND s.projectId <> '' "
-                                "UNION SELECT projectId, ownerAgentId FROM ulohy WHERE projectId IS NOT NULL AND projectId <> ''"):
-                clenovia.setdefault(r["p"], set()).add(r["a"])
-        if projekty is not None:   # bot vidi len projekty svojej urovne a ich clenov (a seba)
-            clenovia = {p: c for p, c in clenovia.items() if p in projekty}
-            viditelni = {x for c in clenovia.values() for x in c} | {identita}
-            ag = [a for a in ag if a["id"] in viditelni]
-        return {"agents": ag, "projects": [{"id": p, "name": p, "agents": sorted(x for x in c if x)} for p, c in sorted(clenovia.items())]}
+            for r in db.execute("SELECT s.projectId p, s.agentId a FROM spravy s UNION SELECT s.projectId, d.prijemca FROM spravy s "
+                                "JOIN dorucenia d ON d.sprava_id = s.id UNION SELECT projectId, ownerAgentId FROM ulohy WHERE projectId IS NOT NULL"):
+                if r["p"] in ja["projekty"]:
+                    clenovia.setdefault(r["p"], set()).add(r["a"])
+        viditelni = {x for c in clenovia.values() for x in c} | {ja["identita"]}
+        return {"agents": [a for a in ag if a["id"] in viditelni],
+                "projects": [{"id": p, "name": p, "agents": sorted(x for x in c if x)} for p, c in sorted(clenovia.items())]}
 
-    def ulohy(self, vlastnik=None, projekt=None, limit=500, projekty=None):
-        len_sql, len_par = self._len_projekty(projekty, "projectId", projekt)
-        q, par = "SELECT * FROM ulohy WHERE 1 = 1" + len_sql, list(len_par)
+    # ---------- ulohy ----------
+    def ulohy(self, ja, vlastnik=None, projekt=None, limit=500):
+        if projekt and projekt not in ja["projekty"]:
+            return []
+        sql_in, par_in = self._in(ja["projekty"])
+        q, par = "SELECT * FROM ulohy WHERE projectId " + sql_in, list(par_in)
         if vlastnik:
             q, par = q + " AND ownerAgentId = ?", par + [vlastnik]
         if projekt:
@@ -298,39 +471,54 @@ class UloziskoSqlite(Ulozisko):
         with self.zamok, closing(self._db()) as db:
             return [self._uloha(r) for r in db.execute(q + " ORDER BY updatedAt DESC LIMIT ?", par + [max(1, min(1000, int(limit)))])]
 
-    def zapis_ulohu(self, uloha, projekty=None):
-        tid = "task_" + str(uuid.uuid4())
-        t = teraz()
-        hist = [{"ts": t, "agentId": uloha["agentId"], "action": "create", "note": ""}]
+    def _uloha_v_dosahu(self, db, ja, id_ulohy):
+        if not TASK_RE.match(id_ulohy or ""):
+            raise nenajdene("zly_tvar")
+        r = db.execute("SELECT * FROM ulohy WHERE id = ?", (id_ulohy,)).fetchone()
+        if not r:
+            raise nenajdene("neexistuje")
+        if r["projectId"] not in ja["projekty"]:
+            raise nenajdene("mimo_urovne")
+        return r
+
+    def uloha(self, ja, id_ulohy):
+        with self.zamok, closing(self._db()) as db:
+            return self._uloha(self._uloha_v_dosahu(db, ja, id_ulohy))
+
+    def zapis_ulohu(self, ja, uloha, idem=None):
         with self.zamok, closing(self._db()) as db, db:
-            if projekty is not None and uloha.get("projectId") not in projekty:
+            povodne, h = self._idem(db, ja, idem, "uloha", uloha)
+            if povodne:
+                return povodne, True
+            if uloha.get("projectId") not in ja["projekty"]:
                 raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
             if not self._projekt_znamy(db, uloha.get("projectId")):
                 raise Odmietnute("neznamy_projekt", "projekt neexistuje")
             if not db.execute("SELECT 1 FROM ucastnici WHERE id = ?", (uloha.get("ownerAgentId") or uloha["agentId"],)).fetchone():
                 raise Odmietnute("neznamy_adresat", "vlastnik ulohy neexistuje")
+            tid, t = "task_" + str(uuid.uuid4()), teraz()
+            hist = [{"ts": t, "agentId": uloha["agentId"], "action": "create", "note": ""}]
             db.execute("INSERT INTO ulohy (id, projectId, ownerAgentId, creatorAgentId, title, description, status, acceptedAt, createdAt, updatedAt, history) "
                        "VALUES (?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, ?)",
                        (tid, uloha.get("projectId"), uloha.get("ownerAgentId") or uloha["agentId"], uloha["agentId"], uloha["title"],
                         uloha.get("description") or "", t, t, json.dumps(hist, ensure_ascii=False)))
-        return tid
+            if h:
+                db.execute("INSERT INTO idempotencia (identita_id, kluc, druh, telo_hash, vysledok, ts) VALUES (?, ?, 'uloha', ?, ?, ?)",
+                           (ja["identita_id"], idem, h, tid, t))
+        return tid, False
 
-    def zmen_ulohu(self, id_ulohy, identita, akcia, poznamka, projekty=None):
+    def zmen_ulohu(self, ja, id_ulohy, akcia, poznamka):
         if akcia not in AKCIE:
-            raise ValueError("neznama akcia")
+            raise Odmietnute("neznama_akcia", "neznama akcia", 400)
         with self.zamok, closing(self._db()) as db, db:
-            r = db.execute("SELECT * FROM ulohy WHERE id = ?", (id_ulohy,)).fetchone()
-            if not r:
-                return None
-            if projekty is not None and r["projectId"] not in projekty:
-                raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
-            if identita not in (r["ownerAgentId"], r["creatorAgentId"]):
-                raise PermissionError("uloha patri inej identite")
+            r = self._uloha_v_dosahu(db, ja, id_ulohy)
+            if ja["identita"] not in (r["ownerAgentId"], r["creatorAgentId"]):
+                raise Odmietnute("cudzia_uloha", "uloha patri inej identite", 403)
             t = teraz()
-            hist = json.loads(r["history"]) + [{"ts": t, "agentId": identita, "action": akcia, "note": poznamka or ""}]
+            hist = json.loads(r["history"]) + [{"ts": t, "agentId": ja["identita"], "action": akcia, "note": poznamka or ""}]
             db.execute("UPDATE ulohy SET status = ?, acceptedAt = ?, updatedAt = ?, history = ? WHERE id = ?",
-                       (AKCIE[akcia] or r["status"], r["acceptedAt"] or (t if akcia == "accept" else None), t, json.dumps(hist, ensure_ascii=False), id_ulohy))
-            return self._uloha(db.execute("SELECT * FROM ulohy WHERE id = ?", (id_ulohy,)).fetchone())
+                       (AKCIE[akcia] or r["status"], r["acceptedAt"] or (t if akcia == "accept" else None), t, json.dumps(hist, ensure_ascii=False), r["id"]))
+            return self._uloha(db.execute("SELECT * FROM ulohy WHERE id = ?", (r["id"],)).fetchone())
 
     def stav_spravy(self, id_spravy):
         """Pre prikaz stav-spravy: sprava, a pre kazdeho prijemcu tri stavy s casom a text odpovede."""
@@ -370,14 +558,24 @@ def zapis_token(cesta):
 
 
 # ---------- HTTP sluzba ----------
+class Privelke(Exception):
+    pass
+
+
 def aplikacia(ulozisko, token):
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    def chyba(http, kod, text):
-        """Chyba v tvare z TVAR-API.md: "code" je stabilny kod dovodu (pre branu a audit), "error" text pre cloveka."""
-        return JSONResponse({"ok": False, "code": kod, "error": text}, status_code=http)
+    def chyba(http, kod, text, dovod=""):
+        """Chyba v tvare z TVAR-API.md: code = stabilny kod, audit_reason = interny dovod (len do auditu brany), error = text."""
+        d = {"ok": False, "code": kod, "error": text}
+        if dovod:
+            d["audit_reason"] = dovod
+        return JSONResponse(d, status_code=http)
+
+    def odmietnute(e):
+        return chyba(e.http, e.kod, e.text, e.dovod)
 
     def over_token(request):
         dany = request.headers.get("x-nexus-most-token", "")
@@ -386,190 +584,223 @@ def aplikacia(ulozisko, token):
         return None
 
     def over(request):
-        """Vrati (identita, projekty urovne, None) alebo (None, None, odpoved s chybou)."""
+        """Vrati (kontext ja, None) alebo (None, odpoved s chybou)."""
         zle = over_token(request)
         if zle:
-            return None, None, zle
-        identita = request.headers.get("x-nexus-identity", "")
-        if not IDENTITA_RE.match(identita):
-            return None, None, chyba(403, "zla_identita", "chyba alebo zla identita")
-        ur = request.headers.get("x-nexus-uroven", "")
-        if not UROVEN_RE.match(ur):
-            return None, None, chyba(403, "zla_uroven", "chyba alebo zla uroven")
-        u = ulozisko.uroven(ur)
-        if not u:
-            return None, None, chyba(403, "neznama_uroven", "uroven neexistuje")
-        if hasattr(ulozisko, "videny"):
-            ulozisko.videny(identita)
-        return identita, set(u.get("projects") or []), None
-
-    def odmietnute(e):
-        return chyba(e.http, e.kod, e.text)
+            return None, zle
+        h = request.headers
+        try:
+            return ulozisko.over_kontext(h.get("x-nexus-identity", ""), h.get("x-nexus-identity-id", ""), h.get("x-nexus-uroven", ""),
+                                         h.get("x-nexus-uroven-id", ""), h.get("x-nexus-pripojenie", ""), h.get("x-nexus-generacia", "")), None
+        except Odmietnute as e:
+            return None, odmietnute(e)
 
     async def telo(request):
-        b = await request.body()
-        if len(b) > MAX_TELO:
-            raise ValueError("telo je privelke")
-        d = json.loads(b.decode("utf-8")) if b else {}
+        """Telo JSON objekt; nad MAX_TELO -> Privelke uz pocas citania (Content-Length aj skutocna dlzka)."""
+        try:
+            if int(request.headers.get("content-length", "0") or 0) > MAX_TELO:
+                raise Privelke()
+        except ValueError:
+            raise ValueError("zla dlzka tela")
+        b = bytearray()
+        async for kus in request.stream():
+            b += kus
+            if len(b) > MAX_TELO:
+                raise Privelke()
+        d = json.loads(bytes(b).decode("utf-8")) if b else {}
         if not isinstance(d, dict):
             raise ValueError("telo musi byt objekt JSON")
         return d
 
+    async def nacitaj(request):
+        """(telo, None) alebo (None, chybova odpoved 413/400)."""
+        try:
+            return await telo(request), None
+        except Privelke:
+            return None, chyba(413, "privelke_telo", "telo je privelke")
+        except Exception:
+            return None, chyba(400, "zle_telo", "telo nie je objekt JSON")
+
     def cislo(request, meno, predvolene):
         try:
             return int(request.query_params.get(meno, predvolene))
-        except ValueError:
+        except (ValueError, OverflowError):
             return predvolene
 
-    async def inbox(request):
-        identita, projekty, zle = over(request)
+    def idem(request):
+        k = request.headers.get("idempotency-key")
+        if k is None:
+            return None, None
+        if not IDEM_RE.match(k):
+            return None, chyba(400, "zly_kluc_idempotencie", "zly kluc idempotencie")
+        return k, None
+
+    async def autorizuj(request):
+        zle = over_token(request)
         if zle:
             return zle
-        if request.path_params["id"] != identita:
-            return chyba(403, "cudzi_inbox", "inbox inej identity")
+        d, zle = await nacitaj(request)
+        if zle:
+            return zle
+        return JSONResponse(ulozisko.autorizuj(d.get("principal"), d.get("operation"), d.get("level") or "", d.get("identity") or "",
+                                               d.get("connection")))
+
+    async def odvolanie(request):
+        zle = over_token(request)
+        if zle:
+            return zle
+        d, zle = await nacitaj(request)
+        if zle:
+            return zle
+        g = d.get("revoked_generation")
+        if not PRIPOJENIE_RE.match(str(d.get("connection") or "")) or isinstance(g, bool) or not isinstance(g, int) or g < 0:
+            return chyba(400, "zle_odvolanie", "zle pripojenie alebo generacia")
+        ulozisko.odvolaj_pripojenie(d["connection"], g)
+        return JSONResponse({"ok": True})
+
+    async def inbox(request):
+        ja, zle = over(request)
+        if zle:
+            return zle
+        if request.path_params["id"] != ja["identita"]:
+            return chyba(404, "nenajdene", "nenajdene", "cudzi_inbox")
         vsetky = request.query_params.get("unread", "true").lower() != "true"
-        par = dict(projekt=request.query_params.get("project") or None, limit=cislo(request, "limit", 500), projekty=projekty)
         try:
-            ms = ulozisko.neprecitane(identita, vsetky=True, **par) if vsetky and isinstance(ulozisko, UloziskoSqlite) else ulozisko.neprecitane(identita, **par)
+            ms, dalsi = ulozisko.neprecitane(ja, cislo(request, "limit", 20), request.query_params.get("after") or None, vsetky)
         except Odmietnute as e:
             return odmietnute(e)
-        return JSONResponse({"messages": ms, "nextCheckSeconds": DALSIA_KONTROLA_S})
+        return JSONResponse({"messages": ms, "nextCursor": dalsi, "nextCheckSeconds": DALSIA_KONTROLA_S})
 
     async def spravy(request):
-        identita, projekty, zle = over(request)
+        ja, zle = over(request)
         if zle:
             return zle
         if request.method == "GET":
-            vlakno = request.query_params.get("thread") or ""
+            vlakno, projekt = request.query_params.get("thread") or "", request.query_params.get("project") or ""
             if not vlakno:
                 return chyba(400, "chyba_vlakno", "chyba parameter thread")
+            if not projekt:
+                return chyba(400, "chyba_projekt", "chyba parameter project")
             try:
-                return JSONResponse({"messages": ulozisko.vlakno(identita, vlakno, request.query_params.get("project") or None,
-                                                                 cislo(request, "limit", 30), projekty=projekty)})
+                return JSONResponse({"messages": ulozisko.vlakno(ja, projekt, vlakno, cislo(request, "limit", 30))})
             except Odmietnute as e:
                 return odmietnute(e)
-        try:
-            d = await telo(request)
-        except Exception as e:
-            return chyba(400, "zle_telo", str(e)[:200])
-        if d.get("agentId") != identita:
+        k, zle = idem(request)
+        if zle:
+            return zle
+        d, zle = await nacitaj(request)
+        if zle:
+            return zle
+        if d.get("agentId") != ja["identita"]:
             return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
-        text = d.get("text") if isinstance(d.get("text"), str) else d.get("body")
-        komu = d.get("to")
+        text, komu = d.get("text"), d.get("to")
         if not isinstance(text, str) or not text.strip():
             return chyba(400, "prazdny_text", "chyba text spravy")
         if not isinstance(komu, list) or not komu or not all(isinstance(x, str) and x.strip() for x in komu):
             return chyba(400, "chyba_adresat", "chyba adresat (to)")
         try:
-            mid = ulozisko.zapis_spravu({"agentId": identita, "sessionId": d.get("sessionId"), "projectId": d.get("projectId"),
-                                         "threadId": d.get("threadId") or d.get("thread") or "general", "type": d.get("type") or "update",
-                                         "subject": d.get("subject"), "text": text, "to": [x.strip() for x in komu],
-                                         "replyToMessageId": d.get("replyToMessageId") or d.get("replyTo") or None}, projekty=projekty)
+            mid, opak = ulozisko.zapis_spravu(ja, {"agentId": ja["identita"], "sessionId": d.get("sessionId"), "projectId": d.get("projectId"),
+                                                   "threadId": d.get("threadId") or None, "type": d.get("type") or "update", "subject": d.get("subject"),
+                                                   "text": text, "to": [x.strip() for x in komu],
+                                                   "replyToMessageId": d.get("replyToMessageId") or None}, k)
         except Odmietnute as e:
-            return chyba(e.http, e.kod, e.text)
-        return JSONResponse({"ok": True, "messageId": mid, "id": mid})
+            return odmietnute(e)
+        return JSONResponse({"ok": True, "messageId": mid, "id": mid, "replayed": opak})
 
-    async def potvrd(request):
-        identita, projekty, zle = over(request)
+    async def sprava(request):
+        ja, zle = over(request)
         if zle:
             return zle
         try:
-            d = await telo(request)
-        except Exception as e:
-            return chyba(400, "zle_telo", str(e)[:200])
-        if d.get("agentId") not in (None, identita):
+            return JSONResponse({"message": ulozisko.sprava(ja, request.path_params["id"])})
+        except Odmietnute as e:
+            return odmietnute(e)
+
+    async def potvrd(request):
+        ja, zle = over(request)
+        if zle:
+            return zle
+        d, zle = await nacitaj(request)
+        if zle:
+            return zle
+        if d.get("agentId") not in (None, ja["identita"]):
             return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
         try:
-            if not ulozisko.potvrd(request.path_params["id"], identita, projekty=projekty):
-                return chyba(404, "neznama_sprava", "sprava neexistuje alebo nie je pre tuto identitu")
+            ulozisko.potvrd(ja, request.path_params["id"])
         except Odmietnute as e:
             return odmietnute(e)
         return JSONResponse({"ok": True})
 
     async def stav(request):
-        identita, projekty, zle = over(request)
+        ja, zle = over(request)
         if zle:
             return zle
-        return JSONResponse(ulozisko.stav(projekty=projekty, identita=identita))
+        return JSONResponse(ulozisko.stav(ja))
 
     async def ulohy(request):
-        identita, projekty, zle = over(request)
+        ja, zle = over(request)
         if zle:
             return zle
         if request.method == "GET":
-            try:
-                return JSONResponse({"tasks": ulozisko.ulohy(request.query_params.get("owner") or None, request.query_params.get("project") or None,
-                                                             cislo(request, "limit", 500), projekty=projekty)})
-            except Odmietnute as e:
-                return odmietnute(e)
-        try:
-            d = await telo(request)
-        except Exception as e:
-            return chyba(400, "zle_telo", str(e)[:200])
-        if d.get("agentId") != identita:
+            return JSONResponse({"tasks": ulozisko.ulohy(ja, request.query_params.get("owner") or None, request.query_params.get("project") or None,
+                                                         cislo(request, "limit", 500))})
+        k, zle = idem(request)
+        if zle:
+            return zle
+        d, zle = await nacitaj(request)
+        if zle:
+            return zle
+        if d.get("agentId") != ja["identita"]:
             return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
         if not isinstance(d.get("title"), str) or not d["title"].strip():
             return chyba(400, "chyba_nazov", "chyba nazov ulohy (title)")
         try:
-            tid = ulozisko.zapis_ulohu({"agentId": identita, "projectId": d.get("projectId"), "ownerAgentId": d.get("ownerAgentId") or identita,
-                                        "title": d["title"], "description": d.get("description") or ""}, projekty=projekty)
-        except Odmietnute as e:
-            return chyba(e.http, e.kod, e.text)
-        return JSONResponse({"ok": True, "taskId": tid})
-
-    async def uloha(request):
-        identita, projekty, zle = over(request)
-        if zle:
-            return zle
-        try:
-            d = await telo(request)
-        except Exception as e:
-            return chyba(400, "zle_telo", str(e)[:200])
-        if d.get("agentId") != identita:
-            return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
-        try:
-            t = ulozisko.zmen_ulohu(request.path_params["id"], identita, str(d.get("action") or ""), str(d.get("note") or ""),
-                                    projekty=projekty)
+            tid, opak = ulozisko.zapis_ulohu(ja, {"agentId": ja["identita"], "projectId": d.get("projectId"), "ownerAgentId": d.get("ownerAgentId") or ja["identita"],
+                                                  "title": d["title"], "description": d.get("description") or ""}, k)
         except Odmietnute as e:
             return odmietnute(e)
-        except PermissionError as e:
-            return chyba(403, "cudzia_uloha", str(e))
-        except ValueError as e:
-            return chyba(400, "neznama_akcia", str(e))
-        if not t:
-            return chyba(404, "neznama_uloha", "uloha neexistuje")
-        return JSONResponse({"ok": True, "task": t})
+        return JSONResponse({"ok": True, "taskId": tid, "replayed": opak})
 
-    async def uroven_info(request):
-        """Pre branu (riadiaci socket): existuje uroven, ktore su jej nadradene, ktore projekty jej patria. Staci token mosta."""
-        zle = over_token(request)
+    async def uloha(request):
+        ja, zle = over(request)
         if zle:
             return zle
-        u = ulozisko.uroven(request.path_params["id"]) if UROVEN_RE.match(request.path_params["id"]) else None
-        if not u:
-            return chyba(404, "neznama_uroven", "uroven neexistuje")
-        return JSONResponse({"ok": True, "level": u})
+        try:
+            if request.method == "GET":
+                return JSONResponse({"task": ulozisko.uloha(ja, request.path_params["id"])})
+            d, zle = await nacitaj(request)
+            if zle:
+                return zle
+            if d.get("agentId") != ja["identita"]:
+                return chyba(403, "chyba_odosielatela", "agentId nesedi s identitou")
+            t = ulozisko.zmen_ulohu(ja, request.path_params["id"], str(d.get("action") or ""), str(d.get("note") or ""))
+        except Odmietnute as e:
+            return odmietnute(e)
+        return JSONResponse({"ok": True, "task": t})
 
     async def zdravie(request):
         return JSONResponse({"ok": True, "most": "nexus-most"})
 
     return Starlette(routes=[
         Route("/zdravie", zdravie, methods=["GET"]),
+        Route("/api/levels/authorize", autorizuj, methods=["POST"]),
+        Route("/api/connections/revoke", odvolanie, methods=["POST"]),
         Route("/api/agents/{id}/inbox", inbox, methods=["GET"]),
         Route("/api/messages", spravy, methods=["GET", "POST"]),
+        Route("/api/messages/{id}", sprava, methods=["GET"]),
         Route("/api/messages/{id}/ack", potvrd, methods=["POST"]),
         Route("/api/state", stav, methods=["GET"]),
         Route("/api/tasks", ulohy, methods=["GET", "POST"]),
-        Route("/api/tasks/{id}", uloha, methods=["PATCH"]),
-        Route("/api/levels/{id}", uroven_info, methods=["GET"]),
+        Route("/api/tasks/{id}", uloha, methods=["GET", "PATCH"]),
     ])
 
 
 def sluzba():
     import uvicorn
+    os.umask(0o077)
     ulozisko = vytvor_ulozisko()
     token = zapis_token(TOKEN_SUBOR)
-    uvicorn.run(aplikacia(ulozisko, token), host="127.0.0.1", port=PORT, log_level="warning")
+    uvicorn.run(aplikacia(ulozisko, token), host="127.0.0.1", port=PORT, log_level="warning", access_log=False)
 
 
 def hlavna(argv=None):
@@ -584,25 +815,31 @@ def hlavna(argv=None):
     v.add_argument("--text", required=True)
     s = sub.add_parser("stav-spravy", help="vypise tri stavy spravy a text odpovede")
     s.add_argument("id")
-    r = sub.add_parser("uroven", help="zapise manazersku uroven do tabulky urovni (id, nadradena, projekty)")
-    r.add_argument("--id", required=True)
+    r = sub.add_parser("uroven", help="zapise manazersku uroven (meno, nadradena, projekty, uid principalov); vypise jej stabilne id")
+    r.add_argument("--meno", "--id", dest="meno", required=True)
     r.add_argument("--nadradena", default="")
     r.add_argument("--projekty", default="", help="zoznam projektov oddeleny ciarkou")
-    sub.add_parser("urovne", help="vypise tabulku urovni")
+    r.add_argument("--uid", default="", help="uid principalov, ktori smu konat za uroven (ciarkou)")
+    sub.add_parser("urovne", help="vypise urovne a identity")
     a = p.parse_args(argv)
     if a.prikaz in (None, "sluzba"):
         return sluzba()
     u = UloziskoSqlite(SQLITE)
     if a.prikaz == "vloz":
-        print(u.zapis_spravu({"agentId": a.od, "projectId": a.projekt, "threadId": a.vlakno, "type": "question", "text": a.text, "to": [a.pre]},
-                             overuj=False))
+        mid, _ = u.zapis_spravu(None, {"agentId": a.od, "projectId": a.projekt, "threadId": a.vlakno, "type": "question", "text": a.text, "to": [a.pre]},
+                                overuj=False)
+        print(mid)
         return 0
     if a.prikaz == "uroven":
-        if not UROVEN_RE.match(a.id) or (a.nadradena and not UROVEN_RE.match(a.nadradena)):
-            print("zle id urovne", file=sys.stderr)
+        if not UROVEN_RE.match(a.meno) or (a.nadradena and not UROVEN_RE.match(a.nadradena)):
+            print("zle meno urovne", file=sys.stderr)
             return 1
-        u.zapis_uroven(a.id, a.nadradena, [x.strip() for x in a.projekty.split(",") if x.strip()])
-        print(json.dumps(u.uroven(a.id), ensure_ascii=False))
+        try:
+            uid = [int(x) for x in a.uid.replace(" ", "").split(",") if x]
+            print(u.zapis_uroven(a.meno, a.nadradena, [x.strip() for x in a.projekty.split(",") if x.strip()], uid))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 1
         return 0
     if a.prikaz == "urovne":
         print(json.dumps(u.urovne(), ensure_ascii=False, indent=1))

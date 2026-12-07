@@ -1,71 +1,101 @@
 # -*- coding: utf-8 -*-
 """
-brana_boti - MCP brana cloudovych botov pre REDIMO Nexus.
+brana_boti - MCP brana cloudovych botov pre REDIMO Nexus (v5).
 
-Cloudovy bot (bezi v cloude poskytovatela) sa pripoji LEN adresou pripojenia <verejna adresa>/p/<kod>/mcp, ktoru mu vyda
-manazerska uroven (prikaz nexus-bot pripoj cez miestny riadiaci socket). Clovek nic nepotvrdzuje: prva autorizacia OAuth 2.1
-(dynamicka registracia klienta + PKCE) na platnej adrese prejde sama a pripojenie sa tym spoji; dalsia nova autorizacia
-na tej istej adrese sa odmietne. Kod adresy je v stave ulozeny len ako sha256. Vsetky cesty OAuth aj MCP ziju pod predponou
-pripojenia; mimo platnej predpony brana vracia 404 (okrem /zdravie).
-Token nesie identitu bota aj uroven (subjekt tokenu = "<uroven>|<identita>") a plati len na adrese svojho pripojenia.
-Kazda identita ma vlastny register botov (boti-<identita>.json) a evidenciu odoslanych. Nastroje hub_* a tasks_* volaju
-most Nexusu (HTTP API v tvare, ktory brana pozna) s hlavickami X-Nexus-Identity, X-Nexus-Uroven a X-Nexus-Most-Token;
-opravnenie (projekty urovne) vynucuje most. Ziadny staticky kluc, ziadne tajomstvo v konfiguracii.
-Kazde volanie ide do auditu (audit.jsonl, s identitou, urovnou a pripojenim). Pocuva len 127.0.0.1 (verejna adresa/tunel -> localhost).
-Povod kodu a zoznam zmien: POVOD.md.
+Cloudovy bot sa pripoji LEN adresou pripojenia <verejna adresa>/p/<kod>/mcp (OAuth 2.1: DCR alebo vopred urceny verejny
+klient, vzdy PKCE). Pripojenie zaklada, odvolava a obnovuje manazerska uroven cez miestny riadiaci socket; o tom, za ktoru
+uroven a identitu smie volajuci konat, rozhoduje JADRO Nexusu (POST /api/levels/authorize) - pri odmietnuti alebo
+nedostupnosti jadra brana nic nepovoli. Clovek nic nepotvrdzuje.
+
+Stav je v transakcnom ulozisku (ulozisko_brany.py, SQLite): ziadny stav v pamati, kazda zmena aj jej auditna udalost
+v jednej transakcii. Kod adresy, autorizacne kody aj tokeny su v stave len ako sha256. Obnova vyda NOVU adresu, stara
+ostava odvolana. Kazde volanie nastroja overi aktualny stav a generaciu pripojenia a nesie ich do mosta, ktory ich
+porovna s odvolaniami. Pocuva len 127.0.0.1 (verejny tunel/proxy -> localhost). Povod kodu a zoznam zmien: POVOD.md.
 """
-import asyncio, base64, contextvars, hashlib, json, os, re, socket, struct, sys, time
-from collections import deque
+import asyncio, base64, contextvars, ipaddress, json, os, re, secrets, socket, struct, sys, time, uuid
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, unquote, urlparse
+
+os.umask(0o077)   # vsetky subory a adresare brany su sukromne nezavisle od umask sluzby
 
 import httpx
 from pydantic import AnyHttpUrl
 from mcp.server.fastmcp import FastMCP
 
 from texty import t as _t
+from ulozisko_brany import Ulozisko, Odmietnutie, sha as _sha, nove_id, sukromny_adresar
+
 
 # ---------- konfiguracia: len z prostredia (predpona NEXUS_BRANA_) ----------
-PORT = int(os.environ.get("NEXUS_BRANA_PORT", "8766"))
+def _cele(meno, predvolene, od, do):
+    hodnota = os.environ.get(meno, str(predvolene)).strip()
+    if not re.fullmatch(r"[0-9]{1,9}", hodnota) or not od <= int(hodnota) <= do:
+        sys.exit("%s musi byt cele cislo %d-%d." % (meno, od, do))
+    return int(hodnota)
+
+
+PORT = _cele("NEXUS_BRANA_PORT", 8766, 1, 65535)
 VEREJNA = os.environ.get("NEXUS_BRANA_URL", "").strip().rstrip("/")
 if not VEREJNA:
     sys.exit("NEXUS_BRANA_URL (verejna adresa brany) je povinna.")
 try:
-    VEREJNA = str(AnyHttpUrl(VEREJNA)).rstrip("/")   # jednotny tvar - v tom istom tvare ju uvadzaju metadata OAuth
+    VEREJNA = str(AnyHttpUrl(VEREJNA)).rstrip("/")
 except Exception:
     sys.exit("NEXUS_BRANA_URL nie je platna adresa http(s).")
-if urlparse(VEREJNA).path not in ("", "/") or urlparse(VEREJNA).query:
-    sys.exit("NEXUS_BRANA_URL musi byt bez cesty (adresy pripojeni su <verejna adresa>/p/<kod>/mcp).")
+_vu = urlparse(VEREJNA)
+if _vu.path not in ("", "/") or _vu.query or _vu.fragment or _vu.username or _vu.password:
+    sys.exit("NEXUS_BRANA_URL musi byt bez cesty a udajov (adresy pripojeni su <verejna adresa>/p/<kod>/mcp).")
+POVOD_VEREJNEJ = "%s://%s" % (_vu.scheme, _vu.netloc)
+# povolene hodnoty Host (verejny vstup) a Origin (prehliadace); predvolene len verejna adresa
+HOSTY = {x.strip().lower() for x in os.environ.get("NEXUS_BRANA_HOSTY", _vu.netloc).split(",") if x.strip()}
+ORIGINY = {x.strip().rstrip("/").lower() for x in os.environ.get("NEXUS_BRANA_ORIGINY", POVOD_VEREJNEJ).split(",") if x.strip()}
 IDENTITA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
-UROVEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,39}$")   # id manazerskej urovne (napr. L0+, L0, L1)
-# Volitelne obmedzenie: neprazdny zoznam = pripojit sa daju len tieto identity. Prazdny = identitu urcuje uroven pri pripojeni.
+UROVEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,39}$")
+STABILNE_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 IDENTITY = sorted({x.strip() for x in os.environ.get("NEXUS_BRANA_IDENTITY", "").split(",") if x.strip()})
-_zle_identity = [x for x in IDENTITY if not IDENTITA_RE.match(x)]
-if _zle_identity:
-    sys.exit("NEXUS_BRANA_IDENTITY: zla identita %s (male pismena, cislice, pomlcka; 2-64 znakov)." % ", ".join(_zle_identity))
+if [x for x in IDENTITY if not IDENTITA_RE.match(x)]:
+    sys.exit("NEXUS_BRANA_IDENTITY: zla identita (male pismena, cislice, pomlcka; 2-64 znakov).")
 HUB_URL = os.environ.get("NEXUS_BRANA_MOST", "http://127.0.0.1:8770").rstrip("/")
-LIMIT_ZA_MIN = int(os.environ.get("NEXUS_BRANA_LIMIT", "240"))
+LIMIT_ZA_MIN = _cele("NEXUS_BRANA_LIMIT", 240, 1, 100000)
 STAV = os.environ.get("NEXUS_BRANA_STAV", "/var/lib/redimo-nexus-brana-boti").rstrip("/")
-LOG = os.environ.get("NEXUS_BRANA_LOG", "/var/log/redimo-nexus-brana-boti").rstrip("/") + "/audit.jsonl"
 VLASTNIK_SOCK = os.environ.get("NEXUS_BRANA_VLASTNIK_SOCK", "/run/redimo-nexus-brana-boti/vlastnik.sock")
 VLASTNIK_UID = ({int(x) for x in os.environ.get("NEXUS_BRANA_VLASTNIK_UID", "").replace(" ", "").split(",") if x}
                 or {os.getuid(), 0})
 MOST_TOKEN_SUBOR = os.environ.get("NEXUS_BRANA_MOST_TOKEN_SUBOR", "/run/redimo-nexus-brana-boti/most.token")
-# adresa klienta sa z hlavicky berie LEN ak je jej nazov vyslovne nastaveny (brana za proxy/tunelom); inak z priameho spojenia
+# adresa klienta: z hlavicky LEN ak priame spojenie prislo od doveryhodnej proxy (zoznam IP/sieti) a hlavicka je nastavena
 ADRESA_HLAVICKA = os.environ.get("NEXUS_BRANA_ADRESA_HLAVICKA", "").strip().lower()
-ZLE_LIMIT = int(os.environ.get("NEXUS_BRANA_ZLE_LIMIT", "30"))      # neuspesne prihlasenia jedneho povodcu za 10 minut
-ZLE_SPOLU = int(os.environ.get("NEXUS_BRANA_ZLE_SPOLU", "3000"))    # spolocna poistka: vsetci povodcovia spolu za 10 minut
-ZDROJ = VEREJNA + "/mcp"   # adresa servera MCP (resource, RFC 8707), na ktoru sa viazu vydane tokeny
-DALSIA_KONTROLA_S = 900   # ak most nepovie inak: bot sa ma na spravy pytat znova az o 15 minut
+try:
+    PROXY = [ipaddress.ip_network(x.strip(), strict=False) for x in os.environ.get("NEXUS_BRANA_PROXY", "").split(",") if x.strip()]
+except ValueError:
+    sys.exit("NEXUS_BRANA_PROXY: zoznam adries alebo sieti IP oddeleny ciarkou.")
+ZLE_LIMIT = _cele("NEXUS_BRANA_ZLE_LIMIT", 30, 1, 100000)              # neuspechy jedneho povodcu na jednom pripojeni za 10 min
+ZLE_PRIPOJENIE = _cele("NEXUS_BRANA_ZLE_PRIPOJENIE", 300, 1, 1000000)  # neuspechy na jednom pripojeni spolu za 10 min
+MAX_KLUCOV = _cele("NEXUS_BRANA_MAX_KLUCOV", 50000, 100, 10000000)     # strop sledovanych povodcov (pamat)
+MAX_TELO_OAUTH, MAX_TELO_MCP = 64 * 1024, 1024 * 1024
+CAS_NA_TELO = 15
+DALSIA_KONTROLA_S = 900
 ZNACKA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+AT_TTL, RT_TTL, KOD_TTL, POUZITE_RT_TTL = 3600, 90 * 86400, 300, 90 * 86400
+PLATNOST_S = _cele("NEXUS_BRANA_PLATNOST", 1800, 1, 86400)
+MAX_KLIENTOV = _cele("NEXUS_BRANA_MAX_KLIENTOV", 10, 1, 1000)
+MAX_KODOV = 5
+REDIRECT_POVOLENE = sorted({x.strip() for x in os.environ.get("NEXUS_BRANA_REDIRECT",
+                            "https://www.cursor.com/agents/mcp/oauth/callback").split(",") if x.strip()})
+RESOURCE_POVINNY = os.environ.get("NEXUS_BRANA_RESOURCE_POVINNY", "0") == "1"
+ZDROJ = VEREJNA + "/mcp"   # vnutorna adresa zdroja pre SDK; vazba tokenu na pripojenie je zdroj_hash kanonickej adresy pripojenia
+
+
+def kanon(kod):
+    """Kanonicka verejna adresa zdroja pripojenia (RFC 8707 resource)."""
+    return "%s/p/%s/mcp" % (VEREJNA, kod)
 
 
 def u8(v):
-    """Kazda hodnota pred zapisom (most, audit, stav) musi byt preukazatelne platne UTF-8 - osamotene surrogates -> U+FFFD,
-    NUL prec; rekurzivne pre dict/list."""
+    """Platne UTF-8 pred kazdym zapisom: osamotene surrogates -> U+FFFD, NUL prec; rekurzivne."""
     if isinstance(v, str):
-        s = re.sub(r"[\ud800-\udfff]", "�", v).replace("\x00", "")
-        s.encode("utf-8")   # dokaz platnosti - pri chybe vynimka = zapis odmietnuty
+        s = re.sub(r"[\ud800-\udfff]", "\ufffd", v).replace("\x00", "")
+        s.encode("utf-8")
         return s
     if isinstance(v, dict):
         return {u8(k): u8(x) for k, x in v.items()}
@@ -74,12 +104,48 @@ def u8(v):
     return v
 
 
-# pripojenie, pod ktoreho predponou bezi prave spracuvana poziadavka: {"pid": sha256 kodu adresy, "kod": kod adresy, "ip": adresa klienta}
+def teraz():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def cas_utc(v):
+    """Cas z mosta ako okamih UTC (na triedenie); neplatny = najmensi."""
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+
+class ChybaBrany(ValueError):
+    """Chyba so stabilnym kodom. Bot dostane text, audit len kod."""
+
+    def __init__(self, kod, text=None):
+        super().__init__(text or _t("chyba." + kod))
+        self.kod = kod
+
+
+class MostOdmietol(ValueError):
+    """Most poziadavku odmietol: stabilny kod (pole code), HTTP stav a interny dovod pre audit (pole audit_reason)."""
+
+    def __init__(self, kod, http, dovod=""):
+        super().__init__(_t("chyba.nenajdene") if kod == "nenajdene" else _t("chyba.most", kod=kod, http=http))
+        self.kod, self.http, self.dovod = kod, http, dovod
+
+
+# ---------- kontext poziadavky ----------
+# pripojenie, pod ktoreho predponou bezi poziadavka: {"id", "kod", "ip", "kanon"}; formular /token: {"resource", ...}
 PRIPOJENIE = contextvars.ContextVar("nexus_pripojenie", default=None)
+FORMULAR = contextvars.ContextVar("nexus_formular", default=None)
+OPERACIA = contextvars.ContextVar("nexus_operacia", default="")
+UL = None   # Ulozisko (vytvori sa pri spusteni)
 
 
 def povolena(identita):
-    """Identita ma spravny tvar a (ak je nastavene NEXUS_BRANA_IDENTITY) je v zozname."""
     return bool(IDENTITA_RE.match(identita or "")) and (not IDENTITY or identita in IDENTITY)
 
 
@@ -88,113 +154,85 @@ def _token():
     return get_access_token()
 
 
-def _subjekt():
-    """(uroven, identita) z tokenu volajuceho; bez tokenu ('', '')."""
+def kontext():
+    """Overeny kontext volajuceho z tokenu: pripojenie, generacia, identita a uroven (mena aj stabilne id)."""
     t = _token()
-    u, _, i = ((t.subject or "") if t else "").partition("|")
-    return u, i
+    c = (t.claims or {}) if t else {}
+    if not c.get("pripojenie") or not povolena(c.get("identita")):
+        raise ChybaBrany("bez_pripojenia")
+    return c
 
 
 def ja():
-    """Identita volajuceho = identita pripojenia, na ktore je viazany OAuth token (pripojenie zalozila manazerska uroven).
-    Bez platnej identity a urovne chyba (fail-closed)."""
-    u, i = _subjekt()
-    if not povolena(i) or not UROVEN_RE.match(u):
-        raise ValueError("Token nie je viazany na pripojenie brany - treba novu adresu pripojenia od manazerskej urovne (nexus-bot pripoj).")
-    return i
+    return kontext()["identita"]
 
 
-def uroven():
-    """Manazerska uroven, pod ktorou bot bezi (z tokenu). Opravnenie bota je opravnenie tejto urovne."""
-    ja()
-    return _subjekt()[0]
-
-
-def _ja_audit():
-    try:
-        return ja()
-    except Exception:
-        return "-"
-
-
-def _uroven_audit():
-    try:
-        return uroven()
-    except Exception:
-        return "-"
-
-
-def _pripojenie_audit():
-    t = _token()
-    return ((t.claims or {}).get("pripojenie") if t else None) or "-"
+def over_pripojenie(k=None):
+    """Pred kazdym zapisom aj citanim: pripojenie je stale spojene a ma tu istu generaciu (odvolanie zastavi aj rozpracovane)."""
+    k = k or kontext()
+    with UL.citaj() as db:
+        r = db.execute("SELECT stav, generacia FROM pripojenia WHERE id = ?", (k["pripojenie"],)).fetchone()
+    if not r or r["stav"] != "spojene" or r["generacia"] != k["generacia"]:
+        raise ChybaBrany("pripojenie_odvolane")
+    return k
 
 
 def token_mosta():
-    """Token mosta: cita sa pri KAZDOM volani zo suboru (vytvara ho most pri starte, 0600). Chybajuci alebo prazdny = fail-closed."""
     try:
         with open(MOST_TOKEN_SUBOR, encoding="utf-8") as f:
             k = f.read().strip()
     except OSError:
         k = ""
     if not k:
-        raise ValueError("Token mosta nie je dostupny (most nebezi alebo jeho subor s tokenom chyba) - fail-closed.")
+        raise ChybaBrany("most_nedostupny")
     return k
 
 
-def kluc():
-    ja()
-    return token_mosta()
+# ---------- audit: len overene id a pevne kody, nikdy volny text ani adresa ----------
+AUDIT_HODNOTY = frozenset(("project", "thread", "to", "type", "action", "owner", "limit", "only_open", "len_priame", "tag", "dispatcher"))
+AUDIT_ID = frozenset(("message_id", "reply_to", "task_id"))
+ID_OBJEKTU_RE = re.compile(r"^(?:msg|task)_[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$")
+SMEROVANIE_RE = re.compile(r"^[A-Za-z0-9_.:@+-]{1,80}$")
 
 
-def teraz():
-    return datetime.now(timezone.utc).isoformat()
-
-
-def audit(zaznam):
-    zaznam["ts"] = teraz()
-    with open(LOG, "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(u8(zaznam), ensure_ascii=False) + "\n")
-
-
-def skrat(v, n=300):
-    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-    s = re.sub(r"(?<![A-Za-z0-9_\-+/=])(?!(?:msg|task)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![A-Za-z0-9_\-+/=]))"
-               r"[A-Za-z0-9_\-+/=]{32,}", "<token>", s)
-    return s[:n]
-
-
-# Do auditu idu len smerovacie udaje volania. Volny text (sprava, predmet, nazov, popis, poznamka) sa zapisuje len ako dlzka.
-AUDIT_HODNOTY = frozenset(("project", "thread", "message_id", "reply_to", "to", "type", "task_id", "action", "owner", "limit",
-                           "only_open", "len_priame", "tag", "dispatcher"))
+def _smer(v):
+    """Smerovacia hodnota do auditu len v bezpecnom tvare (id, meno projektu); inak len dlzka."""
+    if isinstance(v, bool) or isinstance(v, int):
+        return v
+    if isinstance(v, list):
+        return [_smer(x) for x in v[:20]]
+    s = str(v)
+    return s if SMEROVANIE_RE.match(s) else "<%d zn>" % len(s)
 
 
 def args_audit(kw):
     out = {}
     for k, v in kw.items():
-        if k == "bot":
+        if k in ("bot", "idempotency_key"):
             continue
-        if k in AUDIT_HODNOTY:
-            out[k] = skrat(v, 80)
+        if k in AUDIT_ID:
+            out[k] = v if isinstance(v, str) and ID_OBJEKTU_RE.match(v) else "<%d zn>" % len(str(v))
+        elif k in AUDIT_HODNOTY:
+            out[k] = _smer(v)
         else:
             out[k] = "<%d zn>" % len(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
     return out
 
 
-# ---------- register botov ----------
+# ---------- register botov a evidencia odoslanych (v ulozisku, podla stabilneho id identity) ----------
 def boti():
-    try:
-        with open(STAV + "/boti-%s.json" % ja(), encoding="utf-8-sig") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return {"dispecer": "", "boti": {}}
+    k = kontext()
+    with UL.citaj() as db:
+        reg = {r["tag"]: json.loads(r["data"]) for r in db.execute("SELECT tag, data FROM boti WHERE identita_id = ?", (k["identita_id"],))}
+        d = db.execute("SELECT tag FROM dispecer WHERE identita_id = ?", (k["identita_id"],)).fetchone()
+    return {"dispecer": d["tag"] if d else "", "boti": reg}
 
 
 def over_bot(bot):
     if not bot or not ZNACKA_RE.match(bot):
-        raise ValueError("Chyba alebo zla znacka bota (male pismena, cislice, pomlcka; 2-40 znakov).")
-    reg = boti()
-    if bot not in reg.get("boti", {}):
-        raise ValueError("Bot '%s' nie je v registri. Registrovani: %s. Novy bot: nastroj bot_register." % (bot, ", ".join(sorted(reg.get("boti", {})))))
+        raise ChybaBrany("zla_znacka")
+    if bot not in boti()["boti"]:
+        raise ChybaBrany("neznamy_bot")
     return "%s:%s" % (ja(), bot)
 
 
@@ -207,467 +245,416 @@ def zakl_id(x):
     return (x or "").split("#")[0]
 
 
-def zapis_odoslane(msg_id, bot, thread):
-    if msg_id:
-        with open(STAV + "/odoslane-%s.jsonl" % ja(), "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps({"msg": zakl_id(msg_id), "bot": bot, "thread": thread, "ts": teraz()}) + "\n")
+def zapis_odoslane(msg_id, bot, projekt, vlakno):
+    k = kontext()
+    with UL.transakcia() as db:
+        db.execute("INSERT OR IGNORE INTO odoslane (msg, identita_id, bot, projekt, vlakno, ts) VALUES (?, ?, ?, ?, ?, ?)",
+                   (zakl_id(msg_id), k["identita_id"], bot, projekt, vlakno, time.time()))
 
 
-def odoslane():
-    po_msg, po_vlakne = {}, {}
-    try:
-        for l in open(STAV + "/odoslane-%s.jsonl" % ja(), encoding="utf-8-sig"):
-            try:
-                r = json.loads(l)
-            except Exception:
-                continue
-            po_msg[str(r.get("msg"))] = str(r.get("bot"))
-            if r.get("thread"):
-                po_vlakne.setdefault(str(r["thread"]), set()).add(str(r.get("bot")))
-    except FileNotFoundError:
-        pass
-    return po_msg, po_vlakne
-
-
-def ciel_spravy(m, ods):
-    po_msg, po_vlakne = ods
-    t = m.get("text") or ""
-    x = re.search(r"\[pre:\s*" + re.escape(ja()) + r":([a-z0-9][a-z0-9-]{1,39})(?=[\],;\s])[^\]]*\]", t)
+def ciel_spravy(m):
+    """Komu z botov identity patri sprava: znacka [pre: identita:bot], adresat identita:bot, odpoved na nasu spravu,
+    alebo jediny bot, ktory vo vlakne (projekt, vlakno) pisal."""
+    k = kontext()
+    i = k["identita"]
+    x = re.search(r"\[pre:\s*" + re.escape(i) + r":([a-z0-9][a-z0-9-]{1,39})(?=[\],;\s])[^\]]*\]", m.get("text") or "")
     if x:
         return x.group(1)
-    r = zakl_id(m.get("replyToMessageId"))
-    if r and r in po_msg:
-        return po_msg[r]
-    v = m.get("threadId") or m.get("thread")
-    if v and v != "general" and len(po_vlakne.get(v, ())) == 1:
-        return next(iter(po_vlakne[v]))
+    for adresat in m.get("to") or []:
+        if isinstance(adresat, str) and adresat.startswith(i + ":") and ZNACKA_RE.match(adresat[len(i) + 1:]):
+            return adresat[len(i) + 1:]
+    with UL.citaj() as db:
+        r = zakl_id(m.get("replyToMessageId"))
+        if r:
+            x = db.execute("SELECT bot FROM odoslane WHERE msg = ? AND identita_id = ?", (r, k["identita_id"])).fetchone()
+            if x:
+                return x["bot"]
+        v = m.get("threadId")
+        if v:
+            b = [x["bot"] for x in db.execute("SELECT DISTINCT bot FROM odoslane WHERE identita_id = ? AND projekt IS ? AND vlakno = ?",
+                                               (k["identita_id"], m.get("projectId"), v))]
+            if len(b) == 1:
+                return b[0]
     return ""
 
 
-# ---------- hub (most Nexusu v tvare, ktory brana pozna) ----------
+def pre_mna(m):
+    """Priama sprava identity: adresat je identita alebo identita:znacka."""
+    i = ja()
+    return any(isinstance(a, str) and (a == i or a.startswith(i + ":")) for a in (m.get("to") or []))
+
+
+# ---------- most Nexusu ----------
 KOD_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+MAX_ODPOVED_MOSTA = 8 * 1024 * 1024
 
 
-class MostOdmietol(ValueError):
-    """Most poziadavku odmietol. Nesie LEN kratky kod dovodu (pole "code" odpovede mosta, inak http_<kod>) - ziadny obsah
-    spravy. Ten isty kod dostane bot aj audit."""
+def _hlavicky_mosta(k, idem=None):
+    h = {"X-Nexus-Identity": k["identita"], "X-Nexus-Identity-Id": k["identita_id"], "X-Nexus-Uroven": k["uroven"],
+         "X-Nexus-Uroven-Id": k["uroven_id"], "X-Nexus-Pripojenie": k["pripojenie"], "X-Nexus-Generacia": str(k["generacia"]),
+         "X-Nexus-Operacia": OPERACIA.get() or "-", "X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json; charset=utf-8"}
+    if idem:
+        h["Idempotency-Key"] = idem
+    return h
 
-    def __init__(self, kod, http):
-        super().__init__("Most odmietol poziadavku: %s (HTTP %d)." % (kod, http))
-        self.kod, self.http = kod, http
+
+async def _poziadavka_mosta(metoda, cesta, hlavicky, telo=None, timeout=40):
+    obsah = None if telo is None else json.dumps(u8(telo), ensure_ascii=False).encode("utf-8")
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as c:
+            r = await c.request(metoda, HUB_URL + cesta, content=obsah, headers=hlavicky)
+    except httpx.HTTPError:
+        raise MostOdmietol("most_nedostupny", 0)
+    typ = r.headers.get("content-type", "").split(";")[0].strip().lower()
+    if len(r.content) > MAX_ODPOVED_MOSTA:
+        raise MostOdmietol("neplatna_odpoved", r.status_code)
+    d = None
+    if typ == "application/json":
+        try:
+            d = r.json()
+        except ValueError:
+            d = None
+    if r.status_code >= 400:
+        kod = str((d or {}).get("code") or "") if isinstance(d, dict) else ""
+        dovod = str((d or {}).get("audit_reason") or "") if isinstance(d, dict) else ""
+        raise MostOdmietol(kod if KOD_RE.match(kod) else "http_%d" % r.status_code, r.status_code, dovod if KOD_RE.match(dovod) else "")
+    if not 200 <= r.status_code < 300 or not isinstance(d, dict):
+        raise MostOdmietol("neplatna_odpoved", r.status_code)
+    return d
 
 
-async def hub(metoda, cesta, telo=None):
-    async with httpx.AsyncClient(timeout=40) as c:
-        obsah = None if telo is None else json.dumps(u8(telo), ensure_ascii=False).encode("utf-8")
-        r = await c.request(metoda, HUB_URL + cesta, content=obsah,
-                            headers={"X-Nexus-Identity": ja(), "X-Nexus-Uroven": uroven(), "X-Nexus-Most-Token": kluc(),
-                                     "Content-Type": "application/json; charset=utf-8"})
-        if r.status_code >= 400:
-            try:
-                kod = str(r.json().get("code") or "")
-            except Exception:
-                kod = ""
-            raise MostOdmietol(kod if KOD_RE.match(kod) else "http_%d" % r.status_code, r.status_code)
-        return r.json()
+async def hub(metoda, cesta, telo=None, idem=None):
+    k = over_pripojenie()
+    return await _poziadavka_mosta(metoda, cesta, _hlavicky_mosta(k, idem), telo)
+
+
+def pole(d, kluc, typ, povinne=True):
+    """Validacia odpovede mosta: pole daneho typu, inak stabilny kod neplatna_odpoved."""
+    v = d.get(kluc)
+    if v is None and not povinne:
+        return None
+    if not isinstance(v, typ) or isinstance(v, bool) and typ is not bool:
+        raise MostOdmietol("neplatna_odpoved", 200)
+    return v
+
+
+def _spravy(d, kluc="messages"):
+    ms = pole(d, kluc, list)
+    for m in ms:
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not ID_OBJEKTU_RE.match(zakl_id(m["id"])):
+            raise MostOdmietol("neplatna_odpoved", 200)
+    return ms
 
 
 def _kontrola(v):
-    """Pocet sekund do dalsej kontroly z odpovede mosta; chybajuca alebo nezmyselna hodnota = predvolena."""
     try:
         v = int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return DALSIA_KONTROLA_S
     return v if 60 <= v <= 86400 else DALSIA_KONTROLA_S
 
 
-async def neprecitane(info=None):
-    po_id = {}
-    odp = await hub("GET", "/api/agents/%s/inbox?unread=true&limit=500" % ja())
-    zaklad = odp.get("messages", [])
-    if info is not None:
-        info["dalsia_kontrola_s"] = _kontrola(odp.get("nextCheckSeconds"))
-    for m in zaklad:
-        po_id[m["id"]] = m
-    # projekty si brana zisti z mosta (GET /api/state), nie z pevneho zoznamu
-    zname = [p.get("id") for p in ((await hub("GET", "/api/state")).get("projects") or []) if p.get("id")]
-    projekty = sorted(set(zname + [m.get("projectId") for m in zaklad if m.get("projectId")]))
-    for p in projekty:
-        for m in (await hub("GET", "/api/agents/%s/inbox?unread=true&limit=500&project=%s" % (ja(), quote(p, safe="")))).get("messages", []):
-            po_id.setdefault(m["id"], m)
-    return sorted(po_id.values(), key=lambda m: m.get("createdAt", ""))
-
-
-ID_SPRAVY_RE = re.compile(r"^msg_[0-9a-f]{8}[0-9a-f-]*$")
-# odkaz na povodnu spravu NA ZACIATKU textu (po znackach [..]): "replyTo msg_..", "re: msg_..", "(re msg_..)", "k msg_.."
-ODPOVED_NA_RE = re.compile(r"^\s*(?:\[[^\]\n]{0,120}\]\s*)*\(?\s*(?:reply[ _-]?to|re|k)\s*:?\s*"
-                           r"(msg_[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)(?![0-9a-z-])", re.I)
-
-
-async def najdi_neprecitanu(message_id):
-    """Neprecitana sprava identity podla plneho id alebo jeho jednoznacneho zaciatku (boti casto pisu msg_xxxxxxxx)."""
-    hl = zakl_id(message_id).strip()
-    ms = await neprecitane()
-    for m in ms:
-        if zakl_id(m["id"]) == hl:
-            return m
-    hl = hl.lower()
-    if not ID_SPRAVY_RE.match(hl):
-        return None
-    zhody = [m for m in ms if zakl_id(m["id"]).lower().startswith(hl)]
-    if len(zhody) > 1:
-        raise ValueError("Skratene id %s je viacznacne (%s). Pouzi plne id z hub_inbox." % (hl, ", ".join(zakl_id(m["id"]) for m in zhody[:5])))
-    return zhody[0] if zhody else None
+async def nacitaj_spravu(message_id):
+    """Sprava podla plneho id alebo jednoznacneho zaciatku msg_xxxxxxxx; jadro ju vrati len ak ju identita smie vidiet."""
+    hl = zakl_id(message_id).strip().lower()
+    if not ID_OBJEKTU_RE.match(hl) or not hl.startswith("msg_"):
+        raise ChybaBrany("nenajdene")
+    d = await hub("GET", "/api/messages/" + quote(hl, safe=""))   # mimo dosahu: most vrati 404 nenajdene, dovod ide do auditu
+    m = pole(d, "message", dict)
+    _spravy({"messages": [m]})
+    return m
 
 
 async def potvrd_po_odoslani(vys, msg_id):
-    """ACK povodnej spravy az po odoslani odpovede; chyba ACK nezhodi volanie (sprava uz odisla, nesmie sa poslat znova)."""
+    """ACK povodnej spravy po odoslani odpovede; vysledok ACK je oddeleny od vysledku zapisu."""
     vys["povodna"] = msg_id
     try:
-        a = await hub("POST", "/api/messages/%s/ack" % msg_id, {"agentId": ja()})
-        vys["ack_povodnej"] = a.get("ok")
-    except Exception as e:
-        vys["ack_chyba"] = "ACK zlyhal (%s). Odpoved je ODOSLANA - neposielaj ju znova, povodnu potvrd cez hub_ack." % getattr(e, "kod", e.__class__.__name__)
+        a = await hub("POST", "/api/messages/%s/ack" % quote(msg_id, safe=""), {"agentId": ja()})
+        vys["ack_povodnej"] = a.get("ok") is True
+    except (MostOdmietol, ChybaBrany) as e:
+        vys["ack_povodnej"] = False
+        vys["ack_chyba"] = e.kod
     return vys
+
+
+def _evidencia(vys, msg_id, bot, projekt, vlakno):
+    try:
+        zapis_odoslane(msg_id, bot, projekt, vlakno)
+        vys["evidencia"] = "ok"
+    except Exception:
+        vys["evidencia"] = "chyba"   # sprava JE ulozena v jadre; evidencia sluzi len na priradenie odpovedi botovi
 
 
 class BranaMCP(FastMCP):
     async def list_tools(self):
-        # niektore aplikacie botov odmietaju konektor s popismi nad 1024 znakov - popisy sa skracuju na 1000 znakov
         vlastne = await super().list_tools()
         return [x.model_copy(update={"description": x.description[:1000]}) if x.description and len(x.description) > 1000 else x
                 for x in vlastne]
 
 
-# ---------- OAuth 2.1 (DCR + PKCE) pod predponou pripojenia: bot sa pripoji LEN adresou, bez cloveka ----------
-# Pripojenie zaklada manazerska uroven (riadiaci socket, nexus-bot pripoj): identita bota, uroven, platnost, stav "nove".
-# Prva autorizacia na platnej adrese prejde sama; prvou uspesnou vymenou kodu za token sa pripojenie spoji (stav "spojene")
-# a dalsia nova autorizacia na tej istej adrese sa odmietne. Kod adresy aj tokeny su v stave len ako sha256.
-import secrets
+# ---------- OAuth 2.1 pod predponou pripojenia ----------
 from mcp.server.auth.provider import (OAuthAuthorizationServerProvider, AuthorizationCode, RefreshToken, AccessToken,
                                       construct_redirect_uri, RegistrationError, AuthorizeError, TokenError)
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
-OAUTH_SUBOR = STAV + "/oauth.json"
-AT_TTL, RT_TTL, KOD_TTL = 3600, 90 * 86400, 300
-PLATNOST_S = int(os.environ.get("NEXUS_BRANA_PLATNOST", "1800"))       # ako dlho caka nova adresa na prve pripojenie (ak uroven neurci inak)
-MAX_KLIENTOV = int(os.environ.get("NEXUS_BRANA_MAX_KLIENTOV", "10"))   # registrovani klienti OAuth na JEDNO pripojenie
-MAX_KODOV = 5                                                           # nevymenene kody na jedno pripojenie
-# DCR len s povolenou navratovou adresou (allowlist); iny klient sa nezaregistruje
-REDIRECT_POVOLENE = {x.strip() for x in os.environ.get("NEXUS_BRANA_REDIRECT",
-                     "https://www.cursor.com/agents/mcp/oauth/callback").split(",") if x.strip()}
-
-
-def _sha(t):
-    return hashlib.sha256(t.encode("utf-8")).hexdigest()
-
-
-def _subjekt_casti(subject):
-    """Subjekt tokenu "<uroven>|<identita>" -> (uroven, identita)."""
-    u, _, i = (subject or "").partition("|")
-    return u, i
-
-
-def _iso(ts):
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+# stropy dynamickej registracie (pole po poli), aby jeden klient nezaplnil stav
+DCR_MAX_JSON, DCR_MAX_POLE, DCR_MAX_URI = 8192, 200, 5
 
 
 def _url(x):
-    """Adresa v jednotnom tvare (porovnava sa ako URL, koncova lomka nezavazi); neplatna = ''."""
     try:
         return str(AnyHttpUrl(str(x or ""))).removesuffix("/")
     except Exception:
         return ""
 
 
-def _zdroj(resource):
-    """Adresa servera, pre ktory klient ziada token. Bez udaja = toto pripojenie. Prijme sa len adresa TOHTO pripojenia
-    (<verejna adresa>/p/<kod>/mcp, pripadne bez /mcp); adresa ineho servera alebo ineho pripojenia -> None.
-    Token sa uklada s vnutornou adresou ZDROJ a s pripojenim (pole "pripojenie") - plati len pod predponou svojho pripojenia."""
-    if not resource:
-        return ZDROJ
-    akt = PRIPOJENIE.get()
-    if not akt:
-        return None
-    zaklad = "%s/p/%s" % (VEREJNA, akt["kod"])
-    return ZDROJ if _url(resource) and _url(resource) in (_url(zaklad + "/mcp"), _url(zaklad)) else None
+def stav_riadku(r, t=None):
+    """nove | spojene | odvolane | vyprsane."""
+    if r["stav"] == "nove" and r["plati_do"] < (t or time.time()):
+        return "vyprsane"
+    return r["stav"]
+
+
+def odmietnutia(fn):
+    """Metoda OAuth: Odmietnutie z transakcie (zmena a audit uz su potvrdene) -> povodna chyba SDK."""
+    import functools
+
+    @functools.wraps(fn)
+    async def obal(*a, **kw):
+        try:
+            return await fn(*a, **kw)
+        except Odmietnutie as e:
+            raise e.chyba
+    return obal
 
 
 class BranaOAuth(OAuthAuthorizationServerProvider):
-    def __init__(self):
-        self.zamok = asyncio.Lock()
-        try:
-            with open(OAUTH_SUBOR, encoding="utf-8-sig") as f:
-                self.s = json.load(f)
-        except FileNotFoundError:
-            self.s = {}
-        for k in ("pripojenia", "klienti", "klienti_meta", "kody", "at", "rt"):
-            self.s.setdefault(k, {})
-        self.s.pop("cakajuce", None)   # stav zo starsej verzie (potvrdzovanie vlastnikom) sa nepouziva
+    """Vsetko sa viaze na pripojenie, pod ktoreho predponou poziadavka prisla. Kazda zmena = jedna transakcia s auditom."""
 
-    # ----- pripojenia (zaklada, odvolava a obnovuje ich manazerska uroven cez riadiaci socket) -----
     @staticmethod
-    def stav_pripojenia(p, t=None):
-        """nove | spojene | odvolane | vyprsane (nove pripojenie po lehote bez spojenia)."""
-        if p.get("stav") == "nove" and p.get("plati_do", 0) < (t or time.time()):
-            return "vyprsane"
-        return p.get("stav") if p.get("stav") in ("nove", "spojene") else "odvolane"
+    def podla_kodu(kod):
+        """Riadok pripojenia, ktoreho adresa plati (nove v lehote alebo spojene), inak None."""
+        with UL.citaj() as db:
+            r = db.execute("SELECT * FROM pripojenia WHERE kod_hash = ?", (_sha(kod),)).fetchone()
+        return r if r and stav_riadku(r) in ("nove", "spojene") else None
 
-    def platne(self, pid):
-        """Pripojenie, ktoreho adresa plati (nove v lehote alebo spojene), inak None."""
-        p = self.s["pripojenia"].get(pid)
-        return p if p and self.stav_pripojenia(p) in ("nove", "spojene") else None
-
-    def _aktualne(self, stavy=("nove", "spojene")):
-        """(pid, pripojenie) poziadavky, ktora prave bezi pod predponou; mimo predpony alebo v inom stave (None, None)."""
+    @staticmethod
+    def _akt(db, stavy=("nove", "spojene")):
         akt = PRIPOJENIE.get()
-        p = self.s["pripojenia"].get(akt["pid"]) if akt else None
-        if not p or self.stav_pripojenia(p) not in stavy:
-            return None, None
-        return akt["pid"], p
+        if not akt:
+            return None
+        r = db.execute("SELECT * FROM pripojenia WHERE id = ?", (akt["id"],)).fetchone()
+        return r if r and stav_riadku(r) in stavy else None
 
-    def _zahod(self, pid, okrem_klienta=None):
-        """Zahodi kody, tokeny a klientov pripojenia (okrem jedneho klienta a jeho tokenov). Vrati pocet zahodenych tokenov."""
-        n = 0
-        for k in ("kody", "at", "rt"):
-            prec = [i for i, v in self.s[k].items() if v.get("pripojenie") == pid and (k == "kody" or v.get("client_id") != okrem_klienta)]
-            for i in prec:
-                self.s[k].pop(i, None)
-            if k != "kody":
-                n += len(prec)
-        for cid in [c for c, m in self.s["klienti_meta"].items() if m.get("pripojenie") == pid and c != okrem_klienta]:
-            self.s["klienti"].pop(cid, None)
-            self.s["klienti_meta"].pop(cid, None)
+    @staticmethod
+    def _audit_z(udalost, ok, **kw):
+        akt = PRIPOJENIE.get() or {}
+        z = {"udalost": udalost, "ok": ok, "op": OPERACIA.get() or "-", "pripojenie": akt.get("id"), "ip": akt.get("ip")}
+        z.update(kw)
+        return z
+
+    def audit(self, udalost, ok, **kw):
+        akt = PRIPOJENIE.get() or {}
+        UL.audit(udalost, self._audit_z(udalost, ok, **kw), akt.get("id"))
+
+    @staticmethod
+    def _zahod(db, pid, okrem_klienta=None):
+        """Kody, tokeny a klienti pripojenia prec (okrem jedneho klienta a jeho tokenov). Vrati pocet zahodenych tokenov."""
+        db.execute("DELETE FROM kody WHERE pripojenie = ?", (pid,))
+        n = db.execute("DELETE FROM tokeny WHERE pripojenie = ? AND client_id IS NOT ?", (pid, okrem_klienta)).rowcount
+        db.execute("DELETE FROM klienti WHERE pripojenie = ? AND client_id IS NOT ?", (pid, okrem_klienta))
         return n
 
-    def _uloz(self):
-        t = time.time()
-        for k in ("kody", "at", "rt"):
-            self.s[k] = {i: v for i, v in self.s[k].items() if not v.get("exp") or v["exp"] > t}
-        for pid, p in list(self.s["pripojenia"].items()):
-            if self.stav_pripojenia(p, t) == "vyprsane":
-                self._zahod(pid)                       # adresa po lehote bez spojenia uz neplati - jej klienti a kody idu prec
-                if t - p.get("plati_do", 0) > 86400:   # zaznam sa este den ukazuje v nexus-bot stav, potom sa vymaze
-                    self.s["pripojenia"].pop(pid, None)
-        # klienti, kody a tokeny bez pripojenia (aj stav zo starsej verzie) neplatia
-        for cid in [c for c in self.s["klienti"] if (self.s["klienti_meta"].get(c) or {}).get("pripojenie") not in self.s["pripojenia"]]:
-            self.s["klienti"].pop(cid, None)
-        self.s["klienti_meta"] = {c: m for c, m in self.s["klienti_meta"].items() if c in self.s["klienti"]}
-        for k in ("kody", "at", "rt"):
-            self.s[k] = {i: v for i, v in self.s[k].items() if v.get("pripojenie") in self.s["pripojenia"]}
-        tmp = OAUTH_SUBOR + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(u8(self.s), f, ensure_ascii=False)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, OAUTH_SUBOR)
-
-    async def zaloz(self, uroven_id, identita, platnost, uid):
-        """Nove pripojenie bota pod urovnou. Vrati (kod chyby, None) alebo ("", {"kod", "pripojenie", "plati_do"}).
-        Kod adresy (32 nahodnych bajtov) sa vracia len tu; v stave ostava len jeho sha256 (= id pripojenia)."""
-        if not povolena(identita):
-            return "neznama-identita", None
-        async with self.zamok:
-            for p in self.s["pripojenia"].values():
-                # identita patri urovni, ktora ju pripojila prva; ina uroven si ju privlastnit nemoze
-                if p["identita"] == identita and p["uroven"] != uroven_id and self.stav_pripojenia(p) != "vyprsane":
-                    return "identita-inej-urovne", None
-            kod = secrets.token_urlsafe(32)
-            pid = _sha(kod)
-            plati_do = time.time() + platnost
-            self.s["pripojenia"][pid] = {"identita": identita, "uroven": uroven_id, "stav": "nove", "zalozene": teraz(), "uid": uid,
-                                         "plati_do": plati_do}
-            self._uloz()
-        return "", {"kod": kod, "pripojenie": pid, "plati_do": _iso(plati_do)}
-
-    def pripojenia_identity(self, identita, stavy):
-        return [(pid, p) for pid, p in self.s["pripojenia"].items() if p["identita"] == identita and self.stav_pripojenia(p) in stavy]
-
-    async def odvolaj(self, pidy, uroven_id):
-        """Odvola pripojenia: adresa prestane platit; tokeny, kody a klienti sa zahodia. Vrati pocet zahodenych tokenov."""
-        n = 0
-        async with self.zamok:
-            for pid in pidy:
-                p = self.s["pripojenia"].get(pid)
-                if p:
-                    p.update(stav="odvolane", odvolane=teraz(), odvolala=uroven_id)
-                    n += self._zahod(pid)
-            self._uloz()
-        return n
-
-    async def obnov(self, pidy, uroven_id, platnost):
-        """Odvolane pripojenie sa vrati do stavu nove: na povodnej adrese prejde (v lehote) jedna nova autorizacia.
-        Stare tokeny ostavaju neplatne."""
-        async with self.zamok:
-            for pid in pidy:
-                p = self.s["pripojenia"].get(pid)
-                if p and self.stav_pripojenia(p) == "odvolane":
-                    p.update(stav="nove", plati_do=time.time() + platnost, obnovene=teraz(), obnovila=uroven_id)
-                    for k in ("spojene", "klient", "klient_meno", "ip"):
-                        p.pop(k, None)
-            self._uloz()
-
-    def prehlad(self):
-        """Pripojenia pre nexus-bot stav (bez kodu adresy; id pripojenia skratene)."""
-        t = time.time()
-        tok = {}
-        for k, meno in (("at", "pristupove"), ("rt", "obnovovacie")):
-            for v in self.s[k].values():
-                if not v.get("exp") or v["exp"] > t:
-                    tok.setdefault(v.get("pripojenie"), {"pristupove": 0, "obnovovacie": 0})[meno] += 1
-        vys = []
-        for pid, p in self.s["pripojenia"].items():
-            st = self.stav_pripojenia(p, t)
-            vys.append({"pripojenie": pid[:12], "identita": p["identita"], "uroven": p["uroven"], "stav": st, "zalozene": p.get("zalozene"),
-                        "plati_do": _iso(p["plati_do"]) if st in ("nove", "vyprsane") else None, "spojene": p.get("spojene"),
-                        "klient": p.get("klient_meno"), "ip": p.get("ip"), "odvolala": p.get("odvolala"), "obnovila": p.get("obnovila"),
-                        "tokeny": tok.get(pid) or {"pristupove": 0, "obnovovacie": 0}})
-        return sorted(vys, key=lambda x: (x["uroven"], x["identita"], x["zalozene"] or ""))
-
-    # ----- OAuth: vsetko sa viaze na pripojenie, pod ktoreho predponou poziadavka prisla -----
+    # ----- klienti -----
     async def get_client(self, client_id):
-        pid, _p = self._aktualne()
-        d = self.s["klienti"].get(client_id)
-        if not d or not pid or (self.s["klienti_meta"].get(client_id) or {}).get("pripojenie") != pid:
-            return None   # klient plati len na adrese pripojenia, na ktorej sa zaregistroval
-        return OAuthClientInformationFull.model_validate(d)
+        akt = PRIPOJENIE.get()
+        if not akt or not isinstance(client_id, str) or len(client_id) > 200:
+            return None
+        with UL.citaj() as db:
+            r = db.execute("SELECT data FROM klienti WHERE client_id = ? AND pripojenie = ?", (client_id, akt["id"])).fetchone()
+        return OAuthClientInformationFull.model_validate(json.loads(r["data"])) if r else None
 
+    @odmietnutia
     async def register_client(self, client_info):
-        pid, _p = self._aktualne(("nove",))
-        if not pid:
-            audit({"nastroj": "oauth-registracia", "ok": False, "chyba": "pripojenie nie je v stave nove"})
-            raise RegistrationError(error="invalid_client_metadata",
-                                    error_description="pripojenie je uz spojene - novu adresu pripojenia vyda manazerska uroven")
-        zle = [str(u) for u in (client_info.redirect_uris or []) if str(u) not in REDIRECT_POVOLENE]
-        if not client_info.redirect_uris or zle:
-            audit({"nastroj": "oauth-registracia", "ok": False, "chyba": "redirect mimo allowlistu", "redirect": skrat(zle, 200), "pripojenie": pid[:12]})
-            raise RegistrationError(error="invalid_redirect_uri", error_description="redirect_uri mimo allowlistu brany")
-        async with self.zamok:
-            meta = self.s["klienti_meta"]
-            moji = sorted((c for c, m in meta.items() if m.get("pripojenie") == pid), key=lambda c: meta[c].get("ts", 0))
-            for cid in moji[:max(0, len(moji) + 1 - MAX_KLIENTOV)]:   # plny strop pripojenia: najstarsi klienti vypadnu
-                self.s["klienti"].pop(cid, None)
-                meta.pop(cid, None)
-                for h in [h for h, v in self.s["kody"].items() if v.get("client_id") == cid]:
-                    self.s["kody"].pop(h, None)
-            self.s["klienti"][client_info.client_id] = client_info.model_dump(mode="json")
-            meta[client_info.client_id] = {"ts": time.time(), "pripojenie": pid}
-            self._uloz()
-        audit({"nastroj": "oauth-registracia", "ok": True, "klient": client_info.client_id, "meno": client_info.client_name, "pripojenie": pid[:12],
-               "redirect": skrat([str(u) for u in (client_info.redirect_uris or [])], 200)})
+        data = client_info.model_dump(mode="json", exclude_none=True)
+        uri = [str(u) for u in (client_info.redirect_uris or [])]
+        if (len(json.dumps(data)) > DCR_MAX_JSON or len(uri) > DCR_MAX_URI
+                or any(isinstance(v, str) and len(v) > DCR_MAX_POLE and k not in ("client_secret",) for k, v in data.items())):
+            self.audit("oauth-registracia", False, kod="metadata_privelke")
+            raise RegistrationError(error="invalid_client_metadata", error_description="client metadata too large")
+        if not uri or [u for u in uri if u not in REDIRECT_POVOLENE]:
+            self.audit("oauth-registracia", False, kod="redirect_mimo_zoznamu")
+            raise RegistrationError(error="invalid_redirect_uri", error_description="redirect_uri not allowed")
+        with UL.transakcia() as db:
+            r = self._akt(db, ("nove",))
+            if not r:
+                UL.audit_v(db, "oauth-registracia", self._audit_z("oauth-registracia", False, kod="pripojenie_nie_je_nove"), (PRIPOJENIE.get() or {}).get("id"))
+                raise Odmietnutie(RegistrationError(error="invalid_client_metadata", error_description="connection already established"))
+            n = db.execute("SELECT COUNT(*) FROM klienti WHERE pripojenie = ?", (r["id"],)).fetchone()[0]
+            if n >= MAX_KLIENTOV:
+                UL.audit_v(db, "oauth-registracia", self._audit_z("oauth-registracia", False, kod="strop_klientov"), r["id"])
+                raise Odmietnutie(RegistrationError(error="invalid_client_metadata", error_description="client limit reached for this connection"))
+            db.execute("INSERT INTO klienti (client_id, pripojenie, data, ts, verejny) VALUES (?, ?, ?, ?, 0)",
+                       (client_info.client_id, r["id"], json.dumps(data), time.time()))
+            UL.audit_v(db, "oauth-registracia", self._audit_z("oauth-registracia", True, klient=client_info.client_id), r["id"])
 
+    # ----- autorizacia -----
+    @odmietnutia
     async def authorize(self, client, params):
-        """Prijatie bez cloveka: na adrese v stave nove a v lehote sa hned vyda jednorazovy kod a klient sa vrati na svoju
-        (povolenu) navratovu adresu. PKCE ostava: kod bez code_verifier klienta je nepouzitelny. Po spojeni sa odmieta."""
-        ip = (PRIPOJENIE.get() or {}).get("ip", "")
-        async with self.zamok:
-            pid, p = self._aktualne(("nove",))
-            if not pid:
-                audit({"nastroj": "oauth-autorizacia", "ok": False, "chyba": "pripojenie je uz spojene", "klient": client.client_id, "ip": ip})
-                raise AuthorizeError(error="access_denied",
-                                     error_description="pripojenie je uz spojene - novu adresu pripojenia vyda manazerska uroven")
-            if not _zdroj(params.resource):
-                audit({"nastroj": "oauth-autorizacia", "ok": False, "chyba": "resource je adresa ineho servera alebo pripojenia",
-                       "klient": client.client_id, "pripojenie": pid[:12], "ip": ip})
-                raise AuthorizeError(error="invalid_request", error_description="resource nie je adresa tohto pripojenia")
-            stare = sorted((h for h, v in self.s["kody"].items() if v.get("pripojenie") == pid), key=lambda h: self.s["kody"][h]["exp"])
+        akt = PRIPOJENIE.get() or {}
+        resource = params.resource
+        if (RESOURCE_POVINNY and not resource) or (resource and _url(resource) != _url(akt.get("kanon"))):
+            self.audit("oauth-autorizacia", False, kod="zly_resource", klient=client.client_id)
+            raise AuthorizeError(error="invalid_request", error_description="resource is not this connection")
+        with UL.transakcia() as db:
+            r = self._akt(db, ("nove",))
+            if not r:
+                UL.audit_v(db, "oauth-autorizacia", self._audit_z("oauth-autorizacia", False, kod="pripojenie_nie_je_nove", klient=client.client_id), akt.get("id"))
+                raise Odmietnutie(AuthorizeError(error="access_denied", error_description="connection already established"))
+            stare = [x["hash"] for x in db.execute("SELECT hash FROM kody WHERE pripojenie = ? ORDER BY exp", (r["id"],))]
             for h in stare[:max(0, len(stare) + 1 - MAX_KODOV)]:
-                self.s["kody"].pop(h, None)
+                db.execute("DELETE FROM kody WHERE hash = ?", (h,))
             kod = secrets.token_urlsafe(32)
-            self.s["kody"][_sha(kod)] = {"client_id": client.client_id, "scopes": params.scopes or ["mcp"], "code_challenge": params.code_challenge,
-                                         "redirect_uri": str(params.redirect_uri), "explicit": params.redirect_uri_provided_explicitly,
-                                         "resource": ZDROJ, "pripojenie": pid, "subject": "%s|%s" % (p["uroven"], p["identita"]),
-                                         "exp": time.time() + KOD_TTL}
-            self._uloz()
-        audit({"nastroj": "oauth-autorizacia", "ok": True, "klient": client.client_id, "identita": p["identita"], "uroven": p["uroven"],
-               "pripojenie": pid[:12], "ip": ip})
+            data = {"scopes": params.scopes or ["mcp"], "code_challenge": params.code_challenge, "redirect_uri": str(params.redirect_uri),
+                    "explicit": params.redirect_uri_provided_explicitly}
+            db.execute("INSERT INTO kody (hash, pripojenie, generacia, client_id, data, exp) VALUES (?, ?, ?, ?, ?, ?)",
+                       (_sha(kod), r["id"], r["generacia"], client.client_id, json.dumps(data), time.time() + KOD_TTL))
+            UL.audit_v(db, "oauth-autorizacia", self._audit_z("oauth-autorizacia", True, klient=client.client_id, generacia=r["generacia"]), r["id"])
         return construct_redirect_uri(str(params.redirect_uri), code=kod, state=params.state)
 
     async def load_authorization_code(self, client, authorization_code):
-        # Kod sa spotrebuje uz pri PRVOM predlozeni svojim klientom na svojom pripojeni. Verifier PKCE kontroluje kniznica az
-        # po tomto volani a pri nespravnom verifieri poskytovatela nezavola - preto sa kod zneplatni tu, nie az pri vymene.
-        async with self.zamok:
-            pid, _p = self._aktualne(("nove",))
-            d = self.s["kody"].get(_sha(authorization_code))
-            if not d or not pid or d.get("pripojenie") != pid or d["client_id"] != client.client_id or d["exp"] < time.time():
-                return None
-            self.s["kody"].pop(_sha(authorization_code), None)
-            self._uloz()
-        return AuthorizationCode(code=authorization_code, scopes=d["scopes"], expires_at=d["exp"], client_id=d["client_id"],
-                                 code_challenge=d["code_challenge"], redirect_uri=d["redirect_uri"],
-                                 redirect_uri_provided_explicitly=d["explicit"], resource=d.get("resource"), subject=d.get("subject"))
+        """Len nacitanie: kod sa NESPOTREBUJE (SDK potom overi redirect_uri a PKCE); spotrebuje sa az v exchange_authorization_code."""
+        with UL.citaj() as db:
+            r = self._akt(db, ("nove",))
+            d = db.execute("SELECT * FROM kody WHERE hash = ?", (_sha(authorization_code),)).fetchone()
+        if not r or not d or d["pripojenie"] != r["id"] or d["client_id"] != client.client_id or d["exp"] < time.time() \
+                or d["generacia"] != r["generacia"]:
+            return None
+        x = json.loads(d["data"])
+        return AuthorizationCode(code=authorization_code, scopes=x["scopes"], expires_at=d["exp"], client_id=d["client_id"],
+                                 code_challenge=x["code_challenge"], redirect_uri=x["redirect_uri"],
+                                 redirect_uri_provided_explicitly=x["explicit"], resource=ZDROJ)
 
-    async def _vydaj(self, client_id, scopes, subject, resource, pid):
+    def _resource_formulara(self, akt):
+        f = FORMULAR.get() or {}
+        res = f.get("resource")
+        return not res or _url(res) == _url(akt.get("kanon"))
+
+    def _vydaj(self, db, r, client_id, scopes, seria=None):
         at, rt = secrets.token_urlsafe(32), secrets.token_urlsafe(40)
-        spolocne = {"client_id": client_id, "scopes": scopes, "subject": subject, "resource": resource, "pripojenie": pid}
-        self.s["at"][_sha(at)] = dict(spolocne, exp=time.time() + AT_TTL)
-        self.s["rt"][_sha(rt)] = dict(spolocne, exp=time.time() + RT_TTL)
-        self._uloz()
-        return OAuthToken(access_token=at, token_type="Bearer", expires_in=AT_TTL, refresh_token=rt, scope=" ".join(scopes))
+        seria = seria or nove_id("ser_")
+        t = time.time()
+        for druh, tok, ttl in (("at", at, AT_TTL), ("rt", rt, RT_TTL)):
+            db.execute("INSERT INTO tokeny (hash, druh, pripojenie, generacia, client_id, seria, scopes, zdroj_hash, exp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (_sha(tok), druh, r["id"], r["generacia"], client_id, seria, json.dumps(scopes), r["zdroj_hash"], t + ttl))
+        return OAuthToken(access_token=at, token_type="Bearer", expires_in=AT_TTL, refresh_token=rt, scope=" ".join(scopes)), seria
 
+    @odmietnutia
     async def exchange_authorization_code(self, client, authorization_code):
-        """Prva uspesna vymena kodu pripojenie SPOJI: ostatne kody a klienti pripojenia prestanu platit a dalsia nova
-        autorizacia na tej istej adrese sa odmietne (treba novu adresu od urovne). Obnovovaci token funguje dalej."""
-        u, i = _subjekt_casti(authorization_code.subject)
-        ip = (PRIPOJENIE.get() or {}).get("ip", "")
-        async with self.zamok:
-            pid, p = self._aktualne(("nove",))
-            if not pid or (p["uroven"], p["identita"]) != (u, i) or not povolena(i):
-                raise TokenError(error="invalid_grant", error_description="pripojenie je uz spojene alebo neplati")
-            p.update(stav="spojene", spojene=teraz(), klient=client.client_id, klient_meno=(client.client_name or "")[:80], ip=ip[:64])
-            self._zahod(pid, okrem_klienta=client.client_id)
-            tok = await self._vydaj(client.client_id, authorization_code.scopes, authorization_code.subject, authorization_code.resource, pid)
-        audit({"nastroj": "oauth-token", "ok": True, "klient": client.client_id, "identita": i, "uroven": u, "pripojenie": pid[:12], "ip": ip})
+        """Jedna transakcia: kod este existuje a sedi (klient, pripojenie, generacia, lehota, resource) -> spotrebuje sa,
+        pripojenie sa spoji, ostatne kody, klienti a tokeny pripojenia idu prec, vyda sa jedina dvojica tokenov."""
+        akt = PRIPOJENIE.get() or {}
+        if not self._resource_formulara(akt):
+            self.audit("oauth-token", False, kod="zly_resource", klient=client.client_id)
+            raise TokenError(error="invalid_request", error_description="resource is not this connection")
+        with UL.transakcia() as db:
+            r = self._akt(db, ("nove",))
+            h = _sha(authorization_code.code)
+            d = db.execute("SELECT * FROM kody WHERE hash = ?", (h,)).fetchone()
+            if not r or not d or d["pripojenie"] != r["id"] or d["client_id"] != client.client_id or d["exp"] < time.time() \
+                    or d["generacia"] != r["generacia"] or not povolena(r["identita"]) or r["zdroj_hash"] != _sha(akt.get("kanon") or ""):
+                UL.audit_v(db, "oauth-token", self._audit_z("oauth-token", False, kod="vymena_neplati", klient=client.client_id), akt.get("id"))
+                raise Odmietnutie(TokenError(error="invalid_grant", error_description="code or connection no longer valid"))
+            db.execute("DELETE FROM kody WHERE hash = ?", (h,))
+            db.execute("UPDATE pripojenia SET stav = 'spojene', spojene = ?, klient = ?, ip = ? WHERE id = ?",
+                       (time.time(), client.client_id, (akt.get("ip") or "")[:64], r["id"]))
+            self._zahod(db, r["id"], okrem_klienta=client.client_id)
+            tok, seria = self._vydaj(db, r, client.client_id, authorization_code.scopes)
+            UL.audit_v(db, "oauth-token", self._audit_z("oauth-token", True, klient=client.client_id, generacia=r["generacia"], seria=seria,
+                                                        identita_id=r["identita_id"], uroven_id=r["uroven_id"]), r["id"])
         return tok
 
-    def _token_plati(self, d, client_id=None):
-        """Zaznam tokenu plati: nevyprsal, patri k pripojeniu, pod ktoreho predponou poziadavka prisla, pripojenie je spojene,
-        nesie jeho identitu a uroven, identita je povolena a adresa servera sedi."""
-        if not d or d["exp"] < time.time() or (client_id is not None and d["client_id"] != client_id):
+    def _token_plati(self, db, d, r, client_id=None):
+        """Token plati: nevyprsal, patri k pripojeniu tejto predpony, ktore je spojene, ma rovnaku generaciu a kanonicku adresu."""
+        akt = PRIPOJENIE.get() or {}
+        if not d or not r or d["exp"] < time.time() or (client_id is not None and d["client_id"] != client_id):
             return False
-        pid, p = self._aktualne(("spojene",))
-        if not pid or d.get("pripojenie") != pid:
-            return False
-        u, i = _subjekt_casti(d.get("subject"))
-        if (u, i) != (p["uroven"], p["identita"]) or not povolena(i):
-            return False
-        return bool(d.get("resource")) and _url(d["resource"]) == _url(ZDROJ)
+        return (d["pripojenie"] == r["id"] and r["stav"] == "spojene" and d["generacia"] == r["generacia"] and povolena(r["identita"])
+                and d["zdroj_hash"] == r["zdroj_hash"] == _sha(akt.get("kanon") or ""))
 
     def identita_obnovovacieho(self, refresh_token, client_id):
-        """Identita platneho obnovovacieho tokenu (pre straz: opravnena identita sa nepocita medzi neprihlasenych), inak ''."""
-        d = self.s["rt"].get(_sha(refresh_token)) if refresh_token else None
-        return _subjekt_casti(d.get("subject"))[1] if self._token_plati(d, client_id) else ""
+        """Stabilne id identity platneho obnovovacieho tokenu (pre straz), inak ''."""
+        if not refresh_token:
+            return ""
+        with UL.citaj() as db:
+            r = self._akt(db, ("spojene",))
+            d = db.execute("SELECT * FROM tokeny WHERE hash = ? AND druh = 'rt'", (_sha(refresh_token),)).fetchone()
+            return r["identita_id"] if self._token_plati(db, d, r, client_id) else ""
 
     async def load_refresh_token(self, client, refresh_token):
-        d = self.s["rt"].get(_sha(refresh_token))
-        if not self._token_plati(d, client.client_id):
-            return None
-        return RefreshToken(token=refresh_token, client_id=d["client_id"], scopes=d["scopes"], expires_at=int(d["exp"]),
-                            resource=d.get("resource"), subject=d.get("subject"))
+        with UL.citaj() as db:
+            r = self._akt(db, ("spojene",))
+            d = db.execute("SELECT * FROM tokeny WHERE hash = ? AND druh = 'rt'", (_sha(refresh_token),)).fetchone()
+            if d is None:
+                u = db.execute("SELECT 1 FROM pouzite_rt WHERE hash = ?", (_sha(refresh_token),)).fetchone()
+                if u:   # opakovane pouzitie: SDK by vratil chybu; serie sa zneplatni v exchange - preto vratime "platny" tvar
+                    return RefreshToken(token=refresh_token, client_id=client.client_id, scopes=["mcp"], expires_at=int(time.time()) + 60)
+            if not self._token_plati(db, d, r, client.client_id):
+                return None
+        return RefreshToken(token=refresh_token, client_id=d["client_id"], scopes=json.loads(d["scopes"]), expires_at=int(d["exp"]))
 
+    @odmietnutia
     async def exchange_refresh_token(self, client, refresh_token, scopes):
-        async with self.zamok:
-            d = self.s["rt"].pop(_sha(refresh_token.token), None)
-            if not self._token_plati(d, client.client_id):
-                raise TokenError(error="invalid_grant", error_description="obnovovaci token neplati")
-            return await self._vydaj(client.client_id, scopes or d["scopes"], d.get("subject"), d.get("resource"), d["pripojenie"])
+        """Rotacia: stary obnovovaci token sa zapise medzi spotrebovane. Jeho opakovane predlozenie zneplatni celu seriu
+        (aj prijatie pristupove tokeny). Vsetko v jednej transakcii."""
+        akt = PRIPOJENIE.get() or {}
+        h = _sha(refresh_token.token)
+        if not self._resource_formulara(akt):
+            self.audit("oauth-obnova", False, kod="zly_resource", klient=client.client_id)
+            raise TokenError(error="invalid_request", error_description="resource is not this connection")
+        with UL.transakcia() as db:
+            u = db.execute("SELECT * FROM pouzite_rt WHERE hash = ?", (h,)).fetchone()
+            if u:
+                n = db.execute("DELETE FROM tokeny WHERE seria = ?", (u["seria"],)).rowcount
+                UL.audit_v(db, "oauth-obnova", self._audit_z("oauth-obnova", False, kod="opakovany_obnovovaci_token", klient=client.client_id,
+                                                             seria=u["seria"], zneplatnenych=n), u["pripojenie"])
+                raise Odmietnutie(TokenError(error="invalid_grant", error_description="refresh token reuse detected; session revoked"))
+            r = self._akt(db, ("spojene",))
+            d = db.execute("SELECT * FROM tokeny WHERE hash = ? AND druh = 'rt'", (h,)).fetchone()
+            if not self._token_plati(db, d, r, client.client_id):
+                UL.audit_v(db, "oauth-obnova", self._audit_z("oauth-obnova", False, kod="obnovovaci_token_neplati", klient=client.client_id), akt.get("id"))
+                raise Odmietnutie(TokenError(error="invalid_grant", error_description="refresh token not valid"))
+            db.execute("DELETE FROM tokeny WHERE hash = ?", (h,))
+            db.execute("INSERT OR REPLACE INTO pouzite_rt (hash, seria, pripojenie, exp) VALUES (?, ?, ?, ?)",
+                       (h, d["seria"], d["pripojenie"], time.time() + POUZITE_RT_TTL))
+            povodne = json.loads(d["scopes"])
+            nove = [s for s in (scopes or povodne) if s in povodne] or povodne
+            tok, _ = self._vydaj(db, r, client.client_id, nove, seria=d["seria"])
+            UL.audit_v(db, "oauth-obnova", self._audit_z("oauth-obnova", True, klient=client.client_id, seria=d["seria"], generacia=r["generacia"]), r["id"])
+        return tok
 
     async def load_access_token(self, token):
-        d = self.s["at"].get(_sha(token))
-        if not self._token_plati(d):
-            return None   # 401: neznamy alebo vyprsany token, token ineho pripojenia, odvolane pripojenie, ina adresa servera
-        return AccessToken(token=token, client_id=d["client_id"], scopes=d["scopes"], expires_at=int(d["exp"]), resource=d.get("resource"),
-                           subject=d.get("subject"), claims={"uroven": _subjekt_casti(d.get("subject"))[0], "pripojenie": d["pripojenie"][:12]})
+        with UL.citaj() as db:
+            r = self._akt(db, ("spojene",))
+            d = db.execute("SELECT * FROM tokeny WHERE hash = ? AND druh = 'at'", (_sha(token),)).fetchone()
+            if not self._token_plati(db, d, r):
+                return None
+        return AccessToken(token=token, client_id=d["client_id"], scopes=json.loads(d["scopes"]), expires_at=int(d["exp"]), resource=ZDROJ,
+                           subject="%s|%s" % (r["uroven_id"], r["identita_id"]),
+                           claims={"pripojenie": r["id"], "generacia": r["generacia"], "identita": r["identita"], "identita_id": r["identita_id"],
+                                   "uroven": r["uroven"], "uroven_id": r["uroven_id"], "seria": d["seria"], "klient": d["client_id"]})
 
     async def revoke_token(self, token):
-        async with self.zamok:
-            self.s["at"].pop(_sha(token.token), None)
-            self.s["rt"].pop(_sha(token.token), None)
-            self._uloz()
+        """Revokacia (RFC 7009) zneplatni celu seriu tokenu (pristupove aj obnovovacie) v jednej transakcii."""
+        with UL.transakcia() as db:
+            d = db.execute("SELECT * FROM tokeny WHERE hash = ?", (_sha(token.token),)).fetchone()
+            if d:
+                n = db.execute("DELETE FROM tokeny WHERE seria = ?", (d["seria"],)).rowcount
+                UL.audit_v(db, "oauth-revokacia", self._audit_z("oauth-revokacia", True, klient=d["client_id"], seria=d["seria"], zneplatnenych=n),
+                           d["pripojenie"])
 
 
-os.makedirs(STAV, exist_ok=True)
-os.makedirs(os.path.dirname(LOG), exist_ok=True)
 OAUTH = BranaOAuth()
 
 
@@ -680,141 +667,231 @@ mcp = BranaMCP("nexus-brana-boti", auth_server_provider=OAUTH,
     host="127.0.0.1", port=PORT, stateless_http=True, json_response=True)
 
 
-# ---------- riadiaci socket: jeden riadok JSON poziadavka, jeden riadok JSON odpoved ----------
-# Volajuceho (UID) overuje jadro systemu. Volajuci uvadza manazersku uroven, za ktoru kona; ci uroven existuje a kto je jej
-# nadradeny, vie most (ulozisko jadra Nexusu) - brana si to pri kazdej operacii overi tam.
-def posledne_volania():
-    """Posledne volanie nastroja na kazdom pripojeni z auditu (cita sa koniec suboru, najviac 4 MiB)."""
-    vys = {}
+# ---------- jadro: autorita urovni a identit ----------
+async def jadro_autorizuj(subjekt, operacia, uroven="", identita="", pripojenie=None):
+    """POST /api/levels/authorize. Vrati odpoved jadra (allowed True/False). Nedostupne jadro, ina odpoved ako 200 JSON
+    alebo zly tvar = vynimka (fail-closed: brana nic nepovoli)."""
+    telo = {"principal": subjekt, "operation": operacia, "level": uroven, "identity": identita, "connection": pripojenie,
+            "operation_id": OPERACIA.get() or "-"}
+    d = await _poziadavka_mosta("POST", "/api/levels/authorize", {"X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json"},
+                                telo, timeout=15)
+    if not isinstance(d.get("allowed"), bool):
+        raise MostOdmietol("neplatna_odpoved", 200)
+    if d["allowed"]:
+        if operacia == "list" and not uroven and d.get("level") is None:   # stav bez urovne: vsetky urovne principala
+            d["level"] = {"id": "-", "name": "-"}
+        for kluc in ("level",) + (("identity",) if operacia != "list" else ()):
+            x = d.get(kluc)
+            if not isinstance(x, dict) or not STABILNE_ID_RE.match(str(x.get("id") or "")) or not isinstance(x.get("name"), str):
+                raise MostOdmietol("neplatna_odpoved", 200)
+        if operacia == "list" and not (isinstance(d.get("visible_level_ids"), list) and all(isinstance(x, str) for x in d["visible_level_ids"])):
+            raise MostOdmietol("neplatna_odpoved", 200)
+    return d
+
+
+async def jadro_odvolanie(pid, generacia):
+    """Oznami jadru odvolanie pripojenia (zapisy s touto alebo starsou generaciou most odmietne). Zlyhanie nevadi:
+    brana sama odmieta kazde volanie odvolaneho pripojenia; vysledok sa vrati volajucemu."""
     try:
-        with open(LOG, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            velkost = f.tell()
-            f.seek(max(0, velkost - 4 * 1024 * 1024))
-            riadky = f.read().decode("utf-8", "replace").splitlines()
-    except FileNotFoundError:
-        return vys
-    for l in riadky:
-        try:
-            r = json.loads(l)
-        except Exception:
-            continue
-        pr, n = r.get("pripojenie"), str(r.get("nastroj") or "")
-        if isinstance(pr, str) and pr != "-" and r.get("identita") and n and n != "-" and not n.startswith(("oauth-", "uroven-", "vlastnik-")):
-            vys[pr] = {"ts": r.get("ts"), "nastroj": n, "ok": r.get("ok")}
-    return vys
+        await _poziadavka_mosta("POST", "/api/connections/revoke", {"X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json"},
+                                {"connection": pid, "revoked_generation": generacia}, timeout=15)
+        return "oznamene"
+    except Exception:
+        return "neoznamene"
 
 
-async def most_uroven(uroven_id):
-    """Uroven z mosta: {"id", "parent", "ancestors", "projects"}; None = uroven neexistuje.
-    Most nedostupny alebo bez tokenu = vynimka (fail-closed)."""
-    async with httpx.AsyncClient(timeout=15) as c:
-        r = await c.get(HUB_URL + "/api/levels/" + quote(uroven_id, safe=""), headers={"X-Nexus-Most-Token": token_mosta()})
-    if r.status_code == 404:
-        return None
-    if r.status_code != 200:
-        raise ValueError("most odmietol overenie urovne (HTTP %d)" % r.status_code)
-    u = r.json().get("level") or {}
-    return u if u.get("id") == uroven_id else None
+# ---------- riadiaci socket: jeden riadok JSON poziadavka, jeden riadok JSON odpoved ----------
+def _platnost(v):
+    """Platnost adresy: chyba = predvolena; inak LEN cele cislo (nie bool, nie desatinne, nie text) 1-86400 s."""
+    if v is None:
+        return PLATNOST_S
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 86400:
+        raise ChybaBrany("zla-platnost")
+    return v
 
 
-async def smie_riadit(volajuca, zakladajuca):
-    """Pripojenie smie odvolat a obnovit uroven, ktora ho zalozila, alebo ktorakolvek jej nadradena."""
-    if volajuca == zakladajuca:
-        return True
-    u = await most_uroven(zakladajuca)
-    return bool(u) and volajuca in (u.get("ancestors") or [])
+def _verejny_vypis(r, t, posl):
+    st = stav_riadku(r, t)
+    return {"pripojenie": r["id"], "identita": r["identita"], "uroven": r["uroven"], "stav": st, "generacia": r["generacia"],
+            "zalozene": _iso(r["zalozene"]), "plati_do": _iso(r["plati_do"]) if st in ("nove", "vyprsane") else None,
+            "spojene": _iso(r["spojene"]) if r["spojene"] else None, "klient": r["klient"], "ip": r["ip"],
+            "odvolane": _iso(r["odvolane"]) if r["odvolane"] else None, "odvolal": json.loads(r["odvolal"]).get("uroven") if r["odvolal"] else None,
+            "nahrada_za": r["nahrada_za"], "nahradene_cim": r["nahradene_cim"], "verejny_klient": r["verejny_klient"],
+            "posledne_volanie": dict(posl[r["id"]], ts=_iso(posl[r["id"]]["ts"])) if r["id"] in posl else None}
 
 
-async def riadenie_op(p, uid):
+def _verejny_klient(db, pid):
+    """Vopred urceny verejny klient (bez tajomstva, PKCE povinne) pre pripojenie; vrati client_id."""
+    cid = nove_id("nxc_")
+    data = {"client_id": cid, "client_name": "nexus-verejny-klient", "redirect_uris": REDIRECT_POVOLENE,
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none",
+            "scope": "mcp", "client_id_issued_at": int(time.time())}
+    db.execute("INSERT INTO klienti (client_id, pripojenie, data, ts, verejny) VALUES (?, ?, ?, ?, 1)", (cid, pid, json.dumps(data), time.time()))
+    return cid
+
+
+async def riadenie_op(p, subjekt):
     op = p.get("op")
-    if op == "stav":
-        posl, filt = posledne_volania(), str(p.get("uroven") or "")
-        pr = [x for x in OAUTH.prehlad() if not filt or x["uroven"] == filt]
-        for x in pr:
-            x["posledne_volanie"] = posl.get(x["pripojenie"])
-        return {"ok": True, "verejna": VEREJNA, "pripojenia": pr}
-    if op not in ("pripoj", "odvolaj", "obnov"):
-        return {"ok": False, "chyba": "neznama-operacia"}
-    ur, identita = str(p.get("uroven") or ""), str(p.get("identita") or "")
-    z = {"nastroj": "uroven-" + op, "uroven": ur if UROVEN_RE.match(ur) else "?", "identita": identita if IDENTITA_RE.match(identita) else "?",
-         "uid": uid}
+    ur, identita = p.get("uroven") or "", p.get("identita") or ""
+    z = {"op": OPERACIA.get(), "operacia": op if op in ("stav", "pripoj", "odvolaj", "obnov") else "?", "subjekt": subjekt,
+         "uroven_ziadana": ur if isinstance(ur, str) and UROVEN_RE.match(ur) else None,
+         "identita_ziadana": identita if isinstance(identita, str) and IDENTITA_RE.match(identita) else None}
 
-    def zle(chyba):
-        audit(dict(z, ok=False, chyba=chyba))
-        return {"ok": False, "chyba": chyba}
+    def zle(kod, **kw):
+        UL.audit("riadenie", dict(z, ok=False, kod=kod, **kw))
+        return {"ok": False, "chyba": kod}
 
-    if not UROVEN_RE.match(ur):
+    if op not in ("stav", "pripoj", "odvolaj", "obnov"):
+        return zle("neznama-operacia")
+    if not isinstance(ur, str) or (ur and not UROVEN_RE.match(ur)) or (op != "stav" and not ur):
         return zle("zla-uroven")
-    if not IDENTITA_RE.match(identita):
+    if op != "stav" and (not isinstance(identita, str) or not IDENTITA_RE.match(identita)):
         return zle("neznama-identita")
     try:
-        platnost = int(p.get("platnost") or PLATNOST_S)
-    except (TypeError, ValueError):
-        return zle("zla-platnost")
-    if not 1 <= platnost <= 86400:
-        return zle("zla-platnost")
-    try:
-        znama = await most_uroven(ur)
-    except Exception:
-        return zle("most-nedostupny")
-    if not znama:
-        return zle("neznama-uroven")
-    if op == "pripoj":
-        chyba, v = await OAUTH.zaloz(ur, identita, platnost, uid)
-        if chyba:
-            return zle(chyba)
-        audit(dict(z, ok=True, pripojenie=v["pripojenie"][:12], platnost_s=platnost))
-        return {"ok": True, "adresa": "%s/p/%s/mcp" % (VEREJNA, v["kod"]), "identita": identita, "uroven": ur,
-                "pripojenie": v["pripojenie"][:12], "plati_do": v["plati_do"], "platnost_s": platnost}
-    vsetky = OAUTH.pripojenia_identity(identita, ("nove", "spojene") if op == "odvolaj" else ("odvolane",))
-    if not vsetky:
-        return zle("nezname-pripojenie")
-    try:
-        moje = [(pid, x) for pid, x in vsetky if await smie_riadit(ur, x["uroven"])]
-    except Exception:
-        return zle("most-nedostupny")
-    if not moje:
-        return zle("cudzia-uroven")   # pripojenie zalozila ina uroven a volajuca nie je jej nadradena
-    z.update(pripojenia=[pid[:12] for pid, _x in moje], zalozila=sorted({x["uroven"] for _pid, x in moje}))
-    if op == "odvolaj":
-        n = await OAUTH.odvolaj([pid for pid, _x in moje], ur)
-        audit(dict(z, ok=True, tokenov=n))
-        return {"ok": True, "identita": identita, "pripojeni": len(moje), "zneplatnenych": n}
-    await OAUTH.obnov([pid for pid, _x in moje], ur, platnost)
-    audit(dict(z, ok=True, platnost_s=platnost))
-    return {"ok": True, "identita": identita, "pripojeni": len(moje), "platnost_s": platnost}
+        if op == "stav":
+            d = await jadro_autorizuj(subjekt, "list", ur)
+            if not d["allowed"]:
+                return zle(str(d.get("code") or "cudzia-uroven"))
+            vidno, t, posl = set(d["visible_level_ids"]), time.time(), UL.posledne_volania()
+            with UL.citaj() as db:
+                riadky = [r for r in db.execute("SELECT * FROM pripojenia ORDER BY uroven, identita, zalozene") if r["uroven_id"] in vidno]
+            UL.audit("riadenie", dict(z, ok=True, uroven_id=d["level"]["id"], pocet=len(riadky)))
+            return {"ok": True, "verejna": VEREJNA, "pripojenia": [_verejny_vypis(r, t, posl) for r in riadky]}
+
+        if op == "pripoj":
+            platnost = _platnost(p.get("platnost"))
+            if not povolena(identita):
+                return zle("neznama-identita")
+            d = await jadro_autorizuj(subjekt, "connect", ur, identita)
+            if not d["allowed"]:
+                return zle(str(d.get("code") or "cudzia-uroven"))
+            kod = secrets.token_urlsafe(32)
+            pid, t = nove_id("con_"), time.time()
+            with UL.transakcia() as db:
+                db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
+                           "zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', 1, ?, ?, ?, ?)",
+                           (pid, _sha(kod), d["identity"]["name"], d["identity"]["id"], d["level"]["name"], d["level"]["id"], t + platnost, t,
+                            json.dumps(dict(subjekt, uroven=d["level"]["name"])), _sha(kanon(kod))))
+                cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
+                if cid:
+                    db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
+                UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, generacia=1, uroven_id=d["level"]["id"], identita_id=d["identity"]["id"],
+                                                platnost_s=platnost, verejny_klient=cid), pid)
+            vys = {"ok": True, "adresa": kanon(kod), "identita": d["identity"]["name"], "uroven": d["level"]["name"], "pripojenie": pid,
+                   "plati_do": _iso(t + platnost), "platnost_s": platnost}
+            if cid:
+                vys["client_id"] = cid
+            return vys
+
+        # odvolaj / obnov: kazde pripojenie autorizuje jadro zvlast (overeny subjekt, uroven, stabilne id a generacia pripojenia)
+        platnost = _platnost(p.get("platnost")) if op == "obnov" else None
+        cielove = p.get("pripojenie") or ""
+        with UL.citaj() as db:
+            if op == "odvolaj":
+                riadky = [r for r in db.execute("SELECT * FROM pripojenia WHERE identita = ? AND stav IN ('nove', 'spojene')", (identita,))
+                          if stav_riadku(r) in ("nove", "spojene")]
+            else:
+                riadky = list(db.execute("SELECT * FROM pripojenia WHERE identita = ? AND stav = 'odvolane' AND nahradene_cim IS NULL", (identita,)))
+        if cielove:
+            riadky = [r for r in riadky if r["id"] == cielove]
+        if not riadky:
+            return zle("nezname-pripojenie")
+        povolene, kody = [], set()
+        for r in riadky:
+            d = await jadro_autorizuj(subjekt, "revoke" if op == "odvolaj" else "renew", ur, identita,
+                                      {"id": r["id"], "generation": r["generacia"], "level_id": r["uroven_id"], "identity_id": r["identita_id"]})
+            if d["allowed"]:
+                povolene.append((r, d))
+            else:
+                kody.add(str(d.get("code") or "cudzia-uroven"))
+        if not povolene:
+            return zle(sorted(kody)[0] if kody else "cudzia-uroven")
+        if op == "odvolaj":
+            n, odvolane = 0, []
+            with UL.transakcia() as db:
+                for r, d in povolene:
+                    # pred zapisom znova: stav a generacia sa medzitym nezmenili
+                    x = db.execute("SELECT stav, generacia FROM pripojenia WHERE id = ?", (r["id"],)).fetchone()
+                    if not x or x["stav"] not in ("nove", "spojene") or x["generacia"] != r["generacia"]:
+                        continue
+                    db.execute("UPDATE pripojenia SET stav = 'odvolane', generacia = generacia + 1, odvolane = ?, odvolal = ? WHERE id = ?",
+                               (time.time(), json.dumps(dict(subjekt, uroven=d["level"]["name"], uroven_id=d["level"]["id"])), r["id"]))
+                    n += self_zahod(db, r["id"])
+                    odvolane.append((r["id"], r["generacia"]))
+                    UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=r["id"], generacia=r["generacia"] + 1, uroven_id=d["level"]["id"],
+                                                    zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"]), r["id"])
+            if not odvolane:
+                return zle("zmenene-pripojenie")
+            jadro = [await jadro_odvolanie(pid, g) for pid, g in odvolane]
+            UL.audit("riadenie", dict(z, ok=True, jadro=jadro, pripojenia=[pid for pid, _ in odvolane]))
+            return {"ok": True, "identita": identita, "pripojeni": len(odvolane), "zneplatnenych": n,
+                    "jadro": "oznamene" if all(j == "oznamene" for j in jadro) else "neoznamene"}
+        nove = []
+        with UL.transakcia() as db:
+            for r, d in povolene:
+                x = db.execute("SELECT stav, generacia, nahradene_cim FROM pripojenia WHERE id = ?", (r["id"],)).fetchone()
+                if not x or x["stav"] != "odvolane" or x["generacia"] != r["generacia"] or x["nahradene_cim"]:
+                    continue
+                kod, pid, t = secrets.token_urlsafe(32), nove_id("con_"), time.time()
+                db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
+                           "nahrada_za, zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', ?, ?, ?, ?, ?, ?)",
+                           (pid, _sha(kod), r["identita"], r["identita_id"], r["uroven"], r["uroven_id"], r["generacia"] + 1, t + platnost, t,
+                            json.dumps(dict(subjekt, uroven=d["level"]["name"])), r["id"], _sha(kanon(kod))))
+                db.execute("UPDATE pripojenia SET nahradene_cim = ? WHERE id = ?", (pid, r["id"]))
+                cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
+                if cid:
+                    db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
+                UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, nahrada_za=r["id"], generacia=r["generacia"] + 1, uroven_id=d["level"]["id"],
+                                                zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"], platnost_s=platnost), pid)
+                nove.append({"adresa": kanon(kod), "pripojenie": pid, "nahrada_za": r["id"], "plati_do": _iso(t + platnost), "client_id": cid})
+        if not nove:
+            return zle("zmenene-pripojenie")
+        return {"ok": True, "identita": identita, "pripojeni": len(nove), "platnost_s": platnost, "nove": nove}
+    except ChybaBrany as e:
+        return zle(e.kod)
+    except MostOdmietol as e:
+        return zle("most-nedostupny", most=e.kod)
+
+
+def self_zahod(db, pid):
+    return BranaOAuth._zahod(db, pid)
 
 
 async def vlastnik_spojenie(reader, writer):
-    """Volajuceho overuje jadro systemu (SO_PEERCRED): povolene su len UID z NEXUS_BRANA_VLASTNIK_UID."""
+    """Overeny subjekt = SO_PEERCRED (pid, uid, gid). Prvy stupen: UID zo zoznamu; o urovni a identite rozhoduje jadro."""
+    znacka = OPERACIA.set(str(uuid.uuid4()))
     try:
         try:
             s = writer.get_extra_info("socket")
-            _pid, uid, _gid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            pid, uid, gid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
         except Exception:
-            uid = None
+            pid = uid = gid = None
+        subjekt = {"uid": uid, "gid": gid, "pid": pid}
         if uid is None or uid not in VLASTNIK_UID:
-            audit({"nastroj": "vlastnik-socket", "ok": False, "chyba": "nepovolene uid", "uid": uid})
+            UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "nepovolene-uid", "subjekt": subjekt})
             odp = {"ok": False, "chyba": "nepovolene-uid"}
         else:
             try:
-                p = json.loads((await asyncio.wait_for(reader.readline(), 10)).decode("utf-8"))
+                riadok = await asyncio.wait_for(reader.readline(), 10)
+                if len(riadok) > 16384:
+                    raise ValueError
+                p = json.loads(riadok.decode("utf-8"))
                 if not isinstance(p, dict):
-                    raise ValueError("zly tvar")
+                    raise ValueError
             except Exception:
                 odp = {"ok": False, "chyba": "zla-poziadavka"}
             else:
                 try:
-                    odp = await riadenie_op(p, uid)
+                    odp = await riadenie_op(p, subjekt)
                 except Exception as e:
-                    audit({"nastroj": "vlastnik-socket", "ok": False, "chyba": skrat(str(e), 300), "uid": uid, "op": skrat(str(p.get("op")), 40)})
-                    odp = {"ok": False, "chyba": e.__class__.__name__}
+                    UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "vnutorna-chyba", "trieda": e.__class__.__name__, "subjekt": subjekt})
+                    odp = {"ok": False, "chyba": "vnutorna-chyba"}
         writer.write(json.dumps(u8(odp), ensure_ascii=False).encode("utf-8") + b"\n")
         await writer.drain()
     except Exception:
         pass
     finally:
+        OPERACIA.reset(znacka)
         try:
             writer.close()
         except Exception:
@@ -822,13 +899,14 @@ async def vlastnik_spojenie(reader, writer):
 
 
 async def vlastnik_server():
-    os.makedirs(os.path.dirname(VLASTNIK_SOCK), exist_ok=True)
+    sukromny = os.path.dirname(VLASTNIK_SOCK)
+    os.makedirs(sukromny, exist_ok=True)
     try:
         os.unlink(VLASTNIK_SOCK)
     except FileNotFoundError:
         pass
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    stara = os.umask(0o117)   # socket vznikne rovno s pravami 0660
+    stara = os.umask(0o117)
     try:
         s.bind(VLASTNIK_SOCK)
     finally:
@@ -837,208 +915,232 @@ async def vlastnik_server():
     return await asyncio.start_unix_server(vlastnik_spojenie, sock=s)
 
 
+# ---------- nastroje ----------
 def nastroj(fn):
-    """Obal: audit kazdeho volania + limit."""
+    """Obal: id operacie, overenie pripojenia, audit (len id a pevne kody) v ulozisku."""
     import functools
 
     @functools.wraps(fn)
     async def obal(*a, **kw):
-        t0 = time.time()
-        ja()   # kazdy nastroj len s tokenom viazanym na pripojenie (aj tie, co identitu inak nepotrebuju)
-        z = {"nastroj": fn.__name__, "identita": _ja_audit(), "uroven": _uroven_audit(), "pripojenie": _pripojenie_audit(),
-             "bot": kw.get("bot"), "args": args_audit(kw)}
+        t0 = time.monotonic()
+        znacka = OPERACIA.set(str(uuid.uuid4()))
+        akt = PRIPOJENIE.get() or {}
+        z = {"op": OPERACIA.get(), "nastroj": fn.__name__, "ip": akt.get("ip"), "bot": kw.get("bot") if ZNACKA_RE.match(str(kw.get("bot") or "")) else None,
+             "args": args_audit(kw)}
         try:
+            k = over_pripojenie()
+            z.update(identita=k["identita"], identita_id=k["identita_id"], uroven_id=k["uroven_id"], generacia=k["generacia"], klient=k.get("klient"))
             r = await fn(*a, **kw)
-            z.update(ok=True, ms=int((time.time() - t0) * 1000))
+            z.update(ok=True)
+            if isinstance(r, dict):
+                for kluc in ("vratene_ids", "odoslane", "uloha", "opakovane", "evidencia", "ack_povodnej", "ack_chyba"):
+                    if kluc in r:
+                        z[kluc] = r[kluc]
+                r.pop("vratene_ids", None)
             return r
         except MostOdmietol as e:
-            # most zapis odmietol: do auditu ide len kod dovodu - bez argumentov, teda aj bez obsahu spravy
             z.pop("args", None)
-            z.update(ok=False, kod=e.kod, http=e.http, chyba="most odmietol", ms=int((time.time() - t0) * 1000))
+            z.update(ok=False, kod=e.kod, http=e.http, dovod=e.dovod or None)
+            raise
+        except ChybaBrany as e:
+            z.update(ok=False, kod=e.kod)
             raise
         except Exception as e:
-            z.update(ok=False, chyba=skrat(str(e), 300), ms=int((time.time() - t0) * 1000))
-            raise
+            z.update(ok=False, kod="vnutorna_chyba", trieda=e.__class__.__name__)
+            raise ChybaBrany("vnutorna_chyba") from None
         finally:
-            audit(z)
+            z["ms"] = int((time.monotonic() - t0) * 1000)
+            try:
+                UL.audit("nastroj", z, akt.get("id"))
+            finally:
+                OPERACIA.reset(znacka)
     return mcp.tool()(obal)
 
 
 @nastroj
 async def brana_navod() -> str:
     """Navod: co brana vie a ako ju pouzivat (zacni tu). Obsahuje postup v kazdom behu a zoznam nastrojov podla skupin."""
-    reg = boti()
-    return _t("navod.text", identita=ja(), uroven=uroven(),
-              dispecer=(ja() + ":" + reg["dispecer"]) if reg.get("dispecer") else _t("navod.dispecer_nenastaveny"),
+    reg, k = boti(), kontext()
+    return _t("navod.text", identita=k["identita"], uroven=k["uroven"],
+              dispecer=(k["identita"] + ":" + reg["dispecer"]) if reg.get("dispecer") else _t("navod.dispecer_nenastaveny"),
               boti=", ".join(sorted(reg.get("boti", {}))) or "-")
 
 
 @nastroj
-async def hub_inbox(bot: str = "", limit: int = 20, len_priame: bool = True) -> dict:
-    """Neprecitane spravy tvojej identity. Pri kazdej je 'pre_bota' (komu z botov patri; prazdne = dispecer). Parameter bot filtruje na jedneho bota.
-    Pole dalsia_kontrola_s = o kolko sekund sa mas pytat znova (skor nie)."""
-    ods = odoslane()
+async def hub_inbox(bot: str = "", limit: int = 20, len_priame: bool = True, cursor: str = "") -> dict:
+    """Neprecitane spravy tvojej identity (stranka; dalsiu ziskas s cursor = dalsia_strana). Pri kazdej je 'pre_bota'
+    (prazdne = dispecer). Pole dalsia_kontrola_s = o kolko sekund sa mas pytat znova (skor nie)."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ChybaBrany("zly_limit")
+    if cursor and not re.fullmatch(r"[A-Za-z0-9_.:+-]{1,200}", cursor):
+        raise ChybaBrany("zly_kurzor")
+    q = "/api/agents/%s/inbox?unread=true&limit=%d" % (quote(ja(), safe=""), limit)
+    if cursor:
+        q += "&after=" + quote(cursor, safe="")
+    odp = await hub("GET", q)
+    ms = _spravy(odp)
+    dalsia = odp.get("nextCursor")
+    if dalsia is not None and not isinstance(dalsia, str):
+        raise MostOdmietol("neplatna_odpoved", 200)
     disp = boti().get("dispecer", "")
-    info = {}
     vys = []
-    for m in await neprecitane(info):
-        if len_priame and ja() not in (m.get("to") or []):
+    for m in sorted(ms, key=lambda m: cas_utc(m.get("createdAt"))):
+        if len_priame and not pre_mna(m):
             continue
-        c = ciel_spravy(m, ods)
+        c = ciel_spravy(m)
         if bot and not (c == bot or (not c and bot == disp)):
             continue
         vys.append({"id": zakl_id(m["id"]), "pre_bota": (ja() + ":" + c) if c else "nepriradena->dispecer", "od": m.get("agentId"),
-                    "sessionId": m.get("sessionId"), "projekt": m.get("projectId"), "vlakno": m.get("threadId") or "general",
+                    "sessionId": m.get("sessionId"), "projekt": m.get("projectId"), "vlakno": m.get("threadId"),
                     "typ": m.get("type"), "cas": m.get("createdAt"), "predmet": m.get("subject"), "text": m.get("text")})
-    return {"pocet": len(vys), "spravy": vys[:max(1, min(100, limit))], "dalsia_kontrola_s": info.get("dalsia_kontrola_s", DALSIA_KONTROLA_S)}
+    return {"pocet": len(vys), "spravy": vys, "dalsia_strana": dalsia or "", "dalsia_kontrola_s": _kontrola(odp.get("nextCheckSeconds")),
+            "vratene_ids": [x["id"] for x in vys]}
 
 
 @nastroj
-async def hub_thread(thread: str, project: str = "", limit: int = 30) -> dict:
-    """Spravy jedneho vlakna (najnovsie na konci)."""
-    q = "/api/messages?thread=%s&limit=%d" % (quote(thread, safe=""), max(1, min(200, limit)))
-    if project:
-        q += "&project=" + quote(project, safe="")
-    ms = (await hub("GET", q)).get("messages", [])
+async def hub_thread(thread: str, project: str, limit: int = 30) -> dict:
+    """Spravy jedneho vlakna v projekte (vlakno = dvojica projekt + vlakno; najnovsie na konci)."""
+    if not project:
+        raise ChybaBrany("chyba_projekt")
+    if not thread:
+        raise ChybaBrany("chyba_vlakno")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ChybaBrany("zly_limit")
+    ms = _spravy(await hub("GET", "/api/messages?thread=%s&project=%s&limit=%d" % (quote(thread, safe=""), quote(project, safe=""), limit)))
     return {"spravy": [{"id": zakl_id(m["id"]), "od": m.get("agentId"), "sessionId": m.get("sessionId"), "to": m.get("to"), "cas": m.get("createdAt"),
-                        "typ": m.get("type"), "replyTo": m.get("replyToMessageId"), "text": m.get("text")} for m in sorted(ms, key=lambda m: m.get("createdAt", ""))]}
+                        "typ": m.get("type"), "replyTo": m.get("replyToMessageId"), "text": m.get("text")}
+                       for m in sorted(ms, key=lambda m: cas_utc(m.get("createdAt")))],
+            "vratene_ids": [zakl_id(m["id"]) for m in ms]}
+
+
+def _idem(kluc):
+    if not kluc:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{8,80}", kluc):
+        raise ChybaBrany("zly_kluc_idempotencie")
+    return kluc
 
 
 @nastroj
-async def hub_send(bot: str, to: list[str], project: str, text: str, thread: str = "general", subject: str = "", type: str = "update",
-                   reply_to: str = "") -> dict:
-    """Posle spravu pod znackou bota. Adresat moze byt aj konkretne vlakno: 'identita:znacka'.
-    ODPOVED na spravu posielaj cez hub_reply, alebo tu s reply_to = id povodnej spravy (staci skratene msg_xxxxxxxx):
-    nastavi replyTo a vlakno povodnej spravy a po odoslani ju potvrdi (ACK). Bez toho ostane neprecitana."""
-    zn = over_bot(bot)
-    orig, pozn = None, ""
+async def hub_send(bot: str, to: list[str], project: str, text: str, thread: str = "", subject: str = "", type: str = "update",
+                   reply_to: str = "", idempotency_key: str = "") -> dict:
+    """Posle spravu pod znackou bota do vlakna (projekt + thread). Adresat moze byt aj 'identita:znacka'.
+    Odpoved na spravu: reply_to = id povodnej spravy (vlakno a projekt sa vezmu z nej, ina hodnota je chyba) a po odoslani
+    sa povodna potvrdi. Pri opakovani toho isteho zapisu pouzi ten isty idempotency_key (vrati povodne id)."""
+    zn, idem = over_bot(bot), _idem(idempotency_key)
+    orig = None
     if reply_to.strip():
-        orig = await najdi_neprecitanu(reply_to)
-        if not orig:
-            pozn = "%s nie je medzi neprecitanymi (uz potvrdena alebo nie je pre %s) - bez ACK" % (reply_to.strip(), ja())
-    else:
-        x = ODPOVED_NA_RE.match(text)
-        if x:
-            try:
-                kand = await najdi_neprecitanu(x.group(1))
-            except ValueError:
-                kand = None
-            if kand and ja() in (kand.get("to") or []) and ciel_spravy(kand, odoslane()) in ("", bot):
-                orig = kand
-            else:
-                pozn = ("odkaz %s na zaciatku textu - bez ACK (nie je neprecitana, nie je pre %s alebo patri inemu botovi); "
-                        "na potvrdenie pouzi reply_to alebo hub_ack" % (x.group(1), ja()))
-    vlakno = thread or "general"
-    if orig and vlakno == "general":
-        vlakno = orig.get("threadId") or "general"
-    telo = {"agentId": ja(), "sessionId": zn, "projectId": project, "type": type, "threadId": vlakno, "to": to, "text": oznac(text, zn)}
+        orig = await nacitaj_spravu(reply_to)
+        if project and project != orig.get("projectId"):
+            raise ChybaBrany("iny_projekt")
+        if thread and thread != orig.get("threadId"):
+            raise ChybaBrany("ine_vlakno")
+        project, thread = orig.get("projectId"), orig.get("threadId")
+    if not thread:
+        raise ChybaBrany("chyba_vlakno")
+    telo = {"agentId": ja(), "sessionId": zn, "projectId": project, "type": type, "threadId": thread, "to": to, "text": oznac(text, zn)}
     if subject:
         telo["subject"] = subject
     if orig:
         telo["replyToMessageId"] = zakl_id(orig["id"])
-    r = await hub("POST", "/api/messages", telo)
-    zapis_odoslane(r.get("messageId"), bot, telo["threadId"])
-    vys = {"odoslane": r.get("messageId"), "znacka": zn}
+    r = await hub("POST", "/api/messages", telo, idem)
+    mid = pole(r, "messageId", str)
+    vys = {"odoslane": mid, "znacka": zn, "opakovane": r.get("replayed") is True}
+    _evidencia(vys, mid, bot, project, thread)
     if orig:
         return await potvrd_po_odoslani(vys, zakl_id(orig["id"]))
-    if pozn:
-        vys["povodna"] = pozn
     return vys
 
 
 @nastroj
-async def hub_reply(bot: str, message_id: str, text: str, to: list[str] | None = None, subject: str = "") -> dict:
-    """Odpoved na spravu (ide do vlakna povodnej spravy, adresat = odosielatel) a ACK povodnej spravy. message_id staci aj skratene msg_xxxxxxxx."""
-    zn = over_bot(bot)
-    orig = await najdi_neprecitanu(message_id)
-    if not orig:
-        raise ValueError("Sprava %s nie je medzi neprecitanymi pre %s (uz ACK alebo nie je pre teba). Id ber z hub_inbox." % (message_id, ja()))
+async def hub_reply(bot: str, message_id: str, text: str, to: list[str] | None = None, subject: str = "", idempotency_key: str = "") -> dict:
+    """Odpoved na spravu (ide do vlakna a projektu povodnej spravy, adresat = odosielatel) a ACK povodnej spravy.
+    Ziadny dalsi hub_ack netreba. message_id staci aj skratene msg_xxxxxxxx."""
+    zn, idem = over_bot(bot), _idem(idempotency_key)
+    orig = await nacitaj_spravu(message_id)
     message_id = zakl_id(orig["id"])
     telo = {"agentId": ja(), "sessionId": zn, "projectId": orig.get("projectId"), "type": "reply", "replyToMessageId": message_id,
-            "threadId": orig.get("threadId") or "general", "to": to or [orig.get("agentId")], "text": oznac(text, zn)}
+            "threadId": orig.get("threadId"), "to": to or [orig.get("agentId")], "text": oznac(text, zn)}
     if subject:
         telo["subject"] = subject
-    r = await hub("POST", "/api/messages", telo)
-    zapis_odoslane(r.get("messageId"), bot, telo["threadId"])
-    return await potvrd_po_odoslani({"odoslane": r.get("messageId"), "znacka": zn}, message_id)
+    r = await hub("POST", "/api/messages", telo, idem)
+    mid = pole(r, "messageId", str)
+    vys = {"odoslane": mid, "znacka": zn, "opakovane": r.get("replayed") is True}
+    _evidencia(vys, mid, bot, orig.get("projectId"), orig.get("threadId"))
+    return await potvrd_po_odoslani(vys, message_id)
 
 
 @nastroj
 async def hub_ack(bot: str, message_id: str) -> dict:
     """Potvrdi precitanie spravy (len po spracovani; ACK je spolocny pre celu identitu). Id staci aj skratene msg_xxxxxxxx."""
     over_bot(bot)
-    m = await najdi_neprecitanu(message_id)
-    plne = zakl_id(m["id"]) if m else zakl_id(message_id)
-    try:
-        a = await hub("POST", "/api/messages/%s/ack" % quote(plne, safe=""), {"agentId": ja()})
-    except MostOdmietol as e:
-        if e.http == 404:
-            raise ValueError("Sprava %s neexistuje (alebo nie je pre %s). Id ber z hub_inbox." % (message_id, ja())) from None
-        raise
-    return {"ack": a.get("ok"), "id": plne}
+    m = await nacitaj_spravu(message_id)
+    plne = zakl_id(m["id"])
+    a = await hub("POST", "/api/messages/%s/ack" % quote(plne, safe=""), {"agentId": ja()})
+    return {"ack": a.get("ok") is True, "id": plne}
 
 
 @nastroj
 async def hub_agents() -> dict:
     """Ucastnici (id, stav, posledny kontakt, rola)."""
-    st = await hub("GET", "/api/state")
-    ag = st.get("agents") or []
-    return {"pocet": len(ag), "agenti": [{"id": a.get("id"), "stav": a.get("status"), "lastSeen": a.get("lastSeen"), "rola": skrat(a.get("role") or "", 120)} for a in ag]}
+    ag = pole(await hub("GET", "/api/state"), "agents", list)
+    return {"pocet": len(ag), "agenti": [{"id": a.get("id"), "stav": a.get("status"), "lastSeen": a.get("lastSeen"), "rola": str(a.get("role") or "")[:120]}
+                                         for a in ag if isinstance(a, dict)]}
 
 
 @nastroj
 async def hub_projects() -> dict:
-    """Projekty (id, nazov, clenovia)."""
-    st = await hub("GET", "/api/state")
-    pr = st.get("projects") or []
-    return {"pocet": len(pr), "projekty": [{"id": p.get("id"), "nazov": p.get("name"), "clenov": len(p.get("agents") or [])} for p in pr]}
+    """Projekty tvojej urovne (id, nazov, clenovia)."""
+    pr = pole(await hub("GET", "/api/state"), "projects", list)
+    return {"pocet": len(pr), "projekty": [{"id": p.get("id"), "nazov": p.get("name"), "clenov": len(p.get("agents") or [])} for p in pr if isinstance(p, dict)]}
 
 
 @nastroj
 async def tasks_list(owner: str = "ja", project: str = "", only_open: bool = True, limit: int = 100) -> dict:
     """Ulohy (predvolene owner='ja' = ulohy tvojej identity; prazdne = vsetky). only_open vynecha done/cancelled."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+        raise ChybaBrany("zly_limit")
     if owner == "ja":
         owner = ja()
-    q = "/api/tasks?limit=500"
+    q = "/api/tasks?limit=%d" % limit
     if owner:
         q += "&owner=" + quote(owner, safe="")
     if project:
         q += "&project=" + quote(project, safe="")
-    ts = (await hub("GET", q)).get("tasks", [])
+    ts = [t for t in pole(await hub("GET", q), "tasks", list) if isinstance(t, dict)]
     if only_open:
         ts = [t for t in ts if t.get("status") not in ("done", "cancelled")]
-    ts.sort(key=lambda t: t.get("updatedAt", ""), reverse=True)
-    # bot ulohy cital, ale nepreberal - odpoved zoznamu preto vyslovne hovori, co ma urobit
+    ts.sort(key=lambda t: cas_utc(t.get("updatedAt")), reverse=True)
     _koncove = ("done", "completed", "rejected", "submitted-for-review")
     _ja = ja()
-    nepr = [t.get("id") for t in ts if isinstance(t, dict) and t.get("ownerAgentId") == _ja and not t.get("acceptedAt")
+    nepr = [t.get("id") for t in ts if t.get("ownerAgentId") == _ja and not t.get("acceptedAt")
             and str(t.get("status") or "").lower() not in _koncove
             and not str(t.get("status") or "").lower().startswith(("superseded", "cancelled", "canceled", "archived"))]
-    vys = {"pocet": len(ts), "neprevzate": len(nepr), "ulohy": [{"id": t.get("id"), "projekt": t.get("projectId"), "stav": t.get("status"), "vlastnik": t.get("ownerAgentId"),
-                                          "nazov": t.get("title"), "prevzata": t.get("acceptedAt"), "zmenena": t.get("updatedAt")} for t in ts[:max(1, min(500, limit))]]}
+    vys = {"pocet": len(ts), "neprevzate": len(nepr), "ulohy": [{"id": t.get("id"), "projekt": t.get("projectId"), "stav": t.get("status"),
+                                                                 "vlastnik": t.get("ownerAgentId"), "nazov": t.get("title"), "prevzata": t.get("acceptedAt"),
+                                                                 "zmenena": t.get("updatedAt")} for t in ts]}
     if nepr:
-        vys["pokyn"] = "Mas %d neprevzatych uloh svojej identity. Prevezmi ich HNED: task_action accept, potom start, a pracuj na nich v tomto behu (dispecer ich rozdeli botom podla znacky v nazve alebo odbornosti). Ak ulohu nevies splnit, zapis presny dovod cez task_action note a napis zadavatelovi. Len precitana uloha je nesplnena povinnost." % len(nepr)
+        vys["pokyn"] = _t("ulohy.pokyn", pocet=len(nepr))
     return vys
 
 
 @nastroj
 async def task_get(task_id: str) -> dict:
-    """Detail ulohy vratane historie."""
-    ts = (await hub("GET", "/api/tasks?limit=1000")).get("tasks", [])
-    t = next((x for x in ts if x.get("id") == task_id), None)
-    if not t:
-        raise ValueError("Uloha %s nenajdena" % task_id)
-    return t
+    """Detail ulohy vratane historie (podla id; uloha mimo tvojej urovne = nenajdene)."""
+    if not ID_OBJEKTU_RE.match(task_id or "") or not task_id.startswith("task_"):
+        raise ChybaBrany("nenajdene")
+    return pole(await hub("GET", "/api/tasks/" + quote(task_id, safe="")), "task", dict)
 
 
 @nastroj
-async def task_create(bot: str, project: str, title: str, description: str, owner: str = "ja") -> dict:
-    """Zalozi ulohu (vlastnik predvolene 'ja' = tvoja identita)."""
-    zn = over_bot(bot)
+async def task_create(bot: str, project: str, title: str, description: str, owner: str = "ja", idempotency_key: str = "") -> dict:
+    """Zalozi ulohu (vlastnik predvolene 'ja' = tvoja identita). Pri opakovani pouzi ten isty idempotency_key."""
+    zn, idem = over_bot(bot), _idem(idempotency_key)
     if owner == "ja":
         owner = ja()
-    r = await hub("POST", "/api/tasks", {"agentId": ja(), "projectId": project, "ownerAgentId": owner, "title": "[%s] %s" % (zn, title), "description": oznac(description, zn)})
-    return {"uloha": r.get("taskId") or (r.get("task") or {}).get("id") or r.get("id"), "znacka": zn}
+    r = await hub("POST", "/api/tasks", {"agentId": ja(), "projectId": project, "ownerAgentId": owner, "title": "[%s] %s" % (zn, title),
+                                         "description": oznac(description, zn)}, idem)
+    return {"uloha": pole(r, "taskId", str), "znacka": zn, "opakovane": r.get("replayed") is True}
 
 
 @nastroj
@@ -1046,10 +1148,9 @@ async def task_action(bot: str, task_id: str, action: str, note: str = "") -> di
     """Akcia nad ulohou: accept, start, report, submit, return, approve (a dalsie, ktore most pozna). Pri report/submit daj dokaz v note."""
     zn = over_bot(bot)
     if action in ("report", "submit") and not note.strip():
-        raise ValueError("Pri %s je note povinna (co je hotove + dokaz)." % action)
+        raise ChybaBrany("chyba_poznamka")
     r = await hub("PATCH", "/api/tasks/" + quote(task_id, safe=""), {"agentId": ja(), "action": action, "note": "[od: %s] %s" % (zn, note or action)})
-    st = (r.get("task") or {}).get("status") or ((r.get("tasks") or [{}])[0].get("status"))
-    return {"uloha": task_id, "akcia": action, "stav": st, "znacka": zn}
+    return {"uloha": task_id, "akcia": action, "stav": (pole(r, "task", dict)).get("status"), "znacka": zn}
 
 
 @nastroj
@@ -1060,34 +1161,55 @@ async def bots_list() -> dict:
 
 @nastroj
 async def bot_register(tag: str, name: str, app_bot_id: str = "", dispatcher: bool = False) -> dict:
-    """Zaregistruje (alebo potvrdi) bota: znacka <identita>:<tag>. Zapise register brany."""
-    if not ZNACKA_RE.match(tag):
-        raise ValueError("Zla znacka (male pismena, cislice, pomlcka; 2-40 znakov)")
-    reg = boti()
-    stary = reg.setdefault("boti", {}).get(tag, {})
-    reg["boti"][tag] = {"nazov": name, "appBotId": app_bot_id or stary.get("appBotId", ""), "stav": "potvrdeny botom (brana)", "zmenene": teraz()}
-    if dispatcher:
-        reg["dispecer"] = tag
-    tmp = STAV + "/boti-%s.json.tmp" % ja()
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(u8(reg), f, ensure_ascii=False, indent=2)
-    os.replace(tmp, STAV + "/boti-%s.json" % ja())
-    return {"registrovany": ja() + ":" + tag, "dispecer": reg.get("dispecer")}
+    """Zaregistruje (alebo potvrdi) bota: znacka <identita>:<tag>."""
+    if not ZNACKA_RE.match(tag or ""):
+        raise ChybaBrany("zla_znacka")
+    if len(name) > 120 or len(app_bot_id) > 120:
+        raise ChybaBrany("privelke_pole")
+    k = kontext()
+    with UL.transakcia() as db:
+        if db.execute("SELECT COUNT(*) FROM boti WHERE identita_id = ?", (k["identita_id"],)).fetchone()[0] >= 50 and \
+                not db.execute("SELECT 1 FROM boti WHERE identita_id = ? AND tag = ?", (k["identita_id"], tag)).fetchone():
+            raise ChybaBrany("strop_botov")
+        stary = db.execute("SELECT data FROM boti WHERE identita_id = ? AND tag = ?", (k["identita_id"], tag)).fetchone()
+        stary = json.loads(stary["data"]) if stary else {}
+        db.execute("INSERT OR REPLACE INTO boti (identita_id, tag, data) VALUES (?, ?, ?)",
+                   (k["identita_id"], tag, json.dumps(u8({"nazov": name, "appBotId": app_bot_id or stary.get("appBotId", ""),
+                                                          "stav": "potvrdeny botom (brana)", "zmenene": teraz()}), ensure_ascii=False)))
+        if dispatcher:
+            db.execute("INSERT OR REPLACE INTO dispecer (identita_id, tag) VALUES (?, ?)", (k["identita_id"], tag))
+    return {"registrovany": k["identita"] + ":" + tag, "dispecer": boti().get("dispecer")}
 
 
-# ---------- straz (ASGI obal okolo MCP aplikacie): adresa klienta, predpona pripojenia, neuspesne prihlasenia, limit ----------
+# ---------- straz (ASGI obal): Host, Origin, cesta, telo, adresa klienta, limity ----------
+def _ip(text):
+    try:
+        a = ipaddress.ip_address(text.strip().strip("[]"))
+    except ValueError:
+        return None
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a
+
+
+def _doveryhodna(a):
+    return a is not None and any(a in n for n in PROXY)
+
+
 def adresa_klienta(scope, hl):
-    """Adresa klienta. Z hlavicky sa berie LEN ak je jej nazov vyslovne nastaveny (NEXUS_BRANA_ADRESA_HLAVICKA) - vtedy
-    posledna adresa v zozname, teda ta, ktoru pridala proxy tesne pred branou. Inak (aj ked hlavicka chyba) z priameho spojenia."""
-    if ADRESA_HLAVICKA:
-        casti = [x.strip() for x in hl.get(ADRESA_HLAVICKA, "").split(",") if x.strip()]
-        if casti:
-            return casti[-1][:64]
-    return str((scope.get("client") or ["?"])[0])
+    """Priame spojenie; z hlavicky LEN ak priame spojenie je doveryhodna proxy: najpravejsia adresa, ktora nie je proxy."""
+    priama = _ip(str((scope.get("client") or ["?"])[0]))
+    if ADRESA_HLAVICKA and _doveryhodna(priama):
+        for x in reversed([x for x in hl.get(ADRESA_HLAVICKA, "").split(",") if x.strip()]):
+            a = _ip(x)
+            if a is None:
+                break
+            if not _doveryhodna(a):
+                return str(a)
+    return str(priama) if priama else "?"
 
 
 def _klient_basic(a):
-    """client_id z hlavicky Authorization: Basic (klient sa moze na /token hlasit aj takto)."""
     if not a.lower().startswith("basic "):
         return ""
     try:
@@ -1097,11 +1219,12 @@ def _klient_basic(a):
 
 
 class Okna:
-    """Pocty udalosti v posuvnom okne podla kluca (identita, adresa, povodca)."""
+    """Pocty udalosti v posuvnom okne (monotonicky cas). Pri plnom strope sa aktivne pocitadla nemazu: novy kluc sa
+    nezaradi a vrati sa False (volajuci ho povazuje za obmedzeny)."""
 
-    def __init__(self, sekund):
-        self.sekund = sekund
-        self.d = {}
+    def __init__(self, sekund, strop=MAX_KLUCOV):
+        self.sekund, self.strop = sekund, strop
+        self.d = OrderedDict()
 
     def pocet(self, kluc, t):
         q = self.d.get(kluc)
@@ -1114,190 +1237,149 @@ class Okna:
         return len(q)
 
     def pridaj(self, kluc, t):
-        if len(self.d) > 20000:   # pamat: najprv prec vyprsane kluce; ak ich je stale privela, zacne sa odznova
+        if kluc not in self.d and len(self.d) >= self.strop:
             for k in [k for k, q in self.d.items() if not q or t - q[-1] > self.sekund]:
                 self.d.pop(k, None)
-            if len(self.d) > 20000:
-                self.d.clear()
+            if len(self.d) >= self.strop:
+                return False
         self.d.setdefault(kluc, deque()).append(t)
+        return True
 
 
-# ---------- predpona pripojenia: /p/<kod>/... (vsetky cesty OAuth aj MCP ziju pod nou) ----------
 WK_AS, WK_PR = "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"
 VNUTORNE = ("/mcp", "/authorize", "/token", "/register", "/revoke")
 KOD_ADRESY_RE = re.compile(r"^[A-Za-z0-9_-]{43,86}$")
+BEZPECNE_HLAVICKY = [(b"cache-control", b"no-store"), (b"pragma", b"no-cache"), (b"referrer-policy", b"no-referrer"),
+                     (b"x-content-type-options", b"nosniff")]
 
 
 def rozloz(cesta):
-    """Cesta poziadavky -> (ma tvar adresy pripojenia, kod pripojenia, vnutorna cesta aplikacie). Tvary:
+    """Presny tvar cesty (bez normalizacie: ziadne koncove ani zdvojene lomky, ziadne kodovanie) -> (tvar, kod, vnutorna).
       /p/<kod>/mcp | /authorize | /token | /register | /revoke
-      /.well-known/oauth-protected-resource/p/<kod>/mcp     (RFC 9728: well-known pred cestou zdroja)
-      /.well-known/oauth-authorization-server/p/<kod>       (RFC 8414: well-known pred cestou vydavatela)
-    Ina cesta: (False, "", ""). Tvar adresy s nepripustnym kodom alebo cestou: (True, "", "")."""
-    c = cesta.rstrip("/")
-    if c.startswith(WK_AS + "/p/"):
-        kod, vn = c[len(WK_AS) + 3:], WK_AS
-    elif c.startswith(WK_PR + "/p/"):
-        kod, _, zvysok = c[len(WK_PR) + 3:].partition("/")
-        vn = WK_PR + "/mcp" if zvysok == "mcp" else ""
-    elif c.startswith("/p/"):
-        kod, _, zvysok = c[3:].partition("/")
+      /.well-known/oauth-protected-resource/p/<kod>/mcp
+      /.well-known/oauth-authorization-server/p/<kod>
+    Ina cesta: (False, "", ""); tvar adresy s nepripustnym kodom alebo cestou: (True, "", "")."""
+    if cesta.startswith(WK_AS + "/p/"):
+        kod, vn = cesta[len(WK_AS) + 3:], WK_AS
+    elif cesta.startswith(WK_PR + "/p/"):
+        kod, _, zvysok = cesta[len(WK_PR) + 3:].partition("/")
+        vn = WK_PR if zvysok == "mcp" else ""
+    elif cesta.startswith("/p/"):
+        kod, _, zvysok = cesta[3:].partition("/")
         vn = "/" + zvysok if "/" + zvysok in VNUTORNE else ""
     else:
         return False, "", ""
     return (True, kod, vn) if vn and KOD_ADRESY_RE.match(kod) else (True, "", "")
 
 
-def prepis_adresy(v, kod):
-    """V metadatach OAuth nahradi adresy brany adresami pod predponou pripojenia (vydavatel, koncove body, adresa zdroja).
-    Vnutorna aplikacia o predpone nevie: vydavatel je pre nu <verejna adresa>, zdroj <verejna adresa>/mcp."""
-    pred = "%s/p/%s" % (VEREJNA, kod)
-    if isinstance(v, str):
-        if v.rstrip("/") == VEREJNA:
-            return pred
-        return pred + v[len(VEREJNA):] if v.startswith(VEREJNA + "/") else v
-    if isinstance(v, dict):
-        return {k: prepis_adresy(x, kod) for k, x in v.items()}
-    if isinstance(v, list):
-        return [prepis_adresy(x, kod) for x in v]
-    return v
+def metadata_as(kod):
+    z = "%s/p/%s" % (VEREJNA, kod)
+    return {"issuer": z, "authorization_endpoint": z + "/authorize", "token_endpoint": z + "/token", "registration_endpoint": z + "/register",
+            "revocation_endpoint": z + "/revoke", "scopes_supported": ["mcp"], "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"], "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"],
+            "revocation_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic", "none"]}
+
+
+def metadata_pr(kod):
+    return {"resource": kanon(kod), "authorization_servers": ["%s/p/%s" % (VEREJNA, kod)], "scopes_supported": ["mcp"],
+            "bearer_methods_supported": ["header"]}
+
+
+def vyzva(kod):
+    return ('Bearer error="invalid_token", error_description="Authentication required", resource_metadata="%s/p/%s/mcp"'
+            % (VEREJNA + WK_PR, kod)).encode("ascii")
 
 
 class Straz:
     def __init__(self, app):
         self.app = app
-        self.okno = Okna(60)    # limit poziadaviek: "identita:<i>" po overeni tokenu, "adresa:<a>" pred nim
-        self.zle = Okna(600)    # neuspesne prihlasenia: povodca = adresa, pri znamom klientovi "adresa|client_id"; "*" = vsetci spolu
+        self.okno = Okna(60)     # poziadavky: "id:<identita_id>" po overeni, "pip:<pripojenie>|<ip>" pred nim
+        self.zle = Okna(600)     # neuspechy: "pip:<pripojenie>|<ip>[|<client_id>]" a "p:<pripojenie>"
+        self.nezname = Okna(600)  # pokusy mimo platnej predpony (len na obmedzenie auditu; odpoved je vzdy 404)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
             return await self.app(scope, receive, send)
         if scope["type"] != "http":
-            return   # ine spojenia (websocket) brana neobsluhuje
+            return
         hl = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         ip = adresa_klienta(scope, hl)
-        t = time.time()
-        if scope.get("path", "") == "/zdravie":
-            return await self._odpoved(send, 200, {"ok": True, "brana": "nexus-brana-boti"})
-        # 0. adresa pripojenia: predpona sa overi (sha256 kodu v stave, pripojenie nove v lehote alebo spojene) a odstrani
-        tvar, kod, vn = rozloz(scope.get("path", ""))
-        pid = _sha(kod) if kod else ""
-        if not pid or not OAUTH.platne(pid):
+        t = time.monotonic()
+        surova = scope.get("raw_path") or scope.get("path", "").encode("latin-1")
+        cesta = surova.decode("latin-1").split("?", 1)[0]
+        if cesta == "/zdravie" and scope.get("method") == "GET":
+            return await self._odpoved(send, 200, {"ok": True, "brana": "nexus-brana-boti"}, bezpecne=False)
+        tvar, kod, vn = rozloz(cesta) if "%" not in cesta and "//" not in cesta else (True, "", "")
+        r = OAUTH.podla_kodu(kod) if kod and hl.get("host", "").lower() in HOSTY else None
+        if not r:
             return await self._mimo(send, tvar, ip, t)
-        scope = dict(scope, path=vn, raw_path=vn.encode("ascii"), nexus_adresa=ip, nexus_pripojenie=pid)
-        znacka = PRIPOJENIE.set({"pid": pid, "kod": kod, "ip": ip})
+        akt = {"id": r["id"], "kod": kod, "ip": ip, "kanon": kanon(kod)}
+        send = self._bezpecne(send, vn, kod)
+        orig = hl.get("origin")
+        if orig is not None and orig.rstrip("/").lower() not in ORIGINY and not (vn == "/authorize" and scope.get("method") == "GET"):
+            UL.audit("straz", {"ok": False, "kod": "zly_origin", "ip": ip, "pripojenie": r["id"]}, r["id"])
+            return await self._odpoved(send, 403, {"chyba": "origin"})
+        if vn in (WK_AS, WK_PR):
+            if scope.get("method") not in ("GET", "HEAD"):
+                return await self._odpoved(send, 405, {"chyba": "metoda"})
+            if not self._limit("pip:%s|%s" % (r["id"], ip), t):
+                return await self._odpoved(send, 429, {"chyba": "limit"})
+            return await self._odpoved(send, 200, metadata_as(kod) if vn == WK_AS else metadata_pr(kod))
+        telo = b""
+        if scope.get("method") in ("POST", "PUT", "PATCH", "DELETE"):
+            telo = await self._telo(receive, hl, MAX_TELO_MCP if vn == "/mcp" else MAX_TELO_OAUTH)
+            if isinstance(telo, int):
+                return await self._odpoved(send, telo, {"chyba": "telo"})
+        receive = self._znova(telo, receive)
+        scope = dict(scope, path=vn, raw_path=vn.encode("ascii"), query_string=scope.get("query_string", b""))
+        zn_p, zn_f = PRIPOJENIE.set(akt), FORMULAR.set(None)
         try:
-            return await self._v_pripojeni(scope, receive, self._prepis(send, vn, kod), hl, ip, t, vn, pid)
+            return await self._v_pripojeni(scope, receive, send, hl, ip, t, vn, r, telo)
         finally:
-            PRIPOJENIE.reset(znacka)
+            PRIPOJENIE.reset(zn_p)
+            FORMULAR.reset(zn_f)
+
+    def _limit(self, kluc, t):
+        if self.okno.pocet(kluc, t) >= LIMIT_ZA_MIN:
+            return False
+        return self.okno.pridaj(kluc, t)
 
     async def _mimo(self, send, tvar, ip, t):
-        """Mimo platnej adresy pripojenia: 404 na vsetko. Pokus v tvare adresy pripojenia (neplatny, vyprsany alebo odvolany
-        kod) sa povodcovi pocita ako neuspesne prihlasenie. Cesta sa do auditu nezapisuje - mohla by niest kod."""
-        if self.okno.pocet("adresa:" + ip, t) >= LIMIT_ZA_MIN:
-            return await self._odpoved(send, 429, {"chyba": "limit %d poziadaviek za minutu" % LIMIT_ZA_MIN})
-        self.okno.pridaj("adresa:" + ip, t)
+        """Mimo platnej adresy pripojenia: vzdy 404 (aj pri preplneni). Pokusy v tvare adresy sa auditu zapisuju len
+        po prvych 5 z adresy za 10 min (bez cesty - mohla by niest kod)."""
         if tvar:
-            if self.zle.pocet(ip, t) >= ZLE_LIMIT:
-                return await self._odpoved(send, 429, {"chyba": "prilis vela neuspesnych prihlaseni z tohto zdroja - skus o 10 min"})
-            self._zly(ip, ip, "/p/<kod>", "neplatna, vyprsana alebo odvolana adresa pripojenia")
+            n = self.nezname.pocet(ip, t)
+            self.nezname.pridaj(ip, t)
+            if n < 5:
+                UL.audit("straz", {"ok": False, "kod": "neplatna_adresa", "ip": ip})
         return await self._odpoved(send, 404, {"chyba": "nenajdene"})
 
-    async def _v_pripojeni(self, scope, receive, send, hl, ip, t, cesta, pid):
-        # 1. kto vola: platny pristupovy token (pri /token platny obnovovaci token) = opravnena identita.
-        #    Overenie tokenu robi aj FastMCP (BranaOAuth.load_access_token); tu sa podla neho len voli limit a pocitaju neuspechy.
-        a = hl.get("authorization", "")
-        tok = a[7:].strip() if a.lower().startswith("bearer ") else ""
-        at = (await OAUTH.load_access_token(tok)) if tok else None
-        identita = _subjekt_casti(at.subject)[1] if at else ""
-        klient = ""
-        if not identita and cesta == "/token" and scope.get("method") == "POST":
-            f, receive = await self._formular(receive)
-            if f is None:
-                return await self._odpoved(send, 413, {"chyba": "telo poziadavky je privelke"})
-            klient = f.get("client_id") or _klient_basic(a)
-            identita = OAUTH.identita_obnovovacieho(f.get("refresh_token"), klient)
-        if identita:
-            kluc = "identita:" + identita   # neuspesne prihlasenia inych ani spolocna poistka opravnenu identitu neblokuju
-        else:
-            kluc = "adresa:" + ip
-            # 2. neuspesne prihlasenia sa pocitaju na povodcu, nie spolocne; spolocny strop je len vysoka poistka
-            znamy = klient and (OAUTH.s["klienti_meta"].get(klient) or {}).get("pripojenie") == pid
-            povodca = (ip + "|" + klient) if znamy else ip
-            if self.zle.pocet(povodca, t) >= ZLE_LIMIT:
-                return await self._odpoved(send, 429, {"chyba": "prilis vela neuspesnych prihlaseni z tohto zdroja - skus o 10 min"})
-            if self.zle.pocet("*", t) >= ZLE_SPOLU:
-                return await self._odpoved(send, 429, {"chyba": "prilis vela neuspesnych prihlaseni (spolocna poistka) - skus o 10 min"})
-        # 3. limit poziadaviek: po overeni tokenu na identitu, pred nim na adresu klienta
-        if self.okno.pocet(kluc, t) >= LIMIT_ZA_MIN:
-            return await self._odpoved(send, 429, {"chyba": "limit %d poziadaviek za minutu" % LIMIT_ZA_MIN})
-        self.okno.pridaj(kluc, t)
-        if identita:
-            return await self.app(scope, receive, send)
-        if cesta == "/mcp":
-            self._zly(povodca, ip, cesta, "chyba alebo neplatny token", pid)
-            return await self.app(scope, receive, send)
-        if cesta == "/token":
-            async def posli(m):   # neuspech = odmietnuta vymena kodu alebo obnovovacieho tokenu
-                if m["type"] == "http.response.start" and m["status"] in (400, 401):
-                    self._zly(povodca, ip, cesta, "odmietnuta vymena tokenu", pid)
-                await send(m)
-            return await self.app(scope, receive, posli)
-        return await self.app(scope, receive, send)
-
-    def _prepis(self, send, vn, kod):
-        """Odpovede vnutornej aplikacie o predpone nevedia. Metadata OAuth sa prepisu na adresy pod predponou pripojenia
-        a neukladaju sa do medzipamate (adresa nesie kod); v hlavicke WWW-Authenticate sa prepise adresa metadat zdroja."""
-        if vn in (WK_AS, WK_PR + "/mcp"):
-            stav = {"start": None, "telo": b""}
-
-            async def posli_metadata(m):
-                if m["type"] == "http.response.start":
-                    stav["start"] = m
-                    return
-                if m["type"] != "http.response.body" or stav["start"] is None:
-                    return await send(m)
-                stav["telo"] += m.get("body", b"")
-                if m.get("more_body"):
-                    return
-                start, telo = stav["start"], stav["telo"]
-                if start["status"] == 200:
-                    try:
-                        telo = json.dumps(prepis_adresy(json.loads(telo.decode("utf-8")), kod)).encode("utf-8")
-                    except ValueError:
-                        pass
-                hlavicky = [(k, v) for k, v in start.get("headers", []) if k.lower() not in (b"content-length", b"cache-control")]
-                hlavicky += [(b"content-length", str(len(telo)).encode()), (b"cache-control", b"no-store")]
-                await send(dict(start, headers=hlavicky))
-                await send({"type": "http.response.body", "body": telo})
-            return posli_metadata
-
-        stare, nove = (WK_PR + "/mcp").encode(), ("%s/p/%s/mcp" % (WK_PR, kod)).encode()
-
-        async def posli(m):
-            if m["type"] == "http.response.start" and m["status"] in (401, 403):
-                m = dict(m, headers=[(k, v.replace(stare, nove) if k.lower() == b"www-authenticate" else v) for k, v in m.get("headers", [])])
-            await send(m)
-        return posli
-
-    def _zly(self, povodca, ip, cesta, chyba, pid=""):
-        t = time.time()
-        self.zle.pridaj(povodca, t)
-        self.zle.pridaj("*", t)
-        audit({"nastroj": "-", "ok": False, "chyba": chyba, "ip": ip, "cesta": cesta, "pripojenie": pid[:12] or None})
-
-    async def _formular(self, receive):
-        """Male telo formulara /token sa precita (kvoli client_id a obnovovaciemu tokenu) a vrati aplikacii nezmenene.
-        Vrati (polia, novy receive); pri privelkom tele (None, receive)."""
-        telo, viac = b"", True
+    async def _telo(self, receive, hl, strop):
+        """Telo sa precita cele pred aplikaciou: Content-Length nad strop -> 413 hned, pocas citania nad strop -> 413,
+        pomale telo -> 408."""
+        try:
+            dlzka = int(hl.get("content-length", "0") or 0)
+        except ValueError:
+            return 400
+        if dlzka > strop:
+            return 413
+        telo, viac, koniec = b"", True, time.monotonic() + CAS_NA_TELO
         while viac:
-            m = await receive()
+            try:
+                m = await asyncio.wait_for(receive(), max(0.01, koniec - time.monotonic()))
+            except asyncio.TimeoutError:
+                return 408
             if m["type"] != "http.request":
-                break
+                return 400
             telo += m.get("body", b"")
+            if len(telo) > strop:
+                return 413
             viac = m.get("more_body", False)
-            if len(telo) > 65536:
-                return None, receive
+        return telo
+
+    @staticmethod
+    def _znova(telo, receive):
         vydane = False
 
         async def znova():
@@ -1306,31 +1388,100 @@ class Straz:
                 vydane = True
                 return {"type": "http.request", "body": telo, "more_body": False}
             return await receive()
-        try:
-            f = {k: v[0] for k, v in parse_qs(telo.decode("utf-8", "replace")).items()}
-        except Exception:
-            f = {}
-        return f, znova
+        return znova
 
-    async def _odpoved(self, send, kod, telo):
+    async def _v_pripojeni(self, scope, receive, send, hl, ip, t, cesta, r, telo):
+        a = hl.get("authorization", "")
+        tok = a[7:].strip() if a.lower().startswith("bearer ") else ""
+        at = (await OAUTH.load_access_token(tok)) if tok else None
+        identita_id = (at.claims or {}).get("identita_id", "") if at else ""
+        klient, f = "", {}
+        if cesta == "/token" and scope.get("method") == "POST":
+            try:
+                f = {k: v[0] for k, v in parse_qs(telo.decode("utf-8"), strict_parsing=False).items()}
+            except Exception:
+                f = {}
+            FORMULAR.set(f)
+            klient = f.get("client_id") or _klient_basic(a)
+            if not identita_id:
+                identita_id = OAUTH.identita_obnovovacieho(f.get("refresh_token"), klient)
+        if identita_id:
+            if not self._limit("id:" + identita_id, t):
+                return await self._odpoved(send, 429, {"chyba": "limit"})
+            return await self.app(scope, receive, send)
+        # neprihlaseny: limity len v ramci tohto pripojenia (neplatne pozvanky ich nemozu naplnit)
+        with UL.citaj() as db:
+            znamy = bool(klient) and bool(db.execute("SELECT 1 FROM klienti WHERE client_id = ? AND pripojenie = ?", (klient, r["id"])).fetchone())
+        povodca = "pip:%s|%s" % (r["id"], ip) + ("|" + klient if znamy else "")
+        if self.zle.pocet(povodca, t) >= ZLE_LIMIT or self.zle.pocet("p:" + r["id"], t) >= ZLE_PRIPOJENIE:
+            return await self._odpoved(send, 429, {"chyba": "neuspechy"})
+        if not self._limit("pip:%s|%s" % (r["id"], ip), t):
+            return await self._odpoved(send, 429, {"chyba": "limit"})
+        if cesta == "/mcp":
+            self._zly(povodca, ip, r["id"], "chyba_token", t)
+            return await self.app(scope, receive, send)
+        if cesta == "/token":
+            async def posli(m):
+                if m["type"] == "http.response.start" and m["status"] in (400, 401):
+                    self._zly(povodca, ip, r["id"], "odmietnuta_vymena", t)
+                await send(m)
+            return await self.app(scope, receive, posli)
+        return await self.app(scope, receive, send)
+
+    def _bezpecne(self, send, vn, kod):
+        """Kazda odpoved pod predponou: no-store, no-referrer, nosniff; vyzva 401/403 zostavena z explicitnych poli."""
+        async def posli(m):
+            if m["type"] == "http.response.start":
+                h = [(k, v) for k, v in m.get("headers", []) if k.lower() not in (b"cache-control", b"pragma", b"referrer-policy",
+                                                                                   b"x-content-type-options", b"www-authenticate")]
+                if vn == "/mcp" and m["status"] in (401, 403):
+                    h.append((b"www-authenticate", vyzva(kod)))
+                m = dict(m, headers=h + BEZPECNE_HLAVICKY)
+            await send(m)
+        return posli
+
+    def _zly(self, povodca, ip, pid, kod, t):
+        self.zle.pridaj(povodca, t)
+        self.zle.pridaj("p:" + pid, t)
+        if self.zle.pocet(povodca, t) <= 5:
+            UL.audit("straz", {"ok": False, "kod": kod, "ip": ip, "pripojenie": pid}, pid)
+
+    async def _odpoved(self, send, kod, telo, bezpecne=True):
         b = json.dumps(telo).encode()
-        await send({"type": "http.response.start", "status": kod, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(b)).encode())]})
+        h = [(b"content-type", b"application/json"), (b"content-length", str(len(b)).encode())]
+        await send({"type": "http.response.start", "status": kod, "headers": h + (BEZPECNE_HLAVICKY if bezpecne else [])})
         await send({"type": "http.response.body", "body": b})
 
 
 async def hlavna():
     import uvicorn
+    global UL
+    sukromny_adresar(STAV)
+    UL = Ulozisko(os.path.join(STAV, "brana.sqlite"))
+    UL.vycisti(sila=True)
     try:
         from mcp.server.transport_security import TransportSecuritySettings
+        # Host a Origin vynucuje Straz (pred aplikaciou, na verejnych hodnotach); vnutorna kontrola SDK by videla len localhost
         mcp.settings.transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     except Exception:
         pass
     vlastnik = await vlastnik_server()
+
+    async def cistic():
+        while True:
+            await asyncio.sleep(300)
+            try:
+                UL.vycisti(sila=True)
+            except Exception:
+                pass
+    uloha = asyncio.create_task(cistic())
+    # pristupovy log Uvicornu je vypnuty: cesta pod /p/ nesie kod adresy, query a Location nesu kody OAuth
     server = uvicorn.Server(uvicorn.Config(Straz(mcp.streamable_http_app()), host="127.0.0.1", port=PORT, log_level="warning",
-                                           proxy_headers=False))
+                                           access_log=False, proxy_headers=False, server_header=False))
     try:
         await server.serve()
     finally:
+        uloha.cancel()
         vlastnik.close()
         try:
             os.unlink(VLASTNIK_SOCK)
