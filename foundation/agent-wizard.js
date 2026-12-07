@@ -17,6 +17,8 @@ const k9States={key_saved:'Kľúč je uložený v trezore',verifying:'Overuje sa
   vault_locked:'Trezor je zamknutý',vault_unavailable:'Trezor nie je dostupný'};
 const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provider_unreachable:'Poskytovateľ nie je dostupný.',
   model_unavailable:'Zvolený model nie je dostupný.',vault_locked:'Trezor je zamknutý.',vault_unavailable:'Trezor nie je dostupný.'};
+// Each fact is shown only when K9 sent its time: the key in the vault, the explicit grant to a new connection, the verified connection.
+const k9Facts=[['key_saved_at','Kľúč uložený'],['access_granted_at','Prístup povolený'],['verified_at','Spojenie overené']];
 const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
   consent_required:'Potvrď súhlas s použitím kľúča.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
@@ -173,11 +175,7 @@ function watchTerminal(){
 function keyForm(host){
   const mine=run;
   const box=add(host,'div');box.className='nx-wizard-k9';
-  if(s.k9===false){
-    add(box,'p','Uloženie kľúča do trezoru Nexusu táto verzia ešte nemá. Ak poskytovateľ ponúka kľúč API, nájdeš ho v spôsobe „Prihlásenie u poskytovateľa“.');
-    return;
-  }
-  const mineAccounts=(s.accounts || []).filter(item=>item.provider===s.provider);
+  const mineAccounts=s.k9===false ? [] : (s.accounts || []).filter(item=>item.provider===s.provider);
   if(mineAccounts.length){
     add(box,'h4','Účty s kľúčom API');
     const list=add(box,'ul');list.className='nx-wizard-accounts';
@@ -185,27 +183,31 @@ function keyForm(host){
   }
   add(box,'h4','Nový účet');
   const form=add(box,'form');form.noValidate=true;
-  const methodsHost=add(form,'div');
-  const labelField=input(form,'Označenie účtu','label','text');labelField.maxLength=60;labelField.required=true;
+  // The key field is offered for every provider, but it stays inactive with one sentence until K9 answers and the
+  // catalogue has a vault method (flow vault_worker_api) for this provider. The retired api_key flow never takes a key.
+  const why=add(form,'p');why.className='nx-wizard-k9-why';why.id='nx-wizard-k9-why';
+  const fields=add(form,'fieldset');fields.disabled=true;fields.setAttribute('aria-describedby',why.id);
+  const methodsHost=add(fields,'div');
+  const labelField=input(fields,'Označenie účtu','label','text');labelField.maxLength=60;labelField.required=true;
   labelField.autocomplete='off';
-  const model=input(form,'Model (nepovinné)','model','text');model.autocomplete='off';
-  const key=input(form,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
-  const consentLine=add(form,'label');consentLine.className='nx-wizard-consent';
+  const model=input(fields,'Model (nepovinné)','model','text');model.autocomplete='off';
+  const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
+  const consentLine=add(fields,'label');consentLine.className='nx-wizard-consent';
   const consent=add(consentLine,'input');consent.type='checkbox';consent.name='api_consent';
   add(consentLine,'span','Súhlasím, aby Nexus týmto kľúčom volal poskytovateľa. Overenie spojenia môže byť u poskytovateľa spoplatnené.');
-  const submit=add(form,'button','Uložiť do trezoru');submit.type='submit';submit.dataset.act='store';
+  const submit=add(fields,'button','Uložiť do trezoru');submit.type='submit';submit.dataset.act='store';
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
-  let methods=[];
+  if(s.k9===false){why.textContent='Pripojenie kľúčom API bude dostupné po aktualizácii trezoru Nexusu.';return;}
+  why.textContent='Načítavam spôsoby pripojenia…';
   access(s.provider).then(slot=>{
     if(!live(mine))return;
-    methods=(slot?.access?.methods || []).filter(method=>method.flow==='api_key');
-    if(methods.length>1){
-      const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
-      const select=add(wrap,'select');select.name='access_method';
-      for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
-    }else if(!methods.length && slot){
-      add(methodsHost,'p','Katalóg tejto inštalácie pre tohto poskytovateľa kľúč API zatiaľ neponúka. Uloženie môže server odmietnuť.');
-    }
+    if(!slot){why.textContent='Spôsoby pripojenia sa nepodarilo načítať. Zatvor sprievodcu a skús to znova.';return;}
+    const methods=(slot.access?.methods || []).filter(method=>method?.flow==='vault_worker_api' && typeof method.id==='string' && method.id);
+    if(!methods.length){why.textContent='Pre tohto poskytovateľa Nexus pripojenie kľúčom API zatiaľ neponúka.';return;}
+    const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
+    const select=add(wrap,'select');select.name='access_method';
+    for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+    why.textContent='';fields.disabled=false;
   });
   form.addEventListener('submit',async event=>{
     event.preventDefault();
@@ -216,7 +218,8 @@ function keyForm(host){
     if(!name || name.length>60){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.label_invalid;labelField.focus();return;}
     if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
     if(!consent.checked){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.consent_required;consent.focus();return;}
-    const chosen=form.querySelector('select[name=access_method]')?.value || methods[0]?.id || 'api_key';
+    const chosen=fields.disabled ? '' : form.querySelector('select[name=access_method]')?.value;
+    if(!chosen){secret='';note.setAttribute('role','alert');note.textContent='Vyber spôsob pripojenia.';return;}
     const requestId=crypto.randomUUID();
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,request_id:requestId};
     secret='';
@@ -287,6 +290,13 @@ function accountRow(list,item){
   const line=add(list,'li');
   add(line,'bdi',item.label || 'Bez označenia').dataset.userContent='';
   const state=add(line,'span',k9States[item.state] || 'Stav neznámy');state.className='nx-wizard-state';
+  for(const [field,title] of k9Facts){
+    const when=typeof item[field]==='string' ? new Date(item[field]) : null;
+    if(!when || Number.isNaN(when.getTime()))continue;
+    const fact=add(line,'span',title+' ');fact.className='nx-wizard-fact';
+    const time=add(fact,'time',when.toLocaleString(document.documentElement.lang || 'sk',{dateStyle:'short',timeStyle:'short'}));
+    time.dateTime=item[field];
+  }
   if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
   if(item.state!=='verifying')btn(line,'Overiť spojenie',()=>{
     const host=line.closest('.nx-wizard-way');
