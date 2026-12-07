@@ -705,6 +705,14 @@ function composeChat(form,thread,onSent,openManager=null){
     takeFiles([...event.dataTransfer.files]);
     text.focus({preventScroll:true});
   });
+  // A file or a picture pasted from the clipboard goes the same way, without the system file window.
+  // A paste that carries text (a copied table or paragraph) stays a text paste.
+  text.addEventListener('paste',event=>{
+    const pasted=[...(event.clipboardData?.files || [])];
+    if(!pasted.length || [...event.clipboardData.types].includes('text/plain'))return;
+    event.preventDefault();
+    takeFiles(pasted);
+  });
   // Enter sends the message, Shift+Enter starts a new line; a composition in progress (IME) keeps its Enter.
   text.addEventListener('keydown',event=>{
     if(event.key!=='Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing)return;
