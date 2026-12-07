@@ -267,7 +267,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
     # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
     os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
-    for f in (n1a, n1b, n2a, n2b, n2c):
+    for f in (n1a, n1b, n2a, n2b, n2c, n3):
         try:
             f(tmp)
         except Exception as e:

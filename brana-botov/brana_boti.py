@@ -15,7 +15,7 @@ porovna s odvolaniami. Pocuva len 127.0.0.1 (verejny tunel/proxy -> localhost). 
 import asyncio, base64, contextvars, ipaddress, json, os, re, secrets, socket, struct, sys, time, uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
 
 os.umask(0o077)   # vsetky subory a adresare brany su sukromne nezavisle od umask sluzby
 
@@ -1228,6 +1228,21 @@ def _doveryhodna(a):
     return a is not None and any(a in n for n in PROXY)
 
 
+def formular(hl, telo):
+    """Telo /token a /revoke: len application/x-www-form-urlencoded v UTF-8 a kazdy parameter najviac raz (RFC 6749 3.2).
+    Vrati slovnik, inak None (iny typ tela vratane multipart, zle kodovanie, zly tvar alebo duplicita). Ta ista overena
+    reprezentacia sluzi kontrole resource aj rozpoznaniu identity; SDK potom cita to iste telo bez duplicit (N3)."""
+    if hl.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+        return None
+    try:
+        pary = parse_qsl(telo.decode("utf-8"), keep_blank_values=True, strict_parsing=bool(telo))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if len({k for k, _ in pary}) != len(pary):
+        return None
+    return dict(pary)
+
+
 def adresa_klienta(scope, hl):
     """Priame spojenie; z hlavicky LEN ak priame spojenie je doveryhodna proxy: najpravejsia adresa, ktora nie je proxy."""
     priama = _ip(str((scope.get("client") or ["?"])[0]))
@@ -1471,15 +1486,15 @@ class Straz:
         at = (await OAUTH.load_access_token(tok)) if tok else None
         identita_id = (at.claims or {}).get("identita_id", "") if at else ""
         klient, f = "", {}
-        if cesta == "/token" and scope.get("method") == "POST":
-            try:
-                f = {k: v[0] for k, v in parse_qs(telo.decode("utf-8"), strict_parsing=False).items()}
-            except Exception:
-                f = {}
+        if cesta in ("/token", "/revoke") and scope.get("method") == "POST":
+            f = formular(hl, telo)
+            if f is None:
+                return await self._odpoved(send, 400, {"error": "invalid_request", "error_description": "invalid form body"})
             FORMULAR.set(f)
-            klient = f.get("client_id") or _klient_basic(a)
-            if not identita_id:
-                identita_id = OAUTH.identita_obnovovacieho(f.get("refresh_token"), klient)
+            if cesta == "/token":
+                klient = f.get("client_id") or _klient_basic(a)
+                if not identita_id:
+                    identita_id = OAUTH.identita_obnovovacieho(f.get("refresh_token"), klient)
         if identita_id:
             if not self._limit("id:" + identita_id, t):
                 return await self._odpoved(send, 429, {"chyba": "limit"})
