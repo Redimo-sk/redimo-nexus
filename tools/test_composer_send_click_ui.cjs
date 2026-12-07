@@ -27,7 +27,8 @@ async function check(browser,width,preferred){
   const slots=['codex','claude','grok'].map(provider=>({provider_key:provider,display_name:provider[0].toUpperCase()+provider.slice(1),modes:[]}));
   let revision=0,roster=['codex','claude','grok'];
   const stateAnswer=()=>({first:thread,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item:[{
-    id:thread,kind:'chat',name:'Fixture',detail:'',recipients:slots.filter(s=>roster.includes(s.provider_key))}],
+    id:thread,kind:'chat',name:'Fixture',detail:'',recipients:slots.filter(s=>roster.includes(s.provider_key)).map(s=>
+      s.provider_key==='codex' && revision ? {...s,display_name:'Codex r'+revision}:s)}],
     message:[],link:[],subscription:[],l0_providers:slots.map(s=>({...s,model:'fixture-'+revision}))});
   let stateReads=0,holdState=false,releaseState=null;
   const messages=[],errors=[],unexpected=[];let receiptId=0;
@@ -63,11 +64,11 @@ async function check(browser,width,preferred){
     await page.goto(origin);
     const form=page.locator('.first-composer');
     const editor=form.locator('textarea'),send=form.locator('button[type=submit]');
-    const checkbox=name=>form.getByRole('checkbox',{name,exact:true});
+    const checkbox=name=>form.getByRole('checkbox',name==='Codex'?{name:/^Codex(?: r[0-9]+)?$/}:{name,exact:true});
     async function open(){await checkbox('Codex').waitFor();}
     function changeServer(){return ++revision;}
     async function shown(expected){
-      await until(async()=>await form.getByText('fixture-'+expected,{exact:true}).count()>0,
+      await until(async()=>await form.getByRole('checkbox',{name:'Codex r'+expected,exact:true}).count()===1,
         'the changed /state is rendered');
     }
     function refresh(){return page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));}

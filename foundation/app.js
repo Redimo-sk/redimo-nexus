@@ -137,7 +137,7 @@ function list(kind){
       button(pane,s.due+' · '+item.name+' · '+s.minor_units+' najmenších menových jednotiek '+s.currency,()=>openItem(item.id)).dataset.userContent='';
     }
   }
-  if(db.mode==='owner-mariadb' && kind==='chat')return;
+  if((db.mode==='owner-mariadb' || db.mode==='qa') && kind==='chat')return;
   addStudioHeading(pane,'h2','Pridať záznam');
   const [form,submit]=formFor('create',{kind},'Vytvoriť');
   const name=field(form,'Názov','name'); name.required=true; name.maxLength=160;
@@ -207,14 +207,14 @@ function openItem(id){
   if(item.kind==='chat' && db.onboarding && id===db.first){
     renderFirstChat(item,heading,detail);
   } else if(item.kind==='chat'){
-    addStudioHeading(pane,'h2','Rozhovor CEO');
+    addStudioHeading(pane,'h2',db.mode==='qa'?'Testovací rozhovor':'Rozhovor CEO');
     const history=add(pane,'div');
     function paintMessages(){
       history.replaceChildren();
       const messages=db.message.filter(m=>m.thread===id);
       const latest=messages.reduce((max,row)=>Math.max(max,row.id),0);
       for(const msg of messages){
-        const owner=chatEntry(history,'owner','CEO',chatTime(msg.at));
+        const owner=chatEntry(history,'owner',db.mode==='qa'?'Testovací účet':'CEO',chatTime(msg.at));
         const body=add(owner,'p',msg.body);body.className='first-owner-text';body.dataset.userContent='';
         showChatRecipients(owner,msg);displayChatFiles(owner,msg);
         managerMessageAction(owner,db.item.find(i=>i.id===id),msg,state=>{db=state;paintMessages();},msg.id===latest);
@@ -226,7 +226,7 @@ function openItem(id){
     const refreshIndex=item.project && db.mode==='owner-mariadb' ? projectSearch(pane,id) : ()=>{};
     composeChat(composer,id,state=>{db=state;paintMessages();refreshIndex();});
   }
-  if(db.mode==='owner-mariadb')return;
+  if(db.mode==='owner-mariadb' || db.mode==='qa')return;
   addStudioHeading(pane,'h2','Prepojenia');
   for(const target of targets)itemLink(db.item.find(x=>x.id===target));
   const options=db.item.filter(x=>x.id!==id&&!targets.has(x.id)).map(x=>[x.id,db.kind.find(k=>k.code===x.kind).label+' · '+x.name]);
@@ -466,16 +466,17 @@ async function showBrowserPair(expired=false){
   pairStatus.textContent='Overuje sa pripojenie…';
   clearLogin();devicePair.hide();
   returnSetup.hidden=!verifyingAccess();
-  let usable=false, login=false;
+  let usable=false, login=false, qaLogin=false;
   try{
     if(allowPairOrigin()){
       const res=await fetch('/browser/status',{cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
       const state=res.ok && await res.json();
       usable=state.available===true && state.transport==='https';
+      qaLogin=state.qa_login===true;
       login=usable && state.ubuntu_login===true && !verifyingAccess();
       if(login)displayFirstConsent(state.first_consent);
     }
-    pairStatus.textContent=login ? 'Prihlás sa osobným účtom vlastníka tohto servera Ubuntu.' : usable ? (expired?'Prístup vypršal. Zadaj nový kód z konzoly svojho servera.':'Zadaj kód z konzoly svojho servera Nexus.') :
+    pairStatus.textContent=login ? (qaLogin?'Prihlás sa účtom Ubuntu zaregistrovaným pre túto inštaláciu.':'Prihlás sa osobným účtom vlastníka tohto servera Ubuntu.') : usable ? (expired?'Prístup vypršal. Zadaj nový kód z konzoly svojho servera.':'Zadaj kód z konzoly svojho servera Nexus.') :
       'Otvor overenú adresu Nexusu alebo použi spúšťač SSH.';
   }catch{pairStatus.textContent='Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.';}
   finally{
@@ -664,6 +665,10 @@ function buildMenuGroups(){
     groups[l2].push({...entry,slug});
   };
   // The dashboard is the first entry of Prehľad; its address is the level-2 address itself (bare).
+  if(db.mode==='qa'){
+    place('rozhovory',{slug:'rozhovory',label:'Rozhovory',icon:'message',kind:'chat',open:()=>list('chat')});
+    return groups;
+  }
   place('prehlad',{slug:'agenda',label:'Prehľad agendy',icon:'apps',open:openDashboard,bare:true});
   if(owner)place('prehlad',{slug:'ekosystem',label:'Prehľad ekosystému',icon:'home',open:openOverview});
   if(owner){

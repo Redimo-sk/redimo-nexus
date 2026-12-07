@@ -27,13 +27,14 @@ def read_fields(handler, fields, limit, optional=()):
 
 
 class BootstrapAccess:
-    def __init__(self, store, sessions, consent=None, terminal=None):
+    def __init__(self, store, sessions, consent=None, terminal=None, qa=None):
         self.store = store
         self.sessions = sessions
         self.consent = consent
         self.terminal = terminal
         self.offers = {}
         self.offer_lock = threading.Lock()
+        self.qa = qa
         sessions.setup_allowed = self.allowed
         sessions.password_login_available = self.available
 
@@ -96,14 +97,26 @@ class BootstrapAccess:
             return handler.respond(403, b"{}")
         pam = None
         try:
-            active = self.window()
-            if not active:
+            enrolled = None
+            if self.qa:
+                from qa_workspace import binding
+                enrolled = binding()
+            active = None if enrolled else self.window()
+            if not (active or enrolled):
                 return handler.respond(403, b"{}")
             data = read_fields(handler, {"username", "password"}, 8192, {"first_consent"})
             explicit = "first_consent" in data
             supplied = data.pop("first_consent", None)
             if not all(isinstance(v, str) and v and "\x00" not in v for v in data.values()):
                 return handler.respond(400, b"{}")
+            if enrolled:
+                if enrolled.username == data["username"]:
+                    if explicit:
+                        return handler.respond(403, b"{}")
+                    return self.qa.login(handler, data, enrolled)
+                active = self.window()
+            if not active:
+                return handler.respond(403, b"{}")
             actor = active["principal"]
             offered = bool(self.terminal and self.consent and self.terminal.offered(handler)
                            and actor.rsplit(":", 1)[-1] == data["username"])

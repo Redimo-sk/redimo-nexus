@@ -12,7 +12,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {chromium}=require('playwright');
 
-const CLOSED='Správa sa AI manažérom zatiaľ neodovzdá.';
+const STORED='Správa zostáva uložená vo vlákne.';
 const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté'];
 
 async function check(browser,width,rtl){
@@ -106,7 +106,7 @@ async function check(browser,width,rtl){
     await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
     assert.deepEqual(messages.at(-1).recipients,['codex']);
     assert.ok(!Object.hasOwn(messages.at(-1),'primary_preference'));
-    await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
+    await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,STORED);
     const body=await page.locator('body').innerText();
     for(const claim of CLAIMS)assert.ok(!body.includes(claim),'no silent delivery claim: '+claim);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);

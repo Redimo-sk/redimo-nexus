@@ -248,6 +248,9 @@ provider_observations.py
 provider_prepare.py
 provider_requests.py
 publish-release.py
+qa-workspace.sql
+qa_receiver.py
+qa_workspace.py
 qwen_native.py
 qwen_subscription.py
 redimo-nazov-svetly.svg
