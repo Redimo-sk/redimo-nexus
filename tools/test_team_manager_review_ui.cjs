@@ -62,7 +62,10 @@ async function check(browser,width){
       if(url.origin!==origin)return r.abort();
       function ok(value){return r.fulfill({json:value});}
       if(url.pathname==='/manager-message'){
-        const q=req.postDataJSON();calls.push(q);
+        const q=req.postDataJSON();
+        // No work session is connected in these fixtures: the bridge route is refused and the usual review follows.
+        if(q.action==='preview_bridge')return r.fulfill({status:409,json:{error:'manual_bridge_unavailable'}});
+        calls.push(q);
         if(savedPair){
           assert.ok(['team_targets','preview'].includes(q.action));
           if(q.action==='team_targets')return ok({...scope,targets:assignedPublicTask?[{provider:'codex',connection_id:codex,state:'review',assignment_id:46}]:[]});

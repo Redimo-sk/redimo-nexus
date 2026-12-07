@@ -277,9 +277,9 @@ function teamMessageActions(parent,scope,recipients,latest){
     if(has('uncertain'))return 'uncertain';
     if(entries.some(target=>target.reason===pickupLeaseReason && !target.state))return 'waiting';
     // Issued to an addressee whose receipt is not yet confirmed: approved, waiting to be taken.
-    if(has('approved_for_pickup','ceo_approved','ceo_issued'))return 'approved';
+    if(has('approved_for_pickup','ceo_approved','ceo_issued','bridge_queued'))return 'approved';
     if(has('answered') || entries.some(target=>target.state==='sent' && typeof target.reply==='string' && target.reply.trim()))return 'answered';
-    if(has('picked_up','ceo_picked_up'))return 'taken';
+    if(has('picked_up','ceo_picked_up','bridge_received'))return 'taken';
     if(has('sent'))return 'delivered';
     return entries.length?'unknown':'saved';
   }
@@ -425,7 +425,8 @@ function teamMessageActions(parent,scope,recipients,latest){
       if(target.provider==='claude' && target.reason===pickupLeaseReason && !target.state){
         showLeaseNotice(box,target,false);return;
       }
-      if(target.provider==='claude' && target.state==='answered'){
+      const manual=target.transport==='manual_work_session';
+      if((target.provider==='claude' || manual) && target.state==='answered'){
         if(!Number.isSafeInteger(target.task_id) || target.task_id<=0 || typeof target.connection_id!=='string' ||
           !target.connection_id.trim() || typeof target.reply!=='string' || !target.reply.trim()){
           add(box,'p','Náhľad sa nepodarilo overiť.');return;
@@ -449,11 +450,12 @@ function teamMessageActions(parent,scope,recipients,latest){
         }
       }
       const labels={sent:'Doručenie potvrdené',uncertain:'Doručenie je neisté. Správu neposielaj znova.',
-        approved_for_pickup:'Lokálne prevzatie podkladu povolené',picked_up:'Podklad prevzatý v Nexuse'};
+        approved_for_pickup:'Lokálne prevzatie podkladu povolené',picked_up:'Podklad prevzatý v Nexuse',
+        ...(manual?{bridge_queued:'Schválené, čaká na prevzatie',bridge_received:'Prevzaté'}:{})};
       if(Object.hasOwn(labels,target.state)){
         add(box,'p',labels[target.state]);
         if(target.state==='sent' && typeof target.reply==='string' && target.reply.trim())showReply(target);
-        if(singleClaude && ['approved_for_pickup','picked_up'].includes(target.state)){
+        if((singleClaude && ['approved_for_pickup','picked_up'].includes(target.state)) || manual){
           button(box,'Obnoviť stav',()=>{home().focus();void load();});
         }
         return;
@@ -500,6 +502,9 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
   const grok=target?.provider==='grok';
   const ceo=pickup && target.state==='ceo_review';
   const binding=target?{target_connection_id:target.connection_id}:{};
+  // A Codex addressee may have a work session connected to this conversation (unit 0064): its text is offered
+  // there for the session to take; without such a session the server says so and the usual review follows.
+  const codexBridge=!pickup && !grok && target?.provider==='codex';
   const actionScope=pickup?{task:target.task_id,...binding}:{...scope,...binding};
   const area=add(parent,'div');area.className='nx-manager-review';
   const status=add(area,'div');status.setAttribute('aria-live','polite');
@@ -509,12 +514,21 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
     if(busy)return;
     busy=true;previewButton.disabled=true;status.replaceChildren();
     try{
-      const data=await request('/manager-message',{...actionScope,action:ceo?'preview_ceo_pickup':pickup?'preview_pickup':'preview'});
+      let data=null,bridge=false;
+      if(codexBridge){
+        try{data=await request('/manager-message',{...actionScope,action:'preview_bridge'});bridge=true;}
+        catch(error){if(error.status!==409 || error.code!=='manual_bridge_unavailable')throw error;}
+        if(!area.isConnected)return;
+      }
+      data??=await request('/manager-message',{...actionScope,action:ceo?'preview_ceo_pickup':pickup?'preview_pickup':'preview'});
       if(!area.isConnected)return;
+      if(bridge && data.transport!=='manual_work_session')throw Error();
       if(data.thread!==scope.thread || data.message!==scope.message ||
         (target && data.connection_id!==target.connection_id))throw Error();
       if(ceo && (data.state!=='needs_ceo_approval' || !matchesCeoPickup(data,scope,target)))throw Error();
-      if(['sent','uncertain'].includes(data.state)){await refresh(area);return;}
+      if(['sent','uncertain'].includes(data.state) || (bridge && ['bridge_queued','bridge_received','answered'].includes(data.state))){
+        await refresh(area);return;
+      }
       if(data.state==='saved_local'){
         status.textContent=grok?'Platné pridelenie pre túto úlohu sa nepodarilo overiť.':'Správa zostáva uložená vo vlákne.';return;
       }
@@ -533,7 +547,9 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
         if(target?.assignment_id!=null && target.assignment_id!==data.assignment_id)throw Error();
         if(data.state!=='needs_approval' || !['api','subscription'].includes(data.mode) || typeof data.billable!=='boolean' ||
           !/^[0-9a-f]{64}$/.test(data.digest) || !data.connection_id || !data.method)throw Error();
-        confirmation={...actionScope,action:'send',connection_id:data.connection_id,digest:data.digest,
+        if(bridge && (data.assignment_id!=null || !Number.isSafeInteger(data.task_id) || data.task_id<=0 ||
+          data.connection_id!==target.connection_id))throw Error();
+        confirmation={...actionScope,action:bridge?'approve_bridge':'send',connection_id:data.connection_id,digest:data.digest,
           confirm:true,accept_charges:data.billable};
         if(data.assignment_id!=null){
           if(!Number.isSafeInteger(data.assignment_id) || data.assignment_id<=0)throw Error();
@@ -543,7 +559,7 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
           if(!matchesGrokDisclosure(data,target))throw Error();
           confirmation.accepted_envelope=data.native_envelope.version;
           label='Odoslať Grokovi';
-        }else label=data.billable?'Schváliť odoslanie a poplatok':'Schváliť odoslanie';
+        }else label=data.billable?'Schváliť odoslanie a poplatok':bridge?'Schváliť odovzdanie':'Schváliť odoslanie';
       }
       previewButton.hidden=true;
       const title=add(status,(grok || ceo)?'h4':'strong',grok?'Grok':pickup?'Claude':'Codex');
@@ -557,6 +573,11 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
       }else{
         const route=[data.mode,data.method,data.project].filter(Boolean).join(' · ');
         if(route)add(status,'p',route).dataset.userContent='';
+        if(bridge){
+          const line=add(status,'div');add(line,'span','Úloha');line.append(' · ');
+          add(line,'bdi','#'+data.task_id).dataset.userContent='';
+          add(status,'p','Pripojená pracovná relácia Codex si text prevezme sama. Nexus ju nespúšťa.');
+        }
       }
       if(grok){
         const env=data.native_envelope;
@@ -587,6 +608,9 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
               result.project!==data.project || result.policy_revision!==data.policy_revision)throw Error();
           }else if(pickup){
             if(result.state!=='approved_for_pickup' || result.task!==target.task_id || result.connection_id!==target.connection_id)throw Error();
+          }else if(bridge){
+            if(result.state!=='bridge_queued' || result.transport!=='manual_work_session' || result.thread!==scope.thread ||
+              result.message!==scope.message || result.connection_id!==target.connection_id || result.task_id!==data.task_id)throw Error();
           }else if(!['sent','uncertain'].includes(result.state) || result.thread!==scope.thread || result.message!==scope.message ||
             (target && result.connection_id!==target.connection_id) || result.assignment_id!==confirmation.assignment_id ||
             (grok && result.accepted_envelope!==confirmation.accepted_envelope))throw Error();
