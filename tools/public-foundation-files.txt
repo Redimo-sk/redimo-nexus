@@ -143,6 +143,7 @@ install-kimi.sh
 install-meta.sh
 install-mistral-chat.sh
 install-mistral.sh
+install-owner-access.sh
 install-qwen.sh
 install-task-core.sh
 install-vault.sh
