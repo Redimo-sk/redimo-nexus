@@ -848,11 +848,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert(!/API má vlastnú fakturáciu|0,10 USD/.test(await account.innerText()));
       await provider.press('Tab');assert(await mode.evaluate(el=>document.activeElement===el));
       const methods=catalogue[key].methods;
-      const forManager=m=>Boolean(m.nexus_mode) || m.flow==='official_terminal';
+      const forManager=m=>Boolean(m.nexus_mode) || m.flow==='official_terminal' || m.flow==='vault_worker_api';
       const ordered=[...methods.filter(forManager),...methods.filter(m=>!forManager(m))];
       const labels=await mode.locator('optgroup').evaluateAll(nodes=>nodes.map(n=>n.label));
       assert(labels.includes('Pripojenie manažéra k Nexusu'));
-      assert.equal(labels.includes('Samostatné použitie u poskytovateľa'),methods.some(m=>!m.nexus_mode));
+      assert.equal(labels.includes('Samostatné použitie u poskytovateľa'),methods.some(m=>!forManager(m)));
       for(const m of ordered){
         await mode.press('ArrowDown');
         assert.equal(await mode.evaluate(el=>el.selectedOptions[0].textContent),m.label_sk);
