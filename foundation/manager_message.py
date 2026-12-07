@@ -228,6 +228,7 @@ def _team_targets(onboarding, payload):
     thread, message = payload["thread"], payload["message"]
     ordinary = getattr(onboarding, "ordinary_codex_pair_enabled", False) is True
     targets = []
+    single_effects = []
     blocked = []
     with onboarding.store.cursor() as cur:
         require_active_owner(cur)
@@ -236,7 +237,15 @@ def _team_targets(onboarding, payload):
             raise SetupConflict("message_unavailable")
         cur.execute("SELECT provider_key FROM owner_console_message_recipients WHERE message_id=%s", (message,))
         addressed = {entry["provider_key"] for entry in cur.fetchall()}
-        if len(addressed) > 1:
+        if addressed == {"codex"}:
+            # The single-recipient sender records the approved message and effect, but no
+            # connection ID. Never attribute old replies to the currently selected account.
+            cur.execute("SELECT reply FROM manager_message_effect WHERE message_id=%s", (message,))
+            effect = cur.fetchone()
+            if effect:
+                state = "sent" if effect["reply"] is not None else "uncertain"
+                single_effects.append(dict(effect, provider="codex", state=state))
+        elif len(addressed) > 1:
             if "codex" in addressed and getattr(onboarding, "pair_export_enabled", False) is True:
                 # The pair sender currently supports only Codex. Its receipt survives expiry
                 # of a preview and prevents offering a second send after a lost response.
@@ -306,7 +315,7 @@ def _team_targets(onboarding, payload):
         if row.get("reply") is None:
             row.pop("reply", None)
     result = {"thread": thread, "message": message, "targets": targets,
-              "delivery_receipts": _delivery_receipts(addressed, targets)}
+              "delivery_receipts": _delivery_receipts(addressed, targets + single_effects)}
     if blocked:
         result["blocked"] = blocked
     return result

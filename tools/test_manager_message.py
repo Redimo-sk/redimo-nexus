@@ -4,6 +4,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
+import uuid
 from pathlib import Path
 import subprocess
 import sys
@@ -142,6 +143,43 @@ def seeded(local,sock,env,thread,cid):
     assert local("nobody","SELECT COUNT(*) FROM owner_manager_export_candidate").stdout.strip()=="0"
     assert local("nobody","SELECT COUNT(*) FROM manager_message_effect").stdout.strip()=="3"
 
+def read_history(thread, ids):
+    from test_manager_public_pickup import personal_http
+    from owner_setup import SetupConflict
+    call = personal_http()
+    for i, mid in enumerate(ids, 1):
+        query = dict(action="team_targets", thread=thread, message=mid)
+        row = call(query)
+        expected = ([{"state":"answered", "reply":f"Received Public export {i}"}] if i <= 2 else
+                    [{"state":"uncertain"}] if i == 3 else [])
+        assert row["delivery_receipts"] == {"codex":expected}, row
+        assert row["targets"] == [], row
+        try:
+            call(dict(query, thread=thread + 1))
+        except SetupConflict as exc:
+            assert str(exc) == "message_unavailable", exc
+        else:
+            raise AssertionError("receipt leaked into a different thread")
+
+
+def seeded_history(local, sock, env, thread, cid):
+    from test_manager_public_pickup import owner_web
+    seeded(local, sock, env, thread, cid)
+    ids = local("nobody", f"SELECT id FROM owner_console_messages WHERE thread_id={thread} ORDER BY id").stdout.split()
+    assert len(ids) == 7
+    with owner_web(sock.parent, sock, env):
+        def read():
+            subprocess.run(["runuser","-u","nobody","--",sys.executable,__file__,"--history",str(thread),*ids],
+                           env=env,check=True)
+        read()
+        new_id = str(uuid.uuid4())
+        assert local("nobody", f"CALL readiness_personal_transition('codex','subscription','chatgpt','{new_id}')").stdout.strip() == "1"
+        assert local("root", f"SELECT COUNT(*) FROM readiness_selected WHERE connection_id='{new_id}'").stdout.strip() == "1"
+        read()
+    assert local("nobody","SELECT COUNT(*) FROM manager_message_effect").stdout.strip() == "3"
+    print("PASS separate HTTP owner sessions before/after account rotation: 2 distinct answers, 1 uncertain, 4 without evidence; original effects unchanged.")
+
+
 if __name__=="__main__":
     if sys.argv[1]=="--client":
         try:
@@ -149,13 +187,15 @@ if __name__=="__main__":
         except Exception as exc:
             if exc.__context__: print(type(exc.__context__).__name__,flush=True)
             raise
+    elif sys.argv[1]=="--history":
+        read_history(int(sys.argv[2]), list(map(int, sys.argv[3:])))
     elif sys.argv[1]=="--client-refused":
         refused(sys.argv[2],int(sys.argv[3]))
     else:
         import test_agent_readiness
         # 1. On a database installed by the real runner: the manager message operations.
         os.environ["NEXUS_QA_REGISTERED"]="1"
-        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded,registered=True)
+        test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=seeded_history,registered=True)
         # 2. On the plain fixture without a register: the same operations are refused.
         del os.environ["NEXUS_QA_REGISTERED"]
         test_agent_readiness.run(Path(sys.argv[1]),personal_thread_check=unregistered)
