@@ -524,6 +524,20 @@
    "sha256": "3754341a6a40e301f84613b27ff509db996ddf6e1875ae9036b1e53bd65fa63e",
    "rerunnable": true,
    "rollback": "Close admission first. Restore the empty view of unit 0060 before reverting; keep the binding and its generations, and never reuse a retired generation or scope epoch."
+  },
+  {
+   "id": "0063",
+   "file": "gemini-provider-catalog.sql",
+   "kind": "expand",
+   "sha256": "454233550b82883aee1ca4d9e017444df163c18b0e03429addfa1f81b8a06611",
+   "rerunnable": true,
+   "rollback": "Fence writers and preserve proposals, provider IDs and any account history. Restore the 0006 view and proposal procedure through a compensating migration if keeping this schema. To restore the 0061 release with its strict schema gate, use the verified pre-upgrade backup and reconcile later writes before reopening.",
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "Keep Gemini's provider ID on retry and refresh only its own catalogue slot."
+    }
+   ]
   }
  ]
 }

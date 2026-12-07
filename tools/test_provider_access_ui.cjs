@@ -827,7 +827,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const forManager=m=>Boolean(m.nexus_mode) || m.flow==='official_terminal';
       const ordered=[...methods.filter(forManager),...methods.filter(m=>!forManager(m))];
       const labels=await mode.locator('optgroup').evaluateAll(nodes=>nodes.map(n=>n.label));
-      assert(labels.includes('Pripojenie manažéra k Nexusu'));
+      assert.equal(labels.includes('Pripojenie manažéra k Nexusu'),methods.some(forManager));
       assert.equal(labels.includes('Samostatné použitie u poskytovateľa'),methods.some(m=>!m.nexus_mode));
       for(const m of ordered){
         await mode.press('ArrowDown');

@@ -68,7 +68,11 @@ def main():
     with patch("codex_adapter.available",return_value=False), patch("claude_native.installed",return_value=False):
         slots = owner.state()["l0_providers"]
         assert {slot["provider_key"] for slot in slots} == {
-            "codex","claude","qwen","grok","meta","mistral","deepseek","kimi","groq","cerebras"}
+            "codex","claude","qwen","grok","meta","mistral","deepseek","kimi","groq","cerebras","gemini"}
+        gemini = slots[-1]
+        assert gemini["provider_key"] == "gemini" and gemini["subscription_mode"]
+        assert gemini["display_name"] == "Gemini" and gemini["console_url"] == "https://aistudio.google.com/apikey"
+        assert {m["billing"] for m in gemini["access"]["methods"]} == {"subscription", "api"}
         for slot in slots:
             if slot["app_installed"]:
                 # An optional official application can be installed on a developer machine.

@@ -208,7 +208,7 @@ function showOnboarding(parent,chat,providerKey) {
       return;
     }
     if(!method.nexus_mode){
-      add(controls,'strong',access?.app_status==='verified_app'?'Priame použitie u poskytovateľa':'Služba poskytovateľa');
+      add(controls,'strong',['verified_app','official_app'].includes(access?.app_status)?'Priame použitie u poskytovateľa':'Služba poskytovateľa');
       add(controls,'p','Tento spôsob nepripojí manažéra k úlohám v Nexuse.');
     }else{
       add(controls,'p',isSDK()?'Na uzle treba pripraviť oficiálne Python SDK Cerebras.':'Na pripojenie manažéra treba pripraviť oficiálnu aplikáciu na uzle.');
@@ -622,7 +622,7 @@ function showProviderRequests(parent){
       const response=await fetch('/provider-requests',{method:'POST',
         headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
       if(response.status===422){
-        const errors={excluded:'Tohto poskytovateľa nemožno zaradiť do L0+.',supported:'Poskytovateľ už je v zozname.',
+        const errors={supported:'Poskytovateľ už je v zozname.',
           invalid:'Skontroluj názov a odkaz HTTPS bez prihlasovacích údajov alebo parametrov.'};
         status.textContent=errors[(await response.json()).error] || errors.invalid;return;
       }

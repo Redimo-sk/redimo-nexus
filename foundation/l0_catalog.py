@@ -20,6 +20,7 @@ import meta_subscription
 import meta_api_native
 import codex_adapter
 import claude_native
+import gemini_native
 
 
 # Only first-party integrations exercised by this release may receive an account or brief.
@@ -69,6 +70,8 @@ def application(name, method=None):
         return "Groq Code CLI", groq_native.installed(), []
     if name == "mistral":
         return "Mistral Vibe", mistral_native.installed(), []
+    if name == "gemini":
+        return "Gemini CLI", gemini_native.installed(), []
     if name == "meta":
         return "Muse Code", meta_api_native.available(), ["subscription", "api"]
     app = API_APPS.get(name)
