@@ -524,6 +524,20 @@
    "sha256": "3754341a6a40e301f84613b27ff509db996ddf6e1875ae9036b1e53bd65fa63e",
    "rerunnable": true,
    "rollback": "Close admission first. Restore the empty view of unit 0060 before reverting; keep the binding and its generations, and never reuse a retired generation or scope epoch."
+  },
+  {
+   "id": "0062",
+   "file": "codex-personal-enrollment.sql",
+   "kind": "expand",
+   "sha256": "6d1d6b57c770ea5ef687e0c88ef453088e14af999febc9ef0c6bd5363f6a6c0d",
+   "rerunnable": true,
+   "rollback": "Earlier applications ignore these registrations. Preserve local generation and revocation records on application rollback.",
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "Classification replay preserves every existing classification and retention setting. The only duplicate-key assignment repeats the existing table name."
+    }
+   ]
   }
  ]
 }

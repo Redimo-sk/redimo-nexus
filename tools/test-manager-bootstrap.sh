@@ -99,6 +99,33 @@ if [[ $2 = v3-registry-* ]]; then
     source tools/test-v3-registry.sh
     exit
 fi
+if [[ $2 = k4-profile-upgrade ]]; then
+    # Use a verified foundation export of the direct 0061 predecessor.
+    : "${K4_PREVIOUS_DIR:?expected 0061 foundation export}"
+    sh "$K4_PREVIOUS_DIR/init-owner-db.sh" "$D/db.sock" nobody
+    chmod 0777 "$D/db.sock"
+    ip link set lo up
+    python3 -B "$D/pkg/nexus_migrate.py" check --previous "$K4_PREVIOUS_DIR/schema-migrations.json"
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration") = 61 ]]
+    python3 -B tools/test_canonical_project_thread.py "$D/db.sock" "$B/bin/mariadb"
+    db < tools/test_manager_bootstrap.sql
+    snapshot() {
+        db -Ns nexus -e "SELECT * FROM owner_canonical_project_thread ORDER BY thread_id;
+            SELECT * FROM owner_canonical_project_thread_generation ORDER BY generation;
+            SELECT * FROM manager_pair_scope ORDER BY thread_id,project_id;
+            SELECT id,thread_id,body FROM owner_message ORDER BY id;
+            SELECT id,message_id,SHA2(content,256) FROM owner_message_upload ORDER BY id" | sha256sum
+    }
+    prior=$(snapshot)
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM owner_canonical_project_thread") = 1 ]]
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration") = 62 && $(snapshot) = "$prior" ]]
+    echo "PASS 0061->0062 registered apply and replay with canonical binding, generation history, scoped exports and historical message/upload preserved."
+    python3 -B tools/test_codex_personal_enrollment.py "$B" "$D/db.sock"
+    exit 0
+fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
 ip link set lo up
