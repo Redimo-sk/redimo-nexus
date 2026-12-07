@@ -1,5 +1,17 @@
 # Zapojenie mosta poskytovateľov
 
+## Ručné prevzatie v lokálne prihlásenej relácii Claude
+
+Dôveryhodný miestny spúšťač môže použiť `bridge_link.registered_stdio(start, provider, worker)`, keď je registrátor z revízie `5848d28a` nainštalovaný ako `local_bridge_registrar`. Odovzdáva jeho existujúci `ApprovedStart` a oba pôvodné objekty `subprocess.Popen`. Pri schválenom projekte 1 a vlákne 4 musí z toho istého miestneho prihlásenia pochádzať vlastník, UUID a generácia spojenia, pracovná relácia aj účty držiteľa a pracovníka. Samotné číslo projektu či identita z notebooku na vstup nestačia.
+
+Prvý riadok stderr číta registrátor. Po registrácii klient otvorí MCP cez dosiaľ nepoužité binárne rúry stdin a stdout toho istého pracovníka. Ďalšie diagnostické výstupy a ukončenie procesov zostávajú spúšťaču. Po opustení kontextu sa ďalšie volania odmietnu. Pri skončení grantu, výpadku pracovníka, nekompatibilnom protokole alebo prekročení času sa postup zastaví. Obnova vyžaduje riadne miestne prihlásenie a registráciu.
+
+V tomto kontexte môže volajúci ručne prečítať jednu schválenú správu, potvrdiť jej príjem a zaznamenať dodanú odpoveď. Každú operáciu overuje databáza pracovníka. Na prijatie živej skúšky treba spätne porovnať pracovnú reláciu, projekt, vlákno, spojenie a ID prečítanej správy. Pôvodný vlastník cez `POST /manager-message` s `action=team_targets` musí po potvrdení vidieť doručenku konkrétneho spojenia a úlohy. Po odpovedi musí aj po opätovnom otvorení vidieť odpoveď pri tej istej správe. Táto integrácia nevydáva súhlas na prenos obsahu, nespúšťa Claude a nepridáva ho do katalógu poskytovateľov.
+
+## Samostatný príklad aplikácie poskytovateľa
+
+Nasledujúci príklad predpokladá vlastný spôsob registrácie. Volanie `register_peer(bridge.peer)` nepatrí k uvedenému registrátoru pre autentifikovaný lokálny štart Claude.
+
 Linka doručí ručne adresované správy vlastníka jednému spojeniu poskytovateľa a odpoveď aplikácie
 vráti cez most bežných správ (`addressed_message_bridge.py`, nástroje `bridge_read`, `bridge_ack`,
 `bridge_reply`). Spojenie je poskytovateľ + spôsob prihlásenia + poradie účtu + manažérska úroveň.
