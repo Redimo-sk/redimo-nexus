@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under AGPL-3.0 section 7: see foundation/ADDITIONAL-TERMS.md.
+// Wizard "Pridať agenta alebo účet" check: the wizard opens as a native modal dialog (from the setup
+// summary button, window.nxAgentWizard.open and the document event), lists exactly the providers of
+// the catalogue, mounts the existing provider panel for sign-in and gives it back, stores a new API
+// key account through POST /api-key-account and then verifies it. The key is read once: the field is
+// empty right after sending, the key is never in the DOM, the storage, the address or any other
+// request; an uncertain store is resolved through action "result" with the same request_id and the
+// key is not sent again; error codes are said in words; without K9 (404) the key form is not shown.
+// Escape and "Zavrieť" close it (with a question when something is typed) and focus returns to the
+// opener; at 375 and 1440 CSS px and in Arabic it has no horizontal overflow.
+// Every request is answered by the fixture below; no external host is contacted.
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const {chromium}=require('playwright');
+const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../foundation'));
+const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
+const origin='https://nexus.invalid';
+const KEY='sk-SYNTETICKY-'+crypto.randomBytes(12).toString('hex');
+const slot=(key,name,methods)=>({provider_key:key,display_name:name,selector_label:name,console_url:null,app_installed:true,modes:['subscription'],access:{methods}});
+const apiMethod={id:'api_key',flow:'api_key',nexus_mode:'api',label_sk:'Kľúč API'};
+const slots=[slot('claude','Claude',[]),slot('codex','Codex',[]),slot('gemini','Gemini',[apiMethod])];
+function fixture(){
+  const item=[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.'}];
+  return {
+    '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
+    '/state':{mode:'owner-mariadb',first:37,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],item,l0_providers:slots,
+      message:[],link:[],subscription:[]},
+    '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
+    '/setup':{revision:3,manager_draft:null,managers_target:1,manager_providers:['claude'],nodes_target:1,path:'migration',verified_nodes:1,
+      ready_providers:['claude'],provider_states:{claude:'ready'}},
+    '/handbook':{topics:[]},'/onboarding':{guide_revision:1,guide:'Príručka manažéra',attempts:[]},
+    '/vault/status':{state:'ready'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
+    '/transcribe/status':{available:false},'/manager-thread':{threads:[]},'/terminal/status':{available:false,purposes:[]},
+    '/agent-readiness':{agents:[]},'/subscription-calendar':{plans:[],providers:[],totals:{},today:'2026-12-04',until:'2027-01-03'}
+  };
+}
+const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
+const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
+
+// k9: null = no K9 route (404); otherwise a function (body,state) -> {status,json} or 'abort'.
+async function open(browser,width,{k9=null,lang=null}={}){
+  const data=fixture();
+  const ctx=await browser.newContext({viewport:{width,height:820},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
+  const posts=[],urls=[];const k9state={accounts:[],verifyCalls:0};
+  await ctx.route('**/*',async r=>{
+    const req=r.request(),u=new URL(req.url());urls.push(req.url());
+    if(u.origin!==origin)return r.abort();
+    if(req.method()!=='GET'){
+      const body=req.postData() || '';posts.push({path:u.pathname,body});
+      if(u.pathname==='/api-key-account'){
+        if(!k9)return r.fulfill({status:404,json:{}});
+        const answer=k9(JSON.parse(body),k9state);
+        if(answer==='abort')return r.abort();
+        return r.fulfill({status:answer.status || 200,json:answer.json});
+      }
+      if(u.pathname==='/provider'){
+        const ask=JSON.parse(body);
+        const found=slots.find(item=>item.provider_key===ask.provider);
+        if(ask.action==='access' && found)return r.fulfill({json:found});
+        if(ask.action==='status')return r.fulfill({json:{ready:false,login_state:'idle'}});
+        return r.fulfill({json:{}});
+      }
+      return r.fulfill({json:{}});
+    }
+    if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
+    const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
+    if(/^[\w.-]+$/.test(name)){
+      try{return await r.fulfill({body:await fs.readFile(path.join(assets,name)),contentType:mime[path.extname(name)]||'application/octet-stream'});}catch{}
+    }
+    return r.fulfill({status:404,json:{}});
+  });
+  const session=crypto.randomBytes(32).toString('base64url');
+  await ctx.addInitScript(([s,l])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
+    if(l)localStorage.setItem('redimo-preferred-locale',l);},[session,lang]);
+  const page=await ctx.newPage();
+  const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  await page.goto(origin+'/#/nexus/rozhovory/37');
+  await page.waitForFunction(l=>document.querySelector('#content h1') && document.querySelector('main[data-nx-box]') &&
+    window.nxAgentWizard && document.fonts.status==='loaded' && (!l || document.documentElement.dir==='rtl'),lang,{timeout:15000});
+  await frames(page);
+  await page.evaluate(()=>{window.__connected=[];document.addEventListener('nx-agent-connected',e=>window.__connected.push(e.detail));
+    const b=document.createElement('button');b.type='button';b.id='test-opener';b.textContent='Otvoriť sprievodcu';document.body.prepend(b);});
+  return {ctx,page,errors,posts,urls,k9state};
+}
+const wizard=page=>page.evaluate(()=>{
+  const d=document.querySelector('dialog.nx-wizard');
+  return {open:!!d?.open,modal:!!document.querySelector('dialog.nx-wizard:modal'),
+    steps:[...document.querySelectorAll('.nx-wizard-steps li')].map(li=>li.getAttribute('aria-current')),
+    heading:document.querySelector('.nx-wizard-body h3')?.textContent || null,
+    focusInside:!!d && d.contains(document.activeElement),
+    overflow:d ? d.scrollWidth-d.clientWidth : null,bodyOverflow:document.querySelector('.nx-wizard-body')?.scrollWidth-document.querySelector('.nx-wizard-body')?.clientWidth,
+    status:[...document.querySelectorAll('.nx-wizard-status')].map(n=>n.textContent).join(' | ')};
+});
+async function start(page,how='api'){
+  await page.evaluate(h=>{const o=document.getElementById('test-opener');o.focus();
+    if(h==='api')window.nxAgentWizard.open({origin:o});
+    else document.dispatchEvent(new CustomEvent('nexus-agent-wizard-open',{detail:{}}));},how);
+  await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+  await frames(page);
+}
+async function choose(page,provider){
+  await page.locator(`.nx-wizard-providers input[value="${provider}"]`).check();
+  await page.locator('.nx-wizard-actions button[data-act=next]').click();
+  await page.waitForFunction(()=>[...document.querySelectorAll('.nx-wizard-steps li')].indexOf(document.querySelector('.nx-wizard-steps li[aria-current="step"]'))===1);
+}
+const secretSeen=(page,key)=>page.evaluate(k=>{
+  const all=[document.documentElement.outerHTML,[...document.querySelectorAll('input')].map(i=>i.value).join('|'),location.href,
+    JSON.stringify({...localStorage}),JSON.stringify({...sessionStorage})].join('\n');
+  return all.includes(k);
+},key);
+const happy=(body,st)=>{
+  if(body.action==='list')return {json:{accounts:st.accounts}};
+  if(body.action==='store'){const a={account_id:crypto.randomUUID(),provider:body.provider,access_method:body.access_method,label:body.label,
+    state:'key_saved',key_saved_at:'2026-12-07T19:00:00Z',generation:1};st.accounts.push(a);st.last=a;return {json:a};}
+  if(body.action==='verify'){st.verifyCalls++;return {json:{account_id:body.account_id,state:'verifying'}};}
+  if(body.action==='status'){const a=st.accounts.find(x=>x.account_id===body.account_id);a.state='ready';return {json:{...a,verified_at:'2026-12-07T19:00:05Z'}};}
+  if(body.action==='result')return {json:st.last || {state:'unknown'}};
+  return {status:400,json:{error:'invalid_request'}};
+};
+
+async function runMain(browser,width,failures,lang=null){
+  const label=`main ${width}${lang?' '+lang:''}`;const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors,posts,urls}=await open(browser,width,{k9:happy,lang});
+  try{
+    const entry=lang ? 1 : await page.locator('button',{hasText:'Pridať agenta alebo účet'}).count();
+    check(entry>=1,'setup summary has no "Pridať agenta alebo účet" button');
+    await start(page);
+    let w=await wizard(page);
+    check(w.open && w.modal,'not a modal dialog '+JSON.stringify(w));
+    check(w.steps[0]==='step' && w.focusInside,'step 1 not current or focus outside '+JSON.stringify(w));
+    check(w.overflow<=0 && w.bodyOverflow<=0,'horizontal overflow '+JSON.stringify(w));
+    const listed=await page.locator('.nx-wizard-providers input').evaluateAll(n=>n.map(i=>i.value));
+    check(JSON.stringify(listed)===JSON.stringify(['claude','codex','gemini']),'providers not as in the catalogue: '+listed);
+    const inert=await page.evaluate(()=>{const o=document.getElementById('test-opener');o.focus();return document.activeElement!==o;});
+    check(inert,'the page under the dialog can still take focus');
+    await shot(page,`wizard-1-${width}${lang?'-'+lang:''}.png`);
+    // Sign-in way: the existing provider panel is mounted in the dialog and given back on the way back.
+    await choose(page,'claude');
+    await page.locator('.nx-wizard-ways input[value="login"]').check();
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard .nx-wizard-login .first-provider'),null,{timeout:5000});
+    await page.locator('.nx-wizard-actions button[data-act=back]').click();
+    await frames(page);
+    const parked=await page.evaluate(()=>!document.querySelector('dialog.nx-wizard .first-provider'));
+    check(parked,'provider panel not given back after Späť');
+    // API key way.
+    await choose(page,'gemini');
+    await page.locator('.nx-wizard-ways input[value="key"]').check();
+    await page.waitForSelector('.nx-wizard-k9 input[name=credential]');
+    const field=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>({type:n.type,auto:n.autocomplete}));
+    check(field.type==='password' && field.auto==='off','key field '+JSON.stringify(field));
+    await page.locator('.nx-wizard-k9 input[name=label]').fill('Syntetický účet 1');
+    await page.locator('.nx-wizard-k9 input[name=credential]').fill(KEY);
+    await page.locator('.nx-wizard-k9 input[name=api_consent]').check();
+    await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+    const cleared=await page.locator('.nx-wizard-k9 input[name=credential]').first().inputValue().catch(()=>'');
+    check(cleared==='','key field not empty right after sending');
+    await page.waitForFunction(()=>!!document.querySelector('.nx-wizard-way .nx-wizard-status[role=status]') && (window.__connected||[]).length>0,null,{timeout:15000});
+    w=await wizard(page);
+    check(lang || /Pripojený/.test(await page.locator('.nx-wizard-accounts').textContent()),'account not listed as Pripojený');
+    check(!(await secretSeen(page,KEY)),'the key is visible in the DOM, fields, address or storage');
+    const withKey=posts.filter(p=>p.body.includes(KEY));
+    check(withKey.length===1 && JSON.parse(withKey[0].body).action==='store','the key went into '+withKey.length+' requests');
+    check(!urls.some(u=>u.includes(KEY)),'the key is in a URL');
+    const verify=posts.find(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='verify');
+    check(verify && JSON.parse(verify.body).expected_generation===1,'verify without the generation from store');
+    check((await page.evaluate(()=>window.__connected.length))>=1,'nx-agent-connected not sent');
+    await shot(page,`wizard-2-${width}${lang?'-'+lang:''}.png`);
+    w=await wizard(page);check(w.overflow<=0 && w.bodyOverflow<=0,'horizontal overflow in step 2 '+JSON.stringify(w));
+    // Done step and close: focus goes back to the opener.
+    await page.locator('.nx-wizard-actions button[data-act=next]').click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.nx-wizard-steps li')].indexOf(document.querySelector('.nx-wizard-steps li[aria-current="step"]'))===2);
+    await page.locator('.nx-wizard-actions button[data-act=close]').click();
+    await frames(page);
+    const back=await page.evaluate(()=>({gone:!document.querySelector('dialog.nx-wizard'),focus:document.activeElement?.id}));
+    check(back.gone && back.focus==='test-opener','close did not return focus '+JSON.stringify(back));
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
+async function runErrors(browser,failures){
+  const label='errors';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  let mode='reject';
+  const k9=(body,st)=>{
+    if(body.action==='store' && mode==='reject')return {status:400,json:{error:'label_invalid'}};
+    if(body.action==='store' && mode==='abort'){st.pending=body;return 'abort';}
+    if(body.action==='result'){const a={account_id:crypto.randomUUID(),provider:st.pending.provider,label:st.pending.label,state:'key_saved',generation:1};
+      st.accounts.push(a);st.resultId=body.request_id;return {json:a};}
+    return happy(body,st);
+  };
+  const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9});
+  try{
+    await start(page,'event');
+    await choose(page,'gemini');
+    await page.locator('.nx-wizard-ways input[value="key"]').check();
+    await page.waitForSelector('.nx-wizard-k9 input[name=credential]');
+    const send=async()=>{
+      await page.locator('.nx-wizard-k9 input[name=label]').fill('Syntetický účet 2');
+      await page.locator('.nx-wizard-k9 input[name=credential]').fill(KEY);
+      await page.locator('.nx-wizard-k9 input[name=api_consent]').check();
+      await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+    };
+    await send();
+    await page.waitForFunction(()=>/1 až 60 znakov/.test(document.querySelector('.nx-wizard-k9 form')?.textContent || ''),null,{timeout:5000});
+    check(await page.locator('.nx-wizard-k9 [role=alert]').count()>=1,'error not announced as alert');
+    check((await page.locator('.nx-wizard-k9 input[name=credential]').inputValue())==='','key field not empty after an error');
+    mode='abort';
+    await send();
+    await page.waitForSelector('.nx-wizard-k9 button[data-act=result]',{timeout:5000});
+    check((await page.locator('.nx-wizard-k9 input[name=credential]').inputValue())==='','key field not empty after an uncertain store');
+    await page.locator('.nx-wizard-k9 button[data-act=result]').click();
+    await page.waitForFunction(()=>/Pripojený|Účet je pripojený/.test(document.querySelector('.nx-wizard-way')?.textContent || ''),null,{timeout:15000});
+    const stores=posts.filter(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='store');
+    const lastStore=JSON.parse(stores.at(-1).body);
+    check(k9state.resultId===lastStore.request_id,'result not asked with the request_id of the uncertain store');
+    check(posts.filter(p=>p.body.includes(KEY)).length===2,'the key was sent again after an uncertain store');
+    check(!(await secretSeen(page,KEY)),'the key is visible after the error paths');
+    // Something typed: Escape asks first; "Zahodiť" closes.
+    await page.locator('.nx-wizard-k9 input[name=label]').fill('Rozpísané');
+    await page.keyboard.press('Escape');
+    check(await page.locator('.nx-wizard-leave:not([hidden])').count()===1,'no question before closing with typed values');
+    await page.locator('.nx-wizard-leave button[data-act=discard]').click();
+    await frames(page);
+    check(!(await page.locator('dialog.nx-wizard').count()),'not closed after Zahodiť');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
+async function runNoK9(browser,failures){
+  const label='no K9';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors}=await open(browser,375,{k9:null});
+  try{
+    await start(page);
+    await choose(page,'gemini');
+    await page.locator('.nx-wizard-ways input[value="key"]').check();
+    await page.waitForFunction(()=>/ešte nemá/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
+    check(!(await page.locator('.nx-wizard-k9 input[name=credential]').count()),'key field shown without K9');
+    await page.keyboard.press('Escape');await frames(page);
+    const back=await page.evaluate(()=>({gone:!document.querySelector('dialog.nx-wizard'),focus:document.activeElement?.id}));
+    check(back.gone && back.focus==='test-opener','Escape did not close cleanly '+JSON.stringify(back));
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
+(async()=>{
+  if(shots)await fs.mkdir(shots,{recursive:true});
+  const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  const failures=[];
+  const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
+    ()=>runErrors(browser,failures),()=>runNoK9(browser,failures)];
+  try{
+    for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
+  }finally{await browser.close();}
+  if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
+  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, without K9 no key field, close with question and focus return, 375/1440/RTL without overflow');
+})().catch(err=>{console.error(err);process.exitCode=1;});

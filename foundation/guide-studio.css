@@ -1431,6 +1431,60 @@ html[data-theme=hc] .nx-level3 a[aria-current] { border-width: 3px; }
 .nx-agent-card-work ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .nx-agent-card-work button { min-height: 32px; max-width: 100%; text-align: start; }
 
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
+/* Wizard "Pridať agenta alebo účet": a native modal dialog over the whole window, like the agent card. */
+dialog.nx-wizard {
+  box-sizing: border-box; inline-size: calc(100vw - 32px); block-size: calc(100dvh - 32px);
+  max-inline-size: none; max-block-size: none; margin: 16px; padding: 0;
+  display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere;
+  border: 1px solid var(--edge, #728b9a); border-radius: 14px;
+  background: var(--sheet, #fff); color: var(--ink, #10212c);
+  box-shadow: 0 18px 48px rgb(0 0 0 / .35);
+}
+dialog.nx-wizard:not([open]) { display: none; }
+dialog.nx-wizard::backdrop { background: rgb(4 12 18 / .55); }
+.nx-wizard :is(h2, h3, h4) { color: inherit; }
+.nx-wizard-head { flex: none; display: flex; align-items: flex-start; gap: 12px; padding: 14px 22px 12px; border-bottom: 1px solid var(--edge, #728b9a); }
+.nx-wizard-head h2 { flex: 1 1 auto; margin: 0; font-size: 1.35rem; line-height: 1.25; }
+.nx-wizard-steps { flex: none; display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 10px 22px; list-style: none; counter-reset: nx-wizard; }
+.nx-wizard-steps li { counter-increment: nx-wizard; opacity: .75; }
+.nx-wizard-steps li::before { content: counter(nx-wizard) ". "; }
+.nx-wizard-steps li[aria-current="step"] { opacity: 1; font-weight: 700; }
+.nx-wizard-body { flex: 1 1 auto; min-block-size: 0; overflow: auto; overscroll-behavior: contain; padding: 4px 22px 22px; }
+.nx-wizard-body h3 { margin: 14px 0 10px; font-size: 1.15rem; }
+.nx-wizard-body h3:focus { outline: none; }
+.nx-wizard-body h4 { margin: 18px 0 8px; font-size: 1rem; }
+.nx-wizard fieldset { margin: 0 0 14px; padding: 0; border: 0; min-inline-size: 0; }
+.nx-wizard legend { padding: 0; margin-block-end: 8px; font-weight: 600; }
+.nx-wizard-providers, .nx-wizard-ways { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); }
+.nx-wizard-providers > legend, .nx-wizard-ways > legend { grid-column: 1 / -1; }
+.nx-wizard-providers label, .nx-wizard-ways label {
+  display: flex; align-items: flex-start; gap: 10px; min-block-size: 44px; box-sizing: border-box;
+  padding: 10px 12px; border: 1px solid var(--edge, #728b9a); border-radius: 10px; cursor: pointer;
+}
+.nx-wizard-providers label:has(input:checked), .nx-wizard-ways label:has(input:checked) { outline: 2px solid currentColor; outline-offset: -2px; }
+.nx-wizard label > span { display: flex; flex-direction: column; gap: 2px; }
+.nx-wizard small { opacity: .85; }
+.nx-wizard-k9 form { display: grid; gap: 10px; max-inline-size: 34rem; }
+.nx-wizard-k9 form > label:not(.nx-wizard-consent) { display: grid; gap: 4px; }
+.nx-wizard-k9 input:not([type=checkbox]), .nx-wizard-k9 select { min-block-size: 44px; box-sizing: border-box; }
+.nx-wizard-consent { display: flex; gap: 10px; align-items: flex-start; }
+.nx-wizard-consent input { inline-size: 22px; block-size: 22px; margin: 2px 0 0; flex: none; }
+.nx-wizard-accounts { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.nx-wizard-accounts li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 12px; border: 1px solid var(--edge, #728b9a); border-radius: 10px; }
+.nx-wizard-state { font-weight: 600; }
+.nx-wizard-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 18px; }
+.nx-wizard button { min-block-size: 44px; min-inline-size: 44px; }
+.nx-wizard-status:empty { display: none; }
+.nx-wizard-leave { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 22px; border-bottom: 1px solid var(--edge, #728b9a); }
+.nx-wizard-leave[hidden] { display: none; }
+.nx-wizard-leave p { margin: 0; font-weight: 600; }
+@media (max-width: 599px) {
+  dialog.nx-wizard { inline-size: 100vw; block-size: 100dvh; margin: 0; border: 0; border-radius: 0; }
+  .nx-wizard-head, .nx-wizard-steps, .nx-wizard-body, .nx-wizard-leave { padding-inline: 14px; }
+}
+@media (forced-colors: active) { .nx-wizard-providers label:has(input:checked), .nx-wizard-ways label:has(input:checked) { outline-color: Highlight; } }
 rd-header-search {
   position: relative;
   display: inline-flex;
