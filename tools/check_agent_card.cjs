@@ -46,7 +46,7 @@ function fixture(full){
     '/transcribe/status':{available:false},'/manager-thread':{threads:[{agent_key:'claude',thread_id:38,epoch:1}]}
   };
   if(full)data['/agent-readiness']={agents:[{id:'claude',name:'Claude',provider:'claude',role:'Manažér',device:'Syntetický uzol',state:'ready',reason:'ready',
-      eligible:true,observed_at:'2026-12-04T10:00:00Z',limits:[limit]}]};
+      eligible:true,observed_at:'2026-12-04T10:00:00Z',last_agent_reply_at:'2026-12-04T09:58:00Z',last_agent_ack_at:'2026-12-04T09:57:00Z',limits:[limit]}]};
   if(full)data['/subscription-calendar']={plans:[plan],providers:[],totals:{},today:'2026-12-04',until:'2027-01-03'};
   return data;
 }
@@ -131,9 +131,14 @@ async function run(browser,width,failures,options={}){
       due:new Intl.DateTimeFormat('sk',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(p.due+'T00:00:00Z'))}),[limit,plan]);
     const want={'Pripojenie@Stav pripojenia':'Pripojený','Využitie@Limity a ich obnova':expected.percent,
       'Obnovenie limitu@Limity a ich obnova':expected.reset,'Plán@Predplatné':plan.plan,'Cena za obdobie@Predplatné':'90.00 EUR',
-      'Najbližšia platba@Predplatné':expected.due,'Rozhovory s agentom@Informácie':'2','Zariadenie@Informácie':'Syntetický uzol'};
+      'Najbližšia platba@Predplatné':expected.due,'Rozhovory s agentom@Informácie':'2','Zariadenie@Informácie':'Syntetický uzol','Typ pripojenia@Poskytovateľ a účet':'Predplatné',
+      'Možno mu zadať prácu@Stav pripojenia':'Áno'};
     for(const [k,v] of Object.entries(want))check(s.pairs[k]===v,`value ${k}: "${s.pairs[k]}" expected "${v}"`);
-    check(!s.values.includes(pending),`full fixture shows "${pending}": ${JSON.stringify(s.pairs)}`);
+    // Card v1: only the model and the account have no read source yet; every other value of the full fixture is shown.
+    const open=Object.entries(s.pairs).filter(([,v])=>v===pending).map(([k])=>k).sort().join('|');
+    check(open==='Model@Poskytovateľ a účet|Účet@Poskytovateľ a účet',`full fixture shows "${pending}" at: ${open}`);
+    const work=await page.evaluate(()=>[...document.querySelectorAll('.nx-agent-card-work li button')].map(b=>b.textContent.trim()).join('|'));
+    check(work==='Prvý rozhovor|Druhý rozhovor',`conversations of the agent: "${work}"`);
     check(s.scroll[0]<=s.scroll[1] && s.scroll[2]<=s.scroll[3] && s.scroll[4]<=s.scroll[5],`horizontal scroll ${s.scroll}`);
     check(s.rect[0]>=-.5 && s.rect[1]<=s.rect[2]+.5,`card outside the window ${s.rect}`);
     await shot(page,`b2-karta-${label}.png`);
@@ -167,7 +172,7 @@ async function run(browser,width,failures,options={}){
     await openCard(page,{agent_id:'neznamy-agent'});
     s=await cardState(page);
     check(s.open && s.name==='neznamy-agent' && s.role===pending,`unknown agent: ${JSON.stringify([s.name,s.role])}`);
-    check(s.values.length && s.values.filter(v=>v!=='neznamy-agent').every(v=>v===pending),`unknown agent values ${JSON.stringify(s.values)}`);
+    check(s.values.length && s.values.filter(v=>!['neznamy-agent','Stav neznámy','Základ o tomto agentovi neposiela stav pripojenia.'].includes(v)).every(v=>v===pending),`unknown agent values ${JSON.stringify(s.values)}`);
     await page.keyboard.press('Escape');
     // 2. The name in the Agenti agenda: mouse, then Enter and Space.
     await page.evaluate(()=>{location.hash='#/nexus/organizacia/agenti';});
@@ -200,7 +205,9 @@ async function run(browser,width,failures,options={}){
       const text=s.sections.find(([h])=>h===section)?.[1] || '';
       check(text===pending,`empty fixture ${section}: "${text}"`);
     }
-    check(s.pairs['Pripojenie@Stav pripojenia']===pending,`empty fixture connection "${s.pairs['Pripojenie@Stav pripojenia']}"`);
+    // The state is said in words with its reason, never left empty (CEO 7. 12.).
+    check(s.pairs['Pripojenie@Stav pripojenia']==='Stav neznámy',`empty fixture connection "${s.pairs['Pripojenie@Stav pripojenia']}"`);
+    check(s.pairs['Dôvod@Stav pripojenia']==='Základ o tomto agentovi neposiela stav pripojenia.',`empty fixture reason "${s.pairs['Dôvod@Stav pripojenia']}"`);
     check(s.pairs['Rozhovory s agentom@Informácie']===pending,`empty fixture threads "${s.pairs['Rozhovory s agentom@Informácie']}"`);
     const numbers=s.values.filter(v=>/\d/.test(v));
     check(!numbers.length && s.values.includes(pending),`empty fixture shows numbers ${JSON.stringify(numbers)}`);

@@ -29,8 +29,8 @@
 @media (min-width: 900px) {
   /* Columns from 900 px: the usual content fits 1440 x 800 without scrolling. */
   .nx-agent-card-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0 32px; align-content: start; }
-  /* Settings is the tallest section: it spans two rows so the limits and the plan sit right under the shorter ones. */
-  .nx-agent-card-settings { grid-row: span 2; }
+  /* Settings is the tallest section: it takes the last column over three rows, the shorter sections fill the columns before it. */
+  .nx-agent-card-settings { grid-column: -2; grid-row: 1 / span 3; }
 }
 /* The page's fixed heading colour (h2, h3) is for the light page; the card's headings follow the card's own text colour in every theme. */
 .nx-agent-card :is(h2, h3) { color: inherit; }
@@ -83,3 +83,6 @@
   .nx-agent-card-open { color: LinkText; }
   .nx-agent-card button:focus-visible, .nx-agent-card input:focus-visible, .nx-agent-card-open:focus-visible { outline-color: Highlight; }
 }
+/* The agent's conversations and tasks: a plain list of buttons, each at least 24 px tall (WCAG 2.5.8). */
+.nx-agent-card-work ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.nx-agent-card-work button { min-height: 32px; max-width: 100%; text-align: start; }

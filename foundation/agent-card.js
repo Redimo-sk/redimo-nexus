@@ -14,6 +14,12 @@ const eventName='nexus-agent-card-open';
 const connection={ready:'Pripojený',disconnected:'Nepripojený',unavailable:'Nedostupný',unknown:'Stav neznámy'};
 const readinessStates={ready:'Pripravený',busy:'Pracuje',offline:'Offline',stale:'Zastarané',quota_exhausted:'Limit vyčerpaný',
   unknown:'Stav neznámy',unbound:'Bez overeného priradenia',unavailable:'Nedostupný'};
+// Why the state is what it is, in words (codes of /agent-readiness); no_source: nothing reports this agent.
+const reasons={authentication_unknown:'Prihlásenie účtu nie je overené.',connection_changed:'Pripojenie sa zmenilo, čaká sa na nové overenie.',
+  identity_unverified:'Totožnosť agenta nie je overená.',not_measured:'Stav ešte nebol zmeraný.',stale:'Posledné meranie je zastarané.',
+  availability_unknown:'Dostupnosť sa nepodarilo zistiť.',quota_exhausted:'Limit je vyčerpaný.',quota_unknown:'Limit sa nepodarilo zistiť.',
+  quota_stale:'Údaj o limite je zastaraný.',no_source:'Základ o tomto agentovi neposiela stav pripojenia.'};
+const modeNames={subscription:'Predplatné',api:'API'};
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 let hooks={};
 let layer=null,opener=null,sequence=0,escape=null;
@@ -86,16 +92,16 @@ function identify(detail,state,readiness){
   const slot=(Array.isArray(state?.l0_providers) ? state.l0_providers : []).find(s=>s && s.provider_key===id) || null;
   const agents=Array.isArray(readiness?.agents) ? readiness.agents : [];
   const agent=agents.find(a=>a && a.id===id) || (slot ? agents.find(a=>a && a.provider===id) : null) || null;
-  let recipient=null,threads=0;
+  let recipient=null,threads=0;const work=[];
   for(const item of Array.isArray(state?.item) ? state.item : []){
     const hit=(Array.isArray(item?.recipients) ? item.recipients : []).find(r=>r && r.provider_key===id);
-    if(hit){recipient=recipient || hit;threads++;}
+    if(hit){recipient=recipient || hit;threads++;if(Number.isSafeInteger(item.id) && text(item.name))work.push({id:item.id,name:item.name.trim()});}
   }
   const listed=Array.isArray(state?.item) && state.item.some(item=>Array.isArray(item?.recipients));
   const name=text(slot?.display_name) || text(agent?.name) || text(recipient?.display_name) || text(detail.name) || id || pending;
     // A count is shown only for an agent some source knows; for an unknown one it is not claimed.
   const known=Boolean(slot || agent || recipient);
-  return {id,slot,agent,name,threads:listed && known ? threads : null};
+  return {id,slot,agent,name,threads:listed && known ? threads : null,work};
 }
 
 // What the card edits, and how: the roster of L0+ managers is written here with the same attempt and
@@ -188,20 +194,48 @@ function paint(card){
   let connected=null;
   if(Object.hasOwn(connection,setupState ?? ''))connected=connection[setupState];
   else if(who.agent && Object.hasOwn(readinessStates,who.agent.state ?? ''))connected=readinessStates[who.agent.state];
-  if(connected)local(statusList,'Pripojenie',connected);else row(statusList,'Pripojenie',null);
+  // The state is always said in words: without a source it is "Stav neznámy" with the reason, never an empty cell.
+  local(statusList,'Pripojenie',connected || connection.unknown);
+  const why=connected ? (Object.hasOwn(reasons,who.agent?.reason ?? '') ? reasons[who.agent.reason] : null) : reasons.no_source;
+  if(why)local(statusList,'Dôvod',why);
+  if(who.agent)local(statusList,'Možno mu zadať prácu',who.agent.eligible===true ? 'Áno' : 'Nie');
   row(statusList,'Posledná kontrola',time(who.agent?.observed_at));
+  row(statusList,'Posledná odpoveď',time(who.agent?.last_agent_reply_at));
 
   const info=add(body,'section');add(info,'h3','Informácie');
   const infoList=add(info,'dl');
   const provider=text(who.agent?.provider) || text(detail.provider) || (who.slot ? who.id : null);
   row(infoList,'Identifikátor',who.id || null);
-  row(infoList,'Poskytovateľ',provider);
-  row(infoList,'Zariadenie',text(who.agent?.device));
   row(infoList,'Rozhovory s agentom',who.threads==null ? null : who.threads);
+  const account=add(body,'section');add(account,'h3','Poskytovateľ a účet');
+  const accountList=add(account,'dl');
+  row(accountList,'Poskytovateľ',provider);
+  const modes=(Array.isArray(who.slot?.modes) ? who.slot.modes : []).filter(mode=>Object.hasOwn(modeNames,mode)).map(mode=>modeNames[mode]);
+  if(modes.length)local(accountList,'Typ pripojenia',modes.join(', '));else row(accountList,'Typ pripojenia',null);
+  // No read source names the model or the account of an agent yet.
+  row(accountList,'Model',null);
+  row(accountList,'Účet',null);
+  row(infoList,'Zariadenie',text(who.agent?.device));
 
-  const settings=add(body,'section');settings.className='nx-agent-card-settings';add(settings,'h3','Nastavenia');
-  const list=add(settings,'ul');
+  // The agent's conversations and tasks: each opens the record (the view under the card is then redrawn).
+  const jobs=add(body,'section');jobs.className='nx-agent-card-work';add(jobs,'h3','Rozhovory a úlohy agenta');
+  if(who.threads==null){const p=add(jobs,'p',pending);p.dataset.nxPending='';}
+  else if(!who.work.length)add(jobs,'p','Zatiaľ žiadne.');
+  else {
+    const items=add(jobs,'ul');
+    for(const job of who.work.slice(0,12)){
+      const item=add(items,'li');
+      if(typeof hooks.openThread==='function'){
+        const go=add(item,'button');go.type='button';add(go,'bdi',job.name);go.dataset.userContent='';
+        go.onclick=()=>leave(true,()=>hooks.openThread(job.id));
+      }else add(item,'bdi',job.name).dataset.userContent='';
+    }
+    if(who.work.length>12)add(jobs,'p','a ďalšie ('+(who.work.length-12)+')');
+  }
+
   const manager=Boolean(who.slot);
+  const settings=add(body,'section');settings.className='nx-agent-card-settings';add(settings,'h3',manager ? 'Nastavenia manažéra' : 'Nastavenia');
+  const list=add(settings,'ul');
   setting(list,'Poskytovateľ',provider,manager ? 'settings' : 'pendingEdit');
   // No read source names the model of an account yet (/agent-readiness has none), so it is not shown.
   setting(list,'Model',null,manager ? 'reconnect' : 'pendingEdit');
@@ -257,6 +291,10 @@ function paint(card){
     row(dl,'Využitie',percent(limit?.used_percent));
     if(limit?.remaining!=null)row(dl,'Zostatok',limit.remaining);
     row(dl,'Obnovenie limitu',time(limit?.reset_at));
+    // When the value was measured and by what: one line, so the usual card still fits without scrolling.
+    const measured=[time(limit?.observed_at),text(limit?.source)].filter(Boolean).join(' · ');
+    row(dl,'Údaj z',measured || null);
+    if(limit?.freshness==='stale')local(dl,'Čerstvosť','Zastaraný údaj');
   }
 
   const plans=add(body,'section');add(plans,'h3','Predplatné');
