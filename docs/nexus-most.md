@@ -9,7 +9,7 @@ unit 0064). The same profile works for any MCP client with session hooks.
 
 | Call | Started by | What it does |
 |---|---|---|
-| `nexus-most mcp` | Claude Code, as the MCP server `nexus-bridge` | Starts the bridge as its child with `--connection-id` from the profile, reads the child's `bridge_peer <db> <incarnation>` line, hands it to the configured registrar (stdin: peer line, session, connection; exit 0 = registered), then relays MCP lines unchanged. It also polls `bridge_read` itself (own request ids, never forwarded) and folds `bridge_read`, `bridge_ack` and `bridge_reply` results into a state file. |
+| `nexus-most mcp` | Claude Code, as the MCP server `nexus-bridge` | Starts the bridge as its child with `--connection-id` from the profile, reads the child's `bridge_peer <db> <incarnation>` line, hands it to the configured registrar (stdin: peer line, session, connection; exit 0 = request accepted, a signal only), then relays MCP lines unchanged. It also polls `bridge_read` itself (own request ids, never forwarded) and folds `bridge_read`, `bridge_ack` and `bridge_reply` results into a state file. |
 | `nexus-most hook SessionStart` | Claude Code hook | Tells the model the session, connection and any waiting message with the exact calls to make. |
 | `nexus-most hook UserPromptSubmit` | Claude Code hook | Same, only when a message waits. |
 | `nexus-most hook Stop` | Claude Code hook | Blocks the end of the turn while an approved message has no reply (`decision: block`); never blocks when `stop_hook_active` is set. |
@@ -32,6 +32,12 @@ The state directory must belong to the running account with mode 0700 and must n
 profile never blocks the client: hooks exit 0 without output and write a fixed code to stderr.
 
 ## Registrar
+
+The exit status of `register_command` and everything the hooks print are signals, not evidence.
+Neither proves that this bridge process belongs to this session. The proof comes only from the
+launcher or registrar that started and still owns both original processes (or from a channel
+authenticated by such a parent and agreed in advance). Status shown to people, such as "working",
+must come from that owner and expire on its own; a hook only asks for it.
 
 The registrar is the independent authority of the bridge contract: it checks the Unix socket
 principal and the owner of the lock `nexus.bridge.<incarnation>` and calls `bridge_register_local`

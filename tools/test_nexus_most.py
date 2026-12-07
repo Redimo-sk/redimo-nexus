@@ -215,6 +215,19 @@ class NexusMostTest(unittest.TestCase):
         self.assertNotIn("--connection-id", example["bridge_command"])     # added from connection_id
         self.assertTrue(os.access(os.path.join(foundation, "nexus-most"), os.X_OK))
 
+    def test_wrapper_works_through_a_symlink(self):
+        # The PATH entry may be a symlink; the wrapper must still find nexus_most.py next to itself.
+        foundation = os.path.realpath(os.path.join(HERE, "..", "foundation"))
+        with tempfile.TemporaryDirectory() as tmp:
+            link = os.path.join(tmp, "nexus-most")
+            os.symlink(os.path.join(foundation, "nexus-most"), link)
+            env = {"PATH": "/usr/bin:/bin", "NEXUS_MOST_PROFILE": os.path.join(tmp, "missing.json")}
+            done = subprocess.run([link, "hook", "Stop"], input=b"{}", env=env, capture_output=True, timeout=30)
+        # A broken profile never blocks a hook: exit 0, no output, a fixed code on stderr.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, b"")
+        self.assertNotIn(b"No such file", done.stderr)
+
     def test_unsafe_state_dir_is_refused(self):
         os.makedirs(self.state_dir, mode=0o755)
         os.chmod(self.state_dir, 0o755)
