@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
-from nexus_upgrade import release_class  # noqa: E402
+from nexus_upgrade import release_class, system_refusal  # noqa: E402
 
 A = "a" * 64
 B = "b" * 64
@@ -50,6 +50,33 @@ class ReleaseClass(unittest.TestCase):
         for name in ("redimo-nexus.service", "redimo-nexus-task-core.service", "x.timer", "x.socket", "lan-tls.conf"):
             v = release_class(SUMS, changed(**{name: B}), UNITS, UNITS)
             self.assertEqual(v["class"], 3, name)
+
+    def test_system_files_need_the_installed_copies(self):
+        import hashlib, tempfile
+        from pathlib import Path
+        new_unit, new_prep = b"[Unit]\nnew\n", b"[Unit]\nprep\n"
+        h = lambda b: hashlib.sha256(b).hexdigest()
+        new = changed(**{"redimo-nexus-bridge-launcher.service": h(new_unit),
+                         "redimo-nexus-prepare-worker.service": h(new_prep)})
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(system_refusal(root, SUMS, SUMS, False))
+            self.assertIn("--system-installed", system_refusal(root, SUMS, new, False))
+            text = system_refusal(root, SUMS, new, True)
+            self.assertIn("redimo-nexus-bridge-launcher.service (not installed", text)
+            self.assertIn("redimo-nexus-prepare@.service", text)  # installed under its setup-ubuntu.sh name
+            units = Path(root, "etc/systemd/system"); units.mkdir(parents=True)
+            (units / "redimo-nexus-bridge-launcher.service").write_bytes(b"[Unit]\nold\n")
+            (units / "redimo-nexus-prepare@.service").write_bytes(new_prep)
+            text = system_refusal(root, SUMS, new, True)
+            self.assertIn("redimo-nexus-bridge-launcher.service (installed copy", text)
+            self.assertNotIn("prepare-worker", text)
+            (units / "redimo-nexus-bridge-launcher.service").write_bytes(new_unit)
+            self.assertIsNone(system_refusal(root, SUMS, new, True))
+            dropped = dict(SUMS, **{"x.timer": B})
+            (units / "x.timer").write_bytes(b"t")
+            self.assertIn("x.timer (dropped by the release", system_refusal(root, dropped, SUMS, True))
+            (units / "x.timer").unlink()
+            self.assertIsNone(system_refusal(root, dropped, SUMS, True))
 
     def test_loose_sql_is_at_least_class_2(self):
         self.assertEqual(release_class(SUMS, changed(**{"fixture.sql": B}), UNITS, UNITS)["class"], 2)

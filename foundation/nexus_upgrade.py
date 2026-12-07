@@ -12,8 +12,9 @@ the change comes from the two manifests (release_class, a pure function the oper
      restore the backup (only when the runner had started) and switch back;
   3  fenced units, contract units or an installation from before the runner: as class 2, but only with --fenced
      (the runner locks the application accounts and refuses while any of their sessions is open). Changed system
-     files (.service, .timer, .socket and the files setup-ubuntu.sh installs) need the installation step and stay
-     refused.
+     files (.service, .timer, .socket and the files setup-ubuntu.sh installs) need the installation step: they are
+     refused unless --system-installed is given and every changed one is already installed, byte for byte equal
+     to the new release, at the path setup-ubuntu.sh installs it to (plan shows the same refusal).
 Classes 2 and 3 use nexus_backup.py and nexus_migrate.py of the new release. Every step of them is written to
 STATE/upgrade-pending.json before it runs, so recover knows whether the database changed and restores the backup
 only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
@@ -144,6 +145,52 @@ def release_class(old_sums, new_sums, old_units, new_units):
 def system_changes(old_sums, new_sums):
     return sorted(n for n in set(old_sums) | set(new_sums) if old_sums.get(n) != new_sums.get(n)
                   and (n.endswith(SYSTEM_SUFFIXES) or n in SYSTEM_FILES))
+
+
+# Where setup-ubuntu.sh (and the install-*.sh it calls) puts a release file; any other unit goes to
+# etc/systemd/system under its own name. Paths are relative to the system root (/ outside tests).
+INSTALLED_AS = {
+    "redimo-nexus-prepare-worker.service": "etc/systemd/system/redimo-nexus-prepare@.service",
+    "redimo-nexus-owner-password-worker.service": "etc/systemd/system/redimo-nexus-owner-password@.service",
+    "redimo-nexus-connect": "usr/local/bin/redimo-nexus-connect",
+    "nexus-pripojit": "usr/local/bin/nexus-pripojit",
+    "nexus-browser-login.sh": "etc/profile.d/redimo-nexus-browser.sh",
+    "lan-tls.conf": "etc/systemd/system/redimo-nexus.service.d/20-lan.conf",
+}
+
+
+def installed_path(root, name):
+    return Path(root) / INSTALLED_AS.get(name, "etc/systemd/system/" + name)
+
+
+def system_refusal(root, old_sums, new_sums, installed):
+    """None when no system file changed or (installed=True) every changed one is installed exactly as in the new
+    release; otherwise the refusal text. A file the new release drops must not stay installed."""
+    names = system_changes(old_sums, new_sums)
+    if not names:
+        return None
+    if not installed:
+        return ("system files changed (%s): they need the installation step of setup-ubuntu.sh; install them first, "
+                "then run with --system-installed" % ", ".join(names))
+    wrong = []
+    for name in names:
+        path = installed_path(root, name)
+        want = new_sums.get(name)
+        if want is None:
+            if path.exists() or path.is_symlink():
+                wrong.append("%s (dropped by the release, still installed at %s)" % (name, path))
+            continue
+        try:
+            require(not path.is_symlink() and path.is_file(), "")
+            got = hashlib.sha256(path.read_bytes()).hexdigest()
+        except (OSError, Refused):
+            wrong.append("%s (not installed at %s)" % (name, path))
+            continue
+        if got != want:
+            wrong.append("%s (installed copy at %s differs from the release)" % (name, path))
+    if wrong:
+        return "system files not installed as in the release: " + "; ".join(wrong)
+    return None
 
 
 # ---------------------------------------------------------------- releases on disk
@@ -637,6 +684,12 @@ def run(args, report):
                 missing = backup_tools(files)
                 if missing:
                     verdict["refused"].append(missing)
+            installed = getattr(args, "system_installed", False)
+            refusal = system_refusal(getattr(args, "system_root", "/"), old_entries, new_entries, installed)
+            if refusal:
+                verdict["refused"].append(refusal)
+            elif installed:
+                report.doc["system_installed"] = system_changes(old_entries, new_entries)
             report.doc.update({"class": verdict["class"], "reasons": verdict["reasons"], "refused": verdict["refused"]})
             report.step("classify", verdict["class"])
             if args.mode == "plan":
@@ -649,9 +702,6 @@ def run(args, report):
                 return "unchanged"
             if verdict["class"] == 1:
                 return apply_class1(node, report, prev, new, files)
-            system = system_changes(old_entries, new_entries)
-            require(not system, "system files changed (%s): they need the installation step of setup-ubuntu.sh"
-                    % ", ".join(system))
             require(verdict["class"] == 2 or args.fenced, "class 3 runs only with --fenced: the writers are stopped "
                     "and the application accounts locked for the runner")
             return apply_db(node, report, prev, new, files, verdict["class"], verdict["class"] == 3)
@@ -739,6 +789,9 @@ def main(argv=None):
                         help="rollback of class 2 or 3: restore the backup taken before that upgrade")
     parser.add_argument("--owner-session", action="store_true",
                         help="public installations: require the original installation owner through sudo")
+    parser.add_argument("--system-installed", action="store_true",
+                        help="changed system files are already installed (checked byte for byte against the release)")
+    parser.add_argument("--system-root", default="/", help=argparse.SUPPRESS)
     parser.add_argument("--base", default="/opt/redimo-nexus")
     parser.add_argument("--state", default="/var/lib/redimo-nexus-setup")
     parser.add_argument("--lock", default="/run/lock/redimo-nexus-setup.lock")
