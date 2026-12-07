@@ -302,10 +302,6 @@ class Node:
         names = {MAIN}
         for line in out.splitlines():
             name = line.split()[0] if line.split() else ""
-            # qms 597: the owner's Cockpit terminal (socket activated) is never restarted by an upgrade; a
-            # changed Cockpit file is a class 2 deployment with a planned restart announced to the owner.
-            if name in KEEP_RUNNING:
-                continue
             if re.fullmatch(r"redimo-nexus[a-z0-9-]*\.service", name):
                 _, kind = self.systemctl("show", "-p", "Type", "--value", name, check=False)
                 if kind.strip() != "oneshot":
@@ -313,7 +309,11 @@ class Node:
         return sorted(names)
 
     def restart(self, services):
+        # qms 597: a class 1 switch never restarts the owner's Cockpit terminal (socket activated); a changed
+        # Cockpit file is a class 2 deployment, whose offline stop (stop below) still includes it.
         for name in services:
+            if name in KEEP_RUNNING:
+                continue
             self.systemctl("restart", name)
 
     def stop(self, services):
