@@ -81,7 +81,21 @@ def check_direct(local,root,aid,thread,cid,pin,make_task,server,socket,env):
         assert tool(12,"reply_ceo",task_id=t,receipt=out["receipt"],reply=SAMPLE_REPLY)["isError"]
         assert owner("state",thread,m)["targets"]==[dict(task_id=t,connection_id=cid,state="answered",reply=SAMPLE_REPLY,provider="claude")]
         assert local("root",f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={m}").stdout.strip()=="0"
+    def excluded_origins(tool):
+        # The account and thread still exist; local storage alone must never create an intake.
+        for kind in ("legacy", "enriched", "attachment", "agent"):
+            rid=str(uuid.uuid4())
+            body=f"Synthetic origin regression {kind}"
+            m=owner("sample",rid,thread,body,"claude",kind)["message_id"]
+            assert local("root",f"SELECT COUNT(*) FROM p4_owner_chat_intake WHERE message_id={m}").stdout.strip()=="0"
+            if kind=="legacy":
+                assert owner("post",rid,thread,body,"claude")["message_id"]==m
+                assert local("root",f"SELECT COUNT(*) FROM p4_owner_chat_intake WHERE message_id={m}").stdout.strip()=="0"
+            assert tool(70,"next")["structuredContent"]["assignment"] is None
+        print("PASS newly typed content distinguished from server addition, agent, attachment and historical replay")
+
     def check(tool):
+        excluded_origins(tool)
         conversation(tool,"claude")
         conversation(tool,"codex,claude,grok")
     mcp_pickup(server,socket,env,0,lease,thread,cid,epoch,chat=check,waiting=True)
@@ -99,13 +113,37 @@ if __name__=="__main__":
             active = {s["provider_key"] for s in slots if s["provider_key"] in ("codex","grok")}
             return active | real([s for s in slots if s["provider_key"] not in active])
         maria_owner.connected_recipients = sandbox_accounts
+        # Test-only sources for ordinary local writes. Preserve the real HTTP and SQL handlers.
+        from contextvars import ContextVar
+        qa_available=ContextVar("qa_available",default=False)
+        post=maria_owner.OwnerStore.post_addressed
+        def qa_post(store,data,*,owner_input=None):
+            text=data.get("body")
+            if text=="Synthetic origin regression enriched":
+                data={**data,"body":text+" + server context"}
+            elif text=="Synthetic origin regression legacy" and not getattr(qa_post,"did_legacy",False):
+                owner_input=None
+                qa_post.did_legacy=True
+            elif text=="Synthetic origin regression agent":
+                owner_input=None
+            token=qa_available.set(isinstance(text,str) and text.startswith("Synthetic origin regression "))
+            try:
+                return post(store,data,owner_input=owner_input)
+            finally:
+                qa_available.reset(token)
+        maria_owner.OwnerStore.post_addressed=qa_post
+        # The fixture has available accounts even when writing an attachment through the old local route.
+        maria_owner.connected_recipients=lambda slots: sandbox_accounts(slots) | {s["provider_key"] for s in slots if qa_available.get() and s["provider_key"]=="claude"}
         sys.argv=sys.argv[2:]
         runpy.run_path(sys.argv[0],run_name="__main__")
         raise SystemExit
     from test_manager_public_pickup import personal_http
     call=personal_http()
-    if sys.argv[2]=="post":
-        value=call(dict(action="message",thread=int(sys.argv[4]),request_id=sys.argv[3],body=sys.argv[5],recipients=sys.argv[6].split(",")),"/change")
+    if sys.argv[2] in ("post","sample"):
+        payload=dict(action="message",thread=int(sys.argv[4]),request_id=sys.argv[3],body=sys.argv[5],recipients=sys.argv[6].split(","))
+        if sys.argv[2]=="sample" and sys.argv[7]=="attachment":
+            payload["attachments"]=[{"name":"example.txt","data":"eA=="}]
+        value=call(payload,"/change")
     else:
         value=call(dict(action="team_targets",thread=int(sys.argv[3]),message=int(sys.argv[4])))
     print(json.dumps(value))
