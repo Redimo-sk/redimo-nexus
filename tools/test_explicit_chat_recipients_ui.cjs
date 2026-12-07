@@ -82,6 +82,13 @@ async function check(browser,width){
     assert.ok(await settings.evaluate(button=>button.closest('label')===null),'account action is outside the checkbox label');
     await codex.check();
     await settings.press('Enter');
+    // With the agent card module (B2 b) the name opens the agent card; its "Otvoriť nastavenie manažéra"
+    // leads on to the same manager settings. Without the module the name opens them directly.
+    if(await page.evaluate(()=>Boolean(window.NexusAgentCard))){
+      const card=page.locator('.nx-agent-card-layer');await card.waitFor();
+      await card.getByRole('button',{name:'Otvoriť nastavenie manažéra',exact:true}).click();
+      await card.waitFor({state:'detached'});
+    }
     const account=page.locator('.manager-settings [name=manager_account]');
     await account.waitFor();assert.equal(await account.inputValue(),'claude');
     await showChat();

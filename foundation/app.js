@@ -862,6 +862,9 @@ function connectAgentCard(){
         const panel=pane.querySelector('details.manager-settings');
         if(!panel)return false;
         panel.open=true;
+        // At a narrow width the settings live in the context box: show it so the card's link leads there.
+        const toContext=document.querySelector('.nx-box-switch [data-nx-box=context]');
+        if(toContext && toContext.offsetParent && toContext.getAttribute('aria-pressed')!=='true')toContext.click();
         const control=panel.querySelector('[name=manager_account]');
         if(control && [...control.options].some(option=>option.value===key) && control.value!==key){
           control.value=key;control.dispatchEvent(new Event('change'));
