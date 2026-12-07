@@ -1,0 +1,60 @@
+--- /dev/null
++++ b/foundation/k9-adapter-mistral_vault_api
+@@ -0,0 +1,57 @@
++#!/usr/bin/python3 -I
++# SPDX-License-Identifier: AGPL-3.0-only
++# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
++"""Sample K9 adapter for mistral_vault_api (K9 runtime contract W2-W5). The real adapters belong to the thread
++Grok Boti a poskytovatelia; install-k9.sh installs every k9-adapter-<method> as /etc/redimo-nexus/k9-adapters/<method>.
++
++The worker runs it as nxv-mistral with argv [adapter, action, model], action probe or work. The key comes only in
++MISTRAL_API_KEY (k9-methods.json), the prompt only in the 0600 file NEXUS_K9_REQUEST_FILE. Exactly one JSON line on
++stdout: {"text": ...} or {"error": <code of k9_protocol.ADAPTER_ERRORS>}. Never print the key, the request or a
++provider error body (providers may echo the key); stderr is discarded by the worker."""
++import http.client
++import json
++import os
++import sys
++
++HOST, ROUTE, DEFAULT_MODEL = 'api.mistral.ai', '/v1/chat/completions', 'mistral-small-latest'
++
++
++def finish(doc, code=0):
++    print(json.dumps(doc))
++    sys.exit(code)
++
++
++def main():
++    action, model = sys.argv[1], sys.argv[2] or DEFAULT_MODEL
++    with open(os.environ['NEXUS_K9_REQUEST_FILE'], encoding='utf-8') as handle:
++        prompt = json.load(handle)['prompt']
++    body = json.dumps({'model': model, 'messages': [{'role': 'user', 'content': prompt}],
++                       'max_tokens': 16 if action == 'probe' else 4096})
++    key = os.environ.get('MISTRAL_API_KEY', '')
++    try:
++        connection = http.client.HTTPSConnection(HOST, timeout=50 if action == 'probe' else 280)
++        connection.request('POST', ROUTE, body=body, headers={'Authorization': 'Bearer ' + key,
++                                                             'Content-Type': 'application/json'})
++        response = connection.getresponse()
++        data = response.read(1048576)
++    except OSError:
++        finish({'error': 'provider_unreachable'}, 3)
++    finally:
++        key = None
++    if response.status in (401, 403):
++        finish({'error': 'provider_rejected_key'}, 3)
++    if response.status == 404:
++        finish({'error': 'model_unavailable'}, 3)
++    if response.status != 200:
++        finish({'error': 'provider_failed'}, 3)
++    try:
++        text = json.loads(data)['choices'][0]['message']['content']
++    except (ValueError, KeyError, IndexError, TypeError):
++        finish({'error': 'provider_invalid_output'}, 3)
++    if not isinstance(text, str):
++        finish({'error': 'provider_invalid_output'}, 3)
++    finish({'text': text})
++
++
++if __name__ == '__main__':
++    main()

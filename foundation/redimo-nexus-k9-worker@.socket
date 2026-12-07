@@ -1,0 +1,13 @@
+[Unit]
+Description=REDIMO Nexus K9 worker socket for provider %i (broker only)
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/worker-%i.sock
+FileDescriptorName=worker
+SocketUser=nexus-k9
+SocketGroup=nexus-k9
+SocketMode=0600
+Service=redimo-nexus-k9-worker@%i.service
+
+[Install]
+WantedBy=sockets.target

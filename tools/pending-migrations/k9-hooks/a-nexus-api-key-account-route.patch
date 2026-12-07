@@ -1,0 +1,27 @@
+--- a/foundation/nexus.py
++++ b/foundation/nexus.py
+@@ -574,6 +574,24 @@
+             if self.path == "/subscription-calendar":
+                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                 return subscription_calendar.handle(self,store,True)
++            if self.path == "/api-key-account":
++                # K9: the owner's API-key accounts. The key goes only to the K9 broker socket; it is never
++                # logged, answered or stored outside the Nexus vault (k9_console.py, k9-api-key-vault.md).
++                if not access or not store or not self.permitted():return self.respond(403,b"{}")
++                import k9_console
++                try:
++                    size=int(self.headers.get("Content-Length","0"))
++                except ValueError:
++                    size=-1
++                if not 0<size<=32000:
++                    return self.respond(413,b"{}")
++                try:
++                    body=json.loads(self.rfile.read(size))
++                except (ValueError,RecursionError):
++                    body=None
++                status,answer=k9_console.handle(body)
++                body=None
++                return self.respond(status,json.dumps(answer,ensure_ascii=False).encode())
+             if self.path == "/transcribe/prepare":
+                 return dictation.handle(self, bool(access and self.permitted()), "PREPARE")
+             if self.path == "/transcribe":

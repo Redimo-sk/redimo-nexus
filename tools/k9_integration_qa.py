@@ -1,0 +1,1500 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""K9 integration test. Run it only through tools/test-k9-integration.sh (root in a disposable, unnetworked container).
+
+Real OpenBao 2.7.3 with the production configuration and paths (tmpfs mounts of a private namespace), real MariaDB
+with the registered schema including unit 0066, real Linux UIDs for the console, the broker, the lease helper and two
+provider workers, emulated systemd socket activation, a mock provider endpoint on loopback and synthetic canary keys
+only. Importing this module does nothing."""
+import fcntl
+import grp
+import hashlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+TOOLS = Path(__file__).resolve().parent
+SOURCE = TOOLS.parent / 'foundation'
+PYTHON = '/usr/bin/python3'
+RUN = Path('/run/redimo-nexus-k9')
+LEASES = Path('/run/redimo-nexus-vault-leases')
+VAULT_RUN = Path('/run/redimo-nexus-vault')
+VAULT_DATA = Path('/var/lib/redimo-nexus-vault')
+ADAPTERS = Path('/etc/redimo-nexus/k9-adapters')
+PROVIDER_PORT, CONSOLE_PORT = 18931, 18932
+# The vault methods exactly as 0063 (3f0747f0) and ec750f00 add them; the catalogue of this base lacks them yet.
+OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vault_api', 'ANTHROPIC_API_KEY')}
+UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+class QA:
+    """Paths and shared state of one run (filled by main)."""
+    root = tree = logs = qa = None
+    canaries = {}
+    tokens = []           # OpenBao tokens of the run (root, broker credentials), for the leak scan
+    answers = []          # every HTTP answer and helper output, for the leak scan
+
+
+def sha(value):
+    return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+
+
+def wait_for(check, what, timeout=30.0):
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            if check():
+                return
+        except Exception:
+            pass
+        if time.monotonic() > end:
+            raise AssertionError('timed out: ' + what)
+        time.sleep(0.1)
+
+
+def activate(spec, command):
+    """Emulated systemd socket activation in a fresh single-threaded process: the listening sockets at fds 3..,
+    LISTEN_PID/LISTEN_FDS/LISTEN_FDNAMES for this very PID, then the unit's user and groups, then exec."""
+    fds = spec['fds']
+    high = [fcntl.fcntl(fd, fcntl.F_DUPFD, 300 + i) for i, (fd, _) in enumerate(fds)]
+    for i, fd in enumerate(high):
+        os.dup2(fd, 3 + i)
+    os.closerange(3 + len(high), 1024)
+    user = pwd.getpwnam(spec['user'])
+    os.setgroups([grp.getgrnam(name).gr_gid for name in spec['groups']])
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+    env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'HOME': '/nonexistent'}
+    env.update(spec['env'])
+    if fds:
+        env.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS=str(len(fds)),
+                   LISTEN_FDNAMES=':'.join(name for _, name in fds))
+    os.umask(0o077)
+    os.chdir('/')
+    os.execve(command[0], command, env)
+
+
+def listener(path, owner, group, mode):
+    """A listening socket as a systemd socket unit creates it (the creator is root, like systemd)."""
+    path.unlink(missing_ok=True)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(path))
+    os.chown(path, pwd.getpwnam(owner).pw_uid, grp.getgrnam(group).gr_gid)
+    os.chmod(path, mode)
+    sock.listen(64)
+    return sock
+
+
+class Service:
+    """One unit. Its listening sockets stay open in this process across restarts, as with socket units."""
+
+    def __init__(self, name, command, user, groups=(), sockets=(), env=None):
+        self.name, self.command = name, [str(part) for part in command]
+        self.user, self.groups, self.sockets = user, list(groups), list(sockets)
+        self.env, self.process = dict(env or {}), None
+
+    def start(self):
+        spec = {'user': self.user, 'groups': self.groups, 'env': self.env,
+                'fds': [[sock.fileno(), name] for name, sock in self.sockets]}
+        with open(QA.logs / (self.name + '.log'), 'ab') as log:
+            self.process = subprocess.Popen(
+                [PYTHON, '-IB', str(Path(__file__).resolve()), '--activate', json.dumps(spec), '--', *self.command],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                pass_fds=[sock.fileno() for _, sock in self.sockets])
+        return self
+
+    def stop(self):
+        process, self.process = self.process, None
+        if process is None:
+            return None
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(10)
+            except ProcessLookupError:
+                pass
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(10)
+        if self.name.startswith('worker-'):
+            self.end_group()
+        return process.returncode
+
+    def restart(self):
+        self.stop()
+        return self.start()
+
+    def end_group(self):
+        """systemd ends a unit by killing its whole control group. A worker's adapters run in their own sessions,
+        so here that means every remaining process of the worker's UID (nothing else runs under it)."""
+        uid = pwd.getpwnam(self.user).pw_uid
+        for _ in range(100):
+            alive = []
+            for entry in os.listdir('/proc'):
+                try:
+                    if entry.isdigit() and os.stat('/proc/' + entry).st_uid == uid:
+                        alive.append(int(entry))
+                except OSError:
+                    pass
+            if not alive:
+                return
+            for pid in alive:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            time.sleep(0.05)
+        raise AssertionError('processes of %s survive' % self.user)
+
+    def exited(self, timeout=20):
+        """Wait for a service that must refuse to start; returns its exit code."""
+        process, self.process = self.process, None
+        return process.wait(timeout)
+
+
+class Provider(http.server.ThreadingHTTPServer):
+    """Mock OpenAI-compatible provider on loopback. It keeps only SHA-256 digests of keys and prompts."""
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(('127.0.0.1', PROVIDER_PORT), ProviderHandler)
+        self.valid, self.calls, self.lock = set(), [], threading.Lock()
+
+    def seen(self):
+        with self.lock:
+            return list(self.calls)
+
+
+class ProviderHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+        auth = self.headers.get('Authorization', '')
+        digest = sha(auth[7:] if auth.startswith('Bearer ') else '')
+        model, prompt = body.get('model'), body['messages'][-1]['content']
+        with self.server.lock:
+            self.server.calls.append((digest, model, sha(prompt)))
+        if model == 'slow-model':
+            time.sleep(4)
+        if digest not in self.server.valid:
+            return self.reply(401, {'error': {'message': 'Incorrect API key provided: ' + auth[7:]}})
+        if model == 'missing-model':
+            return self.reply(404, {'error': {'message': 'model not found'}})
+        return self.reply(200, {'choices': [{'message': {'content': 'ok:' + sha(prompt)[:16]}}]})
+
+    def reply(self, status, doc):
+        data = json.dumps(doc).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the adapter was stopped (removal, restart) while the provider was still answering
+
+
+ADAPTER = r'''#!/usr/bin/python3 -I
+"""Fixture adapter (K9 runtime contract W2-W5): an OpenAI-compatible call to the mock provider on loopback."""
+import http.client
+import json
+import os
+import sys
+
+action, model = sys.argv[1], sys.argv[2]
+key = os.environ['@ENV@']
+with open(os.environ['NEXUS_K9_REQUEST_FILE'], encoding='utf-8') as handle:
+    request = json.load(handle)
+
+
+def fail(code):
+    print(json.dumps({'error': code}))
+    sys.exit(3)
+
+
+try:
+    connection = http.client.HTTPConnection('127.0.0.1', @PORT@, timeout=30)
+    connection.request('POST', '/v1/chat/completions', headers={'Authorization': 'Bearer ' + key},
+                       body=json.dumps({'model': model or 'default',
+                                        'messages': [{'role': 'user', 'content': request['prompt']}]}))
+    response = connection.getresponse()
+    data = response.read()
+except OSError:
+    fail('provider_unreachable')
+if response.status != 200:
+    sys.stderr.write(data.decode('utf-8', 'replace'))
+if response.status == 401:
+    fail('provider_rejected_key')
+if response.status == 404:
+    fail('model_unavailable')
+if response.status != 200:
+    fail('provider_failed')
+print(json.dumps({'text': json.loads(data)['choices'][0]['message']['content']}))
+'''
+
+
+class Sampler(threading.Thread):
+    """Reads the argv of every process of this PID namespace every few milliseconds for the whole run."""
+
+    def __init__(self, needles):
+        super().__init__(daemon=True)
+        self.needles, self.lock = list(needles), threading.Lock()
+        self.pattern = re.compile(b'|'.join(re.escape(needle.encode()) for needle in self.needles))
+        self.hits, self.rounds, self.halt = [], 0, threading.Event()
+
+    def add(self, needle):
+        with self.lock:
+            self.needles.append(needle)
+            self.pattern = re.compile(b'|'.join(re.escape(item.encode()) for item in self.needles))
+
+    def run(self):
+        while not self.halt.is_set():
+            with self.lock:
+                pattern = self.pattern
+            for entry in os.listdir('/proc'):
+                if entry.isdigit():
+                    try:
+                        with open('/proc/%s/cmdline' % entry, 'rb') as handle:
+                            if pattern.search(handle.read()):
+                                self.hits.append(entry)
+                    except OSError:
+                        pass
+            self.rounds += 1
+            time.sleep(0.003)
+
+
+class OpenBao:
+    """The OpenBao server with the production configuration file and paths, as root with the unit's umask."""
+
+    def __init__(self, binary, vault):
+        self.binary, self.vault, self.process = binary, vault, None
+
+    def start(self):
+        VAULT_RUN.mkdir(mode=0o711, exist_ok=True)
+        VAULT_RUN.chmod(0o711)
+        with open(QA.logs / 'openbao.log', 'ab') as log:
+            self.process = subprocess.Popen([self.binary, 'server', '-config=' + str(QA.tree / 'redimo-nexus-vault.hcl')],
+                                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                            umask=0o077)
+        wait_for(lambda: self.process.poll() is None and self.vault.call('GET', 'sys/seal-status'), 'OpenBao start')
+
+    def stop(self):
+        process, self.process = self.process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(5)
+
+    def unseal(self, key):
+        assert self.vault.call('PUT', 'sys/unseal', {'key': key})['sealed'] is False
+        wait_for(lambda: self.vault.call('GET', 'sys/leader')['is_self'], 'Raft leadership')
+
+
+def console_fixture(port, tree):
+    """Stand-in for POST /api-key-account of nexus.py under UID nexus-console: the hook in
+    tools/pending-migrations/k9-hooks makes nexus.py do exactly this call with the parsed JSON body."""
+    sys.path.insert(0, tree)
+    import k9_console
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body, size = None, int(self.headers.get('Content-Length') or 0)
+            if self.path == '/api-key-account' and 0 < size <= 1048576:
+                try:
+                    body = json.loads(self.rfile.read(size))
+                except ValueError:
+                    body = None
+            status, answer = k9_console.handle(body)
+            data = json.dumps(answer, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server.daemon_threads = True
+    server.serve_forever()
+
+
+def impostor(tree, record):
+    """A process under a wrong UID that holds the groq worker socket (only root could arrange this). It records
+    every message and whether its attempt to redeem the ticket succeeded, and claims success to the broker."""
+    sys.path.insert(0, tree)
+    import k9_protocol as wire
+    server = socket.socket(fileno=3)
+    while True:
+        conn, _ = server.accept()
+        with conn:
+            conn.settimeout(5)
+            try:
+                message = wire.receive(conn.makefile('rb'))
+            except Exception:
+                message = {}
+            outcome = 'none'
+            if isinstance(message.get('ticket'), str):
+                try:
+                    outcome = json.dumps(wire.rpc(wire.RUN / 'readers.sock', {'action': 'lease',
+                                                                             'ticket': message['ticket']}, timeout=10))
+                except wire.Refused as exc:
+                    outcome = 'refused:' + exc.code
+            with open(record, 'a', encoding='utf-8') as handle:
+                handle.write(json.dumps({'action': message.get('action'), 'lease': outcome}) + '\n')
+            try:
+                wire.send(conn, {'text': 'impostor'})
+            except OSError:
+                pass
+
+
+def prepare_tree():
+    """A root-owned copy of foundation/ with the vault methods of 0063/ec750f00 in the catalogue, the fixture
+    adapters in /etc/redimo-nexus/k9-adapters (root, 0755) and the runtime directories of the units."""
+    QA.tree = QA.root / 'tree'
+    shutil.copytree(SOURCE, QA.tree, ignore=shutil.ignore_patterns('__pycache__'))
+    catalogue_path = QA.tree / 'provider-access.json'
+    catalogue = json.loads(catalogue_path.read_text(encoding='utf-8'))
+    for provider, (method, _) in OVERLAY.items():
+        methods = catalogue['providers'][provider]['methods']
+        assert all(entry['id'] != method for entry in methods)
+        methods.append({'id': method, 'billing': 'api', 'flow': 'vault_worker_api', 'nexus_mode': 'api',
+                        'label_sk': 'Kľúč API v trezore Nexusu', 'guide_sk': 'Vlož kľúč API a over spojenie.'})
+    catalogue_path.write_text(json.dumps(catalogue, ensure_ascii=False, indent=1), encoding='utf-8')
+    for path in [QA.tree, *QA.tree.rglob('*')]:
+        os.chown(path, 0, 0)
+        os.chmod(path, 0o755 if path.is_dir() else 0o644)
+    ADAPTERS.mkdir(mode=0o755, parents=True)
+    for _, (method, env) in OVERLAY.items():
+        adapter = ADAPTERS / method
+        adapter.write_text(ADAPTER.replace('@ENV@', env).replace('@PORT@', str(PROVIDER_PORT)), encoding='utf-8')
+        adapter.chmod(0o755)
+    runtime_dirs()
+
+
+def runtime_dirs():
+    """/run/redimo-nexus-k9 as the socket units leave it (root 0755) and the worker RuntimeDirectory (0700)."""
+    RUN.mkdir(mode=0o755)
+    RUN.chmod(0o755)
+    for provider in OVERLAY:
+        work = RUN / ('work-' + provider)
+        work.mkdir(mode=0o700)
+        os.chown(work, pwd.getpwnam('nxv-' + provider).pw_uid, pwd.getpwnam('nxv-' + provider).pw_gid)
+
+
+WORK = ('import json, sys\nsys.path.insert(0, sys.argv[1])\nimport k9_client\nd = json.loads(sys.stdin.read())\n'
+        'print(json.dumps(k9_client.work(d["c"], d["g"], d["m"], d["p"])))\n')
+RPC = ('import json, sys\nsys.path.insert(0, sys.argv[1])\nimport k9_protocol as wire\n'
+       'try:\n    print(json.dumps(wire.rpc(sys.argv[2], json.loads(sys.stdin.read()), timeout=20)))\n'
+       'except wire.Refused as exc:\n    print(json.dumps({"refused": exc.code}))\n')
+READ = ('import sys\ntry:\n    open(sys.argv[1], "rb").close()\nexcept PermissionError:\n    sys.exit(13)\n')
+CONNECT = ('import socket, sys\nsock = socket.socket(socket.AF_UNIX)\ntry:\n    sock.connect(sys.argv[1])\n'
+           'except PermissionError:\n    sys.exit(13)\n')
+
+
+def denied(action, *expected):
+    """The action must fail; returns the HTTP status (VaultError) or the safe code (Refused)."""
+    try:
+        action()
+    except Exception as exc:
+        got = getattr(exc, 'status', None) or getattr(exc, 'code', None)
+        assert not expected or got in expected, (got, expected)
+        return got
+    raise AssertionError('access unexpectedly allowed')
+
+
+class Scenario:
+    """All K9 scenarios on one installation: OpenBao, MariaDB of test_agent_readiness, the units, a mock provider."""
+
+    def __init__(self, vault, wire, bao, root_token, unseal_key, provider, local, sock, env, sampler):
+        self.vault, self.wire, self.bao, self.root, self.key = vault, wire, bao, root_token, unseal_key
+        self.provider, self.local, self.sock, self.env, self.sampler = provider, local, str(sock), env, sampler
+        self.codex_connection = None
+        self.cluster = vault.call('GET', 'sys/seal-status')['cluster_id']
+        self.sockets, self.services, self.deliveries, self.doc, self.credential = {}, {}, 0, None, None
+
+    # ---- helpers -------------------------------------------------------------------------------------------
+    def sql(self, statement, user='root'):
+        return self.local(user, statement).stdout.strip()
+
+    def refused_sql(self, user, statement):
+        return self.local(user, statement, False).returncode != 0
+
+    def admin(self, *args, token=None):
+        result = subprocess.run([PYTHON, '-IB', str(QA.tree / 'k9-admin.py'), *args], capture_output=True, timeout=120,
+                                input=json.dumps({'token': token}).encode() if token else b'')
+        QA.answers.append(result.stderr if args[:1] == ('provision',) else result.stdout + result.stderr)
+        assert result.returncode == 0, result.stderr[-300:]
+        return json.loads(result.stdout)
+
+    def deliver(self, doc):
+        """CREDENTIALS_DIRECTORY as systemd builds it: a fresh directory 0500 and a file 0400 of the unit's user."""
+        self.deliveries += 1
+        directory = QA.root / ('credentials-%d' % self.deliveries)
+        directory.mkdir(mode=0o700)
+        target = directory / 'k9-broker-token'
+        target.write_text(json.dumps({'token': doc['token'], 'cluster_id': doc['cluster_id']}), encoding='ascii')
+        user = pwd.getpwnam('nexus-k9')
+        for path, mode in ((target, 0o400), (directory, 0o500)):
+            os.chown(path, user.pw_uid, user.pw_gid)
+            os.chmod(path, mode)
+        return directory
+
+    def broker(self, directory, wait=True):
+        """(Re)start the broker as its unit does: ExecStartPre grant-socket, then the activated service."""
+        if 'broker' in self.services:
+            self.services['broker'].stop()
+        self.admin('grant-socket')
+        env = {} if directory is None else {'CREDENTIALS_DIRECTORY': str(directory)}
+        service = Service('broker', [PYTHON, '-I', '-B', QA.tree / 'k9_broker.py', '--mariadb-socket', self.sock],
+                          'nexus-k9', groups=['nexus-k9-workers'], env=env,
+                          sockets=[('console', self.sockets['console']), ('readers', self.sockets['readers'])])
+        self.services['broker'] = service.start()
+        if wait:
+            wait_for(lambda: self.api({'action': 'list'})[0] == 200, 'broker ready')
+        return service
+
+    def services_up(self):
+        made = self.sockets
+        made['console'] = listener(RUN / 'console.sock', 'nexus-console', 'root', 0o600)
+        made['readers'] = listener(RUN / 'readers.sock', 'nexus-k9', 'nexus-k9-workers', 0o660)
+        made['files'] = listener(RUN / 'lease-files.sock', 'nexus-k9', 'nexus-k9', 0o600)
+        self.services['files'] = Service('lease-files', [PYTHON, '-I', '-B', QA.tree / 'k9_lease_files.py'], 'root',
+                                         sockets=[('files', made['files'])]).start()
+        for provider in OVERLAY:
+            made['worker-' + provider] = listener(RUN / ('worker-%s.sock' % provider), 'nexus-k9', 'nexus-k9', 0o600)
+            self.services['worker-' + provider] = Service(
+                'worker-' + provider, [PYTHON, '-I', '-B', QA.tree / 'k9_runtime.py', 'serve', provider],
+                'nxv-' + provider, groups=['nexus-k9-workers'], sockets=[('worker', made['worker-' + provider])]).start()
+        self.services['console'] = Service('console', [PYTHON, '-IB', QA.qa, '--console',
+                                                       CONSOLE_PORT, QA.tree], 'nexus-console').start()
+        wait_for(lambda: socket.create_connection(('127.0.0.1', CONSOLE_PORT), 1).close() is None, 'console fixture')
+        self.broker(self.credential)
+
+    def api(self, body=None, raw=None):
+        connection = http.client.HTTPConnection('127.0.0.1', CONSOLE_PORT, timeout=120)
+        try:
+            connection.request('POST', '/api-key-account', headers={'Content-Type': 'application/json'},
+                               body=raw if raw is not None else json.dumps(body).encode())
+            response = connection.getresponse()
+            payload = response.read()
+        finally:
+            connection.close()
+        QA.answers.append(payload)
+        text = payload.decode('utf-8')
+        assert not any(mark in text for mark in ('bao:', '/run/', '/var/', '/etc/', 'nexus/data')), text[:200]
+        return response.status, json.loads(payload)
+
+    def expect(self, body, status, error=None):
+        got, answer = self.api(body)
+        assert got == status, (body.get('action') if isinstance(body, dict) else body, got, answer)
+        if error is not None:
+            assert answer == {'error': error}, answer
+        return answer
+
+    def store(self, provider, key, label, model=None):
+        body = {'action': 'store', 'provider': provider, 'access_method': OVERLAY[provider][0], 'label': label,
+                'credential': key, 'api_consent': True, 'request_id': str(uuid.uuid4())}
+        if model:
+            body['model'] = model
+        answer = self.expect(dict(body), 200)
+        return body, answer
+
+    def status(self, account):
+        return self.expect({'action': 'status', 'account_id': account}, 200)
+
+    def verified(self, account, generation, want='ready', model=None):
+        body = {'action': 'verify', 'account_id': account, 'expected_generation': generation,
+                'request_id': str(uuid.uuid4())}
+        if model:
+            body['model'] = model
+        assert self.expect(body, 200) == {'account_id': account, 'state': 'verifying'}
+        final = {}
+
+        def done():
+            final.update(self.expect({'action': 'result', 'request_id': body['request_id']}, 200))
+            return final['state'] in ('ready', 'failed')
+        wait_for(done, 'verification', 90)
+        assert final['state'] == want, final
+        return body, final
+
+    def work(self, connection, generation, prompt, model=''):
+        result = subprocess.run(['runuser', '-u', 'nexus-console', '--', PYTHON, '-IB', '-c', WORK, str(QA.tree)],
+                                input=json.dumps({'c': connection, 'g': generation, 'm': model, 'p': prompt}),
+                                capture_output=True, text=True, timeout=400)
+        QA.answers.append((result.stdout + result.stderr).encode())
+        assert result.returncode == 0, result.stderr[-400:]
+        return json.loads(result.stdout)
+
+    def rpc_as(self, user, path, message):
+        result = subprocess.run(['runuser', '-u', user, '--', PYTHON, '-IB', '-c', RPC, str(QA.tree), str(path)],
+                                input=json.dumps(message), capture_output=True, text=True, timeout=60)
+        QA.answers.append((result.stdout + result.stderr).encode())
+        assert result.returncode == 0, result.stderr[-400:]
+        return json.loads(result.stdout)
+
+    def can_connect(self, user, path):
+        result = subprocess.run(['runuser', '-u', user, '--', PYTHON, '-IB', '-c', CONNECT, str(path)],
+                                capture_output=True, timeout=30)
+        assert result.returncode in (0, 13), result.stderr[-300:]
+        return result.returncode == 0
+
+    def readable(self, user, path):
+        result = subprocess.run(['runuser', '-u', user, '--', PYTHON, '-IB', '-c', READ, str(path)],
+                                capture_output=True, timeout=30)
+        assert result.returncode in (0, 13), result.stderr[-300:]
+        return result.returncode == 0
+
+    def versions(self, provider, account):
+        """{version: destroyed} of one leaf as the administrator sees it."""
+        meta = self.vault.call('GET', 'nexus/metadata/' + self.entry(provider, account), None, self.root)['data']
+        return {int(n): bool(v.get('destroyed')) for n, v in meta['versions'].items()}
+
+    def provision(self, *args):
+        """k9-admin.py provision with the administrator token on stdin; the new credential is delivered."""
+        self.doc = self.admin('provision', *args, token=self.root)
+        QA.tokens.append(self.doc['token'])
+        self.sampler.add(self.doc['token'])
+        self.credential = self.deliver(self.doc)
+        return self.doc
+
+    def generation(self, connection):
+        return int(self.sql("SELECT generation FROM readiness_connection WHERE connection_id='%s'" % connection))
+
+    def entry(self, provider, account):
+        return 'nxv-%s/%s/%s/%s' % (provider, provider, OVERLAY[provider][0], account)
+
+    def stored(self, provider, account):
+        """(current version, value) as the administrator sees it; (0, None) when nothing is left."""
+        try:
+            meta = self.vault.call('GET', 'nexus/metadata/' + self.entry(provider, account), None, self.root)
+        except self.vault.VaultError as exc:
+            assert exc.status == 404, exc.status
+            return 0, None
+        try:
+            value = self.vault.call('GET', 'nexus/data/' + self.entry(provider, account), None,
+                                    self.root)['data']['data']['value']
+        except self.vault.VaultError:
+            value = None
+        return meta['data']['current_version'], value
+
+    def last_key(self):
+        return self.provider.seen()[-1][0]
+
+    def no_leases(self):
+        assert list(LEASES.iterdir()) == [], 'lease file left behind'
+        for provider in OVERLAY:
+            assert list((RUN / ('work-' + provider)).iterdir()) == [], 'request file left behind'
+
+    # ---- scenarios -----------------------------------------------------------------------------------------
+    def setup_db(self):
+        """The harness leaves Codex and Claude as members of the first thread with personal slots (Claude is the
+        provider with a slot here, Groq the one without). The broker login exactly as the installer hook creates it."""
+        self.local('root', "SET GLOBAL init_connect=''")
+        self.local('root', "CREATE USER 'nexus-k9'@localhost IDENTIFIED VIA unix_socket; "
+                           "GRANT nexus_k9 TO 'nexus-k9'@localhost; SET DEFAULT ROLE nexus_k9 FOR 'nexus-k9'@localhost")
+        assert self.refused_sql('nobody', 'SELECT COUNT(*) FROM k9_account')
+
+    def route_basics(self):
+        """Scenario 9: the route contract and every code a request alone can cause; nothing is stored."""
+        assert self.expect({'action': 'list'}, 200) == {'accounts': []}
+        for raw in (b'', b'not json', b'[1]', b'"list"'):
+            assert self.api(raw=raw) == (400, {'error': 'invalid_request'}), raw
+        for body in ({'action': 'nope'}, {'action': 'list', 'extra': 1}, {'action': 'status'},
+                     {'action': 'status', 'account_id': 'not-an-id'},
+                     {'action': 'work', 'connection_id': str(uuid.uuid4()), 'generation': 1, 'model': '', 'prompt': 'x'}):
+            self.expect(body, 400, 'invalid_request')
+        self.expect({'action': 'list', 'provider': 'nope'}, 400, 'unsupported_method')
+        bad = QA.canaries['bad']
+        base = {'action': 'store', 'provider': 'groq', 'access_method': 'groq_vault_api', 'label': 'Skúška',
+                'credential': bad, 'api_consent': True, 'request_id': str(uuid.uuid4())}
+        cases = [(dict(base, access_method='groq_api'), 'unsupported_method'),
+                 (dict(base, provider='claude'), 'unsupported_method'),
+                 (dict(base, provider='codex', access_method='openai_vault_api'), 'unsupported_method'),
+                 (dict(base, api_consent=False), 'consent_required'),
+                 ({k: v for k, v in base.items() if k != 'api_consent'}, 'consent_required'),
+                 (dict(base, label='kľúč ' + bad), 'label_invalid'), (dict(base, label=bad[:20]), 'label_invalid'),
+                 (dict(base, label='x' * 61), 'label_invalid'), (dict(base, label=' okraj'), 'label_invalid'),
+                 (dict(base, label=''), 'label_invalid'), (dict(base, credential='short'), 'invalid_request'),
+                 (dict(base, credential='with inner space'), 'invalid_request'), (dict(base, credential=7), 'invalid_request'),
+                 (dict(base, request_id='not-a-uuid'), 'invalid_request'), (dict(base, model='bad model'), 'invalid_request'),
+                 (dict(base, model='m-' + bad), 'invalid_request')]
+        for body, code in cases:
+            self.expect(body, 400, code)
+        missing = str(uuid.uuid4())
+        self.expect({'action': 'status', 'account_id': missing}, 404, 'not_found')
+        common = {'account_id': missing, 'expected_generation': 1}
+        self.expect(dict(common, action='verify', request_id=str(uuid.uuid4())), 404, 'not_found')
+        self.expect(dict(common, action='rotate', credential=QA.canaries['tmp'], api_consent=True,
+                         request_id=str(uuid.uuid4())), 404, 'not_found')
+        self.expect(dict(common, action='rotate', credential=QA.canaries['tmp'], request_id=str(uuid.uuid4())),
+                    400, 'consent_required')
+        self.expect(dict(common, action='remove', confirm=True, request_id=str(uuid.uuid4())), 404, 'not_found')
+        self.expect(dict(common, action='remove', request_id=str(uuid.uuid4())), 400, 'invalid_request')
+        self.expect(dict(common, action='verify', expected_generation=0, request_id=str(uuid.uuid4())),
+                    400, 'invalid_request')
+        assert self.expect({'action': 'result', 'request_id': str(uuid.uuid4())}, 200) == {'state': 'unknown'}
+        assert self.expect({'action': 'list'}, 200) == {'accounts': []}
+        assert self.sql('SELECT COUNT(*) FROM k9_account') == '0' and self.sql('SELECT COUNT(*) FROM k9_request') == '0'
+        denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-groq', None, self.root), 404)
+        print('PASS scenario 9 (route): shapes, invalid_request, unsupported_method, consent_required, label_invalid, '
+              'not_found, result unknown; nothing stored in OpenBao or MariaDB', flush=True)
+
+    def first_account(self):
+        """Scenarios 1 and 8: stored through the HTTP route, the value only in OpenBao, reference and version in the
+        database; a repeated request_id neither stores nor verifies again."""
+        a1 = QA.canaries['a1']
+        body, answer = self.store('claude', a1, 'Účet A', model='qa-model')
+        account = answer['account_id']
+        assert UUID.fullmatch(account) and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z', answer['key_saved_at'])
+        assert answer == {'account_id': account, 'provider': 'claude', 'access_method': 'anthropic_vault_api', 'label': 'Účet A',
+                          'state': 'key_saved', 'key_saved_at': answer['key_saved_at'], 'generation': 1}, answer
+        assert self.stored('claude', account) == (1, a1)
+        row = self.sql("SELECT state, generation, kv_version, secret_ref, model FROM k9_account WHERE account_id='%s'"
+                       % account).split('\t')
+        assert row == ['key_saved', '1', '1', 'bao:%s:%s' % (self.cluster, self.entry('claude', account).replace('/', ':')),
+                       'qa-model'], row
+        view = self.status(account)
+        connection = view['connection_id']
+        assert view['state'] == 'key_saved' and 'access_granted_at' in view and 'verified_at' not in view, view
+        assert self.sql("SELECT access_mode, access_method, reporter FROM readiness_connection WHERE connection_id='%s'"
+                        % connection).split('\t') == ['api', 'anthropic_vault_api', 'nexus-k9']
+        assert self.sql("SELECT COUNT(*) FROM readiness_selected WHERE connection_id='%s'" % connection) == '1'
+        assert self.sql("SELECT state, account_generation FROM k9_connection WHERE connection_id='%s'"
+                        % connection).split('\t') == ['active', '1']
+        assert self.api(body) == (200, answer)
+        assert self.api(dict(body, credential=QA.canaries['tmp'])) == (200, answer)
+        assert self.stored('claude', account) == (1, a1)
+        self.expect(dict(body, label='Iný názov'), 409, 'conflict')
+        assert self.expect({'action': 'result', 'request_id': body['request_id']}, 200) == answer
+        assert self.sql('SELECT COUNT(*) FROM k9_account') == '1' and self.provider.seen() == []
+        verify, final = self.verified(account, 1)
+        assert final == {'account_id': account, 'state': 'ready'}
+        assert self.last_key() == sha(a1) and self.provider.seen()[-1][1] == 'qa-model'
+        calls = len(self.provider.seen())
+        assert self.api(verify) == (200, final) and len(self.provider.seen()) == calls
+        view = self.status(account)
+        assert view['state'] == 'ready' and 'verified_at' in view
+        self.no_leases()
+        generation = self.generation(connection)
+        assert self.work(connection, generation, 'Úloha pre A') == {'text': 'ok:' + sha('Úloha pre A')[:16]}
+        assert self.last_key() == sha(a1)
+        self.no_leases()
+        print('PASS scenarios 1 and 8: HTTP store, value only in OpenBao (version 1), reference and version in the DB, '
+              'binding to a new readiness connection; repeated store and verify answered from the record', flush=True)
+        return account, connection, generation
+
+    def second_account(self, account_a, connection_a, generation_a):
+        """Scenario 2: two accounts of one provider, each with its own key; the older connection loses the slot."""
+        a1, b1 = QA.canaries['a1'], QA.canaries['b1']
+        _, answer = self.store('claude', b1, 'Účet B')
+        account_b = answer['account_id']
+        connection_b = self.status(account_b)['connection_id']
+        assert connection_b != connection_a
+        self.verified(account_b, 1)
+        assert self.last_key() == sha(b1)
+        generation_b = self.generation(connection_b)
+        assert self.work(connection_b, generation_b, 'Úloha pre B') == {'text': 'ok:' + sha('Úloha pre B')[:16]}
+        assert self.last_key() == sha(b1)
+        assert self.work(connection_a, generation_a, 'Úloha pre A') == {'error': 'conflict'}
+        self.verified(account_a, 1)
+        assert self.last_key() == sha(a1)
+        assert self.stored('claude', account_a) == (1, a1) and self.stored('claude', account_b) == (1, b1)
+        listing = self.expect({'action': 'list', 'provider': 'claude'}, 200)['accounts']
+        assert [entry['account_id'] for entry in listing] == [account_a, account_b]
+        assert self.expect({'action': 'list', 'provider': 'groq'}, 200) == {'accounts': []}
+        slow = {'action': 'verify', 'account_id': account_b, 'expected_generation': 1, 'model': 'slow-model',
+                'request_id': str(uuid.uuid4())}
+        assert self.expect(slow, 200) == {'account_id': account_b, 'state': 'verifying'}
+        assert self.expect({'action': 'result', 'request_id': slow['request_id']}, 200)['state'] == 'verifying'
+        self.expect({'action': 'rotate', 'account_id': account_b, 'credential': QA.canaries['b2'], 'api_consent': True,
+                     'expected_generation': 1, 'request_id': str(uuid.uuid4())}, 409, 'busy')
+        self.expect({'action': 'verify', 'account_id': account_b, 'expected_generation': 1,
+                     'request_id': str(uuid.uuid4())}, 409, 'busy')
+        assert self.status(account_b)['state'] == 'verifying'
+        wait_for(lambda: self.expect({'action': 'result', 'request_id': slow['request_id']}, 200)['state'] == 'ready',
+                 'slow verification', 60)
+        assert self.stored('claude', account_b) == (1, b1)
+        self.no_leases()
+        print('PASS scenario 2: two claude accounts side by side, each verified and working with its own key; the '
+              'superseded connection is refused; busy during a running verification', flush=True)
+        return account_b, connection_b, generation_b
+
+    def other_provider(self):
+        """Another provider without a personal slot: stored and verified, no connection; failure reasons."""
+        c1, bad = QA.canaries['c1'], QA.canaries['bad']
+        _, answer = self.store('groq', c1, 'Groq')
+        account_c = answer['account_id']
+        view = self.status(account_c)
+        assert 'connection_id' not in view and 'access_granted_at' not in view, view
+        _, final = self.verified(account_c, 1, want='failed', model='missing-model')
+        assert final == {'account_id': account_c, 'state': 'failed', 'reason': 'model_unavailable'}
+        assert self.status(account_c)['reason'] == 'model_unavailable'
+        self.verified(account_c, 1)
+        assert self.last_key() == sha(c1) and 'reason' not in self.status(account_c)
+        _, answer = self.store('groq', bad, 'Neplatný kľúč')
+        account_d = answer['account_id']
+        _, final = self.verified(account_d, 1, want='failed')
+        assert final == {'account_id': account_d, 'state': 'failed', 'reason': 'provider_rejected_key'}
+        assert self.last_key() == sha(bad)
+        self.no_leases()
+        print('PASS second provider: stored without a slot (no connection), model_unavailable, provider_rejected_key, '
+              'ready with its own key', flush=True)
+        return account_c, account_d
+
+    def rotation(self, account_a, account_b, connection_b, generation_b):
+        """Scenario 3: a new KV version and a new generation; the old generation and the replaced connection are
+        refused; new work goes with the new key; the replaced value is destroyed in OpenBao."""
+        a1, a2, b2 = QA.canaries['a1'], QA.canaries['a2'], QA.canaries['b2']
+        body = {'action': 'rotate', 'account_id': account_a, 'credential': a2, 'api_consent': True,
+                'expected_generation': 1, 'request_id': str(uuid.uuid4())}
+        answer = self.expect(dict(body), 200)
+        assert set(answer) == {'account_id', 'state', 'key_saved_at', 'generation'} and answer['generation'] == 2 \
+            and answer['state'] == 'key_saved', answer
+        assert self.api(dict(body)) == (200, answer)
+        assert self.api(dict(body, credential=QA.canaries['tmp'])) == (200, answer)
+        assert self.stored('claude', account_a) == (2, a2)
+        assert self.versions('claude', account_a) == {1: True, 2: False}
+        view = self.status(account_a)
+        assert view['generation'] == 2 and view['state'] == 'key_saved' and 'connection_id' not in view, view
+        self.expect(dict(body, request_id=str(uuid.uuid4())), 409, 'conflict')
+        self.expect({'action': 'verify', 'account_id': account_a, 'expected_generation': 1,
+                     'request_id': str(uuid.uuid4())}, 409, 'conflict')
+        self.verified(account_a, 2)
+        assert self.last_key() == sha(a2)
+        # The account that holds the personal slot: its connection is superseded and a new one is bound.
+        answer = self.expect({'action': 'rotate', 'account_id': account_b, 'credential': b2, 'api_consent': True,
+                              'expected_generation': 1, 'request_id': str(uuid.uuid4())}, 200)
+        assert answer['generation'] == 2, answer
+        view = self.status(account_b)
+        connection = view.get('connection_id')
+        assert connection and connection != connection_b and 'access_granted_at' in view, view
+        assert self.sql("SELECT state FROM k9_connection WHERE connection_id='%s'" % connection_b) == 'superseded'
+        assert self.sql("SELECT account_generation FROM k9_connection WHERE connection_id='%s'" % connection) == '2'
+        generation = self.generation(connection)
+        assert self.work(connection_b, generation_b, 'Stará generácia') == {'error': 'not_found'}
+        assert self.work(connection, generation, 'Pred overením') == {'error': 'conflict'}
+        self.verified(account_b, 2)
+        assert self.last_key() == sha(b2)
+        prompt = 'Nová práca B'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(b2) and self.stored('claude', account_b) == (2, b2)
+        assert self.versions('claude', account_b) == {1: True, 2: False}
+        # Both accounts verify at the same time, each with its own key.
+        before = len(self.provider.seen())
+        states = []
+        threads = [threading.Thread(target=lambda one=one: states.append(self.verified(one, 2)[1]['state']))
+                   for one in (account_a, account_b)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(150)
+        assert states == ['ready', 'ready'], states
+        assert sorted(call[0] for call in self.provider.seen()[before:]) == sorted([sha(a2), sha(b2)])
+        assert sha(a1) not in [call[0] for call in self.provider.seen()[before:]]
+        self.no_leases()
+        print('PASS scenario 3: rotation writes version 2 with CAS and destroys version 1, generation 2; the stale '
+              'generation and the superseded connection are refused; new work and parallel verifications use the '
+              'new keys; a repeated request_id does not rotate again', flush=True)
+        return connection, generation
+
+    def refusals(self, account_a, connection, generation):
+        """Scenario 6: a foreign or forged connection and invalid, old or unassigned generations are refused."""
+        other = self.codex_connection
+        other_generation = self.generation(other)
+        assert self.work(other, other_generation, 'Cudzie spojenie') == {'error': 'not_found'}
+        assert self.work(str(uuid.uuid4()), 1, 'Neznáme spojenie') == {'error': 'not_found'}
+        for wrong in sorted({generation + 1, generation + 1000, 2 ** 31 - 1, max(1, generation - 1)} - {generation}):
+            assert self.work(connection, wrong, 'Nepridelená generácia') == {'error': 'conflict'}, wrong
+        for wrong in (0, -1, '1', 1.5, True, None):
+            assert self.work(connection, wrong, 'Neplatná generácia') == {'error': 'invalid_request'}, wrong
+        for target, model, prompt in (('not-a-uuid', '', 'x'), (connection, 'bad model', 'x'), (connection, '', '')):
+            assert self.work(target, generation, prompt, model) == {'error': 'invalid_request'}
+        # A forged binding of a K9 account to the owner's Codex subscription connection is never admitted.
+        account_generation = self.sql("SELECT generation FROM k9_account WHERE account_id='%s'" % account_a)
+        self.sql("INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at) "
+                 "VALUES ('%s','%s',%s,'active',UTC_TIMESTAMP(3))" % (other, account_a, account_generation))
+        assert self.work(other, other_generation, 'Podvrhnutá väzba') == {'error': 'conflict'}
+        self.sql("UPDATE k9_connection SET state='removed',ended_at=UTC_TIMESTAMP(3) WHERE connection_id='%s'" % other)
+        assert self.work(other, other_generation, 'Podvrhnutá väzba') == {'error': 'not_found'}
+        self.no_leases()
+        print('PASS scenario 6 (connections): foreign and unknown connections not_found, unassigned and old '
+              'generations conflict, invalid generations and inputs invalid_request, a forged binding to another '
+              'provider\'s connection conflict', flush=True)
+
+    def impostor_check(self, account_b, connection, generation):
+        """Scenario 6 (wrong worker UID): a process under nxv-groq holds the Claude worker socket. The broker's
+        requests reach it, its lease attempts are refused, it gets no key and its claimed success is not trusted."""
+        spool = QA.root / 'impostor'
+        spool.mkdir(mode=0o700)
+        os.chown(spool, pwd.getpwnam('nxv-groq').pw_uid, pwd.getpwnam('nxv-groq').pw_gid)
+        record = spool / 'record.jsonl'
+        calls = len(self.provider.seen())
+        self.services['worker-claude'].stop()
+        self.services['impostor'] = Service('impostor', [PYTHON, '-IB', QA.qa, '--impostor', QA.tree, record],
+                                            'nxv-groq', groups=['nexus-k9-workers'],
+                                            sockets=[('worker', self.sockets['worker-claude'])]).start()
+        try:
+            assert self.work(connection, generation, 'Pre podvodníka') == {'error': 'unavailable'}
+            _, final = self.verified(account_b, 2, want='failed')
+            assert final == {'account_id': account_b, 'state': 'failed', 'reason': 'provider_unreachable'}, final
+        finally:
+            self.services.pop('impostor').stop()
+            self.services['worker-claude'].start()
+        refused = json.dumps({'error': 'not_found'})
+        lines = [json.loads(line) for line in record.read_text(encoding='utf-8').splitlines()]
+        assert lines == [{'action': 'work', 'lease': refused}, {'action': 'probe', 'lease': refused}], lines
+        assert len(self.provider.seen()) == calls
+        self.verified(account_b, 2)
+        prompt = 'Po podvodníkovi'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(QA.canaries['b2'])
+        self.no_leases()
+        print('PASS scenario 6 (worker UID): a wrong UID on the worker socket gets every lease refused (not_found), '
+              'no key and no provider call; its claimed success leaves work unavailable and the account failed', flush=True)
+
+    def callers(self, account_a):
+        """Scenario 6 (callers): only the console reaches the broker, only workers its readers socket, only the
+        broker the lease helper and the workers; a lease file is readable only by its worker; OpenBao is reachable
+        only by the broker and the workers."""
+        users = ('nexus-console', 'nexus-k9', 'nxv-claude', 'nxv-groq', 'nobody')
+        allowed = {RUN / 'console.sock': {'nexus-console'},
+                   RUN / 'readers.sock': {'nexus-k9', 'nxv-claude', 'nxv-groq'},
+                   RUN / 'lease-files.sock': {'nexus-k9'},
+                   RUN / 'worker-claude.sock': {'nexus-k9'},
+                   RUN / 'worker-groq.sock': {'nexus-k9'},
+                   VAULT_RUN / 'bao.sock': {'nexus-k9', 'nxv-claude', 'nxv-groq'}}
+        for path, who in allowed.items():
+            for user in users:
+                assert self.can_connect(user, path) == (user in who), (str(path), user)
+        # Each service checks its peer UID itself, even for a caller that can open the socket.
+        lease = {'action': 'lease', 'ticket': str(uuid.uuid4())}
+        assert self.rpc_as('root', RUN / 'console.sock', {'action': 'list'}) == {'refused': 'unavailable'}
+        assert self.rpc_as('nexus-k9', RUN / 'readers.sock', lease) == {'refused': 'unavailable'}
+        assert self.rpc_as('nxv-groq', RUN / 'readers.sock', lease) == {'error': 'not_found'}
+        assert self.rpc_as('root', RUN / 'worker-claude.sock', {'action': 'stop', 'account_id': account_a}) \
+            == {'refused': 'unavailable'}
+        ref = self.sql("SELECT secret_ref FROM k9_account WHERE account_id='%s'" % account_a)
+        files = RUN / 'lease-files.sock'
+        assert self.rpc_as('root', files, {'action': 'delete', 'ref': ref}) == {'refused': 'unavailable'}
+        placeholder = 'qa-lease-placeholder-' + secrets.token_hex(4)
+        assert self.rpc_as('nexus-k9', files, {'action': 'put', 'ref': ref, 'token': placeholder}) == {'written': True}
+        path = LEASES / sha(ref)
+        meta, folder = path.lstat(), LEASES.lstat()
+        assert meta.st_uid == pwd.getpwnam('nxv-claude').pw_uid and stat.S_IMODE(meta.st_mode) == 0o600
+        assert folder.st_uid == 0 and stat.S_IMODE(folder.st_mode) == 0o711
+        assert self.readable('nxv-claude', path)
+        for user in ('nxv-groq', 'nexus-console', 'nexus-k9', 'nobody'):
+            assert not self.readable(user, path), user
+        forged = ref.replace(':nxv-claude:', ':nxv-groq:', 1)
+        assert self.rpc_as('nexus-k9', files, {'action': 'put', 'ref': forged, 'token': placeholder}) \
+            == {'error': 'unavailable'}
+        assert self.rpc_as('nexus-k9', files, {'action': 'delete', 'ref': ref}) == {'deleted': True}
+        assert not path.exists()
+        self.no_leases()
+        print('PASS scenario 6 (callers): socket permissions and peer UID checks admit only the console, the '
+              'workers, the broker and root\'s helper; a lease file is 0600 for its own worker in a root 0711 '
+              'directory; a forged worker in a reference is refused', flush=True)
+
+    def restarts(self, account_b, connection, generation):
+        """Scenario 5: restarts of the broker, the console, the workers and the lease helper need no new key; a
+        verification cut by a broker restart ends failed (never silently ready); a lease file left by the earlier
+        broker process is deleted before new leases are issued."""
+        ref = self.sql("SELECT secret_ref FROM k9_account WHERE account_id='%s'" % account_b)
+        stale = {'action': 'put', 'ref': ref, 'token': 'qa-stale-lease-' + secrets.token_hex(4)}
+        assert self.rpc_as('nexus-k9', RUN / 'lease-files.sock', stale) == {'written': True}
+        slow = {'action': 'verify', 'account_id': account_b, 'expected_generation': 2, 'model': 'slow-model',
+                'request_id': str(uuid.uuid4())}
+        assert self.expect(slow, 200)['state'] == 'verifying'
+        time.sleep(0.5)
+        self.broker(self.credential)
+        assert self.expect({'action': 'result', 'request_id': slow['request_id']}, 200) == \
+            {'account_id': account_b, 'state': 'failed', 'reason': 'provider_unreachable'}
+        assert not (LEASES / sha(ref)).exists()
+        self.verified(account_b, 2)
+        for name in ('console', 'worker-claude', 'worker-groq', 'files'):
+            self.services[name].restart()
+        wait_for(lambda: socket.create_connection(('127.0.0.1', CONSOLE_PORT), 1).close() is None, 'console fixture')
+        prompt = 'Po reštarte služieb'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(QA.canaries['b2'])
+        self.verified(account_b, 2)
+        self.no_leases()
+        print('PASS scenario 5 (restarts): broker, console, workers and lease helper restarted without a new key; '
+              'an interrupted verification ended failed/provider_unreachable; a stale lease file was deleted', flush=True)
+
+    def sealed(self, account_b, connection, generation, account_c):
+        """Scenarios 5 and 10: a sealed vault answers vault_locked (store, verify, rotate, remove, status, list,
+        work and a lease asked for while sealed) without a leak; after unsealing everything works with no new key."""
+        locked = 'vault_locked'
+        self.services['worker-claude'].stop()
+        rid = str(uuid.uuid4())
+        assert self.expect({'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
+                            'request_id': rid}, 200)['state'] == 'verifying'
+        self.vault.call('PUT', 'sys/seal', None, self.root)
+        self.services['worker-claude'].start()
+        wait_for(lambda: self.expect({'action': 'result', 'request_id': rid}, 200)['state'] == 'failed',
+                 'lease while sealed', 60)
+        assert self.expect({'action': 'result', 'request_id': rid}, 200) == \
+            {'account_id': account_b, 'state': 'failed', 'reason': locked}
+        tmp = QA.canaries['tmp']
+        self.expect({'action': 'store', 'provider': 'claude', 'access_method': OVERLAY['claude'][0], 'label': 'Zapečatené',
+                     'credential': tmp, 'api_consent': True, 'request_id': str(uuid.uuid4())}, 423, locked)
+        self.expect({'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
+                     'request_id': str(uuid.uuid4())}, 423, locked)
+        self.expect({'action': 'rotate', 'account_id': account_b, 'credential': tmp, 'api_consent': True,
+                     'expected_generation': 2, 'request_id': str(uuid.uuid4())}, 423, locked)
+        self.expect({'action': 'remove', 'account_id': account_c, 'expected_generation': 1, 'confirm': True,
+                     'request_id': str(uuid.uuid4())}, 423, locked)
+        view = self.status(account_b)
+        assert view['state'] == locked and 'reason' not in view, view
+        assert {entry['state'] for entry in self.expect({'action': 'list'}, 200)['accounts']} == {locked}
+        assert self.work(connection, generation, 'Zapečatený trezor') == {'error': locked}
+        assert self.sql("SELECT COUNT(*) FROM k9_account WHERE label='Zapečatené'") == '0'
+        self.bao.unseal(self.key)
+        view = self.status(account_b)
+        assert view['state'] == 'failed' and view['reason'] == locked, view
+        self.verified(account_b, 2)
+        prompt = 'Po odomknutí'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(QA.canaries['b2'])
+        self.no_leases()
+        print('PASS scenarios 5 and 10 (sealed): store, verify, rotate, remove 423 vault_locked, status and list '
+              'show vault_locked, work and a lease while sealed refused with vault_locked; after unsealing verify '
+              'and work succeed with the stored key', flush=True)
+
+    def vault_restart(self, account_b, connection, generation):
+        """An OpenBao restart recreates its socket without the ACL: the broker answers vault_unavailable until its
+        unit restarts with the vault (PartOf=redimo-nexus-vault.service, ExecStartPre grant-socket)."""
+        self.bao.stop()
+        self.bao.start()
+        assert self.status(account_b)['state'] == 'vault_unavailable'
+        self.bao.unseal(self.key)
+        assert not self.can_connect('nexus-k9', VAULT_RUN / 'bao.sock')
+        self.expect({'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
+                     'request_id': str(uuid.uuid4())}, 424, 'vault_unavailable')
+        self.broker(self.credential)
+        assert self.can_connect('nexus-k9', VAULT_RUN / 'bao.sock')
+        assert self.can_connect('nxv-claude', VAULT_RUN / 'bao.sock')
+        self.verified(account_b, 2)
+        prompt = 'Po reštarte OpenBao'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        print('PASS OpenBao restart: vault_unavailable until the broker unit restarts with the vault (grant-socket); '
+              'then verify and work with the stored key', flush=True)
+
+    def full_restart(self, account_b, connection, generation):
+        """Scenario 10 (reboot): every service and OpenBao stop, /run is empty, OpenBao starts sealed, the credential
+        is delivered anew into a new CREDENTIALS_DIRECTORY; after unsealing no key is entered again."""
+        for name in list(self.services):
+            self.services.pop(name).stop()
+        self.bao.stop()
+        for sock in self.sockets.values():
+            sock.close()
+        self.sockets.clear()
+        for path in (RUN, LEASES):
+            shutil.rmtree(path, ignore_errors=True)
+        runtime_dirs()
+        self.bao.start()
+        self.credential = self.deliver(self.doc)
+        self.services_up()
+        assert self.status(account_b)['state'] == 'vault_locked'
+        assert self.work(connection, generation, 'Po štarte zapečatené') == {'error': 'vault_locked'}
+        self.bao.unseal(self.key)
+        self.verified(account_b, 2)
+        prompt = 'Po reštarte celého stroja'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(QA.canaries['b2'])
+        self.no_leases()
+        print('PASS scenario 10 (reboot): fresh /run, sealed start answers vault_locked, newly delivered credential, '
+              'after unsealing verify and work succeed without a new key', flush=True)
+
+    def credentials(self, account_b):
+        """Scenario 10: without a valid credential the broker refuses to start (exit 78, message without a value);
+        a wrong token or a credential of another installation gives vault_unavailable; a new delivery works."""
+        log = QA.logs / 'broker.log'
+        start = log.stat().st_size
+        empty = QA.root / 'credentials-empty'
+        empty.mkdir(mode=0o500)
+        os.chown(empty, pwd.getpwnam('nexus-k9').pw_uid, pwd.getpwnam('nexus-k9').pw_gid)
+        invalid = self.deliver({'token': 'not a token!', 'cluster_id': self.cluster})
+        for directory in (None, empty, invalid):
+            assert self.broker(directory, wait=False).exited() == 78
+        text = log.read_bytes()[start:].decode('utf-8', 'replace')
+        assert text.count('credential k9-broker-token is missing or invalid') == 3, text[-400:]
+
+        def verify():
+            return {'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
+                    'request_id': str(uuid.uuid4())}
+        self.broker(self.deliver({'token': 's.' + secrets.token_urlsafe(18), 'cluster_id': self.cluster}))
+        self.expect(verify(), 424, 'vault_unavailable')
+        self.broker(self.deliver({'token': self.doc['token'], 'cluster_id': str(uuid.uuid4())}))
+        assert self.status(account_b)['state'] == 'vault_unavailable'
+        self.expect(verify(), 424, 'vault_unavailable')
+        self.credential = self.deliver(self.doc)
+        self.broker(self.credential)
+        self.verified(account_b, 2)
+        print('PASS scenario 10 (credential): missing, empty and invalid credential exit 78 with a message without a '
+              'value; an unknown token and another installation give 424 vault_unavailable; a new delivery works',
+              flush=True)
+
+    def tokens(self, account_a, account_b, account_c):
+        """Codex conditions on the real OpenBao with the broker credential itself: (d) one reader role per method;
+        (a) a reader reads its one leaf once and nothing else; no alias, policy or parameter reaches another
+        account, method, mount or the token API; (b) the broker revokes and administers nothing, provisioning
+        revokes only earlier K9 broker tokens and their readers; (c) the 168 h period, renewal, expiry."""
+        call, broker = self.vault.call, self.doc['token']
+        claude, groq = OVERLAY['claude'][0], OVERLAY['groq'][0]
+        leaf_a, leaf_b, leaf_c = ['nexus/data/' + self.entry(provider, account) for provider, account in
+                                  (('claude', account_a), ('claude', account_b), ('groq', account_c))]
+        prefix = self.entry('claude', account_a).rsplit('/', 1)[0]
+
+        def mint(method, alias, **extra):
+            body = {'entity_alias': alias}
+            body.update(extra)
+            auth = call('POST', 'auth/token/create/k9-reader-' + method, body, broker)['auth']
+            QA.tokens.append(auth['client_token'])
+            return auth
+
+        def lookup(accessor):
+            return call('POST', 'auth/token/lookup-accessor', {'accessor': accessor}, self.root)['data']
+
+        for method in (claude, groq):
+            role = call('GET', 'auth/token/roles/k9-reader-' + method, None, self.root)['data']
+            assert role['allowed_policies'] == ['k9-reader-' + method] and role['token_num_uses'] == 1 \
+                and role['renewable'] is False and role['orphan'] is False and role['token_explicit_max_ttl'] == 900 \
+                and role['allowed_entity_aliases'] == ['*-*-*-*-*'], role
+        for method, other in ((groq, claude), (claude, groq)):
+            for policies in (['k9-reader-' + method], 'k9-reader-' + method, ['k9-reader-' + other],
+                             ['k9-reader-' + method, 'k9-reader-' + other], ['k9-broker'], ['root'], ['default']):
+                denied(lambda: mint(method, account_a, policies=policies), 400, 403)
+            for extra in ({'ttl': '24h'}, {'num_uses': 0}, {'period': '1h'}, {'renewable': True}, {'no_parent': True},
+                          {'explicit_max_ttl': '0'}, {'meta': {'k9': 'k9-broker'}}, {'display_name': 'x'}):
+                denied(lambda: mint(method, account_a, **extra), 400, 403)
+        denied(lambda: call('POST', 'auth/token/create/k9-reader-nope', {'entity_alias': account_a}, broker), 400, 403)
+        auth = mint(claude, account_a)
+        assert auth['renewable'] is False and 0 < auth['lease_duration'] <= 900 \
+            and auth.get('token_policies', auth.get('policies')) == ['k9-reader-' + claude], auth
+        reader = auth['client_token']
+        assert call('GET', leaf_a, None, reader)['data']['data']['value'] == QA.canaries['a2']
+        denied(lambda: call('GET', leaf_a, None, reader), 403)
+        attempts = [('GET', leaf_b, None), ('GET', leaf_c, None),
+                    ('GET', 'nexus/metadata/' + self.entry('claude', account_a), None), ('LIST', 'nexus/metadata/' + prefix, None),
+                    ('POST', leaf_a, {'data': {'value': 'x'}, 'options': {'cas': 2}}), ('POST', 'auth/token/create', {}),
+                    ('POST', 'auth/token/renew-self', {}), ('GET', 'auth/token/lookup-self', None),
+                    ('GET', 'sys/mounts', None), ('LIST', 'identity/entity/id', None)]
+        for method, route, payload in attempts:
+            token = mint(claude, account_a)['client_token']
+            denied(lambda: call(method, route, payload, token), 403)
+        token = mint(claude, account_c)['client_token']
+        denied(lambda: call('GET', leaf_c, None, token), 403)
+        token = mint(claude, account_c)['client_token']
+        denied(lambda: call('GET', 'nexus/data/' + self.entry('claude', account_c), None, token), 404)
+        tricky = ['x-x-x-x-*', '*-*-*-*-*', '+-+-+-+-+', 'x-x-x-x-x/+', account_a + '/x',
+                  'x-x-x-x-x" } path "*" { capabilities = ["read", "list"] } path "x', '{{identity.entity.id}}-x-x-x-x',
+                  '*', 'nxv-claude', '..', 'a-b-c', '']
+        minted = 0
+        for alias in tricky:
+            for route in (leaf_a, leaf_b, leaf_c, 'sys/mounts', 'nexus/config'):
+                try:
+                    token = mint(claude, alias)['client_token']
+                except self.vault.VaultError as exc:
+                    assert exc.status in (400, 403), (alias, exc.status)
+                    break
+                minted += 1
+                # 400: OpenBao refuses to build the ACL of an alias with a glob character ("forbidden value").
+                denied(lambda: call('GET', route, None, token), 400, 403, 404)
+        # OpenBao compares identity names case-insensitively: the upper-case UUID is the same account A and its
+        # alias. Such a reader reads leaf A (its own account) and nothing else.
+        for route in (leaf_a, leaf_b, leaf_c, 'sys/mounts', 'nexus/config'):
+            token = mint(claude, account_a.upper())['client_token']
+            if route == leaf_a:
+                assert call('GET', route, None, token)['data']['data']['value'] == QA.canaries['a2']
+            else:
+                denied(lambda: call('GET', route, None, token), 403, 404)
+        try:
+            token = mint(claude, account_a[:24] + '*')['client_token']
+            call('GET', leaf_a, None, token)
+            within = 'readable (same method only; residual risk of a compromised broker, documented)'
+        except self.vault.VaultError as exc:
+            within = 'refused (%s)' % exc.status
+        print('INFO a reader for the alias <account prefix>* of the same method: ' + within, flush=True)
+        self.revocation(call, broker, mint, lookup, leaf_a, prefix, account_a)
+        print('PASS Codex conditions (a) and (d): one reader role per method with only its own policy; a reader reads '
+              'its one leaf once; no other account, method, mount or token API; no policy or parameter widens it; '
+              '%d tricky aliases minted and none read anything' % minted, flush=True)
+
+    def revocation(self, call, broker, mint, lookup, leaf_a, prefix, account_a):
+        """Codex conditions (b) and (c)."""
+        unrelated = call('POST', 'auth/token/create-orphan', {'policies': ['default'], 'ttl': '1h',
+                                                              'meta': {'k9': 'other'}}, self.root)['auth']
+        QA.tokens.append(unrelated['client_token'])
+        forbidden = [('POST', 'auth/token/revoke-accessor', {'accessor': unrelated['accessor']}),
+                     ('POST', 'auth/token/revoke', {'token': unrelated['client_token']}),
+                     ('POST', 'auth/token/revoke-orphan', {'token': unrelated['client_token']}),
+                     ('PUT', 'sys/leases/revoke-prefix/auth/token', {}), ('PUT', 'sys/leases/revoke-force/auth/token', {}),
+                     ('POST', 'auth/token/lookup-accessor', {'accessor': unrelated['accessor']}),
+                     ('PUT', 'sys/policies/acl/k9-broker', {'policy': 'path "*" { capabilities = ["sudo"] }'}),
+                     ('POST', 'auth/token/roles/k9-reader-' + OVERLAY['claude'][0], {'allowed_policies': ['root']}),
+                     ('POST', 'auth/token/create', {'policies': ['k9-broker']}), ('POST', 'auth/token/create-orphan', {}),
+                     ('GET', leaf_a, None), ('LIST', 'nexus/metadata/' + prefix, None), ('GET', 'sys/audit', None),
+                     ('PUT', 'sys/seal', None), ('LIST', 'identity/entity/id', None),
+                     ('POST', 'nexus/config', {'max_versions': 100})]
+        for method, route, payload in forbidden:
+            denied(lambda: call(method, route, payload, broker), 403)
+        assert call('GET', 'nexus/metadata/' + self.entry('claude', account_a), None, broker)['data']['current_version'] == 2
+        assert call('GET', 'auth/token/lookup-self', None, unrelated['client_token'])['data']['accessor'] == unrelated['accessor']
+        child = mint(OVERLAY['claude'][0], account_a)['client_token']
+        old = self.doc
+        self.provision()
+        denied(lambda: call('GET', 'auth/token/lookup-self', None, old['token']), 403)
+        denied(lambda: call('GET', leaf_a, None, child), 403)
+        assert call('GET', 'auth/token/lookup-self', None, unrelated['client_token'])['data']['accessor'] == unrelated['accessor']
+        self.broker(self.credential)
+        print('PASS Codex condition (b): the broker revokes, looks up and administers nothing; provisioning revoked '
+              'only the earlier broker token and its unused reader child; an unrelated token survived', flush=True)
+        info = lookup(self.doc['accessor'])
+        assert info['period'] == 604800 and info['renewable'] is True and info['orphan'] is True \
+            and info['policies'] == ['k9-broker'] and info['meta'] == {'k9': 'k9-broker'} \
+            and 604000 < info['ttl'] <= 604800, info
+        self.verified(account_a, 2)
+        assert lookup(self.doc['accessor']).get('last_renewal_time'), 'the broker did not renew its token'
+        self.provision('--period', '6s')
+        self.broker(self.credential)
+        time.sleep(15)
+        self.verified(account_a, 2)
+        info = lookup(self.doc['accessor'])
+        assert info['period'] == 6 and 0 < info['ttl'] <= 6, info
+        accessor = self.doc['accessor']
+        self.services['broker'].stop()
+
+        def expired():
+            try:
+                lookup(accessor)
+                return False
+            except self.vault.VaultError:
+                return True
+        time.sleep(6.5)
+        wait_for(expired, 'expiry of the short-period broker token', 30)
+        self.broker(self.credential)
+        self.expect({'action': 'verify', 'account_id': account_a, 'expected_generation': 2,
+                     'request_id': str(uuid.uuid4())}, 424, 'vault_unavailable')
+        self.provision()
+        self.broker(self.credential)
+        self.verified(account_a, 2)
+        print('PASS Codex condition (c): periodic orphan broker token with period 604800 s renewed by the broker; '
+              'with a 6 s period it stayed valid for 15 s through renewals (every 2 s) and expired after the broker '
+              'stopped, then 424 vault_unavailable until a new provisioning', flush=True)
+
+    def sweep_check(self):
+        """A removal stopped after its database step and a store abandoned for over an hour are finished by the
+        broker on restart (recover and sweep): the values are destroyed, nothing stays half done."""
+        e1, f1 = QA.canaries['e1'], QA.canaries['f1']
+        _, answer = self.store('groq', e1, 'Prerušené odobratie')
+        account_e = answer['account_id']
+        rid = str(uuid.uuid4())
+        self.sql("UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),state_changed_at=UTC_TIMESTAMP(3) "
+                 "WHERE account_id='%s'; INSERT INTO k9_request(request_id,action,fingerprint,account_id,phase,"
+                 "created_at) VALUES ('%s','remove','%s','%s','pending',UTC_TIMESTAMP(3))"
+                 % (account_e, rid, '0' * 64, account_e))
+        account_f = str(uuid.uuid4())
+        ref_f = 'bao:%s:%s' % (self.cluster, self.entry('groq', account_f).replace('/', ':'))
+        self.vault.call('POST', 'nexus/data/' + self.entry('groq', account_f),
+                        {'data': {'value': f1}, 'options': {'cas': 0}}, self.root)
+        self.sql("INSERT INTO k9_account(account_id,provider,access_method,worker,secret_ref,label,model,state,"
+                 "generation,kv_version,created_at,state_changed_at) VALUES ('%s','groq','%s','nxv-groq','%s',"
+                 "'Opustené uloženie',NULL,'storing',1,0,UTC_TIMESTAMP(3) - INTERVAL 2 HOUR,"
+                 "UTC_TIMESTAMP(3) - INTERVAL 2 HOUR)" % (account_f, OVERLAY['groq'][0], ref_f))
+        assert self.stored('groq', account_e) == (1, e1) and self.stored('groq', account_f) == (1, f1)
+        self.broker(self.credential)
+        assert self.stored('groq', account_e) == (0, None) and self.stored('groq', account_f) == (0, None)
+        assert self.expect({'action': 'result', 'request_id': rid}, 200) == {'account_id': account_e, 'state': 'removed'}
+        assert self.sql("SELECT state FROM k9_account WHERE account_id='%s'" % account_f) == 'removed'
+        self.expect({'action': 'status', 'account_id': account_e}, 404, 'not_found')
+        self.expect({'action': 'status', 'account_id': account_f}, 404, 'not_found')
+        print('PASS sweep: an interrupted removal and an abandoned store were finished on broker start, both values '
+              'destroyed in OpenBao', flush=True)
+
+    def removal(self, account_b, connection, generation):
+        """Scenario 4: the binding ends, the value is destroyed in every version, a reader issued before the removal
+        reads nothing, the running worker process is stopped and every further use is refused."""
+        call, method = self.vault.call, OVERLAY['claude'][0]
+        reader = call('POST', 'auth/token/create/k9-reader-' + method, {'entity_alias': account_b},
+                      self.doc['token'])['auth']
+        QA.tokens.append(reader['client_token'])
+        slow = len([c for c in self.provider.seen() if c[1] == 'slow-model'])
+        outcome = {}
+
+        def slow_work():
+            outcome['answer'] = self.work(connection, generation, 'Dlhá práca', 'slow-model')
+            outcome['end'] = time.monotonic()
+        thread = threading.Thread(target=slow_work)
+        thread.start()
+        wait_for(lambda: len([c for c in self.provider.seen() if c[1] == 'slow-model']) > slow, 'slow work started', 30)
+        body = {'action': 'remove', 'account_id': account_b, 'expected_generation': 2, 'confirm': True,
+                'request_id': str(uuid.uuid4())}
+        assert self.expect(dict(body), 200) == {'account_id': account_b, 'state': 'removed'}
+        removed = time.monotonic()
+        thread.join(60)
+        assert 'error' in outcome['answer'] and outcome['end'] - removed < 2.0, (outcome, removed)
+        assert self.api(dict(body)) == (200, {'account_id': account_b, 'state': 'removed'})
+        self.expect(dict(body, request_id=str(uuid.uuid4())), 404, 'not_found')
+        assert self.stored('claude', account_b) == (0, None)
+        denied(lambda: call('GET', 'nexus/data/' + self.entry('claude', account_b), None, reader['client_token']), 403, 404)
+        assert self.sql("SELECT state, removed_at IS NOT NULL FROM k9_account WHERE account_id='%s'"
+                        % account_b).split('\t') == ['removed', '1']
+        # ENUM columns sort by their index, so compare the set of states.
+        assert set(self.sql("SELECT GROUP_CONCAT(DISTINCT state) FROM k9_connection WHERE account_id='%s'"
+                            % account_b).split(',')) == {'removed', 'superseded'}
+        assert self.sql("SELECT COUNT(*) FROM readiness_selected WHERE connection_id='%s'" % connection) == '0'
+        for request in ({'action': 'status', 'account_id': account_b},
+                        {'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
+                         'request_id': str(uuid.uuid4())},
+                        {'action': 'rotate', 'account_id': account_b, 'credential': QA.canaries['tmp'], 'api_consent': True,
+                         'expected_generation': 2, 'request_id': str(uuid.uuid4())}):
+            self.expect(request, 404, 'not_found')
+        assert account_b not in [entry['account_id'] for entry in self.expect({'action': 'list'}, 200)['accounts']]
+        assert self.work(connection, generation, 'Po odobratí') == {'error': 'not_found'}
+        self.no_leases()
+        print('PASS scenario 4: removal ended the binding and the slot selection, destroyed every version and the '
+              'metadata in OpenBao, a reader minted before reads nothing, the running adapter was stopped (work '
+              'answered %.2f s after the removal: %s), further status, verify, rotate, remove and work are refused'
+              % (outcome['end'] - removed, outcome['answer']['error']), flush=True)
+
+    def final(self, accounts):
+        for account, provider in accounts:
+            view = self.status(account)
+            assert self.expect({'action': 'remove', 'account_id': account, 'expected_generation': view['generation'],
+                                'confirm': True, 'request_id': str(uuid.uuid4())}, 200)['state'] == 'removed'
+            assert self.stored(provider, account) == (0, None)
+        assert self.expect({'action': 'list'}, 200) == {'accounts': []}
+        for provider, (method, _) in OVERLAY.items():
+            denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-%s/%s/%s' % (provider, provider, method),
+                                           None, self.root), 404)
+        assert self.sql("SELECT COUNT(*) FROM k9_connection WHERE state='active'") == '0'
+        assert self.sql("SELECT COUNT(*) FROM k9_account WHERE state<>'removed'") == '0'
+        assert self.sql("SELECT COUNT(*) FROM k9_request WHERE phase<>'done'") == '0'
+        self.no_leases()
+        print('PASS cleanup: every account removed through the route, no K9 leaf left in OpenBao, no active binding, '
+              'no unfinished request, no lease or request file', flush=True)
+
+    def leaks(self):
+        """Scenario 7: no canary key outside OpenBao's encrypted storage and no OpenBao token in logs, answers,
+        the database or the audit; nothing in any process argv during the whole run."""
+        needles = [value.encode() for value in QA.canaries.values()]
+        tokens = [value.encode() for value in QA.tokens]
+        self.sampler.halt.set()
+        self.sampler.join(10)
+        assert self.sampler.rounds > 100 and not self.sampler.hits, (self.sampler.rounds, self.sampler.hits[:5])
+        for answer in QA.answers:
+            assert not any(item in answer for item in needles + tokens), 'secret in an answer or helper output'
+        # --force: SHOW CREATE of the base view owner_console_organization fails with an illegal mix of
+        # collations in its UNION (a finding for the schema owner, not K9); every table's data is dumped.
+        dump = subprocess.run(['/usr/bin/mariadb-dump', '--no-defaults', '--socket=' + self.sock, '--user=root',
+                               '--all-databases', '--routines', '--triggers', '--events', '--hex-blob', '--force'],
+                              capture_output=True, timeout=600)
+        errors = [line for line in dump.stderr.decode('utf-8', 'replace').splitlines() if line.strip()]
+        known = [line for line in errors if 'Illegal mix of collations' in line]
+        assert errors == known and (dump.returncode == 0 or known) and len(dump.stdout) > 100000, errors[:5]
+        assert b'INSERT INTO `k9_account`' in dump.stdout and b'INSERT INTO `k9_connection`' in dump.stdout
+        assert not any(item in dump.stdout for item in needles + tokens)
+        audit = (VAULT_DATA / 'requests.audit').read_bytes()
+        assert audit.count(b'hmac-sha256:') > 100 and not any(item in audit for item in needles + tokens)
+        for log in QA.logs.iterdir():
+            data = log.read_bytes()
+            assert not any(item in data for item in needles + tokens), log.name
+        hits, files, size = scan_files(needles)
+        assert not hits, hits[:10]
+        print('PASS scenario 7: process argv sampled %d times, %d HTTP and helper outputs, a full MariaDB dump '
+              '(%d bytes, all table data; %d view definitions skipped by the base collation error), the OpenBao '
+              'audit (HMAC only) and the service logs hold no key or token; %d files (%d MB) of the container, '
+              'OpenBao storage included, hold no key' % (self.sampler.rounds, len(QA.answers), len(dump.stdout),
+                                                          len(known), files, size // 1048576), flush=True)
+
+    def run(self):
+        self.setup_db()
+        self.services_up()
+        self.route_basics()
+        account_a, connection_a, generation_a = self.first_account()
+        account_b, connection_b, generation_b = self.second_account(account_a, connection_a, generation_a)
+        account_c, account_d = self.other_provider()
+        connection, generation = self.rotation(account_a, account_b, connection_b, generation_b)
+        self.refusals(account_a, connection, generation)
+        self.impostor_check(account_b, connection, generation)
+        self.callers(account_a)
+        self.restarts(account_b, connection, generation)
+        self.sealed(account_b, connection, generation, account_c)
+        self.vault_restart(account_b, connection, generation)
+        self.full_restart(account_b, connection, generation)
+        self.credentials(account_b)
+        self.tokens(account_a, account_b, account_c)
+        self.sweep_check()
+        self.removal(account_b, connection, generation)
+        self.final([(account_a, 'claude'), (account_c, 'groq'), (account_d, 'groq')])
+        self.leaks()
+
+    def shutdown(self):
+        for name in list(self.services):
+            self.services.pop(name).stop()
+        for sock in self.sockets.values():
+            sock.close()
+        self.sockets.clear()
+
+
+def scan_files(needles, skip=('/proc', '/sys', '/dev')):
+    """Every regular file of this container and of the private tmpfs mounts (OpenBao storage, /run, /tmp, /etc
+    overlays and /dev/shm included) searched for the needles; returns (hits, files, bytes)."""
+    longest = max(len(item) for item in needles)
+    pattern = re.compile(b'|'.join(re.escape(item) for item in needles))
+    hits, files, size = [], 0, 0
+    for base in ('/', '/dev/shm'):
+        for top, dirs, names in os.walk(base):
+            dirs[:] = [d for d in dirs if os.path.join(top, d) not in skip]
+            for name in names:
+                path = os.path.join(top, name)
+                try:
+                    if not stat.S_ISREG(os.lstat(path).st_mode):
+                        continue
+                    with open(path, 'rb') as handle:
+                        tail = b''
+                        while True:
+                            chunk = handle.read(1048576)
+                            if not chunk:
+                                break
+                            size += len(chunk)
+                            if pattern.search(tail + chunk):
+                                hits.append(path)
+                                break
+                            tail = chunk[-longest:]
+                    files += 1
+                except OSError:
+                    continue
+    return hits, files, size
+
+
+def diagnose():
+    """After a failure: the tails of the service logs and the OpenBao requests that failed (operation, path and
+    error from the HMAC audit). Canary keys and tokens are masked even though none is expected there."""
+    hide = list(QA.canaries.values()) + list(QA.tokens)
+
+    def clean(text):
+        for item in hide:
+            text = text.replace(item, '<masked>')
+        return text
+    try:
+        for log in sorted(QA.logs.iterdir()):
+            print('---- log ' + log.name, file=sys.stderr)
+            print(clean(log.read_bytes()[-3000:].decode('utf-8', 'replace')), file=sys.stderr)
+        failed = []
+        for line in (VAULT_DATA / 'requests.audit').read_text(encoding='utf-8', errors='replace').splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get('type') == 'response' and entry.get('error'):
+                request = entry.get('request') or {}
+                failed.append(' '.join(str(part) for part in (entry.get('time', '')[11:23], request.get('operation'),
+                                                              request.get('path'), entry['error'].split()[-1:])))
+        print('---- failed OpenBao requests: %d (last 40)' % len(failed), file=sys.stderr)
+        for item in failed[-40:]:
+            print(clean(item), file=sys.stderr)
+    except Exception as exc:
+        print('diagnose failed: %r' % exc, file=sys.stderr)
+    sys.stderr.flush()
+
+
+def integration(argv):
+    assert os.geteuid() == 0 and os.environ.get('NEXUS_K9_QA') == '1' and len(argv) == 1, \
+        'run only through tools/test-k9-integration.sh <OpenBao 2.7.3 binary>'
+    binary = argv[0]
+    os.umask(0o022)
+    QA.root = Path(tempfile.mkdtemp(prefix='k9-qa-'))
+    QA.root.chmod(0o755)
+    QA.logs = QA.root / 'logs'
+    QA.logs.mkdir(mode=0o700)
+    QA.qa = QA.root / 'k9_integration_qa.py'
+    shutil.copyfile(__file__, QA.qa)
+    QA.qa.chmod(0o644)
+    QA.canaries = {name: 'sk-k9qa-%s-%s' % (name, secrets.token_hex(20))
+                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'e1', 'f1', 'bad', 'tmp')}
+    prepare_tree()
+    sampler = Sampler(QA.canaries.values())
+    sampler.start()
+    sys.path[:0] = [str(QA.tree), str(TOOLS)]
+    import local_vault as vault
+    import k9_protocol as wire
+    bao = OpenBao(binary, vault)
+    bao.start()
+    init = vault.call('PUT', 'sys/init', {'secret_shares': 1, 'secret_threshold': 1})
+    key, root_token = init['keys_base64'][0], init['root_token']
+    QA.tokens.extend([root_token, key])
+    sampler.add(root_token)
+    sampler.add(key)
+    bao.unseal(key)
+    vault.provision(root_token)
+    provider = Provider()
+    provider.valid = {sha(QA.canaries[name]) for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'e1', 'f1')}
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+    os.environ['NEXUS_QA_SWITCH_SHARED'] = '1'
+    os.environ['NEXUS_QA_REGISTERED'] = '1'
+    import test_agent_readiness
+    done = []
+
+    def check(local, sock, env, first_thread_id, other_connection):
+        scenario = Scenario(vault, wire, bao, root_token, key, provider, local, sock, env, sampler)
+        scenario.codex_connection = other_connection
+        scenario.provision()
+        try:
+            scenario.run()
+        finally:
+            scenario.shutdown()
+        done.append(first_thread_id)
+    try:
+        test_agent_readiness.run(Path('/usr'), personal_thread_check=check, registered=True)
+    except BaseException:
+        diagnose()
+        raise
+    finally:
+        sampler.halt.set()
+        bao.stop()
+        provider.shutdown()
+    assert len(done) == 1
+    print('PASS K9 integration: scenarios 1-10 and the conditions (a)-(d) of unit 0066 on real OpenBao 2.7.3, real '
+          'MariaDB with the registered schema and real Linux UIDs', flush=True)
+
+
+def main(argv):
+    if argv[:1] == ['--activate']:
+        cut = argv.index('--')
+        activate(json.loads(argv[1]), argv[cut + 1:])
+    elif argv[:1] == ['--console']:
+        console_fixture(int(argv[1]), argv[2])
+    elif argv[:1] == ['--impostor']:
+        impostor(argv[1], argv[2])
+    else:
+        integration(argv)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
