@@ -875,6 +875,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(m.flow==='official_terminal'){
           await account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true}).waitFor();
           assert.equal(await account.locator('input[name=credential],[data-challenge]').count(),0);
+        }else if(m.flow==='vault_worker_api'){
+          await account.getByRole('status').filter({hasText:m.guide_sk}).waitFor();
+          assert.equal(m.billing,'api');
+          assert.equal(await account.locator('input[type=password],input[name=credential]').count(),0);
         }else if(!m.nexus_mode){
           await account.getByText('Tento spôsob nepripojí manažéra k úlohám v Nexuse.').waitFor();
           assert.equal(await account.locator('input[name=credential]').count(),0);
