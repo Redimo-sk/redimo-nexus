@@ -191,8 +191,9 @@ function keyForm(host){
   const model=input(fields,'Model (nepovinné)','model','text');model.autocomplete='off';
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
-  const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Kľúč sa uloží do trezoru a spojenie sa hneď overí; overenie môže byť u poskytovateľa spoplatnené.');
-  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';
+  const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
+  // Wording agreed by quality management on 8. 12.; the version names this exact text for the consent record.
+  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';consent.dataset.version='k9-pripojit-2';consent.lang='sk';
   const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='store';
   submit.setAttribute('aria-describedby',consent.id);
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
