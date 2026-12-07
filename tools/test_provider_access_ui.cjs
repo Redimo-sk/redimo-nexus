@@ -16,9 +16,15 @@ async function terminalServer(){
     '-addext','subjectAltName=DNS:localhost,IP:127.0.0.1'],{stdio:['ignore','pipe','ignore']}).toString();
   const pin=crypto.createHash('sha256').update(new crypto.X509Certificate(pem).publicKey.export({format:'der',type:'spki'})).digest('base64');
   const proofs=new Map(),receipts=[];  // ticket -> console session key it was issued to
+  const appearance=await fs.readFile(path.join(root,'terminal-appearance.js'),'utf8');
   const server=https.createServer({key:pem,cert:pem},async(req,res)=>{
     if(req.url==='/' && req.headers.host.startsWith('127.0.0.1:')){
       res.writeHead(200,{'Content-Type':'text/html'}).end(await fs.readFile(path.join(root,'index.html')));return;
+    }
+    if(req.url==='/terminal/claude-link' && req.headers.host.startsWith('localhost:')){
+      res.writeHead(200,{'Content-Type':'text/html','Referrer-Policy':'no-referrer'}).end(
+        '<meta name="nexus-parent-origin" content="'+origin+'"><script>'+appearance+'</script>');
+      return;
     }
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const form=new URLSearchParams(Buffer.concat(chunks).toString());
@@ -28,7 +34,12 @@ async function terminalServer(){
         .update(form.get('proof')).digest('base64url') && proofs.delete(form.get('proof'));
     if(req.url==='/terminal/enter')receipts.push(ok);
     res.writeHead(ok?200:403,{'Content-Type':'text/html','Cache-Control':'no-store'}).end(ok?
-      '<button>Fixture</button><script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{window.qaTheme=e.data})</script>':'Denied');
+      '<meta name="nexus-parent-origin" content="'+origin+'"><input id="login-user-input"><button>Fixture</button>'+
+      '<script>sessionStorage.clear();localStorage.clear();addEventListener("message",e=>{if(e.data?.type==="nexus-terminal-theme")window.qaTheme=e.data})</script>'+
+      '<script>'+appearance+'</script>'+
+      '<script>document.querySelector("button").onclick=()=>{const c=new MessageChannel();'+
+      'c.port1.onmessage=e=>{window.qaPopupResult=e.data.type;c.port1.close()};'+
+      'parent.postMessage({type:"nexus-terminal-open-claude"},'+JSON.stringify(origin)+',[c.port2])}</script>':'Denied');
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const port=server.address().port;origin='https://127.0.0.1:'+port;
@@ -107,7 +118,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     await ctx.route('**/*',async r=>{
       const u=new URL(r.request().url());
       if(terminalFixture && ((u.origin===origin && u.pathname==='/') ||
-        (u.origin===terminalFixture.peer && u.pathname==='/terminal/enter')))return r.continue();
+        (u.origin===terminalFixture.peer && ['/terminal/enter','/terminal/claude-link'].includes(u.pathname))))return r.continue();
       if(u.origin!==origin)return r.abort();
       if(revisit && u.pathname==='/terminal/open'){
         const request=r.request().postDataJSON();opened.push(request);
@@ -255,6 +266,16 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await open.click();
       await page.frameLocator('#nx-terminal [role=tabpanel]:visible iframe').getByRole('button',{name:'Fixture'}).waitFor({timeout:8000});
       assert.deepEqual(opened.filter(request=>request.purpose),[{purpose:'claude_manager'}]);
+      if(process.argv.includes('--terminal-link')){
+        const fixture=page.frameLocator('#nx-terminal [role=tabpanel]:visible iframe').getByRole('button',{name:'Fixture'});
+        const [popup]=await Promise.all([ctx.waitForEvent('page'),fixture.click()]);
+        await popup.waitForURL(terminalFixture.peer+'/terminal/claude-link');
+        await popup.waitForFunction(()=>window.opener===null);
+        const inner=await (await page.locator('#nx-terminal [role=tabpanel]:visible iframe').elementHandle()).contentFrame();
+        await inner.waitForFunction(()=>window.qaPopupResult==='read-personal-link');
+        await popup.close();
+        console.log(width,'one terminal click, fixed launcher and private channel, opener detached PASS');
+      }
       reported=true;
       await page.getByRole('button',{name:'Skryť terminál',exact:true}).click();
       assert.equal(await open.evaluate(e=>document.activeElement===e),true);
@@ -500,7 +521,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }
     if(process.argv.includes('--terminal')){
       await firstStatus;
-      const hits=[],closed=[],opened=[];
+      const hits=[],closed=[],opened=[],openedIds=[];
       let id=0;
       let available=false,wrong=false;
       let chosen=terminalFixture.peer,reason='terminal_origin_unavailable';
@@ -516,7 +537,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(route.endsWith('/open') && holdOpen)await holdOpen;
         if(route.endsWith('/close'))closed.push(r.request().postDataJSON());
         const proof=crypto.randomBytes(32).toString('base64url');
-        if(route.endsWith('/open')){opened.push(r.request().postDataJSON());terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);}
+        if(route.endsWith('/open')){openedIds.push((id+1).toString(16).padStart(16,'0'));opened.push(r.request().postDataJSON());terminalFixture.proofs.set(proof,r.request().headers()['x-nexus-key']);}
         await r.fulfill({json:route.endsWith('/status')?{available,reason,origin:chosen,purposes:['claude_manager']}:route.endsWith('/open')?
           {entry:(wrong?'https://other.invalid':chosen)+'/terminal/enter',proof,window:(++id).toString(16).padStart(16,'0')}:{}});
       });
@@ -541,7 +562,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const log=page.locator('.first-log');
       const scrolled=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       assert.equal(await panel.locator('iframe').count(),0);
-      assert.deepEqual(hits,['/terminal/status']);
+      // The drawer and the Claude onboarding notice each read status once.
+      assert(hits.length>=1 && hits.length<=2 && hits.every(path=>path==='/terminal/status'));
+      assert.equal(await panel.locator('[role=tab]').count(),1);
+      const startupReads=hits.length;
       await tab.focus();await tab.press('Enter');
       await panel.getByText(/Služba terminálu Cockpit/).waitFor();
       reason='unknown';
@@ -549,7 +573,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await panel.getByText(/Terminál nie je dostupný/).waitFor();
       await page.keyboard.press('Escape');
       assert(await tab.evaluate(n=>n===document.activeElement));
-      assert.deepEqual(hits,Array(3).fill('/terminal/status'));
+      assert.deepEqual(hits.slice(startupReads),Array(2).fill('/terminal/status'));
       available=true;
       for(const invalid of [origin,chosen+'/',chosen+'?q=1',chosen.replace('https:','http:'),
         chosen.replace('localhost','u@localhost'),'https://localhost:1']){
@@ -593,14 +617,22 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       }
       assert(!await panel.isVisible());
       assert.equal(await page.getByRole('button',{name:'Overiť prihlásenie v termináli Ubuntu'}).count(),0);
+      await showBox('chat');
       await draft.fill('Draft 123');
       const logBefore=await log.evaluate(n=>{n.scrollTop=80;return n.scrollTop;});
       const initial=await frame.elementHandle();
+      await revealContext();
       await provider.selectOption('claude');await mode.selectOption('claude_personal');
       const opener=account.getByRole('button',{name:'Otvoriť terminál Ubuntu'});
       await opener.click();
       const fixture=page.frameLocator('#nx-terminal iframe').getByRole('button');
       await fixture.waitFor();
+      const loginInput=page.frameLocator('#nx-terminal iframe').getByRole('textbox');
+      await page.waitForFunction(()=>document.activeElement===document.querySelector('#nx-terminal iframe'));
+      await page.keyboard.type('ac');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.type('b');
+      assert.equal(await loginInput.inputValue(),'abc','The first keystrokes belong to the opened terminal');
       await fixture.evaluate(n=>{window.qaSession='same';window.qaTicks=0;setInterval(()=>window.qaTicks++,50);});
       async function rail(label){
         if(!process.argv.includes('--scene-rail'))return;
@@ -644,6 +676,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       await rail('hidden');
       assert(await opener.evaluate(n=>n===document.activeElement));
       assert.equal(await draft.inputValue(),'Draft 123');
+      await showBox('chat');
       assert.equal(await log.evaluate(n=>n.scrollTop),logBefore);
       const tabBox=await tab.boundingBox();
       assert(tabBox.width>=44 && tabBox.height>=44);
@@ -662,6 +695,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(Math.round(afterScroll.x+afterScroll.width),width);
       if(height>580)assert.equal(afterScroll.y,tabBox.y);
       if(width===390)await tab.tap();else await tab.click();
+      await panel.waitFor({state:'visible'});
       await page.evaluate(()=>openItem(17));
       assert(await panel.isVisible());assert(await initial.evaluate(node=>node===document.querySelector('#nx-terminal iframe')));
       await page.evaluate(()=>list('chat'));
@@ -675,7 +709,9 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await fixture.evaluate(()=>window.qaSession),'same');
       assert((await fixture.evaluate(()=>window.qaTicks))>0);
       assert.equal(await page.evaluate(()=>sessionStorage.getItem('access')),access);
-      assert.deepEqual(hits,['/terminal/status','/terminal/open']);
+      assert.equal(hits.filter(path=>path==='/terminal/open').length,1);
+      assert.equal(hits.filter(path=>path==='/terminal/close').length,0);
+      assert.equal(await panel.locator('[role=tab]').count(),1);
       const addWindow=panel.getByRole('button',{name:'Nové okno terminálu'}), endWindow=panel.getByRole('button',{name:'Ukončiť vybrané okno terminálu'});
       await addWindow.click();
       const second=page.frameLocator('#nx-term-pane-2 iframe').getByRole('button');
@@ -762,11 +798,14 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await page.locator('.nx-scroll').evaluate(n=>n.scrollTop),scroll);
       const endBox=await endWindow.boundingBox();
       assert(endBox.x>=0 && endBox.x+endBox.width<=width);
+      const closeOffset=closed.length;
+      const remainingIds=openedIds.filter(id=>!closed.some(record=>record.window===id));
       revoked=true;await page.evaluate(()=>verifyRisk());
       await frame.waitFor({state:'detached'});
       await page.waitForTimeout(100);
-      assert.equal(hits.filter(h=>h.endsWith('/close')).length,3);
-      assert.deepEqual(closed.at(-1),{});
+      assert.equal(remainingIds.length,6);
+      for(let i=0;i<100 && closed.length-closeOffset<remainingIds.length;i++)await page.waitForTimeout(20);
+      assert.deepEqual(closed.slice(closeOffset).map(record=>record.window).sort(),remainingIds.sort());
       assert.deepEqual(terminalFixture.receipts.slice(before),Array(8).fill(true));
       assert.deepEqual(errors,[]);
       console.log(width,'terminal PASS',hits);
@@ -881,7 +920,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
   const catalogue=JSON.parse(await fs.readFile(path.join(root,'provider-access.json'),'utf8')).providers;
   if(process.argv.includes('--access-denied'))origin='https://192.0.2.1:8443';
   if(process.argv.includes('--terminal') || process.argv.includes('--revisit-manager'))terminalFixture=await terminalServer();
-  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
+  const browser=await chromium.launch({channel:process.argv.includes('--edge')?'msedge':'chrome',headless:true,ignoreDefaultArgs:['--disable-popup-blocking'],args:['--disable-background-networking',...(terminalFixture?['--ignore-certificate-errors-spki-list='+terminalFixture.pin,'--host-resolver-rules=MAP localhost 127.0.0.1']:[])]});
   try {
     if(process.argv.includes('--retired-cleanup')){
       for(const width of [390,1440])await check(browser,width,true,catalogue);return;

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+[Unit]
+Description=Redimo Nexus personal terminal for UID %i
+After=local-fs.target
+
+[Service]
+Type=exec
+User=%i
+WorkingDirectory=~
+UMask=0077
+RuntimeDirectory=redimo-nexus-pty/%i
+RuntimeDirectoryMode=0700
+ExecCondition=/usr/bin/test %i -gt 0
+ExecStart=/usr/bin/tmux -D -f /dev/null -S /run/redimo-nexus-pty/%i/server
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

@@ -56,6 +56,7 @@ agent_dispatch.py
 agent_readiness.py
 app.js
 approve-first-device.py
+attach-personal-terminal.py
 attachment-readers.sql
 attachment_reader.py
 audit-chain.sql
@@ -254,6 +255,9 @@ redimo-nexus-owner-password.socket
 redimo-nexus-owner.pam
 redimo-nexus-prepare-worker.service
 redimo-nexus-prepare.socket
+redimo-nexus-pty-control.service
+redimo-nexus-pty-control.socket
+redimo-nexus-pty.service
 redimo-nexus-task-core.service
 redimo-nexus-update.service
 redimo-nexus-update.timer
@@ -319,6 +323,7 @@ team-pilot-control.sql
 terminal-appearance.css
 terminal-appearance.js
 terminal_access.py
+terminal_workspace.py
 test-first-task.py
 test-owner-http.py
 text-underlay.css
