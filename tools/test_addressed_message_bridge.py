@@ -10,7 +10,7 @@ import sys
 import uuid
 import pymysql
 
-prefix, socket = sys.argv[1:]
+prefix, socket = sys.argv[1:3] if len(sys.argv) >= 3 else ("", "")
 root = Path(__file__).resolve().parents[1]
 
 
@@ -88,8 +88,8 @@ def message(route, text):
 
 def permit_sql(route, mid):
     _, sid, _ = route
-    return f"""INSERT INTO bridge_manual_delivery(session_id,message_id,task_id,attempt_no,lease_epoch,source_sha,approval_ref,valid_until)
-      SELECT '{sid}',m.id,t.id,t.attempt_no,t.lease_epoch,SHA2(m.body,256),UUID(),task_now()+INTERVAL 1 HOUR
+    return f"""INSERT INTO bridge_manual_delivery(session_id,message_id,task_id,attempt_no,lease_epoch,source_sha,export_text,export_sha,approval_ref,valid_until)
+      SELECT '{sid}',m.id,t.id,t.attempt_no,t.lease_epoch,SHA2(m.body,256),CONCAT('approved: ',m.body),SHA2(CONCAT('approved: ',m.body),256),UUID(),task_now()+INTERVAL 1 HOUR
       FROM owner_message m JOIN task t ON t.message_id=m.id WHERE m.id={int(mid)}"""
 
 
@@ -102,7 +102,7 @@ def client(route, *, enroll):
     user, sid, cid = route
     command = ["runuser", "-u", user, "--", "env", "NEXUS_LEASE_SESSION=" + sid,
                "PYTHONPATH=" + str(root / "foundation") + ":" + prefix + "/lib/python3/dist-packages",
-               sys.executable, "-B", str(root / "tools/pending-migrations/addressed_message_bridge.py"),
+               sys.executable, "-B", str(root / "foundation/addressed_message_bridge.py"),
                "--socket", socket, "--connection-id", cid]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
         assert select.select([p.stderr],[],[],8)[0], "no handshake on the local launcher's pipe"
@@ -163,122 +163,126 @@ def client(route, *, enroll):
             p.wait(timeout=8)
 
 
-assert sql("SELECT sha256 FROM schema_migration WHERE unit_id='0061' AND file_name='canonical-project-thread.sql'") == "3754341a6a40e301f84613b27ff509db996ddf6e1875ae9036b1e53bd65fa63e"
-a, b = setup("daemon"), setup("bin", canonical=True)
-assert sql("SELECT COUNT(*) FROM owner_canonical_project_thread live JOIN owner_thread th ON th.id=live.thread_id WHERE th.project_id IS NULL AND th.thread_key='bin'") == "1"
-a1, a2, never = [message(a,x) for x in ("lower id approved later","first delivery","unapproved")]
-b1 = message(b,"other project")
-permit(a,a2)
-permit(b,b1)
-initial = {"after_id":"0"}
-with client(a,enroll=True) as ca, client(b,enroll=True) as cb:
-    key = {"session_id":a[1],"message_id":a2}
-    ca("bridge_ack",key,"bridge_unavailable")
-    assert cb("bridge_read",initial)["message"]["text"] == "other project"
-    first = ca("bridge_read",initial)
-    assert first["message"] == {"message_id":a2,"text":"first delivery"}
-    assert ca("bridge_read",initial) == first
-    assert ca("bridge_read",{"after_id":first["after_id"]})["message"] is None
-    ca("bridge_reply",{**key,"text":"before ACK"},"bridge_unavailable")
-    ack = ca.duplicates("bridge_ack",key)
-    assert ack["state"] == "received" and ca("bridge_ack",key) == ack
-    reply = ca.duplicates("bridge_reply",{**key,"text":"answer"})
-    assert reply["state"] == "answered" and ca("bridge_reply",{**key,"text":"answer"}) == reply
-    assert ca("bridge_ack",key) == ack
-    ca("bridge_reply",{**key,"text":"changed"},"bridge_reply_conflict")
-    ca("bridge_ack",{**key,"message_id":never},"bridge_unavailable")
-    cb("bridge_ack",{"session_id":b[1],"message_id":a2},"bridge_unavailable")
-    cb("bridge_read",{"after_id":first["after_id"]},"bridge_cursor_invalid")
-    ca("bridge_read",{**initial,"connection_id":b[2]},"bridge_unavailable")
-    for login in (a[0],b[0]):
-        sql(f"CALL bridge_read('{a[1]}','{a[2]}',0)",login,False,"bridge_unavailable")
-    with client(a,enroll=False) as same_login:
-        same_login("bridge_read",initial,"bridge_unavailable")
-        same_login("bridge_read",{"after_id":first["after_id"]},"bridge_unavailable")
-        same_login("bridge_ack",key,"bridge_unavailable")
-    with client((a[0],str(uuid.uuid4()),a[2]),enroll=False) as no_grant:
-        no_grant("bridge_read",initial,"bridge_unavailable")
-    sql("DELETE FROM bridge_live_peer",a[0],False)
-    sql("SELECT * FROM owner_message", a[0], False)
-    sql("UPDATE bridge_work_session SET ended_at=NULL", a[0], False)
-    permit(a,a1)
-    late = ca("bridge_read",{"after_id":first["after_id"]})
-    assert late["message"] == {"message_id":a1,"text":"lower id approved later"}
-    # A second approval cannot commit and become visible ahead of an earlier uncommitted position.
-    newer, older = message(a,"write lock holder"), message(a,"second approval")
-    conn = pymysql.connect(unix_socket=socket,user="root",database="nexus",autocommit=False)
-    try:
-        with conn.cursor() as cur:
-            cur.execute(permit_sql(a,newer))
-            sql("SET SESSION innodb_lock_wait_timeout=1;"+permit_sql(a,older),success=False,expected_error="ERROR 1205")
-            conn.commit()
-        permit(a,older)
-    finally:
-        conn.close()
-    locked = ca("bridge_read",{"after_id":late["after_id"]})
-    assert locked["message"]["message_id"] == newer
-    unlocked = ca("bridge_read",{"after_id":locked["after_id"]})
-    assert unlocked["message"]["message_id"] == older
-    # Even a misbound permit from the test issuer cannot override the live task, project or thread.
-    permit(a,b1)
-    ca("bridge_read",{"after_id":unlocked["after_id"]},"bridge_unavailable")
-    assert sql(f"SELECT offered_at IS NULL FROM bridge_manual_delivery WHERE session_id='{a[1]}' AND message_id={b1}") == "1"
-    for update,undo in (
-      ("lease_epoch=2","lease_epoch=1"), ("attempt_no=2","attempt_no=1"),
-      ("lease_session=UUID()",f"lease_session='{a[1]}'"), ("lease_expires_at=task_now()-INTERVAL 1 SECOND","lease_expires_at=task_now()+INTERVAL 1 HOUR")):
-        sql(f"UPDATE task SET {update} WHERE message_id={a2}")
-        ca("bridge_read",initial,"bridge_unavailable")
+def main():
+    assert sql("SELECT sha256 FROM schema_migration WHERE unit_id='0061' AND file_name='canonical-project-thread.sql'") == "3754341a6a40e301f84613b27ff509db996ddf6e1875ae9036b1e53bd65fa63e"
+    a, b = setup("daemon"), setup("bin", canonical=True)
+    assert sql("SELECT COUNT(*) FROM owner_canonical_project_thread live JOIN owner_thread th ON th.id=live.thread_id WHERE th.project_id IS NULL AND th.thread_key='bin'") == "1"
+    a1, a2, never = [message(a,x) for x in ("lower id approved later","first delivery","unapproved")]
+    b1 = message(b,"other project")
+    permit(a,a2)
+    permit(b,b1)
+    initial = {"after_id":"0"}
+    with client(a,enroll=True) as ca, client(b,enroll=True) as cb:
+        key = {"session_id":a[1],"message_id":a2}
         ca("bridge_ack",key,"bridge_unavailable")
-        sql(f"UPDATE task SET {undo} WHERE message_id={a2}")
-    sql(f"INSERT INTO owner_message_upload(message_id,position,name,content) VALUES({a2},0,'fixture','test')")
-    ca("bridge_read",initial,"bridge_unavailable")
-    sql(f"DELETE FROM owner_message_upload WHERE message_id={a2}")
-    sql(f"UPDATE owner_message SET body='changed' WHERE id={a2}")
-    ca("bridge_read",initial,"bridge_unavailable")
-    sql(f"UPDATE owner_message SET body='first delivery' WHERE id={a2}")
-    sql(f"UPDATE project_member pm JOIN bridge_work_session g ON g.project_id=pm.project_id AND pm.agent_id=g.agent_id SET pm.is_active=0 WHERE g.session_id='{a[1]}'")
-    ca("bridge_ack",key,"bridge_unavailable")
-    sql(f"UPDATE project_member pm JOIN bridge_work_session g ON g.project_id=pm.project_id AND pm.agent_id=g.agent_id SET pm.is_active=1 WHERE g.session_id='{a[1]}'")
-    sql(f"""SET @other=UUID();INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows)
-      SELECT @other,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows FROM readiness_connection WHERE connection_id='{a[2]}';
-      UPDATE readiness_selected SET connection_id=@other WHERE connection_id='{a[2]}'""")
-    ca("bridge_read",initial,"bridge_unavailable")
-    ca("bridge_reply",{**key,"text":"answer"},"bridge_unavailable")
-    assert cb("bridge_read",initial)["message"]["message_id"] == b1
-    bkey = {"session_id":b[1],"message_id":b1}
-    assert cb("bridge_ack",bkey)["state"] == "received"
-    assert cb("bridge_reply",{**bkey,"text":"original scope answer"})["state"] == "answered"
-    # An authorization scoped to a permanent generation cannot follow its replacement.
-    oldgen, epoch = sql("SELECT generation,scope_epoch FROM owner_canonical_project_thread").split()
-    sql(f"CALL owner_canonical_project_thread_rotate({int(oldgen)},NULL)")
-    newgen, newepoch = sql("SELECT generation,scope_epoch FROM owner_canonical_project_thread").split()
-    assert oldgen != newgen and epoch != newepoch
-    cb("bridge_read",initial,"bridge_unavailable")
-    cb("bridge_ack",bkey,"bridge_unavailable")
-    cb("bridge_reply",{**bkey,"text":"original scope answer"},"bridge_unavailable")
-    sql(f"UPDATE bridge_work_session SET canonical_generation={int(newgen)},canonical_scope_epoch='{newepoch}' WHERE session_id='{b[1]}'",
-        success=False,expected_error="bridge_session_immutable")
-    # Same connection and same local login, new independently registered session. Old approvals stay closed.
-    replacement = str(uuid.uuid4())
-    sql(f"""START TRANSACTION; UPDATE bridge_work_session SET ended_at=task_now() WHERE session_id='{b[1]}';
-      INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,canonical_generation,canonical_scope_epoch)
-      SELECT '{replacement}',login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,{int(newgen)},'{newepoch}'
-      FROM bridge_work_session WHERE session_id='{b[1]}'; COMMIT""")
-    cb("bridge_read",initial,"bridge_unavailable")
-    cb("bridge_ack",{"session_id":b[1],"message_id":b1},"bridge_unavailable")
-    with client((b[0],replacement,b[2]),enroll=True) as fresh:
-        assert fresh("bridge_read",initial)["message"] is None
-        fresh("bridge_ack",{"session_id":replacement,"message_id":b1},"bridge_unavailable")
-        authorized = (b[0],replacement,b[2])
-        new_mid = message(authorized,"new authorized scope")
-        permit(authorized,new_mid)
-        assert fresh("bridge_read",initial)["message"] == {"message_id":new_mid,"text":"new authorized scope"}
-        nk = {"session_id":replacement,"message_id":new_mid}
-        assert fresh("bridge_ack",nk)["state"] == "received"
-        assert fresh("bridge_reply",{**nk,"text":"new answer"})["state"] == "answered"
-        # A revoked worker cannot borrow the replacement's public UUID or physical metadata.
-        sql(f"CALL bridge_read('{replacement}','{b[2]}',0)",b[0],False,"bridge_unavailable")
-        sql(f"DELETE FROM bridge_live_peer WHERE session_id='{replacement}'")
-        fresh("bridge_read",initial,"bridge_unavailable")
-assert sql("SELECT COUNT(*) FROM bridge_manual_delivery WHERE acknowledged_at IS NOT NULL AND answered_at IS NOT NULL")=="3"
-print("PASS: real MariaDB + MCP stdio, released 0061, ordinary and canonical threads, three manual operations, two Unix principals, rotation and independent reauthorization.")
+        assert cb("bridge_read",initial)["message"]["text"] == "approved: other project"
+        first = ca("bridge_read",initial)
+        assert first["message"] == {"message_id":a2,"text":"approved: first delivery"}
+        assert ca("bridge_read",initial) == first
+        assert ca("bridge_read",{"after_id":first["after_id"]})["message"] is None
+        ca("bridge_reply",{**key,"text":"before ACK"},"bridge_unavailable")
+        ack = ca.duplicates("bridge_ack",key)
+        assert ack["state"] == "received" and ca("bridge_ack",key) == ack
+        reply = ca.duplicates("bridge_reply",{**key,"text":"answer"})
+        assert reply["state"] == "answered" and ca("bridge_reply",{**key,"text":"answer"}) == reply
+        assert ca("bridge_ack",key) == ack
+        ca("bridge_reply",{**key,"text":"changed"},"bridge_reply_conflict")
+        ca("bridge_ack",{**key,"message_id":never},"bridge_unavailable")
+        cb("bridge_ack",{"session_id":b[1],"message_id":a2},"bridge_unavailable")
+        cb("bridge_read",{"after_id":first["after_id"]},"bridge_cursor_invalid")
+        ca("bridge_read",{**initial,"connection_id":b[2]},"bridge_unavailable")
+        for login in (a[0],b[0]):
+            sql(f"CALL bridge_read('{a[1]}','{a[2]}',0)",login,False,"bridge_unavailable")
+        with client(a,enroll=False) as same_login:
+            same_login("bridge_read",initial,"bridge_unavailable")
+            same_login("bridge_read",{"after_id":first["after_id"]},"bridge_unavailable")
+            same_login("bridge_ack",key,"bridge_unavailable")
+        with client((a[0],str(uuid.uuid4()),a[2]),enroll=False) as no_grant:
+            no_grant("bridge_read",initial,"bridge_unavailable")
+        sql("DELETE FROM bridge_live_peer",a[0],False)
+        sql("SELECT * FROM owner_message", a[0], False)
+        sql("UPDATE bridge_work_session SET ended_at=NULL", a[0], False)
+        permit(a,a1)
+        late = ca("bridge_read",{"after_id":first["after_id"]})
+        assert late["message"] == {"message_id":a1,"text":"approved: lower id approved later"}
+        # A second approval cannot commit and become visible ahead of an earlier uncommitted position.
+        newer, older = message(a,"write lock holder"), message(a,"second approval")
+        conn = pymysql.connect(unix_socket=socket,user="root",database="nexus",autocommit=False)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(permit_sql(a,newer))
+                sql("SET SESSION innodb_lock_wait_timeout=1;"+permit_sql(a,older),success=False,expected_error="ERROR 1205")
+                conn.commit()
+            permit(a,older)
+        finally:
+            conn.close()
+        locked = ca("bridge_read",{"after_id":late["after_id"]})
+        assert locked["message"]["message_id"] == newer
+        unlocked = ca("bridge_read",{"after_id":locked["after_id"]})
+        assert unlocked["message"]["message_id"] == older
+        # Even a misbound permit from the test issuer cannot override the live task, project or thread.
+        permit(a,b1)
+        ca("bridge_read",{"after_id":unlocked["after_id"]},"bridge_unavailable")
+        assert sql(f"SELECT offered_at IS NULL FROM bridge_manual_delivery WHERE session_id='{a[1]}' AND message_id={b1}") == "1"
+        for update,undo in (
+          ("lease_epoch=2","lease_epoch=1"), ("attempt_no=2","attempt_no=1"),
+          ("lease_session=UUID()",f"lease_session='{a[1]}'"), ("lease_expires_at=task_now()-INTERVAL 1 SECOND","lease_expires_at=task_now()+INTERVAL 1 HOUR")):
+            sql(f"UPDATE task SET {update} WHERE message_id={a2}")
+            ca("bridge_read",initial,"bridge_unavailable")
+            ca("bridge_ack",key,"bridge_unavailable")
+            sql(f"UPDATE task SET {undo} WHERE message_id={a2}")
+        sql(f"INSERT INTO owner_message_upload(message_id,position,name,content) VALUES({a2},0,'fixture','test')")
+        ca("bridge_read",initial,"bridge_unavailable")
+        sql(f"DELETE FROM owner_message_upload WHERE message_id={a2}")
+        sql(f"UPDATE owner_message SET body='changed' WHERE id={a2}")
+        ca("bridge_read",initial,"bridge_unavailable")
+        sql(f"UPDATE owner_message SET body='first delivery' WHERE id={a2}")
+        sql(f"UPDATE project_member pm JOIN bridge_work_session g ON g.project_id=pm.project_id AND pm.agent_id=g.agent_id SET pm.is_active=0 WHERE g.session_id='{a[1]}'")
+        ca("bridge_ack",key,"bridge_unavailable")
+        sql(f"UPDATE project_member pm JOIN bridge_work_session g ON g.project_id=pm.project_id AND pm.agent_id=g.agent_id SET pm.is_active=1 WHERE g.session_id='{a[1]}'")
+        sql(f"""SET @other=UUID();INSERT INTO readiness_connection(connection_id,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows)
+          SELECT @other,agent_id,seat_id,app_id,reporter,access_mode,access_method,required_windows FROM readiness_connection WHERE connection_id='{a[2]}';
+          UPDATE readiness_selected SET connection_id=@other WHERE connection_id='{a[2]}'""")
+        ca("bridge_read",initial,"bridge_unavailable")
+        ca("bridge_reply",{**key,"text":"answer"},"bridge_unavailable")
+        assert cb("bridge_read",initial)["message"]["message_id"] == b1
+        bkey = {"session_id":b[1],"message_id":b1}
+        assert cb("bridge_ack",bkey)["state"] == "received"
+        assert cb("bridge_reply",{**bkey,"text":"original scope answer"})["state"] == "answered"
+        # An authorization scoped to a permanent generation cannot follow its replacement.
+        oldgen, epoch = sql("SELECT generation,scope_epoch FROM owner_canonical_project_thread").split()
+        sql(f"CALL owner_canonical_project_thread_rotate({int(oldgen)},NULL)")
+        newgen, newepoch = sql("SELECT generation,scope_epoch FROM owner_canonical_project_thread").split()
+        assert oldgen != newgen and epoch != newepoch
+        cb("bridge_read",initial,"bridge_unavailable")
+        cb("bridge_ack",bkey,"bridge_unavailable")
+        cb("bridge_reply",{**bkey,"text":"original scope answer"},"bridge_unavailable")
+        sql(f"UPDATE bridge_work_session SET canonical_generation={int(newgen)},canonical_scope_epoch='{newepoch}' WHERE session_id='{b[1]}'",
+            success=False,expected_error="bridge_session_immutable")
+        # Same connection and same local login, new independently registered session. Old approvals stay closed.
+        replacement = str(uuid.uuid4())
+        sql(f"""START TRANSACTION; UPDATE bridge_work_session SET ended_at=task_now() WHERE session_id='{b[1]}';
+          INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,canonical_generation,canonical_scope_epoch)
+          SELECT '{replacement}',login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,{int(newgen)},'{newepoch}'
+          FROM bridge_work_session WHERE session_id='{b[1]}'; COMMIT""")
+        cb("bridge_read",initial,"bridge_unavailable")
+        cb("bridge_ack",{"session_id":b[1],"message_id":b1},"bridge_unavailable")
+        with client((b[0],replacement,b[2]),enroll=True) as fresh:
+            assert fresh("bridge_read",initial)["message"] is None
+            fresh("bridge_ack",{"session_id":replacement,"message_id":b1},"bridge_unavailable")
+            authorized = (b[0],replacement,b[2])
+            new_mid = message(authorized,"new authorized scope")
+            permit(authorized,new_mid)
+            assert fresh("bridge_read",initial)["message"] == {"message_id":new_mid,"text":"approved: new authorized scope"}
+            nk = {"session_id":replacement,"message_id":new_mid}
+            assert fresh("bridge_ack",nk)["state"] == "received"
+            assert fresh("bridge_reply",{**nk,"text":"new answer"})["state"] == "answered"
+            # A revoked worker cannot borrow the replacement's public UUID or physical metadata.
+            sql(f"CALL bridge_read('{replacement}','{b[2]}',0)",b[0],False,"bridge_unavailable")
+            sql(f"DELETE FROM bridge_live_peer WHERE session_id='{replacement}'")
+            fresh("bridge_read",initial,"bridge_unavailable")
+    assert sql("SELECT COUNT(*) FROM bridge_manual_delivery WHERE acknowledged_at IS NOT NULL AND answered_at IS NOT NULL")=="3"
+    print("PASS: real MariaDB + MCP stdio, released 0061, ordinary and canonical threads, three manual operations, two Unix principals, rotation and independent reauthorization.")
+
+if __name__ == "__main__":
+    main()

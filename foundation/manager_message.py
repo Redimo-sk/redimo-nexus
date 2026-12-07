@@ -81,6 +81,27 @@ def _read(cur, thread, message, target=None, *, grok_pilot=False):
     return _result(thread, message, "saved_local", target=target)
 
 
+def _bridge_read(cur, thread, message, target, result):
+    cur.execute("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_bridge_history'")
+    if cur.fetchone() is None:
+        raise SetupConflict("manual_bridge_unavailable")
+    cur.execute("SELECT state,task_id,connection_id,digest,reply FROM owner_bridge_history "
+                "WHERE thread=%s AND message=%s AND connection_id=%s", (thread,message,target))
+    old = cur.fetchone()
+    if old:
+        return dict(old, thread=thread, message=message, provider="codex", transport="manual_work_session")
+    if target is None or result.get("state") != "needs_approval" or result.get("provider") != "codex" or "assignment_id" in result:
+        raise SetupConflict("manual_bridge_unavailable")
+    cur.execute("CALL owner_bridge_offer(%s,%s,%s)", (thread, message, target))
+    offers = cur.fetchall()
+    if len(offers) != 1:
+        raise SetupConflict("manual_bridge_unavailable")
+    route = offers[0]["route_digest"]
+    token = hashlib.sha256(("bridge-review-v1:" + result["digest"] + ":" + route).encode("ascii")).hexdigest()
+    return dict(result, digest=token, base_decision=result["digest"], route_digest=route, task_id=offers[0]["task_id"],
+                transport="manual_work_session")
+
+
 def _missing_pickup_leases(cur, terms, *, message=None, thread=None, task=None, target=None):
     # Older, already reviewed pickup units lack this optional projection.
     cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
@@ -206,7 +227,7 @@ def _grok_receipts(cur, thread, message, target=None):
 
 def _delivery_receipts(addressed, targets):
     """Report durable evidence separately from actions available on the current connection."""
-    states = {"uncertain": "uncertain", "ceo_issued": "issued", "picked_up": "collected",
+    states = {"bridge_queued": "approved", "bridge_received": "received", "uncertain": "uncertain", "ceo_issued": "issued", "picked_up": "collected",
               "ceo_picked_up": "received", "sent": "answered", "answered": "answered"}
     deliveries = {provider: [] for provider in sorted(addressed)}
     for row in targets:
@@ -316,6 +337,13 @@ def _team_targets(onboarding, payload):
                 cur.execute("CALL owner_p4_chat_history(%s,%s)",(thread,message))
                 receipts.extend({k:v for k,v in row.items() if k != "reply" or v is not None} for row in cur.fetchall())
             targets.extend(dict(row, provider="claude") for row in receipts)
+        cur.execute("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='owner_bridge_history'")
+        if cur.fetchone():
+            cur.execute("SELECT provider,connection_id,task_id,state,reply FROM owner_bridge_history "
+                        "WHERE thread=%s AND message=%s ORDER BY task_id", (thread,message))
+            manual = [dict(row,transport="manual_work_session") for row in cur.fetchall() if row["provider"] in addressed]
+            delivered = {(row["provider"],row["connection_id"]) for row in manual}
+            targets = [row for row in targets if (row["provider"],row.get("connection_id")) not in delivered] + manual
     # Preserve the old shape for pending/uncertain rows. Only a completed effect has an answer.
     for row in targets:
         if row.get("reply") is None:
@@ -331,6 +359,11 @@ def handle(onboarding, payload):
     if not isinstance(payload, dict):
         raise ValueError("invalid_manager_message")
     action = payload.get("action")
+    bridge = action in ("preview_bridge","approve_bridge")
+    if bridge:
+        if not payload.get("target_connection_id"):
+            raise ValueError("invalid_manager_target")
+        action = "preview" if action == "preview_bridge" else "send"
     if action == "team_targets":
         return _team_targets(onboarding, payload)
     # The administrator's switch: while it is off, no stored text is previewed for or handed to an AI manager.
@@ -377,6 +410,13 @@ def handle(onboarding, payload):
             if not codex_pilot:
                 raise SetupConflict("manager_pair_export_unavailable")
         result = _read(cur, thread, message, target, grok_pilot=grok_pilot)
+        if bridge:
+            result = _bridge_read(cur,thread,message,target,result)
+            if result["state"] != "needs_approval":
+                if action == "send" and (payload.get("confirm") is not True or payload.get("digest") != result["digest"]
+                                         or payload.get("connection_id") != target):
+                    raise SetupConflict("manager_export_review_changed")
+                return result
     if target is not None and result["state"] != "saved_local":
         grok = result.get("provider") == "grok" or "accepted_envelope" in result
         if not (grok_pilot if grok else codex_pilot):
@@ -422,6 +462,12 @@ def handle(onboarding, payload):
         onboarding.dispatch.require(main, provider, mode, method, onboarding.ready, expected=cid)
         with store.cursor() as cur:
             result = _read(cur, thread, message, target, grok_pilot=grok_pilot)
+            if bridge:
+                result = _bridge_read(cur,thread,message,target,result)
+                if result["state"] != "needs_approval":
+                    if result["digest"] != payload["digest"]:
+                        raise SetupConflict("manager_export_review_changed")
+                    return result
             if result["state"] in ("sent", "uncertain"):
                 if payload.get("accepted_envelope") != result.get("accepted_envelope"):
                     raise SetupConflict("grok_pilot_approval_changed")
@@ -473,7 +519,14 @@ def handle(onboarding, payload):
                     else:
                         cur.execute("INSERT INTO manager_pair_effect(message_id,connection_id,approval) VALUES(%s,%s,%s)",
                                     (message, target, result["digest"]))
+                    if bridge:
+                        cur.execute("CALL owner_bridge_commit(%s,%s,%s,%s,%s,%s)",
+                                    (thread,message,cid,result["route_digest"],result["base_decision"],result["digest"]))
+                        return _result(thread,message,"bridge_queued",target=cid,task_id=result["task_id"],
+                                       provider=provider,transport="manual_work_session",digest=result["digest"])
                 except MySQLError as exc:
+                    if exc.args and exc.args[0] == 1644 and exc.args[1] == "manual_bridge_changed":
+                        raise SetupConflict("manual_bridge_unavailable") from None
                     if exc.args and exc.args[0] == 1062:
                         raise SetupConflict("manager_pair_effect_exists") from None
                     if exc.args[:2] == (1644, "grok_pilot_approval_changed"):

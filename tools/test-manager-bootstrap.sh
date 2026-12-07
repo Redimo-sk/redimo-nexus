@@ -104,8 +104,24 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
-if [[ $2 = addressed-message-bridge ]]; then
-    db < tools/pending-migrations/addressed-message-bridge.sql
+if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner ]]; then
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
+    # Simulate the independently owned registrar only in this isolated DB. The packaged default must be closed.
+    [[ $(db -Ns nexus -e "SELECT bridge_local_grant_live(UUID(),UUID(),1,1)") = 0 ]]
+    db nexus -e "CREATE OR REPLACE FUNCTION bridge_local_grant_live(sid UUID,cid CHAR(36),th INT UNSIGNED,proj BIGINT UNSIGNED)
+       RETURNS BOOL READS SQL DATA RETURN EXISTS(SELECT 1 FROM bridge_work_session g WHERE g.session_id=sid
+       AND g.connection_id=BINARY cid AND g.thread_id=th AND g.project_id=proj AND g.ended_at IS NULL)"
+    if [[ $2 = manual-bridge-owner ]]; then
+        mkdir "$D/etc-upper" "$D/etc-work"
+        mount -t overlay overlay -o "lowerdir=/etc,upperdir=$D/etc-upper,workdir=$D/etc-work" /etc
+        mkdir -p /etc/redimo-nexus
+        mount -t tmpfs -o mode=0755,size=1M tmpfs /etc/redimo-nexus
+        echo on > /etc/redimo-nexus/ai-manager-messages
+        python3 -B tools/test_manual_bridge_owner.py "$B" "$D/db.sock"
+        umount /etc/redimo-nexus
+        umount /etc
+        exit
+    fi
     python3 -B tools/test_addressed_message_bridge.py "$B" "$D/db.sock"
     exit
 fi
@@ -330,7 +346,7 @@ if [[ $2 = owner-checklists || $2 = first-team-http || $2 = organization-browser
         fi
         wait "$nomination"
         actual_titles=$(db --default-character-set=utf8mb4 -Nse "SELECT title FROM nexus.task WHERE id IN (SELECT task_id FROM nexus.task_event WHERE event_type='team_goal_prepared') OR parent_task_id IN (SELECT task_id FROM nexus.task_event WHERE event_type='team_goal_prepared') ORDER BY id")
-        expected_titles=$(printf '%s\n' 'Pripraviť spoločný plán migrácie' 'Krok 1 · codex' 'Krok 2 · claude' 'Krok 3 · grok' 'Spoločný výsledok plánu migrácie')
+        expected_titles=$(printf '%s\n' 'PripraviÄąÄ„ spoloĂ„Ĺ¤nÄ‚Ëť plÄ‚Ë‡n migrÄ‚Ë‡cie' 'Krok 1 Ă‚Â· codex' 'Krok 2 Ă‚Â· claude' 'Krok 3 Ă‚Â· grok' 'SpoloĂ„Ĺ¤nÄ‚Ëť vÄ‚Ëťsledok plÄ‚Ë‡nu migrÄ‚Ë‡cie')
         [[ "$actual_titles" = "$expected_titles" ]]
         printf '%s\n' "$actual_titles"
     elif [[ $2 = calendar || $2 = calendar-browser ]]; then
