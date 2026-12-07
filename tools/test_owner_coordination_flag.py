@@ -46,7 +46,7 @@ def exercise(local, socket, env, _manager_thread, _connection):
                 return actual["first"]
 
             first = check(set())
-            admin((ROOT/"tools/pending-migrations/owner-coordination-flag.sql").read_text())
+            admin((ROOT/"foundation/owner-coordination-flag.sql").read_text())
             check(set())
             assert local("nobody","SELECT * FROM owner_canonical_project_thread",False).returncode
             # Stand-in for the installer's private, typed 0061 read contract.

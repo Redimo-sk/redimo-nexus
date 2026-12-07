@@ -71,6 +71,9 @@ browser-device.js
 browser-first.sql
 browser_owner.py
 canonical-project-thread.sql
+addressed-message-bridge.sql
+addressed_message_bridge.py
+owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py
 chat-goal.sql

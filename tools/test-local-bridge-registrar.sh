@@ -35,7 +35,6 @@ else:
     marker='    # Simulate the independently owned registrar only in this isolated DB.'
     assert s.count(marker)==1
     s=s.replace(marker,'''    export FIXTURE_SOCKET="$D/db.sock"
-    db < tools/pending-migrations/local-bridge-registrar.sql
     python3 -B tools/test_local_bridge_registrar.py setup
     exit 0
 '''+marker)

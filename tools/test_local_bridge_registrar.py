@@ -147,7 +147,7 @@ elif mode=='supervise':
     hu=pwd.getpwnam(start.holder).pw_uid;wu=pwd.getpwnam(start.worker).pw_uid;ru=pwd.getpwnam(gate.REGISTRAR).pw_uid
     child_args=dict(group=65534,extra_groups=[])
     provider=subprocess.Popen(['/usr/bin/cat'],user=hu,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,**child_args)
-    worker=subprocess.Popen([sys.executable,'-B',str(root/'tools/pending-migrations/addressed_message_bridge.py'),'--socket',sock,'--connection-id',start.connection],
+    worker=subprocess.Popen([sys.executable,'-B',str(root/'foundation/addressed_message_bridge.py'),'--socket',sock,'--connection-id',start.connection],
         user=wu,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,**child_args)
     os.setgroups([]);os.setgid(65534);os.setuid(ru)
     try:

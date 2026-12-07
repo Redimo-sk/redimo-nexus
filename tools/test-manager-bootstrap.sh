@@ -72,12 +72,12 @@ if [[ $2 = historical ]]; then
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = reviewed-pair-upgrade ]]; then
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0060";assert m["units"].pop()["id"]=="0059";m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0059");m["units"]=m["units"][:i];m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
     cp "$D/pkg/schema-migrations.json" "$D/announced.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
 if [[ $2 = bridge-0064-upgrade ]]; then
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0064";assert m["units"][-1]["id"]=="0061";open(p,"w").write(json.dumps(m,indent=1,ensure_ascii=False)+"\n")' "$D/pkg/schema-migrations.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0062");m["units"]=m["units"][:i];assert m["units"][-1]["id"]=="0061";open(p,"w").write(json.dumps(m,indent=1,ensure_ascii=False)+"\n")' "$D/pkg/schema-migrations.json"
     cp "$D/pkg/schema-migrations.json" "$D/base-0061.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
@@ -146,7 +146,8 @@ if [[ $2 = bridge-0064-upgrade ]]; then
     python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
     python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
     [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
-    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration WHERE unit_id IN ('0062','0063')") = 0 ]]
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0062'") = applied ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration WHERE unit_id='0063'") = 0 ]]
     [[ $(db -Ns nexus -e "SELECT id,SHA2(body,256) FROM owner_message ORDER BY id") = "$before" ]]
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM bridge_work_session") = 0 ]]
     echo "PASS: actual 0061 to 0064 test upgrade, unchanged repeat, classified tables, original message preserved, no registration."
