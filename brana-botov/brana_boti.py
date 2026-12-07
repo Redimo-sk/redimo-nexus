@@ -205,14 +205,24 @@ ID_OBJEKTU_RE = re.compile(r"^(?:msg|task)_[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4
 SMEROVANIE_RE = re.compile(r"^[A-Za-z0-9_.:@+-]{1,80}$")
 
 
+OVERENE_ID_RE = re.compile(r"^(?:idt|lvl|con)_[0-9a-f]{16,32}$")
+AUDIT_ZNAME = frozenset(("update", "question", "reply", "handoff", "decision", "blocker", "info", "ack",
+                         "accept", "start", "report", "note", "submit", "return", "approve", "cancel", "ja"))
+
+
 def _smer(v):
-    """Smerovacia hodnota do auditu len v bezpecnom tvare (id, meno projektu); inak len dlzka."""
+    """Smerovacia hodnota do auditu (v6, R3 a R12). Priamo ide len hodnota overeneho tvaru: id objektu (msg_, task_),
+    stabilne id (idt_, lvl_, con_) alebo znama hodnota z pevneho zoznamu (typ spravy, akcia ulohy). Vsetko ostatne
+    (projekt, vlakno, adresat, ...) len ako odtlacok h:<16 hex>/<dlzka>: tajny retazec vlozeny do smerovacieho pola
+    sa tak do auditu nedostane a odtlacok (sha256 tej istej hodnoty) staci na sparovanie."""
     if isinstance(v, bool) or isinstance(v, int):
         return v
     if isinstance(v, list):
         return [_smer(x) for x in v[:20]]
     s = str(v)
-    return s if SMEROVANIE_RE.match(s) else "<%d zn>" % len(s)
+    if ID_OBJEKTU_RE.match(s) or OVERENE_ID_RE.match(s) or s in AUDIT_ZNAME:
+        return s
+    return "h:%s/%d" % (_sha(s)[:16], len(s))
 
 
 def args_audit(kw):
@@ -1057,8 +1067,51 @@ async def vlastnik_server():
 
 
 # ---------- nastroje ----------
+# ---------- audit nastrojov: porucha auditu neprepise vysledok (v6, R13) ----------
+AUDIT_ODLOZENY = deque()
+AUDIT_ODLOZENY_MAX = 10000
+AUDIT_STRATENE = [0]
+
+
+def audit_alebo_odloz(udalost, zaznam, pripojenie):
+    """Zapise auditnu udalost. Ked ulozisko zlyha, udalost ide do frontu na doplnenie (cistic ju zapise neskor),
+    porucha sa ohlasi na stderr a vrati sa False; vysledok hlavneho zapisu sa tym nemeni (R13)."""
+    try:
+        UL.audit(udalost, zaznam, pripojenie)
+        return True
+    except Exception:
+        if len(AUDIT_ODLOZENY) >= AUDIT_ODLOZENY_MAX:
+            AUDIT_ODLOZENY.popleft()
+            AUDIT_STRATENE[0] += 1
+        AUDIT_ODLOZENY.append((udalost, zaznam, pripojenie, time.time()))
+        print("nexus-brana: audit odlozeny (vo fronte %d)" % len(AUDIT_ODLOZENY), file=sys.stderr, flush=True)
+        return False
+
+
+def dopln_audit():
+    """Doplni odlozene auditne udalosti v povodnom poradi (s polom odlozene_s); pri dalsej poruche skonci a zvysok
+    ostava. Strata pri plnom fronte sa zapise ako udalost audit-strata. Vrati pocet doplnenych."""
+    n = 0
+    while AUDIT_ODLOZENY:
+        udalost, zaznam, pid, ts = AUDIT_ODLOZENY[0]
+        try:
+            UL.audit(udalost, dict(zaznam, odlozene_s=int(time.time() - ts)), pid)
+        except Exception:
+            return n
+        AUDIT_ODLOZENY.popleft()
+        n += 1
+    if AUDIT_STRATENE[0]:
+        try:
+            UL.audit("audit-strata", {"udalost": "audit-strata", "ok": False, "stratene": AUDIT_STRATENE[0]}, None)
+            AUDIT_STRATENE[0] = 0
+        except Exception:
+            pass
+    return n
+
+
 def nastroj(fn):
-    """Obal: id operacie, overenie pripojenia, audit (len id a pevne kody) v ulozisku."""
+    """Obal: id operacie, overenie pripojenia, audit (len id a pevne kody) v ulozisku. Porucha auditu neprepise
+    vysledok nastroja: udalost sa odlozi a doplni, vysledok dostane audit = odlozeny (R13)."""
     import functools
 
     @functools.wraps(fn)
@@ -1068,6 +1121,7 @@ def nastroj(fn):
         akt = PRIPOJENIE.get() or {}
         z = {"op": OPERACIA.get(), "nastroj": fn.__name__, "ip": akt.get("ip"), "bot": kw.get("bot") if ZNACKA_RE.match(str(kw.get("bot") or "")) else None,
              "args": args_audit(kw)}
+        vysledok = [None]
         try:
             k = over_pripojenie()
             z.update(identita=k["identita"], identita_id=k["identita_id"], uroven_id=k["uroven_id"], generacia=k["generacia"], klient=k.get("klient"))
@@ -1078,6 +1132,7 @@ def nastroj(fn):
                     if kluc in r:
                         z[kluc] = r[kluc]
                 r.pop("vratene_ids", None)
+            vysledok[0] = r
             return r
         except MostOdmietol as e:
             z.pop("args", None)
@@ -1092,7 +1147,8 @@ def nastroj(fn):
         finally:
             z["ms"] = int((time.monotonic() - t0) * 1000)
             try:
-                UL.audit("nastroj", z, akt.get("id"))
+                if not audit_alebo_odloz("nastroj", z, akt.get("id")) and isinstance(vysledok[0], dict):
+                    vysledok[0]["audit"] = "odlozeny"
             finally:
                 OPERACIA.reset(znacka)
     return mcp.tool()(obal)
@@ -1694,6 +1750,10 @@ async def hlavna():
         while True:
             try:
                 await dorucuj_odvolania()
+            except Exception:
+                pass
+            try:
+                dopln_audit()
             except Exception:
                 pass
             await asyncio.sleep(ODVOLANIA_KOLO_S)

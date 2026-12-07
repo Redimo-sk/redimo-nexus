@@ -15,7 +15,7 @@ z tohto dokumentu.
   | `X-Nexus-Identity`, `X-Nexus-Identity-Id` | meno a stabilné id identity bota (`idt_<hex>`) |
   | `X-Nexus-Uroven`, `X-Nexus-Uroven-Id` | meno a stabilné id úrovne (`lvl_<hex>`), pod ktorou bot beží |
   | `X-Nexus-Pripojenie`, `X-Nexus-Generacia` | id pripojenia (`con_<hex>`) a jeho generácia |
-  | `X-Nexus-Operacia` | id operácie brány (na spárovanie auditov) |
+  | `X-Nexus-Operacia` | id operácie brány (UUID alebo `-`); jadro ho zapíše k auditu výsledku zápisu (v6, R12) |
   | `Idempotency-Key` | len pri zápise, ak ho bot poslal |
 
   Jadro overí: úroveň s týmto id existuje a má toto meno; identita s týmto id existuje, má toto meno a patrí tejto
@@ -206,6 +206,16 @@ pripojenia z hlavičiek; odvolanie potvrdené po overení hlavičiek, ale pred z
 (`403 pripojenie_odvolane`). Odvolanie sa zapisuje tiež zapisovacou transakciou, takže je voči zápisom
 serializované aj medzi procesmi. Rovnaký kľúč idempotencie z dvoch procesov naraz vráti obom to isté id
 (druhému ako `replayed: true`). Skutočné jadro musí tieto záruky dodržať rovnako.
+
+**Audit výsledku zápisu (v6, R12).** V tej istej transakcii ako zápis jadro zapíše audit výsledku: id operácie
+z `X-Nexus-Operacia`, stabilné id identity, pripojenie a generácia, druh zápisu (`sprava`, `potvrdenie`, `uloha`,
+`uloha.<akcia>`), id objektu a či išlo o opakovanie podľa kľúča idempotencie. Podľa id operácie sa spáruje audit
+nástroja v bráne s tým, čo jadro naozaj zapísalo. Zlé id operácie: `400 zla_operacia`.
+
+**Audit v bráne (v6, R3, R12, R13).** Smerovacie hodnoty (projekt, vlákno, adresát) ide do auditu brány len ako
+odtlačok `h:<16 hex>/<dĺžka>`; priamo len id objektov, stabilné id a známe hodnoty (typ správy, akcia úlohy). Porucha
+zápisu auditu neprepíše výsledok nástroja: udalosť sa odloží, doplní neskôr (pole `odlozene_s`) a výsledok dostane
+`audit: odlozeny`.
 
 **Oznámenie odvolania (v6, N1).** Brána uloží čakajúce oznámenie v tej istej transakcii ako lokálne odvolanie,
 opakuje ho (aj po reštarte) a zmaže až po odpovedi `200` s JSON `{"ok": true}`.

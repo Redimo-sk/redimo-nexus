@@ -494,6 +494,80 @@ def n7(tmp):
         [p_in, p_vl, p_ul, len(set(i_in)), len(set(i_vl)), len(set(i_ul))])
 
 
+def _beh(volanie):
+    try:
+        return asyncio.run(volanie())
+    except Exception as e:
+        return "%s:%s" % (e.__class__.__name__, getattr(e, "kod", e))
+
+
+def r12(tmp):
+    """Jadro zapise audit vysledku zapisu s id operacie brany v tej istej transakcii (aj opakovanie); brana neda tajny
+    retazec zo smerovacieho pola do auditu, overene id a zname hodnoty ano."""
+    import sqlite3, uuid
+    import most
+    import brana_boti as B
+    u = most.UloziskoSqlite(os.path.join(tmp, "r12.sqlite"))
+    u.zapis_uroven("L1", "", ["p1"], [1])
+    if hasattr(u, "zapis_povolenie"):
+        u.zapis_rolu("plna", list(most.KATALOG_OPERACII))
+        u.zapis_povolenie("bot-a", "L1", "plna", ["p1"])
+    else:
+        u.autorizuj({"uid": 1}, "connect", "L1", "bot-a", None)
+    st = u.urovne()
+    lvl = st["urovne"][0]["id"]
+    idt = [i for i in st["identity"] if i["meno"] == "bot-a"][0]["id"]
+    most.UloziskoSqlite.zapis_spravu(u, None, {"agentId": "vlastnik", "projectId": "p1", "threadId": "v1", "type": "question",
+                                              "text": "otazka", "to": ["bot-a"]}, overuj=False)
+    op = str(uuid.uuid4())
+    zapisy = "bez id operacie"
+    try:
+        ja = u.over_kontext("bot-a", idt, "L1", lvl, "con_" + "a" * 16, "1", op)
+    except TypeError:
+        ja = None
+    if ja:
+        telo = {"agentId": "bot-a", "projectId": "p1", "threadId": "v1", "type": "update", "text": "r12", "to": ["vlastnik"]}
+        mid, _ = u.zapis_spravu(ja, telo, "kluc-r12-0001")
+        u.zapis_spravu(ja, telo, "kluc-r12-0001")
+        zapisy = u.audit_operacie(op) == [("sprava", mid, False), ("sprava", mid, True)]
+    tajne = "tajne_" + "Q" * 40
+    a = json.dumps(B.args_audit({"project": tajne, "thread": tajne, "to": [tajne], "message_id": MSG_OK["id"], "type": "update", "action": "accept"}))
+    bod("R12", "[R12/R3] jadro: audit vysledku zapisu s id operacie (zapis aj opakovanie); brana: tajny retazec v projekte, vlakne "
+        "a adresatovi nejde do auditu, id spravy a zname hodnoty ano",
+        zapisy is True and tajne not in a and MSG_OK["id"] in a and '"update"' in a and '"accept"' in a, [zapisy, a[:300]])
+
+
+def r13(tmp):
+    """Porucha zapisu auditu po uspesnom zapise: nastroj vrati uspech s audit = odlozeny, udalost sa neskor doplni."""
+    import brana_boti as B
+
+    async def hub(metoda, cesta, telo=None, idem=None):
+        return {"ok": True, "messageId": MSG_OK["id"], "replayed": False}
+    k = {"identita": "bot-a", "identita_id": "idt_0000000000000001", "uroven_id": "lvl_0000000000000001", "generacia": 1, "klient": "nxc_a"}
+    stare = (B.hub, B.ja, B.boti, B.over_pripojenie)
+    povodny = B.UL.audit
+    pokazeny = {"n": 0}
+
+    def audit(*a, **kw):
+        if pokazeny["n"] < 1:
+            pokazeny["n"] += 1
+            raise OSError("disk plny")
+        return povodny(*a, **kw)
+    B.hub, B.ja, B.boti, B.over_pripojenie = hub, (lambda: "bot-a"), (lambda: {"dispecer": "", "boti": {"b1": {}}}), (lambda k_=None: k)
+    B.UL.audit = audit
+    try:
+        r = _beh(lambda: B.hub_send(bot="b1", to=["vlastnik"], project="p1", text="x", thread="v1"))
+        doplnene = B.dopln_audit() if hasattr(B, "dopln_audit") else 0
+    finally:
+        B.hub, B.ja, B.boti, B.over_pripojenie = stare
+        del B.UL.audit
+    with B.UL.citaj() as db:
+        aud = [json.loads(x["zaznam"]) for x in db.execute("SELECT zaznam FROM audit WHERE udalost = 'nastroj' ORDER BY id DESC LIMIT 1")]
+    bod("R13", "[R13] porucha auditu po uspesnom zapise: vysledok ostane (odoslane, audit = odlozeny), udalost sa doplni s odlozene_s",
+        isinstance(r, dict) and r.get("odoslane") == MSG_OK["id"] and r.get("audit") == "odlozeny" and doplnene == 1
+        and bool(aud) and aud[0].get("nastroj") == "hub_send" and aud[0].get("ok") is True and "odlozene_s" in aud[0], [r, doplnene, aud[:1]])
+
+
 def n5(tmp):
     """Dve nezavisle instancie uloziska (ako dva procesy mosta) zapisu sucasne s tym istym klucom idempotencie: obe
     vratia to iste id, prave jedna ako opakovanie, ziadna chyba (BEGIN IMMEDIATE pred citanim idempotencie)."""
@@ -543,7 +617,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
     # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
     os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
-    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5, n6, n7):
+    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5, n6, n7, r12, r13):
         try:
             f(tmp)
         except Exception as e:

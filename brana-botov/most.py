@@ -46,6 +46,7 @@ UROVEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,39}$")
 STABILNE_ID_RE = re.compile(r"^(?:lvl|idt)_[0-9a-f]{16}$")
 PRIPOJENIE_RE = re.compile(r"^con_[0-9a-f]{16}$")
 IDEM_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,80}$")
+OPERACIA_RE = re.compile(r"^(?:-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
 MSG_RE = re.compile(r"^msg_[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$")
 TASK_RE = re.compile(r"^task_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 OPERACIE = ("list", "connect", "revoke", "renew")
@@ -115,8 +116,8 @@ class Ulozisko:
     def odvolaj_pripojenie(self, pripojenie, generacia):
         raise NotImplementedError
 
-    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia):
-        """Overi hlavicky bota; vrati kontext ja alebo vyhodi Odmietnute."""
+    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia, operacia="-"):
+        """Overi hlavicky bota; vrati kontext ja (aj s id operacie brany na audit vysledku) alebo vyhodi Odmietnute."""
         raise NotImplementedError
 
     def neprecitane(self, ja, limit=20, po=None, vsetky=False):
@@ -176,6 +177,10 @@ class UloziskoSqlite(Ulozisko):
     CREATE TABLE IF NOT EXISTS principaly (uid INTEGER NOT NULL, uroven_id TEXT NOT NULL, PRIMARY KEY (uid, uroven_id));
     CREATE TABLE IF NOT EXISTS identity (id TEXT PRIMARY KEY, meno TEXT NOT NULL UNIQUE, uroven_id TEXT NOT NULL, zalozene TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS odvolania (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, ts TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS audit_zapisov (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, operacia TEXT NOT NULL,
+        identita_id TEXT NOT NULL, pripojenie TEXT NOT NULL, generacia INTEGER NOT NULL, udalost TEXT NOT NULL, objekt TEXT NOT NULL,
+        opakovane INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS audit_zapisov_operacia ON audit_zapisov (operacia);
     CREATE TABLE IF NOT EXISTS roly (meno TEXT PRIMARY KEY, operacie TEXT NOT NULL, zapisane TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS povolenia (identita_id TEXT NOT NULL, uroven_id TEXT NOT NULL, rola TEXT NOT NULL, projekt TEXT NOT NULL,
         zdroj TEXT NOT NULL, zapisane TEXT NOT NULL, PRIMARY KEY (identita_id, uroven_id, rola, projekt));
@@ -395,7 +400,7 @@ class UloziskoSqlite(Ulozisko):
             db.execute("INSERT INTO odvolania (pripojenie, generacia, ts) VALUES (?, ?, ?) ON CONFLICT(pripojenie) DO UPDATE SET "
                        "generacia = MAX(odvolania.generacia, excluded.generacia), ts = excluded.ts", (pripojenie, generacia, teraz()))
 
-    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia):
+    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia, operacia="-"):
         def zle(kod):
             return Odmietnute(kod, "poziadavka bota nesedi s autoritou jadra", 403)
         if not IDENTITA_RE.match(identita) or not STABILNE_ID_RE.match(identita_id) or not UROVEN_RE.match(uroven) \
@@ -403,6 +408,8 @@ class UloziskoSqlite(Ulozisko):
             raise zle("zla_identita")
         if not PRIPOJENIE_RE.match(pripojenie) or not re.fullmatch(r"[0-9]{1,9}", generacia):
             raise zle("zle_pripojenie")
+        if not OPERACIA_RE.match(operacia or ""):
+            raise Odmietnute("zla_operacia", "zle id operacie", 400)
         with self.zamok, closing(self._db()) as db, db:
             u = db.execute("SELECT * FROM urovne WHERE id = ?", (uroven_id,)).fetchone()
             if not u or u["meno"] != uroven:
@@ -418,7 +425,21 @@ class UloziskoSqlite(Ulozisko):
             projekty = set(json.loads(u["projekty"]))
             return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "projekty": projekty,
                     "operacie": self._operacie(db, identita_id, uroven_id, projekty), "pripojenie": pripojenie,
-                    "generacia": int(generacia)}
+                    "generacia": int(generacia), "operacia": operacia}
+
+    @staticmethod
+    def _audit_zapisu(db, ja, udalost, objekt, opakovane):
+        """Audit vysledku zapisu bota v TEJ ISTEJ transakcii ako zapis, s id operacie brany (X-Nexus-Operacia): podla
+        neho sa sparuje audit nastroja v brane s tym, co jadro naozaj zapisalo, aj pri opakovani (R12)."""
+        db.execute("INSERT INTO audit_zapisov (ts, operacia, identita_id, pripojenie, generacia, udalost, objekt, opakovane) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (teraz(), ja.get("operacia") or "-", ja["identita_id"], ja.get("pripojenie") or "-",
+                                                      int(ja.get("generacia") or 0), udalost, objekt, 1 if opakovane else 0))
+
+    def audit_operacie(self, operacia):
+        """Zaznamy auditu zapisov k id operacie (udalost, objekt, opakovane)."""
+        with self.zamok, closing(self._db()) as db:
+            return [(r["udalost"], r["objekt"], bool(r["opakovane"])) for r in
+                    db.execute("SELECT * FROM audit_zapisov WHERE operacia = ? ORDER BY id", (operacia,))]
 
     @staticmethod
     def _zapis_zacni(db, ja):
@@ -557,6 +578,7 @@ class UloziskoSqlite(Ulozisko):
                 self._zapis_zacni(db, ja)
                 povodne, h = self._idem(db, ja, idem, "sprava", sprava)
                 if povodne:
+                    self._audit_zapisu(db, ja, "sprava", povodne, True)
                     return povodne, True
                 if projekt not in ja["projekty"]:
                     raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
@@ -592,6 +614,8 @@ class UloziskoSqlite(Ulozisko):
             if h:
                 db.execute("INSERT INTO idempotencia (identita_id, kluc, druh, telo_hash, vysledok, ts) VALUES (?, ?, 'sprava', ?, ?, ?)",
                            (ja["identita_id"], idem, h, mid, t))
+            if overuj:
+                self._audit_zapisu(db, ja, "sprava", mid, False)
         return mid, False
 
     def potvrd(self, ja, id_spravy):
@@ -602,6 +626,7 @@ class UloziskoSqlite(Ulozisko):
                 raise nenajdene("nie_je_prijemca")
             db.execute("UPDATE dorucenia SET potvrdene = ? WHERE sprava_id = ? AND prijemca = ? AND potvrdene IS NULL",
                        (teraz(), r["id"], ja["identita"]))
+            self._audit_zapisu(db, ja, "potvrdenie", r["id"], False)
         return True
 
     def stav(self, ja):
@@ -659,6 +684,7 @@ class UloziskoSqlite(Ulozisko):
             self._zapis_zacni(db, ja)
             povodne, h = self._idem(db, ja, idem, "uloha", uloha)
             if povodne:
+                self._audit_zapisu(db, ja, "uloha", povodne, True)
                 return povodne, True
             if uloha.get("projectId") not in ja["projekty"]:
                 raise Odmietnute("mimo_urovne", "projekt nepatri urovni bota", 403)
@@ -675,6 +701,7 @@ class UloziskoSqlite(Ulozisko):
             if h:
                 db.execute("INSERT INTO idempotencia (identita_id, kluc, druh, telo_hash, vysledok, ts) VALUES (?, ?, 'uloha', ?, ?, ?)",
                            (ja["identita_id"], idem, h, tid, t))
+            self._audit_zapisu(db, ja, "uloha", tid, False)
         return tid, False
 
     def zmen_ulohu(self, ja, id_ulohy, akcia, poznamka):
@@ -689,6 +716,7 @@ class UloziskoSqlite(Ulozisko):
             hist = json.loads(r["history"]) + [{"ts": t, "agentId": ja["identita"], "action": akcia, "note": poznamka or ""}]
             db.execute("UPDATE ulohy SET status = ?, acceptedAt = ?, updatedAt = ?, history = ? WHERE id = ?",
                        (AKCIE[akcia] or r["status"], r["acceptedAt"] or (t if akcia == "accept" else None), t, json.dumps(hist, ensure_ascii=False), r["id"]))
+            self._audit_zapisu(db, ja, "uloha." + akcia, r["id"], False)
             return self._uloha(db.execute("SELECT * FROM ulohy WHERE id = ?", (r["id"],)).fetchone())
 
     def stav_spravy(self, id_spravy):
@@ -769,7 +797,8 @@ def aplikacia(ulozisko, token):
         h = request.headers
         try:
             return ulozisko.over_kontext(h.get("x-nexus-identity", ""), h.get("x-nexus-identity-id", ""), h.get("x-nexus-uroven", ""),
-                                         h.get("x-nexus-uroven-id", ""), h.get("x-nexus-pripojenie", ""), h.get("x-nexus-generacia", "")), None
+                                         h.get("x-nexus-uroven-id", ""), h.get("x-nexus-pripojenie", ""), h.get("x-nexus-generacia", ""),
+                                         h.get("x-nexus-operacia", "-")), None
         except Odmietnute as e:
             return None, odmietnute(e)
 
