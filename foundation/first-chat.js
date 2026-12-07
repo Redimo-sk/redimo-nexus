@@ -191,7 +191,6 @@ function renderFirstChat(item, heading, detail) {
         const slot=(db.l0_providers || []).find(item=>item.provider_key===row.provider);
         const method=slot?.access?.methods.find(item=>item.id===row.access_method);
         const answer=chatEntry(content,row.status==='not_sent'?'system':'agent',row.status==='not_sent'?'Nexus':(row.runtime_app || names[row.provider] || row.provider)+' · '+(method?.label_sk || (row.mode==='subscription'?(row.provider==='codex'?'ChatGPT':'Predplatné'):'API')),chatTime(row.answered_at));
-        attemptEntries.push(answer);
         if(row.status!=='not_sent' && slot)cardName(answer.querySelector('.nx-chat-sender'),row.runtime_app || names[row.provider] || row.provider,row.provider);
         attemptEntries.push(answer);
         answer.dataset.eventId=event.key;
