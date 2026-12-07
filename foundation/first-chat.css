@@ -72,11 +72,12 @@ html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .
 /* Owner's request of 7. 12. evening: the addressee, date and time and the sender share one line of every message,
    the addressee on the left, date and time in the middle, the sender on the right. On a narrow screen each part
    wraps in its own place, so the order stays. */
-.first-entry-meta {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:.12rem .6rem;margin-bottom:.35rem;direction:ltr;}
+.first-entry-meta {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(min-content,1fr);align-items:center;gap:.12rem .6rem;margin-bottom:.35rem;direction:ltr;}
 .first-entry-meta > * {min-width:0;grid-row:1;unicode-bidi:plaintext;}
 .first-entry-meta .nx-message-address {grid-column:1;margin:0;text-align:left;font-size:.86em;color:var(--muted);}
 .first-entry[data-speaker] .first-entry-meta time {grid-column:2;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;font-size:.8em;}
-.first-entry-meta .nx-chat-sender {grid-column:3;text-align:right;}
+/* The sender keeps whole words beside the room of the right column. */
+.first-entry-meta .nx-chat-sender {grid-column:3;text-align:right;min-width:min-content;overflow-wrap:break-word;word-break:normal;}
 .first-entry .first-owner-text {margin-block:.35rem;}
 /* The owner's own text and its notes are set to the right edge. */
 .first-entry[data-speaker=owner] :is(.first-owner-text, small) {text-align:right;}
