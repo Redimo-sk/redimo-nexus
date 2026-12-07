@@ -804,9 +804,12 @@ function createOwnerTerminal(session){
     // between the boxes is narrower than a button, so the column must not reach into the left block.
     // The terminal keeps this box while closed (Z7: same width off screen, the PTY is not resized).
     const gutter=mobile?0:(trigger.offsetWidth || 44)+4;
+    const rtl=getComputedStyle(document.documentElement).direction==='rtl';
     if(bottom>top && left<innerWidth){
       for(const node of [panel,...sides.map(s=>s.panel)]){
         node.style.setProperty('--nx-terminal-left',(left+gutter)+'px');
+        // The box ends before the button column, which stays on the right edge (CEO 7. 12.).
+        node.style.setProperty('--nx-terminal-right',(rtl?0:gutter)+'px');
         Object.assign(node.style,{top:top+'px',height:(bottom-top)+'px'});
       }
     }
@@ -814,14 +817,17 @@ function createOwnerTerminal(session){
     const step=(trigger.offsetHeight || 44)+4;
     const below=sides.map(s=>s.trigger).filter(node=>!node.hidden);
     for(const node of [trigger,...sides.map(s=>s.trigger)])for(const edge of ['left','right','top'])node.style.removeProperty(edge);
-    const shown=!panel.hidden?panel:sides.find(s=>!s.panel.hidden)?.panel;
-    if(shown){
-      if(!mobile){
-        const middle=(top+bottom)/2-below.length*step/2;
-        for(const [i,node] of [trigger,...below].entries())
-          Object.assign(node.style,{left:left+'px',right:'auto',top:(middle+i*step)+'px'});
-        return;
-      }
+    // CEO 7. 12.: the column stays on the right edge. Only the button of the open box moves, animated, to the
+    // box's left edge and shows ❯ (fold); folding moves it back to its own place in the column.
+    // The button that says its box is open (aria-expanded, which also draws ❯) is the one that moves.
+    const open=[trigger,...sides.map(s=>s.trigger)].find(node=>!node.hidden && node.getAttribute('aria-expanded')==='true');
+    for(const node of [trigger,...sides.map(s=>s.trigger)])node.style.removeProperty('--nx-shift');
+    // Right to left keeps the earlier column at the box's edge until the RTL layout is redone (with the full card).
+    if(open && !mobile && rtl){
+      const middle=(top+bottom)/2-below.length*step/2;
+      for(const [i,node] of [trigger,...below].entries())
+        Object.assign(node.style,{left:left+'px',right:'auto',top:(middle+i*step)+'px'});
+      return;
     }
     if(trigger.hidden)return;
     const edge=trigger.getBoundingClientRect();
@@ -837,6 +843,7 @@ function createOwnerTerminal(session){
       trigger.style.top=middle+'px';
     }
     for(const [i,node] of below.entries())node.style.top=(middle+(i+1)*step)+'px';
+    if(open && !mobile)open.style.setProperty('--nx-shift',(left-open.offsetLeft)+'px');
   }
   function showSides(){
     for(const s of sides)s.trigger.hidden=trigger.hidden || (s.when?!s.when():false);

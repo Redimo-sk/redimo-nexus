@@ -1078,10 +1078,16 @@ body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .fir
 /* The right strip: the repository, the handbook and "Ako spravovať ekosystém" stand below the terminal,
    the same lens toggle on the same edge. */
 body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab):not([hidden]) {
-  position:fixed; z-index:65; right:0; top:50%; transform:translateY(-50%);
+  position:fixed; z-index:65; right:0; top:50%; transform:translateY(-50%) translateX(var(--nx-shift,0px));
 
 }
-body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] {right:auto;}
+/* The button of the open box stands on the box's left edge and shows ❯: it folds the box back to the right. */
+[dir=rtl] body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] {right:auto;}
+body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] > * {display:none;}
+body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true]::before {content:'❯';direction:ltr;unicode-bidi:isolate;}
+@media (prefers-reduced-motion:no-preference) {
+  body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab) {transition:transform .2s ease;}
+}
 /* The terminal glyph ❯_ and the branch icon stay upright: aria-expanded, the label (show/hide) and the place
    (the screen edge when folded, the panel's edge when open) carry the direction. */
 body.nexus-console > .nx-repo-tab svg {display:block;inline-size:1.25rem;block-size:1.25rem;}
@@ -1102,9 +1108,9 @@ body.nexus-console .nx-terminal-icon {
 }
 .nx-terminal-panel {
   position:fixed;z-index:64;box-sizing:border-box;display:grid;min-width:0;
-  left:var(--nx-terminal-left,0px);width:calc(100% - var(--nx-terminal-left,0px));
+  left:var(--nx-terminal-left,0px);width:calc(100% - var(--nx-terminal-left,0px) - var(--nx-terminal-right,0px));
   grid-template: auto minmax(0,1fr) / minmax(0,1fr);
-  border:1px solid var(--edge);border-radius:.7rem 0 0 .7rem;overflow:hidden;background:var(--sheet);
+  border:1px solid var(--edge);border-radius:.7rem;overflow:hidden;background:var(--sheet);
 }
 /* Cockpit measures the live cell grid on resize, including background sessions.
    Keep the same viewport width off screen so closing the drawer cannot resize a running PTY. */
@@ -1404,6 +1410,12 @@ html body header.rd-header .nx-level1-link { color: var(--head-ink, currentColor
 .nexus-console .rd-header__toolbar-item--search { display: flex; position: relative; }
 body:is([data-risk-pending], .nx-guide) :is(.nx-level1, .nx-level2, #nx-search-trigger, rd-header-search),
 body:not(.nx-workspace) :is(.nx-level1, rd-header-search) { display: none !important; }
+/* The record search field draws its own edge in the text colour at the control height, so it is visible on
+   every theme (WCAG 1.4.11); the catalogue element leaves the field unstyled. */
+.nexus-console rd-header-search input[type="search"] {
+  min-block-size: 44px; padding-inline: .75rem; border: 1px solid currentColor; border-radius: .5rem;
+  color: inherit; background: var(--rd-surface, var(--sheet, Canvas));
+}
 /* The record search panel (catalogue rd-header-search) opens under the lens, above level 2 and the boxes. */
 .nexus-console rd-header-search { z-index: 6; }
 .nexus-console rd-header-search [data-rd-search-panel] .nx-field-label { display: block; margin-block-end: .3rem; }

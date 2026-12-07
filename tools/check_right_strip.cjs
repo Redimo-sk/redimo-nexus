@@ -40,6 +40,9 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json
 const height=820;
 const ids=['nx-terminal','nx-repo','nx-book','nx-guide'];
 const mutants={
+  // CEO 7. 12.: the open box's button must move to the box's edge, the rest stay on the right edge.
+  'stĺpec bez presunu':[["if(open && !mobile)open.style.setProperty('--nx-shift'","if(false)open.style.setProperty('--nx-shift'"]],
+  'celý stĺpec k boxu':[["if(open && !mobile && rtl){","if(open && !mobile){"]],
   'inej triedy':[["s.trigger.classList.add('nx-repo-tab');","s.trigger.className='nx-repo-tab nx-own-button';"]],
   'vlastného dialógu':[["s.panel=add(host,'div');","s.panel=add(host,'dialog');"],
     ["s.panel.className='nx-terminal-panel nx-repo-panel';","s.panel.className='nx-repo-dialog';s.panel.open=true;"]],
@@ -236,6 +239,46 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
   return {label,failures};
 }
 
+// CEO 7. 12. on the installed console: the column stays on the right edge; only the open box's button moves to the box's left
+// edge and shows ❯; the box ends before the column; box headings and texts keep WCAG AA contrast in every theme.
+async function runCeo(browser,theme,mutant=null){
+  const label=`ceo-${theme}${mutant?'-mutant':''}`;const failures=[];const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors}=await open(browser,1440,'sk',mutant);
+  try{
+    await page.evaluate(t=>localStorage.setItem('redimo-theme',t),theme);await page.reload();
+    await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab:not([hidden])') && document.fonts.status==='loaded');
+    await settle(page);
+    const where=()=>page.evaluate(()=>Object.fromEntries([...document.querySelectorAll('body > [aria-controls]:not([hidden])')]
+      .map(b=>{const r=b.getBoundingClientRect();return [b.getAttribute('aria-controls'),{x:Math.round(r.left),right:Math.round(r.right),y:Math.round(r.top),
+        glyph:getComputedStyle(b,'::before').content}];})));
+    const folded=await where();
+    for(const id of Object.keys(folded)){
+      await page.locator(`body > [aria-controls="${id}"]`).click();await settle(page);
+      const now=await where();
+      const box=await page.evaluate(i=>{const p=document.getElementById(i);const r=p.getBoundingClientRect();
+        const lum=c=>{const m=c.match(/[\d.]+/g).map(Number);const [r1,g,b]=m.slice(0,3).map(v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4;});return .2126*r1+.7152*g+.0722*b;};
+        const bg=n=>{for(let e=n;e;e=e.parentElement){const c=getComputedStyle(e).backgroundColor;const a=c.match(/[\d.]+/g);if(a && (a.length<4 || +a[3]>.5))return c;}return 'rgb(255,255,255)';};
+        const low=[...p.querySelectorAll('h1,h2,h3,h4,p,a,dt,dd,label,li')].filter(n=>n.checkVisibility() && n.textContent.trim())
+          .map(n=>{const s=getComputedStyle(n);const f=s.webkitTextFillColor && !/rgba\(0, 0, 0, 0\)/.test(s.webkitTextFillColor)?s.webkitTextFillColor:s.color;
+            const [x,y]=[lum(f),lum(bg(n))].sort((a,b)=>b-a);return [n.tagName+':'+n.textContent.trim().slice(0,24),+((x+.05)/(y+.05)).toFixed(2)];})
+          .filter(([,r])=>r<4.5);
+        return {left:Math.round(r.left),right:Math.round(r.right),low};},id);
+      const others=Object.keys(folded).filter(o=>o!==id);
+      check(others.every(o=>now[o].x===folded[o].x && now[o].y===folded[o].y),`${id}: the other buttons left the right edge ${JSON.stringify(now)}`);
+      check(now[id].right<=box.left+1 && now[id].right>=box.left-8 && now[id].y===folded[id].y,`${id}: its button is not on the box's left edge ${JSON.stringify([now[id],box])}`);
+      check(/❯/.test(now[id].glyph),`${id}: the open button does not show ❯ (${now[id].glyph})`);
+      check(others.every(o=>box.right<=now[o].x),`${id}: the box reaches under the column ${JSON.stringify([box.right,now])}`);
+      check(!box.low.length,`${id}: contrast below 4.5:1 ${JSON.stringify(box.low)}`);
+      await page.locator(`body > [aria-controls="${id}"]`).click();await settle(page);
+      const back=await where();
+      check(back[id].x===folded[id].x && back[id].y===folded[id].y && !/❯/.test(back[id].glyph),`${id}: the button did not go back ${JSON.stringify(back[id])}`);
+    }
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
+  finally{await ctx.close();}
+  return {label,failures};
+}
+
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const dict={ar:JSON.parse(await fs.readFile(path.join(assets,'console-ar.json'),'utf8')),sk:{}};
@@ -244,7 +287,13 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
   const caught=[];
   try{
     for(const [w,l,o] of runs){const r=await run(browser,w,l,dict[l],null,o);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
-    for(const name of Object.keys(mutants)){
+    for(const theme of ['light','dark','hc']){const r=await runCeo(browser,theme);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
+    for(const name of ['stĺpec bez presunu','celý stĺpec k boxu']){
+      const r=await runCeo(browser,'dark',name);
+      if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
+      else failures.push(`mutant ${name}: survived`);
+    }
+    for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu'].includes(n))){
       const r=await run(browser,1440,'sk',dict.sk,name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
       else failures.push(`mutant ${name}: survived`);
