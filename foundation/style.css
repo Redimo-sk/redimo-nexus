@@ -545,3 +545,5 @@ html[data-theme=hc] #nx-checklist-trigger {background:Canvas; color:ButtonText; 
   #nx-checklist-trigger {background:ButtonFace; color:ButtonText; border-color:ButtonText;}
 }
 @media print {#nx-checklists {display:none;}}
+
+#ubuntu-first-terms { white-space: pre-line; }

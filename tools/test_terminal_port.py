@@ -681,6 +681,81 @@ class TerminalPort(unittest.TestCase):
             self.assertEqual(terminal.leases[second].pam_value,native)
             terminal.discard(second)
 
+    def test_explicit_first_login_binds_current_notice_only_to_authenticated_owner(self):
+        import sqlite3
+        from email.message import Message
+        from pathlib import Path
+        from bootstrap_access import BootstrapAccess
+        from browser_owner import BrowserSessions
+        from risk_consent import Consent, sqlite_schema
+
+        actor = "unix:1000:testowner"
+        db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        sqlite_schema(db, actor)
+        db.commit()
+        consent = Consent(Path(__file__).resolve().parents[1]/"foundation"/"START.md", db=db)
+        sessions = BrowserSessions(lambda uid:uid == 1000, lambda uid,instance:instance == "install")
+        terminal = term.Terminal(lambda key:consent.snapshot(actor)["accepted"],
+                                 session_uid=lambda key:sessions.uid_for_digest(key,require_device=True))
+        bootstrap = BootstrapAccess(None, sessions, consent, terminal)
+        bootstrap.window = lambda:{"principal":actor,"instance_id":"install"}
+        native = "synthetic-" + os.urandom(16).hex()
+        VALID_PAM.add(native)
+        self.addCleanup(VALID_PAM.discard,native)
+        calls = []
+        password = os.urandom(16).hex()
+        def broker(username, supplied, *, cockpit):
+            calls.append(cockpit)
+            if supplied != password:
+                return "denied", None, None
+            return "authenticated", 1000, native if cockpit else None
+
+        def handler(data):
+            message = json.dumps(data).encode()
+            headers = Message()
+            for key, value in (("Host","localhost"),("Origin","https://localhost"),("Content-Type","application/json"),
+                               ("Content-Length",str(len(message)))):
+                headers[key] = value
+            return SimpleNamespace(https=lambda:True, headers=headers,rfile=io.BytesIO(message),
+                                   server=SimpleNamespace(terminal_origin=TERMINAL),respond=lambda code,body:(code,body))
+        def offer():
+            offered = bootstrap.first_consent_offer(handler({}))
+            self.assertEqual(offered["text"], consent.snapshot(actor)["text"])
+            return dict(version=offered["version"],challenge=offered["challenge"],decision="accept")
+        def submit(choice, user="testowner", secret=password):
+            return bootstrap.login(handler(dict(username=user,password=secret,first_consent=choice)))
+
+        with patch("bootstrap_access.unix_actor",side_effect=lambda uid:actor if uid==1000 else "other"), patch("owner_password.verify_owner_login",broker):
+            stale = offer()
+            original = bootstrap.offers[stale["challenge"]]
+            bootstrap.offers[stale["challenge"]] = (0,*original[1:])
+            self.assertEqual(submit(stale)[0],409)
+            self.assertEqual(submit(dict(offer(),version="0"*64))[0],409)
+            self.assertEqual(submit(offer(),"another")[0],403)
+            self.assertEqual(calls, [])
+            self.assertEqual(submit(offer(),secret="")[0],400)
+            self.assertEqual(submit(offer(),secret="wrong")[0],403)
+            with patch("owner_password.verify_owner_login",return_value=("authenticated",1001,None)):
+                self.assertEqual(submit(offer())[0],403)
+            self.assertFalse(terminal.leases)
+            self.assertEqual(consent.snapshot(actor)["sequence"],0)
+            choice, outstanding = offer(), offer()
+            code, body = submit(choice)
+            self.assertEqual(code,200)
+            owner = term.sha(json.loads(body)["session"])
+            self.assertEqual(terminal.leases[owner].pam_value,native)
+            self.assertEqual(calls,[True,True])
+            self.assertEqual(consent.snapshot(actor)["sequence"],1)
+            terminal.discard(owner)
+            self.assertEqual(submit(choice)[0],409)
+            consent.decide(actor,dict(sequence=1,version=choice["version"],decision="decline"))
+            self.assertEqual(submit(outstanding)[0],409)
+            self.assertIsNone(bootstrap.first_consent_offer(handler({})))
+            self.assertFalse(terminal.leases)
+            self.assertEqual(calls,[True,True])
+
     def test_idle_broker_grant_stays_connected_for_45_seconds(self):
         uid_by_digest={term.sha(self.key):1000}
         native="synthetic-"+os.urandom(16).hex()

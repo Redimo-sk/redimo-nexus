@@ -294,8 +294,10 @@ def main():
                 if not self.https() or not access:
                     self.respond(403, b"{}")
                 elif self.path == "/browser/status" and method == "GET":
+                    login = bool(bootstrap and bootstrap.available())
                     self.respond(200, json.dumps({"available":True,"transport":"https",
-                                 "ubuntu_login":bool(bootstrap and bootstrap.available())}).encode("ascii"))
+                                 "first_consent":bootstrap.first_consent_offer(self) if login else None,
+                                 "ubuntu_login":login}).encode("ascii"))
                 elif self.path == "/browser/login" and method == "POST" and bootstrap:
                     bootstrap.login(self)
                 elif self.path in ("/browser/device/request","/browser/device/claim") and method == "POST" and first_device:
