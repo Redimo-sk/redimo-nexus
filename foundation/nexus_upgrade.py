@@ -47,6 +47,7 @@ MAX_FILES = 2048
 CAP = 64 * 1024 * 1024
 UNITS = "schema-migrations.json"
 MAIN = "redimo-nexus.service"
+KEEP_RUNNING = frozenset({"redimo-nexus-cockpit.service"})
 # Installed outside the release directory by setup-ubuntu.sh; a change needs that installation step, not a switch.
 SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
 SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
@@ -301,6 +302,10 @@ class Node:
         names = {MAIN}
         for line in out.splitlines():
             name = line.split()[0] if line.split() else ""
+            # qms 597: the owner's Cockpit terminal (socket activated) is never restarted by an upgrade; a
+            # changed Cockpit file is a class 2 deployment with a planned restart announced to the owner.
+            if name in KEEP_RUNNING:
+                continue
             if re.fullmatch(r"redimo-nexus[a-z0-9-]*\.service", name):
                 _, kind = self.systemctl("show", "-p", "Type", "--value", name, check=False)
                 if kind.strip() != "oneshot":

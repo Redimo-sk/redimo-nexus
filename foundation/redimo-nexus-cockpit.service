@@ -1,8 +1,8 @@
 [Unit]
 Description=Ubuntu Cockpit on the private Nexus terminal socket
 Requires=redimo-nexus-cockpit-prepare.service
-BindsTo=redimo-nexus.service
-PartOf=redimo-nexus.service
+# qms 597: no BindsTo/PartOf, so a restart of redimo-nexus or an upgrade keeps the owner's open terminal.
+Wants=redimo-nexus.service
 After=redimo-nexus-cockpit-prepare.service redimo-nexus.service
 
 [Service]
