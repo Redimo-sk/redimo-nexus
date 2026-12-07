@@ -21,6 +21,9 @@ const {chromium}=require('playwright');
 const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../foundation'));
 const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
 const origin='https://nexus.invalid';
+// The same document policy the console sends when no terminal origin is configured (foundation/nexus.py console_csp).
+const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const probe='Syntetický <b>text</b>';
 const pending='Pripravuje sa';
 const slot={provider_key:'claude',display_name:'Claude',selector_label:'Claude',console_url:null,app_installed:true,modes:['subscription'],access:{methods:[]}};
 const message=[{id:1,thread:37,body:'Skúšobná správa',created_at:'2026-02-01 09:00:00',attachments:[]}];
@@ -29,7 +32,7 @@ const plan={id:5,plan:'Syntetický plán Max',provider:'claude',provider_name:'A
   due:'2026-12-18',basis:'renewal',upcoming:true,revision:'b'.repeat(64),agents:[{key:'claude',name:'Claude'}],last_charge:null,manual:false,source:'owner'};
 function fixture(full){
   const recipients=full ? [{provider_key:'claude',display_name:'Claude'}] : undefined;
-  const item=[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',...(recipients?{recipients}:{})},
+  const item=[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru. '+probe,...(recipients?{recipients}:{})},
     {id:38,kind:'chat',name:'Druhý rozhovor',detail:'Syntetické vlákno.',...(recipients?{recipients}:{})}];
   const data={
     '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
@@ -63,29 +66,51 @@ async function open(browser,width,full,{forced=false,lang=null,theme=null,tall=h
   const ctx=await browser.newContext({viewport:{width,height:tall},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     forcedColors:forced?'active':'none'});
   const writes=[];
+  const foreign=[];
   await ctx.route('**/*',async r=>{
-    const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+    const u=new URL(r.request().url());
+    if(u.origin!==origin){foreign.push(u.origin+u.pathname);return r.abort();}
     if(delay && delay[u.pathname])await new Promise(done=>setTimeout(done,delay[u.pathname]));
-    if(r.request().method()!=='GET'){writes.push(u.pathname);if(post)return post(r,u);}
+    if(r.request().method()!=='GET'){writes.push(u.pathname);if(post)return post(r,u,data);}
     if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
     if(/^[\w.-]+$/.test(name)){
-      try{return await r.fulfill({body:await fs.readFile(path.join(assets,name)),contentType:mime[path.extname(name)]||'application/octet-stream'});}catch{}
+      try{
+        const headers=name==='index.html'?{'Content-Security-Policy':csp}:undefined;
+        return await r.fulfill({body:await fs.readFile(path.join(assets,name)),contentType:mime[path.extname(name)]||'application/octet-stream',headers});
+      }catch{}
     }
     return r.fulfill({status:404,json:{}});
   });
   const session=crypto.randomBytes(32).toString('base64url');
-  await ctx.addInitScript(([s,l,t])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
+  await ctx.addInitScript(([s,l,t])=>{
+    window.__cspViolations=[];
+    document.addEventListener('securitypolicyviolation',e=>{window.__cspViolations.push(e.violatedDirective+' '+(e.blockedURI||''));});
+    sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
     if(l)localStorage.setItem('redimo-preferred-locale',l);if(t)localStorage.setItem('redimo-theme',t);},[session,lang,theme]);
   if(init)await ctx.addInitScript(init);
   const page=await ctx.newPage();
+  page.__foreign=foreign;
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin)foreign.push(u.origin+u.pathname);}catch{}});
   await page.goto(origin+'/#/nexus/rozhovory/37');
   await page.waitForFunction(([l,t])=>document.querySelector('#content h1') && document.querySelector('main[data-nx-box]') &&
     document.querySelector('#nav a') && window.NexusAgentCard && document.fonts.status==='loaded' &&
     (!l || document.documentElement.dir==='rtl') && (!t || document.documentElement.dataset.theme===t),[lang,theme],{timeout:10000});
   await frames(page);
+  const surface=await page.evaluate(probe=>{
+    const node=[...document.querySelectorAll('p, dd, span, a, button')].find(n=>n.textContent.includes(probe) && n.textContent.length<500);
+    const links=[...document.querySelectorAll('#nav a[data-nx-record]')].map(a=>({href:a.getAttribute('href'),tag:!!a.querySelector('b')}));
+    return {literal:!!node && !node.querySelector('b'),links};
+  },probe);
+  if(!surface.literal)errors.push('synthetic text was interpreted as markup');
+  for(const link of surface.links)if(link.tag || !/^#\/nexus\/[\w-]+\/\d+$/.test(link.href||''))errors.push('record link '+JSON.stringify(link));
   return {ctx,page,errors,writes};
+}
+async function noteSecurity(page,errors){
+  const violations=await page.evaluate(()=>window.__cspViolations||[]);
+  for(const item of violations)if(!errors.includes('CSP '+item))errors.push('CSP '+item);
+  for(const item of page.__foreign||[])if(!errors.includes('foreign '+item))errors.push('foreign '+item);
 }
 // Opens the card from a control that has focus, as a click or a key on it would.
 async function openCard(page,detail,from='#nx-search-trigger'){
@@ -198,6 +223,7 @@ async function run(browser,width,failures,options={}){
       c=await closed(page);check(c.gone && c.focus,`Agenti key "${key}" close: ${JSON.stringify(c)}`);
     }
     check(!writes.length,'the card wrote: '+writes.join());
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // 3. Without subscription, limit, connection state and recipients: "Pripravuje sa", no number.
@@ -220,6 +246,7 @@ async function run(browser,width,failures,options={}){
     await shot(page,`b2-karta-prazdna-${label}.png`);
     await page.keyboard.press('Escape');
     check(!writes.length,'the card wrote: '+writes.join());
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -273,6 +300,7 @@ async function runTree(browser,failures){
     await gripTree(page,check,true);
     await page.locator('#nx-sidebar-toggle').click();await frames(page);
     await gripTree(page,check,false);
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -324,6 +352,7 @@ async function runRtl(browser,width,failures){
     await page.keyboard.press('Escape');
     const c=await closed(page);check(c.gone && c.focus,`Escape: ${JSON.stringify(c)}`);
     check(!writes.length,'the card wrote: '+writes.join());
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -363,6 +392,7 @@ async function runTheme(browser,theme,failures){
       if(id==='claude'){await shot(page,`b2-karta-${theme}.png`);console.log(`${label} min contrast ${Math.min(...texts.map(t=>t.ratio))} over ${texts.length} texts`);}
       await page.keyboard.press('Escape');
     }
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -427,6 +457,7 @@ async function runLinks(browser,width,failures){
       if(how==='click')await shot(page,`b2-preklik-nastavenie-${width}.png`);
     }
     check(!writes.length,'wrote: '+writes.join());
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -462,6 +493,7 @@ async function runSurface(browser,width,failures){
     check(m.closeVisible,'"Zavrieť" is not visible');
     await shot(page,`b3-plocha-${width}.png`);
     await page.keyboard.press('Escape');
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // Long content: twelve limits. Only the body scrolls; the head and "Zavrieť" stay where they are.
@@ -476,6 +508,7 @@ async function runSurface(browser,width,failures){
     const after=await surface(page);
     check(after.head===before.head && after.closeVisible && after.card[0]<=after.card[1],`head moved or hidden after scrolling ${JSON.stringify([before.head,after.head,after.closeVisible])}`);
     await shot(page,`b3-plocha-dlha-${width}.png`);
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
@@ -487,33 +520,79 @@ const codex={...slot,provider_key:'codex',display_name:'Codex',selector_label:'C
 const saved={revision:3,manager_draft:null,managers_target:1,manager_providers:['claude'],nodes_target:1,path:'migration',verified_nodes:1,
   ready_providers:['claude'],provider_states:{claude:'ready',codex:'ready'}};
 const draftText='Rozpísaná správa pre A1 a A2, ešte neodoslaná.';
-// The Adresát line as the composer draws it: a check box, the name as the link to the card, then the editor.
-function recipientLine(text){
-  const host=document.querySelector('#content');
-  const box=document.createElement('div');box.className='nx-test-composer';
-  for(const [key,name,on] of [['claude','Claude',true],['codex','Codex',true],['grok','Grok',false]]){
-    const line=document.createElement('div');
-    const tick=document.createElement('input');tick.type='checkbox';tick.checked=on;tick.name='nx-test-to';tick.value=key;
-    tick.setAttribute('aria-label','Adresát '+name);
-    const link=document.createElement('button');link.type='button';link.textContent=name;link.className='nx-test-recipient';link.dataset.key=key;
-    link.addEventListener('click',()=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key,thread:37}})));
-    line.append(tick,link);box.append(line);
-  }
-  // An agent no source knows, without a check box, for the card of an unknown agent.
-  const other=document.createElement('button');other.type='button';other.textContent='Neznámy';other.className='nx-test-recipient';other.dataset.key='neznamy-agent';
-  other.addEventListener('click',()=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:'neznamy-agent',thread:37}})));
-  box.append(other);
-  const area=document.createElement('textarea');area.className='nx-test-editor';area.value=text;
-  box.append(area);host.append(box);
-  area.focus();area.setSelectionRange(5,9);
-  window.__composer={area,ticks:[...box.querySelectorAll('input')]};
+const editRecipients=[
+  {provider_key:'claude',display_name:'Claude'},
+  {provider_key:'codex',display_name:'Codex'},
+  {provider_key:'grok',display_name:'Grok'},
+  {provider_key:'neznamy-agent',display_name:'Neznámy'}
+];
+function editFixture(data){
+  data['/state'].l0_providers=[slot,codex];
+  data['/setup']=structuredClone(saved);
+  const second=data['/state'].item.find(item=>item.id===38);
+  second.recipients=editRecipients.map(person=>({...person}));
 }
+// The draft is written in the conversation composer the console renders for chat 38.
+async function armComposer(page,width){
+  if(width<900){
+    const chat=page.locator('.nx-box-switch button[data-nx-box=chat]');
+    if(await chat.count() && (await chat.getAttribute('aria-pressed'))!=='true')await chat.click();
+    await frames(page);
+  }
+  await page.evaluate(()=>{location.hash='#/nexus/rozhovory/38';});
+  await page.waitForFunction(()=>location.hash.endsWith('/38') && document.querySelector('form.nx-composer textarea[name=body]'),null,{timeout:8000});
+  await page.waitForFunction(()=>{
+    const boxes=[...document.querySelectorAll('form.nx-composer .nx-manager-chip input[type=checkbox]')];
+    return boxes.length===4 && boxes.every(box=>box.checked && !box.disabled);
+  },null,{timeout:8000});
+  await page.locator('form.nx-composer .nx-manager-chip[data-provider="grok"] input[type=checkbox]').click();
+  await page.waitForFunction(()=>{
+    const box=document.querySelector('form.nx-composer .nx-manager-chip[data-provider="grok"] input[type=checkbox]');
+    return !!box && !box.checked && !box.disabled;
+  },null,{timeout:3000});
+  await page.evaluate(text=>{
+    const area=document.querySelector('form.nx-composer textarea[name=body]');
+    area.value=text;
+    area.dispatchEvent(new Event('input',{bubbles:true}));
+    area.focus();
+    area.setSelectionRange(5,9);
+    window.__composer={area,ticks:[...document.querySelectorAll('form.nx-composer .nx-manager-chip input[type=checkbox]')]};
+    window.__h1=document.querySelector('#content h1');
+    window.__hash=location.hash;
+  },draftText);
+}
+async function markOpener(page,key){
+  await page.evaluate(key=>{window.__opener=document.querySelector(`.nx-manager-chip[data-provider="${key}"] .nx-manager-name`);},key);
+  return page.evaluate(()=>!!(window.__opener && window.__opener.isConnected && window.__opener.classList.contains('nx-manager-name')));
+}
+const cardShown=page=>page.evaluate(()=>{
+  const card=document.querySelector('.nx-agent-card');
+  if(!card)return {open:false};
+  const r=card.getBoundingClientRect();
+  return {open:true,visible:typeof card.checkVisibility==='function' && card.checkVisibility() && r.width>8 && r.height>8,
+    w:Math.round(r.width),h:Math.round(r.height)};
+});
+const readSetup=page=>page.evaluate(async()=>(await fetch('/setup')).json());
 const composerSame=(page,text)=>page.evaluate(t=>{
-  const area=document.querySelector('.nx-test-editor'),ticks=[...document.querySelectorAll('.nx-test-composer input')];
-  return {node:area===window.__composer.area && area.isConnected,text:area.value===t,
-    ticks:ticks.length===3 && ticks.every((n,i)=>n===window.__composer.ticks[i]) && ticks.map(n=>n.checked).join()==='true,true,false',
-    selection:[area.selectionStart,area.selectionEnd].join()};
+  const area=document.querySelector('form.nx-composer textarea[name=body]');
+  const ticks=[...document.querySelectorAll('form.nx-composer .nx-manager-chip input[type=checkbox]')];
+  const saved=window.__composer || {ticks:[]};
+  const on=Object.fromEntries(ticks.map(n=>[n.value,n.checked]));
+  return {node:!!area && area===saved.area && area.isConnected,text:area?.value===t,
+    ticks:ticks.length===4 && ticks.every((n,i)=>n===saved.ticks[i]) &&
+      on.claude===true && on.codex===true && on.grok===false && on['neznamy-agent']===true,
+    selection:[area?.selectionStart ?? null,area?.selectionEnd ?? null],
+    selectionOk:area?.selectionStart===5 && area?.selectionEnd===9};
 },text);
+function attemptShape(body){
+  const expected={expected_revision:3,step:'managers',value:2,manager_providers:['claude','codex']};
+  const bad=[];
+  for(const [key,value] of Object.entries(expected))
+    if(JSON.stringify(body?.[key])!==JSON.stringify(value))bad.push(`${key}=${JSON.stringify(body?.[key])}`);
+  if(typeof body?.request_id!=='string' || body.request_id.length<16)bad.push('request_id');
+  if(Object.keys(body||{}).sort().join()!=='expected_revision,manager_providers,request_id,step,value')bad.push('fields');
+  return bad;
+}
 const settingsOf=page=>page.evaluate(()=>{
   const out={};
   for(const li of document.querySelectorAll('.nx-agent-card-settings li'))out[li.querySelector('strong').textContent.trim()]={
@@ -525,26 +604,30 @@ const settingsOf=page=>page.evaluate(()=>{
 async function runEdit(browser,width,failures){
   const label=`${width}-edit`;
   const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
-  const posts=[];let mode=[];
-  const post=async(r,u)=>{
+  const posts=[];
+  const store={writes:0,id:null,result:null};
+  // The first POST commits (revision +1, later GET /setup returns it) and only then the answer is dropped.
+  // The same request_id is answered from that commit and is not written again.
+  const post=async(r,u,state)=>{
     let body=null;try{body=r.request().postDataJSON();}catch{}
     posts.push({path:u.pathname,body});
-    const how=mode.shift() || 'ok';
-    if(how==='lost')return r.abort('connectionreset');
-    if(how==='fail')return r.fulfill({status:500,json:{error:'synthetic'}});
-    return r.fulfill({json:{...saved,revision:4,managers_target:2,manager_providers:['claude','codex']}});
+    if(u.pathname!=='/setup')return r.fulfill({status:404,json:{}});
+    const id=typeof body?.request_id==='string'?body.request_id:'';
+    if(store.result && id && id===store.id)return r.fulfill({json:store.result});
+    const next=structuredClone(state['/setup']);
+    next.revision+=1;next.managers_target=2;next.manager_providers=['claude','codex'];
+    state['/setup']=next;store.writes+=1;store.id=id;store.result=next;
+    return r.abort('connectionreset');
   };
-  const {ctx,page,errors}=await open(browser,width,true,{post,mutate:data=>{
-    data['/state'].l0_providers=[slot,codex];data['/setup']=structuredClone(saved);}});
-  const narrow=width<900;
+  const {ctx,page,errors}=await open(browser,width,true,{post,mutate:editFixture});
   try{
-    if(narrow){await page.locator('.nx-box-switch button[data-nx-box=chat]').click().catch(()=>{});await frames(page);}
-    await page.evaluate(recipientLine,draftText);
-    await page.evaluate(()=>{window.__h1=document.querySelector('#content h1');window.__hash=location.hash;});
-    const name=page.locator('.nx-test-recipient[data-key=codex]');
-    // 1. Open by mouse from the Adresát line, close with Escape: focus back on the name, the composer untouched.
-    await page.evaluate(()=>{window.__opener=document.querySelector('.nx-test-recipient[data-key=codex]');});
+    await armComposer(page,width);
+    const name=page.locator('form.nx-composer .nx-manager-chip[data-provider="codex"] .nx-manager-name');
+    // 1. Open by mouse from the real recipient button, close with Escape: focus, editor, text, selection, ticks.
+    check(await markOpener(page,'codex'),'Codex recipient button was not rendered');
     await name.click();await ready(page);
+    let shown=await cardShown(page);
+    check(shown.open && shown.visible,`card not shown from the recipient button ${JSON.stringify(shown)}`);
     let s=await cardState(page);
     check(s.open && s.name==='Codex' && s.h1Same && s.hashSame,`open from Adresát: ${JSON.stringify([s.open,s.name,s.h1Same,s.hash])}`);
     let e=await settingsOf(page);
@@ -556,58 +639,46 @@ async function runEdit(browser,width,failures){
     check(JSON.stringify(fields)==='["nx_agent_card_roster"]',`fields in the card ${JSON.stringify(fields)}`);
     await page.keyboard.press('Escape');
     let c=await closed(page);check(c.gone && c.focus,`Adresát Escape: ${JSON.stringify(c)}`);
-    let k=await composerSame(page,draftText);check(k.node && k.text && k.ticks,`composer after Escape ${JSON.stringify(k)}`);
-    // 2. Open by keyboard, choose, nothing leaves before saving; the first answer is lost, the second try repeats the request_id.
+    let k=await composerSame(page,draftText);check(k.node && k.text && k.ticks && k.selectionOk,`composer after Escape ${JSON.stringify(k)}`);
+    // 2. Open by keyboard. Nothing leaves before saving. The first answer is dropped after the server
+    // has committed; the retry repeats request_id and does not write a second time.
+    check(await markOpener(page,'codex'),'Codex recipient button was gone before the keyboard open');
     await name.focus();await page.keyboard.press('Enter');await ready(page);
+    shown=await cardShown(page);check(shown.open && shown.visible,`card not shown from the keyboard ${JSON.stringify(shown)}`);
     await page.getByRole('checkbox',{name:'Zaradiť do zostavy manažérov'}).check();
     await page.waitForTimeout(300);
     check(!posts.length,`a request left before saving: ${JSON.stringify(posts)}`);
-    mode=['lost','ok'];
     await page.getByRole('button',{name:'Uložiť zmeny',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('.nx-agent-card-notice')?.getAttribute('role')==='alert',null,{timeout:5000}).catch(()=>{});
     e=await settingsOf(page);
     check(e.open && e.alert==='alert' && /nepodarilo uložiť/.test(e.notice) && e.rows['Zostava manažérov L0+']?.box===true && e.save===true,
       `lost answer: the error is not in the card or the choice is gone ${JSON.stringify(e)}`);
-    await page.getByRole('button',{name:'Uložiť zmeny',exact:true}).click();
-    await page.waitForFunction(()=>/Uložené/.test(document.querySelector('.nx-agent-card-notice')?.textContent || ''),null,{timeout:5000}).catch(()=>{});
-    const expected={expected_revision:3,step:'managers',value:2,manager_providers:['claude','codex']};
-    check(posts.length===2 && posts.every(p=>p.path==='/setup'),`requests ${JSON.stringify(posts)}`);
-    for(const p of posts)for(const [key,v] of Object.entries(expected))
-      check(JSON.stringify(p.body?.[key])===JSON.stringify(v),`request ${key}: ${JSON.stringify(p.body?.[key])}, expected ${JSON.stringify(v)}`);
-    check(posts.length===2 && typeof posts[0].body?.request_id==='string' && posts[0].body.request_id.length>=16 && posts[0].body.request_id===posts[1].body?.request_id,
-      `request_id not repeated after a lost answer: ${JSON.stringify(posts.map(p=>p.body?.request_id))}`);
-    check(posts.length===2 && Object.keys(posts[1].body||{}).sort().join()==='expected_revision,manager_providers,request_id,step,value',`request fields ${Object.keys(posts[1]?.body||{})}`);
-    e=await settingsOf(page);
-    check(/Uložené/.test(e.notice) && e.rows['Zostava manažérov L0+']?.value==='V zostave' && e.save===null,`after saving ${JSON.stringify(e)}`);
-    await shot(page,`b3-ulozene-${width}.png`);
-    // Closing after the save: focus on the name, the message being written is still there, same nodes.
-    await page.getByRole('button',{name:'Zavrieť',exact:true}).click();
-    c=await closed(page);check(c.gone && c.focus,`after saving, Zavrieť: ${JSON.stringify(c)}`);
-    k=await composerSame(page,draftText);check(k.node && k.text && k.ticks,`composer after save and Zavrieť ${JSON.stringify(k)}`);
-    // 3. A failed save stays in the card with the choice kept.
-    mode=['fail'];
-    await name.click();await ready(page);
-    await page.getByRole('checkbox',{name:'Zaradiť do zostavy manažérov'}).check();
-    await page.getByRole('button',{name:'Uložiť zmeny',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('.nx-agent-card-notice')?.getAttribute('role')==='alert',null,{timeout:5000}).catch(()=>{});
-    e=await settingsOf(page);
-    check(posts.length===3 && e.open && /nepodarilo uložiť/.test(e.notice) && e.rows['Zostava manažérov L0+']?.box===true && e.save===true,
-      `server error: ${JSON.stringify([posts.length,e])}`);
-    check(posts.length===3 && posts[2].body?.request_id!==posts[0].body?.request_id && posts[2].body?.expected_revision===3,'a new change reused the saved request_id');
-    await shot(page,`b3-chyba-${width}.png`);
-    // A link that would redraw the view under the card is not followed while a message is being written.
+    const held=await readSetup(page);
+    check(posts.length===1 && store.writes===1 && held.revision===4 && JSON.stringify(held.manager_providers)===JSON.stringify(['claude','codex']),
+      `lost answer was not committed before the drop: writes ${store.writes} posts ${posts.length} setup ${JSON.stringify({revision:held.revision,manager_providers:held.manager_providers})}`);
+    check(!attemptShape(posts[0]?.body).length,`lost request ${attemptShape(posts[0]?.body).join(', ')}`);
     await page.getByRole('button',{name:'Otvoriť rozhovor',exact:true}).click();
     e=await settingsOf(page);
     check(e.open && /rozpísanú správu/.test(e.notice),`Otvoriť rozhovor with a draft: ${JSON.stringify(e)}`);
-    await page.keyboard.press('Escape');
-    c=await closed(page);check(c.gone && c.focus,`after the error, Escape: ${JSON.stringify(c)}`);
-    k=await composerSame(page,draftText);check(k.node && k.text && k.ticks,`composer after the error ${JSON.stringify(k)}`);
-    // 4. "Úprava sa pripravuje" and no request: a manager already in the roster, and an unknown agent.
+    await page.getByRole('button',{name:'Uložiť zmeny',exact:true}).click();
+    await page.waitForFunction(()=>/Uložené/.test(document.querySelector('.nx-agent-card-notice')?.textContent || ''),null,{timeout:5000}).catch(()=>{});
+    check(posts.length===2 && posts.every(p=>p.path==='/setup'),`requests ${JSON.stringify(posts.map(p=>p.path))}`);
+    check(!attemptShape(posts[1]?.body).length,`retry request ${attemptShape(posts[1]?.body).join(', ')}`);
+    check(posts[0]?.body?.request_id===posts[1]?.body?.request_id,`request_id not repeated after a lost answer: ${JSON.stringify(posts.map(p=>p.body?.request_id))}`);
+    check(store.writes===1,`retry wrote the change again (${store.writes})`);
+    e=await settingsOf(page);
+    check(/Uložené/.test(e.notice) && e.rows['Zostava manažérov L0+']?.value==='V zostave' && e.save===null,`after saving ${JSON.stringify(e)}`);
+    await shot(page,`b3-ulozene-${width}.png`);
+    await page.getByRole('button',{name:'Zavrieť',exact:true}).click();
+    c=await closed(page);check(c.gone && c.focus,`after saving, Zavrieť: ${JSON.stringify(c)}`);
+    k=await composerSame(page,draftText);check(k.node && k.text && k.ticks && k.selectionOk,`composer after save and Zavrieť ${JSON.stringify(k)}`);
+    // 3. No write path: a manager already in the roster, and an agent the roster does not list.
     const before=posts.length;
     for(const [id,ways] of [['claude',{'Poskytovateľ':'V nastavení manažéra','Zostava manažérov L0+':'V nastavení manažéra','Stav':'Úprava sa pripravuje','Limity':'Úprava sa pripravuje'}],
       ['neznamy-agent',{'Poskytovateľ':'Úprava sa pripravuje','Model':'Úprava sa pripravuje','Stav':'Úprava sa pripravuje','Limity':'Úprava sa pripravuje'}]]){
-      await page.evaluate(i=>{window.__opener=document.querySelector(`.nx-test-recipient[data-key="${i}"]`);},id);
-      await page.locator(`.nx-test-recipient[data-key="${id}"]`).click();await ready(page);
+      check(await markOpener(page,id),`${id} recipient button was not rendered`);
+      await page.locator(`form.nx-composer .nx-manager-chip[data-provider="${id}"] .nx-manager-name`).click();await ready(page);
+      shown=await cardShown(page);check(shown.open && shown.visible,`${id} card not shown ${JSON.stringify(shown)}`);
       e=await settingsOf(page);
       for(const [row,way] of Object.entries(ways))check(e.rows[row]?.way===way,`${id} ${row}: ${JSON.stringify(e.rows[row])}`);
       const inputs=await page.locator('.nx-agent-card input, .nx-agent-card select, .nx-agent-card textarea').count();
@@ -616,10 +687,44 @@ async function runEdit(browser,width,failures){
       c=await closed(page);check(c.gone && c.focus,`${id} Escape: ${JSON.stringify(c)}`);
     }
     check(posts.length===before,`requests for items without a write path: ${JSON.stringify(posts.slice(before))}`);
-    k=await composerSame(page,draftText);check(k.node && k.text && k.ticks,`composer at the end ${JSON.stringify(k)}`);
+    k=await composerSame(page,draftText);check(k.node && k.text && k.ticks && k.selectionOk,`composer at the end ${JSON.stringify(k)}`);
     s=await cardState(page);check(s.h1Same && s.hashSame,`content or address changed (${s.hash})`);
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
+  // A 500 is a separate visit: the fixture starts again at revision 3 and the failed write does not change it.
+  const failPosts=[];
+  const failPost=async(r,u)=>{
+    let body=null;try{body=r.request().postDataJSON();}catch{}
+    failPosts.push({path:u.pathname,body});
+    if(u.pathname==='/setup')return r.fulfill({status:500,json:{error:'synthetic'}});
+    return r.fulfill({status:404,json:{}});
+  };
+  const failed=await open(browser,width,true,{post:failPost,mutate:editFixture});
+  try{
+    await armComposer(failed.page,width);
+    check(await markOpener(failed.page,'codex'),'Codex recipient button was not rendered for the server error');
+    await failed.page.locator('form.nx-composer .nx-manager-chip[data-provider="codex"] .nx-manager-name').click();
+    await ready(failed.page);
+    const failShown=await cardShown(failed.page);check(failShown.open && failShown.visible,`server error card not shown ${JSON.stringify(failShown)}`);
+    await failed.page.getByRole('checkbox',{name:'Zaradiť do zostavy manažérov'}).check();
+    await failed.page.getByRole('button',{name:'Uložiť zmeny',exact:true}).click();
+    await failed.page.waitForFunction(()=>document.querySelector('.nx-agent-card-notice')?.getAttribute('role')==='alert',null,{timeout:5000}).catch(()=>{});
+    const failSettings=await settingsOf(failed.page);
+    const still=await readSetup(failed.page);
+    check(failPosts.length===1 && failPosts[0].path==='/setup' && !attemptShape(failPosts[0].body).length && failSettings.open &&
+      /nepodarilo uložiť/.test(failSettings.notice) && failSettings.rows['Zostava manažérov L0+']?.box===true && failSettings.save===true,
+      `server error: ${JSON.stringify({posts:failPosts.length,shape:attemptShape(failPosts[0]?.body),e:failSettings})}`);
+    check(still.revision===3 && JSON.stringify(still.manager_providers)===JSON.stringify(['claude']),
+      `server error changed the saved setup ${JSON.stringify({revision:still.revision,manager_providers:still.manager_providers})}`);
+    await shot(failed.page,`b3-chyba-${width}.png`);
+    await failed.page.keyboard.press('Escape');
+    const failClosed=await closed(failed.page);check(failClosed.gone && failClosed.focus,`after the server error, Escape: ${JSON.stringify(failClosed)}`);
+    const failComposer=await composerSame(failed.page,draftText);
+    check(failComposer.node && failComposer.text && failComposer.ticks && failComposer.selectionOk,`composer after the server error ${JSON.stringify(failComposer)}`);
+    await noteSecurity(failed.page,failed.errors);
+    check(!failed.errors.length,'page errors: '+failed.errors.join(' | '));
+  }finally{await failed.ctx.close();}
   return label;
 }
 
@@ -647,6 +752,7 @@ async function runFindings(browser,failures){
     await page.evaluate(()=>window.__opener.remove());
     await page.keyboard.press('Escape');await frames(page);
     check(await page.evaluate(()=>document.activeElement===document.querySelector('#content h1')),'A4 focus not on the view heading after the opener was removed');
+    await noteSecurity(page,errors);
     check(!errors.length,'A1/A4 page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // A4: a browser without checkVisibility; the readiness answer arrives after the user moved to "Zavrieť".
@@ -662,6 +768,7 @@ async function runFindings(browser,failures){
     for(let i=0;i<25;i++)await page.keyboard.press('Tab');
     for(let i=0;i<25;i++)await page.keyboard.press('Shift+Tab');
     check(await page.evaluate(()=>document.querySelector('.nx-agent-card-layer').contains(document.activeElement)),'A4 without checkVisibility Tab left the card');
+    await noteSecurity(page,errors);
     check(!errors.length,'A4 without checkVisibility: page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // A6: a plan named for another agent stays off this card; the payment comes from its own value.
@@ -674,6 +781,7 @@ async function runFindings(browser,failures){
     const s=await cardState(page);
     check(s.pairs['Platba@Predplatné']==='Po splatnosti' && s.pairs['Termín splatnosti@Predplatné']==='Ešte neuplynul',
       `A6 payment and due term: ${JSON.stringify([s.pairs['Platba@Predplatné'],s.pairs['Termín splatnosti@Predplatné']])}`);
+    await noteSecurity(page,errors);
     check(!errors.length,'A6 page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // A3: a manager outside the roster: no success is claimed and the settings of another manager do not take focus.
@@ -686,6 +794,7 @@ async function runFindings(browser,failures){
     const r=await page.evaluate(()=>{const c=document.querySelector('details.manager-settings [name=manager_account]');
       return {focused:document.activeElement===c,value:c?.value,status:document.querySelector('#status, .status')?.textContent.trim()||''};});
     check(!r.focused && /nepodarilo otvoriť/.test(r.status),`A3 manager outside the roster: ${JSON.stringify(r)}`);
+    await noteSecurity(page,errors);
     check(!errors.length,'A3 page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // A3: leaving the route while the settings load ends the wait; nothing is said or opened in the next view.
@@ -702,6 +811,7 @@ async function runFindings(browser,failures){
     const r=await page.evaluate(()=>({hash:location.hash,status:document.querySelector('#status, .status')?.textContent.trim()||'',
       settings:!!document.querySelector('details.manager-settings[open]')}));
     check(r.hash.endsWith('/38') && !/nepodarilo otvoriť/.test(r.status) && !r.settings,`A3 after leaving the route: ${JSON.stringify(r)}`);
+    await noteSecurity(page,errors);
     check(!errors.length,'A3 route page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   // A5: a roster saved in the card reaches the open setup flow (new manager listed, new revision used).
@@ -715,6 +825,7 @@ async function runFindings(browser,failures){
     await page.keyboard.press('Escape');await frames(page);
     const options=await page.evaluate(()=>[...document.querySelectorAll('details.manager-settings [name=manager_account] option')].map(o=>o.value));
     check(options.includes('codex') && options.includes('claude'),`A5 the setup flow still shows the old roster: ${JSON.stringify(options)}`);
+    await noteSecurity(page,errors);
     check(!errors.length,'A5 page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
   return label;
