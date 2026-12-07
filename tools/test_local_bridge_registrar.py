@@ -102,14 +102,18 @@ if mode=='setup':
                 d=Path(sock).parent
                 assert d.is_relative_to(Path('/tmp')) and d.joinpath('db.pid').is_file()
                 sql('SHUTDOWN')
-                for i in range(120):
-                    if not d.joinpath('db.pid').exists():break
-                    time.sleep(.025)
+                # Under a CPU quota the shutdown and the InnoDB start can take seconds: wait up to 60 s each.
+                stop=time.monotonic()+60
+                while d.joinpath('db.pid').exists() and time.monotonic()<stop:
+                    time.sleep(.05)
                 restart=subprocess.Popen([prefix+'/sbin/mariadbd','--no-defaults','--user=root','--basedir='+prefix,'--datadir='+str(d/'data'),'--socket='+sock,'--pid-file='+str(d/'db.pid'),'--skip-networking','--log-error='+str(d/'restart-test.log'),'--lc-messages-dir='+prefix+'/share/mysql'])
-                for i in range(150):
+                ready=time.monotonic()+60
+                while True:
                     try:
                         if sql('SELECT 1')=='1':break
-                    except AssertionError:time.sleep(.025)
+                    except AssertionError:
+                        if time.monotonic()>=ready:raise
+                        time.sleep(.1)
                 assert sql('SELECT COUNT(*) FROM bridge_live_peer')=='0'
 
             if variant=='expires': time.sleep(3.2)
