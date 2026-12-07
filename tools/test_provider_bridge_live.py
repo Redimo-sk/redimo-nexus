@@ -144,7 +144,7 @@ def main():
             link = ProviderLink(bridge, application(), log=lambda e, **f: events.append((e, f)))
             assert link.run_once() == 1, events
             print("live: first message answered", flush=True)
-            bridge.reply(first, "Answer first question")                   # the stored answer is ours
+            bridge.reply(first, "Answer approved: first question")         # the stored answer is ours (export_text)
             try:
                 bridge.reply(first, "a different text")
                 raise AssertionError("a different reply was accepted")
@@ -154,7 +154,7 @@ def main():
             second = message(sid, "second question")
             permit(sid, second)
             assert link.run_once() == 1
-            bridge.reply(second, "Answer second question")
+            bridge.reply(second, "Answer approved: second question")
         finally:
             bridge.close()
         bridge = open_bridge(sid, cid)                                      # restart of the launcher
