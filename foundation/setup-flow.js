@@ -229,7 +229,6 @@ function showSetupFlow(host, actions) {
     const changes=group(panel);
     button(changes,'Zmeniť nastavenia',()=>{managing=false;goto('manager_count');});
     if(window.nxAgentWizard)button(changes,'Pridať agenta alebo účet',event=>window.nxAgentWizard.open({origin:event.currentTarget}));
-    if(window.nxAgentWizard)button(changes,'Pripojiť kľúčom API',event=>window.nxAgentWizard.open({origin:event.currentTarget,way:'key'}));
     const accessStep=add(body,'section');
     accessStep.hidden=true;
     const showAccess=()=>showBootstrapAccess(accessStep,{report:text=>{notice.textContent=text;}});
