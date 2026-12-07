@@ -24,9 +24,11 @@ def read_fields(handler, fields, limit):
 
 
 class BootstrapAccess:
-    def __init__(self, store, sessions):
+    def __init__(self, store, sessions, consent=None, terminal=None):
         self.store = store
         self.sessions = sessions
+        self.consent = consent
+        self.terminal = terminal
         sessions.setup_allowed = self.allowed
         sessions.password_login_available = self.available
 
@@ -49,11 +51,12 @@ class BootstrapAccess:
             return False
 
     def login(self, handler):
-        from owner_password import verify_owner
+        from owner_password import verify_owner_login
 
         # lan_tls validates Host and Origin; the pinned desktop relay sets both.
         if not handler.https() or handler.headers.get_all("Origin") != ["https://" + handler.headers["Host"]]:
             return handler.respond(403, b"{}")
+        pam = None
         try:
             active = self.window()
             if not active:
@@ -61,7 +64,12 @@ class BootstrapAccess:
             data = read_fields(handler, {"username", "password"}, 8192)
             if not all(isinstance(v, str) and v and "\x00" not in v for v in data.values()):
                 return handler.respond(400, b"{}")
-            state, uid = verify_owner(data["username"], data.pop("password"))
+            # A first-use login cannot start a second OS session ahead of personal consent.
+            actor = active["principal"]
+            cockpit = bool(self.terminal and self.consent and self.terminal.offered(handler)
+                           and actor.rsplit(":", 1)[-1] == data["username"]
+                           and self.consent.snapshot(actor)["accepted"])
+            state, uid, pam = verify_owner_login(data["username"], data.pop("password"), cockpit=cockpit)
             if state == "rate_limited":
                 return handler.respond(429, b"{}")
             if state == "unavailable":
@@ -71,11 +79,22 @@ class BootstrapAccess:
             token = self.sessions.setup_session(uid, active["instance_id"])
             if not token:
                 return handler.respond(429, b"{}")
+            if cockpit and pam:
+                from browser_owner import digest
+                key = digest(token)
+                if self.sessions.uid_for_digest(key, require_device=True) == uid:
+                    if self.terminal.bind_personal(key, uid, pam, self.sessions.remaining(key, uid)):
+                        pam = None
             return handler.respond(200, json.dumps({"session": token}).encode("ascii"))
         except (ValueError, RecursionError):
             return handler.respond(400, b"{}")
         except (OSError, DatabaseUnavailable, InactiveOwner, RiskOwnerRequired):
             return handler.respond(503, b"{}")
+
+        finally:
+            if pam:
+                from terminal_access import retire_personal
+                retire_personal(pam)
 
     def manage(self, handler, finish):
         uid = handler.owner_uid()

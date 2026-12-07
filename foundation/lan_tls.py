@@ -53,12 +53,18 @@ def terminal_port(config):
     return port
 
 
+def terminal_on_own_port(config):
+    return config.get("mode") == "temporary" or (
+        config.get("mode") == "vault" and config.get("terminal_on_own_port") is True
+    )
+
+
 def terminal_identity(config, cert):
-    """The terminal origin: an enrolled alternate name, or the temporary console IP on its own port."""
-    if config.get("mode")=="temporary":
+    """Return the enrolled alternate name, or the console IP with its separate terminal port."""
+    if terminal_on_own_port(config):
         # Same IP and certificate, separate LAN socket. A DNS console name would make
         # the IP terminal another site, so only the IP console gets this listener.
-        if "hostname" in config:
+        if "hostname" in config or "terminal_host" in config:
             return None
         try:
             ip, _ = address_scope(config["address"], config["clients"])
@@ -157,12 +163,10 @@ def make_servers(handler, config, cert, key):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.set_alpn_protocols(["http/1.1"])
     ctx.load_cert_chain(cert, key, password=lambda: b"")
-    # The terminal is a second web origin. With an enrolled certificate it is an
-    # alternate name on the same socket. With the temporary certificate it is the
-    # same IP on a separate socket (terminal port): one for the LAN and, with a VPN
-    # peer, one bound to the VPN device. The same cert covers both.
+    # Keep the terminal on its enrolled alternate hostname, or on its own socket
+    # for the same certified IP. The latter also has a VPN-bound listener when configured.
     alternate=terminal_identity(config,cert)
-    split=bool(alternate) and config["mode"]=="temporary"
+    split=bool(alternate) and terminal_on_own_port(config)
     if split:
         terminal_origin="https://"+alternate
         terminal_sni=str(ip)

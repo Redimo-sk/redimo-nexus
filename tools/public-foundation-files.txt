@@ -84,6 +84,7 @@ claude_manager.py
 claude_manager_scope.py
 claude_native.py
 clean-install-seed.sql
+cockpit_owner_sso.py
 codex-k1-pilot.sql
 codex_adapter.py
 composer.css

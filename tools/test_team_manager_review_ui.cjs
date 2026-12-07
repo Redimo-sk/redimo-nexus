@@ -30,11 +30,13 @@ async function check(browser,width){
     const ceo=process.argv.includes('--ceo-pickup');
     const solo=ceo || process.argv.includes('--single-claude');
     const ceoTeam=ceo && process.argv.includes('--team');
-    const members=solo && !ceoTeam?['claude']:['codex','claude','grok'];
+    const savedPair=process.argv.includes('--saved-pair-readonly');
+    const members=savedPair?['codex','grok']:solo && !ceoTeam?['claude']:['codex','claude','grok'];
     const slots=members.map(key=>({provider_key:key,display_name:key[0].toUpperCase()+key.slice(1),modes:[]}));
     const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
       item:[{id:17,name:'Team fixture',detail:'',kind:'chat',recipients:slots}],link:[],subscription:[],
       message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:members}],l0_providers:slots};
+    let assignedPublicTask=false;
     const otherReply='Reply to message 30 only.';
     const persistedReply='Jeden riadok.\n<em>Doslovný text</em>   '+('a'.repeat(160));
     if(solo)initial.message.push({...initial.message[0],id:30,body:'Second public brief.'});
@@ -55,6 +57,11 @@ async function check(browser,width){
       function ok(value){return r.fulfill({json:value});}
       if(url.pathname==='/manager-message'){
         const q=req.postDataJSON();calls.push(q);
+        if(savedPair){
+          assert.ok(['team_targets','preview'].includes(q.action));
+          if(q.action==='team_targets')return ok({...scope,targets:assignedPublicTask?[{provider:'codex',connection_id:codex,state:'review',assignment_id:46}]:[]});
+          return ok({...scope,provider:'codex',state:'needs_approval',mode:'subscription',method:'chatgpt_device',connection_id:codex,assignment_id:46,billable:false,preview:text,digest});
+        }
         if(q.action==='team_targets'){
           if(failRead){failRead=false;return r.fulfill({status:503,json:{}});}
           const target={provider:'claude',connection_id:claude,task_id:53};
@@ -223,9 +230,29 @@ async function check(browser,width){
       assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
       console.log('PASS',width,'single Claude, two distinct replies after reload, keyboard refresh, scoped receipt and literal wrapped text');return;
     }
-    assert.equal(calls.length,0);
     const summary=team.locator('summary');
-    await summary.focus();await summary.press('Enter');
+    await team.locator('li').first().waitFor();
+    assert.equal(await team.evaluate(el=>el.open),true);
+    if(savedPair){
+      const codexRow=team.locator('li').filter({has:page.getByText('Codex',{exact:true})});
+      const grokRow=team.locator('li').filter({has:page.getByText('Grok',{exact:true})});
+      await grokRow.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').waitFor();
+      await codexRow.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').waitFor();
+      await team.getByText('V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.').waitFor();
+      assert.equal(await team.getByRole('button').count(),0);
+      assert.ok(calls.every(q=>q.action==='team_targets'));
+      assignedPublicTask=true;
+      initial.message[0].body=text;
+      await page.reload();
+      await codexRow.getByRole('button',{name:'Náhľad pre manažéra'}).click();
+      await codexRow.getByRole('button',{name:'Schváliť odoslanie',exact:true}).waitFor();
+      await page.reload();
+      await team.locator('li').first().waitFor();
+      assert.equal(await team.evaluate(el=>el.open),true);
+      assert.ok(calls.every(q=>['team_targets','preview'].includes(q.action)));
+      assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+      console.log('PASS',width,'existing Codex/Grok message after reload, eligible preview, unavailable recipient, zero sends and local writes');return;
+    }
     const target=key=>team.getByRole('listitem').filter({has:page.getByText(key,{exact:true})});
     const btn=(p,label)=>p.getByRole('button',{name:label,exact:true});
     if(leaseCheck){
@@ -275,7 +302,7 @@ async function check(browser,width){
       assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
       console.log('PASS',width,'blocked Claude, refresh/retry, lease loss on preview and approval, sibling preview and draft intact');return;
     }
-    await target('Grok').getByText('Potvrdenie pre tohto adresáta nie je dostupné.').waitFor();
+    await target('Grok').getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').waitFor();
     assert.equal(await target('Grok').getByRole('button').count(),0);
     assert.deepEqual(calls,[{...scope,action:'team_targets'}]);
     const cx=target('Codex'),cl=target('Claude');
@@ -307,7 +334,7 @@ async function check(browser,width){
     failRead=true;await summary.click();await summary.click();
     await btn(team,'Obnoviť stav').click();
     await cx.getByText('Doručenie potvrdené').waitFor();
-    await page.reload();await summary.click();
+    await page.reload();
     await cl.getByText('Lokálne prevzatie podkladu povolené').waitFor();
     assert.equal(await team.getByRole('button').count(),0);
     states.claude='picked_up';
@@ -369,7 +396,7 @@ async function check(browser,width){
     await gr.getByText(stateLabel).waitFor();assert.equal(await editor.inputValue(),expectedDraft);
     grokReason='quota_exhausted';
     await reopen();await gr.getByText(stateLabel).waitFor();assert.equal(await review.count(),0);
-    await page.reload();await summary.press('Enter');await gr.getByText(stateLabel).waitFor();
+    await page.reload();await gr.getByText(stateLabel).waitFor();
     const grokSends=calls.filter(q=>q.target_connection_id===grok && q.action==='send');
     assert.deepEqual(grokSends,[81,82].map(id=>({...scope,action:'send',target_connection_id:grok,connection_id:grok,
       confirm:true,accept_charges:true,digest,assignment_id:id,accepted_envelope:envelope.version})));
