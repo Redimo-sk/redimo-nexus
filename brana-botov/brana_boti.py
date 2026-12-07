@@ -114,12 +114,17 @@ def teraz():
 
 
 def cas_utc(v):
-    """Cas z mosta ako okamih UTC (na triedenie); neplatny = najmensi."""
+    """Cas z mosta ako okamih UTC. Len text ISO 8601 s casovym pasmom; neplatny cas alebo cas bez pasma je chybna
+    odpoved mosta (neplatna_odpoved), nie potichu najmensi cas (v6, R15)."""
+    if not isinstance(v, str) or not 10 <= len(v) <= 40:
+        raise MostOdmietol("neplatna_odpoved", 200)
     try:
-        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        return datetime.min.replace(tzinfo=timezone.utc)
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise MostOdmietol("neplatna_odpoved", 200) from None
+    if d.tzinfo is None or d.utcoffset() is None:
+        raise MostOdmietol("neplatna_odpoved", 200)
+    return d.astimezone(timezone.utc)
 
 
 def _iso(ts):
@@ -304,27 +309,41 @@ def _hlavicky_mosta(k, idem=None):
 
 
 async def _poziadavka_mosta(metoda, cesta, hlavicky, telo=None, timeout=40):
+    """Poziadavka na most. Odpoved sa cita streamovane a citanie sa ukonci hned po prekroceni MAX_ODPOVED_MOSTA (strop
+    chrani pamat uz pri prijimani, v6 N7). Kompresia sa nepyta ani neprijima. Uspech je len presne 200 s JSON objektom
+    (v6 N6); polia overuju schemy nizsie."""
     obsah = None if telo is None else json.dumps(u8(telo), ensure_ascii=False).encode("utf-8")
+    hl = dict(hlavicky, **{"Accept-Encoding": "identity"})
+    strop = MAX_ODPOVED_MOSTA
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as c:
-            r = await c.request(metoda, HUB_URL + cesta, content=obsah, headers=hlavicky)
+            async with c.stream(metoda, HUB_URL + cesta, content=obsah, headers=hl) as r:
+                stav = r.status_code
+                typ = r.headers.get("content-type", "").split(";")[0].strip().lower()
+                if r.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+                    raise MostOdmietol("neplatna_odpoved", stav)
+                dl = r.headers.get("content-length")
+                if dl is not None and (not dl.strip().isdigit() or int(dl) > strop):
+                    raise MostOdmietol("neplatna_odpoved", stav)
+                buf = bytearray()
+                async for kus in r.aiter_raw():
+                    buf += kus
+                    if len(buf) > strop:
+                        raise MostOdmietol("neplatna_odpoved", stav)
     except httpx.HTTPError:
         raise MostOdmietol("most_nedostupny", 0)
-    typ = r.headers.get("content-type", "").split(";")[0].strip().lower()
-    if len(r.content) > MAX_ODPOVED_MOSTA:
-        raise MostOdmietol("neplatna_odpoved", r.status_code)
     d = None
     if typ == "application/json":
         try:
-            d = r.json()
-        except ValueError:
+            d = json.loads(bytes(buf).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             d = None
-    if r.status_code >= 400:
+    if stav >= 400:
         kod = str((d or {}).get("code") or "") if isinstance(d, dict) else ""
         dovod = str((d or {}).get("audit_reason") or "") if isinstance(d, dict) else ""
-        raise MostOdmietol(kod if KOD_RE.match(kod) else "http_%d" % r.status_code, r.status_code, dovod if KOD_RE.match(dovod) else "")
-    if not 200 <= r.status_code < 300 or not isinstance(d, dict):
-        raise MostOdmietol("neplatna_odpoved", r.status_code)
+        raise MostOdmietol(kod if KOD_RE.match(kod) else "http_%d" % stav, stav, dovod if KOD_RE.match(dovod) else "")
+    if stav != 200 or not isinstance(d, dict):
+        raise MostOdmietol("neplatna_odpoved", stav)
     return d
 
 
@@ -343,12 +362,83 @@ def pole(d, kluc, typ, povinne=True):
     return v
 
 
+KURZOR_RE = re.compile(r"^[A-Za-z0-9_.:+-]{1,200}$")
+
+
+def _neplatna():
+    return MostOdmietol("neplatna_odpoved", 200)
+
+
+def _text_ok(v, prazdny=True):
+    return isinstance(v, str) and (prazdny or v != "")
+
+
+def _text_alebo_null(d, *kluce):
+    return all(d.get(k) is None or isinstance(d.get(k), str) for k in kluce)
+
+
+def _sprava_ok(m):
+    """Schema spravy (TVAR-API, Sprava): id msg_, odosielatel, projekt a vlakno ako neprazdny text, text, adresati ako
+    zoznam textov, nepovinne polia text alebo null, createdAt cas UTC s pasmom. Inak neplatna_odpoved (v6 N6, R15)."""
+    if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not ID_OBJEKTU_RE.match(zakl_id(m["id"])) \
+            or not zakl_id(m["id"]).startswith("msg_"):
+        raise _neplatna()
+    if not all(_text_ok(m.get(k), False) for k in ("agentId", "projectId", "threadId")) or not _text_ok(m.get("text")) \
+            or not _text_alebo_null(m, "sessionId", "type", "subject", "replyToMessageId"):
+        raise _neplatna()
+    if not isinstance(m.get("to"), list) or not all(isinstance(a, str) for a in m["to"]):
+        raise _neplatna()
+    cas_utc(m.get("createdAt"))
+    return m
+
+
 def _spravy(d, kluc="messages"):
-    ms = pole(d, kluc, list)
-    for m in ms:
-        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not ID_OBJEKTU_RE.match(zakl_id(m["id"])):
-            raise MostOdmietol("neplatna_odpoved", 200)
-    return ms
+    return [_sprava_ok(m) for m in pole(d, kluc, list)]
+
+
+def _uloha_ok(t):
+    """Schema ulohy (TVAR-API, GET /api/tasks): id task_, projekt, vlastnik a stav ako neprazdny text, nazov text,
+    zadavatel a popis text alebo null, historia zoznam objektov, casy UTC s pasmom (acceptedAt aj null) (v6 N6, R15)."""
+    if not isinstance(t, dict) or not isinstance(t.get("id"), str) or not ID_OBJEKTU_RE.match(t["id"]) or not t["id"].startswith("task_"):
+        raise _neplatna()
+    if not all(_text_ok(t.get(k), False) for k in ("projectId", "ownerAgentId", "status")) or not _text_ok(t.get("title")) \
+            or not _text_alebo_null(t, "creatorAgentId", "description"):
+        raise _neplatna()
+    if not isinstance(t.get("history"), list) or not all(isinstance(h, dict) for h in t["history"]):
+        raise _neplatna()
+    cas_utc(t.get("createdAt"))
+    cas_utc(t.get("updatedAt"))
+    if t.get("acceptedAt") is not None:
+        cas_utc(t["acceptedAt"])
+    return t
+
+
+def _kurzor_odpovede(d, kluc):
+    """Pokracovaci kurzor: kluc musi v odpovedi byt (chybajuci kurzor nie je koniec zoznamu), hodnota je null alebo
+    nepriehladny text v abecede kurzora (v6 N6). Vrati text alebo ''."""
+    if kluc not in d:
+        raise _neplatna()
+    v = d[kluc]
+    if v is not None and not (isinstance(v, str) and KURZOR_RE.match(v)):
+        raise _neplatna()
+    return v or ""
+
+
+def _zapis_ok(r, kluc, predpona):
+    """Odpoved zapisu: ok je presne true, id daneho druhu v tvare objektu, replayed je bool (v6 N6). Vrati (id, replayed)."""
+    if r.get("ok") is not True or not isinstance(r.get("replayed"), bool):
+        raise _neplatna()
+    v = r.get(kluc)
+    if not isinstance(v, str) or not ID_OBJEKTU_RE.match(v) or not v.startswith(predpona):
+        raise _neplatna()
+    return v, r["replayed"]
+
+
+def _potvrdene(r):
+    """Potvrdenie (ACK, akcia): ok musi byt presne true, inak neplatna_odpoved (v6 N6)."""
+    if r.get("ok") is not True:
+        raise _neplatna()
+    return True
 
 
 def _kontrola(v):
@@ -375,7 +465,7 @@ async def potvrd_po_odoslani(vys, msg_id):
     vys["povodna"] = msg_id
     try:
         a = await hub("POST", "/api/messages/%s/ack" % quote(msg_id, safe=""), {"agentId": ja()})
-        vys["ack_povodnej"] = a.get("ok") is True
+        vys["ack_povodnej"] = _potvrdene(a)
     except (MostOdmietol, ChybaBrany) as e:
         vys["ack_povodnej"] = False
         vys["ack_chyba"] = e.kod
@@ -1023,16 +1113,16 @@ async def hub_inbox(bot: str = "", limit: int = 20, len_priame: bool = True, cur
     (prazdne = dispecer). Pole dalsia_kontrola_s = o kolko sekund sa mas pytat znova (skor nie)."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ChybaBrany("zly_limit")
-    if cursor and not re.fullmatch(r"[A-Za-z0-9_.:+-]{1,200}", cursor):
+    if cursor and not KURZOR_RE.match(cursor):
         raise ChybaBrany("zly_kurzor")
     q = "/api/agents/%s/inbox?unread=true&limit=%d" % (quote(ja(), safe=""), limit)
     if cursor:
         q += "&after=" + quote(cursor, safe="")
     odp = await hub("GET", q)
     ms = _spravy(odp)
-    dalsia = odp.get("nextCursor")
-    if dalsia is not None and not isinstance(dalsia, str):
-        raise MostOdmietol("neplatna_odpoved", 200)
+    dalsia = _kurzor_odpovede(odp, "nextCursor")
+    if isinstance(odp.get("nextCheckSeconds"), bool) or not isinstance(odp.get("nextCheckSeconds"), int):
+        raise _neplatna()
     disp = boti().get("dispecer", "")
     vys = []
     for m in sorted(ms, key=lambda m: cas_utc(m.get("createdAt"))):
@@ -1049,16 +1139,24 @@ async def hub_inbox(bot: str = "", limit: int = 20, len_priame: bool = True, cur
 
 
 @nastroj
-async def hub_thread(thread: str, project: str, limit: int = 30) -> dict:
-    """Spravy jedneho vlakna v projekte (vlakno = dvojica projekt + vlakno; najnovsie na konci)."""
+async def hub_thread(thread: str, project: str, limit: int = 30, cursor: str = "") -> dict:
+    """Spravy jedneho vlakna v projekte (vlakno = dvojica projekt + vlakno; najnovsie na konci). Starsie spravy ziskas
+    s cursor = starsia_strana (prazdne = ziadne starsie)."""
     if not project:
         raise ChybaBrany("chyba_projekt")
     if not thread:
         raise ChybaBrany("chyba_vlakno")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
         raise ChybaBrany("zly_limit")
-    ms = _spravy(await hub("GET", "/api/messages?thread=%s&project=%s&limit=%d" % (quote(thread, safe=""), quote(project, safe=""), limit)))
-    return {"spravy": [{"id": zakl_id(m["id"]), "od": m.get("agentId"), "sessionId": m.get("sessionId"), "to": m.get("to"), "cas": m.get("createdAt"),
+    if cursor and not KURZOR_RE.match(cursor):
+        raise ChybaBrany("zly_kurzor")
+    q = "/api/messages?thread=%s&project=%s&limit=%d" % (quote(thread, safe=""), quote(project, safe=""), limit)
+    if cursor:
+        q += "&before=" + quote(cursor, safe="")
+    odp = await hub("GET", q)
+    ms = _spravy(odp)
+    starsia = _kurzor_odpovede(odp, "olderCursor")
+    return {"starsia_strana": starsia, "spravy": [{"id": zakl_id(m["id"]), "od": m.get("agentId"), "sessionId": m.get("sessionId"), "to": m.get("to"), "cas": m.get("createdAt"),
                         "typ": m.get("type"), "replyTo": m.get("replyToMessageId"), "text": m.get("text")}
                        for m in sorted(ms, key=lambda m: cas_utc(m.get("createdAt")))],
             "vratene_ids": [zakl_id(m["id"]) for m in ms]}
@@ -1095,8 +1193,8 @@ async def hub_send(bot: str, to: list[str], project: str, text: str, thread: str
     if orig:
         telo["replyToMessageId"] = zakl_id(orig["id"])
     r = await hub("POST", "/api/messages", telo, idem)
-    mid = pole(r, "messageId", str)
-    vys = {"odoslane": mid, "znacka": zn, "opakovane": r.get("replayed") is True}
+    mid, opak = _zapis_ok(r, "messageId", "msg_")
+    vys = {"odoslane": mid, "znacka": zn, "opakovane": opak}
     _evidencia(vys, mid, bot, project, thread)
     if orig:
         return await potvrd_po_odoslani(vys, zakl_id(orig["id"]))
@@ -1115,8 +1213,8 @@ async def hub_reply(bot: str, message_id: str, text: str, to: list[str] | None =
     if subject:
         telo["subject"] = subject
     r = await hub("POST", "/api/messages", telo, idem)
-    mid = pole(r, "messageId", str)
-    vys = {"odoslane": mid, "znacka": zn, "opakovane": r.get("replayed") is True}
+    mid, opak = _zapis_ok(r, "messageId", "msg_")
+    vys = {"odoslane": mid, "znacka": zn, "opakovane": opak}
     _evidencia(vys, mid, bot, orig.get("projectId"), orig.get("threadId"))
     return await potvrd_po_odoslani(vys, message_id)
 
@@ -1128,13 +1226,15 @@ async def hub_ack(bot: str, message_id: str) -> dict:
     m = await nacitaj_spravu(message_id)
     plne = zakl_id(m["id"])
     a = await hub("POST", "/api/messages/%s/ack" % quote(plne, safe=""), {"agentId": ja()})
-    return {"ack": a.get("ok") is True, "id": plne}
+    return {"ack": _potvrdene(a), "id": plne}
 
 
 @nastroj
 async def hub_agents() -> dict:
     """Ucastnici (id, stav, posledny kontakt, rola)."""
     ag = pole(await hub("GET", "/api/state"), "agents", list)
+    if not all(isinstance(a, dict) and _text_ok(a.get("id"), False) and _text_alebo_null(a, "status", "lastSeen", "role") for a in ag):
+        raise _neplatna()
     return {"pocet": len(ag), "agenti": [{"id": a.get("id"), "stav": a.get("status"), "lastSeen": a.get("lastSeen"), "rola": str(a.get("role") or "")[:120]}
                                          for a in ag if isinstance(a, dict)]}
 
@@ -1143,14 +1243,20 @@ async def hub_agents() -> dict:
 async def hub_projects() -> dict:
     """Projekty tvojej urovne (id, nazov, clenovia)."""
     pr = pole(await hub("GET", "/api/state"), "projects", list)
+    if not all(isinstance(p, dict) and _text_ok(p.get("id"), False) and _text_alebo_null(p, "name")
+               and isinstance(p.get("agents", []), list) and all(isinstance(x, str) for x in p.get("agents", [])) for p in pr):
+        raise _neplatna()
     return {"pocet": len(pr), "projekty": [{"id": p.get("id"), "nazov": p.get("name"), "clenov": len(p.get("agents") or [])} for p in pr if isinstance(p, dict)]}
 
 
 @nastroj
-async def tasks_list(owner: str = "ja", project: str = "", only_open: bool = True, limit: int = 100) -> dict:
-    """Ulohy (predvolene owner='ja' = ulohy tvojej identity; prazdne = vsetky). only_open vynecha done/cancelled."""
+async def tasks_list(owner: str = "ja", project: str = "", only_open: bool = True, limit: int = 100, cursor: str = "") -> dict:
+    """Ulohy (predvolene owner='ja' = ulohy tvojej identity; prazdne = vsetky). only_open vynecha done/cancelled.
+    Dalsiu stranu ziskas s cursor = dalsia_strana (prazdne = koniec)."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
         raise ChybaBrany("zly_limit")
+    if cursor and not KURZOR_RE.match(cursor):
+        raise ChybaBrany("zly_kurzor")
     if owner == "ja":
         owner = ja()
     q = "/api/tasks?limit=%d" % limit
@@ -1158,7 +1264,11 @@ async def tasks_list(owner: str = "ja", project: str = "", only_open: bool = Tru
         q += "&owner=" + quote(owner, safe="")
     if project:
         q += "&project=" + quote(project, safe="")
-    ts = [t for t in pole(await hub("GET", q), "tasks", list) if isinstance(t, dict)]
+    if cursor:
+        q += "&after=" + quote(cursor, safe="")
+    odp = await hub("GET", q)
+    ts = [_uloha_ok(t) for t in pole(odp, "tasks", list)]
+    dalsia = _kurzor_odpovede(odp, "nextCursor")
     if only_open:
         ts = [t for t in ts if t.get("status") not in ("done", "cancelled")]
     ts.sort(key=lambda t: cas_utc(t.get("updatedAt")), reverse=True)
@@ -1167,7 +1277,7 @@ async def tasks_list(owner: str = "ja", project: str = "", only_open: bool = Tru
     nepr = [t.get("id") for t in ts if t.get("ownerAgentId") == _ja and not t.get("acceptedAt")
             and str(t.get("status") or "").lower() not in _koncove
             and not str(t.get("status") or "").lower().startswith(("superseded", "cancelled", "canceled", "archived"))]
-    vys = {"pocet": len(ts), "neprevzate": len(nepr), "ulohy": [{"id": t.get("id"), "projekt": t.get("projectId"), "stav": t.get("status"),
+    vys = {"pocet": len(ts), "neprevzate": len(nepr), "dalsia_strana": dalsia, "ulohy": [{"id": t.get("id"), "projekt": t.get("projectId"), "stav": t.get("status"),
                                                                  "vlastnik": t.get("ownerAgentId"), "nazov": t.get("title"), "prevzata": t.get("acceptedAt"),
                                                                  "zmenena": t.get("updatedAt")} for t in ts]}
     if nepr:
@@ -1180,7 +1290,7 @@ async def task_get(task_id: str) -> dict:
     """Detail ulohy vratane historie (podla id; uloha mimo tvojej urovne = nenajdene)."""
     if not ID_OBJEKTU_RE.match(task_id or "") or not task_id.startswith("task_"):
         raise ChybaBrany("nenajdene")
-    return pole(await hub("GET", "/api/tasks/" + quote(task_id, safe="")), "task", dict)
+    return _uloha_ok(pole(await hub("GET", "/api/tasks/" + quote(task_id, safe="")), "task", dict))
 
 
 @nastroj
@@ -1191,7 +1301,8 @@ async def task_create(bot: str, project: str, title: str, description: str, owne
         owner = ja()
     r = await hub("POST", "/api/tasks", {"agentId": ja(), "projectId": project, "ownerAgentId": owner, "title": "[%s] %s" % (zn, title),
                                          "description": oznac(description, zn)}, idem)
-    return {"uloha": pole(r, "taskId", str), "znacka": zn, "opakovane": r.get("replayed") is True}
+    tid, opak = _zapis_ok(r, "taskId", "task_")
+    return {"uloha": tid, "znacka": zn, "opakovane": opak}
 
 
 @nastroj
@@ -1201,7 +1312,8 @@ async def task_action(bot: str, task_id: str, action: str, note: str = "") -> di
     if action in ("report", "submit") and not note.strip():
         raise ChybaBrany("chyba_poznamka")
     r = await hub("PATCH", "/api/tasks/" + quote(task_id, safe=""), {"agentId": ja(), "action": action, "note": "[od: %s] %s" % (zn, note or action)})
-    return {"uloha": task_id, "akcia": action, "stav": (pole(r, "task", dict)).get("status"), "znacka": zn}
+    _potvrdene(r)
+    return {"uloha": task_id, "akcia": action, "stav": _uloha_ok(pole(r, "task", dict))["status"], "znacka": zn}
 
 
 @nastroj

@@ -40,6 +40,7 @@ TOKEN_SUBOR = os.environ.get("NEXUS_MOST_TOKEN_SUBOR", "/run/redimo-nexus-brana-
 DALSIA_KONTROLA_S = int(os.environ.get("NEXUS_MOST_DALSIA_KONTROLA_S", "900"))
 ULOZISKO = os.environ.get("NEXUS_MOST_ULOZISKO", "sqlite")
 MAX_TELO = 1024 * 1024
+MAX_STRANA = 4 * 1024 * 1024   # strop serializovanej stranky (v6 N7); jeden objekt je najviac MAX_TELO, stranka ma vzdy aspon jeden
 IDENTITA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 UROVEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]{0,39}$")
 STABILNE_ID_RE = re.compile(r"^(?:lvl|idt)_[0-9a-f]{16}$")
@@ -61,6 +62,17 @@ PROJEKT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 def teraz():
     return datetime.now(timezone.utc).isoformat()
+
+
+def v_bajtoch(polozky):
+    """Kolko poloziek od zaciatku sa zmesti do MAX_STRANA bajtov serializovaneho JSON (vzdy aspon jedna) (v6 N7)."""
+    spolu, n = 0, 0
+    for p in polozky:
+        spolu += len(json.dumps(p, ensure_ascii=False).encode("utf-8")) + 2
+        if n and spolu > MAX_STRANA:
+            break
+        n += 1
+    return n
 
 
 def sha(t):
@@ -113,7 +125,8 @@ class Ulozisko:
     def sprava(self, ja, id_alebo_predpona):
         raise NotImplementedError
 
-    def vlakno(self, ja, projekt, vlakno, limit=30):
+    def vlakno(self, ja, projekt, vlakno, limit=30, pred=None):
+        """Vrati (spravy od najstarsej, kurzor starsich alebo None)."""
         raise NotImplementedError
 
     def zapis_spravu(self, ja, sprava, idem=None):
@@ -125,7 +138,8 @@ class Ulozisko:
     def stav(self, ja):
         raise NotImplementedError
 
-    def ulohy(self, ja, vlastnik=None, projekt=None, limit=500):
+    def ulohy(self, ja, vlastnik=None, projekt=None, limit=500, po=None):
+        """Vrati (ulohy od naposledy zmenenej, kurzor dalsej strany alebo None)."""
         raise NotImplementedError
 
     def uloha(self, ja, id_ulohy):
@@ -426,16 +440,16 @@ class UloziskoSqlite(Ulozisko):
         return ("IN (%s)" % ", ".join("?" * len(p)) if p else "IN (NULL)"), p
 
     @staticmethod
-    def _kurzor(m):
-        return base64.urlsafe_b64encode(("%s|%s" % (m["createdAt"], m["id"])).encode()).decode().rstrip("=")
+    def _kurzor(m, pole="createdAt"):
+        return base64.urlsafe_b64encode(("%s|%s" % (m[pole], m["id"])).encode()).decode().rstrip("=")
 
     @staticmethod
-    def _z_kurzora(k):
+    def _z_kurzora(k, vzor=MSG_RE):
         try:
             c, _, i = base64.urlsafe_b64decode(k + "=" * (-len(k) % 4)).decode().partition("|")
         except Exception:
             raise Odmietnute("zly_kurzor", "zly kurzor", 400)
-        if not c or not MSG_RE.match(i):
+        if not c or not vzor.match(i):
             raise Odmietnute("zly_kurzor", "zly kurzor", 400)
         return c, i
 
@@ -451,8 +465,11 @@ class UloziskoSqlite(Ulozisko):
         limit = max(1, min(100, int(limit)))
         with self.zamok, closing(self._db()) as db, db:
             ms = [self._sprava(r) for r in db.execute(q + " ORDER BY s.createdAt, s.id LIMIT ?", par + [limit + 1])]
-            dalsi = self._kurzor(ms[limit - 1]) if len(ms) > limit else None
+            viac = len(ms) > limit
             ms = ms[:limit]
+            n = v_bajtoch(ms)                     # v6 N7: stranka obmedzena aj bajtmi; zvysok pride s kurzorom
+            viac, ms = viac or n < len(ms), ms[:n]
+            dalsi = self._kurzor(ms[-1]) if viac and ms else None
             t = teraz()
             db.executemany("UPDATE dorucenia SET prevzate = ? WHERE sprava_id = ? AND prijemca = ? AND prevzate IS NULL",
                            [(t, m["id"], ja["identita"]) for m in ms])
@@ -484,15 +501,25 @@ class UloziskoSqlite(Ulozisko):
                 id_alebo_predpona = kand[0]
             return self._sprava(self._viditelna(db, ja, id_alebo_predpona))
 
-    def vlakno(self, ja, projekt, vlakno, limit=30):
-        """Spravy jedneho vlakna (dvojica projekt + vlakno); identita ho vidi len ak je jeho ucastnikom."""
+    def vlakno(self, ja, projekt, vlakno, limit=30, pred=None):
+        """Spravy jedneho vlakna (dvojica projekt + vlakno); identita ho vidi len ak je jeho ucastnikom. Najnovsie stranka
+        obmedzena poctom aj bajtmi; vrati (spravy od najstarsej, kurzor starsich alebo None) (v6 N7)."""
         if projekt not in ja["projekty"]:
             raise nenajdene("mimo_urovne")
+        limit = max(1, min(200, int(limit)))
+        q, par = "SELECT * FROM spravy WHERE projectId = ? AND threadId = ?", [projekt, vlakno]
+        if pred:
+            c, i = self._z_kurzora(pred)
+            q, par = q + " AND (createdAt < ? OR (createdAt = ? AND id < ?))", par + [c, c, i]
         with self.zamok, closing(self._db()) as db:
             if not self._ucastnik(db, ja["identita"], projekt, vlakno):
                 raise nenajdene("nie_je_ucastnik")
-            return [self._sprava(r) for r in db.execute("SELECT * FROM spravy WHERE projectId = ? AND threadId = ? ORDER BY createdAt DESC, id DESC LIMIT ?",
-                                                         (projekt, vlakno, max(1, min(200, int(limit)))))][::-1]
+            ms = [self._sprava(r) for r in db.execute(q + " ORDER BY createdAt DESC, id DESC LIMIT ?", par + [limit + 1])]
+        viac = len(ms) > limit
+        ms = ms[:limit]
+        n = v_bajtoch(ms)
+        viac, ms = viac or n < len(ms), ms[:n]
+        return ms[::-1], (self._kurzor(ms[-1]) if viac and ms else None)
 
     @staticmethod
     def _ucastnik(db, identita, projekt, vlakno):
@@ -591,17 +618,27 @@ class UloziskoSqlite(Ulozisko):
                 "projects": [{"id": p, "name": p, "agents": sorted(x for x in c if x)} for p, c in sorted(clenovia.items())]}
 
     # ---------- ulohy ----------
-    def ulohy(self, ja, vlastnik=None, projekt=None, limit=500):
+    def ulohy(self, ja, vlastnik=None, projekt=None, limit=500, po=None):
+        """Ulohy z projektov urovne od naposledy zmenenej; stranka obmedzena poctom aj bajtmi, vrati (ulohy, kurzor) (v6 N7)."""
         if projekt and projekt not in ja["projekty"]:
-            return []
+            return [], None
         sql_in, par_in = self._in(ja["projekty"])
         q, par = "SELECT * FROM ulohy WHERE projectId " + sql_in, list(par_in)
         if vlastnik:
             q, par = q + " AND ownerAgentId = ?", par + [vlastnik]
         if projekt:
             q, par = q + " AND projectId = ?", par + [projekt]
+        if po:
+            c, i = self._z_kurzora(po, TASK_RE)
+            q, par = q + " AND (updatedAt < ? OR (updatedAt = ? AND id < ?))", par + [c, c, i]
+        limit = max(1, min(1000, int(limit)))
         with self.zamok, closing(self._db()) as db:
-            return [self._uloha(r) for r in db.execute(q + " ORDER BY updatedAt DESC LIMIT ?", par + [max(1, min(1000, int(limit)))])]
+            ts = [self._uloha(r) for r in db.execute(q + " ORDER BY updatedAt DESC, id DESC LIMIT ?", par + [limit + 1])]
+        viac = len(ts) > limit
+        ts = ts[:limit]
+        n = v_bajtoch(ts)
+        viac, ts = viac or n < len(ts), ts[:n]
+        return ts, (self._kurzor(ts[-1], "updatedAt") if viac and ts else None)
 
     def _uloha_v_dosahu(self, db, ja, id_ulohy):
         if not TASK_RE.match(id_ulohy or ""):
@@ -829,9 +866,10 @@ def aplikacia(ulozisko, token):
             if zle:
                 return zle
             try:
-                return JSONResponse({"messages": ulozisko.vlakno(ja, projekt, vlakno, cislo(request, "limit", 30))})
+                ms, starsi = ulozisko.vlakno(ja, projekt, vlakno, cislo(request, "limit", 30), request.query_params.get("before") or None)
             except Odmietnute as e:
                 return odmietnute(e)
+            return JSONResponse({"messages": ms, "olderCursor": starsi})
         k, zle = idem(request)
         if zle:
             return zle
@@ -904,8 +942,12 @@ def aplikacia(ulozisko, token):
             ja, zle = smie(ja, "ulohy.citat", request.query_params.get("project") or None)
             if zle:
                 return zle
-            return JSONResponse({"tasks": ulozisko.ulohy(ja, request.query_params.get("owner") or None, request.query_params.get("project") or None,
-                                                         cislo(request, "limit", 500))})
+            try:
+                ts, dalsi = ulozisko.ulohy(ja, request.query_params.get("owner") or None, request.query_params.get("project") or None,
+                                           cislo(request, "limit", 500), request.query_params.get("after") or None)
+            except Odmietnute as e:
+                return odmietnute(e)
+            return JSONResponse({"tasks": ts, "nextCursor": dalsi})
         k, zle = idem(request)
         if zle:
             return zle

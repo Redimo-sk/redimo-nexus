@@ -318,6 +318,182 @@ def n4(tmp):
         ["nacitane" if cudzi_load is not None else None, cudzi_ex, zije_pred, zije_po_cudzom, zije_po_revokacii, vlastny, zije_po_vlastnom])
 
 
+MSG_OK = {"id": "msg_11111111-1111-1111-1111-111111111111", "agentId": "vlastnik", "sessionId": None, "projectId": "p1", "threadId": "v1",
+          "type": "question", "subject": None, "text": "x", "replyToMessageId": None, "to": ["bot-a"], "createdAt": "2026-12-07T22:00:00+00:00"}
+TASK_OK = {"id": "task_22222222-2222-2222-2222-222222222222", "projectId": "p1", "ownerAgentId": "bot-a", "creatorAgentId": "bot-a", "title": "t",
+           "description": "", "status": "accepted", "acceptedAt": None, "createdAt": "2026-12-07T22:00:00+00:00",
+           "updatedAt": "2026-12-07T22:00:00+00:00", "history": []}
+
+
+def _vysledok(volanie):
+    try:
+        asyncio.run(volanie())
+        return "prijate"
+    except Exception as e:
+        return getattr(e, "kod", e.__class__.__name__)
+
+
+def n6(tmp):
+    """Odpovede mosta podla schem: chybajuci kurzor, zly typ pola, cas bez pasma a neplatny cas, replayed nie bool, chybajuce
+    ok, ACK s ok false a uloha so zlym stavom su neplatna_odpoved; spravna odpoved prejde."""
+    import brana_boti as B
+    akt = {"f": None}
+
+    async def hub(metoda, cesta, telo=None, idem=None):
+        return json.loads(json.dumps(akt["f"](metoda, cesta)))
+    stare = (B.hub, B.ja, B.boti, B.ciel_spravy)
+    B.hub, B.ja, B.boti, B.ciel_spravy = hub, (lambda: "bot-a"), (lambda: {"dispecer": "", "boti": {"b1": {}}}), (lambda m: "")
+
+    def pripad(f, volanie):
+        akt["f"] = f
+        return _vysledok(volanie)
+    inbox = lambda: B.hub_inbox.__wrapped__(limit=20)
+    send = lambda: B.hub_send.__wrapped__(bot="b1", to=["vlastnik"], project="p1", text="x", thread="v1")
+    try:
+        v = {
+            "kontrola": pripad(lambda m, c: {"messages": [MSG_OK], "nextCursor": None, "nextCheckSeconds": 900}, inbox),
+            "bez_kurzora": pripad(lambda m, c: {"messages": [MSG_OK], "nextCheckSeconds": 900}, inbox),
+            "agentId_cislo": pripad(lambda m, c: {"messages": [dict(MSG_OK, agentId=5)], "nextCursor": None, "nextCheckSeconds": 900}, inbox),
+            "cas_bez_pasma": pripad(lambda m, c: {"messages": [dict(MSG_OK, createdAt="2026-12-07T22:00:00")], "nextCursor": None,
+                                                   "nextCheckSeconds": 900}, inbox),
+            "cas_neplatny": pripad(lambda m, c: {"messages": [dict(MSG_OK, createdAt="vcera vecer")], "nextCursor": None,
+                                                  "nextCheckSeconds": 900}, inbox),
+            "replayed_text": pripad(lambda m, c: {"ok": True, "messageId": MSG_OK["id"], "replayed": "nie"}, send),
+            "bez_ok": pripad(lambda m, c: {"messageId": MSG_OK["id"], "replayed": False}, send),
+            "ack_ok_false": pripad(lambda m, c: {"message": MSG_OK} if m == "GET" else {"ok": False},
+                                   lambda: B.hub_ack.__wrapped__(bot="b1", message_id=MSG_OK["id"])),
+            "uloha_stav_cislo": pripad(lambda m, c: {"task": dict(TASK_OK, status=5)}, lambda: B.task_get.__wrapped__(task_id=TASK_OK["id"])),
+        }
+    finally:
+        B.hub, B.ja, B.boti, B.ciel_spravy = stare
+    bod("N6", "[N6/R15] odpovede mosta podla schem: spravna prejde; kurzor, typy, cas s pasmom, replayed, ok a uloha inak neplatna_odpoved",
+        v["kontrola"] == "prijate" and all(x == "neplatna_odpoved" for k, x in v.items() if k != "kontrola"), v)
+
+
+def _maly_server(odpovedaj):
+    """HTTP server na sokete (jedno spojenie naraz): precita hlavicky a telo, odpovedaj(cesta, soket) zapise odpoved."""
+    import threading
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+
+    def beh():
+        while True:
+            try:
+                c, _ = s.accept()
+            except OSError:
+                return
+            try:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    k = c.recv(65536)
+                    if not k:
+                        break
+                    data += k
+                hlava, _, telo = data.partition(b"\r\n\r\n")
+                riadky = hlava.split(b"\r\n")
+                dl = 0
+                for h in riadky[1:]:
+                    if h.lower().startswith(b"content-length:"):
+                        dl = int(h.split(b":", 1)[1])
+                while len(telo) < dl:
+                    k = c.recv(65536)
+                    if not k:
+                        break
+                    telo += k
+                odpovedaj(riadky[0].decode().split(" ")[1], c)
+            except OSError:
+                pass
+            finally:
+                c.close()
+    threading.Thread(target=beh, daemon=True).start()
+    return s
+
+
+def n7(tmp):
+    """Brana: velka odpoved sa prestane citat hned po strope; 201 a kompresia su neplatna_odpoved; potvrdenie odvolania
+    s ok false nie je oznamenie. Most: stranky inboxu, vlakna aj uloh obmedzene bajtmi s kurzorom, nic sa nestrati."""
+    import gzip
+    import brana_boti as B
+    poslane = {"bajty": 0}
+    VELKA = 64 * 1024 * 1024
+
+    def odpovedaj(cesta, c):
+        if cesta == "/velka":
+            c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n")
+            kus = b" " * 65536
+            while poslane["bajty"] < VELKA:
+                c.sendall(kus)
+                poslane["bajty"] += len(kus)
+            return
+        if cesta == "/api/levels/authorize":
+            st, telo, hl = 201, json.dumps({"allowed": True, "level": {"id": "lvl_1", "name": "L1"}, "identity": {"id": "idt_1", "name": "bot-a"}}).encode(), b""
+        elif cesta == "/api/connections/revoke":
+            st, telo, hl = 200, b'{"ok": false}', b""
+        else:   # /gzip
+            st, telo, hl = 200, gzip.compress(b'{"ok": true}'), b"Content-Encoding: gzip\r\n"
+        c.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n%sConnection: close\r\n\r\n" % (st, len(telo), hl) + telo)
+    s = _maly_server(odpovedaj)
+    stare = (B.HUB_URL, B.MAX_ODPOVED_MOSTA, B.token_mosta)
+    B.HUB_URL, B.MAX_ODPOVED_MOSTA, B.token_mosta = "http://127.0.0.1:%d" % s.getsockname()[1], 256 * 1024, (lambda: "t" * 40)
+    try:
+        velka = _vysledok(lambda: B._poziadavka_mosta("GET", "/velka", {}))
+        time.sleep(0.5)
+        precitane = poslane["bajty"]
+        a201 = _vysledok(lambda: B.jadro_autorizuj({"uid": 1}, "connect", "L1", "bot-a"))
+        odv = asyncio.run(B.jadro_odvolanie("con_" + "e" * 16, 2))
+        gz = _vysledok(lambda: B._poziadavka_mosta("GET", "/gzip", {}))
+    finally:
+        B.HUB_URL, B.MAX_ODPOVED_MOSTA, B.token_mosta = stare
+        s.close()
+    bod("N7a", "[N7/N6] brana: odpoved nad stropom prerusena pocas citania (most neposlal ani polovicu), 201 a kompresia neplatna_odpoved, "
+        "odvolanie s ok false neoznamene",
+        velka == "neplatna_odpoved" and precitane < VELKA // 2 and a201 == "neplatna_odpoved" and odv == "neoznamene" and gz == "neplatna_odpoved",
+        [velka, precitane, a201, odv, gz])
+
+    import most
+    u = most.UloziskoSqlite(os.path.join(tmp, "n7.sqlite"))
+    u.zapis_uroven("L1", "", ["p1"], [1])
+    if hasattr(u, "zapis_povolenie"):
+        u.zapis_rolu("plna", list(most.KATALOG_OPERACII))
+        u.zapis_povolenie("bot-a", "L1", "plna", ["p1"])
+    else:
+        u.autorizuj({"uid": 1}, "connect", "L1", "bot-a", None)
+    st = u.urovne()
+    lvl = st["urovne"][0]["id"]
+    idt = [i for i in st["identity"] if i["meno"] == "bot-a"][0]["id"]
+    for i in range(6):
+        most.UloziskoSqlite.zapis_spravu(u, None, {"agentId": "vlastnik", "projectId": "p1", "threadId": "v1", "type": "update",
+                                                  "text": ("%d" % i) * (300 * 1024), "to": ["bot-a"]}, overuj=False)
+    ja = u.over_kontext("bot-a", idt, "L1", lvl, "con_" + "f" * 16, "1")
+    for i in range(6):
+        u.zapis_ulohu(ja, {"agentId": "bot-a", "projectId": "p1", "ownerAgentId": "bot-a", "title": "u%d" % i, "description": "d" * (300 * 1024)})
+    most.MAX_STRANA = 1024 * 1024
+
+    def strany(f):
+        ids, kurzor, pocty = [], None, []
+        for _ in range(5):
+            r = f(kurzor)
+            if not isinstance(r, tuple):
+                return [len(r)], ids
+            polozky, kurzor = r
+            pocty.append(len(polozky))
+            ids += [p["id"] for p in polozky]
+            if not kurzor:
+                break
+        return pocty, ids
+    try:
+        p_in, i_in = strany(lambda k: u.neprecitane(ja, 20, k))
+        p_vl, i_vl = strany(lambda k: u.vlakno(ja, "p1", "v1", 30, k) if k else u.vlakno(ja, "p1", "v1", 30))
+        p_ul, i_ul = strany(lambda k: u.ulohy(ja, None, "p1", 500, k) if k else u.ulohy(ja, None, "p1", 500))
+    finally:
+        most.MAX_STRANA = 4 * 1024 * 1024
+    bod("N7b", "[N7] most: inbox, vlakno aj ulohy po 3 objektoch po 300 KiB pri strope 1 MiB, kurzor dalej, 6 roznych bez straty",
+        p_in == [3, 3] and p_vl == [3, 3] and p_ul == [3, 3] and len(set(i_in)) == len(set(i_vl)) == len(set(i_ul)) == 6,
+        [p_in, p_vl, p_ul, len(set(i_in)), len(set(i_vl)), len(set(i_ul))])
+
+
 def n5(tmp):
     """Dve nezavisle instancie uloziska (ako dva procesy mosta) zapisu sucasne s tym istym klucom idempotencie: obe
     vratia to iste id, prave jedna ako opakovanie, ziadna chyba (BEGIN IMMEDIATE pred citanim idempotencie)."""
@@ -367,7 +543,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
     # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
     os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
-    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5):
+    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5, n6, n7):
         try:
             f(tmp)
         except Exception as e:

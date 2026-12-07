@@ -31,8 +31,15 @@ z tohto dokumentu.
 - Chyba: `{"ok": false, "code": "<kód>", "audit_reason": "<dôvod, nepovinné>", "error": "<text>"}`.
   **Brána číta `code` a `audit_reason`** (stabilné krátke kódy: malé písmená, číslice, podčiarkovník, najviac 40 znakov).
   Iný tvar `code` brána nahradí `http_<kód HTTP>`. Pole `error` nesmie obsahovať obsah správy a brána ho nikam neposiela.
-- **Brána overí každú odpoveď:** stav 2xx, typ `application/json`, objekt a polia, ktoré číta, v správnom type.
-  Inak kód `neplatna_odpoved`. Odpoveď nad 8 MiB brána zahodí.
+- **Brána overí každú odpoveď (v6, N6):** úspech je **presne `200`** (iný stav 2xx je chyba), typ `application/json`
+  bez kompresie (brána posiela `Accept-Encoding: identity`), objekt a **všetky polia podľa schém nižšie** (typy, tvar id,
+  kurzor, `replayed` ako bool, `ok` presne `true` pri potvrdení, časy ISO 8601 **s časovým pásmom**). Inak kód
+  `neplatna_odpoved`; brána nič nedopĺňa ani nenahrádza. Odpoveď nad 8 MiB brána prestane čítať hneď po prekročení
+  (streamovane, v6 N7).
+- **Stránky (v6, N7):** inbox, vlákno aj úlohy sú stránky obmedzené počtom aj serializovanou veľkosťou (vo vzore 4 MiB).
+  Keď sa ďalší objekt nezmestí, jadro stránku ukončí a vráti pokračovací kurzor. Jeden objekt má najviac 1 MiB (strop
+  tela pri zápise), preto stránka vždy obsahuje aspoň jeden objekt a nadlimitný objekt nevznikne. Kurzor je nepriehľadný
+  text `[A-Za-z0-9_.:+-]{1,200}`; kľúč kurzora je v odpovedi vždy (hodnota `null` = koniec).
 - Identita v ceste (`{id}` inboxu) a `agentId` v tele sa musia zhodovať s hlavičkou: inbox inej identity `404`,
   cudzie `agentId` `403` `chyba_odosielatela`.
 - Id správy má tvar `msg_<uuid>`, id úlohy `task_<uuid>`. Časy sú ISO 8601 v UTC.
@@ -112,7 +119,7 @@ odmieta aj tak a `nexus-bot` vypíše upozornenie.
 | `text` | text | áno | celý text |
 | `replyToMessageId` | text alebo null | áno | |
 | `to` | zoznam textov | áno | brána pri `len_priame` žiada identitu alebo `identita:*` |
-| `createdAt` | text | áno | |
+| `createdAt` | text | áno | ISO 8601 s časovým pásmom (bez pásma alebo neplatný = `neplatna_odpoved`) |
 
 ## Cesty
 
@@ -126,13 +133,15 @@ Vydaním správy jadro zapíše stav **prevzaté**. Brána už nevolá inbox po 
 Správa podľa plného id alebo jednoznačného začiatku `msg_xxxxxxxx` medzi správami identity. Odpoveď `{"message": <správa>}`.
 Mimo dosahu alebo nejednoznačné: `404 nenajdene`.
 
-### `GET /api/messages?thread=<v>&project=<p>&limit=<n>`
-Správy vlákna (oba parametre povinné: `chyba_vlakno`, `chyba_projekt`). Odpoveď `{"messages": [...]}`. Vlákno vidí len
+### `GET /api/messages?thread=<v>&project=<p>&limit=<n>&before=<kurzor>`
+Správy vlákna (oba parametre povinné: `chyba_vlakno`, `chyba_projekt`), najnovšia stránka, v nej od najstaršej.
+Odpoveď `{"messages": [...], "olderCursor": "<kurzor alebo null>"}`; staršie správy s `before` (v6, N7). Vlákno vidí len
 jeho účastník (niečo v ňom poslal alebo dostal); inak `404 nenajdene`.
 
 ### `POST /api/messages`
 Telo: `agentId`, `to` (neprázdny zoznam), `text`, `projectId`, `threadId`; nepovinné `sessionId`, `type`, `subject`,
-`replyToMessageId`. Odpoveď: `{"ok": true, "messageId": "msg_…", "replayed": false}`. **Brána číta `messageId` a `replayed`.**
+`replyToMessageId`. Odpoveď: `{"ok": true, "messageId": "msg_…", "replayed": false}`. **Brána číta `ok` (presne `true`), `messageId`
+(`msg_<uuid>`) a `replayed` (bool).**
 - Bez `threadId`: `400 chyba_vlakno` (žiadne predvolené vlákno).
 - Odpoveď (`replyToMessageId`): pôvodná správa musí byť pre odosielateľa (inak `404 nenajdene`) a v tom istom projekte
   a vlákne (inak `400 ine_vlakno`). Jadro zapíše k pôvodnej správe stav **odpovedané** s id odpovede.
@@ -148,8 +157,11 @@ Telo `{"agentId": "<identita>"}`. Odpoveď `{"ok": true}`. **Brána číta `ok`.
 Odpoveď: `{"agents": [{"id", "status", "lastSeen", "role"}], "projects": [{"id", "name", "agents": [...]}]}`.
 Len projekty úrovne bota a ich členovia (a bot sám).
 
-### `GET /api/tasks?limit=<n>&owner=<identita>&project=<p>`
-Odpoveď `{"tasks": [<úloha>, …]}` len z projektov úrovne. Úloha: `id`, `projectId`, `ownerAgentId`, `creatorAgentId`,
+### `GET /api/tasks?limit=<n>&owner=<identita>&project=<p>&after=<kurzor>`
+Odpoveď `{"tasks": [<úloha>, …], "nextCursor": "<kurzor alebo null>"}` len z projektov úrovne, od naposledy zmenenej
+(`updatedAt`, potom `id`); ďalšia stránka s `after` (v6, N7). Schéma úlohy (v6, N6): `id` `task_<uuid>`; `projectId`,
+`ownerAgentId`, `status` neprázdny text; `title` text; `creatorAgentId`, `description` text alebo null; `history`
+zoznam objektov; `createdAt`, `updatedAt` čas s pásmom, `acceptedAt` čas s pásmom alebo null. Úloha: `id`, `projectId`, `ownerAgentId`, `creatorAgentId`,
 `title`, `description`, `status`, `acceptedAt`, `updatedAt`, `createdAt`, `history`.
 
 ### `GET /api/tasks/{id}`
