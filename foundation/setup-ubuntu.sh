@@ -196,6 +196,11 @@ for file in updates.json publisher-ed25519.pem; do
     fi
 done
 install -m 0755 "$target/nexus-pripojit" /usr/local/bin/nexus-pripojit
+# nexus-most (the Claude Code profile command of Nexus managers) follows the current release.
+if [[ -f $target/nexus-most ]]; then
+    [[ ! -e /usr/local/bin/nexus-most || -L /usr/local/bin/nexus-most ]] || exit 1
+    ln -sfn "$base/current/nexus-most" /usr/local/bin/nexus-most
+fi
 if [[ $lan_mode != off ]]; then
     install -o root -g root -m 0644 "$target/redimo-nexus-owner.pam" /etc/pam.d/redimo-nexus-owner
     install -o root -g root -m 0644 "$target/redimo-nexus-owner-password.socket" /etc/systemd/system/redimo-nexus-owner-password.socket
