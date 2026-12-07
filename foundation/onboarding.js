@@ -207,7 +207,10 @@ function showOnboarding(parent,chat,providerKey) {
       if(!methods.size)add(controls,'p','Pripojenie zatiaľ nie je dostupné.');
       return;
     }
-    if(!method.nexus_mode){
+    if(method.flow==='vault_worker_api'){
+      add(controls,'strong','Kľúč API v trezore Nexusu');
+      add(controls,'p','Kľúč vložíš v Konzole Nexusu. Tu sa kľúč nezadáva.');
+    }else if(!method.nexus_mode){
       add(controls,'strong',['verified_app','official_app'].includes(access?.app_status)?'Priame použitie u poskytovateľa':'Služba poskytovateľa');
       add(controls,'p','Tento spôsob nepripojí manažéra k úlohám v Nexuse.');
     }else{
@@ -352,6 +355,10 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(officialTerminal(method)){
       showOfficialTerminal(method);
+      return;
+    }
+    if(method?.flow==='vault_worker_api'){
+      showMethod(method);
       return;
     }
     if(!method?.nexus_mode || !(method.app_installed ?? slot.app_installed) || !slot.modes?.includes(method.nexus_mode)){

@@ -433,7 +433,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     }
     if(process.argv.includes('--prepare-login')){
       await revealContext();
-      for(const [key,access] of Object.entries(catalogue))for(const route of access.methods.filter(method=>method.nexus_mode)){
+      for(const [key,access] of Object.entries(catalogue))for(const route of access.methods.filter(method=>method.nexus_mode && method.flow!=='vault_worker_api')){
         const methodId=route.id;
         const slot=slots.find(row=>row.provider_key===key);
         let prepared=false,deviceState='idle',logins=0,installs=0;
@@ -856,6 +856,10 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           assert.equal(await account.locator('input[name=credential]').count(),0);
           if(['hosted_app','hosted_service'].includes(m.flow))
             assert.equal(await account.getByRole('button',{name:/Nainštalovať/}).count(),0);
+        }else if(m.flow==='vault_worker_api'){
+          await account.getByText('Kľúč vložíš v Konzole Nexusu. Tu sa kľúč nezadáva.',{exact:true}).waitFor();
+          assert.equal(await account.locator('input[name=credential]').count(),0);
+          assert.equal(await account.getByRole('button',{name:/Prihlásiť/}).count(),0);
         }else if(!installed){
           await account.getByRole('button',{name:/Nainštalovať/}).waitFor();
         }else if(m.flow==='api_key'){

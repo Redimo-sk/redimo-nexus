@@ -81,6 +81,22 @@ def main():
         methods=current["access"]["methods"]
         assert methods and len({m["id"] for m in methods})==len(methods)
         assert all(m["label_sk"] and m["guide_sk"] and urlsplit(m["guide_url"]).scheme=="https" for m in methods)
+    vault = {slot["provider_key"]: [m for m in slot["access"]["methods"] if m["flow"] == "vault_worker_api"]
+             for slot in slots}
+    assert {key for key, found in vault.items() if found} == {
+        "kimi", "qwen", "grok", "meta", "mistral", "deepseek", "groq", "cerebras", "gemini"}, vault
+    for key, found in vault.items():
+        for method in found:
+            assert method["id"].endswith("_vault_api") and method["nexus_mode"] == "api" and method["billing"] == "api"
+            try:
+                service.invoke(dict(provider=key, action="connect", mode="api", access_method=method["id"],
+                                    credential="fixture-never-used", model="fixture", api_consent=True))
+            except ValueError as exc:
+                assert str(exc) in ("unsupported_connection_action", "official_application_unavailable",
+                                    "unsupported_mode"), exc
+            else:
+                raise AssertionError("raw key accepted for " + method["id"])
+    print("PASS vault_worker_api methods for K9 listed, the raw-key path refuses them")
     # Hosted documentation has no corresponding local install. Preparing the provider's
     # other method here would request a different application's privileges and billing.
     with patch('provider_prepare.request_install') as install:
