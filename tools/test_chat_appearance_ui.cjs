@@ -221,7 +221,7 @@ async function check(browser,width,forced){
       const icons=[...form.querySelectorAll('.nx-compose-actions .nx-composer-icon')];
       return {icons:icons.map(n=>{
           const r=rect(n),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
-          return {...r,name:n.getAttribute('aria-label'),reachable:n.contains(top)};
+          return {...r,name:n.getAttribute('aria-label'),reachable:n.contains(top),by:n.contains(top)?null:[top?.tagName,top?.className?.baseVal ?? top?.className,top?.parentElement?.className].join(' | ')};
         }),
         tab:icons.map(n=>n.getAttribute('aria-label')),
         editor:rect(form.querySelector('textarea')),

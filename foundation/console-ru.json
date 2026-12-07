@@ -201,6 +201,8 @@
   "Prepisujem…": "Распознавание…",
   "Nepodarilo sa rozpoznať reč.": "Речь не распознана.",
   "Prepis sa nepodaril. Skús to znova.": "Не удалось распознать речь. Попробуйте ещё раз.",
+  "Schváliť odovzdanie": "Одобрить передачу",
+  "Pripojená pracovná relácia si text prevezme sama. Nexus ju nespúšťa.": "Подключённый рабочий сеанс сам забирает текст. Nexus его не запускает.",
   "Správy sa nefiltrujú ani neanonymizujú.": "Сообщения не фильтруются и не анонимизируются.",
   "Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.": "Они передаются поставщику подключённой учётной записи, в том числе за пределы ЕС; для учётной записи без договора об обработке данных поставщик обрабатывает их по своим условиям. Указывайте данные других лиц, только когда это необходимо. Данным клиентов и сообщениям из контактной формы здесь не место, паролям и ключам — никогда.",
   "Uložené lokálne": "Сохранено локально",
