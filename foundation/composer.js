@@ -667,13 +667,11 @@ function composeChat(form,thread,onSent,openManager=null){
   form.dataset.chatThread=String(thread);
   // Notice of RSaK and the lawyer (PA-21 v3, 7. 12.): the same static words above every conversation with the
   // managers; it is advice, nothing waits for it and nothing depends on the kind of account.
-  // On a narrow or low window the first sentence stands and the rest opens with it, so the composer keeps its place.
+  // Architect's decision of 7. 12. night: both points of v3 stand in the summary word for word and are always seen;
+  // the rest opens with it.
   const notice=add(form,'details');notice.className='nx-manager-notice';
-  add(notice,'summary','Správy sa nefiltrujú ani neanonymizujú.');
-  add(notice,'p','Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.');
-  const roomy=matchMedia('(min-width:721px) and (min-height:641px)');
-  const fitNotice=()=>{notice.open=roomy.matches;};
-  fitNotice();roomy.addEventListener?.('change',fitNotice);
+  add(notice,'summary','Správy sa nefiltrujú ani neanonymizujú. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.');
+  add(notice,'p','Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné.');
   const head=add(form,'div');head.className='nx-compose-head';
   const uid=crypto.randomUUID();notice.id='notice-'+uid;
   const addressLabel=add(head,'span','Adresát:');addressLabel.id='address-'+uid;
