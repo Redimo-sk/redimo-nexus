@@ -160,6 +160,18 @@
           "guide_en": "Use a Token Plan key (sk-sp-) issued for China and a Qwen model ID included in your plan. Verification consumes plan credits.",
           "guide_url": "https://platform.qianwenai.com/docs/token-plan/overview",
           "console_url": "https://platform.qianwenai.com/docs/token-plan/overview"
+        },
+        {
+          "id": "qwen_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Alibaba Cloud (Qwen) v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Alibaba Cloud (Qwen) vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys",
+          "label_en": "Alibaba Cloud (Qwen) API key in the Nexus vault",
+          "guide_en": "Create an API key with Alibaba Cloud (Qwen). In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
         }
       ],
       "install_flag": "--with-qwen",
@@ -221,6 +233,18 @@
           "guide_url": "https://docs.grok.com/build/agents-window/cloud-agent",
           "label_en": "Grok Cloud Agents",
           "guide_en": "Open the manufacturer's guide and check your access to Cloud Agents. Jobs run on vendor infrastructure."
+        },
+        {
+          "id": "xai_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API xAI v trezore Nexusu",
+          "guide_sk": "U poskytovateľa xAI vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://docs.grok.com/build/overview",
+          "label_en": "xAI API key in the Nexus vault",
+          "guide_en": "Create an API key with xAI. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://console.x.ai/"
         }
       ],
       "note_en": "Grok Build supports device sign-in and a separate xAI key. In API mode it can also use the same model to name the session, which can incur an additional charge.",
@@ -258,6 +282,18 @@
           "guide_url": "https://dev.meta.ai/docs/muse-code/auth",
           "label_en": "Meta API for Muse Code",
           "guide_en": "Select Muse Code API mode in Nexus, supply your Meta key, check the model and confirm API billing before verification.",
+          "console_url": "https://dev.meta.ai/"
+        },
+        {
+          "id": "meta_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Meta v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Meta vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://dev.meta.ai/docs/muse-code/auth",
+          "label_en": "Meta API key in the Nexus vault",
+          "guide_en": "Create an API key with Meta. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
           "console_url": "https://dev.meta.ai/"
         }
       ],
@@ -312,6 +348,18 @@
           "guide_url": "https://docs.mistral.ai/studio/agents/reference/cli",
           "console_url": "https://console.mistral.ai/api-keys/",
           "model_example": "mistral-large-4"
+        },
+        {
+          "id": "mistral_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Mistral v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Mistral vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://docs.mistral.ai/vibe/code/cli",
+          "label_en": "Mistral API key in the Nexus vault",
+          "guide_en": "Create an API key with Mistral. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://chat.mistral.ai/code/extensions"
         }
       ],
       "note_en": "Use Mistral Vibe directly in your terminal.",
@@ -337,6 +385,18 @@
           "guide_url": "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md",
           "label_en": "DeepSeek API in the headless profile",
           "guide_en": "Create an API key in the DeepSeek console. Connecting checks deepseek-flash with a short billable request through DeepSeek Harness.",
+          "console_url": "https://platform.deepseek.com/api_keys"
+        },
+        {
+          "id": "deepseek_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API DeepSeek v trezore Nexusu",
+          "guide_sk": "U poskytovateľa DeepSeek vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md",
+          "label_en": "DeepSeek API key in the Nexus vault",
+          "guide_en": "Create an API key with DeepSeek. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
           "console_url": "https://platform.deepseek.com/api_keys"
         }
       ],
@@ -388,6 +448,18 @@
           "label_en": "Moonshot Open Platform API",
           "guide_en": "Choose a Moonshot Open Platform profile in Kimi Code CLI. Check your region and usage-based billing.",
           "console_url": "https://platform.kimi.ai/console/api-keys"
+        },
+        {
+          "id": "kimi_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Moonshot (Kimi) v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Moonshot (Kimi) vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
+          "label_en": "Moonshot (Kimi) API key in the Nexus vault",
+          "guide_en": "Create an API key with Moonshot (Kimi). In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://www.kimi.com/code/console"
         }
       ],
       "note_en": "Connect Kimi Code membership by browser code or membership key. A Moonshot Open Platform key uses separate API billing.",
@@ -442,6 +514,18 @@
           "guide_url": "https://github.com/groq/groq-mcp-server",
           "console_url": "https://console.groq.com/keys",
           "model_example": "llama-3.3-70b-versatile"
+        },
+        {
+          "id": "groq_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Groq v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://github.com/build-with-groq/groq-code-cli",
+          "label_en": "Groq API key in the Nexus vault",
+          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://console.groq.com/keys"
         }
       ],
       "note_en": "Use Groq Code CLI directly in your terminal.",
@@ -480,11 +564,74 @@
           "label_en": "Cerebras Code",
           "guide_en": "Check plan availability on the Cerebras Code page. The vendor describes using the key in external editors and agents.",
           "console_url": "https://cloud.cerebras.ai/"
+        },
+        {
+          "id": "cerebras_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Cerebras v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Cerebras vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://inference-docs.cerebras.ai/api-reference/chat-completions",
+          "label_en": "Cerebras API key in the Nexus vault",
+          "guide_en": "Create an API key with Cerebras. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://cloud.cerebras.ai/"
         }
       ],
       "note_en": "Nexus uses the official Cerebras Python SDK with API billing. Cerebras Code subscriptions have a separate workflow.",
       "console_url": "https://cloud.cerebras.ai/",
       "install_flag": "--with-cerebras"
+    },
+    "gemini": {
+      "application": "Gemini CLI",
+      "app_status": "official_app",
+      "note_sk": "Účet Google aj API kľúč sa nastavujú priamo v Gemini CLI v osobnom termináli. Pre každý účet použi vlastný profil.",
+      "note_en": "Set up a Google account or an API key directly in Gemini CLI in your personal terminal. Use a separate profile for each account.",
+      "console_url": "https://aistudio.google.com/apikey",
+      "install_flag": "--with-gemini",
+      "sources": [
+        "https://github.com/google-gemini/gemini-cli",
+        "https://geminicli.com/docs/get-started/authentication/"
+      ],
+      "methods": [
+        {
+          "id": "gemini_google_account",
+          "billing": "subscription",
+          "flow": "browser",
+          "nexus_mode": null,
+          "label_sk": "Účet Google v Gemini CLI",
+          "label_en": "Google account in Gemini CLI",
+          "guide_sk": "Spusť Gemini CLI v osobnom termináli a vyber prihlásenie cez Google. Pri viacerých účtoch nastav GEMINI_CLI_HOME na iný súkromný priečinok pre každý profil.",
+          "guide_en": "Start Gemini CLI in your personal terminal and choose Google sign-in. For multiple accounts, set GEMINI_CLI_HOME to a different private directory for each profile.",
+          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
+          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/gemini.mjs"
+        },
+        {
+          "id": "gemini_api_key",
+          "billing": "api",
+          "flow": "api_key",
+          "nexus_mode": null,
+          "label_sk": "API kľúč v Gemini CLI",
+          "label_en": "API key in Gemini CLI",
+          "guide_sk": "V osobnom termináli nastav GEMINI_API_KEY podľa návodu a v Gemini CLI vyber prístup cez API kľúč. Pre každý účet použi vlastný profil GEMINI_CLI_HOME a jeho kľúč.",
+          "guide_en": "Set GEMINI_API_KEY in your personal terminal as described in the guide, then select API key access in Gemini CLI. Use a separate GEMINI_CLI_HOME profile and its own key for each account.",
+          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
+          "console_url": "https://aistudio.google.com/apikey",
+          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/gemini.mjs"
+        },
+        {
+          "id": "gemini_vault_api",
+          "billing": "api",
+          "flow": "vault_worker_api",
+          "nexus_mode": "api",
+          "label_sk": "Kľúč API Google Gemini v trezore Nexusu",
+          "guide_sk": "U poskytovateľa Google Gemini vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
+          "label_en": "Google Gemini API key in the Nexus vault",
+          "guide_en": "Create an API key with Google Gemini. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "console_url": "https://aistudio.google.com/apikey"
+        }
+      ]
     }
   }
 }

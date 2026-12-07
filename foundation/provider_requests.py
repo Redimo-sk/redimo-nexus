@@ -4,7 +4,7 @@
 import hashlib
 import re
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from l0_catalog import catalogue
 from maria_owner import InactiveOwner, require_active_owner
@@ -30,7 +30,6 @@ def validate(payload):
     url=payload.get("documentation_url","")
     if not isinstance(url,str) or len(url)>512:
         raise InvalidProposal("invalid")
-    host=""
     if url:
         try:
             parts=urlsplit(url)
@@ -42,10 +41,6 @@ def validate(payload):
                 raise InvalidProposal("invalid")
         except ValueError:
             raise InvalidProposal("invalid") from None
-    joined=(slug, folded(unquote(url)))
-    if (any(word in value for word in ("google","gemini","vertex","deepmind","gemma") for value in joined)
-            or slug in ("gcp","aistudio","alphabet","alphabetinc","bard") or host in ("g.co","goo.gl","ai.dev") or host.endswith(".goog")):
-        raise InvalidProposal("excluded")
     return name,url,slug
 
 

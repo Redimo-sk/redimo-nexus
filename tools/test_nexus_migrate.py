@@ -4,6 +4,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Offline tests of the schema runner: manifest, unit rules and release compatibility. No database."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -35,6 +36,19 @@ class RepositoryManifest(unittest.TestCase):
     def test_repository_manifest_is_consistent(self):
         self.assertEqual(nm.offline_check(ROOT / "foundation"), [])
 
+    def test_gemini_catalogue_is_expand_unit_0063(self):
+        foundation = ROOT / "foundation"
+        doc, _ = nm.load_manifest(foundation)
+        i = next(i for i, unit in enumerate(doc["units"]) if unit["id"] == "0063")
+        previous, gemini, nasledujuca = doc["units"][i - 1:i + 2]
+        # poradie podla rezervacie: 0062 (Codex) pred 0063, 0064 (most) po nej
+        self.assertEqual((previous["id"], nasledujuca["id"]), ("0062", "0064"))
+        self.assertEqual(gemini["file"], "gemini-provider-catalog.sql")
+        self.assertEqual(gemini["kind"], "expand")
+        self.assertTrue(gemini["rerunnable"])
+        self.assertTrue(gemini["rollback"])
+        self.assertEqual(gemini["sha256"], hashlib.sha256((foundation / gemini["file"]).read_bytes()).hexdigest())
+
     def test_units_follow_the_clean_installation_order(self):
         doc, _ = nm.load_manifest(ROOT / "foundation")
         kinds = [u["kind"] for u in doc["units"]]
@@ -44,11 +58,15 @@ class RepositoryManifest(unittest.TestCase):
         self.assertTrue(all(k in ("baseline", "clean_only") for k in kinds[:first_later]))
         self.assertTrue(all(k in ("expand", "contract") for k in kinds[first_later:]))
 
-    def test_every_sql_file_of_the_installer_is_a_unit(self):
+    def test_every_nexus_schema_file_of_the_installer_is_a_unit(self):
         doc, _ = nm.load_manifest(ROOT / "foundation")
         listed = {u["file"] for u in doc["units"]}
-        on_disk = {p.name for p in (ROOT / "foundation").glob("*.sql")} - {"schema.sql", nm.REGISTER}
+        # The optional QA workspace lives in nexus_qa and is provisioned separately.
+        on_disk = {p.name for p in (ROOT / "foundation").glob("*.sql")} - {
+            "schema.sql", nm.REGISTER, "qa-workspace.sql",
+        }
         self.assertEqual(on_disk - listed, set())
+        self.assertNotIn("qa-workspace.sql", listed)
 
 
 class ManifestValidation(unittest.TestCase):

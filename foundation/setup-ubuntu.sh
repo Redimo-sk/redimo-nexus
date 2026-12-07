@@ -38,6 +38,7 @@ with_deepseek=0
 with_cerebras=0
 with_groq=0
 owner_access=0
+with_gemini=0
 with_chat=()
 for option in "$@"; do
     case "$option" in
@@ -57,17 +58,19 @@ for option in "$@"; do
         --with-groq) with_groq=1 ;;
         --with-owner-access) owner_access=1 ;;
         --with-bridge-launcher) with_bridge_launcher=1 ;;
+        --with-gemini) with_gemini=1 ;;
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
             [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation, --with-terminal, --with-owner-access."
+        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --with-terminal, --with-owner-access."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
            exit 2 ;;
     esac
 done
+if [[ $with_gemini = 1 ]]; then /usr/bin/python3 -IB ./gemini_native.py --pin >/dev/null; fi
 if [[ $with_terminal = 1 && $lan_mode = off ]]; then
     echo "Terminál v rozhovore potrebuje súkromné HTTPS pripojenie k Nexusu." >&2
     exit 2
@@ -148,6 +151,7 @@ if [[ $with_kimi = 1 ]]; then bash "$target/install-kimi.sh"; fi
 if [[ $with_deepseek = 1 ]]; then bash "$target/install-deepseek.sh"; fi
 if [[ $with_cerebras = 1 ]]; then bash "$target/install-cerebras.sh"; fi
 if [[ $with_groq = 1 ]]; then bash "$target/install-groq.sh"; fi
+if [[ $with_gemini = 1 ]]; then bash "$target/install-gemini.sh"; fi
 for chat in "${with_chat[@]}"; do bash "$target/install-$chat.sh"; done
 echo "3/4  Databáza vlastníka"
 socket=/run/mysqld/mysqld.sock

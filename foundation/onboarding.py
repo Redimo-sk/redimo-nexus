@@ -434,8 +434,9 @@ class Onboarding:
                     return self.assign(name, mode, method, data)
             if name in self.active:
                 raise ValueError('busy')
-            allowed = action=='disconnect' or (action=='login' and selected['flow']!='api_key') or (
-                action=='connect' and selected['flow']=='api_key' and data.get('api_consent') is True)
+            allowed = selected['flow']!='vault_worker_api' and (
+                action=='disconnect' or (action=='login' and selected['flow']!='api_key') or (
+                action=='connect' and selected['flow']=='api_key' and data.get('api_consent') is True))
             if not allowed:
                 raise ValueError('unsupported_connection_action')
             session=self.dispatch.begin_action(name,mode,method,action)

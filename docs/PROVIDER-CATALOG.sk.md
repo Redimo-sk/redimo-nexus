@@ -8,7 +8,7 @@ Verejný súbor `foundation/provider-access.json` mapuje stabilné DB identifik�
 
 ## Čo môže prevziať prvé zadanie
 
-Katalóg obsahuje 10 poskytovateľov. Dostupné spôsoby prístupu ukazuje sprievodca pri konkrétnej aplikácii. Pripravenosť účtu si overíš na zvolenom uzle.
+Katalóg obsahuje 11 poskytovateľov. Dostupné spôsoby prístupu ukazuje sprievodca pri konkrétnej aplikácii. Pripravenosť účtu si overíš na zvolenom uzle.
 
 | Poskytovateľ | Cez Nexus po pripojení účtu | Samostatný postup u výrobcu |
 |---|---|---|
@@ -22,6 +22,7 @@ Katalóg obsahuje 10 poskytovateľov. Dostupné spôsoby prístupu ukazuje sprie
 | Moonshot AI | Kimi Code cez kód zariadenia alebo členský kľúč, Moonshot Open Platform cez API | — |
 | Groq | Groq MCP cez účtované API | GroqCloud pre vývojárov, osobný Groq Code CLI |
 | Cerebras | Oficiálne Python SDK cez účtované API | Predplatné Cerebras Code |
+| Google | — | Gemini CLI s prihlásením cez Google alebo s API kľúčom |
 
 Pri hosťovaných službách sa otvára návod výrobcu. Samostatnú miestnu aplikáciu možno pripraviť pri tej metóde, ktorá ju skutočne používa. Návrh cez **Chýba poskytovateľ?** uloží požiadavku na overenie konektora. Na použitie nového poskytovateľa treba pridať a overiť jeho vlastnú aplikáciu a pripojiť účet. [Grok Cloud Agents](https://docs.grok.com/build/agents-window/cloud-agent), [GroqCloud](https://console.groq.com/docs/quickstart), [Cerebras Code](https://www.cerebras.ai/code)
 
@@ -61,10 +62,16 @@ Stav zdrojov z 2. decembra 2026. Účty a platby v skúškach zastupovali lokál
 
 Pri Groq a Mistral sa dostupnosť overuje pre zvolený spôsob prístupu. Osobné CLI si ponechá vlastnú inštaláciu. Ak vydanie obsahuje Groq MCP alebo Mistral Agents CLI, vyber jeho účtované API a potvrď inštaláciu na uzle. Program sa stiahne samostatne. Pripojenie vlastného API účtu a prípadné účtované overenie potvrdíš v ďalšom kroku.
 
+### Gemini CLI
+
+V katalógu vyber **Gemini CLI / Google** a spôsob prístupu. Po príprave aplikácie spusti zobrazený príkaz vo svojom termináli na serveri. Prihlásenie cez Google a nastavenie kľúča `GEMINI_API_KEY` prebiehajú v osobnej relácii Gemini CLI. Pre každý účet použi samostatný súkromný priečinok nastavený cez `GEMINI_CLI_HOME`. Pripravenosť CLI označuje overenú inštaláciu. Úlohy manažéra v Nexuse vyžadujú samostatne overený konektor. [Prihlásenie do Gemini CLI](https://geminicli.com/docs/get-started/authentication/), [Google AI Studio](https://aistudio.google.com/apikey)
+
+Inštalátor `install-gemini.sh` vyžaduje doplniť verziu a SHA-256 oficiálneho balíka v `foundation/gemini_native.py`. Sprievodca používa lokálnu službu prípravy aplikácií. Správca môže zvoliť aj `setup-ubuntu.sh --with-gemini`.
+
 ## Podmienky aktivácie
 
 1. Overiť pôvod aplikácie, presnú verziu a odtlačok distribuovaného balíka. Inštaláciu spustí výber vlastníka.
 2. Zo spárovaného notebooku prihlásiť účet podporovaným spôsobom výrobcu a overiť reláciu na správnom uzle. Pri strate alebo odhlásení účtu Nexus zruší pripravenosť. Každý spôsob fakturácie vyžaduje samostatnú voľbu.
 3. Na prvé zadanie použiť prázdny pracovný adresár bez projektov, obmedzené oprávnenia a výlučne službu vybraného výrobcu. Cez náhľad ukázať presný text odosielaný po schválení vlastníkom.
 4. Overiť skutočnú textovú odpoveď, zamietnutie, vypršanie prihlásenia, prerušenie a opakovanie bez dvojitého odoslania. Používateľ môže počas výpadku zvoliť inú aplikáciu výslovne.
-5. Pri aktualizácii zachovať pôvodné ID poskytovateľa, spôsob prístupu a históriu rozhovorov. Historický záznam nezakladá živé pripojenie. Google je mimo výberu L0+ v tejto distribúcii.
+5. Pri aktualizácii zachovať pôvodné ID poskytovateľa, spôsob prístupu a históriu rozhovorov. Historický záznam nezakladá živé pripojenie.
