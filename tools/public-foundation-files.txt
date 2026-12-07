@@ -83,6 +83,7 @@ nexus-most
 nexus-most.claude-settings.json
 nexus-most.profile.example.json
 nexus_most.py
+local_bridge_registrar.py
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py

@@ -35,7 +35,7 @@ nezablokuje: háky skončia s 0 bez výstupu a na stderr zapíšu pevný kód.
 
 Registrátor je nezávislá autorita kontraktu mosta: overí principála Unix socketu a vlastníka
 zámku `nexus.bridge.<inkarnácia>` a zavolá `bridge_register_local` (jednotka 0064,
-`tools/pending-migrations/local-bridge-registrar.md`). Registruje len registrátor; `nexus-most`,
+`docs/local-bridge-registrar.md`). Registruje len registrátor; `nexus-most`,
 jeho háky ani model nikdy. Kým nie je schválené odovzdanie pôvodných procesov, registrátor je
 v prevádzke nedostupný.
 

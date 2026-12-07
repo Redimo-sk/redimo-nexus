@@ -35,7 +35,7 @@ profile never blocks the client: hooks exit 0 without output and write a fixed c
 
 The registrar is the independent authority of the bridge contract: it checks the Unix socket
 principal and the owner of the lock `nexus.bridge.<incarnation>` and calls `bridge_register_local`
-(unit 0064, `tools/pending-migrations/local-bridge-registrar.md`). Only the registrar registers;
+(unit 0064, `docs/local-bridge-registrar.md`). Only the registrar registers;
 neither `nexus-most`, its hooks nor the model ever do. Until a reviewed handoff of the original
 process handles is approved, the registrar is unavailable in operation.
 
