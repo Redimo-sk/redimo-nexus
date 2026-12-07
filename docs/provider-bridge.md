@@ -1,5 +1,17 @@
 # Connecting provider applications to the message bridge
 
+## Manual pickup by a locally authenticated Claude session
+
+The trusted local launcher may use `bridge_link.registered_stdio(start, provider, worker)` when the companion registrar from `5848d28a` is installed as `local_bridge_registrar`. The inputs are its existing `ApprovedStart` and the two original `subprocess.Popen` objects. For the approved project 1 and thread 4 the launcher must obtain the authenticated owner, connection UUID, generation, lease session, holder and worker from the same local launch. Neither numeric scope nor a workstation identity authorizes a session.
+
+The registrar takes the first stderr line and keeps its grant open. After registration the client initializes MCP over the same worker's unused binary stdin/stdout pipes. The launcher retains responsibility for later diagnostics and process shutdown. Leaving the context prevents further calls. An expired or withdrawn grant, dead child, invalid protocol or unresponsive worker stops progress. Re-establishing the channel requires the normal authenticated launch. There is no replay of a peer descriptor, fallback registration or automatic provider call.
+
+Inside this context the caller may explicitly read one reviewed message, acknowledge it, and record a supplied reply. Each call goes through the worker's SQL authorization checks. For acceptance on the real deployment, compare (1) the exact current session, project, thread and connection, (2) the received message ID and (3) the original owner's `POST /manager-message` with `action=team_targets`: after ACK it must show a receipt for that connection and task, and after reply the saved answer to that same message. Reopen the thread to verify the history. This API does not produce a content approval, start a Claude process, or add Claude to the provider application catalogue.
+
+## Separate provider application example
+
+The example below assumes its own registration mechanism. Its `register_peer(bridge.peer)` line is not the authenticated Claude registrar API described above.
+
 A link delivers manually addressed owner messages to one provider connection and returns the
 application's answer through the ordinary message bridge (`addressed_message_bridge.py`, tools
 `bridge_read`, `bridge_ack`, `bridge_reply`). A connection is provider + sign-in method + account

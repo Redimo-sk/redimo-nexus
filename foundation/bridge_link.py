@@ -20,7 +20,9 @@ are idempotent. The provider answer is kept on disk until the cursor moves, so a
 same text and never causes bridge_reply_conflict. Message text and answers never go to logs:
 the log carries codes, message ids and lengths only. Standard library only.
 """
+from contextlib import contextmanager
 import json
+import math
 import os
 import select
 import subprocess
@@ -123,7 +125,11 @@ class BridgeStdio:
             self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
             deadline = time.monotonic() + self.timeout
             while True:
-                line = _read_line(self.proc.stdout.fileno(), self._out, deadline)
+                if time.monotonic() > deadline:
+                    raise BridgeError("bridge_timeout")
+                line = self._readline(deadline)
+                if not line:
+                    raise BridgeError("bridge_channel")
                 try:
                     msg = json.loads(line)
                 except ValueError:
@@ -133,6 +139,9 @@ class BridgeStdio:
                 if "error" in msg:
                     raise BridgeError("bridge_rpc_%s" % msg["error"].get("code"))
                 return msg.get("result") or {}
+
+    def _readline(self, deadline):
+        return _read_line(self.proc.stdout.fileno(), self._out, deadline)
 
     def _tool(self, name, arguments):
         result = self._request("tools/call", {"name": name, "arguments": arguments})
@@ -175,6 +184,121 @@ class BridgeStdio:
                     pipe.close()
             except OSError:
                 pass
+
+
+@contextmanager
+def registered_stdio(start, provider, worker, *, timeout=10.0):
+    """Borrow the original worker pipes during a verified local launch. Linux only.
+
+    The registrar owns the initial stderr handshake and live grant. The gateway owns
+    both original Popen children throughout, including diagnostics and their shutdown.
+    No process, registration identity, provider request or message is created here.
+    """
+    try:
+        from local_bridge_registrar import registered
+    except ModuleNotFoundError as e:
+        if e.name != "local_bridge_registrar":
+            raise
+        raise BridgeError("bridge_registrar_unavailable") from None
+    if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 60:
+        raise ValueError("invalid_bridge_timeout")
+    with registered(start, provider, worker) as ended:
+        link = _RegisteredStdio(start, provider, worker, ended, timeout)
+        try:
+            response = link._request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                "clientInfo": {"name": "nexus-bridge-link", "version": "0.1.0"}})
+            if (not isinstance(response, dict) or response.get("protocolVersion") != PROTOCOL
+                    or not isinstance(response.get("capabilities"), dict)
+                    or not isinstance(response["capabilities"].get("tools"), dict)):
+                raise BridgeError("bridge_protocol")
+            link._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            yield link
+        finally:
+            link.close()
+
+
+class _RegisteredStdio(BridgeStdio):
+    """One reader/writer of the verified worker's original stdin/stdout; never read stderr."""
+    def __init__(self, start, provider, worker, ended, timeout):
+        import stat
+        if not worker.stdin or not worker.stdout or any(not stat.S_ISFIFO(os.fstat(p.fileno()).st_mode)
+                                                         for p in (worker.stdin, worker.stdout)):
+            raise BridgeError("bridge_channel")
+        self._provider, self._worker = provider, worker
+        self._start, self._ended, self.timeout = start, ended, timeout
+        self.peer = None  # The registrar consumed and verified it. Never replay a descriptor.
+        self._closed = threading.Event()
+        self._id, self._lock, self._buf = 0, threading.Lock(), bytearray()
+
+    @property
+    def proc(self):
+        return self._worker
+
+    @property
+    def session(self):
+        return self._start.session
+
+    @property
+    def connection(self):
+        return self._start.connection
+
+    def close(self):
+        self._closed.set()
+
+    def _check(self):
+        if (self._closed.is_set() or self._ended.is_set()
+                or self._provider.poll() is not None or self._worker.poll() is not None):
+            raise BridgeError("bridge_channel")
+
+    def _wait(self, read, deadline):
+        import select
+        fd = (self.proc.stdout if read else self.proc.stdin).fileno()
+        while True:
+            self._check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.close()
+                raise BridgeError("bridge_timeout")
+            r, w, _ = select.select([fd] if read else [], [] if read else [fd], [], min(.1, remaining))
+            if r or w:
+                self._check()
+                return fd
+
+    def _send(self, message):
+        data = memoryview((json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
+        deadline = time.monotonic() + self.timeout
+        try:
+            while data:
+                fd = self._wait(False, deadline)
+                # POSIX guarantees atomic writes <= PIPE_BUF; this pipe has exactly one writer.
+                count = os.write(fd, data[:512])
+                if not count:
+                    raise OSError("pipe closed")
+                data = data[count:]
+        except (OSError, ValueError):
+            self.close()
+            raise BridgeError("bridge_channel") from None
+
+    def _readline(self, deadline):
+        try:
+            while True:
+                self._check()
+                end = self._buf.find(b"\n")
+                if end >= 0:
+                    line = bytes(self._buf[:end + 1])
+                    del self._buf[:end + 1]
+                    return line
+                if len(self._buf) >= 1 << 20:
+                    self.close()
+                    raise BridgeError("bridge_protocol")
+                fd = self._wait(True, deadline)
+                chunk = os.read(fd, min(65536, (1 << 20) - len(self._buf)))
+                if not chunk:
+                    raise OSError("pipe closed")
+                self._buf.extend(chunk)
+        except (OSError, ValueError):
+            self.close()
+            raise BridgeError("bridge_channel") from None
 
 
 # ---------------------------------------------------------------- bridge in memory
