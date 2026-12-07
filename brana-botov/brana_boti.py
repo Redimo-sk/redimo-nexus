@@ -597,14 +597,23 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
             d = db.execute("SELECT * FROM tokeny WHERE hash = ? AND druh = 'rt'", (_sha(refresh_token),)).fetchone()
             return r["identita_id"] if self._token_plati(db, d, r, client_id) else ""
 
+    @staticmethod
+    def _pouzity_moj(u, r, client_id):
+        """Zaznam spotrebovaneho RT patri tomuto klientovi a tomuto pripojeniu (rovnaka generacia aj zdroj)? (N4)"""
+        akt = PRIPOJENIE.get() or {}
+        return bool(u and r and u["client_id"] and u["client_id"] == client_id and u["pripojenie"] == r["id"] == akt.get("id")
+                    and u["generacia"] == r["generacia"] and u["zdroj_hash"] == r["zdroj_hash"])
+
     async def load_refresh_token(self, client, refresh_token):
         with UL.citaj() as db:
             r = self._akt(db, ("spojene",))
             d = db.execute("SELECT * FROM tokeny WHERE hash = ? AND druh = 'rt'", (_sha(refresh_token),)).fetchone()
             if d is None:
-                u = db.execute("SELECT 1 FROM pouzite_rt WHERE hash = ?", (_sha(refresh_token),)).fetchone()
-                if u:   # opakovane pouzitie: SDK by vratil chybu; serie sa zneplatni v exchange - preto vratime "platny" tvar
-                    return RefreshToken(token=refresh_token, client_id=client.client_id, scopes=["mcp"], expires_at=int(time.time()) + 60)
+                u = db.execute("SELECT * FROM pouzite_rt WHERE hash = ?", (_sha(refresh_token),)).fetchone()
+                if self._pouzity_moj(u, r, client.client_id):
+                    # opakovane pouzitie TYM ISTYM klientom na TOM ISTOM pripojeni: SDK by vratil chybu; seria sa zneplatni
+                    # v exchange - preto vratime "platny" tvar. Cudzi klient alebo pripojenie dostane len neplatny token (N4).
+                    return RefreshToken(token=refresh_token, client_id=u["client_id"], scopes=["mcp"], expires_at=int(time.time()) + 60)
             if not self._token_plati(db, d, r, client.client_id):
                 return None
         return RefreshToken(token=refresh_token, client_id=d["client_id"], scopes=json.loads(d["scopes"]), expires_at=int(d["exp"]))
@@ -620,6 +629,10 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
             raise TokenError(error="invalid_request", error_description="resource is not this connection")
         with UL.transakcia() as db:
             u = db.execute("SELECT * FROM pouzite_rt WHERE hash = ?", (h,)).fetchone()
+            if u and not self._pouzity_moj(u, self._akt(db, ("spojene",)), client.client_id):
+                UL.audit_v(db, "oauth-obnova", self._audit_z("oauth-obnova", False, kod="cudzi_spotrebovany_token", klient=client.client_id),
+                           akt.get("id"))
+                raise Odmietnutie(TokenError(error="invalid_grant", error_description="refresh token not valid"))
             if u:
                 n = db.execute("DELETE FROM tokeny WHERE seria = ?", (u["seria"],)).rowcount
                 UL.audit_v(db, "oauth-obnova", self._audit_z("oauth-obnova", False, kod="opakovany_obnovovaci_token", klient=client.client_id,
@@ -631,8 +644,9 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
                 UL.audit_v(db, "oauth-obnova", self._audit_z("oauth-obnova", False, kod="obnovovaci_token_neplati", klient=client.client_id), akt.get("id"))
                 raise Odmietnutie(TokenError(error="invalid_grant", error_description="refresh token not valid"))
             db.execute("DELETE FROM tokeny WHERE hash = ?", (h,))
-            db.execute("INSERT OR REPLACE INTO pouzite_rt (hash, seria, pripojenie, exp) VALUES (?, ?, ?, ?)",
-                       (h, d["seria"], d["pripojenie"], time.time() + POUZITE_RT_TTL))
+            db.execute("INSERT OR REPLACE INTO pouzite_rt (hash, seria, pripojenie, exp, client_id, generacia, zdroj_hash) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (h, d["seria"], d["pripojenie"], time.time() + POUZITE_RT_TTL, d["client_id"], d["generacia"], d["zdroj_hash"]))
             povodne = json.loads(d["scopes"])
             nove = [s for s in (scopes or povodne) if s in povodne] or povodne
             tok, _ = self._vydaj(db, r, client.client_id, nove, seria=d["seria"])
@@ -651,9 +665,14 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
                                    "uroven": r["uroven"], "uroven_id": r["uroven_id"], "seria": d["seria"], "klient": d["client_id"]})
 
     async def revoke_token(self, token):
-        """Revokacia (RFC 7009) zneplatni celu seriu tokenu (pristupove aj obnovovacie) v jednej transakcii."""
+        """Revokacia (RFC 7009) zneplatni celu seriu tokenu (pristupove aj obnovovacie) v jednej transakcii. Spotrebovany
+        RT (uz nie je v tokeny) zneplatni svoju zivu seriu tiez, ak patri tomu istemu klientovi a pripojeniu (N4)."""
         with UL.transakcia() as db:
             d = db.execute("SELECT * FROM tokeny WHERE hash = ?", (_sha(token.token),)).fetchone()
+            if d is None:
+                u = db.execute("SELECT * FROM pouzite_rt WHERE hash = ?", (_sha(token.token),)).fetchone()
+                if self._pouzity_moj(u, self._akt(db, ("spojene",)), getattr(token, "client_id", None)):
+                    d = {"seria": u["seria"], "client_id": u["client_id"], "pripojenie": u["pripojenie"]}
             if d:
                 n = db.execute("DELETE FROM tokeny WHERE seria = ?", (d["seria"],)).rowcount
                 UL.audit_v(db, "oauth-revokacia", self._audit_z("oauth-revokacia", True, klient=d["client_id"], seria=d["seria"], zneplatnenych=n),

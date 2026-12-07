@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS tokeny (hash TEXT PRIMARY KEY, druh TEXT NOT NULL CHE
   exp REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS tokeny_seria ON tokeny (seria);
 CREATE INDEX IF NOT EXISTS tokeny_pripojenie ON tokeny (pripojenie);
-CREATE TABLE IF NOT EXISTS pouzite_rt (hash TEXT PRIMARY KEY, seria TEXT NOT NULL, pripojenie TEXT NOT NULL, exp REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS pouzite_rt (hash TEXT PRIMARY KEY, seria TEXT NOT NULL, pripojenie TEXT NOT NULL, exp REAL NOT NULL,
+  client_id TEXT, generacia INTEGER, zdroj_hash TEXT);
 CREATE TABLE IF NOT EXISTS boti (identita_id TEXT NOT NULL, tag TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (identita_id, tag));
 CREATE TABLE IF NOT EXISTS dispecer (identita_id TEXT PRIMARY KEY, tag TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS odoslane (msg TEXT PRIMARY KEY, identita_id TEXT NOT NULL, bot TEXT NOT NULL, projekt TEXT, vlakno TEXT,
@@ -91,6 +92,11 @@ class Ulozisko:
         self._posledne_cistenie = 0.0
         with self.citaj() as db:
             db.executescript(SCHEMA)
+            # v6 (N4): starsi subor dostane kontext spotrebovaneho RT; stare riadky bez neho sa neberu ako zhoda (fail-closed)
+            stlpce = {r[1] for r in db.execute("PRAGMA table_info(pouzite_rt)")}
+            for st, typ in (("client_id", "TEXT"), ("generacia", "INTEGER"), ("zdroj_hash", "TEXT")):
+                if st not in stlpce:
+                    db.execute("ALTER TABLE pouzite_rt ADD COLUMN %s %s" % (st, typ))
         for pripona in ("-wal", "-shm"):
             if os.path.exists(subor + pripona):
                 os.chmod(subor + pripona, 0o600)

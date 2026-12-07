@@ -263,6 +263,61 @@ def n3(tmp):
         zle == [400] * 4 and n_zle == 0 and dobre == 200 and volane["n"] == 1, [zle, n_zle, dobre, volane["n"]])
 
 
+def n4(tmp):
+    """Spotrebovany RT: cudzi klient ho nenacita ani nim nezrusi seriu; revokacia spotrebovaneho RT vlastnym klientom
+    zrusi zivu seriu; opakovanie tym istym klientom seriu zrusi (ocakavane)."""
+    from types import SimpleNamespace
+    from mcp.server.auth.provider import RefreshToken, TokenError
+    import brana_boti as B
+    kod = "N" * 43
+    pid = _pripojenie(B, kod)
+    with B.UL.transakcia() as db:
+        db.execute("UPDATE pripojenia SET stav = 'spojene' WHERE id = ?", (pid,))
+    zn = B.PRIPOJENIE.set({"id": pid, "kod": kod, "ip": "198.51.100.5", "kanon": B.kanon(kod)})
+    A, Bk = SimpleNamespace(client_id="nxc_a"), SimpleNamespace(client_id="nxc_b")
+
+    def vydaj():
+        with B.UL.transakcia() as db:
+            r = db.execute("SELECT * FROM pripojenia WHERE id = ?", (pid,)).fetchone()
+            return B.OAUTH._vydaj(db, r, "nxc_a", ["mcp"])
+
+    def seria_zije(s):
+        with B.UL.citaj() as db:
+            return db.execute("SELECT COUNT(*) FROM tokeny WHERE seria = ?", (s,)).fetchone()[0]
+
+    def rotuj(rt):
+        o = asyncio.run(B.OAUTH.load_refresh_token(A, rt))
+        return asyncio.run(B.OAUTH.exchange_refresh_token(A, o, ["mcp"]))
+    try:
+        (t0, s0) = vydaj()
+        rotuj(t0.refresh_token)                                   # t0 je spotrebovany, seria s0 zije s novymi tokenmi
+        zije_pred = seria_zije(s0)
+        cudzi_load = asyncio.run(B.OAUTH.load_refresh_token(Bk, t0.refresh_token))
+        try:
+            asyncio.run(B.OAUTH.exchange_refresh_token(Bk, RefreshToken(token=t0.refresh_token, client_id="nxc_b", scopes=["mcp"]), ["mcp"]))
+            cudzi_ex = "prijate"
+        except TokenError as e:
+            cudzi_ex = e.error
+        zije_po_cudzom = seria_zije(s0)
+        (t1, s1) = vydaj()
+        rotuj(t1.refresh_token)
+        asyncio.run(B.OAUTH.revoke_token(RefreshToken(token=t1.refresh_token, client_id="nxc_a", scopes=["mcp"])))
+        zije_po_revokacii = seria_zije(s1)
+        try:
+            rotuj(t0.refresh_token)
+            vlastny = "prijate"
+        except TokenError as e:
+            vlastny = e.error
+        zije_po_vlastnom = seria_zije(s0)
+    finally:
+        B.PRIPOJENIE.reset(zn)
+    bod("N4", "[N4] spotrebovany RT: cudzi klient nenacita (None) ani nezrusi seriu; revokacia vlastnym klientom zrusi zivu seriu; "
+        "opakovanie vlastnym klientom zrusi seriu",
+        cudzi_load is None and cudzi_ex == "invalid_grant" and zije_pred > 0 and zije_po_cudzom == zije_pred and zije_po_revokacii == 0
+        and vlastny == "invalid_grant" and zije_po_vlastnom == 0,
+        ["nacitane" if cudzi_load is not None else None, cudzi_ex, zije_pred, zije_po_cudzom, zije_po_revokacii, vlastny, zije_po_vlastnom])
+
+
 def n5(tmp):
     """Dve nezavisle instancie uloziska (ako dva procesy mosta) zapisu sucasne s tym istym klucom idempotencie: obe
     vratia to iste id, prave jedna ako opakovanie, ziadna chyba (BEGIN IMMEDIATE pred citanim idempotencie)."""
@@ -312,7 +367,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
     # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
     os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
-    for f in (n1a, n1b, n2a, n2b, n2c, n3, n5):
+    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5):
         try:
             f(tmp)
         except Exception as e:
