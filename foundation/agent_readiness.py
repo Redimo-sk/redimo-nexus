@@ -231,6 +231,12 @@ def roster_l0(cur,thread_id):
                          windows.get(row["agent_key"],[]),None)
         for key in ("connection_id","seat_id","dispatchable"):
             status.pop(key)
+        # Free-form labels can embed a personal mailbox, including quoted or UTF-8 addresses.
+        # Keep the separate routing key intact; a delegated reader does not need the label.
+        if "@" in status["name"]:
+            status["name"] = status["provider"]
+        if status["device"] and "@" in status["device"]:
+            status["device"] = None
         result.append(status)
     return {"agents":result}
 
