@@ -74,6 +74,9 @@ ZLE_PRIPOJENIE = _cele("NEXUS_BRANA_ZLE_PRIPOJENIE", 300, 1, 1000000)  # neuspec
 MAX_KLUCOV = _cele("NEXUS_BRANA_MAX_KLUCOV", 50000, 100, 10000000)     # strop sledovanych povodcov (pamat)
 MAX_TELO_OAUTH, MAX_TELO_MCP = 64 * 1024, 1024 * 1024
 CAS_NA_TELO = 15
+# strop sucasne spracuvanych poziadaviek (pred citanim tela): pamat tiel je najviac SUBEZNE x 1 MiB (N2)
+SUBEZNE = _cele("NEXUS_BRANA_SUBEZNE", 64, 1, 10000)
+SUBEZNE_PRIPOJENIE = _cele("NEXUS_BRANA_SUBEZNE_PRIPOJENIE", 8, 1, 1000)
 DALSIA_KONTROLA_S = 900
 ZNACKA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
 AT_TTL, RT_TTL, KOD_TTL, POUZITE_RT_TTL = 3600, 90 * 86400, 300, 90 * 86400
@@ -1249,11 +1252,18 @@ def _klient_basic(a):
 
 class Okna:
     """Pocty udalosti v posuvnom okne (monotonicky cas). Pri plnom strope sa aktivne pocitadla nemazu: novy kluc sa
-    nezaradi a vrati sa False (volajuci ho povazuje za obmedzeny)."""
+    nezaradi, udalost ide do suhrnneho pocitadla a vrati sa False (volajuci ho povazuje za obmedzeny).
+    Pamat je ohranicena: najviac strop klucov a pod kazdym klucom (aj v suhrne) najviac `udalosti` casov (N2)."""
 
-    def __init__(self, sekund, strop=MAX_KLUCOV):
-        self.sekund, self.strop = sekund, strop
+    def __init__(self, sekund, strop=MAX_KLUCOV, udalosti=1024):
+        self.sekund, self.strop, self.udalosti = sekund, strop, max(1, udalosti)
         self.d = OrderedDict()
+        self.suhrn = deque(maxlen=self.udalosti)
+
+    def pocet_suhrn(self, t):
+        while self.suhrn and t - self.suhrn[0] > self.sekund:
+            self.suhrn.popleft()
+        return len(self.suhrn)
 
     def pocet(self, kluc, t):
         q = self.d.get(kluc)
@@ -1270,8 +1280,9 @@ class Okna:
             for k in [k for k, q in self.d.items() if not q or t - q[-1] > self.sekund]:
                 self.d.pop(k, None)
             if len(self.d) >= self.strop:
+                self.suhrn.append(t)
                 return False
-        self.d.setdefault(kluc, deque()).append(t)
+        self.d.setdefault(kluc, deque(maxlen=self.udalosti)).append(t)
         return True
 
 
@@ -1323,9 +1334,11 @@ def vyzva(kod):
 class Straz:
     def __init__(self, app):
         self.app = app
-        self.okno = Okna(60)     # poziadavky: "id:<identita_id>" po overeni, "pip:<pripojenie>|<ip>" pred nim
-        self.zle = Okna(600)     # neuspechy: "pip:<pripojenie>|<ip>[|<client_id>]" a "p:<pripojenie>"
-        self.nezname = Okna(600)  # pokusy mimo platnej predpony (len na obmedzenie auditu; odpoved je vzdy 404)
+        # okna su saturovane: pod klucom netreba drzat viac casov, nez je najvacsi limit, s ktorym sa porovnava (N2)
+        self.okno = Okna(60, udalosti=LIMIT_ZA_MIN + 1)     # poziadavky: "id:<identita_id>" po overeni, "pip:<pripojenie>|<ip>" pred nim
+        self.zle = Okna(600, udalosti=max(ZLE_LIMIT, ZLE_PRIPOJENIE) + 1)  # neuspechy: "pip:..|<ip>[|<client_id>]" a "p:<pripojenie>"
+        self.nezname = Okna(600, udalosti=6)  # pokusy mimo platnej predpony (len na obmedzenie auditu; odpoved je vzdy 404)
+        self.aktivne, self.aktivne_p = 0, {}  # sucasne poziadavky spolu a po pripojeniach (jedna slucka udalosti)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -1343,6 +1356,30 @@ class Straz:
         r = OAUTH.podla_kodu(kod) if kod and hl.get("host", "").lower() in HOSTY else None
         if not r:
             return await self._mimo(send, tvar, ip, t)
+        # strop subeznosti pred citanim tela aj pred aplikaciou (N2): nad stropom 503 bez citania tela
+        if not self._vstup(r["id"]):
+            return await self._odpoved(send, 503, {"chyba": "pretazene"})
+        try:
+            return await self._v_adrese(scope, receive, send, hl, ip, t, kod, vn, r)
+        finally:
+            self._vystup(r["id"])
+
+    def _vstup(self, pid):
+        if self.aktivne >= SUBEZNE or self.aktivne_p.get(pid, 0) >= SUBEZNE_PRIPOJENIE:
+            return False
+        self.aktivne += 1
+        self.aktivne_p[pid] = self.aktivne_p.get(pid, 0) + 1
+        return True
+
+    def _vystup(self, pid):
+        self.aktivne = max(0, self.aktivne - 1)
+        n = self.aktivne_p.get(pid, 1) - 1
+        if n > 0:
+            self.aktivne_p[pid] = n
+        else:
+            self.aktivne_p.pop(pid, None)
+
+    async def _v_adrese(self, scope, receive, send, hl, ip, t, kod, vn, r):
         akt = {"id": r["id"], "kod": kod, "ip": ip, "kanon": kanon(kod)}
         send = self._bezpecne(send, vn, kod)
         orig = hl.get("origin")
@@ -1355,6 +1392,15 @@ class Straz:
             if not self._limit("pip:%s|%s" % (r["id"], ip), t):
                 return await self._odpoved(send, 429, {"chyba": "limit"})
             return await self._odpoved(send, 200, metadata_as(kod) if vn == WK_AS else metadata_pr(kod))
+        # prijimaci limit pred citanim tela (N2) pre poziadavky bez hlavicky Authorization mimo /token: vycerpane
+        # neuspechy pripojenia alebo povodcu a minutovy limit povodcu odmietnu hned, telo sa necita. Drzitel platneho
+        # pristupoveho tokenu (hlavicka) a obnovovacieho tokenu (/token, identita az z tela) ma limit podla identity
+        # po overeni ako doteraz; ich pamat ohranicuje strop subeznosti.
+        pk = "pip:%s|%s" % (r["id"], ip)
+        if vn != "/token" and not hl.get("authorization") and (
+                self.zle.pocet("p:" + r["id"], t) >= ZLE_PRIPOJENIE or self.zle.pocet(pk, t) >= ZLE_LIMIT
+                or self.okno.pocet(pk, t) >= LIMIT_ZA_MIN):
+            return await self._odpoved(send, 429, {"chyba": "limit"})
         telo = b""
         if scope.get("method") in ("POST", "PUT", "PATCH", "DELETE"):
             telo = await self._telo(receive, hl, MAX_TELO_MCP if vn == "/mcp" else MAX_TELO_OAUTH)
@@ -1378,8 +1424,8 @@ class Straz:
         """Mimo platnej adresy pripojenia: vzdy 404 (aj pri preplneni). Pokusy v tvare adresy sa auditu zapisuju len
         po prvych 5 z adresy za 10 min (bez cesty - mohla by niest kod)."""
         if tvar:
-            n = self.nezname.pocet(ip, t)
-            self.nezname.pridaj(ip, t)
+            # pri plnej mape sa pokus zarata do suhrnneho pocitadla a audituje sa len prvych 5 v okne (N2)
+            n = (self.nezname.pocet(ip, t) if self.nezname.pridaj(ip, t) else self.nezname.pocet_suhrn(t)) - 1
             if n < 5:
                 UL.audit("straz", {"ok": False, "kod": "neplatna_adresa", "ip": ip})
         return await self._odpoved(send, 404, {"chyba": "nenajdene"})
@@ -1470,9 +1516,9 @@ class Straz:
         return posli
 
     def _zly(self, povodca, ip, pid, kod, t):
-        self.zle.pridaj(povodca, t)
+        sledovany = self.zle.pridaj(povodca, t)
         self.zle.pridaj("p:" + pid, t)
-        if self.zle.pocet(povodca, t) <= 5:
+        if (self.zle.pocet(povodca, t) if sledovany else self.zle.pocet_suhrn(t)) <= 5:
             UL.audit("straz", {"ok": False, "kod": kod, "ip": ip, "pripojenie": pid}, pid)
 
     async def _odpoved(self, send, kod, telo, bezpecne=True):

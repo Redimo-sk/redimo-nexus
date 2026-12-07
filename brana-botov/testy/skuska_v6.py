@@ -105,9 +105,169 @@ def n1b(tmp):
         and [a["ok"] for a in aud] == [False, True], [v1, r1, v2, r2, g, aud])
 
 
+def _pripojenie(B, kod):
+    """Platne pripojenie v ulozisku brany (stav nove, platne hodinu)."""
+    import hashlib
+    pid = "con_" + hashlib.sha256(kod.encode()).hexdigest()[:16]
+    t = time.time()
+    with B.UL.transakcia() as db:
+        db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
+                   "zdroj_hash) VALUES (?, ?, 'bot-n2', 'idt_0000000000000001', 'L1', 'lvl_0000000000000001', 'nove', 1, ?, ?, '{}', ?)",
+                   (pid, hashlib.sha256(kod.encode()).hexdigest(), t + 3600, t, hashlib.sha256(B.kanon(kod).encode()).hexdigest()))
+    return pid
+
+
+def n2a(tmp):
+    """Na jednom pripojeni povolene SUBEZNE_PRIPOJENIE (2) pomalych poziadaviek; dalsia dostane 503 hned a jej telo sa necita."""
+    import brana_boti as B
+    kod = "K" * 43
+    _pripojenie(B, kod)
+    pustit = asyncio.Event()
+    citane = {"n": 0}
+
+    async def app(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    def poziadavka(i):
+        odp = {}
+
+        async def receive():
+            citane["n"] += 1 if i == 3 else 0
+            if i < 3:
+                await pustit.wait()
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+
+        async def send(m):
+            if m["type"] == "http.response.start":
+                odp["status"] = m["status"]
+        scope = {"type": "http", "method": "POST", "path": "/p/%s/mcp" % kod, "raw_path": ("/p/%s/mcp" % kod).encode(),
+                 "headers": [(b"host", b"brana.skuska.test"), (b"authorization", b"Bearer x"), (b"content-type", b"application/json")],
+                 "client": ("198.51.100.%d" % (10 + i), 5000), "query_string": b""}
+        return scope, receive, send, odp
+
+    async def beh():
+        s = B.Straz(app)
+        ulohy, odp = [], []
+        for i in (1, 2):
+            sc, rc, sd, o = poziadavka(i)
+            ulohy.append(asyncio.create_task(s(sc, rc, sd)))
+            odp.append(o)
+        await asyncio.sleep(0.2)
+        sc, rc, sd, o3 = poziadavka(3)
+        try:
+            await asyncio.wait_for(s(sc, rc, sd), 2)
+        except asyncio.TimeoutError:
+            o3["status"] = "caka"
+        pustit.set()
+        await asyncio.wait_for(asyncio.gather(*ulohy, return_exceptions=True), 20)
+        return o3.get("status"), citane["n"], getattr(s, "aktivne", None)
+    st, n, akt = asyncio.run(beh())
+    bod("N2a", "[N2] strop subeznosti na pripojeni pred citanim tela: 3. pomala poziadavka hned 503, telo neprecitane; po skonceni 0 aktivnych",
+        st == 503 and n == 0 and akt == 0, [st, n, akt])
+
+
+def n2b(tmp):
+    """Okna su saturovane (pamat pod jednym klucom ohranicena) a pri plnej mape sa audit obmedzuje suhrnnym pocitadlom."""
+    import brana_boti as B
+    s = B.Straz(None)
+    t = time.monotonic()
+    for _ in range(20000):
+        s.nezname.pridaj("203.0.113.1", t)
+        s.zle.pridaj("p:con_x", t)
+    dlzky = (len(s.nezname.d["203.0.113.1"]), len(s.zle.d["p:con_x"]))
+    s2 = B.Straz(None)
+    for i in range(s2.nezname.strop):
+        s2.nezname.pridaj("k%d" % i, t)
+    with B.UL.citaj() as db:
+        pred = db.execute("SELECT COUNT(*) FROM audit WHERE udalost = 'straz'").fetchone()[0]
+
+    async def odpoved(*a, **k):
+        return None
+    s2._odpoved = odpoved
+    for i in range(50):
+        asyncio.run(s2._mimo(None, True, "192.0.2.%d" % i, t))
+    with B.UL.citaj() as db:
+        po = db.execute("SELECT COUNT(*) FROM audit WHERE udalost = 'straz'").fetchone()[0]
+    bod("N2b", "[N2] 20000 udalosti pod jednym klucom drzi najviac limit+1 casov; pri plnej mape najviac 5 auditov z 50 novych adries",
+        dlzky[0] <= 6 and dlzky[1] <= max(B.ZLE_LIMIT, B.ZLE_PRIPOJENIE) + 1 and po - pred <= 5, [dlzky, po - pred])
+
+
+def n2c(tmp):
+    """Zdroj bez tokenu s vycerpanymi neuspechmi dostane 429 pred citanim tela (prijimaci limit pred telom)."""
+    import brana_boti as B
+    kod = "Z" * 43
+    pid = _pripojenie(B, kod)
+    citane = {"n": 0}
+    odp = {}
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def receive():
+        citane["n"] += 1
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(m):
+        if m["type"] == "http.response.start":
+            odp["status"] = m["status"]
+    s = B.Straz(app)
+    t = time.monotonic()
+    for _ in range(B.ZLE_LIMIT):
+        s.zle.pridaj("pip:%s|198.51.100.99" % pid, t)
+    scope = {"type": "http", "method": "POST", "path": "/p/%s/register" % kod, "raw_path": ("/p/%s/register" % kod).encode(),
+             "headers": [(b"host", b"brana.skuska.test"), (b"content-type", b"application/json"), (b"content-length", b"2")],
+             "client": ("198.51.100.99", 5000), "query_string": b""}
+    asyncio.run(s(scope, receive, send))
+    bod("N2c", "[N2] zdroj bez tokenu s vycerpanymi neuspechmi: 429 bez citania tela", odp.get("status") == 429 and citane["n"] == 0,
+        [odp.get("status"), citane["n"]])
+
+
+def n3(tmp):
+    """/token: duplicitny resource, multipart a iny typ tela odmietne straz (400) skor, nez telo dostane SDK."""
+    import brana_boti as B
+    kod = "R" * 43
+    _pripojenie(B, kod)
+    volane = {"n": 0}
+
+    async def app(scope, receive, send):
+        volane["n"] += 1
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    def posli(telo, typ):
+        odp = {}
+
+        async def receive():
+            return {"type": "http.request", "body": telo, "more_body": False}
+
+        async def send(m):
+            if m["type"] == "http.response.start":
+                odp["status"] = m["status"]
+        scope = {"type": "http", "method": "POST", "path": "/p/%s/token" % kod, "raw_path": ("/p/%s/token" % kod).encode(),
+                 "headers": [(b"host", b"brana.skuska.test"), (b"content-type", typ), (b"content-length", str(len(telo)).encode())],
+                 "client": ("198.51.100.77", 5000), "query_string": b""}
+        asyncio.run(B.Straz(app)(scope, receive, send))
+        return odp.get("status")
+    spravny = B.kanon(kod)
+    zle = [posli(("grant_type=refresh_token&refresh_token=x&resource=%s&resource=https://cudzi.test/mcp" % spravny).encode(),
+                 b"application/x-www-form-urlencoded"),
+           posli(b'--h\r\nContent-Disposition: form-data; name="grant_type"\r\n\r\nrefresh_token\r\n--h--\r\n', b"multipart/form-data; boundary=h"),
+           posli(b'{"grant_type":"refresh_token"}', b"application/json"),
+           posli(b"grant_type=refresh_token&client_id=a&client_id=b", b"application/x-www-form-urlencoded")]
+    n_zle = volane["n"]
+    dobre = posli(("grant_type=refresh_token&refresh_token=x&resource=%s" % spravny).encode(), b"application/x-www-form-urlencoded; charset=UTF-8")
+    bod("N3", "[N3] /token: dvojity resource, multipart, JSON aj dvojity client_id -> 400 pred SDK; jednoznacny formular ide dalej",
+        zle == [400] * 4 and n_zle == 0 and dobre == 200 and volane["n"] == 1, [zle, n_zle, dobre, volane["n"]])
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
-    for f in (n1a, n1b):
+    # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
+    os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
+    for f in (n1a, n1b, n2a, n2b, n2c):
         try:
             f(tmp)
         except Exception as e:
