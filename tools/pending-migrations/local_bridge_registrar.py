@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Internal hook for the trusted owner of BOTH original child handles. No listener or CLI.
+
+The caller supplies context from the original authenticated gateway launch, never an MCP request,
+remote PID, user-supplied subprocess, command, path, environment or connection descriptor.
+No executable is launched by this component. The deployment has to provide this process boundary.
+"""
+from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
+import os
+import pwd
+import re
+import select
+import stat
+import subprocess
+import threading
+import time
+import uuid
+
+REGISTRAR = "nexus-bridge-registrar"
+PEER = re.compile(rb"bridge_peer ([1-9][0-9]{0,19}) ([a-f0-9-]{36})\n")
+UID_RE = re.compile(r"Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
+class Unavailable(Exception):
+    pass
+
+@dataclass(frozen=True)
+class ApprovedStart:
+    provider: str
+    authority: str
+    owner: int
+    connection: str
+    generation: int
+    project: int
+    thread: int
+    holder: str
+    worker: str
+    session: str
+
+def valid_uuid(text):
+    try: return isinstance(text,str) and str(uuid.UUID(text))==text
+    except (ValueError,TypeError): return False
+
+def unavailable():
+    raise Unavailable("bridge_unavailable")
+
+def watch_child(stack,child,uid):
+    if type(child) is not subprocess.Popen or child.poll() is not None:
+        unavailable()
+    fd=os.pidfd_open(child.pid)
+    stack.callback(os.close,fd)
+    with open(f"/proc/{child.pid}/status",encoding="ascii") as f:
+        rows=f.read().splitlines()
+    parent=next((x for x in rows if x.startswith("PPid:")),"")
+    ids=next((UID_RE.fullmatch(x) for x in rows if x.startswith("Uid:")),None)
+    if not ids or not all(int(n)==uid for n in ids.groups()) or parent.split()[-1:]!=[str(os.getpid())]:
+        unavailable()
+    if select.select([fd],[],[],0)[0]:
+        unavailable()
+    return fd
+
+def handshake(child,deadline):
+    if child.stderr is None or not stat.S_ISFIFO(os.fstat(child.stderr.fileno()).st_mode): unavailable()
+    data=b""
+    while len(data)<72:
+        left=deadline-time.monotonic()
+        if left<=0 or not select.select([child.stderr],[],[],left)[0]: unavailable()
+        piece=os.read(child.stderr.fileno(),72-len(data))
+        if not piece: unavailable()
+        data+=piece
+        if b"\n" in data: break
+    m=PEER.fullmatch(data)
+    if not m: unavailable()
+    inc=m[2].decode("ascii"); peer=int(m[1])
+    if not valid_uuid(inc) or peer>2**64-1: unavailable()
+    return peer,inc
+
+def _connect(sock):
+    import pymysql
+    return pymysql.connect(unix_socket=sock,user=REGISTRAR,database="nexus",autocommit=True,
+                           connect_timeout=3,read_timeout=4,write_timeout=4)
+
+@contextmanager
+def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock"):
+    """Keep grant valid only inside the original issuer's lifetime and at most five minutes."""
+    if type(start) is not ApprovedStart or start.provider!="claude" or start.authority!="confirmed-project-lease":
+        unavailable()
+    if not all(type(v) is int and v>0 for v in (start.owner,start.generation,start.project,start.thread)):
+        unavailable()
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",start.holder) or not valid_uuid(start.connection) or not valid_uuid(start.session) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",start.worker):
+        unavailable()
+    if os.getuid()==0 or os.getuid()!=os.geteuid() or pwd.getpwuid(os.getuid()).pw_name!=REGISTRAR:
+        unavailable()
+    uid=pwd.getpwnam(start.worker).pw_uid
+    holder=pwd.getpwnam(start.holder).pw_uid
+    if holder in (0,uid,os.getuid()): unavailable()
+    if uid in (0,os.getuid()) or provider is worker: unavailable()
+    with ExitStack() as stack:
+        fds=[watch_child(stack,provider,holder),watch_child(stack,worker,uid)]
+        peer,inc=handshake(worker,time.monotonic()+3)
+        closed=threading.Event()
+        end=time.monotonic()+300
+        db=_connect(_socket)
+        try:
+            if select.select(fds,[],[],0)[0]: unavailable()
+            with db.cursor() as cur:
+                cur.execute("CALL bridge_register_local(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                            (start.session,start.connection,start.generation,start.owner,start.project,start.thread,
+                             start.holder,start.worker,peer,inc))
+                while cur.nextset(): pass
+            if select.select(fds,[],[],0)[0]: unavailable()
+        except BaseException:
+            db.close()
+            raise
+        # The only channel holding the issuer lock belongs to this watch. No reconnection.
+        r,w=os.pipe()
+        stack.callback(os.close,r);stack.callback(os.close,w)
+        def until_exit():
+            try:
+                select.select([*fds,r],[],[],max(0,end-time.monotonic()))
+            finally:
+                try: db.close()
+                finally: closed.set()
+        watcher=threading.Thread(target=until_exit,daemon=True)
+        try:
+            watcher.start()
+        except BaseException:
+            db.close();raise
+        try:
+            yield closed
+        finally:
+            os.write(w,b"x");watcher.join()
