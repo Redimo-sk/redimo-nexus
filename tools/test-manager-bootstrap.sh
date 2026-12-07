@@ -131,6 +131,11 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
+if [[ $2 = addressed-message-bridge ]]; then
+    db < tools/pending-migrations/addressed-message-bridge.sql
+    python3 -B tools/test_addressed_message_bridge.py "$B" "$D/db.sock"
+    exit
+fi
 if [[ $2 = reviewed-pair-upgrade ]]; then
     cp foundation/schema-migrations.json "$D/pkg/"
     python3 -B "$D/pkg/nexus_migrate.py" check --previous "$D/announced.json"
