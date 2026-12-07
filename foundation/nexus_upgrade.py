@@ -171,6 +171,27 @@ def read_archive(path):
     return files, digest(raw)
 
 
+def backup_tools(files):
+    """Runs `nexus_backup.py tools` of the new release straight from its archive, before anything is staged,
+    stopped or copied. The list of programs lives only there (nexus_backup.TOOLS). None when every program is
+    installed, else the refusal to report."""
+    if not all(name in files for name in DB_TOOLS):
+        return "the new release carries no " + " or ".join(n for n in DB_TOOLS if n not in files)
+    with tempfile.TemporaryDirectory(prefix="nexus-tools-") as scratch:
+        for name in DB_TOOLS:
+            (Path(scratch) / name).write_bytes(files[name])
+        done = subprocess.run([sys.executable, "-I", "-B", str(Path(scratch) / "nexus_backup.py"), "tools"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+    lines = done.stdout.decode("utf-8", "replace").strip().splitlines()
+    try:
+        out = json.loads(lines[-1])
+    except (IndexError, ValueError):
+        return "nexus_backup.py tools gave no answer (exit %d)" % done.returncode
+    if done.returncode == 0 and out.get("result") == "ok":
+        return None
+    return "backup tools: " + str(out.get("error") or out.get("result"))
+
+
 def secure(path, kind):
     info = path.lstat()
     require(kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022,
@@ -606,6 +627,11 @@ def run(args, report):
             new_entries = parse_sums(files["SHA256SUMS"])
             verdict = release_class(old_entries, new_entries,
                                     units_of(node.base / "releases" / prev), units_of(files) or [])
+            if verdict["class"] in (2, 3):
+                # A class 2 or 3 change starts with a backup: every program it needs must be installed first.
+                missing = backup_tools(files)
+                if missing:
+                    verdict["refused"].append(missing)
             report.doc.update({"class": verdict["class"], "reasons": verdict["reasons"], "refused": verdict["refused"]})
             report.step("classify", verdict["class"])
             if args.mode == "plan":
