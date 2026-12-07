@@ -1050,13 +1050,31 @@ function bindComposerVoice(form,text,mic,feedback,send){
   // After each start the server first proves that it can load the model (about half a minute on a small
   // machine). The owner does not wait for that proof: the recording starts at the first press and the
   // transcript is asked for as soon as the model is ready.
-  async function whenReady(service){
+  // A check of the transcriber never outlasts the operation it serves: it ends with that operation, and after eight
+  // seconds at the latest even when the server leaves the request open.
+  function transcriberState(signal){
+    return new Promise((resolve,reject)=>{
+      const end=()=>{clearTimeout(limit);signal?.removeEventListener('abort',stop);};
+      const stop=()=>{end();reject(new DOMException('Too slow','AbortError'));};
+      const limit=setTimeout(()=>{end();reject(new Error('Status unanswered'));},8000);
+      if(signal?.aborted){stop();return;}
+      signal?.addEventListener('abort',stop,{once:true});
+      request('/transcribe/status').then(value=>{end();resolve(value);},error=>{end();reject(error);});
+    });
+  }
+  async function whenReady(service,signal){
     const until=Date.now()+90000;
     while(service.available!==true){
       if(service.state!=='checking' || Date.now()>until)throw new Error('Dictation not ready');
-      await new Promise(resolve=>setTimeout(resolve,2000));
+      await new Promise(resolve=>{
+        const wake=()=>{clearTimeout(pause);signal.removeEventListener('abort',wake);resolve();};
+        const pause=setTimeout(wake,2000);signal.addEventListener('abort',wake,{once:true});
+      });
       if(!alive || !form.isConnected)throw new Error('Composer closed');
-      service=await request('/transcribe/status');
+      if(signal.aborted)throw new DOMException('Too slow','AbortError');
+      // An unanswered check is asked again until the model is ready or the limits above end the wait.
+      try{service=await transcriberState(signal);}
+      catch(e){if(e?.message!=='Status unanswered')throw e;}
     }
   }
   async function serverDictation(service,warming=false){
@@ -1085,7 +1103,7 @@ function bindComposerVoice(form,text,mic,feedback,send){
           const wav=await dictationWav(new Blob(chunks,{type:recorder.mimeType}),seconds);
           if(!alive || !form.isConnected)return;
           if(wav.size>service.max_bytes)throw new Error('Audio limit');
-          if(warming)await whenReady(service);
+          if(warming)await whenReady(service,abort.signal);
           if(abort.signal.aborted)throw new DOMException('Too slow','AbortError');
           const response=await fetch('/transcribe',{method:'POST',headers:{'X-Nexus-Key':token,'Content-Type':'audio/wav'},body:wav,signal:abort.signal});
           if(response.status===429){finish('Prepis práve spracúva inú nahrávku. Skús to o chvíľu.');return;}
@@ -1117,7 +1135,7 @@ function bindComposerVoice(form,text,mic,feedback,send){
       let local=null, service=null, why='';
       if(navigator.mediaDevices?.getUserMedia && window.MediaRecorder){
         try{
-          service=await request('/transcribe/status');
+          service=await transcriberState();
           why=service.state || '';
           if(service.available===true && service.language===lang.split('-')[0] &&
              service.format==='wav-pcm16-mono-16000' && service.max_seconds>0 && service.max_bytes>44)local=service;
