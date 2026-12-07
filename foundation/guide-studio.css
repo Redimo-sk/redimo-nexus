@@ -1002,7 +1002,7 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
   container:message-composer / inline-size;
 }
 .nx-compose-row {
-  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:.45rem;min-width:0;
 }
 .nx-compose-head,.nx-manager-chips {display:flex;align-items:center;gap:.35rem;min-inline-size:0;}
 .nx-compose-head {align-items:baseline;}
@@ -1026,8 +1026,11 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
   #content .nx-chip-icon {color:CanvasText;}
 }
 #content .nx-composer [hidden] {display:none!important;}
-.nx-compose-row > textarea {grid-column:1;grid-row:1;min-inline-size:0;width:100%;box-sizing:border-box;}
-.nx-compose-actions {grid-row:1;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
+/* Owner's request of 7. 12.: attachment, dictation and send stand above each other beside the message field,
+   in the order of the keyboard; the field is as tall as the three targets. */
+#content .nx-compose-row > textarea {grid-column:1;grid-row:1;align-self:stretch;min-inline-size:0;width:100%;box-sizing:border-box;
+  height:auto;min-height:calc(3*44px + 2*4px);max-height:12rem;}
+.nx-compose-actions {grid-row:1;grid-column:2;align-self:end;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;}
 html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {
   display:grid;place-items:center;flex:none;margin:0;padding:0;
   width:44px;height:44px;min-height:44px;border:1px solid transparent;border-radius:50%;
@@ -1044,12 +1047,17 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 .nx-file-list span,.nx-chat-file {overflow-wrap:anywhere;word-break:break-word;}
 .nx-file-list button {flex:none;}
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
-/* Keep space for a readable 18-character draft beside three touch targets. */
-@container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-compose-row > textarea {grid-column:1/-1;}
+/* Keep space for a readable 18-character draft beside one column of touch targets. */
+@container message-composer (max-width:calc(18ch + 44px + .45rem)) {
+  #content .nx-compose-row > textarea {grid-column:1/-1;min-height:44px;}
   .nx-compose-actions {
-    grid-column:1/-1;grid-row:2;justify-content:center;
+    grid-column:1/-1;grid-row:2;flex-direction:row;align-self:center;justify-content:center;
   }
+}
+/* A low window (a phone on its side, a zoomed page) keeps the conversation in view: the three targets in one row. */
+@media (max-height:560px) {
+  #content .nx-compose-row > textarea {height:3.3rem;min-height:44px;max-height:min(20dvh,12rem);}
+  .nx-compose-actions {flex-direction:row;align-self:center;}
 }
 @media (forced-colors:active) {
   html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {color:ButtonText;background:ButtonFace;border:1px solid ButtonText;}

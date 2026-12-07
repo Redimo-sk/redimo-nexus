@@ -135,6 +135,34 @@ async function check(browser,width,forced){
       const log=el.closest('.first-log');log.scrollTop+=el.getBoundingClientRect().top-log.getBoundingClientRect().top-4;
     });
     await capture('chat');
+    // Owner's request of 7. 12.: attachment, dictation and send stand above each other beside the message field,
+    // in the order of the keyboard, and nothing of the right column of buttons lies over them.
+    const stack=await page.evaluate(()=>{
+      const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+      const form=document.querySelector('.first-composer');
+      const icons=[...form.querySelectorAll('.nx-compose-actions .nx-composer-icon')];
+      return {icons:icons.map(n=>{
+          const r=rect(n),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+          return {...r,name:n.getAttribute('aria-label'),reachable:n.contains(top)};
+        }),
+        tab:icons.map(n=>n.getAttribute('aria-label')),
+        editor:rect(form.querySelector('textarea')),
+        strip:[...document.querySelectorAll('body > button[aria-controls]')].filter(n=>n.checkVisibility()).map(rect),
+        overflow:[form.scrollWidth,form.clientWidth]};
+    });
+    assert.deepEqual(stack.tab.slice(0,2),['Priložiť súbor','Hlasové zadávanie'],JSON.stringify(stack.tab));
+    assert.match(stack.tab[2],/^(Odoslať|Uložiť) správu$/);assert.equal(stack.tab.length,3);
+    for(const [i,icon] of stack.icons.entries()){
+      assert.ok(icon.width>=44 && icon.height>=44 && icon.reachable,JSON.stringify(icon));
+      assert.ok(Math.abs(icon.left-stack.icons[0].left)<=1,'one column: '+JSON.stringify(stack.icons));
+      if(i)assert.ok(icon.top>=stack.icons[i-1].bottom,'above each other: '+JSON.stringify(stack.icons));
+      assert.ok(icon.left>=stack.editor.right,'beside the message field: '+JSON.stringify([icon,stack.editor]));
+      for(const side of stack.strip)assert.ok(icon.right<=side.left || icon.left>=side.right || icon.bottom<=side.top || icon.top>=side.bottom,
+        'under a button of the right column: '+JSON.stringify([icon,side]));
+    }
+    assert.ok(stack.editor.height>=stack.icons.at(-1).bottom-stack.icons[0].top-1,'the field is as tall as the three targets');
+    assert.ok(stack.overflow[0]<=stack.overflow[1],'composer overflows '+stack.overflow);
+    metrics.stack=stack.icons.map(icon=>[icon.name,b(icon.left),b(icon.top)]);
     const editor=page.locator('.first-composer textarea');await editor.fill('Rozpísaná správa');
     const box=getChip('codex').getByRole('checkbox');await box.focus();await box.press('Space');await box.press('Tab');
     assert.ok(await box.isChecked());
