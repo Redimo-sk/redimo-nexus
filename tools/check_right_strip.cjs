@@ -32,7 +32,9 @@ const data={
  '/handbook':{topics:[{title:'Syntetická kapitola',guidance:'Syntetický návod.',kind:'rule',topic_revision:1}]},
  '/onboarding':{guide_revision:1,guide:bookTitle+'\n\nSyntetický odsek príručky.',attempts:[]},
  '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
- '/transcribe/status':{available:false}
+ '/transcribe/status':{available:false},
+ // The terminal of this line asks for its state before it opens; without an answer the panel stays closed.
+ '/terminal/status':{available:false,purposes:[]}
 };
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
 const height=820;
