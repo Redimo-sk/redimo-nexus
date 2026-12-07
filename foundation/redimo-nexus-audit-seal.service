@@ -1,0 +1,19 @@
+[Unit]
+Description=Seal pending REDIMO Nexus audit rows into the chain and check the age of the queue
+After=mariadb.service
+Requires=mariadb.service
+
+[Service]
+Type=oneshot
+User=nexus-console
+ExecStart=/bin/sh /opt/redimo-nexus/current/audit-seal-tick.sh /run/mysqld/mysqld.sock
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077

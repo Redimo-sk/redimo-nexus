@@ -167,6 +167,7 @@ install -m 0644 "$target/redimo-nexus-prepare.socket" /etc/systemd/system/redimo
 install -m 0644 "$target/redimo-nexus-prepare-worker.service" /etc/systemd/system/redimo-nexus-prepare@.service
 for name in service timer; do
     install -m 0644 "$target/redimo-nexus-update.$name" "/etc/systemd/system/redimo-nexus-update.$name"
+    install -m 0644 "$target/redimo-nexus-audit-seal.$name" "/etc/systemd/system/redimo-nexus-audit-seal.$name"
 done
 config=/etc/redimo-nexus
 [[ ! -L $config ]] || exit 1
@@ -199,7 +200,7 @@ if [[ $lan_mode != off ]]; then
     systemctl enable --now redimo-nexus-owner-password.socket
     [[ -S /run/redimo-nexus-owner-password.sock ]] || exit 1
 fi
-systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer
+systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer redimo-nexus-audit-seal.timer
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }

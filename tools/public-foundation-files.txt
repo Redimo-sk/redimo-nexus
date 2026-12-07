@@ -287,6 +287,9 @@ redimo-nexus-pty.service
 redimo-nexus-task-core.service
 redimo-nexus-update.service
 redimo-nexus-update.timer
+audit-seal-tick.sh
+redimo-nexus-audit-seal.service
+redimo-nexus-audit-seal.timer
 redimo-nexus-vault-health.service
 redimo-nexus-vault-health.socket
 redimo-nexus-vault.hcl
