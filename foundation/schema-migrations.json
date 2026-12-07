@@ -540,20 +540,6 @@
    ]
   },
   {
-   "id": "0063",
-   "file": "gemini-provider-catalog.sql",
-   "kind": "expand",
-   "sha256": "454233550b82883aee1ca4d9e017444df163c18b0e03429addfa1f81b8a06611",
-   "rerunnable": true,
-   "rollback": "Fence writers and preserve proposals, provider IDs and any account history. Restore the 0006 view and proposal procedure through a compensating migration if keeping this schema. To restore the 0061 release with its strict schema gate, use the verified pre-upgrade backup and reconcile later writes before reopening.",
-   "allow": [
-    {
-     "rule": "update of existing rows",
-     "reason": "Keep Gemini's provider ID on retry and refresh only its own catalogue slot."
-    }
-   ]
-  },
-  {
    "id": "0064",
    "file": "addressed-message-bridge.sql",
    "kind": "expand",
@@ -574,6 +560,20 @@
    "sha256": "bd7d9bc2a29a82ecf240f999914826bae8b04286906644f58a90671e1b1eb211",
    "rerunnable": true,
    "rollback": "Earlier applications do not read this view; keep it. The canonical binding and its generations stay untouched."
+  },
+  {
+   "id": "0063",
+   "file": "gemini-provider-catalog.sql",
+   "kind": "expand",
+   "sha256": "454233550b82883aee1ca4d9e017444df163c18b0e03429addfa1f81b8a06611",
+   "rerunnable": true,
+   "rollback": "Fence writers and preserve proposals, provider IDs and any account history. Restore the 0006 view and proposal procedure through a compensating migration if keeping this schema. To restore the 0061 release with its strict schema gate, use the verified pre-upgrade backup and reconcile later writes before reopening.",
+   "allow": [
+    {
+     "rule": "update of existing rows",
+     "reason": "Keep Gemini's provider ID on retry and refresh only its own catalogue slot."
+    }
+   ]
   },
   {
    "id": "0067",

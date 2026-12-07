@@ -43,6 +43,10 @@ def tick(sock):
 
 
 def live(sock):
+    # Rows the installation itself left pending (catalogue units such as 0063 write audit rows) are sealed first,
+    # so the counts below concern only the two fixture rows.
+    prime = tick(sock)
+    assert prime.returncode == 0 and "pending=0" in prime.stdout, (prime.stdout, prime.stderr)
     before = int(db(sock, "SELECT COUNT(*) FROM audit_log"))
     db(sock, "INSERT INTO audit_pending (occurred_at, origin, actor_ref, action, object_type, object_id) VALUES "
              "(UTC_TIMESTAMP(3) - INTERVAL 10 MINUTE, 'console', 'fixture', 'fixture.old', 'fixture', '1'), "

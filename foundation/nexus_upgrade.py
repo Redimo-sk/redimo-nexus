@@ -356,7 +356,7 @@ class Node:
         return sorted(names)
 
     def restart(self, services):
-        # qms 597: a class 1 switch never restarts the owner's Cockpit terminal (socket activated); a changed
+        # A class 1 switch never restarts the owner's Cockpit terminal (socket activated); a changed
         # Cockpit file is a class 2 deployment, whose offline stop (stop below) still includes it.
         for name in services:
             if name in KEEP_RUNNING:

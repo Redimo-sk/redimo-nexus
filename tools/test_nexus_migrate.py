@@ -41,8 +41,9 @@ class RepositoryManifest(unittest.TestCase):
         doc, _ = nm.load_manifest(foundation)
         i = next(i for i, unit in enumerate(doc["units"]) if unit["id"] == "0063")
         previous, gemini, nasledujuca = doc["units"][i - 1:i + 2]
-        # poradie podla rezervacie: 0062 (Codex) pred 0063, 0064 (most) po nej
-        self.assertEqual((previous["id"], nasledujuca["id"]), ("0062", "0064"))
+        # B1: 0063 stands after the units of window B (0064, 0065), so their seq on a window B installation stays
+        # as recorded (nexus_migrate compares file, sha256 and seq); 0067 follows
+        self.assertEqual((previous["id"], nasledujuca["id"]), ("0065", "0067"))
         self.assertEqual(gemini["file"], "gemini-provider-catalog.sql")
         self.assertEqual(gemini["kind"], "expand")
         self.assertTrue(gemini["rerunnable"])
