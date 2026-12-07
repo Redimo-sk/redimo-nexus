@@ -160,10 +160,10 @@ else:raise AssertionError()
     assert csr.is_signature_valid and x509.load_pem_x509_csr(request()['csr'].encode()).public_key().public_numbers()==csr.public_key().public_numbers()
     now=datetime.now(timezone.utc)
     ca=ec.generate_private_key(ec.SECP256R1())
-    def certify(public):
-        return (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Fixture CA')]))
+    def certify(public,request_csr=csr):
+        return (x509.CertificateBuilder().subject_name(request_csr.subject).issuer_name(x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Fixture CA')]))
                 .public_key(public).serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=1))
-                .not_valid_after(now+timedelta(days=1)).add_extension(csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value,True)
+                .not_valid_after(now+timedelta(days=1)).add_extension(request_csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value,True)
                 .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),False)
                 .sign(ca,hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
     directory=scratch/'tls'
@@ -178,6 +178,59 @@ else:raise AssertionError()
         return cfg,vault_tls.lan.fingerprint(cert)
     def grant(pin):
         return admin.dispatch('tls-grant',{'token':root,'fingerprint':pin})
+    ip_config=dict(mode='temporary',address=names[1],clients=names[1]+'/32')
+    vault_tls.lan.CONFIG.write_text(json.dumps(ip_config))
+    vault_tls.lan.CONFIG.chmod(0o644)
+    split_request=admin.dispatch('tls-request',{'token':root,'names':[names[1]]})
+    split_csr=x509.load_pem_x509_csr(split_request['csr'].encode('ascii'))
+    assert split_csr.is_signature_valid and split_request['ref']==ref
+    assert list(split_csr.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)==[vault_tls.san_type(names[1])]
+    split_cert=certify(split_csr.public_key(),split_csr)
+    file='lan-'+hashlib.sha256(split_cert).hexdigest()+'.pem'
+    (directory/file).write_bytes(split_cert)
+    (directory/file).chmod(0o644)
+    ip_config.update(mode='vault',terminal_on_own_port=True,chain=file,key_ref=ref)
+    vault_tls.lan.CONFIG.write_text(json.dumps(ip_config))
+    assert grant(vault_tls.lan.fingerprint(split_cert))['ref']==ref
+    # Trust is scoped to this temporary client context. Both private HTTPS listeners
+    # run under the actual synthetic console UID and read their key through OpenBao.
+    issuer=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'Fixture CA')])
+    authority=(x509.CertificateBuilder().subject_name(issuer).issuer_name(issuer).public_key(ca.public_key())
+               .serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=1))
+               .not_valid_after(now+timedelta(days=1)).add_extension(x509.BasicConstraints(ca=True,path_length=0),True)
+               .sign(ca,hashes.SHA256()))
+    capath=directory/'test-ca.pem'
+    capath.write_bytes(authority.public_bytes(serialization.Encoding.PEM))
+    capath.chmod(0o644)
+    exec_checked(['ip','address','add',names[1]+'/32','dev','lo'])
+    both_ports="""import hashlib,http.client,json,pathlib,ssl,sys,tempfile
+from http.server import BaseHTTPRequestHandler
+sys.path.insert(0,sys.argv[1]);import local_vault as vault,lan_tls as lan
+vault.SOCKET=pathlib.Path(sys.argv[2]);lan.CONFIG=pathlib.Path(sys.argv[3])
+ip=json.loads(lan.CONFIG.read_bytes())['address']
+class App(BaseHTTPRequestHandler):
+ def do_GET(self):
+  self.send_response(200);self.end_headers()
+ def terminal_request(self,console,terminal):
+  assert console!=terminal;self.send_response(204);self.end_headers()
+ def log_message(self,*args): pass
+with tempfile.TemporaryDirectory() as runtime:
+ lan.RUN=pathlib.Path(runtime)
+ for _ in range(2):
+  with lan.listener(App,enabled=True):
+   for port,expected in [(lan.PORT,200),(lan.TERMINAL_PORT,204)]:
+    ctx=ssl.create_default_context(cafile=sys.argv[4])
+    conn=http.client.HTTPSConnection(ip,port,context=ctx,timeout=4)
+    try:
+     conn.connect();assert hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()==sys.argv[5]
+     conn.request('GET','/');assert conn.getresponse().status==expected
+    finally: conn.close()
+"""
+    exec_checked(['setpriv','--reuid=987','--regid=65534','--clear-groups','--bounding-set=-all',
+                  '/usr/bin/python3','-IB','-c',both_ports,str(src),str(vault.SOCKET),
+                  str(vault_tls.lan.CONFIG),str(capath),vault_tls.lan.fingerprint(split_cert)])
+    admin.dispatch('tls-revoke',{'token':root})
+    print('PASS owner CSR for one configured IP and scoped reader grant for the same IP on two ports')
     _,bad=configure(certify(ca.public_key()))
     try: grant(bad)
     except ValueError: pass

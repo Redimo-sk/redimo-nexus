@@ -39,10 +39,15 @@ def request_certificate(names,token):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes,serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    if not isinstance(names,list) or len(names)!=2 or not all(isinstance(n,str) and n for n in names):
-        raise ValueError('select the two distinct service names')
+    if not isinstance(names,list) or len(names) not in (1,2) or not all(isinstance(n,str) and n for n in names):
+        raise ValueError('select the configured service IP or two distinct service names')
     sans=[san_type(n) for n in names]
-    if sans[0]==sans[1]:
+    if len(names)==1:
+        config=json.loads(protected(lan.CONFIG,16384))
+        address,_=lan.address_scope(config['address'],config['clients'])
+        if names[0]!=str(address) or 'hostname' in config or 'terminal_host' in config:
+            raise ValueError('select the exact IP of the IP-based console')
+    elif sans[0]==sans[1]:
         raise ValueError('select distinct service names')
     ref=key_reference()
     try:
@@ -101,7 +106,8 @@ def approved_reader(token,pin):
         raise ValueError('certificate expired or not yet valid')
     alt=lan.terminal_identity(config,path)
     sans=leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    if not alt or any(san_type(name) not in sans for name in (lan.public_identity(config),alt)):
+    names=(lan.public_identity(config),) if lan.terminal_on_own_port(config) else (lan.public_identity(config),alt)
+    if not alt or any(san_type(name) not in sans for name in names):
         raise ValueError('both configured service names must be certified')
     eku=leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
     if x509.oid.ExtendedKeyUsageOID.SERVER_AUTH not in eku:
