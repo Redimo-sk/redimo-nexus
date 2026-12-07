@@ -31,9 +31,9 @@ const recipientMarks={
 };
 function recipientMark(chip,state){
   const [label,shape]=recipientMarks[Object.hasOwn(recipientMarks,state)?state:'unknown'];
-  let mark=chip.querySelector(':scope > .nx-recipient-state');
+  let mark=chip.querySelector(':scope > .nx-delivery-mark');
   if(!mark){
-    mark=document.createElement('span');mark.className='nx-recipient-state';mark.setAttribute('role','img');
+    mark=document.createElement('span');mark.className='nx-delivery-mark';mark.setAttribute('role','img');
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
     svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
     svg.append(document.createElementNS(ns,'path'));mark.append(svg);chip.prepend(mark);
@@ -611,8 +611,17 @@ function composeChat(form,thread,onSent,openManager=null){
   const firstConversation=thread===db.first;
   form.classList.add('nx-composer');
   form.dataset.chatThread=String(thread);
+  // Notice of RSaK and the lawyer (PA-21 v3, 7. 12.): the same static words above every conversation with the
+  // managers; it is advice, nothing waits for it and nothing depends on the kind of account.
+  // On a narrow or low window the first sentence stands and the rest opens with it, so the composer keeps its place.
+  const notice=add(form,'details');notice.className='nx-manager-notice';
+  add(notice,'summary','Správy sa nefiltrujú ani neanonymizujú.');
+  add(notice,'p','Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.');
+  const roomy=matchMedia('(min-width:721px) and (min-height:641px)');
+  const fitNotice=()=>{notice.open=roomy.matches;};
+  fitNotice();roomy.addEventListener?.('change',fitNotice);
   const head=add(form,'div');head.className='nx-compose-head';
-  const uid=crypto.randomUUID();
+  const uid=crypto.randomUUID();notice.id='notice-'+uid;
   const addressLabel=add(head,'span','Adresát:');addressLabel.id='address-'+uid;
   const options=add(head,'div');options.className='nx-manager-chips';
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',addressLabel.id);

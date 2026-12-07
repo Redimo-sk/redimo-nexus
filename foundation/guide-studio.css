@@ -1088,8 +1088,8 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 /* Owner's request of 7. 12.: the state of delivery is a small mark above the name of each addressee; the name with
    its mark opens the steps for that message, so the list needs no heading. */
 .nx-message-address .nx-recipient {display:inline-flex;flex-direction:column;align-items:center;vertical-align:bottom;max-inline-size:100%;padding:.1rem .2rem;}
-.nx-recipient-state {display:block;flex:none;inline-size:1.15em;block-size:1.15em;line-height:0;color:var(--ink);}
-.nx-recipient-state svg {display:block;inline-size:100%;block-size:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+.nx-delivery-mark {display:block;flex:none;inline-size:1.15em;block-size:1.15em;line-height:0;color:var(--ink);}
+.nx-delivery-mark svg {display:block;inline-size:100%;block-size:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
 main .nx-message-address button.nx-recipient {
   font:inherit;color:inherit;background:none;border:0;box-shadow:none;border-radius:.4rem;
   min-height:0;padding:.1rem .2rem;margin:0;cursor:pointer;text-align:center;
@@ -1098,10 +1098,15 @@ main .nx-message-address button.nx-recipient:hover:enabled {box-shadow:none;back
 main .nx-message-address button.nx-recipient strong {text-decoration:underline;text-underline-offset:3px;}
 main .nx-message-address button.nx-recipient:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
 .nx-team-review[data-marks] > summary {display:none;}
+.nx-manager-notice {margin:0 0 .4rem;padding:.2rem .6rem;border-inline-start:3px solid var(--edge);font-size:.86em;line-height:1.45;color:var(--ink);}
+.nx-manager-notice > summary {cursor:pointer;min-block-size:24px;}
+.nx-manager-notice > summary:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
+.nx-manager-notice > p {margin:.15rem 0 0;}
 @media (forced-colors:active) {
-  .nx-recipient-state {color:CanvasText;}
+  .nx-delivery-mark {color:CanvasText;}
   main .nx-message-address button.nx-recipient {color:LinkText;}
-  main .nx-message-address button.nx-recipient .nx-recipient-state {color:LinkText;}
+  main .nx-message-address button.nx-recipient .nx-delivery-mark {color:LinkText;}
+  .nx-manager-notice {border-color:CanvasText;}
   main .nx-message-address button.nx-recipient:focus-visible {outline-color:Highlight;}
 }
 .nx-manager-reply {white-space:pre-wrap;overflow-wrap:anywhere;}

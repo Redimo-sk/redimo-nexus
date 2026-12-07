@@ -140,7 +140,7 @@ async function check(browser,width,forced){
     assert.equal(await page.getByText('Adresáti zadania').count(),0);
     assert.equal(await page.locator('.first-transcript .nx-team-review > summary:visible').count(),0);
     const marks=await page.locator('.first-transcript .first-entry[data-speaker=owner] .nx-recipient').evaluateAll(chips=>chips.map(chip=>{
-      const mark=chip.querySelector('.nx-recipient-state'),m=mark.getBoundingClientRect(),n=chip.querySelector('strong').getBoundingClientRect();
+      const mark=chip.querySelector('.nx-delivery-mark'),m=mark.getBoundingClientRect(),n=chip.querySelector('strong').getBoundingClientRect();
       return {id:chip.closest('[data-event-id]').dataset.eventId,who:chip.dataset.provider,state:chip.dataset.state,label:mark.getAttribute('aria-label'),
         role:mark.getAttribute('role'),above:m.bottom<=n.top+1 && m.width>=12 && m.height>=12,centre:Math.abs(m.x+m.width/2-(n.x+n.width/2)),control:chip.tagName};
     }));
@@ -153,6 +153,13 @@ async function check(browser,width,forced){
     assert.deepEqual(markOf('m5','grok'),['saved','Uložené lokálne','BUTTON']);
     assert.deepEqual(markOf('m6','codex'),['saved','Uložené lokálne','SPAN']);
     metrics.marks=marks.length;
+    // Notice PA-21 v3 of 7. 12., word for word, above the composer; a narrow window shows the first sentence and opens the rest.
+    const notice=page.locator('.first-composer .nx-manager-notice');
+    assert.equal(await notice.locator('summary').innerText(),"Správy sa nefiltrujú ani neanonymizujú.");
+    assert.equal(await notice.locator('p').textContent(),"Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.");
+    assert.ok(await notice.evaluate(n=>n.nextElementSibling?.classList.contains('nx-compose-head')));
+    assert.equal(await notice.evaluate(n=>n.open),width>720);
+    if(width<=720){await notice.locator('summary').click();assert.ok(await notice.locator('p').isVisible());await notice.locator('summary').click();}
     await capture('marks');
     // The name with its mark opens the same steps of approval as the heading did, by keyboard as well.
     const opener=trio.locator('button.nx-recipient[data-provider=codex]'), steps=trio.locator('.nx-team-review');
