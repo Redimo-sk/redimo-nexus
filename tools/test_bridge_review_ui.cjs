@@ -78,7 +78,7 @@ async function check(browser,width,mode){
     await page.goto(origin);
     const team=page.locator('.first-transcript .nx-team-review');
     const chip=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="codex"]');
-    const mark=()=>chip.locator('.nx-delivery-mark').getAttribute('aria-label');
+    const mark=async()=>(await chip.locator('.rd-state-marker').getAttribute('aria-label'))+' | '+(await chip.getAttribute('data-rd-state'));
     await team.getByRole('button',{name:'Náhľad pre manažéra'}).click();
     if(mode==='native'){
       // Without a connected work session the server refuses the route and the usual review follows.
@@ -104,22 +104,22 @@ async function check(browser,width,mode){
     await approve.press('Enter');
     // The state after approval is read back from the server, never assumed.
     await team.getByText('Schválené, čaká na prevzatie',{exact:true}).waitFor();
-    assert.equal(await mark(),'Schválené, čaká na prevzatie');
+    assert.equal(await mark(),'Schválené, čaká na prevzatie | pending');
     history={state:'bridge_received'};
     await team.getByRole('button',{name:'Obnoviť stav'}).click();
     await team.getByText('Prevzaté',{exact:true}).waitFor();
-    assert.equal(await mark(),'Prevzaté');
+    assert.equal(await mark(),'Prevzaté | bridge_ack');
     history={state:'answered',reply:'Synthetic bridge reply.'};
     await team.getByRole('button',{name:'Obnoviť stav'}).click();
     await team.getByText('Agent odpovedal',{exact:true}).waitFor();
     await page.getByText('Synthetic bridge reply.',{exact:true}).waitFor();
-    assert.equal(await mark(),'Agent odpovedal');
+    assert.equal(await mark(),'Agent odpovedal | bridge_reply');
     assert.equal(calls.filter(q=>q.action==='approve_bridge').length,1);
     // An answer without a documented reply is never shown as answered; the last documented step stays.
     history={state:'answered',reply:'   '};
     await chip.click();await chip.click();
     await team.getByText('Náhľad sa nepodarilo overiť.').waitFor();
-    assert.equal(await mark(),'Prevzaté');
+    assert.equal(await mark(),'Prevzaté | bridge_ack');
     assert.equal(await team.getByRole('button',{name:/Schváliť|Odoslať/}).count(),0);
     return 'bridge approved, taken and answered, empty answer stays taken';
   }finally{

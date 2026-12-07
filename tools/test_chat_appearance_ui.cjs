@@ -145,18 +145,44 @@ async function check(browser,width,forced){
     assert.equal(await page.getByText('Adresáti zadania').count(),0);
     assert.equal(await page.locator('.first-transcript .nx-team-review > summary:visible').count(),0);
     const marks=await page.locator('.first-transcript .first-entry[data-speaker=owner] .nx-recipient').evaluateAll(chips=>chips.map(chip=>{
-      const mark=chip.querySelector('.nx-delivery-mark'),m=mark.getBoundingClientRect(),n=chip.querySelector('strong').getBoundingClientRect();
+      // The mark is the catalogue element recipient-state: its marker stands before the name, or above it in a narrow cell.
+      const mark=chip.querySelector(':scope > .rd-state-marker'),m=mark.getBoundingClientRect(),n=chip.querySelector('strong').getBoundingClientRect();
+      const glyph=getComputedStyle(mark,'::before').content;
       return {id:chip.closest('[data-event-id]').dataset.eventId,who:chip.dataset.provider,state:chip.dataset.state,label:mark.getAttribute('aria-label'),
-        role:mark.getAttribute('role'),above:m.bottom<=n.top+1 && m.width>=12 && m.height>=12,centre:Math.abs(m.x+m.width/2-(n.x+n.width/2)),control:chip.tagName};
+        catalog:chip.classList.contains('rd-recipient-state'),rd:chip.dataset.rdState ?? null,glyph,own:chip.querySelectorAll('svg').length,
+        role:mark.getAttribute('role'),control:chip.tagName,
+        // Before the name on its line, or above it where the cell is too narrow for both.
+        beside:m.width>=12 && m.height>=12 && ((m.right<=n.left+1 && m.top<n.bottom && m.bottom>n.top) || (m.bottom<=n.top+1 && m.left<n.right && m.right>n.left))};
     }));
-    for(const mark of marks)assert.ok(mark.above && mark.centre<=1 && mark.label && mark.role==='img',JSON.stringify(mark));
-    const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.label,mark.control];};
-    assert.deepEqual(markOf('m1','codex'),['answered','Agent odpovedal','SPAN']);
-    assert.deepEqual(markOf('m3','claude'),['answered','Agent odpovedal','BUTTON']);
-    assert.deepEqual(markOf('m5','codex'),['approval','Pripravené na schválenie','BUTTON']);
-    assert.deepEqual(markOf('m5','claude'),['answered','Agent odpovedal','BUTTON']);
-    assert.deepEqual(markOf('m5','grok'),['saved','Uložené lokálne','BUTTON']);
-    assert.deepEqual(markOf('m6','codex'),['saved','Uložené lokálne','SPAN']);
+    for(const mark of marks)assert.ok(mark.catalog && mark.beside && mark.own===0 && mark.label && mark.role==='img' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
+    const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.rd,mark.label,mark.control];};
+    assert.deepEqual(markOf('m1','codex'),['answered','bridge_reply','Agent odpovedal','SPAN']);
+    assert.deepEqual(markOf('m3','claude'),['answered','bridge_reply','Agent odpovedal','BUTTON']);
+    assert.deepEqual(markOf('m5','codex'),['approval','pending','Pripravené na schválenie','BUTTON']);
+    assert.deepEqual(markOf('m5','claude'),['answered','bridge_reply','Agent odpovedal','BUTTON']);
+    assert.deepEqual(markOf('m5','grok'),['saved','stored','Uložené lokálne','BUTTON']);
+    assert.deepEqual(markOf('m6','codex'),['saved','stored','Uložené lokálne','SPAN']);
+    // Different states keep different glyphs, so they are told apart without colour.
+    const glyphOf=rd=>marks.find(row=>row.rd===rd)?.glyph;
+    assert.equal(new Set(['bridge_reply','pending','stored'].map(glyphOf)).size,3,JSON.stringify(marks));
+    // WCAG 1.4.1: without colour (forced colours) every state used here keeps its own glyph; only received and
+    // taken share the tick of the catalogue, and their words tell them apart.
+    await page.emulateMedia({forcedColors:'active'});
+    const plain=await page.evaluate(()=>{
+      const box=document.createElement('div');document.body.append(box);
+      const out={};
+      for(const rd of ['stored','pending','received','bridge_ack','bridge_reply',null]){
+        const chip=document.createElement('span');chip.className='nx-recipient rd-recipient-state';if(rd)chip.dataset.rdState=rd;
+        const mark=document.createElement('span');mark.className='rd-state-marker';chip.append(mark);box.append(chip);
+        out[rd ?? 'none']={glyph:getComputedStyle(mark,'::before').content,forced:matchMedia('(forced-colors:active)').matches};
+      }
+      box.remove();return out;
+    });
+    await page.emulateMedia({forcedColors:'none'});
+    assert.ok(Object.values(plain).every(row=>row.forced && row.glyph && row.glyph!=='none'),JSON.stringify(plain));
+    assert.equal(plain.received.glyph,plain.bridge_ack.glyph,JSON.stringify(plain));
+    assert.equal(new Set(['stored','pending','received','bridge_reply','none'].map(rd=>plain[rd].glyph)).size,5,JSON.stringify(plain));
+    metrics.glyphs=Object.fromEntries(Object.entries(plain).map(([rd,row])=>[rd,row.glyph]));
     metrics.marks=marks.length;
     // Notice PA-21 v3 of 7. 12., word for word, above the composer. Architect's decision of 7. 12. night: both points
     // stand in the summary and are seen at every width; the rest opens with it.
@@ -219,7 +245,7 @@ async function check(browser,width,forced){
         const text=document.createRange();text.selectNodeContents(chip.querySelector('strong'));
         const visible=r=>r.width>0 && r.left>=frame.left-1 && r.right<=frame.right+1;
         return cell.querySelector('.nx-to-prefix')?.textContent.includes('Adresát') &&
-          visible(text.getBoundingClientRect()) && visible(chip.querySelector('.nx-delivery-mark').getBoundingClientRect());
+          visible(text.getBoundingClientRect()) && visible(chip.querySelector(':scope > .rd-state-marker').getBoundingClientRect());
       }),'first recipient name and status are visible together at initial position');
     }
     await capture('chat');
