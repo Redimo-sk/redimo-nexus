@@ -75,6 +75,10 @@ browser_owner.py
 canonical-project-thread.sql
 addressed-message-bridge.sql
 addressed_message_bridge.py
+bridge_link.py
+provider_application.py
+provider_bridge.py
+provider_bridge_catalog.py
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py
