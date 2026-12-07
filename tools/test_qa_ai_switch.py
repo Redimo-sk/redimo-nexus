@@ -50,7 +50,12 @@ def leftovers():
 
 
 def read_now():
-    return SW.read_text() if SW.is_file() else None
+    if not SW.is_file():
+        return None
+    # The observer also reads the untouched original while another process measures its atime.
+    fd = os.open(SW, os.O_RDONLY | os.O_NOATIME | os.O_NOFOLLOW)
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        return stream.read()
 
 
 def regular_file():
@@ -84,9 +89,11 @@ def case_symlink():
     before = qa._state()
     with qa.switch("on"):
         assert read_now() == "on\n" and not SW.is_symlink()
-    assert SW.is_symlink() and os.readlink(SW) == "/srv/elsewhere/switch-target"
+    assert SW.is_symlink()
     assert (os.lstat(SW).st_uid, os.lstat(SW).st_gid) == (3, 4)
     assert qa._state() == before
+    # readlink may update atime; check the target after all metadata assertions.
+    assert os.readlink(SW) == "/srv/elsewhere/switch-target"
 
 
 def case_absent_directory():
