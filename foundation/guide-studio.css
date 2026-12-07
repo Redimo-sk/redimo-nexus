@@ -1064,6 +1064,9 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-manager-review button {margin-inline-end:.4rem;margin-block:.2rem;}
 .nx-manager-review .nx-grok-allowance {display:flex;align-items:flex-start;gap:.55rem;margin-block:.6rem;cursor:pointer;}
 #content .nx-grok-allowance input[type=checkbox] {flex:none;inline-size:1.15rem;block-size:1.15rem;min-height:0;margin:.15rem 0 0;}
+/* A file dragged over the conversation: the whole area shows where it can be dropped. */
+.first-conversation[data-nx-drop], .first-composer[data-nx-drop] { outline: 2px dashed var(--accent, currentColor); outline-offset: -4px; }
+@media (forced-colors: active) { .first-conversation[data-nx-drop], .first-composer[data-nx-drop] { outline-color: Highlight; } }
 
 /* Direction and distance come from Osvetlenie, including scroll inside panels. */
 @media screen and (prefers-reduced-motion:no-preference) and (forced-colors:none) {

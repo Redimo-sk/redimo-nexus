@@ -680,13 +680,37 @@ function composeChat(form,thread,onSent,openManager=null){
   }
   updateMembers(db);loadChoice();
   clip.onclick=()=>picker.click();
-  picker.onchange=()=>{
-    const chosen=[...files,...picker.files];picker.value='';
-    if(!chosen.length)return;
+  // One way in for attachments, from the picker and from a drop: the same limits, the same list.
+  function takeFiles(added){
+    const chosen=[...files,...added];
+    if(!added.length || !chosen.length)return;
     const err=validateChatFiles(chosen);
     if(err){feedback.textContent=err;return;}
     feedback.textContent='';files=chosen;draftId=null;showFiles();
-  };
+  }
+  picker.onchange=()=>{const added=[...picker.files];picker.value='';takeFiles(added);};
+  // Files can be dropped anywhere on the conversation (owner's request of 7. 12.); nothing is read or sent
+  // before the message is sent. Dragged text and links are left to the browser.
+  const dropArea=form.closest('.first-conversation') || form;
+  const carriesFiles=event=>[...(event.dataTransfer?.types || [])].includes('Files');
+  dropArea.addEventListener('dragover',event=>{
+    if(!form.isConnected || !carriesFiles(event))return;
+    event.preventDefault();event.dataTransfer.dropEffect='copy';dropArea.dataset.nxDrop='';
+  });
+  dropArea.addEventListener('dragleave',event=>{if(!dropArea.contains(event.relatedTarget))delete dropArea.dataset.nxDrop;});
+  dropArea.addEventListener('drop',event=>{
+    delete dropArea.dataset.nxDrop;
+    if(!form.isConnected || !carriesFiles(event))return;
+    event.preventDefault();
+    takeFiles([...event.dataTransfer.files]);
+    text.focus({preventScroll:true});
+  });
+  // Enter sends the message, Shift+Enter starts a new line; a composition in progress (IME) keeps its Enter.
+  text.addEventListener('keydown',event=>{
+    if(event.key!=='Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing)return;
+    event.preventDefault();
+    if(!send.disabled)form.requestSubmit(send);
+  });
   text.addEventListener('input',()=>{draftId=null;});
   const voice=bindComposerVoice(form,text,mic,feedback,send);
   const retryHistory=button(form,'Obnoviť stav',refreshSavedChat);

@@ -118,6 +118,27 @@ async function check(browser,width,rtl){
     assert.deepEqual(messages.at(-1).recipients,['codex']);
     assert.ok(!Object.hasOwn(messages.at(-1),'primary_preference'));
     await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
+    // Enter sends, Shift+Enter starts a new line (owner's request of 7. 12.).
+    const sentBefore=messages.length;
+    await editor.fill('Prvý riadok');await editor.press('Shift+Enter');await editor.pressSequentially('druhý');
+    assert.equal(messages.length,sentBefore,'Shift+Enter does not send');
+    assert.equal(await editor.inputValue(),'Prvý riadok\ndruhý','Shift+Enter adds a line');
+    await editor.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
+    assert.equal(messages.length,sentBefore+1,'Enter sends once');
+    // A file dropped on the conversation is attached through the same limits as the picker; nothing is sent by the drop.
+    const drop=(name,size)=>page.evaluate(([n,s])=>{
+      const data=new DataTransfer();data.items.add(new File([new Uint8Array(s)],n));
+      const area=document.querySelector('.first-composer').closest('.first-conversation') || document.querySelector('.first-composer');
+      for(const type of ['dragover','drop'])area.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:data}));
+      return area.hasAttribute('data-nx-drop');
+    },[name,size]);
+    assert.equal(await drop('poznamka.txt',12),false,'the drop mark is cleared');
+    assert.ok((await form.innerText()).includes('poznamka.txt'),'the dropped file is listed');
+    await drop('velky.bin',1048577);
+    assert.equal(await page.locator('.first-composer .nx-compose-feedback').textContent(),'Najviac 3 prílohy, spolu 1 MiB.');
+    assert.ok(!(await form.innerText()).includes('velky.bin'),'a file over the limit is not attached');
+    assert.equal(messages.length,sentBefore+1,'a drop sends nothing');
     const body=await page.locator('body').innerText();
     for(const claim of CLAIMS)assert.ok(!body.includes(claim),'no silent delivery claim: '+claim);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
