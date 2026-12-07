@@ -45,8 +45,12 @@ Errors: 400 `invalid_request`, `unsupported_method`, `consent_required` (`api_co
 `label_invalid` (the label must not contain the key); 404 `not_found`; 409 `conflict` (stale generation),
 `busy`; 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with the same fields (the key is not
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
-`verify` failure reasons: `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
-provider_invalid_output, provider_failed, vault_locked, vault_unavailable, unavailable`.
+`verify` failure reasons: `provider_rejected_key`, `model_unavailable`, `vault_locked`, `vault_unavailable`, and
+`provider_unreachable` for every other outcome (timeout, invalid output, a failing or missing adapter, a worker that
+did not redeem the ticket, an interrupted verification). `work` (`k9_client.work`) answers `{"text": ...}` or
+`{"error": code}` with `not_found, conflict, busy, invalid_request, vault_locked, vault_unavailable, unavailable` or
+an adapter code `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
+provider_invalid_output, provider_failed`.
 
 ## Adapter runtime contract (W2-W5)
 
