@@ -838,6 +838,22 @@ html body.nexus-console main #content section.first-provider {
   padding:.55rem .75rem; border:1px solid var(--line); border-radius:.8rem;
   overflow-wrap:anywhere; background:var(--sheet); color:var(--ink);
 }
+/* Owner's request of 7. 12.: the conversation reaches under the column of buttons at the edge of the window. The log
+   takes back the room the box keeps for that column. A message stays symmetric, so date and time remain centred on
+   it; what is read in it keeps the room, so no text lies under a button. The composer stays beside the column. */
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log {
+  --nx-under-rail:max(var(--first-pad,1rem),var(--nx-rail-room,48px));
+  margin-inline-end:calc(-1 * var(--nx-under-rail));padding-inline-end:.25rem;
+}
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry > :not(.first-entry-meta),
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log > :not(.first-entry,:has(.first-entry)),
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log :has(.first-entry) > :not(.first-entry,:has(.first-entry),.first-entry *) {margin-inline-end:calc(.4rem + var(--nx-under-rail));}
+/* The heading of a message is laid out left to right in every language, so its cell at the column is named by side. */
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-message-address,
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-chat-sender {margin-right:calc(.4rem + var(--nx-under-rail));}
+html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry-meta :is(.nx-message-address,.nx-chat-sender) {margin-right:0;}
+html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-chat-sender,
+html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {margin-left:calc(.4rem + var(--nx-under-rail));}
 .first-entry[data-speaker=owner] {margin-left:auto;background:var(--raised);}
 .first-entry[data-speaker=agent] {margin-right:auto;}
 .first-entry[data-speaker=system] {margin-inline:auto;}
@@ -1002,7 +1018,7 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
   container:message-composer / inline-size;
 }
 .nx-compose-row {
-  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:.45rem;min-width:0;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:.45rem;min-width:0;
 }
 .nx-compose-head,.nx-manager-chips {display:flex;align-items:center;gap:.35rem;min-inline-size:0;}
 .nx-compose-head {align-items:baseline;}
@@ -1026,8 +1042,11 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
   #content .nx-chip-icon {color:CanvasText;}
 }
 #content .nx-composer [hidden] {display:none!important;}
-.nx-compose-row > textarea {grid-column:1;grid-row:1;min-inline-size:0;width:100%;box-sizing:border-box;}
-.nx-compose-actions {grid-row:1;grid-column:2;align-self:center;display:flex;align-items:center;justify-content:flex-end;gap:4px;}
+/* Owner's request of 7. 12.: attachment, dictation and send stand above each other beside the message field,
+   in the order of the keyboard; the field is as tall as the three targets. */
+#content .nx-compose-row > textarea {grid-column:1;grid-row:1;align-self:stretch;min-inline-size:0;width:100%;box-sizing:border-box;
+  height:auto;min-height:calc(3*44px + 2*4px);max-height:12rem;}
+.nx-compose-actions {grid-row:1;grid-column:2;align-self:end;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;}
 html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {
   display:grid;place-items:center;flex:none;margin:0;padding:0;
   width:44px;height:44px;min-height:44px;border:1px solid transparent;border-radius:50%;
@@ -1044,12 +1063,17 @@ html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-comp
 .nx-file-list span,.nx-chat-file {overflow-wrap:anywhere;word-break:break-word;}
 .nx-file-list button {flex:none;}
 #content button.nx-chat-file {display:block;max-width:100%;margin-block:.35rem;text-align:start;text-decoration:underline;}
-/* Keep space for a readable 18-character draft beside three touch targets. */
-@container message-composer (max-width:calc(18ch + 140px + .45rem)) {
-  .nx-compose-row > textarea {grid-column:1/-1;}
+/* Keep space for a readable 18-character draft beside one column of touch targets. */
+@container message-composer (max-width:calc(18ch + 44px + .45rem)) {
+  #content .nx-compose-row > textarea {grid-column:1/-1;min-height:44px;}
   .nx-compose-actions {
-    grid-column:1/-1;grid-row:2;justify-content:center;
+    grid-column:1/-1;grid-row:2;flex-direction:row;align-self:center;justify-content:center;
   }
+}
+/* A low window (a phone on its side, a zoomed page) keeps the conversation in view: the three targets in one row. */
+@media (max-height:560px) {
+  #content .nx-compose-row > textarea {height:3.3rem;min-height:44px;max-height:min(20dvh,12rem);}
+  .nx-compose-actions {flex-direction:row;align-self:center;}
 }
 @media (forced-colors:active) {
   html body.redimo-studio.nexus-console main #content .nx-compose-actions .nx-composer-icon {color:ButtonText;background:ButtonFace;border:1px solid ButtonText;}
@@ -1061,6 +1085,25 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-reader-result dd {margin-inline-start:1rem}
 .nx-reader-result button {margin:.2rem}
 .nx-team-review li {margin-block:.5rem;overflow-wrap:anywhere;}
+/* Owner's request of 7. 12.: the state of delivery is a small mark above the name of each addressee; the name with
+   its mark opens the steps for that message, so the list needs no heading. */
+.nx-message-address .nx-recipient {display:inline-flex;flex-direction:column;align-items:center;vertical-align:bottom;max-inline-size:100%;padding:.1rem .2rem;}
+.nx-recipient-state {display:block;flex:none;inline-size:1.15em;block-size:1.15em;line-height:0;color:var(--ink);}
+.nx-recipient-state svg {display:block;inline-size:100%;block-size:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+main .nx-message-address button.nx-recipient {
+  font:inherit;color:inherit;background:none;border:0;box-shadow:none;border-radius:.4rem;
+  min-height:0;padding:.1rem .2rem;margin:0;cursor:pointer;text-align:center;
+}
+main .nx-message-address button.nx-recipient:hover:enabled {box-shadow:none;background:color-mix(in srgb,currentColor 12%,transparent);}
+main .nx-message-address button.nx-recipient strong {text-decoration:underline;text-underline-offset:3px;}
+main .nx-message-address button.nx-recipient:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
+.nx-team-review[data-marks] > summary {display:none;}
+@media (forced-colors:active) {
+  .nx-recipient-state {color:CanvasText;}
+  main .nx-message-address button.nx-recipient {color:LinkText;}
+  main .nx-message-address button.nx-recipient .nx-recipient-state {color:LinkText;}
+  main .nx-message-address button.nx-recipient:focus-visible {outline-color:Highlight;}
+}
 .nx-manager-reply {white-space:pre-wrap;overflow-wrap:anywhere;}
 .nx-manager-review pre {white-space:pre-wrap;overflow-wrap:anywhere;max-inline-size:100%;}
 .nx-manager-review button {margin-inline-end:.4rem;margin-block:.2rem;}

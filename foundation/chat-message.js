@@ -45,6 +45,8 @@ function showChatRecipients(owner, row) {
   if(hasReply){
     const reply=chatReply(owner.parentNode,address.querySelector('strong').textContent,delivery.reply);
     savedChatReplies.set(owner,{provider:row.recipients[0],text:delivery.reply});
+    const chip=address.querySelector('.nx-recipient');
+    if(chip)recipientMark(chip,'answered');
     reply.dataset.eventId='reply-'+row.id;
   }
 }
