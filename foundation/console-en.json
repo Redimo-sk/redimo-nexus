@@ -202,7 +202,7 @@
   "Nepodarilo sa rozpoznať reč.": "No speech recognized.",
   "Prepis sa nepodaril. Skús to znova.": "Transcription failed. Try again.",
   "Schváliť odovzdanie": "Approve handover",
-  "Pripojená pracovná relácia Codex si text prevezme sama. Nexus ju nespúšťa.": "The connected Codex work session takes the text itself. Nexus does not start it.",
+  "Pripojená pracovná relácia si text prevezme sama. Nexus ju nespúšťa.": "The connected work session takes the text itself. Nexus does not start it.",
   "Správy sa nefiltrujú ani neanonymizujú.": "Messages are neither filtered nor anonymised.",
   "Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.": "They go to the provider of the connected account, also outside the EU; with an account without a data processing agreement, the provider processes them under its own terms. Write data about other people only when it is necessary. Client data and messages from the contact form do not belong here, passwords and keys never.",
   "Uložené lokálne": "Saved locally",

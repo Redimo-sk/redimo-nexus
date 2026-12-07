@@ -588,7 +588,7 @@ function managerReview(parent,scope,target,refresh,onMissingLease){
         if(bridge){
           const line=add(status,'div');add(line,'span','Úloha');line.append(' · ');
           add(line,'bdi','#'+data.task_id).dataset.userContent='';
-          add(status,'p','Pripojená pracovná relácia Codex si text prevezme sama. Nexus ju nespúšťa.');
+          add(status,'p','Pripojená pracovná relácia si text prevezme sama. Nexus ju nespúšťa.');
         }
       }
       if(grok){

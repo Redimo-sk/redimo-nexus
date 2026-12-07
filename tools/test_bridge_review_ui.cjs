@@ -14,7 +14,7 @@ const scope={thread:17,message:29};
 const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
 const text='Exact reviewed text for the work session.';
 const token='c'.repeat(64),digest='a'.repeat(64);
-const bridgeLine='Pripojená pracovná relácia Codex si text prevezme sama. Nexus ju nespúšťa.';
+const bridgeLine='Pripojená pracovná relácia si text prevezme sama. Nexus ju nespúšťa.';
 const mime={html:'text/html',js:'application/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml',webp:'image/webp',woff2:'font/woff2'};
 
 async function check(browser,width,mode){
