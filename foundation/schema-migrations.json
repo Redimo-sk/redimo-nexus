@@ -516,6 +516,14 @@
      "reason": "Capture only a nominated, explicitly addressed Codex account inside the same message transaction. Failure of its reference insert aborts that transaction."
     }
    ]
+  },
+  {
+   "id": "0061",
+   "file": "canonical-project-thread.sql",
+   "kind": "expand",
+   "sha256": "3754341a6a40e301f84613b27ff509db996ddf6e1875ae9036b1e53bd65fa63e",
+   "rerunnable": true,
+   "rollback": "Close admission first. Restore the empty view of unit 0060 before reverting; keep the binding and its generations, and never reuse a retired generation or scope epoch."
   }
  ]
 }

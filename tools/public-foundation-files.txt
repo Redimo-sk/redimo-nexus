@@ -70,6 +70,7 @@ bootstrap_access.py
 browser-device.js
 browser-first.sql
 browser_owner.py
+canonical-project-thread.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py
 chat-goal.sql
