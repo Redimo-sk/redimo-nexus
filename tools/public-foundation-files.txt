@@ -54,6 +54,8 @@ agent-card.css
 agent-card.js
 agent-readiness.js
 agent-readiness.sql
+agent-wizard.css
+agent-wizard.js
 agent_dispatch.py
 agent_readiness.py
 app.js
