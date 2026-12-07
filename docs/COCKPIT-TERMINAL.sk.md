@@ -1,5 +1,7 @@
 # Voliteľný osobný terminál Cockpit
 
+Ak používaš konzolu cez IP na porte 8443 a terminál na porte 8444, pri prechode na vlastný certifikát môžeš zachovať obe adresy. V príkaze `lan_tls_setup.py configure` pridaj k verejnému reťazcu `--cert` a odkazu `--key-ref` voľbu `--terminal-on-own-port`. Certifikát musí obsahovať presnú IP v položke subjectAltName a prehliadač musí dôverovať vydavateľovi. Pri termináli na samostatnom DNS mene použi doterajšiu voľbu `--terminal-host`.
+
 Inštalačný krok `install-cockpit-terminal.sh` vyžaduje Ubuntu Server 24.04 x86-64, systemd, už vytvorený osobný účet vlastníka a služobný účet `nexus-console`. Pri chýbajúcich balíkoch použije podpísané archívy Ubuntu pre `cockpit-ws`, `cockpit-system` a `cockpit-bridge`. Na obsluhu protokolu WebSocket v autentifikovanom proxy použije distribučný balík `python3-wsproto`. Pri štandardnej aktívnej službe Cockpit alebo kolízii konfigurácie sa príprava zastaví na posúdenie správcom.
 
 Služba dostane Unix socket `/run/redimo-nexus-cockpit.sock` s právami `0600` pre `nexus-console`. Pred prípadnou inštaláciou sa maskuje štandardný `cockpit.socket`, ktorý by inak otvoril TCP port 9090. Proxy Nexusu overí vlastnícku reláciu aj vonkajší pôvod pri každom povolenom vstupe a prenesie požiadavku cez tento Unix socket s pevným hostiteľom `localhost` a príslušným pôvodom `http://localhost`. Terminál na samostatnom HTTPS pôvode má používať obmedzenia svojho vlastného pôvodu a relácie Nexusu. Cockpit spracuje heslo a ostatné osobné výzvy Ubuntu sám.

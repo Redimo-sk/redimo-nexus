@@ -239,6 +239,12 @@ class BrowserSessions:
             return None
         return self.uid_for_digest(digest(token), revoke=revoke)
 
+    def remaining(self, key, uid):
+        """Upper bound on a subordinate grant, measured on the session's own clock."""
+        with self.lock:
+            entry = self.sessions.get(key)
+            return max(0, entry[0] - elapsed()) if entry and entry[1] == uid else 0
+
     def uid_for_digest(self, key, *, revoke=False, require_device=False):
         """Internal lease check; no secondary component needs the browser bearer.
 
