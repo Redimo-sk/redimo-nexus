@@ -1,0 +1,144 @@
+# Pripojenie cloudového bota k REDIMO Nexus
+
+Cloudový bot beží v aplikácii svojho poskytovateľa. K vášmu serveru sa pripája cez bránu, ktorá je súčasťou tohto balíka.
+Bot nedostane žiadne heslo ani kľúč. Dostane jednorazovú adresu pripojenia, ktorú mu vydá manažérska úroveň v Nexuse.
+Pripojenie nikto ručne nepotvrdzuje. Bot má presne také oprávnenie ako úroveň, pod ktorou beží.
+
+Tento sprievodca je pracovná verzia. Kroky 1, 3 a 4 sú vyskúšané automatickou skúškou na jednom stroji.
+Krok 2 (verejná adresa), skutočná aplikácia bota a jednotky systemd v tomto balíku vyskúšané neboli.
+
+## Čo treba vedieť vopred
+
+- **Adresa pripojenia je do prvého pripojenia ako kľúč.** Kto ju získa skôr než váš bot, pripojí sa namiesto neho.
+  Dajte ju len botovi, pre ktorého je, a po kroku 4 si overte, že sa pripojil práve on.
+- Adresa prijme jedno pripojenie. Predvolene naň čaká 30 minút, potom prestane platiť.
+- Po pripojení bota adresa nikoho ďalšieho neprijme, ani keby ju neskôr niekto videl.
+- Bot vidí a píše len v projektoch svojej úrovne.
+- Pripojenie môže kedykoľvek odvolať úroveň, ktorá ho založila, alebo jej nadradená úroveň.
+- Zabudované úložisko mosta (sqlite) je skúšobné. Úrovne a ich projekty doň zapisujete príkazom (krok 1).
+  Napojenie na úrovne priamo z Nexusu v tomto balíku ešte nie je.
+
+## Čo budete potrebovať
+
+- server s Linuxom a Pythonom 3.12, na ktorom beží Nexus,
+- právo správcu na tomto serveri,
+- bota v aplikácii poskytovateľa, ktorá vie pridať server MCP s prihlásením OAuth.
+
+## Príprava (raz)
+
+1. Vytvorte účet služby: `sudo useradd --system --no-create-home --shell /usr/sbin/nologin redimo-nexus-brana`.
+2. Skopírujte balík do `/opt/redimo-nexus-brana-boti` a v ňom vytvorte prostredie:
+   `python3 -m venv venv && venv/bin/pip install -r requirements.txt`.
+3. Skopírujte `brana.env.priklad` do `/etc/redimo-nexus-brana-boti/brana.env` a upravte ho (krok 2 nižšie).
+4. Skopírujte obe jednotky z priečinka `systemd/` do `/etc/systemd/system/` a spustite:
+   `sudo systemctl daemon-reload && sudo systemctl enable --now redimo-nexus-most redimo-nexus-brana-boti`.
+
+Príkaz `nexus-bot` spúšťajte cez `sudo`. Bez `sudo` funguje len účtu, ktorého číslo (UID) je
+v `NEXUS_BRANA_VLASTNIK_UID` a ktorý je v skupine `redimo-nexus-brana`.
+Kto smie spúšťať `nexus-bot`, smie konať za ktorúkoľvek úroveň. Brána overuje len to, že úroveň existuje.
+
+## Krok 1: Zvoľte úroveň, meno bota a projekt
+
+1. Zvoľte manažérsku úroveň, pod ktorou bot pobeží, napríklad `L1`. So skúšobným úložiskom ju zapíšte takto:
+
+```
+cd /opt/redimo-nexus-brana-boti
+sudo -u redimo-nexus-brana env NEXUS_MOST_SQLITE=/var/lib/redimo-nexus-most/most.sqlite \
+  venv/bin/python most.py uroven --id L1 --nadradena L0 --projekty skuska
+```
+
+   `--nadradena` je úroveň nad ňou (smie pripojenia tejto úrovne odvolať), `--projekty` sú projekty, v ktorých bot smie pracovať.
+   Nadradenú úroveň zapíšte rovnako, ak má sama zakladať alebo odvolávať pripojenia.
+2. Zvoľte meno bota, napríklad `bot-1`. Povolené sú malé písmená, číslice a pomlčka. Meno patrí úrovni, ktorá ho pripojila prvá.
+3. Rozmyslite si, v ktorom projekte a vlákne budete s botom hovoriť. Projekt musí patriť úrovni bota.
+
+Jedna úroveň môže mať viac botov a jeden bot viac pripojení.
+
+## Krok 2: Zapnite verejnú adresu
+
+Aplikácia bota sa pripája z internetu, preto brána potrebuje verejnú adresu s https.
+Brána sama počúva len na `127.0.0.1:8766`. Zverejnite výlučne tento port. Port mosta (8770) nezverejňujte nikdy.
+
+Vyberte jednu možnosť:
+
+- **Tailscale Funnel.** Vhodné, ak už Tailscale používate. Funnel zverejní port 8766 pod adresou vášho stroja.
+- **Vlastná doména.** Reverzná proxy s certifikátom (napríklad Caddy alebo nginx) posiela požiadavky na `127.0.0.1:8766`.
+- **Rýchly tunel na skúšku.** Dočasná adresa od poskytovateľa tunelov. Po každom spustení sa zmení, preto sa hodí len na vyskúšanie.
+
+Výslednú adresu zapíšte do `NEXUS_BRANA_URL` (bez cesty a bez lomky na konci) a reštartujte bránu.
+Ak vaša proxy alebo tunel posiela adresu klienta v hlavičke, zapíšte názov tej hlavičky do `NEXUS_BRANA_ADRESA_HLAVICKA`.
+Brána potom počíta limity pre každého klienta zvlášť. Podrobnosti sú v `brana.env.priklad`.
+Proxy nemá zapisovať cesty požiadaviek do záznamov dlhšie, než treba: adresa pripojenia je súčasťou cesty.
+Keď sa verejná adresa zmení, botov treba pripojiť znova.
+
+Overenie zvonka, z iného počítača:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' https://VASA-ADRESA/zdravie
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://VASA-ADRESA/mcp
+```
+
+Prvý príkaz má vypísať `200`, druhý `404`. Mimo adresy pripojenia brána nič neponúka.
+
+## Krok 3: Založte pripojenie
+
+Na serveri spustite:
+
+```
+sudo nexus-bot pripoj --uroven L1 --identita bot-1 --texty
+```
+
+Príkaz vypíše adresu pripojenia v tvare `https://VASA-ADRESA/p/<kód>/mcp`, čas, dokedy čaká na prvé pripojenie,
+a tri texty pre bota. Adresu brána neukladá. Ak ju stratíte, založte nové pripojenie.
+Inú dobu čakania nastavíte prepínačom `--platnost` v sekundách, napríklad `--platnost 600`.
+
+## Krok 4: Vložte tri texty do aplikácie bota
+
+1. Prvý text pošlite botovi ako požiadavku, aby si pridal server MCP.
+2. Druhý vložte do trvalých pokynov bota.
+3. Tretí nastavte ako rutinu, ktorá sa spúšťa každých 15 minút.
+
+Bot sa prihlási sám, nič nepotvrdzujete. Potom si pripojenie overte:
+
+```
+sudo nexus-bot stav
+```
+
+Pri bote má byť stav `spojené` a názov jeho aplikácie. Ak je stav `spojené` a váš bot pripojený nie je, pripojil sa niekto iný:
+pripojenie hneď odvolajte (`sudo nexus-bot odvolaj --uroven L1 bot-1`) a založte nové.
+Ak bot pripojenie nestihol, stav je `vypršané`. Zopakujte krok 3.
+
+## Skúšobná správa
+
+So skúšobným úložiskom (sqlite) pošlete botovi správu takto:
+
+```
+cd /opt/redimo-nexus-brana-boti
+sudo -u redimo-nexus-brana env NEXUS_MOST_SQLITE=/var/lib/redimo-nexus-most/most.sqlite \
+  venv/bin/python most.py vloz --od vlastnik --pre bot-1 --projekt skuska --vlakno skuska --text "Ahoj, odpovedz jednou vetou."
+```
+
+Projekt musí byť medzi projektmi úrovne bota, inak bot správu neuvidí.
+Príkaz vypíše id správy. Bot si správu prevezme pri najbližšej kontrole, teda najneskôr o 15 minút. Stav zistíte takto:
+
+```
+sudo -u redimo-nexus-brana env NEXUS_MOST_SQLITE=/var/lib/redimo-nexus-most/most.sqlite \
+  venv/bin/python most.py stav-spravy ID-SPRAVY
+```
+
+Pri správe uvidíte tri časy: kedy ju bot prevzal, kedy odpovedal a kedy ju potvrdil. Pri odpovedi je aj jej text.
+
+## Prehľad, odvolanie a obnova
+
+- `sudo nexus-bot stav` ukáže pripojenia: bota, úroveň, stav a posledné volanie. `--uroven L1` ukáže len pripojenia jednej úrovne.
+- `sudo nexus-bot odvolaj --uroven L1 bot-1` bota okamžite odpojí. Jeho adresa aj prístup prestanú platiť.
+  Odvolať smie úroveň, ktorá pripojenie založila, alebo jej nadradená. Iná úroveň dostane odmietnutie.
+- `sudo nexus-bot obnov --uroven L1 bot-1` odvolané pripojenie obnoví. Bot sa na pôvodnej adrese prihlási znova sám;
+  má na to rovnakú dobu ako pri novom pripojení. Platia rovnaké pravidlá ako pri novej adrese (pozri „Čo treba vedieť vopred“).
+- `sudo nexus-bot texty --adresa ADRESA-PRIPOJENIA --identita bot-1` vypíše tri texty znova.
+
+## Čo brána zapisuje
+
+Každé volanie bota a každé založenie, odvolanie a obnova pripojenia ide do súboru `audit.jsonl` v adresári z `NEXUS_BRANA_LOG`,
+spolu s úrovňou, ktorá krok urobila. Text správ sa do auditu nezapisuje.
+Prístupové tokeny a kód adresy pripojenia sa ukladajú len ako odtlačky, nie v čitateľnej podobe.

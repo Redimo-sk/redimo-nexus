@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""nexus-bot - prikaz manazerskej urovne pre branu cloudovych botov (REDIMO Nexus).
+
+Pripojenie bota zaklada, odvolava a obnovuje manazerska uroven; clovek nic nepotvrdzuje.
+Hovori s branou cez miestny riadiaci socket (jeden riadok JSON poziadavka, jeden riadok JSON odpoved).
+Bez zavislosti mimo standardnej kniznice. Texty su v slovniku texty.py (vedla tohto suboru).
+
+  nexus-bot pripoj --uroven <id> --identita <identita_bota> [--platnost 1800] [--texty]
+  nexus-bot stav [--uroven <id>]
+  nexus-bot odvolaj --uroven <id> <identita>
+  nexus-bot obnov --uroven <id> <identita> [--platnost 1800]
+  nexus-bot texty --adresa <adresa pripojenia> --identita <identita_bota>
+"""
+import argparse, json, os, re, socket, sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from texty import t  # noqa: E402
+
+SOCK = os.environ.get("NEXUS_BRANA_VLASTNIK_SOCK", "/run/redimo-nexus-brana-boti/vlastnik.sock")
+ADRESA_RE = re.compile(r"^https?://[^/\s]+/p/[A-Za-z0-9_-]{43,86}/mcp$")
+
+
+class Chyba(Exception):
+    pass
+
+
+def volaj(sock, poziadavka):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(30)
+            s.connect(sock)
+            s.sendall(json.dumps(poziadavka, ensure_ascii=False).encode("utf-8") + b"\n")
+            b = b""
+            while not b.endswith(b"\n"):
+                kus = s.recv(65536)
+                if not kus:
+                    break
+                b += kus
+    except OSError as e:
+        raise Chyba(t("bot.chyba.spojenie", sock=sock, dovod=e.strerror or e.__class__.__name__))
+    try:
+        odp = json.loads(b.decode("utf-8"))
+        if not isinstance(odp, dict):
+            raise ValueError
+    except ValueError:
+        raise Chyba(t("bot.chyba.odpoved"))
+    if not odp.get("ok"):
+        kod = str(odp.get("chyba") or "")
+        kluc = "bot.chyba." + kod
+        text = t(kluc)
+        raise Chyba(text if text != kluc else t("bot.chyba.ina", chyba=kod))
+    return odp
+
+
+def vypis_texty(adresa, identita):
+    for n in ("1", "2", "3"):
+        print(t("bot.texty.nadpis" + n))
+        print(t("bot.texty.text" + n, mcp=adresa, identita=identita))
+        print()
+
+
+def prikaz_pripoj(a):
+    odp = volaj(a.socket, {"op": "pripoj", "uroven": a.uroven, "identita": a.identita, "platnost": a.platnost})
+    print(t("bot.pripoj.ok", identita=odp["identita"], uroven=odp["uroven"], adresa=odp["adresa"], plati_do=odp["plati_do"]))
+    if a.texty:
+        print()
+        vypis_texty(odp["adresa"], odp["identita"])
+    return 0
+
+
+def prikaz_stav(a):
+    s = volaj(a.socket, {"op": "stav", "uroven": a.uroven or ""})
+    print(t("bot.stav.text", verejna=s["verejna"], pocet=len(s["pripojenia"])))
+    for p in s["pripojenia"]:
+        v = p.get("posledne_volanie")
+        posledne = "%s %s" % (v.get("ts"), v.get("nastroj")) if v else t("bot.stav.ziadne_volanie")
+        stav = t("bot.stav." + p["stav"], plati_do=p.get("plati_do") or "-", spojene=p.get("spojene") or "-", klient=p.get("klient") or "-",
+                 odvolala=p.get("odvolala") or "-")
+        tok = p.get("tokeny") or {}
+        print(t("bot.stav.riadok", identita=p["identita"], uroven=p["uroven"], stav=stav, pripojenie=p["pripojenie"],
+                at=tok.get("pristupove", 0), rt=tok.get("obnovovacie", 0), posledne=posledne))
+    return 0
+
+
+def hlavna(argv=None):
+    p = argparse.ArgumentParser(prog="nexus-bot", description=t("bot.popis"))
+    p.add_argument("--socket", default=SOCK, help=t("bot.pomoc.socket"))
+    sub = p.add_subparsers(dest="prikaz", required=True)
+    x = sub.add_parser("pripoj", help=t("bot.pomoc.pripoj"))
+    x.add_argument("--uroven", required=True, help=t("bot.pomoc.uroven"))
+    x.add_argument("--identita", required=True, help=t("bot.pomoc.identita"))
+    x.add_argument("--platnost", type=int, default=None, help=t("bot.pomoc.platnost"))
+    x.add_argument("--texty", action="store_true", help=t("bot.pomoc.pripoj_texty"))
+    x = sub.add_parser("stav", help=t("bot.pomoc.stav"))
+    x.add_argument("--uroven", default="", help=t("bot.pomoc.uroven_filter"))
+    for meno in ("odvolaj", "obnov"):
+        x = sub.add_parser(meno, help=t("bot.pomoc." + meno))
+        x.add_argument("--uroven", required=True, help=t("bot.pomoc.uroven"))
+        x.add_argument("identita", help=t("bot.pomoc.identita"))
+        if meno == "obnov":
+            x.add_argument("--platnost", type=int, default=None, help=t("bot.pomoc.platnost"))
+    x = sub.add_parser("texty", help=t("bot.pomoc.texty"))
+    x.add_argument("--adresa", required=True, help=t("bot.pomoc.adresa"))
+    x.add_argument("--identita", required=True, help=t("bot.pomoc.identita"))
+    a = p.parse_args(argv)
+    try:
+        if a.prikaz == "pripoj":
+            return prikaz_pripoj(a)
+        if a.prikaz == "stav":
+            return prikaz_stav(a)
+        if a.prikaz == "odvolaj":
+            odp = volaj(a.socket, {"op": "odvolaj", "uroven": a.uroven, "identita": a.identita})
+            print(t("bot.odvolaj.ok", identita=a.identita, pripojeni=odp.get("pripojeni", 0), pocet=odp.get("zneplatnenych", 0)))
+            return 0
+        if a.prikaz == "obnov":
+            odp = volaj(a.socket, {"op": "obnov", "uroven": a.uroven, "identita": a.identita, "platnost": a.platnost})
+            print(t("bot.obnov.ok", identita=a.identita, pripojeni=odp.get("pripojeni", 0), platnost=odp.get("platnost_s", 0)))
+            return 0
+        if not ADRESA_RE.match(a.adresa):   # texty: adresu brana nepozna (v stave je len sha256 kodu), zadava ju volajuci
+            raise Chyba(t("bot.chyba.zla-adresa"))
+        vypis_texty(a.adresa, a.identita)
+        return 0
+    except Chyba as e:
+        print(str(e), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(hlavna())
