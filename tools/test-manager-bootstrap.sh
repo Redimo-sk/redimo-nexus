@@ -76,6 +76,11 @@ if [[ $2 = reviewed-pair-upgrade ]]; then
     cp "$D/pkg/schema-migrations.json" "$D/announced.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
+if [[ $2 = bridge-0064-upgrade ]]; then
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0064";assert m["units"][-1]["id"]=="0061";open(p,"w").write(json.dumps(m,indent=1,ensure_ascii=False)+"\n")' "$D/pkg/schema-migrations.json"
+    cp "$D/pkg/schema-migrations.json" "$D/base-0061.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+fi
 if [[ $2 = k3-legacy-hold ]]; then
     # Export an immutable 90de4117:foundation tree to this directory before running.
     : "${K3_LEGACY_DIR:?expected 90de4117 foundation export}"
@@ -131,6 +136,47 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
+if [[ $2 = bridge-0064-upgrade ]]; then
+    before=$(db -Ns nexus -e "SELECT id,SHA2(body,256) FROM owner_message ORDER BY id")
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration") = 61 ]]
+    cp foundation/schema-migrations.json "$D/pkg/"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+    python3 -B "$D/pkg/nexus_migrate.py" check --previous "$D/base-0061.json"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration WHERE unit_id IN ('0062','0063')") = 0 ]]
+    [[ $(db -Ns nexus -e "SELECT id,SHA2(body,256) FROM owner_message ORDER BY id") = "$before" ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM bridge_work_session") = 0 ]]
+    echo "PASS: actual 0061 to 0064 test upgrade, unchanged repeat, classified tables, original message preserved, no registration."
+    exit
+fi
+if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner ]]; then
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
+    # Simulate the independently owned registrar only in this isolated DB. The packaged default must be closed.
+    [[ $(db -Ns nexus -e "SELECT bridge_local_grant_live(UUID(),UUID(),1,1)") = 0 ]]
+    db nexus -e "CREATE OR REPLACE FUNCTION bridge_local_grant_live(sid UUID,cid CHAR(36),th INT UNSIGNED,proj BIGINT UNSIGNED)
+       RETURNS BOOL READS SQL DATA RETURN EXISTS(SELECT 1 FROM bridge_work_session g WHERE g.session_id=sid
+       AND g.connection_id=BINARY cid AND g.thread_id=th AND g.project_id=proj AND g.ended_at IS NULL)"
+    [[ $(db -Ns nexus -e "SELECT bridge_local_holder(UUID(),UUID(),1,1) IS NULL") = 1 ]]
+    db nexus -e "CREATE OR REPLACE FUNCTION bridge_local_holder(sid UUID,cid CHAR(36),th INT UNSIGNED,proj BIGINT UNSIGNED)
+       RETURNS VARCHAR(80) CHARACTER SET ascii READS SQL DATA RETURN (SELECT g.login_name FROM bridge_work_session g WHERE g.session_id=sid
+       AND g.connection_id=BINARY cid AND g.thread_id=th AND g.project_id=proj AND g.login_name=BINARY mcp_socket_login() AND g.ended_at IS NULL)"
+    if [[ $2 = manual-bridge-owner ]]; then
+        mkdir "$D/etc-upper" "$D/etc-work"
+        mount -t overlay overlay -o "lowerdir=/etc,upperdir=$D/etc-upper,workdir=$D/etc-work" /etc
+        mkdir -p /etc/redimo-nexus
+        mount -t tmpfs -o mode=0755,size=1M tmpfs /etc/redimo-nexus
+        echo on > /etc/redimo-nexus/ai-manager-messages
+        python3 -B tools/test_manual_bridge_owner.py "$B" "$D/db.sock"
+        umount /etc/redimo-nexus
+        umount /etc
+        exit
+    fi
+    python3 -B tools/test_addressed_message_bridge.py "$B" "$D/db.sock"
+    exit
+fi
 if [[ $2 = reviewed-pair-upgrade ]]; then
     cp foundation/schema-migrations.json "$D/pkg/"
     python3 -B "$D/pkg/nexus_migrate.py" check --previous "$D/announced.json"
@@ -352,7 +398,7 @@ if [[ $2 = owner-checklists || $2 = first-team-http || $2 = organization-browser
         fi
         wait "$nomination"
         actual_titles=$(db --default-character-set=utf8mb4 -Nse "SELECT title FROM nexus.task WHERE id IN (SELECT task_id FROM nexus.task_event WHERE event_type='team_goal_prepared') OR parent_task_id IN (SELECT task_id FROM nexus.task_event WHERE event_type='team_goal_prepared') ORDER BY id")
-        expected_titles=$(printf '%s\n' 'Pripraviť spoločný plán migrácie' 'Krok 1 · codex' 'Krok 2 · claude' 'Krok 3 · grok' 'Spoločný výsledok plánu migrácie')
+        expected_titles=$(printf '%s\n' 'PripraviÄ‚â€žĂ„â€¦Ä‚â€žĂ˘â‚¬Ĺľ spoloĂ„â€šĂ˘â‚¬ĹľĂ„Ä…Ă‚Â¤nÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąÄąÄ„ plÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡n migrÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡cie' 'Krok 1 Ă„â€šĂ˘â‚¬ĹˇÄ‚â€šĂ‚Â· codex' 'Krok 2 Ă„â€šĂ˘â‚¬ĹˇÄ‚â€šĂ‚Â· claude' 'Krok 3 Ă„â€šĂ˘â‚¬ĹˇÄ‚â€šĂ‚Â· grok' 'SpoloĂ„â€šĂ˘â‚¬ĹľĂ„Ä…Ă‚Â¤nÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąÄąÄ„ vÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąÄąÄ„sledok plÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡nu migrÄ‚â€žĂ˘â‚¬ĹˇÄ‚â€ąĂ˘â‚¬Ë‡cie')
         [[ "$actual_titles" = "$expected_titles" ]]
         printf '%s\n' "$actual_titles"
     elif [[ $2 = calendar || $2 = calendar-browser ]]; then

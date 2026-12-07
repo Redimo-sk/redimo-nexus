@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+-- Integrator-only template; substitute the allocated migration number and append to the unit.
+INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,unit_id)
+SELECT d.tab,d.col,'T3','while_active',d.purpose,'@UNIT_ID@'
+FROM (SELECT 'bridge_work_session' AS tab,'' AS col,'local authenticated session assignment' AS purpose
+      UNION ALL SELECT 'bridge_work_session','login_name','local worker identity'
+      UNION ALL SELECT 'bridge_owner_input','','personal request origin and original recipient connection'
+      UNION ALL SELECT 'bridge_live_peer','','volatile authenticated session channel'
+      UNION ALL SELECT 'bridge_manual_delivery','','manually addressed owner communication and receipts'
+      UNION ALL SELECT 'bridge_manual_delivery','source_sha','digest of owner content'
+      UNION ALL SELECT 'bridge_manual_delivery','export_text','independently reviewed export text'
+      UNION ALL SELECT 'bridge_manual_delivery','answer','scoped reply content') d
+WHERE NOT EXISTS (SELECT 1 FROM data_class a WHERE a.table_name=d.tab AND a.column_name=d.col);

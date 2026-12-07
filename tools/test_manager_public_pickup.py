@@ -21,14 +21,14 @@ def synthetic_subject():
                 loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max",
                 email="synteticky-agent-1@example.org")
 
-SAMPLE_REPLY = "<demo>Ä˝ubovoÄľnĂ˝ skĂşĹˇobnĂ˝ vĂ˝sledok.</demo>"
+SAMPLE_REPLY = "<demo>Ă„ËťubovoĂ„ÄľnÄ‚Ëť skÄ‚ĹźÄąË‡obnÄ‚Ëť vÄ‚Ëťsledok.</demo>"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"foundation"))
 
 
 @contextmanager
-def owner_web(root, db, env):
+def owner_web(root, db, env, *, fixture_entry=None):
     assert Path("/proc/self/ns/net").stat().st_ino != Path("/proc/1/ns/net").stat().st_ino
     subprocess.run(["ip","link","set","lo","up"],check=True)
     with sockets.socket() as reserve:
@@ -41,6 +41,8 @@ def owner_web(root, db, env):
     path=directory/"owner.sock"
     def start():
         entry=[str(ROOT/"foundation/nexus.py")]
+        if fixture_entry is not None:
+            entry = [str(fixture_entry), "--fixture-web", *entry]
         if os.environ.get("NEXUS_QA_P4_SYNTHETIC_OTHERS")=="1":
             entry=[str(ROOT/"tools/test_owner_chat_assignment.py"),"--synthetic-provider-status",*entry]
         return subprocess.Popen([sys.executable,"-B",*entry,"--no-browser",
