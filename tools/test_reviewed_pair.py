@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Isolated current-schema integration; the synthetic reporter and console have distinct DB identities."""
 from pathlib import Path
+import os
+import pwd
+import tempfile
 import runpy
 import subprocess
 import sys
@@ -15,7 +18,7 @@ from maria_owner import OwnerStore
 from manager_message import handle
 from onboarding import Onboarding
 from owner_setup import SetupConflict
-from risk_consent import terms
+from risk_consent import terms, unix_actor
 
 SAFE = "Reviewed question about a public example."
 PRIVATE = "Fixture-only original not approved for export."
@@ -32,14 +35,15 @@ def seed(socket):
     assert sql("SELECT state FROM schema_migration WHERE unit_id='0059'") == "applied"
     assert sql("SELECT enabled FROM reviewed_codex_pair_setting WHERE singleton=1") == "0"
     _, digest = terms(ROOT / "foundation/START.md")
+    actor = unix_actor(pwd.getpwnam("nobody").pw_uid)
     sql(f"""SET @o=(SELECT id FROM person WHERE person_key='foundation-owner');
-        INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'fixture');
+        INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'{actor}');
         INSERT INTO risk_owner_terms VALUES ('{digest}','fixture');
         INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
         SELECT instance_id,owner_id,'{digest}',1 FROM risk_owner_install;
         INSERT INTO project(project_key,display_name,status,source,owner_person_id,created_by)
         VALUES('ordinary','Ordinary','active','fixture',@o,'fixture')""")
-    owner("""CALL owner_change_setup_roster(UUID(),0,'managers','2','["codex","grok"]');
+    owner("""CALL owner_change_setup_roster(UUID(),0,'managers','3','["codex","claude","grok"]');
           CALL owner_change_setup_roster(UUID(),1,'nodes','1',NULL);
           CALL owner_change_setup_roster(UUID(),2,'path','new',NULL);
           CALL readiness_bind_selected_managers()""")
@@ -48,8 +52,8 @@ def seed(socket):
     owner(f"""CALL readiness_personal_transition('codex','subscription','chatgpt_device','{cid}');
         CALL readiness_local_report('codex','subscription','chatgpt_device','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL);
         START TRANSACTION;CALL owner_manager_thread('codex','subscription','chatgpt_device','{cid}',NULL,NULL);COMMIT""")
-    def message():
-        return int(owner(f"""CALL owner_post_addressed({tid},UUID(),'{PRIVATE}','[]','["codex","grok"]','["codex","grok"]')"""))
+    def message(text=PRIVATE):
+        return int(owner(f"""CALL owner_post_addressed({tid},UUID(),'{text}','[]','["codex","claude","grok"]','["codex","claude","grok"]')"""))
     unbound = message()
     pid = int(sql("SELECT id FROM project WHERE project_key='ordinary'"))
     sql(f"""INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
@@ -62,9 +66,9 @@ def seed(socket):
         INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
         VALUES({tid},{pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
         CALL team_pilot_set('codex',1)""")
-    mid, no_review, lost = message(), message(), message()
-    for reviewed_id, safe in ((mid, SAFE), (lost, "synthetic server failure")):
-        sql(f"CALL manager_review_pair_export({reviewed_id},'{cid}',{pid},'policy-1',SHA2('{PRIVATE}',256),'{safe}',UTC_TIMESTAMP()+INTERVAL 10 MINUTE)", "bin")
+    mid, no_review, lost = message(), message(), message("Second synthetic original.")
+    for reviewed_id, original, safe in ((mid, PRIVATE, SAFE), (lost, "Second synthetic original.", "synthetic server failure")):
+        sql(f"CALL manager_review_pair_export({reviewed_id},'{cid}',{pid},'policy-1',SHA2('{original}',256),'{safe}',UTC_TIMESTAMP()+INTERVAL 10 MINUTE)", "bin")
     cmd=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"client",socket,str(tid),cid,str(mid),str(unbound),str(no_review),str(lost)]
     subprocess.run(cmd+["off"],check=True)
     sql("UPDATE reviewed_codex_pair_setting SET enabled=1 WHERE singleton=1")
@@ -74,11 +78,34 @@ def seed(socket):
     subprocess.run(cmd+["receipt"],check=True)
     assert sql(f"SELECT COUNT(*),COUNT(task_assignment_id) FROM manager_pair_effect WHERE message_id={mid}").split()==["1","0"]
     assert sql(f"SELECT COUNT(*),COUNT(reply) FROM manager_pair_effect WHERE message_id={lost}").split()==["1","0"]
+    # Reconnect an entirely different generation. The original evidence is still bound
+    # to its own recipient/message even when the current account cannot send.
+    owner(f"CALL readiness_personal_transition('codex','subscription','chatgpt_device','{uuid.uuid4()}')")
+    from test_manager_public_pickup import owner_web
+    with tempfile.TemporaryDirectory() as tmp:
+        directory=Path(tmp)
+        directory.chmod(0o711)
+        env=dict(os.environ)
+        with owner_web(directory,socket,env):
+            subprocess.run(cmd+["http_history"],env=env,check=True)
+    assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id IN ({mid},{lost},{no_review})")=="2"
     print("PASS one durable effect per message, no migration assignment; both receipts survive switches off")
 
 
 def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
     tid,mid=int(tid),int(mid)
+    if phase=="http_history":
+        from test_manager_public_pickup import personal_http
+        for _ in range(2):
+            call=personal_http()
+            for message, expected in ((int(lost),dict(state="uncertain",connection_id=cid)),
+                                      (mid,dict(state="answered",connection_id=cid,reply="Local plan.")),
+                                      (int(no_review),None)):
+                row=call(dict(action="team_targets",thread=tid,message=message))
+                assert row["delivery_receipts"]==dict(
+                    codex=[expected] if expected else [], grok=[], claude=[]),row
+        print("PASS owner HTTP reload: 2 separately reviewed messages x 3 recipients, changed generation, unreviewed control")
+        return
     service=Onboarding(OwnerStore(socket))
     req=dict(thread=tid,message=mid)
     def targets(message=mid):
@@ -100,7 +127,7 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
         return
     assert targets()==[dict(provider="codex",connection_id=cid,state="review")]
     reviewed=handle(service,read)
-    assert reviewed["preview"]==SAFE and reviewed["recipients"]=="codex,grok" and "assignment_id" not in reviewed
+    assert reviewed["preview"]==SAFE and set(reviewed["recipients"].split(","))=={"codex","claude","grok"} and "assignment_id" not in reviewed
     send=dict(read,action="send",connection_id=cid,confirm=True,accept_charges=False,digest=reviewed["digest"])
     service.dispatch.sessions["codex"]=Session("subscription","chatgpt_device",cid,True,True)
     def observe(provider,mode,*,seat_id,connection_generation):
