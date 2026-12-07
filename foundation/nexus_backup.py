@@ -12,6 +12,7 @@
   prune    keeps 13 daily, 5 weekly, 13 monthly and 10 yearly copies (adjustable), only after a verified copy
   daily    backup, verify, prune (the timer)
   list     the copies and their verification
+  tools    checks that every program in TOOLS is installed (nexus_upgrade.py asks this before it changes anything)
 
 Copies live in ROOT/<UTC time> (root only, 0700). The tool holds the runner's lock while it copies, so no unit
 changes the schema meanwhile. It runs as root next to nexus_migrate.py, from an installed release or from the
@@ -58,12 +59,31 @@ def sha_file(path):
     return h.hexdigest()
 
 
-def tool(*names):
-    for name in names:
+# Every program the steps above run, by role: the only list. `tools` checks it, tool() takes from it, and
+# nexus_upgrade.py runs `tools` of the new release before it stops a service. Each entry: accepted names.
+TOOLS = {
+    "mariadb-backup": ("mariadb-backup", "mariabackup"),  # backup: copy and prepare (Ubuntu package mariadb-backup)
+    "mariadbd": ("mariadbd",),                            # verify: the temporary private server
+    "mariadb": ("mariadb",),                              # every step: the client nexus_migrate.Database runs
+}
+
+
+def tool(role):
+    for name in TOOLS[role]:
         found = shutil.which(name)
         if found:
             return found
-    raise Refused("missing tool: " + names[0])
+    raise Refused("missing tool: " + role)
+
+
+def tools():
+    """Paths of all TOOLS; refuses naming every missing one, so nothing starts that would fail half-way."""
+    found = {role: next((p for p in map(shutil.which, names) if p), None) for role, names in TOOLS.items()}
+    missing = sorted(role for role, path in found.items() if path is None)
+    if missing:
+        raise Refused("missing tool: " + ", ".join(missing) + " (install the Ubuntu packages mariadb-backup, "
+                      "mariadb-server and mariadb-client in the server's version)")
+    return {"result": "ok", "tools": found}
 
 
 def counts(db):
@@ -127,6 +147,7 @@ def find(root, backup_id):
 # ---------------------------------------------------------------- backup
 
 def backup(socket, root, release=None):
+    tools()  # before any directory or lock: a missing program refuses here, not half-way through the copy
     root = Path(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(root, 0o700)
@@ -146,7 +167,7 @@ def backup(socket, root, release=None):
         state = nexus_migrate.schema_state(db) if db.schema_exists() else {"state": "no_schema", "reasons": []}
         before_fp = nexus_migrate.fingerprint(db)
         before = counts(db)
-        mb = tool("mariadb-backup", "mariabackup")
+        mb = tool("mariadb-backup")
         log = partial / "backup.log"
         with open(log, "wb") as out:
             done = subprocess.run([mb, "--no-defaults", "--backup", "--target-dir=" + str(partial / "data"),
@@ -383,7 +404,7 @@ def prune(root, keep, apply=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("backup", "verify", "restore", "check", "prune", "daily", "list"))
+    parser.add_argument("command", choices=("backup", "verify", "restore", "check", "prune", "daily", "list", "tools"))
     parser.add_argument("--id")
     parser.add_argument("--root", default=ROOT)
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock")
@@ -399,7 +420,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     keep = {p: getattr(args, "keep_" + p) for p in KEEP}
     try:
-        if os.geteuid() != 0:
+        if args.command != "tools" and os.geteuid() != 0:  # tools only looks programs up; it changes nothing
             raise Refused("run as root")
         if args.command == "backup":
             out = backup(args.socket, args.root, args.release)
@@ -411,6 +432,8 @@ def main(argv=None):
             out = check(args.root, args.id, args.socket)
         elif args.command == "prune":
             out = prune(args.root, keep, args.apply)
+        elif args.command == "tools":
+            out = tools()
         elif args.command == "list":
             out = {"copies": [{"id": c.name, "verified": verified(c)} for c in copies(args.root)]}
         else:
