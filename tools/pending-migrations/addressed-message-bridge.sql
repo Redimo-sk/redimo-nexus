@@ -11,11 +11,15 @@ CREATE TABLE IF NOT EXISTS bridge_work_session (
  generation BIGINT UNSIGNED NOT NULL,
  project_id BIGINT UNSIGNED NOT NULL REFERENCES project(id),
  thread_id INT UNSIGNED NOT NULL REFERENCES owner_thread(id),
+ -- NULL only for an ordinary project thread. The installer binding uses a separate generation.
+ canonical_generation BIGINT UNSIGNED NULL,
+ canonical_scope_epoch CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
  valid_until DATETIME(6) NOT NULL,
  ended_at DATETIME(6) NULL,
  active_marker TINYINT AS (IF(ended_at IS NULL,1,NULL)) PERSISTENT,
  last_position BIGINT UNSIGNED NOT NULL DEFAULT 0,
- UNIQUE(connection_id,active_marker)
+ UNIQUE(connection_id,active_marker),
+ CHECK ((canonical_generation IS NULL) = (canonical_scope_epoch IS NULL))
 ) ENGINE=InnoDB;
 
 -- Only an authenticated local registrar populates this volatile channel map. A server
@@ -51,6 +55,8 @@ CREATE OR REPLACE TRIGGER bridge_session_identity BEFORE UPDATE ON bridge_work_s
 BEGIN
  IF NOT ((OLD.session_id,OLD.login_name,OLD.agent_id,OLD.connection_id,OLD.generation,OLD.project_id,OLD.thread_id,OLD.valid_until)
      = (NEW.session_id,NEW.login_name,NEW.agent_id,NEW.connection_id,NEW.generation,NEW.project_id,NEW.thread_id,NEW.valid_until))
+    OR NOT (OLD.canonical_generation <=> NEW.canonical_generation)
+    OR NOT (OLD.canonical_scope_epoch <=> NEW.canonical_scope_epoch)
     OR (OLD.ended_at IS NOT NULL AND NOT (NEW.ended_at<=>OLD.ended_at))
  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='bridge_session_immutable'; END IF;
 END//
@@ -79,7 +85,11 @@ CREATE OR REPLACE PROCEDURE bridge_require_session(IN sid UUID, IN cid CHAR(36) 
 SQL SECURITY DEFINER
 BEGIN
  DECLARE found_session UUID;
- SELECT g.session_id INTO found_session
+ DECLARE expected_generation,locked_generation,expected_owner,expected_project BIGINT UNSIGNED;
+ DECLARE expected_thread INT UNSIGNED;
+ DECLARE expected_epoch CHAR(36) CHARACTER SET ascii COLLATE ascii_bin;
+ SELECT g.session_id,g.canonical_generation,g.canonical_scope_epoch,th.owner_id,pr.id,th.id
+ INTO found_session,expected_generation,expected_epoch,expected_owner,expected_project,expected_thread
  FROM bridge_work_session g
  JOIN bridge_live_peer peer ON peer.session_id=g.session_id
    AND peer.peer_connection_id=CONNECTION_ID()
@@ -91,7 +101,9 @@ BEGIN
  JOIN seat s ON s.id=c.seat_id AND s.is_active AND s.status='active'
  JOIN project pr ON pr.id=g.project_id AND pr.is_active AND pr.status='active'
  JOIN project_member pm ON pm.project_id=pr.id AND pm.agent_id=g.agent_id AND pm.is_active AND pm.member_role<>'observer'
- JOIN owner_thread th ON th.id=g.thread_id AND th.project_id=pr.id AND th.owner_id=pr.owner_person_id
+ JOIN owner_thread th ON th.id=g.thread_id AND th.owner_id=pr.owner_person_id
+   AND ((th.project_id=pr.id AND g.canonical_generation IS NULL)
+        OR (th.project_id IS NULL AND g.canonical_generation IS NOT NULL))
  JOIN task_agent_scope ts ON ts.thread_id=th.id AND ts.agent_id=g.agent_id
  WHERE g.session_id=sid AND g.connection_id=BINARY cid AND g.login_name=BINARY mcp_socket_login()
  AND g.ended_at IS NULL AND g.valid_until>task_now()
@@ -103,6 +115,16 @@ BEGIN
  AND (pm.source<>'owner-manager-assignment' OR BINARY pm.source_ref=BINARY cid)
  LIMIT 1 FOR UPDATE;
  IF found_session IS NULL THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='bridge_unavailable'; END IF;
+ IF expected_generation IS NOT NULL THEN
+   -- Serialize the receipt with the 0061 rotation. The materialized view alone cannot lock the generation.
+   SELECT generation INTO locked_generation FROM owner_canonical_project_thread_generation
+   WHERE generation=expected_generation AND owner_id=expected_owner AND closed_at IS NULL FOR UPDATE;
+   IF locked_generation IS NULL OR NOT EXISTS(
+      SELECT 1 FROM owner_canonical_project_thread live WHERE live.owner_id=expected_owner
+        AND live.project_id=expected_project AND live.thread_id=expected_thread
+        AND live.generation=expected_generation AND live.scope_epoch=BINARY expected_epoch)
+   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='bridge_unavailable'; END IF;
+ END IF;
 END//
 
 CREATE OR REPLACE PROCEDURE bridge_require_message(IN sid UUID, IN mid BIGINT UNSIGNED,
