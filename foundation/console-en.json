@@ -201,6 +201,8 @@
   "Prepisujem…": "Transcribing…",
   "Nepodarilo sa rozpoznať reč.": "No speech recognized.",
   "Prepis sa nepodaril. Skús to znova.": "Transcription failed. Try again.",
+  "Správy sa nefiltrujú ani neanonymizujú.": "Messages are neither filtered nor anonymised.",
+  "Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.": "They go to the provider of the connected account, also outside the EU; with an account without a data processing agreement, the provider processes them under its own terms. Write data about other people only when it is necessary. Client data and messages from the contact form do not belong here, passwords and keys never.",
   "Uložené lokálne": "Saved locally",
   "Pripravené na schválenie": "Ready for approval",
   "Schválené, čaká na prevzatie": "Approved, waiting for pickup",

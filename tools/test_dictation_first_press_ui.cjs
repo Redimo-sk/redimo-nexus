@@ -109,11 +109,13 @@ async function run(){
     await page.evaluate(()=>{window.hang=true;});
     await page.waitForTimeout(800);await page.clock.runFor(800);await stop.click();
     await form.getByText(/^Prepisujem…/).waitFor();
-    await page.clock.runFor(21000);
+    // The recording is handed over in real time, so the clock is stepped until the check is asked again.
+    let stepped=0;
+    for(;stepped<30000 && await page.evaluate(()=>counts.hung||0)<2;stepped+=1000){await page.waitForTimeout(50);await page.clock.runFor(1000);}
     assert.ok(await page.evaluate(()=>counts.hung)>=2,'an unanswered check is asked again');
     assert.equal(await send.isDisabled(),true);
     // The model has 90 seconds to get ready, also when its checks stay unanswered.
-    await page.clock.runFor(75000);
+    await page.clock.runFor(96000-stepped);
     await form.getByText('Prepis sa nepodaril. Skús to znova.').waitFor();
     assert.equal(posts.length,asked,'no transcript is asked for after the limit');
     assert.equal(await text.inputValue(),draft,'the draft stays');
