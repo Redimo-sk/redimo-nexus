@@ -1,8 +1,0 @@
-{
- "id": "@UNIT_ID@",
- "file": "addressed-message-bridge.sql",
- "kind": "expand",
- "sha256": "@SHA256_FINAL_SQL@",
- "rerunnable": true,
- "rollback": "Close admission, drain the gateway, verify a current backup and preserve later owner receipts. Use the approved operator recovery procedure; never transfer old grants to a new session."
-}

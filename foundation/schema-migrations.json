@@ -538,6 +538,22 @@
      "reason": "Classification replay preserves every existing classification and retention setting. The only duplicate-key assignment repeats the existing table name."
     }
    ]
+  },
+  {
+   "id": "0064",
+   "file": "addressed-message-bridge.sql",
+   "kind": "expand",
+   "sha256": "477e79341bf4e8acf1c0f25842b9cddf99536040c34b92b27b255b3e60b5e1df",
+   "rerunnable": true,
+   "rollback": "Close admission, drain the gateway, verify a current backup and preserve later owner receipts. Use the approved operator recovery procedure; never transfer old grants to a new session."
+  },
+  {
+   "id": "0065",
+   "file": "owner-coordination-flag.sql",
+   "kind": "expand",
+   "sha256": "bd7d9bc2a29a82ecf240f999914826bae8b04286906644f58a90671e1b1eb211",
+   "rerunnable": true,
+   "rollback": "Earlier applications do not read this view; keep it. The canonical binding and its generations stay untouched."
   }
  ]
 }

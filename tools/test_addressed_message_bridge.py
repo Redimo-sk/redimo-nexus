@@ -102,7 +102,7 @@ def client(route, *, enroll):
     user, sid, cid = route
     command = ["runuser", "-u", user, "--", "env", "NEXUS_LEASE_SESSION=" + sid,
                "PYTHONPATH=" + str(root / "foundation") + ":" + prefix + "/lib/python3/dist-packages",
-               sys.executable, "-B", str(root / "tools/pending-migrations/addressed_message_bridge.py"),
+               sys.executable, "-B", str(root / "foundation/addressed_message_bridge.py"),
                "--socket", socket, "--connection-id", cid]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
         assert select.select([p.stderr],[],[],8)[0], "no handshake on the local launcher's pipe"

@@ -72,7 +72,7 @@ if [[ $2 = historical ]]; then
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = reviewed-pair-upgrade ]]; then
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0060";assert m["units"].pop()["id"]=="0059";m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0059");m["units"]=m["units"][:i];m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
     cp "$D/pkg/schema-migrations.json" "$D/announced.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
@@ -132,7 +132,6 @@ ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
 if [[ $2 = addressed-message-bridge ]]; then
-    db < tools/pending-migrations/addressed-message-bridge.sql
     python3 -B tools/test_addressed_message_bridge.py "$B" "$D/db.sock"
     exit
 fi

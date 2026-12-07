@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Pending allocation after the installer canonical-thread contract. No writer.
+-- Unit 0065: the owner console reads only the thread_id of the bound standalone system thread. No writer.
 USE nexus;
 CREATE OR REPLACE ALGORITHM=TEMPTABLE SQL SECURITY DEFINER VIEW owner_console_coordination_threads AS
  SELECT t.id AS thread_id

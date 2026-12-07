@@ -210,3 +210,14 @@ CREATE OR REPLACE PROCEDURE bridge_reply(IN mid BIGINT UNSIGNED, IN cid CHAR(36)
  IN reply_text TEXT CHARACTER SET utf8mb4)
 SQL SECURITY DEFINER CALL bridge_record_response(sid,cid,mid,TRUE,reply_text)//
 DELIMITER ;
+
+-- Unit 0064: data classification of the bridge tables.
+INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,unit_id)
+SELECT d.tab,d.col,'T3','while_active',d.purpose,'0064'
+FROM (SELECT 'bridge_work_session' AS tab,'' AS col,'local authenticated session assignment' AS purpose
+      UNION ALL SELECT 'bridge_work_session','login_name','local worker identity'
+      UNION ALL SELECT 'bridge_live_peer','','volatile authenticated session channel'
+      UNION ALL SELECT 'bridge_manual_delivery','','manually addressed owner communication and receipts'
+      UNION ALL SELECT 'bridge_manual_delivery','source_sha','digest of owner content'
+      UNION ALL SELECT 'bridge_manual_delivery','answer','scoped reply content') d
+WHERE NOT EXISTS (SELECT 1 FROM data_class a WHERE a.table_name=d.tab AND a.column_name=d.col);
