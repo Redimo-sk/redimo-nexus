@@ -67,9 +67,18 @@ class Windows:
         if not isinstance(data, dict):
             raise Failure("invalid_request")
         op = data.get("op")
+        codex_command=None
+        if op=="codex-window":
+            keys={"op","id","generation","profile","command"}
+            if (set(data)!=keys or data["command"] not in ("login","logout")
+                    or any(not isinstance(data[k],str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",data[k]) for k in ("generation","profile"))):
+                raise Failure("invalid_request")
+            codex_command=["/usr/bin/bash","/opt/redimo-nexus/current/codex-personal.sh",data["command"],data["generation"],data["profile"]]
+            data={"op":"create","purpose":"codex_account","id":data["id"]}
+            op="create"
         if op == "enumerate" and set(data) == {"op"}:
             pass
-        elif op == "create" and set(data) == {"op", "id", "purpose"} and data["purpose"] in ("shell", "claude_manager"):
+        elif op == "create" and set(data) == {"op", "id", "purpose"} and (data["purpose"] in ("shell", "claude_manager") or codex_command is not None):
             pass
         elif (op == "close" or (attach and op == "attach-existing")) and set(data) == {"op", "id"}:
             pass
@@ -93,7 +102,7 @@ class Windows:
                     if not stat.S_ISREG(st.st_mode) or st.st_uid!=self.uid or st.st_mode & 0o077:
                         raise Failure("invalid_registration")
                     record=entry.read(128).split()
-                if len(record)!=2 or not re.fullmatch(r"\$[0-9]{1,20}",record[0]) or record[1] not in ("shell","claude_manager"):
+                if len(record)!=2 or not re.fullmatch(r"\$[0-9]{1,20}",record[0]) or record[1] not in ("shell","claude_manager","codex_account"):
                     raise Failure("incomplete_registration")
                 return record
 
@@ -118,7 +127,7 @@ class Windows:
                 if len(live)>=6:
                     raise Failure("window_capacity")
                 purpose=data["purpose"]
-                command = []
+                command = codex_command or []
                 if purpose=="claude_manager":
                     try:
                         command = claude_command()
@@ -208,7 +217,19 @@ def handle(peer):
             if len(raw)>512 or not raw.endswith(b"\n"):
                 raise Failure("invalid_request")
             data=json.loads(raw,object_pairs_hook=unique_fields)
-            reply=Windows().operation(data)
+            if isinstance(data,dict) and data.get("op")=="codex-profile-status":
+                if set(data)!={"op","generation","profile"}:
+                    raise Failure("invalid_request")
+                # Only packaged code; the personal service has a read-only filesystem.
+                sys.path.insert(0,"/opt/redimo-nexus/current")
+                try:
+                    from codex_personal import run
+                    state=run("status",data["generation"],data["profile"])
+                finally:
+                    sys.path.pop(0)
+                reply={"ok":True,"state":state}
+            else:
+                reply=Windows().operation(data)
         except Failure as err:
             reply={"ok":False,"error":str(err)}
         except (ValueError,TypeError):
