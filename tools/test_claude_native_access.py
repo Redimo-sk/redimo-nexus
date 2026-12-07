@@ -34,7 +34,6 @@ class ClaudeAccess(unittest.TestCase):
                 self.assertTrue(row["app_installed"])
                 self.assertTrue(methods["claude_personal"]["app_installed"])
                 self.assertFalse(methods["anthropic_api"]["app_installed"])
-                self.assertFalse(methods["anthropic_api"]["prepare_allowed"])
                 self.assertEqual(row["modes"], [])
                 self.assertEqual(provider_prepare.APPS["claude"][-1], "installed")
                 with patch.object(claude, "_session", ("synthetic", self.model)):

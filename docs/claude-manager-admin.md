@@ -7,7 +7,8 @@ does on the node to give one Claude manager a Unix seat, a project role and a wo
 administrator part is limited to one Unix account, one selected Claude connection and the threads
 of one project. Nobody collects another person's account, password, token or key: the person signs
 in only in the official Claude Code application under their own Unix account, with their Claude
-subscription. Claude is never connected through an API key.
+subscription. This terminal seat never uses an API key; the separate Claude API route
+(anthropic_api) takes a key that is stored only in the Nexus vault.
 
 ## In the console (owner, no database access)
 

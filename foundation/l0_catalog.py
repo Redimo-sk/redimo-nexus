@@ -45,8 +45,9 @@ def access_catalogue():
 
 
 def retired_api(provider, mode, method=None):
-    removed = {"codex": "openai_api", "claude": "anthropic_api"}
-    return provider in removed and (mode == "api" or method == removed[provider])
+    """No API route is retired. Claude (anthropic_api) and Codex (openai_api) take an API key like
+    every other provider; the key lives only in the Nexus vault (K9). Kept for existing callers."""
+    return False
 
 
 def selected_local_connections(cur):
@@ -61,9 +62,10 @@ def application(name, method=None):
     if detail and detail[0] == name and name in API_APPS:
         return detail[3], API_APPS[name].available(), ["api"]
     if name == "codex":
-        return "OpenAI Codex", codex_adapter.available(), ["subscription"]
+        return "OpenAI Codex", codex_adapter.available(), ["subscription", "api"]
     if name == "claude":
-        return "Claude Code", claude_native.installed(), []
+        # The automated API route also needs no managed Claude Code policy (claude_native.available()).
+        return "Claude Code", claude_native.installed(), (["api"] if claude_native.available() else [])
     if name == "kimi":
         return "Kimi Code CLI", kimi_native.available(), ["subscription", "api"]
     if name == "groq":
@@ -90,18 +92,12 @@ def catalogue(cur, key=None):
         cur.execute(query + " WHERE provider_key=%s", (key,))
     slots = []
     records = cur.fetchall()
-    connections = selected_local_connections(cur) if any(r["provider_key"] in ("claude", "codex") for r in records) else {}
     for record in records:
         row = dict(record)
         name, installed, modes = application(row["provider_key"])
         modes = [mode for mode in modes if mode != "subscription" or row["subscription_mode"]]
         provider = row["provider_key"]
         access = dict(access_catalogue().get(provider, {}))
-        if provider in ("codex", "claude"):
-            row["console_url"] = None
-        old = connections.get(provider)
-        if old and retired_api(provider, old["access_mode"], old["access_method"]):
-            row["retired_connection"] = {k: old[k] for k in ("access_mode","access_method","connection_id")}
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)
@@ -118,6 +114,8 @@ def catalogue(cur, key=None):
                 target = detail[2]
                 if prepared:
                     modes = list(dict.fromkeys([*modes, *supported]))
+            elif provider == "claude" and method["id"] == "anthropic_api":
+                title, prepared, target = name, claude_native.available(), provider
             else:
                 title, prepared, target = name, installed, provider
             method.update(application=title, app_installed=prepared,
