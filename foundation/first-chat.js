@@ -328,6 +328,26 @@ function renderFirstChat(item, heading, detail) {
   sync();
 }
 
+// Serialize opening and revoking the browser grant across remounts within this tab.
+let terminalOperation=Promise.resolve();
+function queueTerminal(operation){
+  const next=terminalOperation.then(operation);
+  terminalOperation=next.catch(()=>{});
+  return next;
+}
+let ownerTerminal=null;
+function authorizedTerminal(){
+  if(!token || db?.mode!=='owner-mariadb')return;
+  if(ownerTerminal?.matches(token)){ownerTerminal.sync();ownerTerminal.prepare();return;}
+  endOwnerTerminal();
+  ownerTerminal=createOwnerTerminal(token);
+  ownerTerminal.sync();
+  ownerTerminal.prepare();
+}
+function endOwnerTerminal(){
+  ownerTerminal?.dispose();
+  ownerTerminal=null;
+}
 // "Ako spravovať ekosystém": the topics load when its right-strip panel first opens (again after a failure).
 function renderStartGuide(parent){
   const topics=add(parent,'div');
@@ -353,26 +373,10 @@ function renderStartGuide(parent){
 }
 // The latest handbook text from /state ({text,revision}); the right strip's Príručka panel shows it.
 let guideBook=null;
-
-// Serialize opening and revoking the browser grant across remounts within this tab.
-let terminalOperation=Promise.resolve();
-function queueTerminal(operation){
-  const next=terminalOperation.then(operation);
-  terminalOperation=next.catch(()=>{});
-  return next;
-}
-let ownerTerminal=null;
-function authorizedTerminal(){
-  if(!token || db?.mode!=='owner-mariadb')return;
-  if(ownerTerminal?.matches(token)){ownerTerminal.sync();ownerTerminal.prepare();return;}
-  endOwnerTerminal();
-  ownerTerminal=createOwnerTerminal(token);
-  ownerTerminal.sync();
-  ownerTerminal.prepare();
-}
-function endOwnerTerminal(){
-  ownerTerminal?.dispose();
-  ownerTerminal=null;
+// The right strip lives in the terminal section, which is loaded on its own in the drawer tests: it uses the
+// console's section heading (app.js) where that is loaded and a plain heading otherwise.
+function stripHeading(parent,tag,text){
+  return typeof addStudioHeading==='function'?addStudioHeading(parent,tag,text):add(parent,tag,text);
 }
 // The round lens button (44 px). The terminal toolbar uses it for its icons.
 // The glyph is text or a catalogue icon (NexusMenu.icon).
@@ -420,7 +424,7 @@ function createOwnerTerminal(session){
   const repo=side('nx-repo','Repozitár','Repozitár (Git)',window.NexusMenu?.icon('branch') || '⑂','Skryť repozitár');
   const repoTrigger=repo.trigger,repoPanel=repo.panel;
   // Only what /state really sends: commit and release appear when present, otherwise nothing stands in for them.
-  addStudioHeading(repoPanel,'h2','Zdroj tejto verzie');
+  stripHeading(repoPanel,'h2','Zdroj tejto verzie');
   const facts=add(repoPanel,'dl');facts.hidden=true;
   const sourceLink=add(add(repoPanel,'p'),'a','Otvoriť zdroj tejto verzie');sourceLink.href='/source';
   add(repoPanel,'p','Repozitár na zariadení a GitHub sa pripravujú.');
@@ -437,7 +441,7 @@ function createOwnerTerminal(session){
   }
   const book=side('nx-book','Príručka prvého manažéra L0+','Príručka prvého manažéra L0+',window.NexusMenu?.icon('book') || '▤');
   book.when=()=>!!guideBook;
-  const bookTitle=addStudioHeading(book.panel,'h2','');bookTitle.tabIndex=-1;
+  const bookTitle=stripHeading(book.panel,'h2','');bookTitle.tabIndex=-1;
   const bookBody=add(book.panel,'div');
   bookTitle.dataset.userContent=bookBody.dataset.userContent='';
   book.focus=bookTitle;
@@ -457,7 +461,7 @@ function createOwnerTerminal(session){
   }
   const compass=document.createElement('span');compass.className='nx-compass';
   const guide=side('nx-guide','Ako spravovať ekosystém','Ako spravovať ekosystém',compass);
-  const guideTitle=addStudioHeading(guide.panel,'h2','Ako spravovať ekosystém');guideTitle.tabIndex=-1;
+  const guideTitle=stripHeading(guide.panel,'h2','Ako spravovať ekosystém');guideTitle.tabIndex=-1;
   guide.load=renderStartGuide(guide.panel);
   guide.focus=guideTitle;
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
