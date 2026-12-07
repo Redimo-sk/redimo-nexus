@@ -12,7 +12,7 @@ v jednej transakcii. Kod adresy, autorizacne kody aj tokeny su v stave len ako s
 ostava odvolana. Kazde volanie nastroja overi aktualny stav a generaciu pripojenia a nesie ich do mosta, ktory ich
 porovna s odvolaniami. Pocuva len 127.0.0.1 (verejny tunel/proxy -> localhost). Povod kodu a zoznam zmien: POVOD.md.
 """
-import asyncio, base64, contextvars, ipaddress, json, os, re, secrets, socket, struct, sys, time, uuid
+import asyncio, base64, contextvars, ipaddress, json, logging, os, re, secrets, socket, struct, sys, time, uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlparse
@@ -783,6 +783,12 @@ OAUTH = BranaOAuth()
 
 
 # ---------- MCP server ----------
+# v6 R3: kniznice HTTP nezapisuju URL poziadaviek. httpx na urovni INFO zapisuje celu adresu poziadavky na most
+# (projekt, vlakno, kurzor, id identity v ceste); FastMCP nastavuje korenovy log na INFO, takze by to islo do journald.
+# Pristupovy log Uvicornu je vypnuty v hlavna(); cesta pod /p/ nesie kod adresy.
+for _kniznica in ("httpx", "httpcore", "uvicorn.access"):
+    logging.getLogger(_kniznica).setLevel(logging.WARNING)
+
 mcp = BranaMCP("nexus-brana-boti", auth_server_provider=OAUTH,
     auth=AuthSettings(issuer_url=VEREJNA, resource_server_url=ZDROJ, validate_token_resource=True, required_scopes=["mcp"],
                       client_registration_options=ClientRegistrationOptions(enabled=True, valid_scopes=["mcp"], default_scopes=["mcp"]),

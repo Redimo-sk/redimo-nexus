@@ -72,7 +72,21 @@ Vyberte jednu možnosť:
 Výslednú adresu zapíšte do `NEXUS_BRANA_URL` (bez cesty a bez lomky na konci) a reštartujte bránu.
 Ak vaša proxy alebo tunel posiela adresu klienta v hlavičke, zapíšte názov tej hlavičky do `NEXUS_BRANA_ADRESA_HLAVICKA`.
 Brána potom počíta limity pre každého klienta zvlášť. Podrobnosti sú v `brana.env.priklad`.
-Proxy nemá zapisovať cesty požiadaviek do záznamov dlhšie, než treba: adresa pripojenia je súčasťou cesty.
+**Záznamy proxy, tunela a trasovania (povinné, v6 R3).** Adresa pripojenia je súčasťou cesty (`/p/<kód>/…`),
+hlavička `Authorization` nesie token a query pri prihlásení nesie kódy OAuth. Nič z toho nesmie ísť do záznamov:
+
+- **Caddy:** v bloku brány nedávajte direktívu `log` (bez nej Caddy prístupy nezapisuje).
+- **nginx:** v `location` brány `access_log off;` a pre server brány `error_log … crit;` (chybový záznam nginx obsahuje
+  riadok požiadavky s cestou).
+- **Tunel (napríklad cloudflared) a Tailscale Funnel:** úroveň záznamov najviac `warn`, bez záznamu požiadaviek.
+- **Trasovanie a monitoring (OpenTelemetry, APM, WAF):** na bráne a jej proxy ich nezapínajte. Ak sú nutné, len
+  s nahradením cesty za `/p/<skryté>/…` a bez hlavičiek a query.
+- **Brána sama:** prístupový záznam Uvicornu je vypnutý a knižnice HTTP (`httpx`, `httpcore`) zapisujú až od úrovne
+  `warning`, teda bez adries požiadaviek (dokladá skúška R3 v `testy/skuska_v6.py`).
+
+Skúška po nastavení: zvonka zavolajte `curl -s -o /dev/null "$NEXUS_BRANA_URL/p/ZNACKA-SKUSKY-R3-0000000000000000000000000/mcp?x=ZNACKA-SKUSKY-R3"`
+a potom prehľadajte záznamy proxy, tunela, trasovania aj brány (`journalctl -u nexus-brana-botov --since -5min`)
+na reťazec `ZNACKA-SKUSKY-R3`. Výsledok musí byť prázdny; inak nastavenie opravte skôr, než pripojíte prvého bota.
 Keď sa verejná adresa zmení, botov treba pripojiť znova.
 
 Overenie zvonka, z iného počítača:

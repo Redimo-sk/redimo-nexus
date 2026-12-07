@@ -568,6 +568,51 @@ def r13(tmp):
         and bool(aud) and aud[0].get("nastroj") == "hub_send" and aud[0].get("ok") is True and "odlozene_s" in aud[0], [r, doplnene, aud[:1]])
 
 
+def r3(tmp):
+    """Ziadny zaznam logu (vsetky loggery na urovniach, ktore brana naozaj vypisuje) neobsahuje tajny retazec z cesty
+    k mostu (vlakno), z cesty brany (kod adresy), z hlavicky Authorization ani z query."""
+    import logging
+    import httpx
+    import brana_boti as B
+    tajne = "tajne_" + "R" * 40
+    zachytene = []
+
+    class Zachyt(logging.Handler):
+        def emit(self, rec):
+            try:
+                zachytene.append("%s %s %s" % (rec.name, rec.getMessage(), rec.exc_text or ""))
+            except Exception:
+                zachytene.append("%s %s %s" % (rec.name, rec.msg, rec.args))
+    h = Zachyt(level=logging.DEBUG)
+    koren = logging.getLogger()
+    koren.addHandler(h)
+
+    def odpovedaj(cesta, c):
+        telo = b'{"messages": [], "olderCursor": null}'
+        c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(telo) + telo)
+    s = _maly_server(odpovedaj)
+    stare = (B.HUB_URL, B.token_mosta)
+    B.HUB_URL, B.token_mosta = "http://127.0.0.1:%d" % s.getsockname()[1], (lambda: "t" * 40)
+
+    async def brana():
+        app = B.Straz(B.mcp.streamable_http_app())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 5000)), base_url="https://brana.skuska.test") as c:
+            await c.get("/p/%s/mcp" % ("T" * 43), headers={"authorization": "Bearer " + tajne})
+            await c.post("/p/%s/token" % ("T" * 43), data={"code": tajne, "grant_type": "authorization_code"})
+            await c.get("/p/%s/authorize?code=%s&state=%s" % ("T" * 43, tajne, tajne))
+            await c.get("/%s?x=%s" % (tajne, tajne), headers={"cookie": "s=" + tajne})
+    try:
+        most = _vysledok(lambda: B._poziadavka_mosta("GET", "/api/messages?thread=%s&project=p1&limit=5" % tajne, {}))
+        vstup = _vysledok(brana)
+    finally:
+        B.HUB_URL, B.token_mosta = stare
+        koren.removeHandler(h)
+        s.close()
+    uniky = [z[:160] for z in zachytene if tajne in z or "T" * 43 in z]
+    bod("R3", "[R3] cesta k mostu, kod adresy v ceste brany, Authorization, query aj cookie: v zaznamoch logu ani raz",
+        most == "prijate" and vstup == "prijate" and not uniky, [most, vstup, len(zachytene), uniky[:3]])
+
+
 def n5(tmp):
     """Dve nezavisle instancie uloziska (ako dva procesy mosta) zapisu sucasne s tym istym klucom idempotencie: obe
     vratia to iste id, prave jedna ako opakovanie, ziadna chyba (BEGIN IMMEDIATE pred citanim idempotencie)."""
@@ -617,7 +662,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="nexus-v6-")
     # nastavenie brany pred prvym importom brana_boti (moduly citaju prostredie pri importe)
     os.environ.update(NEXUS_BRANA_MAX_KLUCOV="100", NEXUS_BRANA_SUBEZNE_PRIPOJENIE="2", NEXUS_BRANA_SUBEZNE="50")
-    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5, n6, n7, r12, r13):
+    for f in (n1a, n1b, n2a, n2b, n2c, n3, n4, n5, n6, n7, r12, r13, r3):
         try:
             f(tmp)
         except Exception as e:
