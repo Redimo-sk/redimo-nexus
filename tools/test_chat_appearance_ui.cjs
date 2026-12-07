@@ -158,13 +158,29 @@ async function check(browser,width,forced){
     assert.deepEqual(markOf('m5','grok'),['saved','Uložené lokálne','BUTTON']);
     assert.deepEqual(markOf('m6','codex'),['saved','Uložené lokálne','SPAN']);
     metrics.marks=marks.length;
-    // Notice PA-21 v3 of 7. 12., word for word, above the composer; a narrow window shows the first sentence and opens the rest.
+    // Notice PA-21 v3 of 7. 12., word for word, above the composer. Architect's decision of 7. 12. night: both points
+    // stand in the summary and are seen at every width; the rest opens with it.
     const notice=page.locator('.first-composer .nx-manager-notice');
-    assert.equal(await notice.locator('summary').innerText(),"Správy sa nefiltrujú ani neanonymizujú.");
-    assert.equal(await notice.locator('p').textContent(),"Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.");
+    assert.equal(await notice.locator('summary').innerText(),"Správy sa nefiltrujú ani neanonymizujú. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.");
+    assert.equal(await notice.locator('p').textContent(),"Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné.");
     assert.ok(await notice.evaluate(n=>n.nextElementSibling?.classList.contains('nx-compose-head')));
-    assert.equal(await notice.evaluate(n=>n.open),width>720);
-    if(width<=720){await notice.locator('summary').click();assert.ok(await notice.locator('p').isVisible());await notice.locator('summary').click();}
+    assert.equal(await notice.evaluate(n=>n.open),false);
+    const seen=await notice.locator('summary').evaluate(node=>{
+      const rgb=c=>{const m=c.match(/[0-9.]+/g).map(Number);return {r:m[0],g:m[1],b:m[2],a:m.length>3?m[3]:1};};
+      const lum=({r,g,b})=>{const f=v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4;};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b);};
+      let el=node,bg=null;
+      while(el){const c=rgb(getComputedStyle(el).backgroundColor);if(c.a>=0.99){bg=c;break;}el=el.parentElement;}
+      bg=bg || {r:255,g:255,b:255};
+      const fg=rgb(getComputedStyle(node).color),L1=lum(fg),L2=lum(bg);
+      const r=node.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(node);const t=range.getBoundingClientRect();
+      const hit=document.elementFromPoint(t.left+Math.min(20,t.width/2),t.top+Math.min(8,t.height/2));
+      return {ratio:(Math.max(L1,L2)+0.05)/(Math.min(L1,L2)+0.05),inView:t.left>=0 && t.right<=innerWidth+1 && t.width>0,
+        clipped:node.scrollWidth>node.clientWidth+1,own:node.contains(hit),height:r.height};
+    });
+    metrics.notice=seen;
+    assert.ok(seen.ratio>=4.5 && seen.inView && !seen.clipped && seen.own,JSON.stringify(seen));
+    await notice.locator('summary').click();assert.ok(await notice.locator('p').isVisible());
+    await notice.locator('summary').click();assert.ok(!(await notice.locator('p').isVisible()));
     await capture('marks');
     // The name with its mark opens the same steps of approval as the heading did, by keyboard as well.
     const opener=trio.locator('button.nx-recipient[data-provider=codex]'), steps=trio.locator('.nx-team-review');
