@@ -135,7 +135,8 @@ async function check(browser,width){
     if(solo){
       const first=page.locator('[data-event-id="m29"] .nx-team-review');
       const second=page.locator('[data-event-id="m30"] .nx-team-review');
-      const heading=first.locator('summary'),reply=page.locator('[data-replies-to="29"] .nx-manager-reply');
+      // The name of the addressee with its mark of state opens the steps; the list has no heading of its own.
+      const heading=page.locator('[data-event-id="m29"] button.nx-recipient').first(),reply=page.locator('[data-replies-to="29"] .nx-manager-reply');
       const secondReply=page.locator('[data-replies-to="30"] .nx-manager-reply');
       async function reopen(){
         await heading.press('Enter');await first.locator('li').first().waitFor({state:'detached'});
@@ -149,7 +150,7 @@ async function check(browser,width){
         const received=first.getByText('Claude prevzal schválený text.',{exact:true});
         const approvals=()=>calls.filter(q=>q.action==='approve_ceo_pickup').length;
         async function openReview(box){
-          if(!await box.evaluate(el=>el.open))await box.locator('summary').press('Enter');
+          if(!await box.evaluate(el=>el.open))await box.locator('xpath=..').locator('button.nx-recipient').first().press('Enter');
         }
         await openReview(first);
         await preview.waitFor();
@@ -230,7 +231,7 @@ async function check(browser,width){
       assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
       console.log('PASS',width,'single Claude, two distinct replies after reload, keyboard refresh, scoped receipt and literal wrapped text');return;
     }
-    const summary=team.locator('summary');
+    const summary=page.locator('.first-transcript .first-entry:has(> .nx-team-review) button.nx-recipient').first();
     await team.locator('li').first().waitFor();
     assert.equal(await team.evaluate(el=>el.open),true);
     if(savedPair){

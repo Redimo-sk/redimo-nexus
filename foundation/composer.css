@@ -72,6 +72,25 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-reader-result dd {margin-inline-start:1rem}
 .nx-reader-result button {margin:.2rem}
 .nx-team-review li {margin-block:.5rem;overflow-wrap:anywhere;}
+/* Owner's request of 7. 12.: the state of delivery is a small mark above the name of each addressee; the name with
+   its mark opens the steps for that message, so the list needs no heading. */
+.nx-message-address .nx-recipient {display:inline-flex;flex-direction:column;align-items:center;vertical-align:bottom;max-inline-size:100%;padding:.1rem .2rem;}
+.nx-recipient-state {display:block;flex:none;inline-size:1.15em;block-size:1.15em;line-height:0;color:var(--ink);}
+.nx-recipient-state svg {display:block;inline-size:100%;block-size:100%;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+main .nx-message-address button.nx-recipient {
+  font:inherit;color:inherit;background:none;border:0;box-shadow:none;border-radius:.4rem;
+  min-height:0;padding:.1rem .2rem;margin:0;cursor:pointer;text-align:center;
+}
+main .nx-message-address button.nx-recipient:hover:enabled {box-shadow:none;background:color-mix(in srgb,currentColor 12%,transparent);}
+main .nx-message-address button.nx-recipient strong {text-decoration:underline;text-underline-offset:3px;}
+main .nx-message-address button.nx-recipient:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
+.nx-team-review[data-marks] > summary {display:none;}
+@media (forced-colors:active) {
+  .nx-recipient-state {color:CanvasText;}
+  main .nx-message-address button.nx-recipient {color:LinkText;}
+  main .nx-message-address button.nx-recipient .nx-recipient-state {color:LinkText;}
+  main .nx-message-address button.nx-recipient:focus-visible {outline-color:Highlight;}
+}
 .nx-manager-reply {white-space:pre-wrap;overflow-wrap:anywhere;}
 .nx-manager-review pre {white-space:pre-wrap;overflow-wrap:anywhere;max-inline-size:100%;}
 .nx-manager-review button {margin-inline-end:.4rem;margin-block:.2rem;}

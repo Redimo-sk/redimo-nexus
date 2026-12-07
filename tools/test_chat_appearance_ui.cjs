@@ -15,10 +15,14 @@ const conversation=id=>({id,kind:'chat',name:id===17?'Prvý rozhovor':'Projektov
 const teamText='Podklad je skontrolovaný.';
 const teamMessage={id:3,thread:17,at:'2026-12-04 10:03:00',body:'Skontroluj podklad.',recipients:['claude']};
 const dualMessage={...teamMessage,id:4,body:'Skontroluj doplnenie.',manager_delivery:{state:'sent',reply:'Doplnenie je potvrdené.'}};
+const trioText='Postup je zosúladený.';
+const trioMessage={...teamMessage,id:5,at:'2026-12-04 10:02:00',body:'Zosúlaďte postup.',recipients:['codex','claude','grok']};
+// A later plain message keeps the message for three addressees from being the latest one, which opens by itself.
+const lastMessage={id:6,thread:17,at:'2026-12-04 10:20:00',body:'Ďakujem.',recipients:['codex']};
 const stored=id=>({id,thread:id===1?17:18,at:id===1?'2026-12-04 10:10:00':'2026-12-04T11:10:00+01:00',body:'Porovnaj prosím návrhy.',recipients:['codex'],
   manager_delivery:{state:'sent',reply:'Oba návrhy sú pripravené na porovnanie.'}});
 const fixtures={
-  '/state':{first:17,mode:'owner-mariadb',onboarding:true,ai_manager_messages:true,item:[conversation(17),conversation(18)],kind:[{code:'chat',label:'Rozhovory'}],message:[stored(1),stored(2),teamMessage,dualMessage],link:[],subscription:[],l0_providers:slots},
+  '/state':{first:17,mode:'owner-mariadb',onboarding:true,ai_manager_messages:true,item:[conversation(17),conversation(18)],kind:[{code:'chat',label:'Rozhovory'}],message:[stored(1),stored(2),trioMessage,teamMessage,dualMessage,lastMessage],link:[],subscription:[],l0_providers:slots},
   '/onboarding':{guide:'Príručka',guide_revision:1,brief:'',attempts:[{provider:'claude',runtime_app:'Claude',mode:'subscription',task_id:3,
     request_id:'fixture-attempt',brief:'Skontroluj termín.',reply:'Termín je potvrdený.',status:'answered',submitted_at:'2026-12-04 10:00:00',answered_at:'2026-12-04 10:01:00'}]},
   '/setup':{revision:1,manager_providers:slots.map(s=>s.provider_key),managers_target:3,ready_providers:['claude','codex'],nodes_target:1,verified_nodes:1,path:'new'},
@@ -42,6 +46,9 @@ async function check(browser,width,forced){
     if(url.origin!==origin)return r.abort();
     if(url.pathname==='/manager-message' && r.request().method()==='POST'){
       const {thread,message,action}=r.request().postDataJSON();
+      if(action==='team_targets' && thread===17 && message===5)return r.fulfill({json:{thread,message,targets:[
+        {state:'review',provider:'codex',connection_id:'22222222-2222-4222-8222-222222222222'},
+        {state:'answered',provider:'claude',task_id:25,connection_id:'11111111-1111-4111-8111-111111111111',reply:trioText}]}});
       if(action==='team_targets' && thread===17 && [3,4].includes(message)){
         const target={state:'answered',provider:'claude',task_id:message+20,connection_id:'11111111-1111-4111-8111-111111111111',
           reply:message===3?teamText:dualMessage.manager_delivery.reply};
@@ -125,6 +132,42 @@ async function check(browser,width,forced){
     await teamReply.waitFor();await sides(teamReply);
     assert.equal(await teamReply.locator('.nx-manager-reply').textContent(),teamText);
     await page.locator('[data-event-id="m4"] .nx-team-review').getByText('Agent odpovedal').waitFor();
+    // Owner's request of 7. 12.: no heading over the addressees; the state of delivery is a mark above the name of
+    // each addressee, one, two to three or all of them, each with its own state, read without opening anything.
+    const trio=page.locator('[data-event-id="m5"]');
+    await trio.scrollIntoViewIfNeeded();
+    await trio.locator('.nx-recipient[data-provider=codex][data-state=approval]').waitFor();
+    assert.equal(await page.getByText('Adresáti zadania').count(),0);
+    assert.equal(await page.locator('.first-transcript .nx-team-review > summary:visible').count(),0);
+    const marks=await page.locator('.first-transcript .first-entry[data-speaker=owner] .nx-recipient').evaluateAll(chips=>chips.map(chip=>{
+      const mark=chip.querySelector('.nx-recipient-state'),m=mark.getBoundingClientRect(),n=chip.querySelector('strong').getBoundingClientRect();
+      return {id:chip.closest('[data-event-id]').dataset.eventId,who:chip.dataset.provider,state:chip.dataset.state,label:mark.getAttribute('aria-label'),
+        role:mark.getAttribute('role'),above:m.bottom<=n.top+1 && m.width>=12 && m.height>=12,centre:Math.abs(m.x+m.width/2-(n.x+n.width/2)),control:chip.tagName};
+    }));
+    for(const mark of marks)assert.ok(mark.above && mark.centre<=1 && mark.label && mark.role==='img',JSON.stringify(mark));
+    const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.label,mark.control];};
+    assert.deepEqual(markOf('m1','codex'),['answered','Agent odpovedal','SPAN']);
+    assert.deepEqual(markOf('m3','claude'),['answered','Agent odpovedal','BUTTON']);
+    assert.deepEqual(markOf('m5','codex'),['approval','Pripravené na schválenie','BUTTON']);
+    assert.deepEqual(markOf('m5','claude'),['answered','Agent odpovedal','BUTTON']);
+    assert.deepEqual(markOf('m5','grok'),['saved','Uložené lokálne','BUTTON']);
+    assert.deepEqual(markOf('m6','codex'),['saved','Uložené lokálne','SPAN']);
+    metrics.marks=marks.length;
+    await capture('marks');
+    // The name with its mark opens the same steps of approval as the heading did, by keyboard as well.
+    const opener=trio.locator('button.nx-recipient[data-provider=codex]'), steps=trio.locator('.nx-team-review');
+    assert.equal(await opener.getAttribute('aria-expanded'),'false');
+    assert.equal(await opener.getAttribute('aria-controls'),await steps.getAttribute('id'));
+    await opener.focus();await opener.press('Enter');
+    await steps.getByRole('button',{name:'Náhľad pre manažéra'}).waitFor();
+    await steps.getByText('Agent odpovedal').waitFor();
+    await capture('steps');
+    assert.equal(await page.locator('[data-replies-to="5"] .nx-manager-reply').textContent(),trioText);
+    for(const who of ['codex','claude','grok'])assert.equal(await trio.locator('button.nx-recipient[data-provider='+who+']').getAttribute('aria-expanded'),'true');
+    assert.ok(await opener.evaluate(node=>node===document.activeElement));
+    await opener.press('Enter');
+    assert.equal(await opener.getAttribute('aria-expanded'),'false');
+    assert.equal(await steps.getByRole('button').count(),0);
     assert.equal(await page.getByText(dualMessage.manager_delivery.reply,{exact:true}).count(),1);
     const saved=page.locator('[data-event-id="reply-1"]');
     metrics.owner=await sides(page.locator('[data-event-id="m1"]'));metrics.reply=await sides(saved);

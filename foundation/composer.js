@@ -16,6 +16,47 @@ function composerIcon(parent,kind,label,type='button'){
   svg.append(path);control.append(svg);
   return control;
 }
+// Owner's request of 7. 12.: the state of delivery is a small mark above the name of each addressee in the heading
+// of the message. Every state has its own shape, so it is told apart without colour.
+const recipientMarks={
+  saved:['Uložené lokálne','M5 4h11l3 3v13H5V4Zm3 0v5h7V4M8 20v-6h8v6'],
+  approval:['Pripravené na schválenie','M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'],
+  waiting:['Čaká na pracovné spojenie','M7 3h10M7 21h10M8 3v4l4 5-4 5v4m8-18v4l-4 5 4 5v4'],
+  approved:['Schválené, čaká na prevzatie','M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4v5l3 2'],
+  taken:['Prevzaté','m4 12 6 6L20 6'],
+  delivered:['Doručenie potvrdené','m2 12 5 5L17 7m-5 8 2 2L23 7'],
+  answered:['Agent odpovedal','M4 4h16v12H9l-5 4V4Zm4 6 3 3 5-5'],
+  uncertain:['Výsledok je neurčitý','M12 3 2 20h20L12 3Zm0 6v5m0 3v.5'],
+  unknown:['Stav sa nepodarilo overiť','M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM8 12h8']
+};
+function recipientMark(chip,state){
+  const [label,shape]=recipientMarks[Object.hasOwn(recipientMarks,state)?state:'unknown'];
+  let mark=chip.querySelector(':scope > .nx-recipient-state');
+  if(!mark){
+    mark=document.createElement('span');mark.className='nx-recipient-state';mark.setAttribute('role','img');
+    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+    svg.append(document.createElementNS(ns,'path'));mark.append(svg);chip.prepend(mark);
+  }
+  if(chip.dataset.state===state)return;
+  chip.dataset.state=state;mark.title=label;mark.setAttribute('aria-label',label);
+  mark.querySelector('path').setAttribute('d',shape);
+}
+// The states of one message are read once it is on the screen and are kept for the next drawing of the conversation.
+const teamTargetCache=new Map();
+const seenWork=new WeakMap();
+const seenWatch=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+  for(const entry of entries){
+    if(!entry.isIntersecting)continue;
+    const work=seenWork.get(entry.target);
+    seenWatch.unobserve(entry.target);seenWork.delete(entry.target);
+    if(work)work();
+  }
+}):null;
+function whenSeen(node,work){
+  if(!seenWatch){work();return;}
+  seenWork.set(node,work);seenWatch.observe(node);
+}
 function composerBase64(blob){
   return new Promise((resolve,reject)=>{
     const reader=new FileReader();
@@ -117,9 +158,16 @@ function displayLocalRecipients(parent,row){
   const line=add(parent,'p');line.className='nx-message-address';
   add(line,'span','Adresát');line.append(' · ');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
-  add(line,'strong',keys.map(key=>names.get(key) || key).join(', ')).dataset.userContent='';
-  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
   const delivery=row.manager_delivery;
+  // Every addressee carries its own mark; with several of them the marks are told apart once their states are read.
+  const mark=keys.length>1?'saved':delivery?.state==='sent'?'delivered':delivery?.state==='uncertain'?'uncertain':'saved';
+  keys.forEach((key,index)=>{
+    if(index)line.append(', ');
+    const chip=add(line,'span');chip.className='nx-recipient';chip.dataset.provider=key;
+    add(chip,'strong',names.get(key) || key).dataset.userContent='';
+    recipientMark(chip,mark);
+  });
+  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
   if(delivery?.state==='sent'){
     add(parent,'small','Doručenie potvrdené');
     if(typeof delivery.reply==='string' && delivery.reply){
@@ -145,6 +193,8 @@ function managerMessageAction(parent,item,row,onRefresh,latest=false){
       const latest=await request('/state');
       if(area.isConnected)onRefresh(latest);
     });
+    const chip=parent.querySelector(':scope > .first-entry-meta .nx-recipient');
+    if(chip)recipientMark(chip,'approval');
   }
 }
 
@@ -197,7 +247,58 @@ function teamMessageActions(parent,scope,recipients,latest){
   const heading=add(details,'summary');
   if(singleClaude){
     add(heading,'span','Stav');heading.append(' · Claude');
-  }else heading.textContent='Adresáti zadania';
+  }else heading.textContent='Stav doručenia';
+  details.id='team-state-'+crypto.randomUUID();
+  // Owner's request of 7. 12.: no heading over the addressees. The name of each addressee in the heading of the
+  // message carries the mark of its state and opens these steps; the summary stays only where no name is shown.
+  const chips=new Map();
+  for(const provider of new Set(recipients)){
+    const shown=[...parent.querySelectorAll(':scope > .first-entry-meta .nx-recipient')].find(node=>node.dataset.provider===provider);
+    if(!shown)continue;
+    const chip=document.createElement('button');chip.type='button';chip.className='nx-recipient';
+    chip.dataset.provider=provider;if(shown.dataset.state)chip.dataset.state=shown.dataset.state;
+    chip.append(...shown.childNodes);shown.replaceWith(chip);
+    chip.setAttribute('aria-expanded','false');chip.setAttribute('aria-controls',details.id);
+    chip.addEventListener('click',()=>{details.open=!details.open;showOpen();});
+    chips.set(provider,chip);
+  }
+  if(chips.size===new Set(recipients).size)details.dataset.marks='';
+  function showOpen(){for(const chip of chips.values())chip.setAttribute('aria-expanded',String(details.open));}
+  const home=()=>Object.hasOwn(details.dataset,'marks')?chips.values().next().value:heading;
+  function stateOf(entries){
+    const has=(...states)=>entries.some(target=>states.includes(target.state));
+    if(has('review','pickup','ceo_review'))return 'approval';
+    if(has('uncertain'))return 'uncertain';
+    if(entries.some(target=>target.reason===pickupLeaseReason && !target.state))return 'waiting';
+    if(has('approved_for_pickup','ceo_approved'))return 'approved';
+    if(has('answered') || entries.some(target=>target.state==='sent' && typeof target.reply==='string' && target.reply.trim()))return 'answered';
+    if(has('picked_up','ceo_picked_up'))return 'taken';
+    if(has('sent'))return 'delivered';
+    return entries.length?'unknown':'saved';
+  }
+  function paint(targets){
+    for(const [provider,chip] of chips){
+      const entries=targets?.get(provider);
+      const state=entries?stateOf(entries):'unknown';
+      if(provider==='grok' && state==='approval'){
+        // Grok can be approved only while its allowance is verified; until then the message is only saved.
+        recipientMark(chip,'saved');
+        request('/agent-readiness').then(grokAvailability,()=>grokAvailability(null)).then(reason=>{
+          if(chip.isConnected && !reason && chip.dataset.state==='saved')recipientMark(chip,'approval');
+        });
+      }else recipientMark(chip,state);
+    }
+  }
+  const cacheKey=scope.thread+':'+scope.message;
+  let reading=null;
+  // One reading at a time serves both the marks and the opened steps.
+  function readTargets(){
+    return reading ??= fetchTargets().then(targets=>{
+      teamTargetCache.delete(cacheKey);teamTargetCache.set(cacheKey,{at:Date.now(),targets});
+      if(teamTargetCache.size>200)teamTargetCache.delete(teamTargetCache.keys().next().value);
+      paint(targets);return targets;
+    }).finally(()=>{reading=null;});
+  }
   const body=add(details,'div');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   // Replies sit beside their outgoing message, independently of the disclosure and the composer.
@@ -218,7 +319,7 @@ function teamMessageActions(parent,scope,recipients,latest){
     chatReply(replies,names.get(target.provider) || target.provider,target.reply);
   }
   let revision=0;
-  async function readTargets(){
+  async function fetchTargets(){
     const data=await request('/manager-message',{...scope,action:'team_targets'});
     if(data.thread!==scope.thread || data.message!==scope.message || !Array.isArray(data.targets))throw Error();
     const targets=new Map(recipients.map(provider=>[provider,[]]));
@@ -255,9 +356,10 @@ function teamMessageActions(parent,scope,recipients,latest){
       }
     }catch{
       if(seq!==revision || !details.isConnected || !details.open)return;
+      paint(null);
       body.replaceChildren();
       add(body,'p','Náhľad sa nepodarilo overiť.');
-      button(body,'Obnoviť stav',()=>{heading.focus();void load();});
+      button(body,'Obnoviť stav',()=>{home().focus();void load();});
     }
   }
   function renderProvider(row,provider,entries,restoreTarget=null){
@@ -332,7 +434,7 @@ function teamMessageActions(parent,scope,recipients,latest){
         }
         if(target.state!=='ceo_review'){
           add(box,'p',target.state==='ceo_approved'?'Text je schválený na prevzatie.':'Claude prevzal schválený text.');
-          button(box,'Obnoviť stav',()=>{heading.focus();void load();});return;
+          button(box,'Obnoviť stav',()=>{home().focus();void load();});return;
         }
       }
       const labels={sent:'Doručenie potvrdené',uncertain:'Doručenie je neisté. Správu neposielaj znova.',
@@ -341,7 +443,7 @@ function teamMessageActions(parent,scope,recipients,latest){
         add(box,'p',labels[target.state]);
         if(target.state==='sent' && typeof target.reply==='string' && target.reply.trim())showReply(target);
         if(singleClaude && ['approved_for_pickup','picked_up'].includes(target.state)){
-          button(box,'Obnoviť stav',()=>{heading.focus();void load();});
+          button(box,'Obnoviť stav',()=>{home().focus();void load();});
         }
         return;
       }
@@ -360,16 +462,22 @@ function teamMessageActions(parent,scope,recipients,latest){
       }
       if((codex || claude || grok || ceo) && typeof target.connection_id==='string' && target.connection_id){
         managerReview(box,scope,target,async()=>{
-          if(details.open && details.isConnected){heading.focus();await load();}
+          if(details.open && details.isConnected){home().focus();await load();}
         },claude?focus=>showLeaseNotice(box,target,focus):null);
       }else add(box,'p','Potvrdenie pre tohto adresáta nie je dostupné.');
     }
   }
   details.ontoggle=()=>{
+    showOpen();
     if(details.open)void load();
     else {revision++;body.replaceChildren();}
   };
+  const known=teamTargetCache.get(cacheKey);
+  if(known)paint(known.targets);
   if(singleClaude || latest)details.open=true;
+  else if(chips.size && !(known && Date.now()-known.at<15000)){
+    whenSeen(parent,()=>{if(parent.isConnected && !details.open)readTargets().catch(()=>paint(null));});
+  }
 }
 
 function managerReview(parent,scope,target,refresh,onMissingLease){
