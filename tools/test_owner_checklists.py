@@ -22,6 +22,12 @@ def prepare(socket):
         c.execute("INSERT INTO owner_thread(id,thread_key,owner_id,title) VALUES(90002,'fixture-other-owner',%s,%s)", (foreign,title))
         c.execute("UPDATE owner_thread SET id=90003,title=%s WHERE thread_key='fixture-chat'",(title,))
         c.execute("INSERT INTO owner_checklist(owner_id,thread_id,list_key,title) VALUES(%s,%s,'foreign','Foreign fixture')",(foreign,first))
+        # The system scope belongs to the thread bound to a project (unit 0061), never to the first conversation.
+        c.execute("INSERT INTO owner_thread(id,thread_key,owner_id,title) VALUES(90004,'fixture-system',%s,%s)", (owner,title))
+        c.execute("CALL owner_create_project('00000000-0000-4000-8000-000000000061','Fixture canonical project')")
+        c.execute("SELECT id FROM project WHERE project_key='owner-00000000-0000-4000-8000-000000000061'")
+        c.execute("CALL owner_canonical_project_thread_bind(90004,%s,'claude')", (c.fetchone()[0],))
+        c.execute("INSERT INTO owner_coordination_thread(owner_id,thread_id) VALUES(%s,90004)", (owner,))
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/"source.json"
         def run(thread,scope,doc,*args,ok=True):
@@ -32,9 +38,10 @@ def prepare(socket):
             return result.stdout.strip()
         def example(key):
             return {"key":key,"title":"Shared title","items":[{"id":"check","title":"Fixture item","state":"done"}]}
-        assert run(first,"system",example("main"))=="imported"
-        assert run(first,"system",example("main"))=="unchanged"
-        run(first,"system",dict(example("main"),title="Another title"),ok=False)
+        run(first,"system",example("main"),ok=False)
+        assert run(90004,"system",example("main"))=="imported"
+        assert run(90004,"system",example("main"))=="unchanged"
+        run(90004,"system",dict(example("main"),title="Another title"),ok=False)
         run(90001,"system",example("other"),ok=False)
         run(90001,"thread",example("twin"))
         run(90002,"thread",example("foreign"),ok=False)
@@ -66,10 +73,10 @@ def live_update(socket):
         change(1, "thread", "main", "check", "done", "blocked")
         change(90002, "thread", "main", "check", "done", "blocked")
         change(90003, "thread", "project-list", "p", "in_progress", "done")
-        change(1, "system", "main", "missing", "done", "blocked")
-        change(1, "system", "main", "check", "done", "blocked", expected_output="updated")
-        change(1, "system", "main", "check", "done", "blocked", expected_output="unchanged")
-        change(1, "system", "main", "check", "done", "skipped")
+        change(90004, "system", "main", "missing", "done", "blocked")
+        change(90004, "system", "main", "check", "done", "blocked", expected_output="updated")
+        change(90004, "system", "main", "check", "done", "blocked", expected_output="unchanged")
+        change(90004, "system", "main", "check", "done", "skipped")
         # Same initial state and distinct targets. Only one transaction can win.
         processes = [subprocess.Popen(command(90001, "thread", "twin", "check", "done", target),
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -97,7 +104,7 @@ def scenario(req,key,work,maria):
         status,body=req(path+str(t)+("&scope=project" if project else ""),key)
         assert status==200 and body["source_state"]=="available"
         return body,[(row["key"],[(i["id"],i["state"]) for i in row["items"]]) for row in body["checklists"]]
-    body,items=scope(1)
+    body,items=scope(90004)
     assert body["scope"]=="system" and body["project_key"] is None and items==[("main",[("check","done")])]
     body,items=scope(90001)
     assert body["scope"]=="thread" and items==[("twin",[("check","done")])]
@@ -112,7 +119,7 @@ def scenario(req,key,work,maria):
     assert req(path+"1")[0]==403
     print("READY_FOR_CHECKLIST_UPDATE", flush=True)
     assert sys.stdin.readline().strip()=="reopen"
-    assert scope(1)[1]==[("main",[("check","blocked")])]
+    assert scope(90004)[1]==[("main",[("check","blocked")])]
     assert scope(90001)[1][0][1][0][1] in ("pending","skipped")
     assert scope(90003,True)[1]==[("project-list",[("p","done")])]
     print("PASS real paired HTTP and explicit consent; local and M1 imports, identical replay and conflict; same-title threads, foreign owner, system/thread/project and empty cases.")

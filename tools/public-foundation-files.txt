@@ -140,6 +140,7 @@ header-offers.js
 import-checklist.py
 index.html
 init-owner-db.sh
+install-canonical-thread.sh
 install-cerebras.sh
 install-claude-native.sh
 install-cockpit-terminal.sh
@@ -153,6 +154,7 @@ install-kimi.sh
 install-meta.sh
 install-mistral-chat.sh
 install-mistral.sh
+install-owner-access.sh
 install-qwen.sh
 install-task-core.sh
 install-vault.sh

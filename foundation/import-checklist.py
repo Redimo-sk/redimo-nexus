@@ -69,10 +69,13 @@ def import_list(cur,thread,scope,doc,expected_project=None):
     cur.execute("SELECT thread_id FROM owner_coordination_thread WHERE owner_id=%s FOR UPDATE",(owner,))
     bound=cur.fetchone()
     if scope=="system":
-        if anchor["project_id"] is not None or (bound and bound["thread_id"]!=thread):
+        # Only the thread that the installer bound to the project (unit 0061) carries the system checklist.
+        # Nothing is claimed on first use, and an installation without that binding refuses.
+        cur.execute("SELECT thread_id FROM owner_canonical_project_thread WHERE owner_id=%s",(owner,))
+        canonical=cur.fetchone()
+        if (anchor["project_id"] is not None or not canonical or canonical["thread_id"]!=thread
+                or not bound or bound["thread_id"]!=thread):
             raise ValueError("different_coordination_thread")
-        if not bound:
-            cur.execute("INSERT INTO owner_coordination_thread(owner_id,thread_id) VALUES(%s,%s)",(owner,thread))
     elif scope=="thread" and bound and bound["thread_id"]==thread:
         raise ValueError("use_system_scope")
     tid=thread if scope!="project" else None

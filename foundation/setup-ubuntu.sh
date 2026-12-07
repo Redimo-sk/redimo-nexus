@@ -129,6 +129,7 @@ for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qw
     [[ -d $directory ]] || install -d -o root -g root -m 0755 "$directory"
     [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
 done
+bash "$target/install-owner-access.sh" "$owner"
 if [[ $with_terminal = 1 ]]; then bash "$target/install-cockpit-terminal.sh"; fi
 bash "$target/install-vault.sh"
 bash "$target/install-codex.sh" --defer-temporary-download
@@ -151,6 +152,8 @@ fi
 sh "$target/bind-risk-owner.sh" "$socket"
 runuser -u nexus-console -- /usr/bin/python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;OwnerStore(sys.argv[2]).state()' "$target" "$socket"
 bash "$target/install-task-core.sh" "$socket"
+# The project "REDIMO Nexus", its system thread and their permanent binding exist from installation.
+sh "$target/install-canonical-thread.sh" "$socket" "$state"
 echo "4/4  Vektorové vyhľadávanie a prvý vstup"
 bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi

@@ -16,7 +16,7 @@ Súbor UTF-8 obsahuje napríklad túto jednu položku.
 {"key":"skuska","title":"Skúška obnovy","items":[{"id":"overit","title":"Overiť výsledok obnovy","state":"pending"}]}
 ```
 
-Povolené stavy sú `pending`, `in_progress`, `done`, `blocked` a `skipped`. Pre celý projekt vyberte `--scope project` a jeho rozhovor. Pre hlavný systémový zoznam vyberte `--scope system`. Nová inštalácia uloží identitu prvého koordinačného rozhovoru pri založení. Pri aktualizácii staršej inštalácie správca prvým systémovým importom výslovne určí vlastný neprojektový rozhovor. Systém odmietne pokus zmeniť už uloženú väzbu na iné vlákno.
+Povolené stavy sú `pending`, `in_progress`, `done`, `blocked` a `skipped`. Pre celý projekt vyberte `--scope project` a jeho rozhovor. Pre hlavný systémový zoznam vyberte `--scope system`. Inštalácia založí projekt REDIMO Nexus a jeho systémové vlákno Koordinácia a natrvalo ich zviaže. Systémový zoznam prijme len toto vlákno. Import do iného rozhovoru, aj do prvého, systém odmietne. Odmietne ho aj inštalácia, ktorá túto väzbu ešte nemá.
 
 ## Zmena stavu položky
 
