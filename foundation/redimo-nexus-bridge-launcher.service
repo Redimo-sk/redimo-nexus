@@ -12,8 +12,9 @@ Group=nexus-bridge-registrar
 ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/nexus_bridge_launcher.py
 Environment=LANG=C.UTF-8
 UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP
-AmbientCapabilities=CAP_SETUID CAP_SETGID
-CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+# CAP_SETPCAP only lets setpriv empty the bounding set of each child (CapBnd 0); it grants no capability.
+AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_SETPCAP
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 SecureBits=noroot noroot-locked

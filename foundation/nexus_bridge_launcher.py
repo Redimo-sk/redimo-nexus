@@ -4,7 +4,7 @@
 """Local bridge launcher: the trusted system gateway that owns both original bridge processes.
 
 Runs only as the non-root Unix account nexus-bridge-registrar (systemd unit
-redimo-nexus-bridge-launcher.service) with CAP_SETUID and CAP_SETGID. Before it reads any input it
+redimo-nexus-bridge-launcher.service) with CAP_SETUID, CAP_SETGID and CAP_SETPCAP (the last only to empty each child's bounding set). Before it reads any input it
 loads bridge_launcher_seccomp: identity changes are possible only to the configured holders and to
 the reserved nxbridge-* range; 0 and every other id end with EPERM.
 
