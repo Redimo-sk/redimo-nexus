@@ -222,7 +222,83 @@ async function importRefresh(browser,failures){
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{release();await ctx.close();}
 }
-// 2c. Prehľad ekosystému whose module answers 404: the message is shown while its entry is open, the
+// 2d. R7 B1k2 finding 1: a record form whose /change answer comes after the user has left. Neither the
+// success (the new record is not opened over the other page) nor the failure (no message) acts there.
+async function lateChange(browser,failures){
+  for(const fail of [false,true]){
+    const label='late /change '+(fail?'failure':'success');
+    const check=(ok,what)=>{if(!ok)failures.push(label+': '+what);};
+    let asked,release;
+    const requested=new Promise(r=>{asked=r;}),released=new Promise(r=>{release=r;});
+    const ctx=await context(browser,1440,{hooks:{'/change':async r=>{
+      asked();await released;
+      await r.fulfill(fail?{status:400,json:{}}:{json:{id:70}});return true;}}});
+    try{
+      const page=await ctx.newPage();
+      const errors=[];page.on('pageerror',e=>errors.push(e.message));
+      await open(page,'#/nexus/projekty');
+      const name=page.locator('#content form input[name="name"]');
+      await name.waitFor({state:'visible',timeout:5000});
+      await name.fill('Projekt Beta');await name.press('Enter');
+      await within(requested,5000,label+': /change was not requested');
+      await page.locator('#nx-level2 a[data-nx-level2="prehlad"]').click();
+      await page.waitForFunction(()=>location.hash==='#/nexus/prehlad' && document.querySelector('#content h1')?.textContent.trim()==='Prehľad',null,{timeout:5000})
+        .catch(()=>{throw Error(label+': Prehľad did not open while /change was held');});
+      const answered=page.waitForResponse(r=>new URL(r.url()).pathname==='/change',{timeout:5000})
+        .catch(()=>{throw Error(label+': the held /change answer was not delivered within 5 s');});
+      release();await answered;
+      await sleep(200);await frames(page);await frames(page);
+      const s=await where(page);
+      check(s.heading==='Prehľad' && s.hash==='#/nexus/prehlad','after the held /change: '+JSON.stringify(s));
+      check(s.status==='','message written after leaving: "'+s.status+'"');
+      check(!errors.length,'page errors: '+errors.join(' | '));
+    }finally{release();await ctx.close();}
+  }
+}// 2e. R7 B1k2 finding 2: two /state requests in flight; the older answer arrives last and must not replace
+// the newer state. The import's refresh asks first and is held; a new project is then created (its /state
+// answer carries the project); the held, older answer follows. The project is still listed.
+async function staleState(browser,failures){
+  const check=(ok,what)=>{if(!ok)failures.push('stale /state: '+what);};
+  const created={id:71,kind:'project',name:'Projekt Beta',detail:''};
+  let phase=0,asked,release;
+  const requested=new Promise(r=>{asked=r;}),released=new Promise(r=>{release=r;});
+  const ctx=await context(browser,1440,{hooks:{
+    '/state':async r=>{
+      if(phase===1){phase=2;asked();await released;await r.fulfill({json:data['/state']});return true;}
+      if(phase===2){await r.fulfill({json:{...data['/state'],item:[...records,created]}});return true;}
+      return false;},
+    '/change':async r=>{await r.fulfill({json:{id:71}});return true;}}});
+  try{
+    const page=await ctx.newPage();
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await open(page,'#/nexus/projekty');
+    const show=page.locator('#content details button',{hasText:'Otvoriť aktualizované projekty'});
+    await show.waitFor({state:'attached',timeout:5000});
+    await page.locator('#content details summary',{hasText:'Importovať strom projektov'}).click();
+    await show.evaluate(b=>{b.hidden=false;});
+    phase=1;
+    await show.click();
+    await within(requested,5000,'stale /state: the first /state was not requested');
+    const name=page.locator('#content form input[name="name"]');
+    await name.fill('Projekt Beta');
+    const newer=page.waitForResponse(r=>new URL(r.url()).pathname==='/state',{timeout:5000});
+    await name.press('Enter');await newer;
+    await page.waitForFunction(()=>document.querySelector('#content')?.textContent.includes('Projekt Beta'),null,{timeout:5000})
+      .catch(()=>{throw Error('stale /state: the created project was not opened');});
+    const older=page.waitForResponse(r=>new URL(r.url()).pathname==='/state',{timeout:5000})
+      .catch(()=>{throw Error('stale /state: the held answer was not delivered within 5 s');});
+    release();await older;
+    await sleep(200);await frames(page);
+    phase=0;
+    await page.locator('#nx-level2 a[data-nx-level2="prehlad"]').click();
+    await waitHash(page,'#/nexus/prehlad');
+    await page.locator('#nx-level2 a[data-nx-level2="projekty"]').click();
+    await waitHash(page,'#/nexus/projekty');await frames(page);await frames(page);
+    const listed=await page.evaluate(()=>document.querySelector('main').textContent.includes('Projekt Beta'));
+    check(listed,'the older /state answer replaced the newer state: the created project is no longer listed');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{release();await ctx.close();}
+}// 2c. Prehľad ekosystému whose module answers 404: the message is shown while its entry is open, the
 // heading already drawn stays, and no message is written once the address has moved on.
 async function overviewImportFailure(browser,failures){
   for(const leave of [false,true]){
@@ -443,11 +519,13 @@ async function narrowChecks(browser,failures){
     await historyChecks(browser,failures);console.log('checked history');
     await lateModules(browser,failures);console.log('checked late modules');
     await importRefresh(browser,failures);console.log('checked import refresh with held /state');
+    await lateChange(browser,failures);console.log('checked late /change (2 cases)');
+    await staleState(browser,failures);console.log('checked stale /state');
     await overviewImportFailure(browser,failures);console.log('checked overview import failure');
     await startChecks(browser,failures);console.log('checked start');
     await forcedChecks(browser,failures);console.log('checked forced colours');
     await narrowChecks(browser,failures);console.log('checked band at 320/390 px');
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} route checks`);process.exitCode=1;}
-  else console.log(`PASS A2 router: history, late modules (12 cases), import refresh with held /state, overview import 404 (2 cases), start with held /state, level 1 aria-current, forced colours 1440/390, band of the 12 A2d items wrapping at 320/390 px and on resize; screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS A2 router: history, late modules (12 cases), import refresh with held /state, late /change (2 cases), stale /state, overview import 404 (2 cases), start with held /state, level 1 aria-current, forced colours 1440/390, band of the 12 A2d items wrapping at 320/390 px and on resize; screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

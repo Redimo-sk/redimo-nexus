@@ -14,6 +14,22 @@ history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
 let db;
 // Element.checkVisibility() is missing in older browsers (Safari before 17.4); a rendered element has client rects.
 function rendered(node){return node.getClientRects().length>0;}
+// For an action that must not run from a control the user cannot see (sign out): the native check where it
+// exists; otherwise rendered and under no ancestor that hides its content (content-visibility: hidden), for
+// which a browser may still compute geometry on request.
+function shownToUser(node){
+  if(typeof node.checkVisibility==='function')return node.checkVisibility();
+  if(!rendered(node))return false;
+  for(let up=node.parentElement;up;up=up.parentElement)if(getComputedStyle(up).contentVisibility==='hidden')return false;
+  return true;
+}
+// One way to refresh the shared state: an answer older than one already taken never replaces it.
+let stateAsked=0,stateTaken=0;
+async function refreshState(){
+  const turn=++stateAsked,next=await request('/state');
+  if(turn<stateTaken)return false;
+  stateTaken=turn;db=next;return true;
+}
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
 }
@@ -95,11 +111,12 @@ function formFor(action,extra,label) {
   form.oninput=()=>{requestId=crypto.randomUUID();};
   form.onsubmit=async event=>{
     event.preventDefault();
+    // The route is read before the first wait: a late answer acts and reports only where it was asked for.
+    const open=routeStillOpen();
     try {
       const result=await request('/change',{...Object.fromEntries(new FormData(form)),...extra,action,request_id:requestId});
-      const open=routeStillOpen();
-      db=await request('/state'); if(!form.isConnected || !open())return; openItem(result.id); statusBox.textContent='';
-    } catch(e){statusBox.textContent=e.message;}
+      await refreshState(); if(!form.isConnected || !open())return; openItem(result.id); statusBox.textContent='';
+    } catch(e){if(form.isConnected && open())statusBox.textContent=e.message;}
   };
   return [form,()=>add(form,'button',label)];
 }
@@ -124,7 +141,7 @@ function list(kind){
   if(kind==='project'){
     const section=add(pane,'section'),open=routeStillOpen();
     import('/project-import.js').then(({projectImport})=>{
-      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{db=await request('/state');if(section.isConnected && open())list(kind);}});
+      if(section.isConnected && open())projectImport(section,{add,request,refresh:async()=>{await refreshState();if(section.isConnected && open())list(kind);}});
     }).catch(()=>{if(section.isConnected && open())section.textContent='Import projektov sa nepodarilo otvoriť.';});
   }
   // The records themselves are level 3 of the menu, in the left box; this box keeps import and the form.
@@ -556,7 +573,7 @@ async function openCalendar(agent=null){
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();db=await request('/state');if(container.isConnected && open())openItem(id);},calendar:openCalendar,
+    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();await refreshState();if(container.isConnected && open())openItem(id);},calendar:openCalendar,
       openCard:window.NexusAgentCard ? detail=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail})) : null});
   } catch {
     if(container.isConnected) {
@@ -583,11 +600,11 @@ async function openOrganization(){
     if(panel.isConnected && open())await showOrganization(panel,{add,button,request,first:db.first,openItem:async id=>{
       const still=routeStillOpen();
       try{
-        const latest=await request('/state');
+        await refreshState();
         if(!panel.isConnected || !still())return;
-        if(!latest.item.some(item=>item.id===id))throw Error();
-        db=latest;openItem(id);
-      }catch{if(panel.isConnected)statusBox.textContent='Register sa nepodarilo načítať.';}
+        if(!db.item.some(item=>item.id===id))throw Error();
+        openItem(id);
+      }catch{if(panel.isConnected && still())statusBox.textContent='Register sa nepodarilo načítať.';}
     }});
   }catch{if(panel.isConnected && open())add(panel,'p','Register sa nepodarilo načítať.');}
 }
@@ -882,7 +899,7 @@ function connectAgentCard(){
     }});
 }
 async function openWorkspace(){
-  db=await request('/state');
+  await refreshState();
   connectAgentCard();
   workspaceBoxes();
   menuGroups=buildMenuGroups();paintedKey=null;
@@ -900,7 +917,7 @@ async function openWorkspace(){
     logout.hidden=false;
     logout.onclick=async()=>{
       // A hidden, disabled or consent-covered control must not act, even when activated by script.
-      if(logout.hidden || logout.disabled || !rendered(logout) || document.body.hasAttribute('data-risk-pending'))return;
+      if(logout.hidden || logout.disabled || !shownToUser(logout) || document.body.hasAttribute('data-risk-pending'))return;
       logout.disabled=true;
       try{
         const result=await fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':token},
