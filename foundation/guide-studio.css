@@ -1153,6 +1153,10 @@ body:not(.nx-workspace) :is(.nx-level1, rd-header-search) { display: none !impor
 /* --- Level 2: the band under the header. */
 /* Leave room for the keyboard focus outline between the two bands. */
 .nx-level2 { flex: 0 0 auto; padding: 7px var(--nx-edge, 8px) 0; position: relative; z-index: 3; }
+/* From 481 to 900 px the header is lower (its controls end 7 px above its edge), so the 7 px above the band leave
+   less than a name's height between the header controls and the band icons: a header name (Odhlásiť) would cover
+   the control next to its own (WCAG 1.4.13, 2.4.11). The band keeps a name's height free there. */
+@media (min-width: 481px) and (max-width: 900px) { .nx-level2 { padding-block-start: 12px; } }
 .nx-level2[hidden] { display: none; }
 .nx-level2 ul { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .nx-level2-link {
