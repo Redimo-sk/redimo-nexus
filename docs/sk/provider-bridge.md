@@ -50,18 +50,26 @@ predplatného `application.login(on_output)` posiela výzvu aplikácie do rozhra
 výstup aplikácie sa nevypisuje do logu. `application.check_login()` overí prístup krátkou
 požiadavkou (môže čerpať limit).
 
+| Aplikácia | Kľúč API | Predplatné | Profil v stavovom adresári vlastníka | Vstup správy | Čo ešte overiť |
+|---|---|---|---|---|---|
+| Grok Build 1.0.98 | `api` cez `XAI_API_KEY` | `subscription` cez `login --device-auth` | `providers/grok/<poradie>/<spôsob>/.grok` | Súkromný súbor cez `--prompt-file` | Doterajšia skúška vstupu zo súboru prebehla na verzii 1.0.77. |
+| Qwen Code 0.29.2 | `api` cez `OPENAI_API_KEY` pre QwenCloud International Standard | Plus/Pro používa prihlasovanie cez lokálnu službu CLI, ktorú most nesprístupňuje. Token Plan a ostatné regióny táto položka nepokrýva. | `providers/qwen/<poradie>/api/.qwen` | stdin. Argument `-p` obsahuje pevnú inštrukciu. | Overiť dostupnosť modelu `qwen3.8-max` pre túto trasu API a formát odpovede JSON cez most. |
+| DeepSeek Harness 0.2.2-rc.5 | `api` cez `DEEPSEEK_API_KEY` | Iba prístup cez API | `providers/deepseek/<poradie>/api/.dsh` | stdin cez `-` | Overiť cez most jedno dokončené kolo modelu `deepseek-flash` s prázdnou ponukou nástrojov odosielanou modelu. |
+| Kimi Code 2.8.1 (nezaradený) | Natívny adaptér číta kľúč z `NEXUS_KIMI_KEY`. | Natívne prihlásenie zariadenia cez `login --region global`. | Bez profilu mosta | V tejto verzii je doložené iba `-p <text>`. | Overiť stdin alebo vstup zo súboru s obmedzeným jednokrokovým agentom. Prihlásenie zariadenia aj kolá musia používať zámok toho istého profilu pre rotujúci obnovovací token. |
+| Mistral Vibe 3.2.0 (nezaradený) | CLI podporuje `MISTRAL_API_KEY`. | Natívny sprievodca `--setup` ponúka prihlásenie cez prehliadač. | Bez profilu mosta | V natívnej skúške stdin cez `-p` bez textu | Aj obmedzený agent ponúkal sedem nástrojov a vykonal vyhľadanie v internom katalógu. Overiť prázdnu ponuku nástrojov odosielanú modelu a jediné textové kolo bez vykonania nástroja. |
+
 Ďalšie opisy pridaj do `PROVIDERS` po overení nainštalovanej verzie aplikácie. Šablóna argv
 správu nikdy nenesie: používa `{prompt_file}` (správa v súbore 0600 v súkromnom priečinku ťahu) alebo
 nastaví `prompt_stdin` (správa na štandardnom vstupe); `{prompt}` sa odmietne kódom
-`provider_prompt_in_argv`. Šablóna obnovenia smie použiť aj `{provider_session_id}`.
+`provider_prompt_in_argv`. Cesty ku konfigurácii môžu použiť `{profile}` a šablóna obnovenia
+môže použiť `{provider_session_id}`.
 
 Skúšky bez siete a databázy:
 
 ```
 python3 -B tools/test_bridge_link.py        # kontrakt mosta: pamäť aj proces po stdio
-python3 -B tools/test_provider_bridge.py    # linka s falošnou aplikáciou Groku
+python3 -B tools/test_provider_bridge.py    # linka s falošnými aplikáciami poskytovateľov
 ```
 
 Text správy sa v zozname procesov nikdy neobjaví: `/proc` na VM 119 nemá `hidepid` (overené
-7. 12. 2026), preto argv správu niesť nesmie. Grok CLI ju číta cez `--prompt-file` (overené naživo
-na 1.0.77), Mistral Vibe zo stdin pri `-p` bez textu.
+7. 12. 2026), preto argv správu niesť nesmie.

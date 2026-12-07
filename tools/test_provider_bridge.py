@@ -13,15 +13,17 @@ import sys
 import tempfile
 from threading import Barrier
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "foundation"))
 import bridge_link
+import deepseek_native
 import grok_native
 from provider_application import Connection, ProviderApplication, ProviderFailure
 from provider_bridge import ProviderLink
 from provider_bridge_catalog import GROK_MODEL, PROVIDERS
 import provider_prepare
+import qwen_native
 
 SESSION = "11111111-2222-4333-8444-555555555555"
 
@@ -73,11 +75,16 @@ if prompt == "fail":
 if prompt == "wait":
     time.sleep(5)
 if prompt == "concurrent":
-    time.sleep(0.1)
+    active = profile / "active"
+    active.touch(exist_ok=False)
+    try:
+        time.sleep(0.1)
+    finally:
+        active.unlink()
 if prompt == "large":
     print("A" * (256 * 1024 + 1))
 if prompt == "probe key":
-    assert key == "-".join(("fixture", "only", "secret"))
+    assert key == "TEST-grok-key"
     answer = "Key supplied"
 if prompt == "echo key":
     answer = key
@@ -89,6 +96,72 @@ print(json.dumps({"type": "system", "subtype": "init", "model": "grok-build",
                   "tools": [], "mcp_servers": [], "skills": []}))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "num_turns": 1, "stop_reason": "end_turn", "result": answer}))
+'''
+
+
+STDIN_FIXTURE = '''\
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+profile = Path(os.environ["HOME"])
+assert profile.parts[-4:] == ("providers", name, "1", "api")
+assert Path(os.environ["TMPDIR"]) == Path.cwd().parent
+assert stat.S_IMODE(os.fstat(0).st_mode) == 0o600
+prompt = sys.stdin.read()
+assert prompt.startswith("TEST-")
+key = f"TEST-{name}-key"
+assert all(prompt not in arg and key not in arg for arg in sys.argv)
+assert all(prompt not in value for value in os.environ.values())
+assert "XAI_API_KEY" not in os.environ
+assert "TEST-inherited" not in ":".join(os.environ.values())
+answer = "Answer " + prompt
+if prompt == "TEST-echo-key":
+    answer = key
+if prompt == "TEST-long-answer":
+    answer = "A" * 24001
+if prompt == "TEST-malformed":
+    print("{")
+    sys.exit(0)
+
+if name == "qwen":
+    assert [env for env, value in os.environ.items() if key in value] == ["OPENAI_API_KEY"]
+    assert os.environ["OPENAI_API_KEY"] == key
+    assert os.environ["PATH"] == "/usr/bin:/bin"
+    assert (profile / ".qwen").is_dir()
+    assert args[-2:] == ["-p", "Answer the supplied task."]
+    init = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [],
+            "qwen_code_version": "0.29.2"}
+    assistant = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use"} if prompt == "TEST-tool-call" else {"type": "text", "text": answer}
+    ]}}
+    final = {"type": "result", "subtype": "success", "is_error": False,
+             "num_turns": 1, "result": answer}
+    messages = [assistant, assistant] if prompt == "TEST-extra-turn" else [assistant]
+    print(json.dumps([init, *messages, final]))
+else:
+    assert name == "deepseek"
+    assert [env for env, value in os.environ.items() if key in value] == ["DEEPSEEK_API_KEY"]
+    assert os.environ["DEEPSEEK_API_KEY"] == key
+    assert os.environ["PATH"].split(":")[-2:] == ["/usr/bin", "/bin"]
+    assert Path(os.environ["DSH_HOME"]) == profile / ".dsh"
+    assert (profile / ".dsh").is_dir()
+    assert args[1:3] == ["--profile", "headless"] and args[-2:] == ["--json", "-"]
+    config = Path(args[args.index("--patch") + 1])
+    assert config == profile / "headless.yml"
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert key not in config.read_text() and prompt not in config.read_text()
+    step = {"type": "status", "phase": "step_start", "step": 1}
+    print(json.dumps(step))
+    if prompt == "TEST-tool-call":
+        print(json.dumps({"type": "tool_call"}))
+    if prompt == "TEST-extra-turn":
+        print(json.dumps(step))
+    print(json.dumps({"type": "final", "text": answer, "reason": {"kind": "completed"}}))
 '''
 
 
@@ -107,8 +180,9 @@ class ProviderBridgeTest(unittest.TestCase):
         return self.bridges.setdefault(number, bridge_link.MemoryBridge(SESSION, conn_id(number)))
 
     def application(self, *, number=1, account=1, mode="subscription", get_key=None, provider=None):
-        connection = Connection(conn_id(number), "grok", mode, account, "K1")
-        return ProviderApplication(provider or self.provider, connection, self.owner_state, get_api_key=get_key)
+        provider = provider or self.provider
+        connection = Connection(conn_id(number), provider.key, mode, account, "K1")
+        return ProviderApplication(provider, connection, self.owner_state, get_api_key=get_key)
 
     def link(self, number=1, **kw):
         return ProviderLink(self.bridge(number), self.application(number=number, **kw))
@@ -165,6 +239,22 @@ class ProviderBridgeTest(unittest.TestCase):
         self.assertEqual(len(self.invocations(self.application())), 1)
         self.assertEqual(self.bridge(1).replies["1"], "Answer concurrent")
 
+    def test_connections_sharing_a_profile_run_turns_serially(self):
+        ready = Barrier(2, timeout=5)
+
+        def poll(number):
+            link = self.link(number)
+            ready.wait()
+            return link.run_once()
+
+        for number in (1, 2):
+            self.bridge(number).deliver(1, "concurrent")
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertEqual(list(workers.map(poll, (1, 2))), [1, 1])
+        for number in (1, 2):
+            self.assertEqual(self.bridge(number).replies, {"1": "Answer concurrent"})
+        self.assertEqual(len(self.invocations(self.application())), 2)
+
     def test_application_errors_do_not_stop_the_batch(self):
         b = self.bridge(1)
         for message_id, prompt in enumerate(("fail", "wait", "large", "after"), start=1):
@@ -209,7 +299,7 @@ class ProviderBridgeTest(unittest.TestCase):
             ProviderApplication(self.provider, Connection(7, "grok", "subscription", 1, "K1"), self.owner_state)
 
     def test_api_key_is_only_passed_in_child_environment(self):
-        key = "-".join(("fixture", "only", "secret"))
+        key = "TEST-grok-key"
         b = self.bridge(1)
 
         def vault(connection):
@@ -236,7 +326,7 @@ class ProviderBridgeTest(unittest.TestCase):
     def test_subscription_login_and_probe_use_only_the_cli(self):
         application = self.application()
         output = []
-        with patch.dict(os.environ, {"XAI_API_KEY": "ignored-fixture-value"}):
+        with patch.dict(os.environ, {"XAI_API_KEY": "TEST-ignored-key"}):
             self.assertFalse(application.check_login())
             application.login(output.append)
             self.assertTrue(self.application().check_login())
@@ -282,6 +372,54 @@ class ProviderBridgeTest(unittest.TestCase):
         ProviderLink(self.bridge(1), application).run_once()
         self.assertEqual(self.bridge(1).replies["1"], "Answer from stdin")
         self.assertEqual(self.invocations(application), [["--json", "<stdin>", "from stdin"]])
+
+    def test_pinned_stdin_descriptions(self):
+        qwen, deepseek = PROVIDERS["qwen"], PROVIDERS["deepseek"]
+        self.assertEqual(qwen.binary, Path(provider_prepare.APPS["qwen"][1]) / "node/bin/node")
+        self.assertIs(qwen.available, qwen_native.available)
+        self.assertEqual(deepseek.binary, Path(provider_prepare.APPS["deepseek"][1]) / "node/bin/node")
+        self.assertIs(deepseek.available, deepseek_native.available)
+        self.assertNotIn("kimi", PROVIDERS)
+        self.assertNotIn("mistral", PROVIDERS)
+
+    def test_deepseek_checks_release_tree_before_fetching_key(self):
+        provider = replace(PROVIDERS["deepseek"], binary=self.provider.binary, available=lambda: True)
+        get_key = Mock(return_value="TEST-deepseek-key")
+        application = self.application(mode="api", get_key=get_key, provider=provider)
+        with patch.object(deepseek_native, "tree_matches", return_value=False) as verify:
+            with application.locked_profile(), self.assertRaisesRegex(ProviderFailure, "^provider_unavailable$"):
+                application.reply("TEST-private message")
+        verify.assert_called_once_with(deepseek_native.ROOT)
+        get_key.assert_not_called()
+
+    def test_stdin_providers_keep_secrets_private_and_reject_bad_output(self):
+        prompt = "TEST-private message\nSlovenčina"
+        inherited = dict.fromkeys(("PATH", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY"),
+                                  "TEST-inherited")
+        for number, name in enumerate(("qwen", "deepseek"), start=1):
+            with self.subTest(provider=name):
+                binary = self.owner_state / name
+                binary.write_text(f"#!{sys.executable}\n" + STDIN_FIXTURE, encoding="utf-8")
+                binary.chmod(0o700)
+                provider = replace(PROVIDERS[name], binary=binary, available=lambda: True)
+                key = f"TEST-{name}-key"
+                application = self.application(number=number, mode="api", get_key=lambda _: key, provider=provider)
+                bridge = self.bridge(number)
+                bridge.deliver(1, prompt)
+                with patch.dict(os.environ, inherited), patch.object(deepseek_native, "tree_matches", return_value=True):
+                    self.assertEqual(ProviderLink(bridge, application).run_once(), 1)
+                    self.assertEqual(bridge.replies["1"], "Answer " + prompt)
+                    with application.locked_profile():
+                        for bad in ("malformed", "tool-call", "extra-turn", "long-answer", "echo-key"):
+                            with self.subTest(invalid=bad), self.assertRaisesRegex(
+                                ProviderFailure, "^provider_invalid_output$"
+                            ):
+                                application.reply("TEST-" + bad)
+                state = self.owner_state / "provider-bridge" / conn_id(number) / "state.json"
+                self.assertNotIn(key, state.read_text())
+                for path in application.profile.rglob("*"):
+                    if path.is_file():
+                        self.assertNotIn(key.encode(), path.read_bytes())
 
 
 if __name__ == "__main__":
