@@ -305,16 +305,19 @@ class OwnerStore:
                     cur.execute("SELECT RELEASE_LOCK(%s)",(lock_name,))
 
     def terminal_address(self, cur, thread):
-        try:
-            cur.execute("CALL owner_first_terminal_scope(%s)", (thread,))
-            row = cur.fetchone()
-            while cur.nextset():
-                pass
-        except self.driver.MySQLError as exc:
-            if exc.args[0] in (1142, 1146, 1305, 1356, 1370):
-                return None, "terminal_scope_unavailable"
-            raise
-        return (row["connection_id"], None) if row else (None, "terminal_project_session_required")
+        found=set()
+        for routine in ("owner_first_terminal_scope","owner_p4_terminal_address"):
+            try:
+                cur.execute(f"CALL {routine}(%s)",(thread,))
+                row=cur.fetchone()
+                while cur.nextset():
+                    pass
+                if row and row.get("connection_id"):
+                    found.add(row["connection_id"])
+            except self.driver.MySQLError as exc:
+                if exc.args[0] not in (1142,1146,1305,1356,1370):
+                    raise
+        return (found.pop(),None) if len(found)==1 else (None,"terminal_project_session_required")
 
     def state(self, participants=False):
         with self.cursor() as cur:
@@ -442,7 +445,7 @@ class OwnerStore:
             raise ValueError("invalid_connection")
         return provider,str(uuid.UUID(target["connection_id"]))
 
-    def post_addressed(self, data):
+    def post_addressed(self, data, *, personal_actor=None):
         if set(data)-{"action","request_id","thread","body","attachments","recipients","primary_preference"} or data.get("action")!="message":
             raise ValueError("invalid_message")
         targets = data["recipients"]
@@ -460,6 +463,14 @@ class OwnerStore:
             require_active_owner(cur)
             slots = [slot for slot in catalogue(cur) if slot["provider_key"] in targets] if targets else []
             online = sorted(connected_recipients(slots))
+            # This context originates at the personal HTTP boundary and cannot be supplied in JSON.
+            # Only a new recipient INSERT on this connection can consume the marker.
+            direct=(personal_actor is not None and personal_actor == AUDIT_ACTOR.get()
+                    and "primary_preference" not in data and not data.get("attachments")
+                    and "claude" in targets and set(targets)<= {"claude","codex","grok"})
+            cur.execute("SET @p4_direct_request=%s",(rid if direct else None,))
+            if direct and "claude" not in online and self.terminal_address(cur,dest)[0]:
+                online.append("claude")
             if "primary_preference" in data:
                 guard=data["primary_preference"]
                 if not isinstance(guard,dict) or set(guard)!={"revision","connection_id","provider"}:

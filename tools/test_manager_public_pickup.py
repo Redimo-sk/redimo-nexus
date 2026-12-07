@@ -21,7 +21,7 @@ def synthetic_subject():
                 loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max",
                 email="synteticky-agent-1@example.org")
 
-SAMPLE_REPLY = "<demo>Ľubovoľný skúšobný výsledok.</demo>"
+SAMPLE_REPLY = "<demo>Ä˝ubovoÄľnĂ˝ skĂşĹˇobnĂ˝ vĂ˝sledok.</demo>"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"foundation"))
@@ -40,7 +40,10 @@ def owner_web(root, db, env):
     os.chown(directory,account.pw_uid,account.pw_gid)
     path=directory/"owner.sock"
     def start():
-        return subprocess.Popen([sys.executable,"-B",str(ROOT/"foundation/nexus.py"),"--no-browser",
+        entry=[str(ROOT/"foundation/nexus.py")]
+        if os.environ.get("NEXUS_QA_P4_SYNTHETIC_OTHERS")=="1":
+            entry=[str(ROOT/"tools/test_owner_chat_assignment.py"),"--synthetic-provider-status",*entry]
+        return subprocess.Popen([sys.executable,"-B",*entry,"--no-browser",
                           "--owner-socket",str(path),"--mariadb-socket",str(db),"--port",str(port)],
                          env=env,user=account.pw_uid,group=account.pw_gid,extra_groups=[])
     web=start()
@@ -95,8 +98,8 @@ def personal_http():
         ticket=channel.makefile("rb").readline().decode().strip()
     code,paired=post("/pair",ticket,{})
     assert code==200
-    def call(data):
-        code,row=post("/manager-message",paired["session"],data)
+    def call(data,path="/manager-message"):
+        code,row=post(path,paired["session"],data)
         if code==409: raise SetupConflict(row["error"])
         assert code==200,(code,row.get("error"))
         return row
@@ -136,14 +139,19 @@ def check_status(sock,thread,message,task,cid,state):
     assert rows==expected,(rows,expected)
 
 
-def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False,ceo_text=None):
+def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False,ceo_text=None,chat=None,waiting=False):
     import json
     import select
     # Keep isolated Python mode, even when the real Ubuntu dependency is in a test prefix.
     prefix = str(Path(sys.argv[1])/"lib/python3/dist-packages")
     launch = "import runpy,sys;sys.path.append(sys.argv.pop(1));sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name='__main__')"
     args=["runuser","-u","daemon","--",sys.executable,"-I","-B","-c",launch,prefix,__file__,"--mcp-test-status",server,"--terminal-account","--socket",str(socket)]
-    args += ["--expect-thread",str(thread),"--expect-generation",cid,"--expect-epoch",str(epoch)]
+    if waiting:
+        args += ["--await-chat-generation",cid]
+    else:
+        args += ["--expect-thread",str(thread),"--expect-generation",cid,"--expect-epoch",str(epoch)]
+    if chat and not waiting:
+        args.append("--owner-chat")
     proc=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=dict(env,NEXUS_LEASE_SESSION=lease))
     def exchange(i,method,params):
         obj=dict(jsonrpc="2.0",method=method,params=params)
@@ -160,6 +168,15 @@ def mcp_pickup(server,socket,env,tid,lease,thread,cid,epoch,answer=False,ceo_tex
         exchange(1,"initialize",{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})
         exchange(None,"notifications/initialized",{})
         names=[x["name"] for x in exchange(2,"tools/list",{})["tools"]]
+        if chat:
+            assert set(names)=={"next","pickup_ceo","ack_ceo","reply_ceo"}
+            def tool(idx,name,**arguments):
+                return exchange(idx,"tools/call",{"name":name,"arguments":arguments})
+            if waiting:
+                assert tool(61,"next")["isError"]
+                assert not tool(62,"next").get("isError")
+            chat(tool)
+            return
         assert "pickup_public" in names
         if ceo_text:
             args={"name":"pickup_ceo","arguments":{"task_id":tid}}
@@ -565,12 +582,15 @@ def scenario(local,socket,env,private,codex,provider):
                 tid=task(mid)
                 verify(local,scalar,project,cid,lease,thread,mid,tid,socket,env,
                     lambda text:mcp_pickup(server,socket,env,tid,lease,personal_thread,cid,epoch,ceo_text=text))
-            from test_owner_chat_assignment import isolated_scope
-            isolated_scope(local,ROOT,aid,thread,mid,tid,cid,account_pin)
             # Restore the historical membership for the independent API-upgrade scenario below.
             local("root",f"""UPDATE project_member SET source='fixture',source_ref=NULL,created_by='fixture',owner_person_id=NULL
                WHERE agent_id={aid} AND project_id={project} AND source='owner-manager-assignment' AND source_ref='{cid}'""")
             print("PASS DLP-pinned CEO text, one and three recipients, personal owner HTTP approval and single safe-output MCP collection")
+        if os.environ.get("NEXUS_QA_P4_SYNTHETIC_OTHERS"):
+            # Personal enrollment uses the same legitimate per-account confirmation as normal setup.
+            assert local("daemon",f"CALL mcp_terminal_confirm('{cid}','{account_pin}')").stdout.strip()=="1"
+            from test_owner_chat_assignment import isolated_scope
+            isolated_scope(local,ROOT,aid,thread,private_msg,private_task,cid,account_pin,task,server,socket,env)
         main_msg=message(brief)
         local("bin",issue(main_msg,digest))
         main_task=task(main_msg)
@@ -791,6 +811,17 @@ if __name__=="__main__":
         import claude_manager, claude_manager_scope
         claude_manager.claude_native.installed = lambda: True
         claude_manager._sign_in = lambda profile,binding: (claude_manager_scope.account_pin(synthetic_subject()),None)
+        if "--await-chat-generation" in sys.argv:
+            import tempfile
+            synthetic_profile = tempfile.TemporaryDirectory()
+            from types import SimpleNamespace
+            profile=SimpleNamespace(root=Path(synthetic_profile.name))
+            claude_manager.Profile=lambda:profile
+            generation=sys.argv[sys.argv.index("--await-chat-generation")+1]
+            pin=claude_manager_scope.account_pin(synthetic_subject())
+            assert claude_manager._seal(profile,pin,generation)
+            states=iter([None])
+            claude_manager._sign_in=lambda profile,binding:(next(states,pin),None)
         path=sys.argv[2]
         spec=importlib.util.spec_from_file_location("nexus_test_mcp",path)
         module=importlib.util.module_from_spec(spec)

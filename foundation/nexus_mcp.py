@@ -590,9 +590,105 @@ class Tools:
 
 
 # ---------------------------------------------------------------------------- protocol
+class OwnerChatTools:
+    """Only these operations exist on the projectless personal terminal channel."""
+    catalogue = (
+        ("next", "Find one eligible addressed task. Returns identifiers only.", _obj({})),
+        ("pickup_ceo", "Collect the approved text once.", TOOL_INDEX["pickup_ceo"]),
+        ("ack_ceo", "Acknowledge receipt of that exact text.", TOOL_INDEX["ack_ceo"]),
+        ("reply_ceo", "Answer only the message you collected.", TOOL_INDEX["reply_ceo"]),
+    )
+
+    def __init__(self,db,lease,shutdown,identity):
+        self.db,self.session,self.shutdown,self.identity=db,lease,shutdown,identity
+
+    def close(self):
+        if self.session:
+            try:
+                conn=self.db.connect()
+                try:
+                    self.db.call(conn,"mcp_owner_chat_close",[self.session])
+                finally:
+                    conn.close()
+            except ToolError:
+                pass  # The database also bounds every lease independently.
+
+    def touch(self,name):
+        pass  # Each database operation validates a freshly observed official account.
+
+    def rows(self,proc,args):
+        pin=self.identity()
+        if not pin:
+            raise ToolError("scope_revoked")
+        conn=self.db.connect()
+        try:
+            return self.db.call(conn,proc,[self.session,pin,*args])
+        finally:
+            conn.close()
+
+    def next(self,args,cancel):
+        rows=self.rows("mcp_owner_chat_next",[])
+        return {"assignment":_one(rows) if rows else None}
+
+    def pickup_ceo(self,args,cancel):
+        row=_one(self.rows("mcp_owner_chat_pickup",[args["task_id"]]))
+        text=row.get("safe_text")
+        if (row.get("task_id")!=args["task_id"] or not isinstance(text,str) or not 1<=len(text)<=12000
+                or hashlib.sha256(text.encode()).hexdigest()!=row.get("safe_sha256")
+                or not isinstance(row.get("receipt"),str) or not re.fullmatch("[0-9A-F]{64}",row["receipt"])):
+            raise ToolError("pickup_unavailable")
+        return row
+
+    def confirm(self,args,answer):
+        row=_one(self.rows("mcp_owner_chat_reply",[args["task_id"],args["receipt"],answer]))
+        if row!={"task_id":args["task_id"],"state":"answered" if answer is not None else "received"}:
+            raise ToolError("reply_unavailable")
+        return row
+
+    def ack_ceo(self,args,cancel):
+        return self.confirm(args,None)
+
+    def reply_ceo(self,args,cancel):
+        return self.confirm(args,args["reply"])
+
+
+class WaitingOwnerChat(OwnerChatTools):
+    """Stay dormant during interactive sign-in. Only an existing confirmed assignment may attach."""
+    def __init__(self,db,shutdown,identity,confirmed,generation):
+        super().__init__(db,None,shutdown,identity)
+        self.confirmed=confirmed
+        self.generation=generation
+        self.lock=threading.Lock()
+
+    def rows(self,proc,args):
+        import uuid
+        pin=self.identity()
+        if not pin or not self.confirmed(pin):
+            raise ToolError("scope_revoked" if self.session else "owner_sign_in_required")
+        with self.lock:
+            if self.session is None:
+                db=self.db.connect()
+                try:
+                    candidate=str(uuid.uuid4())
+                    receipt=_one(self.db.call(db,"mcp_owner_chat_open",[candidate,pin,self.generation]))
+                    if (receipt.get("protocol")!=2 or receipt.get("generation")!=self.generation
+                            or type(receipt.get("thread_id")) is not int or type(receipt.get("epoch")) is not int):
+                        raise ToolError("scope_revoked")
+                    expected=[receipt["thread_id"],self.generation,receipt["epoch"]]
+                    attached=_one(self.db.call(db,"mcp_owner_chat_attach",[candidate,*expected,pin]))
+                    if [attached.get(k) for k in ("thread_id","generation","epoch")]!=expected:
+                        raise ToolError("scope_revoked")
+                    self.session=candidate
+                finally:
+                    db.close()
+        return super().rows(proc,args)
+
+
 class Server:
     def __init__(self, tools, out=None):
         self.tools = tools
+        self.catalogue=getattr(tools,"catalogue",TOOLS)
+        self.tool_index={name:schema for name,_,schema in self.catalogue}
         self.out = out or sys.stdout.buffer
         self.out_lock = threading.Lock()
         self.inflight = {}          # request id (JSON text) -> cancel Event
@@ -653,7 +749,7 @@ class Server:
             elif self.protocol is None:
                 self.fail(rid, -32600, "Invalid Request: initialize first")
             elif method == "tools/list":
-                self.reply(rid, {"tools": [_tool_entry(name, text, schema) for name, text, schema in TOOLS]})
+                self.reply(rid, {"tools": [_tool_entry(name, text, schema) for name, text, schema in self.catalogue]})
             elif method == "tools/call":
                 self.call(rid, params)
             else:
@@ -664,6 +760,10 @@ class Server:
     def initialize(self, params):
         asked = params.get("protocolVersion")
         self.protocol = asked if asked in PROTOCOLS else PROTOCOLS[0]
+        if isinstance(self.tools,OwnerChatTools):
+            return {"protocolVersion":self.protocol,"capabilities":{"tools":{"listChanged":False}},
+                    "serverInfo":{"name":"nexus","version":VERSION},
+                    "instructions":"Only the owner's addressed first-chat assignments are available. Use next, pickup_ceo, ack_ceo and reply_ceo. Keep receipts local."}
         return {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "nexus", "version": VERSION},
                 "instructions": ("Nexus task book. Wait with next_event, then read, claim, heartbeat and submit "
@@ -680,11 +780,11 @@ class Server:
 
     def call(self, rid, params):
         name, arguments = params.get("name"), params.get("arguments", {})
-        if name not in TOOL_INDEX:
+        if name not in self.tool_index:
             raise RpcError(-32602, "Unknown tool")
         if arguments is None:
             arguments = {}
-        validate(TOOL_INDEX[name], arguments)
+        validate(self.tool_index[name], arguments)
         cancel = threading.Event()
         key = json.dumps(rid)
         with self.inflight_lock:
@@ -785,6 +885,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Local MCP server nexus (stdio).")
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock")
     parser.add_argument("--terminal-account", action="store_true")
+    parser.add_argument("--owner-chat", action="store_true")
+    parser.add_argument("--await-chat-generation")
     parser.add_argument("--expect-thread", type=int)
     parser.add_argument("--expect-generation")
     parser.add_argument("--expect-epoch", type=int)
@@ -797,7 +899,12 @@ def main(argv=None):
         sys.stderr.write("invalid_login\n")
         return 2
     lease, expected = lease_session(), expectations(args)
-    if lease is None or expected is None:
+    waiting = args.await_chat_generation
+    if waiting and (not args.terminal_account or args.owner_chat or args.expect_thread is not None
+                    or args.expect_epoch is not None or args.expect_generation is not None
+                    or re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}',waiting) is None):
+        return 2
+    if not waiting and (lease is None or expected is None):
         # R29: without the launcher's lease and its three expectations no tool is served.
         sys.stderr.write("scope_required\n")
         return 2
@@ -807,11 +914,16 @@ def main(argv=None):
         # -I excludes the sibling package; load only from this installed program's directory.
         sys.path.insert(0,HERE)
         import claude_manager
-        def check():
+        def identity():
             if not claude_manager.claude_native.installed():
                 return False
             pin, _ = claude_manager._sign_in(claude_manager.Profile(), binding=True)
             if not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin):
+                return False
+            return pin
+        def check():
+            pin=identity()
+            if not pin:
                 return False
             try:
                 conn = database.connect()
@@ -822,16 +934,35 @@ def main(argv=None):
                     conn.close()
             except ToolError:
                 return False
-        if not check():
+        if not waiting and not check():
             sys.stderr.write("account_not_bound\n")
             return 3
-    problem = attach(database, lease, expected)
-    if problem is not None:
-        sys.stderr.write("scope_refused:%s\n" % problem)
-        return 3
     shutdown = threading.Event()
-    tools = Tools(database, lease, shutdown)
-    tools.account_check = check
+    if waiting:
+        def confirmed(pin):
+            return claude_manager.binding(claude_manager.Profile(),pin,waiting) == 'verified'
+        tools=WaitingOwnerChat(database,shutdown,identity,confirmed,waiting)
+    elif args.owner_chat:
+        if not args.terminal_account:
+            return 3
+        try:
+            conn=database.connect()
+            try:
+                att=_one(database.call(conn,"mcp_owner_chat_attach",[lease,*expected,identity()]))
+                if (att.get("thread_id"),att.get("generation"),att.get("epoch"))!=expected:
+                    return 3
+            finally:
+                conn.close()
+        except ToolError:
+            return 3
+        tools=OwnerChatTools(database,lease,shutdown,identity)
+    else:
+        problem = attach(database, lease, expected)
+        if problem is not None:
+            sys.stderr.write("scope_refused:%s\n" % problem)
+            return 3
+        tools = Tools(database, lease, shutdown)
+        tools.account_check = check
     server = Server(tools)
 
     def on_signal(signum, frame):
@@ -848,6 +979,8 @@ def main(argv=None):
     except SystemExit:
         pass
     server.stop()
+    if isinstance(tools,OwnerChatTools):
+        tools.close()
     try:
         sys.stdout.flush()
     except (OSError, ValueError):

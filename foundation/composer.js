@@ -506,6 +506,8 @@ function composeChat(form,thread,onSent,openManager=null){
   const addressLabel=add(head,'span','Adresát:');addressLabel.id='address-'+uid;
   const options=add(head,'div');options.className='nx-manager-chips';
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',addressLabel.id);
+  const privacy=add(form,'small','Do rozhovoru s manažérmi vkladaj iba svoje pracovné pokyny. Klientske údaje a tajomstvá sem nepatria.');
+  privacy.hidden=true;
   const review=add(form,'div');review.hidden=true;
   const note=add(review,'span');note.setAttribute('role','status');
   const reset=button(review,'Použiť dostupný výber',()=>{
@@ -582,6 +584,7 @@ function composeChat(form,thread,onSent,openManager=null){
     initializeChoice();paintSelection();
   }
   function paintSelection(){
+    privacy.hidden=!firstConversation || !chosen.size;
     for(const box of options.querySelectorAll('input')){
       box.checked=chosen.has(box.value);
       const missing=!available(box.value);
