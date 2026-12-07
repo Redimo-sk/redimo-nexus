@@ -32,11 +32,18 @@ WORK_TIMEOUT = 330
 MAX_PROMPT = 600000
 KEY_TEXT = re.compile(r'[!-~]{8,16384}')
 TOKEN_TEXT = re.compile(r'[A-Za-z0-9._-]{1,4096}')
+# Consent record (route contract with Konzola, RSaK): the version and language of the sentence shown at the click
+# and the owner principal that the console takes from the session (nexus.py guard_owner, AUDIT_ACTOR).
+CONSENT_VERSION = re.compile(r'[a-z0-9][a-z0-9.-]{0,39}')
+CONSENT_LANG = re.compile(r'[a-z]{2,3}(?:-[A-Z]{2})?')
+ACTOR_TEXT = re.compile(r'(?:unix:[0-9]{1,10}:|windows:S-1-)[!-~]{1,160}')
 FIELDS = {
     'list': ({'action'}, {'provider'}),
     'status': ({'action', 'account_id'}, set()),
-    'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id'}, {'api_consent', 'model'}),
-    'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id'}, {'api_consent', 'model'}),
+    'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
+              {'api_consent', 'consent_version', 'consent_lang', 'model'}),
+    'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id', 'actor'},
+               {'api_consent', 'consent_version', 'consent_lang', 'model'}),
     'verify': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'model'}),
     'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
     'result': ({'action', 'request_id'}, set()),
@@ -75,6 +82,19 @@ def model_of(value, key=None):
     wire.require(isinstance(value, str) and wire.MODEL.fullmatch(value) is not None
                  and (key is None or key not in value))
     return value
+
+
+def consent_of(data, key):
+    """The owner's consent to provider calls with this key: api_consent true plus the version and language of the
+    sentence shown at the click. A missing part is consent_required, a malformed one invalid_request. The actor is
+    the session's owner principal added by the console; no part of the key may appear in a recorded value."""
+    wire.require(data.get('api_consent') is True and 'consent_version' in data and 'consent_lang' in data,
+                 'consent_required')
+    version, lang, actor = data['consent_version'], data['consent_lang'], data['actor']
+    wire.require(isinstance(version, str) and CONSENT_VERSION.fullmatch(version) is not None and key not in version)
+    wire.require(isinstance(lang, str) and CONSENT_LANG.fullmatch(lang) is not None)
+    wire.require(isinstance(actor, str) and ACTOR_TEXT.fullmatch(actor) is not None and key not in actor)
+    return actor, version, lang
 
 
 def generation_of(value):
@@ -179,6 +199,16 @@ class Broker:
                        WHERE request_id=%s""", (json.dumps(answer, ensure_ascii=False, separators=(',', ':')), rid))
 
     @staticmethod
+    def consent(cur, rid, account, action, generation, provider, method, consent):
+        """The consent record (RSaK): who agreed, to which account, key generation, provider and method, with which
+        wording version and language, at what UTC time; written with the request record, once per request_id.
+        Never the key or any part of it. The broker may insert and read the table, never change or delete it."""
+        actor, version, lang = consent
+        cur.execute("""INSERT INTO k9_consent(request_id,account_id,action,generation,provider,access_method,actor,
+                       consent_version,consent_lang,consented_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(3))""",
+                    (rid, account, action, generation, provider, method, actor, version, lang))
+
+    @staticmethod
     def drain(cur):
         row = cur.fetchone()
         while cur.nextset():
@@ -263,7 +293,7 @@ class Broker:
         wire.require(isinstance(provider, str) and isinstance(method, str))
         wire.method_for(provider, method, self.methods)
         wire.require(wire.principal(provider) in self.worker_uids, 'unsupported_method')
-        wire.require(data.get('api_consent') is True, 'consent_required')
+        consent = consent_of(data, key)
         wire.require(label_ok(data['label'], key), 'label_invalid')
         model = model_of(data.get('model'), key)
         rid = wire.identifier(data['request_id'])
@@ -282,6 +312,7 @@ class Broker:
                                state,generation,kv_version,created_at,state_changed_at) VALUES
                                (%s,%s,%s,%s,%s,%s,%s,'storing',1,0,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))""",
                             (account, provider, method, wire.principal(provider), ref, data['label'], model))
+                self.consent(cur, rid, account, 'store', 1, provider, method, consent)
         else:
             account = prior['account_id']
         with self.fence(account):
@@ -310,7 +341,7 @@ class Broker:
         key = key_text(data.pop('credential'))
         account = wire.identifier(data['account_id'])
         expected = generation_of(data['expected_generation'])
-        wire.require(data.get('api_consent') is True, 'consent_required')
+        consent = consent_of(data, key)
         model = model_of(data.get('model'), key)
         rid = wire.identifier(data['request_id'])
         fp = fingerprint(data)
@@ -326,6 +357,8 @@ class Broker:
                 wire.require(row['state'] != 'verifying', 'busy')
                 if prior is None:
                     self.begin(cur, rid, 'rotate', fp, account)
+                    self.consent(cur, rid, account, 'rotate', expected + 1, row['provider'], row['access_method'],
+                                 consent)
             version = self.put(row['secret_ref'], key, row['kv_version'], prior is not None)
             del key
             with self.db.transaction() as cur:

@@ -18,7 +18,7 @@ OpenBao audit (HMAC only), the database outside OpenBao, process arguments, erro
 | `k9_runtime.py` (`redimo-nexus-k9-worker@<provider>`) | `nxv-<provider>` | redeems a ticket, reads the key once through `local_vault.read_lease`, runs `/etc/redimo-nexus/k9-adapters/<method>` |
 | `k9_client.py` | `nexus-console` | `work(connection_id, generation, model, prompt)` for the dispatch of provider calls |
 | `k9_vault.py`, `k9-admin.py` | broker / root | policies, per-method reader roles, broker token (`provision`), socket ACL (`grant-socket`) |
-| `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, view `k9_work_scope`, role `nexus_k9` |
+| `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, `k9_consent`, view `k9_work_scope`, role `nexus_k9` |
 | `install-k9.sh` | root | accounts, units, credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost` |
 
 Every socket server checks the peer UID (console: `nexus-console`; readers: the worker UIDs; workers and the lease
@@ -32,8 +32,8 @@ Body JSON, at most 32000 bytes. Answers are JSON without key, reference or path.
 |---|---|---|---|
 | `list` | | `provider` | `{"accounts": [view, ...]}` |
 | `status` | `account_id` | | view |
-| `store` | `provider`, `access_method`, `label`, `credential`, `request_id` | `api_consent`, `model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
-| `rotate` | `account_id`, `credential`, `expected_generation`, `request_id` | `api_consent`, `model` | same with `generation+1` |
+| `store` | `provider`, `access_method`, `label`, `credential`, `request_id`, `api_consent`, `consent_version`, `consent_lang` | `model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
+| `rotate` | `account_id`, `credential`, `expected_generation`, `request_id`, `api_consent`, `consent_version`, `consent_lang` | `model` | same with `generation+1` |
 | `verify` | `account_id`, `expected_generation`, `request_id` | `model` | `{"account_id","state":"verifying"}` |
 | `result` | `request_id` | | final answer of that request or `{"state":"unknown"}` |
 | `remove` | `account_id`, `expected_generation`, `request_id` | `confirm` | `{"account_id","state":"removed"}` |
@@ -41,10 +41,24 @@ Body JSON, at most 32000 bytes. Answers are JSON without key, reference or path.
 A view has `account_id, provider, access_method, label, state, state_changed_at, key_saved_at, generation` and,
 when known, `reason, access_granted_at, verified_at`. States: `key_saved, verifying, ready, failed, removed`;
 while the vault is sealed or unreachable `list` and `status` show `vault_locked` or `vault_unavailable`.
-Errors: 400 `invalid_request`, `unsupported_method`, `consent_required` (`api_consent` must be true),
+Errors: 400 `invalid_request`, `unsupported_method`, `consent_required` (`api_consent` true, `consent_version` and `consent_lang` present),
 `label_invalid` (the label must not contain the key); 404 `not_found`; 409 `conflict` (stale generation),
 `busy`; 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with the same fields (the key is not
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
+
+Consent (route contract with Konzola, RSaK): the click on "Pripojiť" under the consent sentence sends `api_consent:
+true`, `consent_version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, the version of the sentence shown, e.g. `k9-pripojit-2`) and
+`consent_lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, e.g. `sk`) with `store` and `rotate`; a missing part is 400
+`consent_required`, a malformed one 400 `invalid_request`. The browser never names the user or the time: nexus.py
+passes the owner principal of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body,
+actor=...)`, which refuses a body with its own `actor` (400 `invalid_request`) and a request without a principal (403).
+The broker writes one `k9_consent` row per accepted request in the transaction of the request record:
+`request_id, account_id, action, generation, provider, access_method, actor, consent_version, consent_lang,
+consented_at` (UTC). Never a key or any part of it; a repeated `request_id` adds nothing; a refused request
+(conflict, busy, sealed vault) leaves no row. The broker may insert and read the table, never change or delete it.
+Retention (data_class profile `audit_chain` until then) and the sentence are confirmed by the lawyer before the
+public release.
+
 `verify` failure reasons: `provider_rejected_key`, `model_unavailable`, `vault_locked`, `vault_unavailable`, and
 `provider_unreachable` for every other outcome (timeout, invalid output, a failing or missing adapter, a worker that
 did not redeem the ticket, an interrupted verification). `work` (`k9_client.work`) answers `{"text": ...}` or

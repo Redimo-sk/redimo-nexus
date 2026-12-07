@@ -40,6 +40,10 @@ ADAPTERS = Path('/etc/redimo-nexus/k9-adapters')
 PROVIDER_PORT, CONSOLE_PORT = 18931, 18932
 # The vault methods exactly as 0063 (3f0747f0) and ec750f00 add them; the catalogue of this base lacks them yet.
 OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vault_api', 'ANTHROPIC_API_KEY')}
+# The consent of the click on "Pripojiť" (route contract with Konzola) and the owner principal that nexus.py
+# guard_owner puts in AUDIT_ACTOR for the owner's session; the console fixture passes it like the hook does.
+CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk'}
+OWNER_ACTOR = 'unix:4242:k9-qa-owner'
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
 
@@ -328,7 +332,7 @@ def console_fixture(port, tree):
                     body = json.loads(self.rfile.read(size))
                 except ValueError:
                     body = None
-            status, answer = k9_console.handle(body)
+            status, answer = k9_console.handle(body, actor=OWNER_ACTOR)
             data = json.dumps(answer, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -514,9 +518,18 @@ class Scenario:
             assert answer == {'error': error}, answer
         return answer
 
+    def consented(self, rid, account, action, generation, provider):
+        """The consent record of one accepted request: the row with the session's owner principal, the sentence
+        version and language and a fresh UTC time; the primary key keeps it to one row per request_id."""
+        row = self.sql("SELECT account_id, action, generation, provider, access_method, actor, consent_version, "
+                       "consent_lang, TIMESTAMPDIFF(SECOND, consented_at, UTC_TIMESTAMP(3)) BETWEEN 0 AND 900 "
+                       "FROM k9_consent WHERE request_id='%s'" % rid).split('\t')
+        assert row == [account, action, str(generation), provider, OVERLAY[provider][0], OWNER_ACTOR,
+                       CONSENT['consent_version'], CONSENT['consent_lang'], '1'], row
+
     def store(self, provider, key, label, model=None):
         body = {'action': 'store', 'provider': provider, 'access_method': OVERLAY[provider][0], 'label': label,
-                'credential': key, 'api_consent': True, 'request_id': str(uuid.uuid4())}
+                'credential': key, **CONSENT, 'request_id': str(uuid.uuid4())}
         if model:
             body['model'] = model
         answer = self.expect(dict(body), 200)
@@ -629,7 +642,7 @@ class Scenario:
         self.expect({'action': 'list', 'provider': 'nope'}, 400, 'unsupported_method')
         bad = QA.canaries['bad']
         base = {'action': 'store', 'provider': 'groq', 'access_method': 'groq_vault_api', 'label': 'Skúška',
-                'credential': bad, 'api_consent': True, 'request_id': str(uuid.uuid4())}
+                'credential': bad, **CONSENT, 'request_id': str(uuid.uuid4())}
         cases = [(dict(base, access_method='groq_api'), 'unsupported_method'),
                  (dict(base, provider='claude'), 'unsupported_method'),
                  (dict(base, provider='codex', access_method='openai_vault_api'), 'unsupported_method'),
@@ -640,16 +653,26 @@ class Scenario:
                  (dict(base, label=''), 'label_invalid'), (dict(base, credential='short'), 'invalid_request'),
                  (dict(base, credential='with inner space'), 'invalid_request'), (dict(base, credential=7), 'invalid_request'),
                  (dict(base, request_id='not-a-uuid'), 'invalid_request'), (dict(base, model='bad model'), 'invalid_request'),
-                 (dict(base, model='m-' + bad), 'invalid_request')]
+                 (dict(base, model='m-' + bad), 'invalid_request'),
+                 ({k: v for k, v in base.items() if k != 'consent_version'}, 'consent_required'),
+                 ({k: v for k, v in base.items() if k != 'consent_lang'}, 'consent_required'),
+                 (dict(base, consent_version='K9 pripojit'), 'invalid_request'),
+                 (dict(base, consent_version='k' * 41), 'invalid_request'),
+                 (dict(base, consent_version=2), 'invalid_request'), (dict(base, consent_lang='SK'), 'invalid_request'),
+                 (dict(base, consent_lang='sk-sk'), 'invalid_request'), (dict(base, consent_lang=''), 'invalid_request'),
+                 (dict(base, actor=OWNER_ACTOR), 'invalid_request')]
         for body, code in cases:
             self.expect(body, 400, code)
         missing = str(uuid.uuid4())
         self.expect({'action': 'status', 'account_id': missing}, 404, 'not_found')
         common = {'account_id': missing, 'expected_generation': 1}
         self.expect(dict(common, action='verify', request_id=str(uuid.uuid4())), 404, 'not_found')
-        self.expect(dict(common, action='rotate', credential=QA.canaries['tmp'], api_consent=True,
+        self.expect(dict(common, action='rotate', credential=QA.canaries['tmp'], **CONSENT,
                          request_id=str(uuid.uuid4())), 404, 'not_found')
         self.expect(dict(common, action='rotate', credential=QA.canaries['tmp'], request_id=str(uuid.uuid4())),
+                    400, 'consent_required')
+        self.expect(dict(common, action='rotate', credential=QA.canaries['tmp'], api_consent=True,
+                         consent_version=CONSENT['consent_version'], request_id=str(uuid.uuid4())),
                     400, 'consent_required')
         self.expect(dict(common, action='remove', confirm=True, request_id=str(uuid.uuid4())), 404, 'not_found')
         self.expect(dict(common, action='remove', request_id=str(uuid.uuid4())), 400, 'invalid_request')
@@ -658,8 +681,10 @@ class Scenario:
         assert self.expect({'action': 'result', 'request_id': str(uuid.uuid4())}, 200) == {'state': 'unknown'}
         assert self.expect({'action': 'list'}, 200) == {'accounts': []}
         assert self.sql('SELECT COUNT(*) FROM k9_account') == '0' and self.sql('SELECT COUNT(*) FROM k9_request') == '0'
+        assert self.sql('SELECT COUNT(*) FROM k9_consent') == '0'
         denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-groq', None, self.root), 404)
-        print('PASS scenario 9 (route): shapes, invalid_request, unsupported_method, consent_required, label_invalid, '
+        print('PASS scenario 9 (route): shapes, invalid_request, unsupported_method, consent_required (api_consent, '
+              'consent_version, consent_lang), a browser-named actor refused, label_invalid, '
               'not_found, result unknown; nothing stored in OpenBao or MariaDB', flush=True)
 
     def first_account(self):
@@ -687,6 +712,7 @@ class Scenario:
         assert self.api(body) == (200, answer)
         assert self.api(dict(body, credential=QA.canaries['tmp'])) == (200, answer)
         assert self.stored('claude', account) == (1, a1)
+        self.consented(body['request_id'], account, 'store', 1, 'claude')
         self.expect(dict(body, label='Iný názov'), 409, 'conflict')
         assert self.expect({'action': 'result', 'request_id': body['request_id']}, 200) == answer
         assert self.sql('SELECT COUNT(*) FROM k9_account') == '1' and self.provider.seen() == []
@@ -729,7 +755,7 @@ class Scenario:
                 'request_id': str(uuid.uuid4())}
         assert self.expect(slow, 200) == {'account_id': account_b, 'state': 'verifying'}
         assert self.expect({'action': 'result', 'request_id': slow['request_id']}, 200)['state'] == 'verifying'
-        self.expect({'action': 'rotate', 'account_id': account_b, 'credential': QA.canaries['b2'], 'api_consent': True,
+        self.expect({'action': 'rotate', 'account_id': account_b, 'credential': QA.canaries['b2'], **CONSENT,
                      'expected_generation': 1, 'request_id': str(uuid.uuid4())}, 409, 'busy')
         self.expect({'action': 'verify', 'account_id': account_b, 'expected_generation': 1,
                      'request_id': str(uuid.uuid4())}, 409, 'busy')
@@ -768,7 +794,7 @@ class Scenario:
         """Scenario 3: a new KV version and a new generation; the old generation and the replaced connection are
         refused; new work goes with the new key; the replaced value is destroyed in OpenBao."""
         a1, a2, b2 = QA.canaries['a1'], QA.canaries['a2'], QA.canaries['b2']
-        body = {'action': 'rotate', 'account_id': account_a, 'credential': a2, 'api_consent': True,
+        body = {'action': 'rotate', 'account_id': account_a, 'credential': a2, **CONSENT,
                 'expected_generation': 1, 'request_id': str(uuid.uuid4())}
         answer = self.expect(dict(body), 200)
         assert set(answer) == {'account_id', 'state', 'key_saved_at', 'generation'} and answer['generation'] == 2 \
@@ -776,6 +802,7 @@ class Scenario:
         assert self.api(dict(body)) == (200, answer)
         assert self.api(dict(body, credential=QA.canaries['tmp'])) == (200, answer)
         assert self.stored('claude', account_a) == (2, a2)
+        self.consented(body['request_id'], account_a, 'rotate', 2, 'claude')
         assert self.versions('claude', account_a) == {1: True, 2: False}
         view = self.status(account_a)
         assert view['generation'] == 2 and view['state'] == 'key_saved' and 'connection_id' not in view, view
@@ -785,7 +812,7 @@ class Scenario:
         self.verified(account_a, 2)
         assert self.last_key() == sha(a2)
         # The account that holds the personal slot: its connection is superseded and a new one is bound.
-        answer = self.expect({'action': 'rotate', 'account_id': account_b, 'credential': b2, 'api_consent': True,
+        answer = self.expect({'action': 'rotate', 'account_id': account_b, 'credential': b2, **CONSENT,
                               'expected_generation': 1, 'request_id': str(uuid.uuid4())}, 200)
         assert answer['generation'] == 2, answer
         view = self.status(account_b)
@@ -961,10 +988,10 @@ class Scenario:
             {'account_id': account_b, 'state': 'failed', 'reason': locked}
         tmp = QA.canaries['tmp']
         self.expect({'action': 'store', 'provider': 'claude', 'access_method': OVERLAY['claude'][0], 'label': 'Zapečatené',
-                     'credential': tmp, 'api_consent': True, 'request_id': str(uuid.uuid4())}, 423, locked)
+                     'credential': tmp, **CONSENT, 'request_id': str(uuid.uuid4())}, 423, locked)
         self.expect({'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
                      'request_id': str(uuid.uuid4())}, 423, locked)
-        self.expect({'action': 'rotate', 'account_id': account_b, 'credential': tmp, 'api_consent': True,
+        self.expect({'action': 'rotate', 'account_id': account_b, 'credential': tmp, **CONSENT,
                      'expected_generation': 2, 'request_id': str(uuid.uuid4())}, 423, locked)
         self.expect({'action': 'remove', 'account_id': account_c, 'expected_generation': 1, 'confirm': True,
                      'request_id': str(uuid.uuid4())}, 423, locked)
@@ -1271,7 +1298,7 @@ class Scenario:
         for request in ({'action': 'status', 'account_id': account_b},
                         {'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
                          'request_id': str(uuid.uuid4())},
-                        {'action': 'rotate', 'account_id': account_b, 'credential': QA.canaries['tmp'], 'api_consent': True,
+                        {'action': 'rotate', 'account_id': account_b, 'credential': QA.canaries['tmp'], **CONSENT,
                          'expected_generation': 2, 'request_id': str(uuid.uuid4())}):
             self.expect(request, 404, 'not_found')
         assert account_b not in [entry['account_id'] for entry in self.expect({'action': 'list'}, 200)['accounts']]
@@ -1295,9 +1322,15 @@ class Scenario:
         assert self.sql("SELECT COUNT(*) FROM k9_connection WHERE state='active'") == '0'
         assert self.sql("SELECT COUNT(*) FROM k9_account WHERE state<>'removed'") == '0'
         assert self.sql("SELECT COUNT(*) FROM k9_request WHERE phase<>'done'") == '0'
+        consents = self.sql("SELECT COUNT(*) FROM k9_request WHERE action IN ('store','rotate')")
+        assert consents == self.sql('SELECT COUNT(*) FROM k9_consent') and int(consents) > 0, consents
+        assert self.sql("SELECT COUNT(*) FROM k9_consent c LEFT JOIN k9_request r ON r.request_id=c.request_id "
+                        "WHERE r.action IS NULL OR BINARY r.action<>BINARY c.action OR r.account_id<>c.account_id "
+                        "OR c.actor<>'%s'" % OWNER_ACTOR) == '0'
         self.no_leases()
         print('PASS cleanup: every account removed through the route, no K9 leaf left in OpenBao, no active binding, '
-              'no unfinished request, no lease or request file', flush=True)
+              'no unfinished request, one consent record per accepted store and rotate, no lease or request file',
+              flush=True)
 
     def leaks(self):
         """Scenario 7: no canary key outside OpenBao's encrypted storage and no OpenBao token in logs, answers,

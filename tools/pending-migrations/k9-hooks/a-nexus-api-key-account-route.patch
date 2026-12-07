@@ -19,7 +19,7 @@
 +                    body=json.loads(self.rfile.read(size))
 +                except (ValueError,RecursionError):
 +                    body=None
-+                status,answer=k9_console.handle(body)
++                status,answer=k9_console.handle(body,actor=AUDIT_ACTOR.get())
 +                body=None
 +                return self.respond(status,json.dumps(answer,ensure_ascii=False).encode())
              if self.path == "/transcribe/prepare":

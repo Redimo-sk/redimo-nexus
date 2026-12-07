@@ -245,9 +245,32 @@ class Validation(unittest.TestCase):
 
     def test_console_without_broker_drops_the_key(self):
         body = {'action': 'store', 'credential': KEY}
-        status, answer = k9_console.handle(body, socket_path='/nonexistent/k9.sock')
+        status, answer = k9_console.handle(body, socket_path='/nonexistent/k9.sock', actor='unix:1000:owner')
         self.assertEqual((status, answer), (424, {'error': 'vault_unavailable'}))
         self.assertNotIn('credential', body)
+        # store and rotate need the session's owner principal; the browser can never name one itself.
+        for body, actor, want in (({'action': 'rotate', 'credential': KEY}, None, (403, {})),
+                                  ({'action': 'store', 'credential': KEY, 'actor': 'unix:0:root'}, 'unix:1000:owner',
+                                   (400, {'error': 'invalid_request'}))):
+            self.assertEqual(k9_console.handle(body, socket_path='/nonexistent/k9.sock', actor=actor), want)
+            self.assertNotIn('credential', body)
+
+    def test_consent_needs_version_language_and_actor(self):
+        good = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk',
+                'actor': 'unix:1000:owner'}
+        self.assertEqual(k9_broker.consent_of(dict(good), KEY), ('unix:1000:owner', 'k9-pripojit-2', 'sk'))
+        self.assertEqual(k9_broker.consent_of(dict(good, consent_lang='en-GB'), KEY)[2], 'en-GB')
+        for missing in ('api_consent', 'consent_version', 'consent_lang'):
+            with self.assertRaises(wire.Refused) as caught:
+                k9_broker.consent_of({k: v for k, v in good.items() if k != missing}, KEY)
+            self.assertEqual(caught.exception.code, 'consent_required')
+        for field, value in (('api_consent', 'true'), ('consent_version', 'K9 x'), ('consent_version', 'k' * 41),
+                             ('consent_lang', 'SK'), ('consent_lang', 'sk-sk'), ('actor', 'root'),
+                             ('actor', 'unix:1:' + KEY), ('consent_version', KEY.lower())):
+            with self.assertRaises(wire.Refused) as caught:
+                k9_broker.consent_of(dict(good, **{field: value}), KEY)
+            want = 'consent_required' if field == 'api_consent' else 'invalid_request'
+            self.assertEqual(caught.exception.code, want, (field, value))
         self.assertEqual(k9_console.handle({'action': 'work'}), (400, {'error': 'invalid_request'}))
         self.assertEqual(k9_console.handle(['x']), (400, {'error': 'invalid_request'}))
 

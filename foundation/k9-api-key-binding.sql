@@ -57,6 +57,29 @@ CREATE TABLE IF NOT EXISTS k9_request (
     CONSTRAINT k9_request_uuid CHECK (request_id REGEXP '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 ) ENGINE=InnoDB;
 
+-- Consent record (RSaK; route contract with Konzola): one row per accepted store or rotate request, written with
+-- the request record. Who agreed (owner principal of the session), to which account and key generation, the version
+-- and language of the sentence shown at the click and the UTC time. Never a key or any part of it. Append-only for
+-- the broker (SELECT, INSERT). Retention and wording are confirmed by the lawyer before the public release.
+CREATE TABLE IF NOT EXISTS k9_consent (
+    request_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    account_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    action ENUM('store','rotate') NOT NULL,
+    generation INT UNSIGNED NOT NULL,
+    provider VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    access_method VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    actor VARCHAR(190) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    consent_version VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    consent_lang VARCHAR(6) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    consented_at DATETIME(3) NOT NULL,
+    KEY k9_consent_account (account_id, consented_at),
+    CONSTRAINT k9_consent_request FOREIGN KEY (request_id) REFERENCES k9_request(request_id),
+    CONSTRAINT k9_consent_owner FOREIGN KEY (account_id) REFERENCES k9_account(account_id),
+    CONSTRAINT k9_consent_version CHECK (consent_version REGEXP '^[a-z0-9][a-z0-9.-]{0,39}$'),
+    CONSTRAINT k9_consent_lang CHECK (consent_lang REGEXP '^[a-z]{2,3}(-[A-Z]{2})?$'),
+    CONSTRAINT k9_consent_actor CHECK (actor REGEXP '^(unix:[0-9]{1,10}:|windows:S-1-)[!-~]{1,160}$')
+) ENGINE=InnoDB;
+
 -- Work admission for the broker: the exact current readiness row behind a K9 binding (contract d8201d30).
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW k9_work_scope AS
  SELECT b.connection_id, b.account_id, b.account_generation, b.state AS binding_state,
@@ -74,6 +97,7 @@ CREATE ROLE IF NOT EXISTS nexus_k9;
 GRANT SELECT, INSERT, UPDATE ON nexus.k9_account TO nexus_k9;
 GRANT SELECT, INSERT, UPDATE ON nexus.k9_connection TO nexus_k9;
 GRANT SELECT, INSERT, UPDATE ON nexus.k9_request TO nexus_k9;
+GRANT SELECT, INSERT ON nexus.k9_consent TO nexus_k9;
 GRANT SELECT ON nexus.k9_work_scope TO nexus_k9;
 GRANT EXECUTE ON PROCEDURE nexus.readiness_personal_transition TO nexus_k9;
 
@@ -111,4 +135,15 @@ INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,un
  ('k9_request','phase','T2','while_active','request phase','0066'),
  ('k9_request','response','T3','while_active','stored safe answer for result and retries','0066'),
  ('k9_request','created_at','T2','while_active','request time','0066'),
- ('k9_request','finished_at','T2','while_active','completion time','0066');
+ ('k9_request','finished_at','T2','while_active','completion time','0066'),
+ ('k9_consent','','T3','audit_chain','owner consent to provider calls with an API key; never the key; retention confirmed by the lawyer before release','0066'),
+ ('k9_consent','request_id','T2','audit_chain','console request UUID of the consent','0066'),
+ ('k9_consent','account_id','T2','audit_chain','K9 account the consent covers','0066'),
+ ('k9_consent','action','T2','audit_chain','store or rotate','0066'),
+ ('k9_consent','generation','T2','audit_chain','key generation the consent covers','0066'),
+ ('k9_consent','provider','T2','audit_chain','catalogue provider','0066'),
+ ('k9_consent','access_method','T2','audit_chain','catalogue method with flow vault_worker_api','0066'),
+ ('k9_consent','actor','T3','audit_chain','identifies a person or an account','0066'),
+ ('k9_consent','consent_version','T2','audit_chain','version of the consent sentence shown at the click','0066'),
+ ('k9_consent','consent_lang','T2','audit_chain','language of the consent sentence','0066'),
+ ('k9_consent','consented_at','T2','audit_chain','UTC time of the consent','0066');

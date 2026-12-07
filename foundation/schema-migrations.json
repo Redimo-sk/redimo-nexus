@@ -521,7 +521,7 @@
   "id": "0066",
   "file": "k9-api-key-binding.sql",
   "kind": "expand",
-  "sha256": "fa0e4963d5abf6281d92f11d54b69a3b1f43f28c990c5cba5b3e342084515a50",
+  "sha256": "cb213ada20621bef384a0ca4f529dc7598258c3752e90908532ba3797935c8b8",
   "rerunnable": false,
   "rollback": "Stop the K9 units and restore the previous application. The K9 tables, view and role stay unused; vault entries and rows are kept (No-Delete) until the owner removes the accounts."
  }
