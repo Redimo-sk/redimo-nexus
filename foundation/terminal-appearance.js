@@ -1,23 +1,98 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 (() => {
   const parentOrigin = document.querySelector('meta[name="nexus-parent-origin"]')?.content;
-  if (!parentOrigin || parent === window) return;
+  if (!parentOrigin) return;
   try {
     const url = new URL(parentOrigin);
     if (url.origin !== parentOrigin || !['https:', 'http:'].includes(url.protocol)) return;
   } catch { return; }
+
+  // Stock Claude Code 2.1.331 constructs the personal authorization URL using
+  // these public first-party settings. The destination never travels to Nexus.
+  function personalLink(raw) {
+    if(typeof raw!=='string' || raw.length>4096 || !/^https:\/\/claude\.com\/cai\/oauth\/authorize\?[^\s\\#]+$/.test(raw))return false;
+    let u;try{u=new URL(raw);}catch{return false;}
+    const q=u.searchParams, keys=[...q.keys()];
+    if(u.href!==raw || new Set(keys).size!==keys.length || keys.some(k=>![
+      'code','client_id','response_type','redirect_uri','scope','code_challenge','code_challenge_method','state',
+      'orgUUID','login_hint','login_method'].includes(k)))return false;
+    const redirect=q.get('redirect_uri')||'';
+    const loopback=/^http:\/\/localhost:([1-9][0-9]{0,4})\/callback$/.exec(redirect);
+    return q.get('client_id')==='9d1c250a-e61b-44d9-88ed-5944d1962f5e' &&
+      q.get('response_type')==='code' && q.get('code')==='true' && q.get('code_challenge_method')==='S256' &&
+      /^[A-Za-z0-9_-]{43}$/.test(q.get('code_challenge')||'') && /^[A-Za-z0-9_-]{32,128}$/.test(q.get('state')||'') &&
+      Boolean(q.get('scope')) && (redirect==='https://platform.claude.com/oauth/code/callback' ||
+      loopback && Number(loopback[1])<=65535);
+  }
+
+  if(parent===window){
+    if(location.pathname!=='/terminal/claude-link' || !window.opener)return;
+    const owner=window.opener;
+    window.opener=null;
+    if(window.opener!==null)return;
+    const deadline=performance.now()+10000;
+    function receive(event){
+      if(event.origin!==parentOrigin || event.source!==owner || event.data?.type!=='nexus-terminal-claude-link-port' ||
+         event.ports.length!==1 || performance.now()>deadline)return;
+      window.removeEventListener('message',receive);
+      const port=event.ports[0];
+      port.onmessage=({data})=>{
+        port.close();
+        if(performance.now()<=deadline && personalLink(data))location.replace(data);
+      };
+      port.postMessage({type:'read-personal-link'});
+      setTimeout(()=>port.close(),Math.max(0,deadline-performance.now()));
+    }
+    window.addEventListener('message',receive);
+    owner.postMessage({type:'nexus-terminal-claude-link-ready'},parentOrigin);
+    return;
+  }
 
   const root = document.documentElement;
   const isTerminal = root.id === 'system-terminal-page';
   const hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
   const themes = new Set(['light', 'dark', 'high-contrast']);
   let theme, surfaceFilter, titleNode, fallback = '', sent = '';
+  let awaitingInput = false;
+  // Keep the terminal mounted and laid out while the owner types a tab name.
+  // Cockpit can call textarea.focus() independently after a component update.
+  let nameEditing=false, restoreFocusability=false;
+  window.addEventListener('message',event=>{
+    if(event.source!==parent || event.origin!==parentOrigin ||
+       event.data?.type!=='nexus-terminal-name-editing' || typeof event.data.active!=='boolean')return;
+    if(nameEditing===event.data.active)return;
+    nameEditing=event.data.active;
+    if(nameEditing){
+      restoreFocusability=!root.inert;
+      root.inert=true;
+      awaitingInput=false;
+    }else if(restoreFocusability){
+      root.inert=false;
+    }
+  });
+  function focusInput() {
+    if (nameEditing || !document.hasFocus()) return;
+    if (!isTerminal && document.activeElement?.matches('input, button, select')) return;
+    const input = isTerminal ? document.querySelector('.xterm-helper-textarea') :
+      document.querySelector('#login-user-input:not([disabled]), #login-password-input:not([disabled])');
+    if (input?.getClientRects().length) {
+      input.focus({preventScroll:true});
+      awaitingInput = false;
+    } else {
+      awaitingInput = isTerminal;
+    }
+  }
+  window.addEventListener('message', event => {
+    if (event.source === parent && event.origin === parentOrigin && event.data?.type === 'nexus-terminal-focus') {
+      focusInput();
+    }
+  });
 
   // Cockpit 314 draws the actual cells into canvas. A CSS background behind that
   // canvas is invisible. Remap its native black/white endpoints in sRGB; the
   // intermediate levels retain distinct ANSI colors, including truecolor.
   function updateSurface() {
-    const selector = document.querySelector('#theme-select');
+    const selector = document.querySelector('select[aria-labelledby~="theme-select"], select#theme-select');
     if (!selector || !theme) return;
     const light = theme === 'light';
     const native = light ? 'white-theme' : 'black-theme';
@@ -72,12 +147,122 @@
   }
 
   if (isTerminal) {
+    // Cockpit's canvas uses xterm's selection rather than the browser DOM selection.
+    // Ask its native copy handler only during a deliberate copy gesture.
+    function selectedText() {
+      const term = document.querySelector('#the-terminal .xterm');
+      if (!term) return '';
+      const transfer = new DataTransfer();
+      term.dispatchEvent(new ClipboardEvent('copy', {clipboardData:transfer,cancelable:true}));
+      return transfer.getData('text/plain');
+    }
+    function copySelection() {
+      const value = selectedText();
+      if (!value) return false;
+      function write(event) {
+        if (!event.isTrusted || !event.clipboardData) return;
+        event.clipboardData.setData('text/plain',value);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      document.addEventListener('copy',write,true);
+      try { return document.execCommand('copy'); }
+      finally { document.removeEventListener('copy',write,true); }
+    }
+    // Cockpit enables xterm screen-reader mode. Inspect only the bounded URL
+    // under a deliberate click. Leave canvas rendering and the native PTY alone.
+    function clickedAddress(event) {
+      const term=event.target.closest('.xterm');
+      const screen=term.querySelector('.xterm-text-layer')?.getBoundingClientRect();
+      const rows=term.querySelectorAll('.xterm-accessibility-tree > div');
+      if(!screen || !rows.length || !screen.height)return '';
+      const hit=Math.floor((event.clientY-screen.top)*rows.length/screen.height);
+      if(hit<0 || hit>=rows.length)return '';
+      const measure=term.querySelector('.xterm-char-measure-element');
+      const char=measure && Math.floor(measure.offsetWidth/measure.textContent.length*devicePixelRatio)/devicePixelRatio;
+      if(!(char>0))return '';
+      const cols=Math.round(screen.width/char);
+      if(cols<2)return '';
+      const cell=Math.floor((event.clientX-screen.left)*cols/screen.width);
+      for(let start=hit;start>=Math.max(0,hit-48);--start){
+        const line=rows[start].textContent;
+        const pos=line.indexOf('https://');
+        if(pos<0)continue;
+        if(!/^[\x20-\x7e]*$/.test(line.slice(0,pos)))return '';
+        let value='',within=false;
+        for(let i=start;i<rows.length && value.length<=4096;i++){
+          const text=rows[i].textContent,begin=i===start?pos:0;
+          const fragment=/^[!-~]+/.exec(text.slice(begin))?.[0]||'';
+          if(i===hit)within=cell>=begin && cell<begin+fragment.length;
+          value+=fragment;
+          if(begin+fragment.length<cols || i===rows.length-1)
+            return within && personalLink(value)?value:'';
+        }
+        return '';
+      }
+      return '';
+    }
+    function installSelectionControls() {
+      const controls = document.createElement('div');
+      controls.className='nx-terminal-actions';
+      const copy=document.createElement('button');
+      copy.type='button';
+      copy.textContent='Kopírovať výber';
+      copy.title='Kopírovať výber (Ctrl+Shift+C)';
+      const status=document.createElement('span');
+      status.setAttribute('role','status');
+      controls.append(copy,status);
+      if(document.querySelector('meta[name="nexus-purpose"][content="claude_manager"]')){
+        const open=document.createElement('button');
+        open.type='button';open.textContent='Otvoriť označený odkaz Claude';
+        controls.insertBefore(open,status);
+        let pending=false;
+        function launch(value){
+          if(!personalLink(value) || !navigator.userActivation.isActive || pending)return false;
+          const channel=new MessageChannel();
+          pending=true;
+          const stop=()=>{pending=false;value='';channel.port1.close();};
+          const timer=setTimeout(()=>{stop();status.textContent='Ak sa okno neotvorilo, označ a skopíruj odkaz.';},10000);
+          channel.port1.onmessage=({data})=>{
+            clearTimeout(timer);
+            if(data?.type==='read-personal-link'){channel.port1.postMessage(value);status.textContent='';}
+            else status.textContent='Okno sa neotvorilo. Skús znova alebo skopíruj odkaz.';
+            stop();
+          };
+          parent.postMessage({type:'nexus-terminal-open-claude'},parentOrigin,[channel.port2]);
+          return true;
+        }
+        open.addEventListener('mousedown',event=>event.preventDefault());
+        open.addEventListener('click',event=>{
+          if(event.isTrusted && !launch(selectedText().trim()))status.textContent='Označ celý prihlasovací odkaz Claude.';
+        });
+        document.addEventListener('click',event=>{
+          if(!event.isTrusted || event.button!==0 || !event.target.closest('#the-terminal .xterm') ||
+             event.shiftKey || event.altKey || selectedText())return;
+          const url=clickedAddress(event);
+          if(url && launch(url)){event.preventDefault();event.stopImmediatePropagation();}
+        },true);
+      }
+      document.body.append(controls);
+      copy.addEventListener('mousedown',event=>event.preventDefault());
+      copy.addEventListener('click',event=>{
+        if(event.isTrusted)status.textContent=copySelection()?'Skopírované.':'Označ text v termináli.';
+      });
+      document.addEventListener('keydown',event=>{
+        if(event.isTrusted && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey &&
+           event.code==='KeyC' && event.target.closest('#the-terminal') && copySelection()){
+          event.preventDefault();event.stopImmediatePropagation();
+        }
+      },true);
+    }
+    installSelectionControls();
     function attach() {
       titleNode = document.querySelector('.terminal-group > .terminal-title');
       if (!titleNode) return false;
       new MutationObserver(publishTitle).observe(titleNode,{childList:true,characterData:true,subtree:true});
       publishTitle();
       updateSurface();
+      if (awaitingInput) focusInput();
       return true;
     }
     if (!attach()) {

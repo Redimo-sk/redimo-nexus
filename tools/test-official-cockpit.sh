@@ -7,18 +7,20 @@ repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 guest=$tmp/root
-packages=systemd-sysv,dbus,dbus-user-session,libpam-systemd,cockpit-ws,cockpit-bridge,cockpit-system,python3-websocket,python3-wsproto
+packages=systemd-sysv,dbus,dbus-user-session,libpam-systemd,cockpit-ws,cockpit-bridge,cockpit-system,python3-websocket,python3-wsproto,tmux
 debootstrap --variant=minbase --components=main,universe --include="$packages" noble "$guest" https://archive.ubuntu.com/ubuntu
 # The new image has never booted. Do not start the distro TCP socket on its first boot.
 ln -s /dev/null "$guest/etc/systemd/system/cockpit.socket"
 install -d "$guest/opt/installer"
-install -m 644 "$repo"/foundation/*cockpit* "$guest/opt/installer/"
+install -m 644 "$repo"/foundation/*cockpit* "$repo"/foundation/redimo-nexus-pty* "$repo"/foundation/attach-personal-terminal.py "$guest/opt/installer/"
 install -d "$guest/opt/redimo-nexus/current"
 install -m 644 "$repo/foundation/cockpit_owner_sso.py" "$guest/opt/redimo-nexus/current/"
 install -m 644 "$repo/tools/test_cockpit_terminal.py" "$guest/opt/test_cockpit_terminal.py"
 chroot "$guest" useradd --create-home qa-cockpit
 chroot "$guest" useradd --create-home qa-other
-chroot "$guest" useradd --system --no-create-home --shell /usr/sbin/nologin nexus-console
+chroot "$guest" groupadd --system nexus-owners
+chroot "$guest" useradd --system --no-create-home --gid nexus-owners --shell /usr/sbin/nologin nexus-console
+chroot "$guest" usermod -aG nexus-owners qa-cockpit
 install -m 0700 -d "$guest/var/lib/redimo-nexus-setup"
 echo qa-cockpit > "$guest/var/lib/redimo-nexus-setup/owner"
 echo synthetic-only > "$guest/etc/nexus-disposable-cockpit-test"

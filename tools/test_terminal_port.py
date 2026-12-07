@@ -644,7 +644,7 @@ class TerminalPort(unittest.TestCase):
         status={"accepted":False}
         consent.snapshot.return_value=status
         terminal=term.Terminal(lambda key:bool(status["accepted"]),
-                               lambda key:sessions.uid_for_digest(key,require_device=True))
+                               session_uid=lambda key:sessions.uid_for_digest(key,require_device=True))
         bootstrap=BootstrapAccess(None,sessions,consent,terminal)
         actor="unix:1000:synthetic"
         bootstrap.window=lambda:{"principal":actor,"instance_id":"install"}

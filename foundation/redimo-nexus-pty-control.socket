@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+[Unit]
+Description=Nexus personal terminal controls for UID %i
+Requires=redimo-nexus-pty@%i.service
+After=redimo-nexus-pty@%i.service
+
+[Socket]
+ListenStream=/run/redimo-nexus-pty-control/%i.sock
+SocketUser=nexus-console
+SocketGroup=nexus-owners
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

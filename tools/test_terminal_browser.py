@@ -71,7 +71,24 @@ def test(args, tmp):
     owner=secrets.token_urlsafe(32)
     other_owner=secrets.token_urlsafe(32)
     owner_session={term.sha(owner),term.sha(other_owner)}
-    grant=term.Terminal(owner_session.__contains__)
+    tokens={owner:1000,other_owner:1001}
+    def active(token):
+        return token in tokens and term.sha(token) in owner_session
+    # Resolve bound Linux accounts through the disposable guest's names in this
+    # private mount namespace. No host authentication service is contacted.
+    fixture_passwd=tmp/"fixture-passwd"
+    shutil.copyfile(guest/"etc/passwd",fixture_passwd)
+    run("mount","--bind",str(fixture_passwd),"/etc/passwd")
+    if args.persistent:
+        from terminal_workspace import WorkspaceStore, ControllerClient
+        run("mount","-t","tmpfs","-o","mode=755,size=16m","tmpfs","/run")
+        control=Path("/proc/self/fd")/str(rundir)/"redimo-nexus-pty-control"
+        directory=Path("/run/redimo-nexus-qa-workspaces")
+        directory.mkdir(mode=0o700);os.chown(directory,uid,uid)
+        controller=ControllerClient(directory=control)
+        grant=term.Terminal(owner_session.__contains__,workspace=WorkspaceStore(directory=directory,controller=controller))
+    else:
+        grant=term.Terminal(owner_session.__contains__)
     workspace=None
     if args.workspace:
         spec=importlib.util.spec_from_file_location("terminal_workspace_fixture",args.fixture_module)
@@ -88,13 +105,22 @@ def test(args, tmp):
       const frame=document.createElement('iframe');frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');
       frame.name='term'+r.window;frame.dataset.window=r.window;document.body.append(frame);
       const f=document.createElement('form');f.method='POST';f.target=frame.name;f.action=r.entry;
-      const i=document.createElement('input');i.name='proof';i.value=r.proof;f.append(i);document.body.append(f);f.submit();f.remove();
+      const enc=new TextEncoder(),digest=await crypto.subtle.digest('SHA-256',enc.encode(sessionStorage.access));
+      const key=await crypto.subtle.importKey('raw',digest,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      const mac=new Uint8Array(await crypto.subtle.sign('HMAC',key,enc.encode(r.proof)));
+      const signed=btoa(String.fromCharCode(...mac)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+      for(const [name,value] of [['proof',r.proof],['session',signed]]){
+        const i=document.createElement('input');i.name=name;i.value=value;f.append(i);}
+      document.body.append(f);f.submit();f.remove();
     };
     document.querySelector('#close').onclick=async()=>{const f=document.querySelector('iframe');await action('close',{window:f.dataset.window});f.remove()};
     </script>"""
     trace=tmp/"counts";trace.touch();os.chown(trace,uid,uid)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a):pass
+        def owner_uid(self):
+            token=self.headers.get("X-Nexus-Key","")
+            return tokens.get(token) if active(token) else None
         def respond(self,status,body,mime="application/json"):
             self.send_response(status);self.send_header("Content-Length",str(len(body)));self.send_header("Content-Type",mime)
             if workspace and self.path=="/" and self.local_host():
@@ -102,9 +128,13 @@ def test(args, tmp):
             self.end_headers();self.wfile.write(body)
         def terminal_request(self,parent,origin):
             # Paths and HTTP results only, no query, cookie, proof, password or bytes.
-            if self.path==term.WS:
+            if self.path==term.WS or self.path.endswith("/socket"):
                 with trace.open("a") as out: print("WS requested",file=out)
-            return grant.serve(self,parent,origin)
+            try:
+                return grant.serve(self,parent,origin)
+            finally:
+                if self.path==term.WS or self.path.endswith("/socket"):
+                    with trace.open("a") as out: print("WS ended",file=out)
         def send_response_only(self,status,message=None):
             if status==101:
                 with trace.open("a") as out: print("WS accepted",file=out)
@@ -119,14 +149,23 @@ def test(args, tmp):
                 return self.respond(200,page,"text/html")
             if self.path=="/qa-blank":
                 return self.respond(200,b"<!doctype html><title>QA</title>","text/html")
-            if workspace and workspace(self,self.headers.get("X-Nexus-Key")==owner):
+            if workspace and workspace(self,active(self.headers.get("X-Nexus-Key",""))):
                 return
             if self.path=="/":return self.respond(200,page,"text/html")
-            if self.path=="/terminal/status" and self.headers.get("X-Nexus-Key")==owner:return grant.control(self)
+            if self.path=="/terminal/status" and active(self.headers.get("X-Nexus-Key","")):return grant.control(self)
             return self.respond(403,b"{}")
         def do_POST(self):
             token=self.headers.get("X-Nexus-Key","")
-            if token not in (owner,other_owner) or term.sha(token) not in owner_session:return self.respond(403,b"{}")
+            if self.path=="/qa-renew" and args.persistent:
+                # The workspace fixture models the authenticated Nexus principal. Real PAM
+                # is independently exercised in the Cockpit origin on initial login/reattach.
+                if (self.headers.get("Origin")!=BASE or self.headers.get("Content-Length")!="0"
+                        or not secrets.compare_digest(self.headers.get("X-QA-Identity",""),key)):
+                    return self.respond(403,b"{}")
+                renewed=secrets.token_urlsafe(32)
+                tokens[renewed]=1000;owner_session.add(term.sha(renewed))
+                return self.respond(200,json.dumps({"session":renewed}).encode())
+            if not active(token):return self.respond(403,b"{}")
             if self.path in ("/fixture/logout","/browser/logout"):
                 owner_session.discard(term.sha(token))
                 grant.discard(term.sha(token))
@@ -137,7 +176,7 @@ def test(args, tmp):
     pid=os.fork()
     if pid==0:
         try:
-            os.setgroups([]);os.setgid(uid);os.setuid(uid)
+            os.setgroups([]);os.setgid((control/"1000.sock").stat().st_gid if args.persistent else uid);os.setuid(uid)
             cfg=dict(mode="vault",address=IP,clients=IP+"/32",hostname=MAIN,terminal_host=IP)
             with lan_tls.serve(lan_tls.make_servers(Handler,cfg,str(cert),str(pemkey))):
                 import signal
@@ -240,7 +279,7 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
                 try:
                     m.wait("document.querySelector('#nx-term-pane-1 iframe')")
                 except TimeoutError:
-                    print("fixture UI",m.js("return [document.body.innerText.slice(-600),Boolean(sessionStorage.access),Boolean(document.querySelector('.nx-terminal-tab'))]"),flush=True)
+                    print("fixture UI",m.js("return [Boolean(sessionStorage.access),Boolean(document.querySelector('.nx-terminal-tab'))]"),flush=True)
                     raise
                 m.js("document.querySelector('.nx-terminal-tab').click()")
             else:
@@ -298,7 +337,11 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             m.call("WebDriver:SwitchToFrame",{"id":None})
             assert m.js("return sessionStorage.access===arguments[0]",owner)
             m.js("document.querySelector('.nx-terminal-tab').click()" if args.workspace else "document.querySelector('iframe').hidden=true")
-            m.wait("document.querySelector('iframe').getClientRects().length===0")
+            if args.workspace:
+                m.wait("document.querySelector('#nx-terminal').inert && getComputedStyle(document.querySelector('iframe')).visibility==='hidden'")
+                assert m.js("return document.querySelector('iframe').clientWidth>0 && document.querySelector('iframe').clientHeight>0")
+            else:
+                m.wait("document.querySelector('iframe').getClientRects().length===0")
             if args.screenshot and args.workspace:
                 time.sleep(.4)
                 data=m.call("WebDriver:TakeScreenshot",{})["value"]
@@ -343,6 +386,11 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
                     const edit=document.querySelector('.nx-terminal-name');edit.value='Kontrola servera';
                     edit.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));""")
                 assert m.js("return document.querySelector('#nx-terminal [aria-selected=true]').title")== "Kontrola servera"
+            if args.persistent:
+                from terminal_persistent_probe import exercise
+                exercise(m,guest,marker,(pid,int(pid2)),type_shell,submit,password,other_owner,BASE,tmp/"counts")
+                if args.chrome:m.request("DELETE","")
+                return
             if args.screenshot:
                 data=m.call("WebDriver:TakeScreenshot",{"full":False})["value"]
                 tabs=args.screenshot.with_name(args.screenshot.stem+"-tabs.png")
@@ -387,13 +435,11 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             time.sleep(.6)
             m.call("WebDriver:SwitchToFrame",{"id":0})
             m.wait("document.querySelector('#login-user-input')?.getClientRects().length")
+            # This session belongs to qa-other. The enrolled owner's valid password
+            # cannot sign it in as qa-cockpit.
             m.js(submit,USER,password)
-            m.wait("document.querySelector('textarea.xterm-helper-textarea')")
-            time.sleep(2)
-            type_shell(f"echo $$ > ~/{marker}")
-            time.sleep(.6)
-            pid3=result.read_text().strip();result.unlink()
-            assert pid3!=pid2 and (guest/"proc"/pid3).exists()
+            m.wait("document.querySelector('#login-error-message')?.innerText.length>0")
+            assert not m.js("return !!document.querySelector('textarea.xterm-helper-textarea')")
             m.call("WebDriver:SwitchToWindow",{"handle":previous})
             m.js("fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':sessionStorage.access}})")
             if args.workspace: assert m.js("return !document.querySelector('#nx-term-pane-1') && !!document.querySelector('#nx-term-pane-2')")
@@ -406,16 +452,8 @@ def exercise_browser(args,tmp,ca,owner,other_owner,password,guest):
             m.js("location.reload()")
             m.wait("document.body.innerText.trim()==='{}'")
             m.call("WebDriver:SwitchToWindow",{"handle":second})
-            m.call("WebDriver:SwitchToFrame",{"id":0})
-            type_shell(f"echo $$ > ~/{marker}")
-            time.sleep(.3)
-            assert result.read_text().strip()==pid3;result.unlink()
             m.call("WebDriver:SwitchToFrame",{"id":None})
             m.js("fetch('/browser/logout',{method:'POST',headers:{'X-Nexus-Key':sessionStorage.access}})")
-            for attempt in range(100):
-                if not (guest/"proc"/pid3).exists():break
-                time.sleep(.1)
-            assert not (guest/"proc"/pid3).exists()
             print("PASS same PID, cwd, variable and background command survived hiding; one PAM created two PTYs, individual close ended only A, logout ended B.",flush=True)
             if args.chrome:m.request("DELETE","")
     finally:
@@ -432,8 +470,10 @@ if __name__=="__main__":
     p.add_argument("--screenshot",type=Path)
     p.add_argument("--workspace",type=Path,help="Directory containing the integrated distribution UI")
     p.add_argument("--fixture-module",type=Path,default=Path(__file__).with_name("terminal_workspace_fixture.py"))
+    p.add_argument("--persistent",action="store_true",help="Require native durable Ubuntu shells and integrated workspace UI")
     p.add_argument("--inside",action="store_true")
     args=p.parse_args()
+    if args.persistent and (not args.workspace or not args.chrome):p.error("--persistent requires --workspace and --chrome")
     if not args.inside:
         sys.exit(sp.call(["unshare","--net","--mount","--propagation","private",sys.executable,__file__,*sys.argv[1:],"--inside"]))
     assert os.geteuid()==0

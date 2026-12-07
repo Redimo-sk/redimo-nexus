@@ -36,3 +36,8 @@ html[data-nexus-theme] #login :is(a, button, input, select):focus-visible {
 #system-terminal-page .nx-terminal-color-map { position: absolute; width: 0; height: 0; pointer-events: none; }
 #system-terminal-page[data-nexus-theme] #the-terminal { background: var(--nx-terminal-paper, Canvas); }
 #system-terminal-page[data-nexus-theme] .xterm { filter: url(#nx-terminal-palette); }
+
+#system-terminal-page body:not([hidden]) { display: flex; flex-direction: column; height: 100vh; }
+#system-terminal-page #terminal { flex: 1 1 auto; height: auto; min-height: 0; }
+.nx-terminal-actions { flex: none; display: flex; align-items: center; gap: .5em; padding: 2px 6px; font-size: .8rem; }
+.nx-terminal-actions button { background: var(--nx-terminal-paper, Canvas); color: var(--nx-terminal-ink, CanvasText); border: 1px solid var(--nx-terminal-line, ButtonBorder); border-radius: .3em; padding: 2px 6px; }
