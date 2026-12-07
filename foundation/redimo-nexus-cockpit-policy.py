@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Prepare service-private PAM/config at each start, from the current host policy."""
 import configparser
+import hashlib
 import os
 from pathlib import Path
 import pwd
@@ -42,6 +43,11 @@ def prepare():
     # Keep the entire original PAM stack (password, account expiry, MFA, SSO and session).
     # Fail before prompting or opening a session for any other local or mapped identity.
     guard = f"requisite pam_succeed_if.so quiet user = {owner}\n".encode()
+    # This reviewed Ubuntu profile uses a common-auth substack. Enforce the same
+    # personal Unix password and account checks as the Nexus owner login, in that
+    # very PAM transaction. Other distributions keep their original authentication.
+    if hashlib.sha256(original).hexdigest() == "e757f705f8a1911e5417541d07a60537c8082d29172d055c3fcd918523acdf29":
+        original += b"\nauth required pam_unix.so use_first_pass\naccount required pam_unix.so\n"
     write("pam", b"#%PAM-1.0\nauth " + guard + b"account " + guard + original)
     config = configparser.ConfigParser(interpolation=None, strict=True)
     config.optionxform = str

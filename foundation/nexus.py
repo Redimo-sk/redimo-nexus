@@ -220,8 +220,9 @@ def main():
             return consent.snapshot(risk_consent.unix_actor(uid))["accepted"]
         except (DatabaseUnavailable,InactiveOwner,risk_consent.RiskOwnerRequired,OSError):
             return False
-    terminal=terminal_access.Terminal(terminal_authorized)
-    bootstrap = BootstrapAccess(store,browser_sessions) if store else None
+    terminal=terminal_access.Terminal(terminal_authorized,
+        session_uid=lambda key: browser_sessions.uid_for_digest(key,require_device=True))
+    bootstrap = BootstrapAccess(store,browser_sessions,consent,terminal) if store else None
     first_device = FirstDevice(store,browser_sessions) if store else None
     local_principal = None if store else risk_consent.local_actor()
     key = secrets.token_urlsafe(32)

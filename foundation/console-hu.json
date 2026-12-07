@@ -689,6 +689,8 @@
   "Adresát:": "Recipient:",
   "Zbaliť panel": "Collapse panel",
   "Rozbaliť panel": "Expand panel",
+  "Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.": "A Nexus nem rendelkezik jóváhagyással ezen üzenet elküldésére ennek a címzettnek.",
+  "V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.": "A közös beszélgetésben a Codex és a Grok a jóváhagyott nyilvános migrációs feladatot támogatja. A mindkettőjüknek címzett hétköznapi üzenet a beszélgetésben marad.",
   "Kontrolné zoznamy": "Ellenőrzőlisták",
   "Čaká": "Függőben",
   "Prebieha": "Folyamatban",

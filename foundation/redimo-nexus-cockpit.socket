@@ -6,6 +6,7 @@ ListenStream=/run/redimo-nexus-cockpit.sock
 SocketUser=nexus-console
 SocketGroup=root
 SocketMode=0600
+ExecStartPost=/usr/bin/python3 -IB /opt/redimo-nexus/current/cockpit_owner_sso.py --configure-socket
 RemoveOnStop=yes
 
 [Install]

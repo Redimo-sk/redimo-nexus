@@ -118,7 +118,7 @@ function displayLocalRecipients(parent,row){
   add(line,'span','Adresát');line.append(' · ');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
   add(line,'strong',keys.map(key=>names.get(key) || key).join(', ')).dataset.userContent='';
-  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');add(parent,'small','Správa sa AI manažérom zatiaľ neodovzdá.');return;}
+  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
   const delivery=row.manager_delivery;
   if(delivery?.state==='sent'){
     add(parent,'small','Doručenie potvrdené');
@@ -133,11 +133,11 @@ function displayLocalRecipients(parent,row){
     add(parent,'small','Správa sa AI manažérom zatiaľ neodovzdá.');
   }
 }
-function managerMessageAction(parent,item,row,onRefresh){
+function managerMessageAction(parent,item,row,onRefresh,latest=false){
   if(!item || item.archived || !Array.isArray(row.recipients))return;
   const scope={thread:item.id,message:row.id};
   if(row.recipients.length>1 || (item.id===db.first && row.recipients[0]==='claude')){
-    teamMessageActions(parent,scope,row.recipients);
+    teamMessageActions(parent,scope,row.recipients,latest);
   }else if(onRefresh && item.archived===false && !row.manager_delivery && row.recipients.length===1 &&
     row.recipients[0]==='codex' && row.body && !row.attachments?.length &&
     item.recipients?.some(person=>person.provider_key==='codex')){
@@ -191,7 +191,7 @@ function matchesCeoPickup(data,scope,target){
     data.policy_revision.trim()!=='' && Array.from(data.policy_revision).length<=96;
 }
 
-function teamMessageActions(parent,scope,recipients){
+function teamMessageActions(parent,scope,recipients,latest){
   const singleClaude=recipients.length===1 && recipients[0]==='claude';
   const details=add(parent,'details');details.className='nx-team-review';
   const heading=add(details,'summary');
@@ -249,6 +249,10 @@ function teamMessageActions(parent,scope,recipients){
       body.replaceChildren();
       const list=add(body,'ul');
       for(const [provider,entries] of targets)renderProvider(add(list,'li'),provider,entries);
+      if(targets.size===2 && targets.has('codex') && targets.has('grok') &&
+         !targets.get('codex').length && !targets.get('grok').length){
+        add(body,'p','V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.');
+      }
     }catch{
       if(seq!==revision || !details.isConnected || !details.open)return;
       body.replaceChildren();
@@ -265,8 +269,10 @@ function teamMessageActions(parent,scope,recipients){
       readiness=request('/agent-readiness').then(grokAvailability,()=>grokAvailability(null));
     }
     if(!entries.length){
-      const note=add(row,'p','Potvrdenie pre tohto adresáta nie je dostupné.');
-      readiness?.then(reason=>{if(reason && note.isConnected)note.textContent=reason;});
+      add(row,'p','Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.');
+      readiness?.then(reason=>{
+        if(row.isConnected && reason && reason!=='Potvrdenie pre tohto adresáta nie je dostupné.')add(row,'p',reason);
+      });
     }
     let focusBox=null;
     for(const target of entries){
@@ -363,7 +369,7 @@ function teamMessageActions(parent,scope,recipients){
     if(details.open)void load();
     else {revision++;body.replaceChildren();}
   };
-  if(singleClaude)details.open=true;
+  if(singleClaude || latest)details.open=true;
 }
 
 function managerReview(parent,scope,target,refresh,onMissingLease){
@@ -707,7 +713,7 @@ function composeChat(form,thread,onSent,openManager=null){
         if(document.activeElement===retryHistory)text.focus({preventScroll:true});
         retryHistory.hidden=true;feedback.replaceChildren();
       }
-      if(change.addressed)feedback.textContent='Správa sa AI manažérom zatiaľ neodovzdá.';
+      if(change.addressed)feedback.textContent='Správa zostáva uložená vo vlákne.';
     }catch{
       if(!form.isConnected || savedChatRefreshes.get(thread)!==change)return;
       feedback.replaceChildren();add(feedback,'span','Správa je uložená. Históriu sa nepodarilo obnoviť.');
