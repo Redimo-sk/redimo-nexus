@@ -179,6 +179,12 @@ def _report(cur,local,connection_id,measured_at,authenticated,availability,evide
         if w["kind"] not in WINDOW_KINDS-seen or set(w)-{"kind","used_pct","remaining","resets_at","source","absent","error"}:
             raise ValueError("invalid limit window")
         seen.add(w["kind"])
+        if local == ("grok","subscription","grok_device"):
+            if set(w) != {"kind","used_pct","resets_at","source"} or w["kind"] != "credits" or w["source"] != "device_app":
+                raise ValueError("invalid native Grok window")
+            cur.execute("CALL readiness_grok_window(%s,%s,%s,%s)",
+                        (connection_id,measured_at,w["used_pct"],w["resets_at"]))
+            continue
         proc="readiness_local_window" if local else "readiness_put_window"
         cur.execute("CALL "+proc+"("+",".join(["%s"]*(len(local)+9))+")",
                     (*local,connection_id,measured_at,w["kind"],w.get("used_pct"),w.get("remaining"),w.get("resets_at"),

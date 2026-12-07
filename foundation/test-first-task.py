@@ -75,7 +75,7 @@ def server(db_socket, ticket_socket, port, calls, slow):
         for name,value in {"available":lambda:True,"ready":lambda:grok_connected,"connect":grok_connect}.items():
             stack.enter_context(patch.object(grok_native,name,value))
         grok_device = [False]
-        def grok_login():
+        def grok_login(generation):
             grok_device[0] = True
             return {"ready":True}
         for name,value in {"begin":grok_login,"ready":lambda: grok_device[0],"status":lambda:{"ready":grok_device[0],"login_state":"ready" if grok_device[0] else "idle"}}.items():

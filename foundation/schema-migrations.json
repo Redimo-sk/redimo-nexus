@@ -2,7 +2,9 @@
  "format": 1,
  "schema": "nexus",
  "note": "Only ordered source of the nexus schema. Clean installation and upgrades run these units through nexus_migrate.py. Baseline units are the schema before the register; every later change is a new expand unit (contract only when announced one release earlier).",
- "announced_contracts": [],
+ "announced_contracts": [
+  "0059"
+ ],
  "units": [
   {
    "id": "0001",
@@ -485,6 +487,14 @@
      "reason": "Only a new personal recipient insert marked by the owner service stores provenance. A failure on this marked write aborts the whole message transaction."
     }
    ]
+  },
+  {
+   "id": "0058",
+   "file": "grok-readiness-window.sql",
+   "kind": "expand",
+   "sha256": "f8598da52c1d04585c3ea8657bf65873a699b02faa0c6d880d4ef407acf59e7e",
+   "rerunnable": true,
+   "rollback": "Earlier clients ignore this procedure. Retain bound observations when reverting application code."
   }
  ]
 }

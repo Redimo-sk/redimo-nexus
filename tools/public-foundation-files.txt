@@ -118,7 +118,9 @@ first-terminal-address.sql
 first_device.py
 foundation-mariadb.sql
 grok-k1-pilot.sql
+grok-readiness-window.sql
 grok_account.py
+grok_billing.py
 grok_native.py
 groq-chat-lock.json
 groq_chat.py

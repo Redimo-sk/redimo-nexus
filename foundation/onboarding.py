@@ -436,6 +436,8 @@ class Onboarding:
                 result = kimi_native.begin()
             elif action == 'login' and name == 'codex' and mode == 'subscription':
                 result = codex_adapter.begin()
+            elif action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
+                result = SUBSCRIPTION_APPS[name].begin(session.generation)
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
                 result = SUBSCRIPTION_APPS[name].begin()
             elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:

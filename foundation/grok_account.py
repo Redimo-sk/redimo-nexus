@@ -35,7 +35,8 @@ def _challenge(raw):
 
 
 class Account:
-    def __init__(self):
+    def __init__(self, generation):
+        self.generation = generation
         self.home = grok.private_home()
         self.process = None
         self.challenge = None
@@ -107,17 +108,18 @@ def _wait(account):
             _clear(state)
 
 
-def begin():
+def begin(generation=None):
     global _account,_state
     with _lock:
         if not grok.available():
             raise RuntimeError('grok_application_unavailable')
-        if _state=='pending' and _account and _account.challenge:
+        if _state=='pending' and _account and _account.generation == generation and _account.challenge:
             return _account.challenge.copy()
         if _state=='ready':
             raise RuntimeError('grok_account_connected')
+        _clear('idle')
         try:
-            _account = Account()
+            _account = Account(generation)
             challenge = _account.start()
             _state = 'pending'
             threading.Thread(target=_wait,args=(_account,),daemon=True).start()
@@ -136,6 +138,14 @@ def status():
 
 def ready():
     return status()['ready']
+
+
+def read_subscription_allowance(generation):
+    with _lock:
+        if not generation or not ready() or _account.generation != generation:
+            return None
+        import grok_billing
+        return grok_billing.read(_account.home.name)
 
 
 def disconnect():

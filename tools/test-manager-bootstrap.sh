@@ -150,6 +150,10 @@ if [[ $2 = first-team-plan ]]; then
     python3 -B tools/test_first_team_plan.py "$B" "$D/db.sock"
     exit
 fi
+if [[ $2 = grok-acp-quota ]]; then
+    bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" billing "$D/db.sock"
+    exit 0
+fi
 if [[ $2 = grok-k1-pilot ]]; then
     bash tools/test-official-grok.sh "${K1_GROK_BINARY:?expected pinned Grok executable}" "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker review checkout}"
     exit 0

@@ -136,7 +136,7 @@ def verify(sock, thread, message, cid, task, second, stage, directory=None):
     if stage in ("unknown","disabled","exhausted") or stage.startswith("history_"):
         check()
     else:
-        runpy.run_path(str(ROOT/"tools/test_grok_device.py"))["main"](Path(directory),check)
+        runpy.run_path(str(ROOT/"tools/test_grok_device.py"))["main"](Path(directory),check,generation=cid)
 
 
 if __name__=="__main__":

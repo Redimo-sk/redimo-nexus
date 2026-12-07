@@ -200,14 +200,7 @@ def test(prefix,sock,worker_root,provider="codex",previous_sql=None,*,registered
            FROM readiness_connection c JOIN readiness_report r ON r.connection_id=c.connection_id
            WHERE c.connection_id='{cid}'""")
         subprocess.run(["runuser","-u","nobody","--",*common,"exhausted"],check=True)
-        # Test oracle only: a synthetic numeric observation tied to this exact account and report.
-        # The installed console is deliberately not granted a new quota-writing privilege.
-        sql(f"""CREATE TRIGGER fixture_grok_usage AFTER UPDATE ON readiness_report FOR EACH ROW
-           INSERT INTO seat_limit_window(seat_id,window_kind,remaining_amount,measured_at,measure_method,source)
-           SELECT c.seat_id,'credits',10,NEW.measured_at,CONCAT('readiness:',c.connection_id),'provider_portal'
-           FROM readiness_connection c WHERE c.connection_id=NEW.connection_id AND c.connection_id='{cid}'""")
         subprocess.run([*common,"native",os.environ["GROK_FIXTURE_TLS"]],check=True)
-        sql("DROP TRIGGER fixture_grok_usage")
         sql(f"""UPDATE seat_limit_window SET remaining_amount=0 WHERE measure_method=CONCAT('readiness:','{cid}')""")
         subprocess.run(["runuser","-u","nobody","--",*common,"history_quota"],check=True)
         sql(f"UPDATE task SET lease_expires_at=task_now()-INTERVAL 1 SECOND WHERE id={tid}")
