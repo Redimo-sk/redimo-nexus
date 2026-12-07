@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+# The one command the Claude Code profile calls: nexus-most mcp | nexus-most hook <event>.
+# The interpreter comes from NEXUS_MOST_PYTHON (default python3 on PATH); nothing else is fixed here.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 78
+exec "${NEXUS_MOST_PYTHON:-python3}" -I "$here/nexus_most.py" "$@"

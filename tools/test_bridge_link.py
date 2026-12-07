@@ -9,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -238,6 +239,23 @@ class StdioBridgeTest(unittest.TestCase):
         with self.assertRaises(bl.BridgeError) as ctx:
             bl.BridgeStdio([sys.executable, "-I", bad], {"PATH": "/usr/bin:/bin"}, SESSION, CONN, timeout=5)
         self.assertEqual(ctx.exception.code, "bridge_peer_missing")
+
+    def test_silent_bridge_times_out(self):
+        quiet = os.path.join(self.tmp.name, "quiet.py")
+        with open(quiet, "w") as f:
+            f.write("import sys, time\nsys.stderr.write('bridge_peer 7 9f0e8d7c-0000-4000-8000-000000000002\\n')\n"
+                    "sys.stderr.flush()\ntime.sleep(30)\n")
+        no_peer = os.path.join(self.tmp.name, "no_peer.py")
+        with open(no_peer, "w") as f:
+            f.write("import time\ntime.sleep(30)\n")
+        start = time.monotonic()
+        with self.assertRaises(bl.BridgeError) as ctx:
+            bl.BridgeStdio([sys.executable, "-I", no_peer], {"PATH": "/usr/bin:/bin"}, SESSION, CONN, timeout=1)
+        self.assertEqual(ctx.exception.code, "bridge_peer_missing")
+        with self.assertRaises(bl.BridgeError) as ctx:
+            bl.BridgeStdio([sys.executable, "-I", quiet], {"PATH": "/usr/bin:/bin"}, SESSION, CONN, timeout=1)
+        self.assertEqual(ctx.exception.code, "bridge_timeout")
+        self.assertLess(time.monotonic() - start, 15)
 
 
 if __name__ == "__main__":
