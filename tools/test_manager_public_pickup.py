@@ -81,11 +81,11 @@ def owner_web(root, db, env):
 
 def personal_http():
     from owner_setup import SetupConflict
-    def post(path,key,data):
+    def post(path,key,data,method="POST"):
         port=int(os.environ["NEXUS_TEST_OWNER_PORT"])
         conn=http.client.HTTPConnection("127.0.0.1",port,timeout=10)
         try:
-            conn.request("POST",path,json.dumps(data),{"Content-Type":"application/json","X-Nexus-Key":key,
+            conn.request(method,path,json.dumps(data) if method=="POST" else None,{"Content-Type":"application/json","X-Nexus-Key":key,
                                                        "Origin":f"http://127.0.0.1:{port}"})
             response=conn.getresponse()
             return response.status,json.loads(response.read())
@@ -98,8 +98,8 @@ def personal_http():
         ticket=channel.makefile("rb").readline().decode().strip()
     code,paired=post("/pair",ticket,{})
     assert code==200
-    def call(data,path="/manager-message"):
-        code,row=post(path,paired["session"],data)
+    def call(data,path="/manager-message",method="POST"):
+        code,row=post(path,paired["session"],data,method)
         if code==409: raise SetupConflict(row["error"])
         assert code==200,(code,row.get("error"))
         return row

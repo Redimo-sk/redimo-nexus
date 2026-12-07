@@ -184,6 +184,12 @@ def schema_fingerprint(cur, rows=None):
     return fingerprint_of(rows)
 
 
+def single_codex_effects_available(cur):
+    cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                   AND TABLE_NAME='manager_message_effect'""")
+    return cur.fetchone() is not None
+
+
 class OwnerStore:
     def __init__(self, socket):
         import pymysql
@@ -391,15 +397,14 @@ class OwnerStore:
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
-            if participants and any(r["thread_key"].startswith("mgr-") for r in rows):
-                try:
-                    cur.execute("""SELECT e.message_id,e.reply FROM manager_message_effect e
-                                   JOIN owner_console_messages visible ON visible.id=e.message_id""")
-                    effects = cur.fetchall()
-                except self.driver.ProgrammingError as err:
-                    if err.args[0] != 1146:
-                        raise
-                    effects = ()  # Older schema: ordinary local history remains available.
+            if ["codex"] in receipts.values() and single_codex_effects_available(cur):
+                cur.execute("""SELECT e.message_id,e.reply FROM manager_message_effect e
+                               JOIN owner_console_messages visible ON visible.id=e.message_id
+                               JOIN owner_console_message_recipients r ON r.message_id=e.message_id
+                                   AND r.provider_key='codex'
+                               WHERE NOT EXISTS (SELECT 1 FROM owner_console_message_recipients other
+                                   WHERE other.message_id=e.message_id AND other.provider_key<>'codex')""")
+                effects = cur.fetchall()
                 delivered = {r["message_id"]:({"state":"sent","reply":r["reply"]} if r["reply"] is not None
                                                else {"state":"uncertain"}) for r in effects}
                 for msg in messages:

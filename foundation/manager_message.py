@@ -13,7 +13,7 @@ import grok_account
 import manager_bootstrap
 import risk_consent
 from l0_catalog import retired_api
-from maria_owner import ai_manager_messages_enabled, require_active_owner
+from maria_owner import ai_manager_messages_enabled, require_active_owner, single_codex_effects_available
 from owner_setup import SetupConflict
 
 
@@ -237,7 +237,7 @@ def _team_targets(onboarding, payload):
             raise SetupConflict("message_unavailable")
         cur.execute("SELECT provider_key FROM owner_console_message_recipients WHERE message_id=%s", (message,))
         addressed = {entry["provider_key"] for entry in cur.fetchall()}
-        if addressed == {"codex"}:
+        if addressed == {"codex"} and single_codex_effects_available(cur):
             # The single-recipient sender records the approved message and effect, but no
             # connection ID. Never attribute old replies to the currently selected account.
             cur.execute("SELECT reply FROM manager_message_effect WHERE message_id=%s", (message,))
