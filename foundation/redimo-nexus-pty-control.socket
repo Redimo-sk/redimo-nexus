@@ -3,7 +3,6 @@
 [Unit]
 Description=Nexus personal terminal controls for UID %i
 Requires=redimo-nexus-pty@%i.service
-After=redimo-nexus-pty@%i.service
 
 [Socket]
 ListenStream=/run/redimo-nexus-pty-control/%i.sock

@@ -1,6 +1,6 @@
 # B2 â†’ Z7 single-node operator review
 
-This companion is an operator input for independent review, outside both release ZIPs. Its only supported manifests are B2 `c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b` and Z7 `ed26e421374c6bf321b493e495abc18941dc0396446758c2d5ab80fb3c135a82`. The Z7 ZIP SHA-256 is `e32a5223f42fe9a9b0d729db8865b370bf44f657214025df69eb00a21e5fe2ab`.
+This companion is an operator input for independent review, outside both release ZIPs. Its only supported manifests are B2 `c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b` and Z7 `8f222b8cdba9ffdf846fe54ae428753abad1fb3ba3be5dd058bb766126a3a8b5`. The Z7 ZIP SHA-256 is `68e7355854394ea22372f1f4754598ba23a01fcbd7dc75872910cd39a6bae470`.
 
 Use only during the approved operator window. Keep the existing ingress fence while draining ordinary B2 Cockpit sessions, preparing the recovery point, updating and verifying the result. A disk-only host snapshot excludes process memory. Take the final recovery point before admission. Restoring it after new writes would discard those writes. The operator updates only the release and local terminal components. It never restores the DB.
 
@@ -8,7 +8,7 @@ The host must already have the enrolled personal owner, the Ubuntu tmux package,
 
 ```sh
 b2=c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b
-z7=ed26e421374c6bf321b493e495abc18941dc0396446758c2d5ab80fb3c135a82
+z7=8f222b8cdba9ffdf846fe54ae428753abad1fb3ba3be5dd058bb766126a3a8b5
 python3 -IB /root/upgrade_b2_z7.py plan --archive /root/z7.zip --approve-manifest "$z7"
 python3 -IB /root/upgrade_b2_z7.py apply --archive /root/z7.zip --approve-manifest "$z7"
 ```

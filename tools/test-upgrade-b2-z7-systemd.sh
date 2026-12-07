@@ -39,11 +39,17 @@ install -m 0644 "$src/upgrade_b2_z7.py" "$src/nexus_upgrade_fixture.py" "$root/r
 install -m 0644 "$src/nexus_upgrade_fixture.py" "$root/opt/health.py"
 python3 - "$root" <<'PY'
 from pathlib import Path
-import hashlib,sys,zipfile
+import hashlib,runpy,sys,zipfile
 r=Path(sys.argv[1])
+operator=runpy.run_path(str(r/'root/upgrade_b2_z7.py'))
+for name in ('B2','Z7'):
+    expected=operator[name]
+    with zipfile.ZipFile(r/'root'/(name.lower()+'.zip')) as archive:
+        assert hashlib.sha256(archive.read('SHA256SUMS')).hexdigest()==expected
+    (r/'root'/(name.lower()+'.pin')).write_text(expected+'\n')
 with zipfile.ZipFile(r/'root/b2.zip') as pkg:
     pin=hashlib.sha256(pkg.read("SHA256SUMS")).hexdigest()
-    assert pin=="c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b"
+    assert pin==operator["B2"]
     slot=r/'opt/redimo-nexus/releases'/pin
     slot.mkdir()
     for name in pkg.namelist():
@@ -65,17 +71,42 @@ EOF
 cat > "$root/etc/systemd/system/z7-qa.service" <<'EOF'
 [Unit]
 Description=Isolated OS acceptance
-After=basic.target
+Requires=sockets.target
+After=basic.target sockets.target redimo-nexus-pty@1010.service redimo-nexus-pty-control@1010.socket
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /root/probe.sh
 ExecStopPost=/usr/bin/systemctl --no-block poweroff
 EOF
 cat > "$root/root/probe.sh" <<'EOF'
-set -eu
-exec >/root/qa-log 2>&1
-b2=c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b
-z7=ed26e421374c6bf321b493e495abc18941dc0396446758c2d5ab80fb3c135a82
+set -euo pipefail
+export LC_ALL=C
+exec >>/root/qa-log 2>&1
+boot=$(cat /proc/sys/kernel/random/boot_id)
+[[ $boot =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+b2=$(cat /root/b2.pin)
+z7=$(cat /root/z7.pin)
+sock=/run/redimo-nexus-pty/1010/server
+user_tmux=(runuser -u qa -- /usr/bin/tmux -S "$sock")
+if [[ -f /root/first-boot ]]; then
+    [[ $boot != "$(cat /root/first-boot)" ]]
+    [[ $(readlink -f /opt/redimo-nexus/current) = "/opt/redimo-nexus/releases/$z7" ]]
+    for unit in redimo-nexus-pty@1010.service redimo-nexus-pty-control@1010.socket; do
+        systemctl is-active --quiet "$unit"
+    done
+    test -S /run/redimo-nexus-pty-control/1010.sock
+    systemd-analyze verify --man=no redimo-nexus-pty@1010.service redimo-nexus-pty-control@1010.socket redimo-nexus-pty-control@1010.service
+    for attempt in {1..50}; do [[ -S $sock ]] && break; sleep 0.1; done
+    "${user_tmux[@]}" new-session -d -s qa-reboot 'exec sleep 180'
+    "${user_tmux[@]}" has-session -t '=qa-reboot'
+    systemd-cat -t z7-proof echo "boot-$boot"
+    journalctl --sync
+    journalctl -b --no-pager -o cat > /root/boot-journal
+    grep -Fxq "boot-$boot" /root/boot-journal
+    if grep -Ei 'ordering cycle|job .*cancel(l)?ed|job .*deleted to break' /root/boot-journal; then exit 4; fi
+    printf 'PASS two distinct guest boots %s %s, PTY and control active, tmux accessible, journal and units verified\n' "$(cat /root/first-boot)" "$boot" > /root/result
+    exit 0
+fi
 gate=(/usr/bin/python3 -IB /root/upgrade_b2_z7.py)
 systemctl start redimo-nexus.service redimo-nexus-cockpit.socket
 # Enforce the package owner boundary and fail closed on a preexisting unit override.
@@ -86,8 +117,6 @@ rmdir /etc/systemd/system/redimo-nexus-pty@.service.d
 "${gate[@]}" plan --archive /root/z7.zip --approve-manifest "$z7"
 "${gate[@]}" apply --archive /root/z7.zip --approve-manifest "$z7"
 # Create a real synthetic session on the newly activated isolated per-owner service.
-sock=/run/redimo-nexus-pty/1010/server
-user_tmux=(runuser -u qa -- /usr/bin/tmux -S "$sock")
 "${user_tmux[@]}" new-session -d -s qa-proof 'exec sleep 180'
 before=$("${user_tmux[@]}" list-panes -t qa-proof -F '#{pane_pid}')
 "${gate[@]}" rollback --approve-manifest "$b2"
@@ -101,14 +130,17 @@ systemctl is-active --quiet redimo-nexus-pty@1010.service
 again=$("${user_tmux[@]}" list-panes -t qa-proof -F '#{pane_pid}')
 test "$before" = "$again"
 test -S /run/redimo-nexus-pty-control/1010.sock
-printf 'B2-Z7-B2-Z7 PASS same pane PID %s + verified control offline/online\n' "$after" > /root/result
+printf 'B2-Z7-B2-Z7 PASS same pane PID %s + verified control offline/online\n' "$after"
+printf '%s\n' "$boot" > /root/first-boot
 EOF
 machine=z7-qa-${tmp##*.}
-timeout -k 10 150 "$3" --quiet --settings=no --register=no --resolv-conf=off --link-journal=no \
-    --private-network --machine="$machine" --directory="$root" --boot systemd.unit=z7-qa.service || true
-if [[ ! -s "$root/root/result" ]]; then
-    if [[ -f "$root/root/qa-log" ]]; then tail -20 "$root/root/qa-log"; fi
-    echo "Real systemd acceptance did not complete." >&2
-    exit 1
-fi
+for phase in first-boot result; do
+    if ! timeout -k 10 150 "$3" --quiet --settings=no --register=no --resolv-conf=off --link-journal=no \
+        --private-network --machine="$machine" --directory="$root" --boot systemd.unit=z7-qa.service ||
+        [[ ! -s "$root/root/$phase" ]]; then
+        if [[ -f "$root/root/qa-log" ]]; then tail -20 "$root/root/qa-log"; fi
+        echo "Real systemd acceptance failed at $phase." >&2
+        exit 1
+    fi
+done
 cat "$root/root/result"

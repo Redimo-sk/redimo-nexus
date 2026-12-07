@@ -14,7 +14,7 @@ import sys
 import types
 
 B2 = "c717292edce825631891d670beaf7c95311a75422275e3d9be7e70602fa2b13b"
-Z7 = "ed26e421374c6bf321b493e495abc18941dc0396446758c2d5ab80fb3c135a82"
+Z7 = "8f222b8cdba9ffdf846fe54ae428753abad1fb3ba3be5dd058bb766126a3a8b5"
 GATE = "1c80a50da6b172c7c2957c78cf2a792a1838f047c036c112cd91b96cc239248f"
 BASE = Path("/opt/redimo-nexus")
 STATE = Path("/var/lib/redimo-nexus-setup")
@@ -66,7 +66,7 @@ def pair(g, old, target, files):
 
 def archive_contents(g, archive):
     insist(archive is not None, "provide the released Z7 archive")
-    pin = "e32a5223f42fe9a9b0d729db8865b370bf44f657214025df69eb00a21e5fe2ab"
+    pin = "68e7355854394ea22372f1f4754598ba23a01fcbd7dc75872910cd39a6bae470"
     fd = os.open(archive, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source, tempfile.TemporaryDirectory() as tmp:
         info = os.fstat(source.fileno())
