@@ -377,6 +377,7 @@ class UloziskoSqlite(Ulozisko):
 
     def odvolaj_pripojenie(self, pripojenie, generacia):
         with self.zamok, closing(self._db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT INTO odvolania (pripojenie, generacia, ts) VALUES (?, ?, ?) ON CONFLICT(pripojenie) DO UPDATE SET "
                        "generacia = MAX(odvolania.generacia, excluded.generacia), ts = excluded.ts", (pripojenie, generacia, teraz()))
 
@@ -402,7 +403,21 @@ class UloziskoSqlite(Ulozisko):
                        (identita, teraz()))
             projekty = set(json.loads(u["projekty"]))
             return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "projekty": projekty,
-                    "operacie": self._operacie(db, identita_id, uroven_id, projekty)}
+                    "operacie": self._operacie(db, identita_id, uroven_id, projekty), "pripojenie": pripojenie,
+                    "generacia": int(generacia)}
+
+    @staticmethod
+    def _zapis_zacni(db, ja):
+        """Zaciatok zapisu bota: BEGIN IMMEDIATE (serializuje voci odvolaniu aj medzi procesmi) a v TEJ ISTEJ transakcii
+        znova register odvolani pre id a generaciu pripojenia z kontextu. Odvolanie potvrdene po overeni hlaviciek,
+        ale pred zapisom, zapis zastavi (N1)."""
+        db.execute("BEGIN IMMEDIATE")
+        pid, gen = (ja or {}).get("pripojenie"), (ja or {}).get("generacia")
+        if not isinstance(pid, str) or isinstance(gen, bool) or not isinstance(gen, int):
+            raise Odmietnute("zle_pripojenie", "kontext zapisu nema pripojenie", 403)
+        o = db.execute("SELECT generacia FROM odvolania WHERE pripojenie = ?", (pid,)).fetchone()
+        if o and gen <= o["generacia"]:
+            raise Odmietnute("pripojenie_odvolane", "pripojenie bolo odvolane", 403)
 
     # ---------- spravy ----------
     @staticmethod
@@ -512,6 +527,7 @@ class UloziskoSqlite(Ulozisko):
             raise Odmietnute("chyba_vlakno", "chyba vlakno", 400)
         with self.zamok, closing(self._db()) as db, db:
             if overuj:
+                self._zapis_zacni(db, ja)
                 povodne, h = self._idem(db, ja, idem, "sprava", sprava)
                 if povodne:
                     return povodne, True
@@ -553,6 +569,7 @@ class UloziskoSqlite(Ulozisko):
 
     def potvrd(self, ja, id_spravy):
         with self.zamok, closing(self._db()) as db, db:
+            self._zapis_zacni(db, ja)
             r = self._viditelna(db, ja, id_spravy)
             if not db.execute("SELECT 1 FROM dorucenia WHERE sprava_id = ? AND prijemca = ?", (r["id"], ja["identita"])).fetchone():
                 raise nenajdene("nie_je_prijemca")
@@ -602,6 +619,7 @@ class UloziskoSqlite(Ulozisko):
 
     def zapis_ulohu(self, ja, uloha, idem=None):
         with self.zamok, closing(self._db()) as db, db:
+            self._zapis_zacni(db, ja)
             povodne, h = self._idem(db, ja, idem, "uloha", uloha)
             if povodne:
                 return povodne, True
@@ -626,6 +644,7 @@ class UloziskoSqlite(Ulozisko):
         if akcia not in AKCIE:
             raise Odmietnute("neznama_akcia", "neznama akcia", 400)
         with self.zamok, closing(self._db()) as db, db:
+            self._zapis_zacni(db, ja)
             r = self._uloha_v_dosahu(db, ja, id_ulohy)
             if ja["identita"] not in (r["ownerAgentId"], r["creatorAgentId"]):
                 raise Odmietnute("cudzia_uloha", "uloha patri inej identite", 403)

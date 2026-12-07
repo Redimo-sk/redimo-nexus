@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS dispecer (identita_id TEXT PRIMARY KEY, tag TEXT NOT 
 CREATE TABLE IF NOT EXISTS odoslane (msg TEXT PRIMARY KEY, identita_id TEXT NOT NULL, bot TEXT NOT NULL, projekt TEXT, vlakno TEXT,
   ts REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS odoslane_vlakno ON odoslane (identita_id, projekt, vlakno);
+-- odvolania, ktore jadro este nepotvrdilo: vznikaju v transakcii lokalneho odvolania, mazu sa az po overenom potvrdeni (N1)
+CREATE TABLE IF NOT EXISTS cakajuce_odvolania (pripojenie TEXT PRIMARY KEY, generacia INTEGER NOT NULL, zalozene REAL NOT NULL,
+  pokusov INTEGER NOT NULL DEFAULT 0, posledny REAL, kod TEXT);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, udalost TEXT NOT NULL,
   pripojenie TEXT, zaznam TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_pripojenie ON audit (pripojenie, id);

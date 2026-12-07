@@ -83,6 +83,8 @@ MAX_KODOV = 5
 REDIRECT_POVOLENE = sorted({x.strip() for x in os.environ.get("NEXUS_BRANA_REDIRECT",
                             "https://www.cursor.com/agents/mcp/oauth/callback").split(",") if x.strip()})
 RESOURCE_POVINNY = os.environ.get("NEXUS_BRANA_RESOURCE_POVINNY", "0") == "1"
+# ako casto brana znova oznamuje jadru odvolania, ktore jadro este nepotvrdilo (N1)
+ODVOLANIA_KOLO_S = max(1, int(os.environ.get("NEXUS_BRANA_ODVOLANIA_S", "30")))
 ZDROJ = VEREJNA + "/mcp"   # vnutorna adresa zdroja pre SDK; vazba tokenu na pripojenie je zdroj_hash kanonickej adresy pripojenia
 
 
@@ -690,14 +692,36 @@ async def jadro_autorizuj(subjekt, operacia, uroven="", identita="", pripojenie=
 
 
 async def jadro_odvolanie(pid, generacia):
-    """Oznami jadru odvolanie pripojenia (zapisy s touto alebo starsou generaciou most odmietne). Zlyhanie nevadi:
-    brana sama odmieta kazde volanie odvolaneho pripojenia; vysledok sa vrati volajucemu."""
+    """Oznami jadru odvolanie pripojenia (zapisy s touto alebo starsou generaciou most odmietne). Oznamene je len po
+    overenom potvrdeni jadra (200, JSON, ok == true); vsetko ostatne je neoznamene a ostava vo fronte (N1)."""
     try:
-        await _poziadavka_mosta("POST", "/api/connections/revoke", {"X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json"},
-                                {"connection": pid, "revoked_generation": generacia}, timeout=15)
-        return "oznamene"
+        d = await _poziadavka_mosta("POST", "/api/connections/revoke", {"X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json"},
+                                    {"connection": pid, "revoked_generation": generacia}, timeout=15)
+        return "oznamene" if isinstance(d, dict) and d.get("ok") is True else "neoznamene"
     except Exception:
         return "neoznamene"
+
+
+async def dorucuj_odvolania(len_tieto=None):
+    """Prejde trvaly front cakajuce_odvolania (vsetko alebo len dane pripojenia) a kazde odvolanie oznami jadru. Riadok
+    sa zmaze az po overenom potvrdeni; neuspech zvysi pocet pokusov a ostava na dalsie kolo (aj po restarte).
+    Vrati {pripojenie: oznamene|neoznamene}."""
+    with UL.citaj() as db:
+        riadky = [dict(r) for r in db.execute("SELECT pripojenie, generacia FROM cakajuce_odvolania ORDER BY zalozene LIMIT 200")]
+    vys = {}
+    for r in riadky:
+        if len_tieto is not None and r["pripojenie"] not in len_tieto:
+            continue
+        v = await jadro_odvolanie(r["pripojenie"], r["generacia"])
+        vys[r["pripojenie"]] = v
+        with UL.transakcia() as db:
+            if v == "oznamene":
+                db.execute("DELETE FROM cakajuce_odvolania WHERE pripojenie = ? AND generacia = ?", (r["pripojenie"], r["generacia"]))
+            else:
+                db.execute("UPDATE cakajuce_odvolania SET pokusov = pokusov + 1, posledny = ?, kod = ? WHERE pripojenie = ?",
+                           (time.time(), v, r["pripojenie"]))
+            UL.audit_v(db, "odvolanie-jadru", {"ok": v == "oznamene", "pripojenie": r["pripojenie"], "generacia": r["generacia"]}, r["pripojenie"])
+    return vys
 
 
 # ---------- riadiaci socket: jeden riadok JSON poziadavka, jeden riadok JSON odpoved ----------
@@ -818,11 +842,16 @@ async def riadenie_op(p, subjekt):
                                (time.time(), json.dumps(dict(subjekt, uroven=d["level"]["name"], uroven_id=d["level"]["id"])), r["id"]))
                     n += self_zahod(db, r["id"])
                     odvolane.append((r["id"], r["generacia"]))
+                    # oznamenie jadru je v tej istej transakcii ako lokalne odvolanie: po pade sa dorucuje znova (N1)
+                    db.execute("INSERT INTO cakajuce_odvolania (pripojenie, generacia, zalozene) VALUES (?, ?, ?) ON CONFLICT(pripojenie) "
+                               "DO UPDATE SET generacia = MAX(cakajuce_odvolania.generacia, excluded.generacia)",
+                               (r["id"], r["generacia"], time.time()))
                     UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=r["id"], generacia=r["generacia"] + 1, uroven_id=d["level"]["id"],
                                                     zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"]), r["id"])
             if not odvolane:
                 return zle("zmenene-pripojenie")
-            jadro = [await jadro_odvolanie(pid, g) for pid, g in odvolane]
+            dorucene = await dorucuj_odvolania({pid for pid, _ in odvolane})
+            jadro = [dorucene.get(pid, "neoznamene") for pid, _ in odvolane]
             UL.audit("riadenie", dict(z, ok=True, jadro=jadro, pripojenia=[pid for pid, _ in odvolane]))
             return {"ok": True, "identita": identita, "pripojeni": len(odvolane), "zneplatnenych": n,
                     "jadro": "oznamene" if all(j == "oznamene" for j in jadro) else "neoznamene"}
@@ -1468,12 +1497,21 @@ async def hlavna():
     vlastnik = await vlastnik_server()
 
     async def cistic():
+        # kazdych 30 s dorucovanie cakajucich odvolani jadru (aj tych spred restartu), kazdych 300 s cistenie
+        kolo = 0
         while True:
-            await asyncio.sleep(300)
             try:
-                UL.vycisti(sila=True)
+                await dorucuj_odvolania()
             except Exception:
                 pass
+            await asyncio.sleep(ODVOLANIA_KOLO_S)
+            kolo += 1
+            if kolo * ODVOLANIA_KOLO_S >= 300:
+                kolo = 0
+                try:
+                    UL.vycisti(sila=True)
+                except Exception:
+                    pass
     uloha = asyncio.create_task(cistic())
     # pristupovy log Uvicornu je vypnuty: cesta pod /p/ nesie kod adresy, query a Location nesu kody OAuth
     server = uvicorn.Server(uvicorn.Config(Straz(mcp.streamable_http_app()), host="127.0.0.1", port=PORT, log_level="warning",

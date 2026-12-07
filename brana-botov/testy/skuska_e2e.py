@@ -664,6 +664,12 @@ def skusky(tmp):
     bod("e1", "[R3] odvolanie nadradenou urovnou (L0) prijate a oznamene jadru: pred 200, po odvolani adresa neplati (404); ina identita 200",
         bool(T2) and pred.status_code == 200 and '"isError":true' not in pred.text.replace(" ", "") and rc == 0 and "Upozornenie" not in err
         and po.status_code == 404 and ine.status_code == 200, "%s %s %s %s %s" % (pred.status_code, rc, po.status_code, ine.status_code, out + err))
+    cak = dotaz("SELECT COUNT(*) AS n FROM cakajuce_odvolania")[0]["n"]
+    with sqlite3.connect(os.path.join(tmp, "most.sqlite"), timeout=15) as m:
+        jadro_gen = m.execute("SELECT generacia FROM odvolania WHERE pripojenie = ?", (CON2,)).fetchone()
+    od = [z for z in audit("odvolanie-jadru") if z.get("_pripojenie") == CON2]
+    bod("e1c", "[N1] potvrdene odvolanie: front cakajucich odvolani prazdny, jadro ma odvolanu generaciu, audit oznamenia ok",
+        cak == 0 and jadro_gen is not None and [z.get("ok") for z in od] == [True], [cak, jadro_gen, od])
     kody = [obnov_token(A2, cid2, tok2.get("refresh_token", "")).status_code, autorizuj(A2, cid2, pkce()[1], "s3").status_code,
             registruj(A2, REDIRECT, "Treti klient").status_code]
     bod("e2", "odvolane pripojenie: obnovovaci token, nova autorizacia ani registracia neprejdu (404)", kody == [404] * 3, kody)
