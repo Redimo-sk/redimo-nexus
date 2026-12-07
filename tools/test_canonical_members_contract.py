@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Standalone SQL consumer experiment. No installer API, grants or views are installed."""
+"""Standalone SQL consumer experiment. Proposed installer interface exists only inside the disposable database."""
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -48,6 +49,38 @@ def check(local, sock, env, manager_thread, connection):
                 row.replace(f"{owner} owner_id","0 owner_id"), row.replace(f"{thread} thread_id",f"{other} thread_id"),
                 row.replace(epoch,str(uuid.uuid4()))):
         assert candidates(bad) == ""
+    # Proposed 0060/0061 interface, restricted to this disposable database.
+    interface = "owner_canonical_project_thread"
+    assert not sql(f"SELECT table_name FROM information_schema.tables WHERE table_schema='nexus' AND table_name='{interface}'")
+    # Use typed columns from installed schema, including the exact ASCII epoch
+    # collation. The false predicate makes this source empty on every database.
+    columns = ("SELECT t.id AS thread_id,pr.id AS project_id,t.owner_id,"
+               "pr.id AS generation,s.scope_epoch FROM owner_thread t "
+               "JOIN manager_pair_scope s ON s.thread_id=t.id JOIN project pr ON pr.id=s.project_id ")
+    empty = f"CREATE ALGORITHM=TEMPTABLE SQL SECURITY DEFINER VIEW IF NOT EXISTS {interface} AS {columns} WHERE FALSE"
+    sql(empty)
+    def signature():
+        return sql(f"""SELECT column_name,column_type,COALESCE(collation_name,'-') FROM information_schema.columns
+                    WHERE table_schema='nexus' AND table_name='{interface}' ORDER BY ordinal_position""")
+    before = signature()
+    expected = ["thread_id:int:unsigned","project_id:bigint:unsigned","owner_id:bigint:unsigned","generation:bigint:unsigned"]
+    actual = [re.sub(r"\(\d+\)", "", r.split("\t")[1]).replace(" ",":") for r in before.splitlines()]
+    assert [r.split("\t")[0]+":"+t for r,t in zip(before.splitlines(),actual)][:4] == expected, before
+    assert before.splitlines()[-1] == "scope_epoch\tchar(36)\tascii_bin", before
+    read_interface = f"SELECT * FROM {interface}"
+    # A real dependent view proves MariaDB resolves the new definition on the
+    # next read without recreating the consumer or granting base-table access.
+    sql(f"CREATE VIEW qa_bound_member AS SELECT thread_id,project_id,owner_id,generation,scope_epoch FROM {interface}")
+    via_consumer = "SELECT * FROM qa_bound_member"
+    assert not candidates(via_consumer)
+    assert local("nobody",read_interface,False).returncode
+    sql(f"CREATE OR REPLACE ALGORITHM=TEMPTABLE SQL SECURITY DEFINER VIEW {interface} AS {columns} WHERE t.id={thread} AND t.owner_id={owner} AND pr.id={project}")
+    assert before == signature()
+    assert candidates(via_consumer).split("\t")[:2] == [str(thread),"codex"]
+    sql(empty)
+    assert candidates(via_consumer).split("\t")[:2] == [str(thread),"codex"]
+    assert local("nobody",read_interface,False).returncode
+    print("PASS 0059 interface absent, 0060 empty, simulated 0061 nominated Codex=1; 0060 replay preserves binding, unchanged 5 column types, direct console access denied")
     revision = int(sql(f"SELECT revision FROM owner_project_manager_choices WHERE project_id={project} AND connection_id='{connection}'"))
     sql(f"CALL owner_edit_project_manager({project},'{connection}',{revision},0)", "nobody")
     assert not candidates()
