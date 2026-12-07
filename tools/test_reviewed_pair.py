@@ -20,6 +20,8 @@ from onboarding import Onboarding
 from owner_setup import SetupConflict
 from risk_consent import terms, unix_actor
 
+CANONICAL = os.environ.get("NEXUS_QA_CANONICAL_SINGLE") == "1"
+RECIPIENTS = ["codex"] if CANONICAL else ["codex", "claude", "grok"]
 SAFE = "Reviewed question about a public example."
 PRIVATE = "Fixture-only original not approved for export."
 
@@ -52,13 +54,31 @@ def seed(socket):
     owner(f"""CALL readiness_personal_transition('codex','subscription','chatgpt_device','{cid}');
         CALL readiness_local_report('codex','subscription','chatgpt_device','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL);
         START TRANSACTION;CALL owner_manager_thread('codex','subscription','chatgpt_device','{cid}',NULL,NULL);COMMIT""")
-    def message(text=PRIVATE):
-        return int(owner(f"""CALL owner_post_addressed({tid},UUID(),'{text}','[]','["codex","claude","grok"]','["codex","claude","grok"]')"""))
-    unbound = message()
     pid = int(sql("SELECT id FROM project WHERE project_key='ordinary'"))
-    sql(f"""INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
-        SELECT {pid},agent_id,'lead','fixture','fixture' FROM readiness_connection WHERE connection_id='{cid}';
-        INSERT INTO manager_export_policy VALUES({pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
+    if CANONICAL:
+        sql("""INSERT INTO owner_thread(thread_key,title,owner_id)
+             SELECT UUID(),'Synthetic canonical thread',owner_id FROM owner_thread WHERE thread_key='first'""")
+        tid = int(sql("SELECT id FROM owner_thread WHERE title='Synthetic canonical thread'"))
+        # Model only the installer-owned authority and its addressed-member projection
+        # on this private DB. The consumer never creates, seeds or grants these.
+        sql("""CREATE TABLE qa_install_binding(thread_id INT PRIMARY KEY, project_id BIGINT, owner_id BIGINT);
+            CREATE VIEW owner_canonical_project_thread AS SELECT thread_id,project_id,owner_id FROM qa_install_binding""")
+        old = (ROOT / "foundation/manager-threads.sql").read_text().split("CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS")[1].split(";")[0]
+        sql("CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS "+old+
+            """ UNION ALL SELECT b.thread_id,p.provider_key,p.display_name FROM qa_install_binding b
+                JOIN project_member c ON c.project_id=b.project_id AND c.is_active AND c.source='owner-manager-assignment'
+                JOIN owner_manager_identity ident ON ident.agent_id=c.agent_id JOIN provider p ON p.id=ident.provider_id""")
+        sql((ROOT/"tools/pending-migrations/canonical-single-codex.sql").read_text())
+        owner(f"CALL owner_edit_project_manager({pid},'{cid}',0,1)")
+        sql(f"INSERT INTO qa_install_binding SELECT {tid},{pid},owner_id FROM owner_thread WHERE thread_key='first'")
+    recipients = '["' + '","'.join(RECIPIENTS) + '"]'
+    def message(text=PRIVATE):
+        return int(owner(f"""CALL owner_post_addressed({tid},UUID(),'{text}','[]','{recipients}','{recipients}')"""))
+    unbound = message()
+    if not CANONICAL:
+        sql(f"""INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
+            SELECT {pid},agent_id,'lead','fixture','fixture' FROM readiness_connection WHERE connection_id='{cid}'""")
+    sql(f"""INSERT INTO manager_export_policy VALUES({pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
         INSERT INTO manager_export_reporter_scope VALUES({pid},'{cid}','bin');
         CREATE USER 'bin'@'localhost' IDENTIFIED VIA unix_socket;
         GRANT nexus_manager_export_reporter TO 'bin'@'localhost';
@@ -66,21 +86,42 @@ def seed(socket):
         INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
         VALUES({tid},{pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
         CALL team_pilot_set('codex',1)""")
-    mid, no_review, lost = message(), message(), message("Second synthetic original.")
-    for reviewed_id, original, safe in ((mid, PRIVATE, SAFE), (lost, "Second synthetic original.", "synthetic server failure")):
+    if CANONICAL:
+        mid, no_review, lost = map(int, subprocess.check_output(
+            ["runuser","-u","nobody","--",sys.executable,"-B",__file__,"compose",str(tid)],text=True).split())
+    else:
+        mid, no_review, lost = message(), message(), message("Second synthetic original.")
+    for reviewed_id, original, safe in ((mid, SAFE if CANONICAL else PRIVATE, SAFE), (lost, "Second synthetic original.", "synthetic server failure")):
         sql(f"CALL manager_review_pair_export({reviewed_id},'{cid}',{pid},'policy-1',SHA2('{original}',256),'{safe}',UTC_TIMESTAMP()+INTERVAL 10 MINUTE)", "bin")
+    if CANONICAL:
+        sql("DELETE FROM qa_install_binding")
+        assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={mid}")=="0"
+        sql(f"INSERT INTO qa_install_binding SELECT {tid},{pid},owner_id FROM owner_thread WHERE thread_key='first'")
+        assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={mid}")=="1"
     cmd=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"client",socket,str(tid),cid,str(mid),str(unbound),str(no_review),str(lost)]
     subprocess.run(cmd+["off"],check=True)
     sql("UPDATE reviewed_codex_pair_setting SET enabled=1 WHERE singleton=1")
     subprocess.run(cmd+["on"],check=True)
+    # Reconnect an entirely different generation. The original evidence is still bound
+    # to its own recipient/message even when the current account cannot send.
+    if CANONICAL:
+        stale = message("Synthetic account rotation")
+        sql(f"CALL manager_review_pair_export({stale},'{cid}',{pid},'policy-1',SHA2('Synthetic account rotation',256),'Reviewed generation test',UTC_TIMESTAMP()+INTERVAL 10 MINUTE)", "bin")
+        assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={stale}")=="1"
+        stale_cmd = cmd.copy()
+        stale_cmd[-4] = str(stale)
+        digest = subprocess.check_output(stale_cmd+["preview_rotation"],text=True).strip()
+        assert len(digest)==64
+    owner(f"CALL readiness_personal_transition('codex','subscription','chatgpt_device','{uuid.uuid4()}')")
+    if CANONICAL:
+        assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={stale}")=="0"
+        subprocess.run(stale_cmd+["confirm_rotation"],env=dict(os.environ,NEXUS_QA_OLD_APPROVAL=digest),check=True)
+        assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={stale}")=="0"
     sql("UPDATE reviewed_codex_pair_setting SET enabled=0 WHERE singleton=1")
     sql("CALL team_pilot_set('codex',0)")
     subprocess.run(cmd+["receipt"],check=True)
     assert sql(f"SELECT COUNT(*),COUNT(task_assignment_id) FROM manager_pair_effect WHERE message_id={mid}").split()==["1","0"]
     assert sql(f"SELECT COUNT(*),COUNT(reply) FROM manager_pair_effect WHERE message_id={lost}").split()==["1","0"]
-    # Reconnect an entirely different generation. The original evidence is still bound
-    # to its own recipient/message even when the current account cannot send.
-    owner(f"CALL readiness_personal_transition('codex','subscription','chatgpt_device','{uuid.uuid4()}')")
     from test_manager_public_pickup import owner_web
     with tempfile.TemporaryDirectory() as tmp:
         directory=Path(tmp)
@@ -102,9 +143,8 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
                                       (mid,dict(state="answered",connection_id=cid,reply="Local plan.")),
                                       (int(no_review),None)):
                 row=call(dict(action="team_targets",thread=tid,message=message))
-                assert row["delivery_receipts"]==dict(
-                    codex=[expected] if expected else [], grok=[], claude=[]),row
-        print("PASS owner HTTP reload: 2 separately reviewed messages x 3 recipients, changed generation, unreviewed control")
+                assert row["delivery_receipts"]=={key:([expected] if key=="codex" and expected else []) for key in RECIPIENTS}, row
+        print(f"PASS owner HTTP reload: 2 separately reviewed messages x {len(RECIPIENTS)} recipient(s), changed generation, unreviewed control")
         return
     service=Onboarding(OwnerStore(socket))
     req=dict(thread=tid,message=mid)
@@ -112,6 +152,18 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
         return handle(service,dict(thread=tid,message=message,action="team_targets"))["targets"]
     read=dict(req,action="preview",target_connection_id=cid)
     assert targets(int(unbound))==targets(int(no_review))==[]
+    if phase=="preview_rotation":
+        print(handle(service,read)["digest"])
+        return
+    if phase=="confirm_rotation":
+        try:
+            handle(service,dict(read,action="send",connection_id=cid,confirm=True,accept_charges=False,
+                                digest=os.environ["NEXUS_QA_OLD_APPROVAL"]))
+        except SetupConflict as exc:
+            assert str(exc)=="manager_export_review_changed", exc
+        else:
+            raise AssertionError("an approval for a retired account was reused")
+        return
     if phase=="off":
         assert targets()==[]
         try:handle(service,read)
@@ -127,7 +179,7 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
         return
     assert targets()==[dict(provider="codex",connection_id=cid,state="review")]
     reviewed=handle(service,read)
-    assert reviewed["preview"]==SAFE and set(reviewed["recipients"].split(","))=={"codex","claude","grok"} and "assignment_id" not in reviewed
+    assert reviewed["preview"]==SAFE and set(reviewed["recipients"].split(","))==set(RECIPIENTS) and "assignment_id" not in reviewed
     send=dict(read,action="send",connection_id=cid,confirm=True,accept_charges=False,digest=reviewed["digest"])
     service.dispatch.sessions["codex"]=Session("subscription","chatgpt_device",cid,True,True)
     def observe(provider,mode,*,seat_id,connection_generation):
@@ -148,9 +200,26 @@ def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
             second = dict(send,message=int(lost),digest=ambiguous["digest"])
             uncertain=handle(service,second)
             assert uncertain["state"]=="uncertain" and handle(service,second)==uncertain
-    runpy.run_path(str(ROOT/"tools/test-official-codex.py"))["test"](reviewed_pair=(actual,SAFE,PRIVATE))
+    runpy.run_path(str(ROOT/"tools/test-official-codex.py"))["test"](reviewed_pair=(actual,SAFE,"Second synthetic original." if CANONICAL else PRIVATE))
 
 
 if __name__=="__main__":
     if sys.argv[1]=="client":client(*sys.argv[2:])
+    elif sys.argv[1]=="compose":
+        from test_manager_public_pickup import personal_http
+        call=personal_http()
+        for text in (SAFE, PRIVATE, "Second synthetic original."):
+            row=call(dict(action="message",body=text,thread=int(sys.argv[2]),recipients=["codex"],
+                          request_id=str(uuid.uuid4())), "/change")
+            assert row["agent_received"] is False
+            print(row["message_id"])
+    elif CANONICAL:
+        from test_manager_public_pickup import owner_web
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)
+            folder.chmod(0o711)
+            os.environ["PYTHONPATH"]=str(ROOT/"foundation")+os.pathsep+os.environ.get("PYTHONPATH","")
+            os.environ["NEXUS_QA_P4_SYNTHETIC_OTHERS"]="1"
+            with owner_web(folder,sys.argv[1],os.environ):
+                seed(sys.argv[1])
     else:seed(sys.argv[1])

@@ -219,6 +219,12 @@ def _delivery_receipts(addressed, targets):
     return deliveries
 
 
+def _single_codex_installed(cur):
+    cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                   AND TABLE_NAME='owner_codex_single_candidate'""")
+    return cur.fetchone() is not None
+
+
 def _team_targets(onboarding, payload):
     """List actions for the addressed message without reading previews or starting any app."""
     if set(payload) != {"action", "thread", "message"} or any(
@@ -245,7 +251,7 @@ def _team_targets(onboarding, payload):
             if effect:
                 state = "sent" if effect["reply"] is not None else "uncertain"
                 single_effects.append(dict(effect, provider="codex", state=state))
-        elif len(addressed) > 1:
+        if len(addressed) > 1 or (addressed == {"codex"} and not single_effects and _single_codex_installed(cur)):
             if "codex" in addressed and getattr(onboarding, "pair_export_enabled", False) is True:
                 # The pair sender currently supports only Codex. Its receipt survives expiry
                 # of a preview and prevents offering a second send after a lost response.
@@ -448,7 +454,14 @@ def handle(onboarding, payload):
                 raise SetupConflict("agent_readiness_required")
             if target is not None:
                 if thread != main:
-                    raise SetupConflict("manager_pair_export_unavailable")
+                    if (provider != "codex" or result.get("recipients") != "codex" or
+                            not _single_codex_installed(cur)):
+                        raise SetupConflict("manager_pair_export_unavailable")
+                    cur.execute("""SELECT message FROM owner_codex_single_candidate
+                                   WHERE thread=%s AND message=%s AND connection_id=%s FOR UPDATE""",
+                                (thread, message, cid))
+                    if not cur.fetchone():
+                        raise SetupConflict("manager_pair_export_unavailable")
                 from pymysql.err import MySQLError
                 try:
                     if provider == "grok":
