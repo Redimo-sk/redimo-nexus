@@ -81,7 +81,7 @@ def main():
     listening_tcp = {f"socket:[{line.split()[9]}]" for table in ("/proc/net/tcp","/proc/net/tcp6")
                      for line in Path(table).read_text().splitlines()[1:] if line.split()[3]=="0A"}
     assert fd_targets.isdisjoint(listening_tcp)
-    assert os.stat(SOCKET).st_mode & 0o777 == 0o600
+    subprocess.run(["/usr/bin/python3","-IB","/opt/installer/cockpit_owner_sso.py","--verify-socket"],check=True)
     cookie = SimpleCookie(headers["Set-Cookie"])
     assert "cockpit+nexus" in cookie
     cookie = cookie["cockpit+nexus"].OutputString(attrs=[])

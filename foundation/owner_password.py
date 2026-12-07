@@ -116,7 +116,7 @@ HANDLE = re.compile(r"[A-Za-z0-9_+=/.-]{1,2048}")
 WANT_COCKPIT = 0x8000
 
 
-def load_policy_check():
+def load_policy_module():
     # The installed one-shot uses python -I; import only its root-owned sibling.
     path = Path(__file__).resolve(strict=True).with_name("cockpit_owner_sso.py")
     trusted(path)
@@ -126,21 +126,27 @@ def load_policy_check():
         sys.modules.setdefault("owner_password", sys.modules[__name__])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.verified_policy
+    return module
+
+
+def load_policy_check():
+    return load_policy_module().verified_policy
 
 
 def local_cockpit(deadline):
     trusted(COCKPIT_SOCKET.parent, directory=True)
     before = COCKPIT_SOCKET.lstat()
     console_uid = pwd.getpwnam("nexus-console").pw_uid
-    if not stat.S_ISSOCK(before.st_mode) or stat.S_IMODE(before.st_mode) != 0o600 or before.st_uid != console_uid:
+    check_access = load_policy_module().socket_access
+    if not check_access(COCKPIT_SOCKET, console_uid):
         raise OSError("Untrusted socket")
     sock = socket.socket(socket.AF_UNIX)
     try:
         until(sock, deadline)
         sock.connect(str(COCKPIT_SOCKET))
         pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if (pid, uid) != (1, 0) or not os.path.samestat(before, COCKPIT_SOCKET.lstat()):
+        if ((pid, uid) != (1, 0) or not os.path.samestat(before, COCKPIT_SOCKET.lstat())
+                or not check_access(COCKPIT_SOCKET, console_uid)):
             raise OSError("Untrusted listener")
         return sock
     except BaseException:

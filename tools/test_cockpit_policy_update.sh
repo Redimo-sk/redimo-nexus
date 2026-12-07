@@ -81,10 +81,39 @@ s.bind(path)
 os.chown(path,pwd.getpwnam('nexus-console').pw_uid,0)
 os.chmod(path,0o600)
 PY
+/usr/bin/python3 -IB "$src/cockpit_owner_sso.py" --configure-socket
 rm -- "$target"
 bash "$tool"
 cmp "$target" "$src/$name"
 bash "$tool" --restore-policy "$old"
+unit=redimo-nexus-cockpit.socket
+dest=/etc/systemd/system/$unit
+bash "$tool" --restore-socket-unit "$old"
+cmp "$dest" "$old/$unit"
+bash "$tool" --stage-socket-unit
+cmp "$dest" "$src/$unit"
+unit_inode=$(stat -c %i "$dest")
+bash "$tool" --stage-socket-unit
+[[ $(stat -c %i "$dest") == "$unit_inode" ]]
+refuses --restore-socket-unit "$src"
+mkdir "$dest.d"
+refuses --restore-socket-unit "$old"
+rmdir "$dest.d"
+mv "$dest" "$dest.saved"
+printf 'unrecognised unit' > "$dest"
+refuses --stage-socket-unit; refuses --restore-socket-unit "$old"
+grep -qx 'unrecognised unit' "$dest"
+mv -T "$dest.saved" "$dest"
+bash "$tool" --restore-socket-unit "$old"
+# Original socket mode on its next activation: no ACL is inherited by a new inode.
+python3 - <<'PY'
+import os,pwd,socket
+path='/run/redimo-nexus-cockpit.sock'
+os.unlink(path)
+with socket.socket(socket.AF_UNIX) as s: s.bind(path)
+os.chown(path,pwd.getpwnam('nexus-console').pw_uid,0)
+os.chmod(path,0o600)
+PY
 bash "$old/install-cockpit-terminal.sh"
 cmp "$target" "$old/$name"
 [[ $(sha256sum /etc/pam.d/cockpit) == "$pam" ]]

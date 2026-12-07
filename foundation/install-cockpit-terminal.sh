@@ -58,10 +58,27 @@ stage_policy() (
     check_existing_policy
     [[ $installed_policy == "$expected" ]]
 )
+# Staging never reloads systemd or restarts a user's terminal. Activate the exact unit
+# with the matching application slot in a controlled maintenance window.
+stage_socket_unit() (
+    local helper_dir=/etc/systemd/system helper_name=redimo-nexus-cockpit.socket
+    local helper=$helper_dir/$helper_name
+    local old_policy=b75a1d21f7b61ea3251b6221a35a2e965d1191e7df2692c29636efc4c860f06b
+    local new_policy=62a559bb90d9f573b033742a1f4d5220f6b1d1849caa8da18850f03983bea08e
+    for dir in /etc /etc/systemd "$helper_dir"; do trusted_directory "$dir"; done
+    [[ ! -e $helper.d && ! -L $helper.d ]] || refuse_policy
+    if [[ $1 == restore ]]; then
+        stage_policy "$2/$helper_name" "$old_policy" no
+    else
+        stage_policy "$src/$helper_name" "$new_policy" "$2"
+    fi
+)
 case "$#" in
 0) ;;
-1) [[ $1 == --stage-policy ]]; stage_policy "$src/$helper_name" "$new_policy" no; exit 0 ;;
-2) [[ $1 == --restore-policy ]]; stage_policy "$2/$helper_name" "$old_policy" no; exit 0 ;;
+1) if [[ $1 == --stage-socket-unit ]]; then stage_socket_unit stage no; exit 0; fi
+   [[ $1 == --stage-policy ]]; stage_policy "$src/$helper_name" "$new_policy" no; exit 0 ;;
+2) if [[ $1 == --restore-socket-unit ]]; then stage_socket_unit restore "$2"; exit 0; fi
+   [[ $1 == --restore-policy ]]; stage_policy "$2/$helper_name" "$old_policy" no; exit 0 ;;
 *) exit 2 ;;
 esac
 for dir in / /usr /usr/local; do trusted_directory "$dir"; done
@@ -113,9 +130,10 @@ fi
 [[ $(readlink "$mask") = /dev/null ]]
 stage_policy "$src/$helper_name" "$new_policy" yes
 for f in redimo-nexus-cockpit.socket redimo-nexus-cockpit.service redimo-nexus-cockpit-prepare.service; do
-    install -o root -g root -m 0644 "$src/$f" "$units/$f"
+    if [[ $f == redimo-nexus-cockpit.socket ]]; then stage_socket_unit stage yes
+    else install -o root -g root -m 0644 "$src/$f" "$units/$f"; fi
 done
 systemctl daemon-reload
 systemctl start redimo-nexus-cockpit-prepare.service
 systemctl enable --now redimo-nexus-cockpit.socket
-[[ -S /run/redimo-nexus-cockpit.sock && $(stat -c '%U:%a' /run/redimo-nexus-cockpit.sock) = nexus-console:600 ]]
+/usr/bin/python3 -IB "$src/cockpit_owner_sso.py" --verify-socket

@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """An expiring, session-bound front door for the local Ubuntu Cockpit terminal."""
 from contextlib import contextmanager
+from cockpit_owner_sso import socket_access
 import base64
 import gzip
 import hashlib
@@ -91,9 +92,7 @@ def secure_file(name,root=None):
 
 def installed():
     try:
-        meta=SOCKET.lstat()
-        return (importlib.util.find_spec("wsproto") is not None and stat.S_ISSOCK(meta.st_mode) and meta.st_uid==os.geteuid()
-                and stat.S_IMODE(meta.st_mode)==0o600 and (ASSETS/"systemd/terminal.html").is_file())
+        return (importlib.util.find_spec("wsproto") is not None and socket_access(SOCKET, os.geteuid(), legacy_ok=True) and (ASSETS/"systemd/terminal.html").is_file())
     except OSError:
         return False
 

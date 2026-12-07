@@ -13,6 +13,8 @@ debootstrap --variant=minbase --components=main,universe --include="$packages" n
 ln -s /dev/null "$guest/etc/systemd/system/cockpit.socket"
 install -d "$guest/opt/installer"
 install -m 644 "$repo"/foundation/*cockpit* "$guest/opt/installer/"
+install -d "$guest/opt/redimo-nexus/current"
+install -m 644 "$repo/foundation/cockpit_owner_sso.py" "$guest/opt/redimo-nexus/current/"
 install -m 644 "$repo/tools/test_cockpit_terminal.py" "$guest/opt/test_cockpit_terminal.py"
 chroot "$guest" useradd --create-home qa-cockpit
 chroot "$guest" useradd --create-home qa-other
@@ -39,7 +41,7 @@ set -eu
 bash /opt/installer/install-cockpit-terminal.sh
 bash /opt/installer/install-cockpit-terminal.sh
 test "$(systemctl is-enabled cockpit.socket || :)" = masked
-test "$(stat -c '%U:%a' /run/redimo-nexus-cockpit.sock)" = nexus-console:600
+python3 -IB /opt/installer/cockpit_owner_sso.py --verify-socket
 grep -qx IdleTimeout=0 /run/redimo-nexus-cockpit/config
 for mode in logout stop crash; do
     systemctl start redimo-nexus.service

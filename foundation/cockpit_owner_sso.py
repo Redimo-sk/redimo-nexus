@@ -3,7 +3,12 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Recognise the local Cockpit login profile that also requires the Nexus owner's Unix password."""
 import datetime
+import errno
 import hashlib
+import os
+import pwd
+import struct
+import sys
 from pathlib import Path
 import re
 import stat
@@ -19,6 +24,44 @@ STOCK_PAM = "e757f705f8a1911e5417541d07a60537c8082d29172d055c3fcd918523acdf29"
 EXTRA = b"\nauth required pam_unix.so use_first_pass\naccount required pam_unix.so\n"
 BINDINGS = ("/run/redimo-nexus-cockpit/pam:/etc/pam.d/cockpit:rbind",
             "/run/redimo-nexus-cockpit/config:/etc/cockpit/cockpit.conf:rbind")
+
+
+# Linux UAPI linux/posix_acl_xattr.h: uid 0 receives write (connect); the group
+# permissions remain empty. stat(2) reports the ACL mask in the group bits.
+SOCKET_PATH = Path("/run/redimo-nexus-cockpit.sock")
+ACL_XATTR = "system.posix_acl_access"
+ACL_ROOT_CONNECT = struct.pack("<I", 2) + b"".join(
+    struct.pack("<HHI", tag, permission, identifier) for tag, permission, identifier in (
+        (1, 6, 0xffffffff), (2, 2, 0), (4, 0, 0xffffffff), (16, 2, 0xffffffff), (32, 0, 0xffffffff)))
+
+
+def socket_access(path, uid, *, legacy_ok=False):
+    """Match the complete ACL, not just its group mask."""
+    info = path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != uid or info.st_gid != 0 or info.st_nlink != 1:
+        return False
+    mode = stat.S_IMODE(info.st_mode)
+    try:
+        acl = os.getxattr(path, ACL_XATTR, follow_symlinks=False)
+    except OSError as err:
+        if err.errno != errno.ENODATA:
+            raise
+        return legacy_ok and mode == 0o600
+    return mode == 0o620 and acl == ACL_ROOT_CONNECT
+
+
+def configure_socket():
+    """systemd ExecStartPost for the private socket; no selectable destination."""
+    uid = pwd.getpwnam("nexus-console").pw_uid
+    run = SOCKET_PATH.parent.lstat()
+    if os.geteuid() != 0 or uid == 0 or run.st_uid != 0 or not stat.S_ISDIR(run.st_mode) or run.st_mode & 0o022:
+        raise OSError("Untrusted socket directory or owner")
+    before = SOCKET_PATH.lstat()
+    if not socket_access(SOCKET_PATH, uid, legacy_ok=True):
+        raise OSError("Unexpected private socket access")
+    os.setxattr(SOCKET_PATH, ACL_XATTR, ACL_ROOT_CONNECT, follow_symlinks=False)
+    if not os.path.samestat(before, SOCKET_PATH.lstat()) or not socket_access(SOCKET_PATH, uid):
+        raise OSError("Socket access not applied")
 
 
 def read_config(path):
@@ -92,3 +135,12 @@ def verified_policy(name):
                 (PRIVATE / "config").stat().st_ino)
     except (OSError, KeyError, ValueError, UnicodeError, subprocess.SubprocessError):
         return None
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--configure-socket"]:
+        configure_socket()
+    elif sys.argv[1:] == ["--verify-socket"]:
+        sys.exit(0 if socket_access(SOCKET_PATH, pwd.getpwnam("nexus-console").pw_uid) else 1)
+    else:
+        sys.exit(2)
