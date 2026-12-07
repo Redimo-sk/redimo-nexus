@@ -154,6 +154,9 @@ async function run(browser,width,failures,options={}){
     await openCard(page,{agent_id:'claude'});
     await page.getByRole('button',{name:'Zavrieť',exact:true}).click();
     c=await closed(page);check(c.gone && c.focus,`Zavrieť: ${JSON.stringify(c)}`);
+    // At narrow widths "Zavrieť" lies under the header's theme control, whose list opens on hover and would
+    // cover the box switch: the pointer leaves the header as a user's does before going on.
+    await page.mouse.move(2,height-2);
     if(width>480){
       await openCard(page,{agent_id:'claude'});
       await page.mouse.click(3,height-3);
@@ -367,6 +370,7 @@ async function runLinks(browser,width,failures){
     await locator.click();await ready(page);
     let s=await cardState(page);check(s.open && s.name==='Claude' && s.label==='Claude',`${what} click: ${JSON.stringify([s.open,s.name])}`);
     await page.getByRole('button',{name:'Zavrieť',exact:true}).click();
+    await page.mouse.move(2,height-2); // off the header: its theme list opens on hover
     let back=await locator.evaluate(n=>!document.querySelector('.nx-agent-card') && document.activeElement===n);
     check(back,`${what} click: focus did not return after "Zavrieť"`);
     for(const key of ['Enter',' ']){
