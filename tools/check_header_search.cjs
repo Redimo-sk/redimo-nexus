@@ -140,11 +140,20 @@ async function run(browser,width,failures,options={}){
       const box=await lens.boundingBox();
       await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await settle(page);
       s=await state(page);check(s.open && s.expanded==='true',`hover open ${JSON.stringify(s)}`);
+      // CEO 7. 12.: the cursor is in the field at once, so typing can start without a click.
+      check(s.focus==='search',`hover did not put the cursor into the field ${JSON.stringify(s)}`);
+      // The field itself is visible: its own edge contrasts at least 3:1 with the panel (WCAG 1.4.11).
+      const edge=await field.evaluate(f=>{
+        const lum=c=>{const m=c.match(/[\d.]+/g).map(Number);const [r,g,b]=m.slice(0,3).map(v=>{v/=255;return v<=.03928?v/12.92:((v+.055)/1.055)**2.4;});return .2126*r+.7152*g+.0722*b;};
+        const s=getComputedStyle(f),p=getComputedStyle(f.closest('[data-rd-search-panel]'));
+        const [x,y]=[lum(s.borderTopColor),lum(p.backgroundColor)].sort((a,b)=>b-a);
+        return {width:parseFloat(s.borderTopWidth),style:s.borderTopStyle,ratio:+((x+.05)/(y+.05)).toFixed(2)};});
+      check(options.forced || (edge.width>=1 && edge.style!=='none' && edge.ratio>=3),`the search field has no visible edge ${JSON.stringify(edge)}`);
       const f=await field.boundingBox();
       await page.mouse.move(f.x+f.width/2,f.y+f.height/2,{steps:8});await settle(page);
       s=await state(page);check(s.open && s.onTop,`pointer on the field closed it ${JSON.stringify(s)}`);
       await page.mouse.move(1,height-2);await settle(page);
-      s=await state(page);check(!s.open && s.expanded==='false',`pointer leaving did not close ${JSON.stringify(s)}`);
+      s=await state(page);check(!s.open && s.expanded==='false' && s.focus!=='search',`pointer leaving did not close ${JSON.stringify(s)}`);
     }
     // 6. Reopen: the text is still there and the filter still applies.
     if(options.touch)await lens.tap();else await lens.click();

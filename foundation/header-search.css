@@ -28,6 +28,13 @@ rd-header-search input[type="search"] {
   box-sizing: border-box;
   inline-size: min(100%, 22rem);
   min-inline-size: 0;
+  min-block-size: var(--rd-control-height, 44px);
+  padding-inline: .75rem;
+  /* The field is drawn by its own edge in the text colour, so it is visible on every theme (WCAG 1.4.11). */
+  border: 1px solid currentColor;
+  border-radius: var(--rd-control-radius, .5rem);
+  color: inherit;
+  background: var(--rd-surface, var(--sheet, Canvas));
   font: inherit;
 }
 rd-header-search button[aria-controls] {
