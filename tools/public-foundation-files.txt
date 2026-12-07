@@ -79,6 +79,10 @@ bridge_link.py
 provider_application.py
 provider_bridge.py
 provider_bridge_catalog.py
+nexus-most
+nexus-most.claude-settings.json
+nexus-most.profile.example.json
+nexus_most.py
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py

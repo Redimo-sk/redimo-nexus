@@ -22,6 +22,7 @@ the log carries codes, message ids and lengths only. Standard library only.
 """
 import json
 import os
+import select
 import subprocess
 import tempfile
 import threading
@@ -44,6 +45,28 @@ class BridgeError(Exception):
 
 # ---------------------------------------------------------------- bridge over MCP stdio
 
+LINE_MAX = 1 << 20
+
+
+def _read_line(fd, pending, deadline, limit=LINE_MAX):
+    """One line from a pipe, waiting at most until `deadline` (time.monotonic()). Raises
+    bridge_timeout when nothing completes a line in time, bridge_channel at EOF and
+    bridge_protocol for a line longer than `limit`. Unconsumed bytes stay in `pending`."""
+    while b"\n" not in pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise BridgeError("bridge_timeout")
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            raise BridgeError("bridge_channel")
+        pending.extend(chunk)
+        if len(pending) > limit and b"\n" not in pending:
+            raise BridgeError("bridge_protocol")
+    line, _, rest = bytes(pending).partition(b"\n")
+    pending[:] = rest
+    return line
+
+
 class BridgeStdio:
     """Client of one addressed_message_bridge.py process (one session, one connection)."""
 
@@ -56,15 +79,23 @@ class BridgeStdio:
         self._on_stderr = on_stderr or (lambda line: None)
         self.proc = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, close_fds=True)
+        self._out = bytearray()
         self.peer = self._read_peer()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
-        self._request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                     "clientInfo": {"name": "nexus-bridge-link", "version": "0.1.0"}})
-        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        try:
+            self._request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                         "clientInfo": {"name": "nexus-bridge-link", "version": "0.1.0"}})
+            self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except BridgeError:
+            self.close()
+            raise
 
     def _read_peer(self):
-        line = self.proc.stderr.readline().decode("utf-8", "replace").strip()
-        parts = line.split()
+        try:
+            raw = _read_line(self.proc.stderr.fileno(), bytearray(), time.monotonic() + self.timeout, 4096)
+        except BridgeError:
+            raw = b""                             # no line in time, EOF or an oversized line
+        parts = raw.decode("utf-8", "replace").strip().split()
         if len(parts) != 3 or parts[0] != "bridge_peer":
             self.close()
             raise BridgeError("bridge_peer_missing")
@@ -92,11 +123,7 @@ class BridgeStdio:
             self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
             deadline = time.monotonic() + self.timeout
             while True:
-                if time.monotonic() > deadline:
-                    raise BridgeError("bridge_timeout")
-                line = self.proc.stdout.readline()
-                if not line:
-                    raise BridgeError("bridge_channel")
+                line = _read_line(self.proc.stdout.fileno(), self._out, deadline)
                 try:
                     msg = json.loads(line)
                 except ValueError:

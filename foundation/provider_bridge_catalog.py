@@ -41,7 +41,7 @@ PROVIDERS = {
             "--verbatim", "--model", GROK_MODEL, "--tools", "", "--disallowed-tools", grok_native.DENIED,
             "--no-memory", "--no-plan", "--no-subagents", "--disable-web-search", "--max-turns", "1",
             "--permission-mode", "dontAsk", "--system-prompt", "Answer in plain text.",
-            "--output-format", "streaming-messages-json", "-p", "{prompt}",
+            "--output-format", "streaming-messages-json", "--prompt-file", "{prompt_file}",
         ),
         environment=_grok_environment,
         profile_directories=(".grok",),
