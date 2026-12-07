@@ -19,8 +19,10 @@ const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : nu
 const origin='https://nexus.invalid';
 const KEY='sk-SYNTETICKY-'+crypto.randomBytes(12).toString('hex');
 const slot=(key,name,methods)=>({provider_key:key,display_name:name,selector_label:name,console_url:null,app_installed:true,modes:['subscription'],access:{methods}});
-const apiMethod={id:'api_key',flow:'api_key',nexus_mode:'api',label_sk:'Kľúč API'};
-const slots=[slot('claude','Claude',[]),slot('codex','Codex',[]),slot('gemini','Gemini',[apiMethod])];
+// Only a vault method (flow vault_worker_api) takes a key; the retired api_key flow must never be used.
+const legacyApi={id:'api_key',flow:'api_key',nexus_mode:'api',label_sk:'Kľúč API'};
+const vaultApi={id:'gemini_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Gemini API cez trezor'};
+const slots=[slot('claude','Claude',[]),slot('codex','Codex',[legacyApi]),slot('gemini','Gemini',[legacyApi,vaultApi])];
 function fixture(){
   const item=[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.'}];
   return {
@@ -163,6 +165,9 @@ async function runMain(browser,width,failures,lang=null){
     check(!(await secretSeen(page,KEY)),'the key is visible in the DOM, fields, address or storage');
     const withKey=posts.filter(p=>p.body.includes(KEY));
     check(withKey.length===1 && JSON.parse(withKey[0].body).action==='store','the key went into '+withKey.length+' requests');
+    check(withKey.length===1 && JSON.parse(withKey[0].body).access_method==='gemini_vault_api','store did not use the vault method');
+    const facts=await page.locator('.nx-wizard-accounts').textContent();
+    check(lang || (/Kľúč uložený/.test(facts) && /Spojenie overené/.test(facts) && !/Prístup povolený/.test(facts)),'account facts '+JSON.stringify(facts));
     check(!urls.some(u=>u.includes(KEY)),'the key is in a URL');
     const verify=posts.find(p=>p.path==='/api-key-account' && JSON.parse(p.body).action==='verify');
     check(verify && JSON.parse(verify.body).expected_generation===1,'verify without the generation from store');
@@ -228,15 +233,33 @@ async function runErrors(browser,failures){
   }finally{await ctx.close();}
   return label;
 }
+// K9 is there, but the catalogue has no vault method for the provider (none, or only the retired api_key flow).
+async function runNoMethod(browser,failures){
+  const label='no vault method';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy});
+  try{
+    await start(page);
+    await choose(page,'codex');
+    await page.locator('.nx-wizard-ways input[value="key"]').check();
+    await page.waitForFunction(()=>/zatiaľ neponúka/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
+    const f=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>n.matches(':disabled'));
+    check(f,'key field active without a vault method');
+    check(!posts.some(p=>p.path==='/api-key-account' && JSON.parse(p.body).action!=='list'),'a K9 write without a vault method');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
 async function runNoK9(browser,failures){
   const label='no K9';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
-  const {ctx,page,errors}=await open(browser,375,{k9:null});
+  const {ctx,page,errors,posts}=await open(browser,375,{k9:null});
   try{
     await start(page);
     await choose(page,'gemini');
     await page.locator('.nx-wizard-ways input[value="key"]').check();
-    await page.waitForFunction(()=>/ešte nemá/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
-    check(!(await page.locator('.nx-wizard-k9 input[name=credential]').count()),'key field shown without K9');
+    await page.waitForFunction(()=>/po aktualizácii trezoru/.test(document.querySelector('.nx-wizard-k9')?.textContent || ''),null,{timeout:5000});
+    const f=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>({disabled:n.matches(':disabled'),why:n.closest('fieldset')?.getAttribute('aria-describedby')}));
+    check(f.disabled && f.why==='nx-wizard-k9-why','key field not shown inactive without K9 '+JSON.stringify(f));
+    check(!posts.some(p=>p.path==='/api-key-account' && JSON.parse(p.body).action!=='list'),'a K9 write without K9');
     await page.keyboard.press('Escape');await frames(page);
     const back=await page.evaluate(()=>({gone:!document.querySelector('dialog.nx-wizard'),focus:document.activeElement?.id}));
     check(back.gone && back.focus==='test-opener','Escape did not close cleanly '+JSON.stringify(back));
@@ -249,10 +272,10 @@ async function runNoK9(browser,failures){
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[];
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
-    ()=>runErrors(browser,failures),()=>runNoK9(browser,failures)];
+    ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures)];
   try{
     for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
-  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, without K9 no key field, close with question and focus return, 375/1440/RTL without overflow');
+  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow');
 })().catch(err=>{console.error(err);process.exitCode=1;});
