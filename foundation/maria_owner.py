@@ -47,7 +47,7 @@ class OwnerChatInput:
                 or not isinstance(text, str) or not text.strip() or len(text.strip()) > 12000
                 or not isinstance(targets, list) or not 1 <= len(targets) <= 3
                 or any(k not in ("claude", "codex", "grok") for k in targets)
-                or "claude" not in targets or len(set(targets)) != len(targets)):
+                or not {"claude", "codex"}.intersection(targets) or len(set(targets)) != len(targets)):
             return None
         return cls(principal, thread, rid, tuple(targets), hashlib.sha256(text.encode("utf-8")).digest())
 
@@ -502,7 +502,7 @@ class OwnerStore:
                       and owner_input == OwnerChatInput.from_request(AUDIT_ACTOR.get(), data)
                       and body == data["body"].strip())
             cur.execute("SET @p4_direct_request=%s",(rid if direct else None,))
-            if direct and "claude" not in online and self.terminal_address(cur,dest)[0]:
+            if direct and "claude" in targets and "claude" not in online and self.terminal_address(cur,dest)[0]:
                 online.append("claude")
             if "primary_preference" in data:
                 guard=data["primary_preference"]

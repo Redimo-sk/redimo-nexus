@@ -4,5 +4,11 @@
  "kind": "expand",
  "sha256": "@SHA256_FINAL_SQL@",
  "rerunnable": true,
- "rollback": "Close admission, drain the gateway, verify a current backup and preserve later owner receipts. Use the approved operator recovery procedure; never transfer old grants to a new session."
+ "rollback": "Close admission, drain the gateway, verify a current backup and preserve later owner receipts. Use the approved operator recovery procedure; never transfer old grants to a new session.",
+ "allow": [
+  {
+   "rule": "trigger on an existing table without an error handler",
+   "reason": "Only a new personal recipient insert with a matching reviewed scope records provenance. Failure of its reference insert aborts that owner's message transaction."
+  }
+ ]
 }

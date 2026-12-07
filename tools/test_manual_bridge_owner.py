@@ -29,6 +29,10 @@ def web_fixture():
         now=int(time.time())
         return dict(status="observed",observed_at=now,binding=dict(provider_key=provider,mode=mode,seat_id=seat_id,connection_generation=connection_generation),
                     windows=[dict(used_percent=20,window_minutes=w,resets_at=now+3600) for w in (300,10080)])
+    # Simulate the account connected at the provider boundary. Preserve the actual HTTP origin checker.
+    import maria_owner
+    actual_accounts=maria_owner.connected_recipients
+    maria_owner.connected_recipients=lambda rows: actual_accounts([r for r in rows if r["provider_key"]!="codex"]) | {r["provider_key"] for r in rows if r["provider_key"]=="codex"}
     def provider_off(*a,**kw):
         raise AssertionError("manual acceptance reached a provider")
     agent_dispatch.AgentDispatch.require=require
@@ -45,6 +49,12 @@ def owner_phase(phase,tid,mid,cid,approval=None):
     tid,mid=int(tid),int(mid)
     call=personal_http()
     req=dict(thread=tid,message=mid,target_connection_id=cid)
+    if phase=="compose":
+        data=dict(action="message",body="Fixture original omitted from reviewed export.",thread=tid,recipients=["codex"],request_id=str(uuid.uuid4()))
+        row=call(data,"/change")
+        assert call(data,"/change")["message_id"] == row["message_id"]
+        print(row["message_id"])
+        return
     if phase=="review":
         v=call(dict(req,action="preview_bridge"))
         assert v["preview"]=="Approved example only." and v["transport"]=="manual_work_session"
@@ -129,7 +139,10 @@ def main(prefix, db):
             INSERT INTO bridge_work_session(session_id,login_name,agent_id,connection_id,generation,project_id,thread_id,valid_until,canonical_generation,canonical_scope_epoch)
             SELECT '{sid}','daemon',@a,c.connection_id,c.generation,{pid},{tid},task_now()+INTERVAL 1 HOUR,v.generation,v.scope_epoch
             FROM readiness_connection c JOIN owner_canonical_project_thread v ON v.thread_id={tid} WHERE c.connection_id='{cid}';""")
-        mid=int(owner(f"""CALL owner_post_addressed({tid},UUID(),'Fixture original omitted from reviewed export.','[]','["codex"]','["codex"]')"""))
+        old=int(owner(f"""CALL owner_post_addressed({tid},UUID(),'Unproven origin','[]','["codex"]','["codex"]')"""))
+        assert sql(f"SELECT COUNT(*) FROM bridge_owner_input WHERE message_id={old}")=="0"
+        mid=int(subprocess.check_output(["runuser","-u","nobody","--",sys.executable,"-B",__file__,"--owner","compose",str(tid),"0",cid],env=env,text=True,timeout=40).strip())
+        assert sql(f"SELECT COUNT(*) FROM bridge_owner_input WHERE message_id={mid} AND connection_id='{cid}'")=="1"
         sql(f"""INSERT INTO task(idempotency_key,title,thread_id,message_id,project_id,origin,created_by_ref,state,
            assigned_agent_id,recipient_provider_id,lease_login,lease_session,lease_epoch,attempt_no,lease_expires_at,created_at,updated_at)
            SELECT UUID(),'bridge approved task',{tid},{mid},{pid},'owner','fixture','claimed',g.agent_id,p.id,'daemon@localhost','{sid}',1,1,

@@ -63,6 +63,31 @@ CREATE OR REPLACE FUNCTION bridge_local_holder(sid UUID,cid CHAR(36),th INT UNSI
 RETURNS VARCHAR(80) CHARACTER SET ascii DETERMINISTIC NO SQL RETURN NULL//
 DELIMITER ;
 
+-- Capture provenance only on the fresh recipient insert of a personal request. No backfill on replay.
+CREATE TABLE IF NOT EXISTS bridge_owner_input (
+ message_id BIGINT UNSIGNED NOT NULL REFERENCES owner_message(id),
+ provider_id BIGINT UNSIGNED NOT NULL REFERENCES provider(id),
+ connection_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL REFERENCES readiness_connection(connection_id),
+ source_sha CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ PRIMARY KEY(message_id,provider_id), UNIQUE(message_id,connection_id)
+) ENGINE=InnoDB;
+DELIMITER //
+CREATE OR REPLACE TRIGGER bridge_capture_owner_input AFTER INSERT ON owner_message_recipient FOR EACH ROW
+ FOLLOWS codex_single_capture
+BEGIN
+ IF @p4_direct_request IS NOT NULL AND @nexus_origin='console' THEN
+   INSERT INTO bridge_owner_input(message_id,provider_id,connection_id,source_sha)
+   SELECT m.id,NEW.provider_id,b.connection_id,SHA2(m.body,256) FROM owner_message m
+   JOIN owner_thread th ON th.id=m.thread_id JOIN manager_pair_target b ON b.message_id=m.id AND b.provider_id=NEW.provider_id
+   JOIN provider p ON p.id=NEW.provider_id AND p.provider_key='codex'
+   JOIN risk_console_binding rb ON rb.owner_id=th.owner_id AND BINARY rb.principal=BINARY @nexus_actor
+   JOIN risk_console_latest terms ON BINARY terms.principal=BINARY rb.principal AND terms.accepted=1
+   WHERE m.id=NEW.message_id AND m.draft_provider_id IS NULL AND BINARY m.request_id=BINARY @p4_direct_request
+   AND b.source_sha256=BINARY SHA2(m.body,256);
+ END IF;
+END//
+DELIMITER ;
+
 -- This initial product route covers Codex accounts with an existing reviewed export.
 -- The other providers keep their existing contracts. No decision or permit is inferred from message text.
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW bridge_reviewed_offer AS
@@ -73,7 +98,9 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW bridge_reviewed_offer AS
  c.source_sha256,c.export_sha256,c.consent_digest,c.consent_revision,g.session_id,g.generation,
  g.canonical_generation,g.canonical_scope_epoch,t.id,t.attempt_no,t.lease_epoch,
  CAST(c.deadline AS CHAR),CAST(g.valid_until AS CHAR),CAST(t.lease_expires_at AS CHAR)),256) AS route_digest
- FROM owner_manager_pair_candidate c JOIN bridge_work_session g ON g.connection_id=c.connection_id
+ FROM owner_manager_pair_candidate c JOIN bridge_owner_input provenance ON provenance.message_id=c.message
+  AND provenance.connection_id=c.connection_id AND provenance.source_sha=BINARY c.source_sha256
+ JOIN bridge_work_session g ON g.connection_id=c.connection_id
   AND g.project_id=c.project AND g.thread_id=c.thread AND g.ended_at IS NULL AND g.valid_until>task_now()
  JOIN readiness_connection rc ON rc.connection_id=g.connection_id AND rc.agent_id=g.agent_id AND rc.generation=g.generation
  JOIN task t ON t.project_id=c.project AND t.thread_id=c.thread AND t.message_id=c.message AND t.assigned_agent_id=g.agent_id

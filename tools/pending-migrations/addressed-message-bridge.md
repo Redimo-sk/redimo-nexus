@@ -8,6 +8,8 @@ An eligible account can use the existing owner HTTP route `POST /manager-message
 
 This owner publisher reuses the established Codex subscription text review (`owner_manager_pair_candidate`), its separate reporter, active policy, consent and normal send checks. It only accepts an ordinary reviewed Codex export with a matching claimed task on an explicitly registered session. It does not grant another provider this capability. Source SHA and export SHA remain distinct. The independent review may redact or transform the original; only the approved export bytes are released. Read and receipt operations recheck the reviewer projection and eligibility while the grant is live.
 
+A new directly typed message is bound at the owner HTTP input to its original recipient connection and source digest. Imported messages and older unmarked rows are ineligible. A repeated request UUID does not create another origin record.
+
 The owner decision and checked export permit commit in one transaction on the same connection. No provider is called on this branch. A refusal rolls both writes back. Approval takes the same unique effect key as the native sender so a retry or switching to the old sender cannot start a second delivery. `team_targets` returns the receipt for the original thread, message, task and account. `bridge_queued` follows a successful owner approval, `bridge_received` requires the receiver's explicit ACK, and `answered` requires a stored reply. A worker read by itself is not evidence of receipt.
 
 ## Registrar and three worker operations

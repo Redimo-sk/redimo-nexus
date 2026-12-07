@@ -5,6 +5,7 @@ INSERT INTO data_class(table_name,column_name,class,retention_profile,purpose,un
 SELECT d.tab,d.col,'T3','while_active',d.purpose,'@UNIT_ID@'
 FROM (SELECT 'bridge_work_session' AS tab,'' AS col,'local authenticated session assignment' AS purpose
       UNION ALL SELECT 'bridge_work_session','login_name','local worker identity'
+      UNION ALL SELECT 'bridge_owner_input','','personal request origin and original recipient connection'
       UNION ALL SELECT 'bridge_live_peer','','volatile authenticated session channel'
       UNION ALL SELECT 'bridge_manual_delivery','','manually addressed owner communication and receipts'
       UNION ALL SELECT 'bridge_manual_delivery','source_sha','digest of owner content'
