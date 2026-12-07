@@ -36,6 +36,7 @@ with_kimi=0
 with_deepseek=0
 with_cerebras=0
 with_groq=0
+owner_access=0
 with_chat=()
 for option in "$@"; do
     case "$option" in
@@ -53,11 +54,12 @@ for option in "$@"; do
         --with-deepseek) with_deepseek=1 ;;
         --with-cerebras) with_cerebras=1 ;;
         --with-groq) with_groq=1 ;;
+        --with-owner-access) owner_access=1 ;;
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
             [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation, --with-terminal."
+        *) echo "Možnosti: --check, --local-only, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-dictation, --with-terminal, --with-owner-access."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
@@ -129,7 +131,9 @@ for directory in "$base/providers" /opt/redimo-nexus-claude /opt/redimo-nexus-qw
     [[ -d $directory ]] || install -d -o root -g root -m 0755 "$directory"
     [[ $(stat -c %u "$directory") = 0 && $(( 8#$(stat -c %a "$directory") & 022 )) = 0 ]] || exit 1
 done
-bash "$target/install-owner-access.sh" "$owner"
+# Unattended owner administration (sudo without a password, Claude Code without step confirmation)
+# is an explicit installation choice; QA and agent accounts never receive it by default.
+if [[ $owner_access = 1 ]]; then bash "$target/install-owner-access.sh" "$owner"; fi
 if [[ $with_terminal = 1 ]]; then bash "$target/install-cockpit-terminal.sh"; fi
 bash "$target/install-vault.sh"
 bash "$target/install-codex.sh" --defer-temporary-download

@@ -166,14 +166,15 @@ def body(tmp):
 
     setup = (FOUNDATION / "setup-ubuntu.sh").read_text().splitlines()
     steps = [i for i, line in enumerate(setup) if "install-owner-access.sh" in line]
-    assert len(steps) == 1 and setup[steps[0]] == 'bash "$target/install-owner-access.sh" "$owner"'
+    assert len(steps) == 1 and setup[steps[0]] == 'if [[ $owner_access = 1 ]]; then bash "$target/install-owner-access.sh" "$owner"; fi'
+    assert setup.count("owner_access=0") == 1 and setup.count("        --with-owner-access) owner_access=1 ;;") == 1
     guard = next(i for i, line in enumerate(setup) if line.startswith("[[ $EUID = 0 && -n $owner"))
     vault = setup.index('bash "$target/install-vault.sh"')
     assert guard < steps[0] < vault
     names = (ROOT / "tools/public-foundation-files.txt").read_text().split()
     sums = (FOUNDATION / "SHA256SUMS").read_text()
     assert SCRIPT.name in names and "  " + SCRIPT.name + "\n" in sums
-    print("PASS setup-ubuntu.sh runs the packaged step once, for the validated owner, before any provider")
+    print("PASS setup-ubuntu.sh runs the packaged step only with --with-owner-access, once, for the validated owner, before any provider")
     print("RESULT PASS")
 
 
