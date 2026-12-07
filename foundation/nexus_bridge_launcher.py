@@ -86,6 +86,7 @@ def spawn(entry, argv, env):
            '--pdeathsig=SIGTERM', '--', *argv]
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=env, cwd='/', close_fds=True, bufsize=0)
+    child.nexus_entry = entry
     deadline = time.monotonic() + 3
     want = str(entry.pw_uid)
     while time.monotonic() < deadline and child.poll() is None:
@@ -101,16 +102,38 @@ def spawn(entry, argv, env):
     raise RuntimeError('spawn_identity')
 
 
+def _signal(child, sig):
+    """Signal a direct child. The launcher has no CAP_KILL, so a child that already runs under its target
+    uid is signalled by a short helper under that same uid (setpriv, as in spawn; seccomp allows that uid).
+    The child is not reaped before this returns, so its pid cannot be reused meanwhile."""
+    try:
+        os.kill(child.pid, sig)
+        return
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        pass
+    entry = getattr(child, 'nexus_entry', None)
+    if entry is None:
+        return
+    subprocess.run([SETPRIV, f'--reuid={entry.pw_uid}', f'--regid={entry.pw_gid}', '--clear-groups',
+                    '--inh-caps=-all', '--ambient-caps=-all', '--bounding-set=-all', '--no-new-privs', '--',
+                    PYTHON, '-I', '-c', 'import os,sys;os.kill(int(sys.argv[1]),int(sys.argv[2]))',
+                    str(child.pid), str(int(sig))],
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env=dict(ENV_KEEP), cwd='/', close_fds=True, timeout=10, check=False)
+
+
 def stop(child):
     if child is None:
         return
     try:
         if child.poll() is None:
-            child.terminate()
+            _signal(child, signal.SIGTERM)
             try:
                 child.wait(5)
             except subprocess.TimeoutExpired:
-                child.kill(); child.wait(5)
+                _signal(child, signal.SIGKILL); child.wait(5)
     finally:
         for s in (child.stdin, child.stdout, child.stderr):
             try:
