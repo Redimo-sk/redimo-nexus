@@ -128,6 +128,13 @@ def check_direct(local,root,aid,thread,cid,pin,make_task,server,socket,env):
             assert tool(108+idx, "reply_ceo", task_id=task, receipt=right, reply=body)["structuredContent"]["state"] == "answered"
         for mid, task, body, _ in rows:
             assert owner("state", thread, mid)["targets"] == [dict(task_id=task, connection_id=cid, state="answered", reply=body, provider="claude")]
+        for _ in range(2):
+            for mid, task, body, _ in reversed(rows):
+                history = owner("state", thread, mid)
+                assert (history["thread"], history["message"]) == (thread, mid)
+                assert history["delivery_receipts"] == {
+                    "codex": [], "grok": [],
+                    "claude": [dict(task_id=task, connection_id=cid, state="answered", reply=body)]}
         print("PASS two messages on one thread and lease: swapped receipts rejected, reverse replies correlated in owner history")
 
     def check(tool):

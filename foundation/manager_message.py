@@ -204,6 +204,21 @@ def _grok_receipts(cur, thread, message, target=None):
     return cur.fetchall()
 
 
+def _delivery_receipts(addressed, targets):
+    """Report durable evidence separately from actions available on the current connection."""
+    states = {"uncertain": "uncertain", "ceo_issued": "issued", "picked_up": "collected",
+              "ceo_picked_up": "received", "sent": "answered", "answered": "answered"}
+    deliveries = {provider: [] for provider in sorted(addressed)}
+    for row in targets:
+        provider, state = row["provider"], states.get(row["state"])
+        if provider not in deliveries or state is None:
+            continue
+        receipt = {key: row[key] for key in ("connection_id", "task_id", "assignment_id", "reply")
+                   if row.get(key) is not None}
+        deliveries[provider].append(dict(receipt, state=state))
+    return deliveries
+
+
 def _team_targets(onboarding, payload):
     """List actions for the addressed message without reading previews or starting any app."""
     if set(payload) != {"action", "thread", "message"} or any(
@@ -259,6 +274,14 @@ def _team_targets(onboarding, payload):
                 receipts = list(cur.fetchall())
                 blocked = [dict(row, provider="claude", reason="public_pickup_project_lease_required")
                            for row in _missing_pickup_leases(cur, terms, thread=thread, message=message)]
+            else:
+                cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+                               AND TABLE_NAME='owner_public_pickup_status'""")
+                if cur.fetchone():
+                    cur.execute("""SELECT task_id,connection_id,state FROM owner_public_pickup_status
+                                   WHERE thread=%s AND message=%s AND state='picked_up' ORDER BY task_id""",
+                                (thread, message))
+                    receipts = list(cur.fetchall())
             # Earlier installations have no optional reply view. Completed replies remain
             # readable to their owner when the pilot is disabled or its generation changes.
             cur.execute("""SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
@@ -282,7 +305,8 @@ def _team_targets(onboarding, payload):
     for row in targets:
         if row.get("reply") is None:
             row.pop("reply", None)
-    result = {"thread": thread, "message": message, "targets": targets}
+    result = {"thread": thread, "message": message, "targets": targets,
+              "delivery_receipts": _delivery_receipts(addressed, targets)}
     if blocked:
         result["blocked"] = blocked
     return result

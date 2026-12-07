@@ -633,6 +633,12 @@ def scenario(local,socket,env,private,codex,provider):
         mcp_pickup(server,socket,env,main_task,lease,pers,cid,ep)
         assert local("daemon",f"CALL agent_public_pickup('{lease}',{main_task})",False).returncode
         first_http("picked_up")
+        # Disabling new pickups must preserve the owner's already recorded collection.
+        local("root","CALL team_pilot_set('claude',0)")
+        try:
+            first_http("picked_up")
+        finally:
+            local("root","CALL team_pilot_set('claude',1)")
         assert scalar(f"SELECT mcp_thread_live({aid},{thread})")=="0"
         assert scalar(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={main_msg}")=="0"
         assert local("bin",f"CALL agent_reply_public('{lease}',{main_task},'other')",False).returncode
@@ -673,6 +679,12 @@ def scenario(local,socket,env,private,codex,provider):
         print("PASS Claude reply through MCP for three recipients and one recipient, owner HTTP, replay, concurrent conflict, actor and project isolation")
         print("PASS first-chat exact public pickup, one collection; missing or issued lease, foreign login, superseded lease and changed assignment refused; no generic first-chat read and zero provider sends")
         if os.environ.get("NEXUS_QA_CEO_DLP") == "focused":
+            main_task, main_msg, thread, cid = reply_scope
+            replacement = str(uuid.uuid4())
+            assert local("nobody", f"CALL readiness_personal_transition('claude','subscription','claude_manager_terminal','{replacement}')").stdout.strip()=="1"
+            for _ in range(2):
+                first_http("answered")
+            print("PASS original Claude receipt and reply after connection rotation and repeated owner reads")
             return  # End of the optional DLP and public first-chat scenario, before legacy API upgrade fixtures.
     # Separate historical fixture (own invocation and database, NEXUS_QA_HISTORICAL=1): it rewrites the schema
     # with the pre-0050 MCP unit to recreate an authentic old grant. The ordinary run never rewrites the schema.
