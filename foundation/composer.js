@@ -276,7 +276,8 @@ function teamMessageActions(parent,scope,recipients,latest){
     if(has('review','pickup','ceo_review'))return 'approval';
     if(has('uncertain'))return 'uncertain';
     if(entries.some(target=>target.reason===pickupLeaseReason && !target.state))return 'waiting';
-    if(has('approved_for_pickup','ceo_approved'))return 'approved';
+    // Issued to an addressee whose receipt is not yet confirmed: approved, waiting to be taken.
+    if(has('approved_for_pickup','ceo_approved','ceo_issued'))return 'approved';
     if(has('answered') || entries.some(target=>target.state==='sent' && typeof target.reply==='string' && target.reply.trim()))return 'answered';
     if(has('picked_up','ceo_picked_up'))return 'taken';
     if(has('sent'))return 'delivered';
@@ -346,12 +347,12 @@ function teamMessageActions(parent,scope,recipients,latest){
     }
     return targets;
   }
-  async function load(){
+  async function load(cached){
     const seq=++revision;
     seen.clear();matchedSaved=false;replies.replaceChildren();
     body.replaceChildren();add(body,'p','Načítava sa…');
     try{
-      const targets=await readTargets();
+      const targets=cached ?? await readTargets();
       if(seq!==revision || !details.isConnected || !details.open)return;
       body.replaceChildren();
       const list=add(body,'ul');
@@ -440,7 +441,7 @@ function teamMessageActions(parent,scope,recipients,latest){
         }
         if(target.state==='ceo_issued'){
           add(box,'p','Text bol vydaný. Čaká sa na potvrdenie prevzatia.');
-          button(box,'Obnoviť stav',()=>{heading.focus();void load();});return;
+          button(box,'Obnoviť stav',()=>{home().focus();void load();});return;
         }
         if(target.state!=='ceo_review'){
           add(box,'p',target.state==='ceo_approved'?'Text je schválený na prevzatie.':'Claude prevzal schválený text.');
@@ -477,14 +478,18 @@ function teamMessageActions(parent,scope,recipients,latest){
       }else add(box,'p','Potvrdenie pre tohto adresáta nie je dostupné.');
     }
   }
+  // A message opened by itself when the conversation is drawn again uses a state read moments ago; opening it by
+  // hand or Obnoviť stav reads it anew.
+  let byItself=false;
   details.ontoggle=()=>{
     showOpen();
-    if(details.open)void load();
+    const fresh=byItself && known && Date.now()-known.at<15000;byItself=false;
+    if(details.open)void load(fresh?known.targets:undefined);
     else {revision++;body.replaceChildren();}
   };
   const known=teamTargetCache.get(cacheKey);
   if(known)paint(known.targets);
-  if(singleClaude || latest)details.open=true;
+  if(singleClaude || latest){byItself=true;details.open=true;}
   else if(chips.size && !(known && Date.now()-known.at<15000)){
     whenSeen(parent,()=>{if(parent.isConnected && !details.open)readTargets().catch(()=>paint(null));});
   }

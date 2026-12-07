@@ -118,14 +118,15 @@ async function check(browser,width,forced){
         const sender=el.querySelector('.nx-chat-sender').getBoundingClientRect(),address=el.querySelector('.nx-message-address').getBoundingClientRect();
         const time=el.querySelector('.first-entry-meta time')?.getBoundingClientRect(),own=el.querySelector('.first-owner-text');
         return {who:el.dataset.speaker,left:bubble.left-track.left,right:track.right-bubble.right,senderCenter:sender.x+sender.width/2,addressCenter:address.x+address.width/2,
-          timeOff:time?Math.abs(time.x+time.width/2-(bubble.x+bubble.width/2)):null,timeAbove:time?time.bottom<=sender.top+1:null,ownAlign:own?getComputedStyle(own).textAlign:null};
+          timeOff:time?Math.abs(time.x+time.width/2-(bubble.x+bubble.width/2)):null,oneLine:time?[sender,address].every(r=>r.top<time.bottom && r.bottom>time.top):null,timeBetween:time?address.right<=time.left+1 && time.right<=sender.left+1:null,ownAlign:own?getComputedStyle(own).textAlign:null};
       });
       const owner=coords.who==='owner';
       // Owner's request of 7. 12.: every message takes the whole width; date and time are centred above the names; the owner's text is set right.
       assert.ok(Math.abs(coords.left-coords.right)<=1 && coords.left<=16,JSON.stringify(coords));
-      if(coords.timeOff!==null)assert.ok(coords.timeOff<=2 && coords.timeAbove,JSON.stringify(coords));
+      if(coords.timeOff!==null)assert.ok(coords.timeOff<=2 && coords.oneLine && coords.timeBetween,JSON.stringify(coords));
       if(owner && coords.ownAlign!==null)assert.equal(coords.ownAlign,'right');
-      assert.ok(owner?coords.senderCenter>coords.addressCenter:coords.addressCenter>coords.senderCenter);
+      // Owner's request of 7. 12. evening: addressee left, date and time in the middle, sender right, in one line of every message.
+      assert.ok(coords.senderCenter>coords.addressCenter,JSON.stringify(coords));
       return Object.fromEntries(Object.entries(coords).map(([k,v])=>[k,typeof v==='number'?b(v):v]));
     }
     const teamReply=page.locator('[data-replies-to="3"] .first-entry');
@@ -193,7 +194,7 @@ async function check(browser,width,forced){
       const icons=[...form.querySelectorAll('.nx-compose-actions .nx-composer-icon')];
       return {icons:icons.map(n=>{
           const r=rect(n),top=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
-          return {...r,name:n.getAttribute('aria-label'),reachable:n.contains(top)};
+          return {...r,name:n.getAttribute('aria-label'),reachable:n.contains(top),by:n.contains(top)?null:[top?.tagName,top?.className?.baseVal ?? top?.className,top?.parentElement?.className].join(' | ')};
         }),
         tab:icons.map(n=>n.getAttribute('aria-label')),
         editor:rect(form.querySelector('textarea')),
