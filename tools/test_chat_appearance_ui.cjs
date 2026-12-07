@@ -163,6 +163,35 @@ async function check(browser,width,forced){
     assert.ok(stack.editor.height>=stack.icons.at(-1).bottom-stack.icons[0].top-1,'the field is as tall as the three targets');
     assert.ok(stack.overflow[0]<=stack.overflow[1],'composer overflows '+stack.overflow);
     metrics.stack=stack.icons.map(icon=>[icon.name,b(icon.left),b(icon.top)]);
+    // Owner's request of 7. 12.: the conversation reaches under the column of buttons at the edge of the window,
+    // and no text or control of a message lies under a button of that column.
+    const underRail=()=>page.evaluate(()=>{
+      const box=r=>({left:r.left,right:r.right,top:r.top,bottom:r.bottom});
+      const strip=[...document.querySelectorAll('body > button[aria-controls]')].filter(n=>n.checkVisibility()).map(n=>box(n.getBoundingClientRect()));
+      const log=document.querySelector('.first-conversation > .first-log');
+      const over=r=>r.width>1.5 && r.height>1.5 && strip.some(s=>r.left<s.right-.5 && r.right>s.left+.5);
+      const bad=[], walk=document.createTreeWalker(log,NodeFilter.SHOW_TEXT);
+      for(let node;(node=walk.nextNode());){
+        if(!node.data.trim() || !node.parentElement.checkVisibility({visibilityProperty:true}))continue;
+        const range=document.createRange();range.selectNodeContents(node);
+        if([...range.getClientRects()].some(over))bad.push(node.data.trim().slice(0,40));
+      }
+      for(const node of log.querySelectorAll('button,a[href],summary,input,select,textarea'))
+        if(node.checkVisibility({visibilityProperty:true}) && over(node.getBoundingClientRect()))bad.push('control '+(node.getAttribute('aria-label') || node.textContent.trim().slice(0,30)));
+      const reach=[...log.querySelectorAll('.first-entry')].map(n=>n.getBoundingClientRect()).filter(r=>r.width>0)
+        .map(r=>Math.min(...strip.map(s=>Math.min(r.right,s.right)-Math.max(r.left,s.left))));
+      const edge=log.parentElement.getBoundingClientRect().right-log.getBoundingClientRect().right;
+      return {edge,strip,bad,reach,composer:[...document.querySelectorAll('.first-composer :is(textarea,button)')].filter(n=>n.checkVisibility()).some(n=>over(n.getBoundingClientRect()))};
+    });
+    // Checked left to right only: right to left the column stays at the right edge while the box keeps its room at
+    // the left one, on the base as well; that is the geometry of the right strip, not of the conversation.
+    const rail=await underRail();
+    assert.deepEqual(rail.bad,[],'under a button of the edge column: '+JSON.stringify(rail));
+    assert.equal(rail.composer,false,'the composer lies under the edge column');
+    assert.ok(rail.strip.length,'the edge column is shown');
+    // The log ends at the edge of its box; a message ends at the scrollbar of the log, under the column.
+    assert.ok(rail.edge<=2 && rail.reach.length && rail.reach.every(px=>px>=12),'a message does not reach under the edge column: '+JSON.stringify(rail));
+    metrics.underRail=b(Math.min(...rail.reach));
     const editor=page.locator('.first-composer textarea');await editor.fill('Rozpísaná správa');
     const box=getChip('codex').getByRole('checkbox');await box.focus();await box.press('Space');await box.press('Tab');
     assert.ok(await box.isChecked());

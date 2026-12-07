@@ -838,6 +838,22 @@ html body.nexus-console main #content section.first-provider {
   padding:.55rem .75rem; border:1px solid var(--line); border-radius:.8rem;
   overflow-wrap:anywhere; background:var(--sheet); color:var(--ink);
 }
+/* Owner's request of 7. 12.: the conversation reaches under the column of buttons at the edge of the window. The log
+   takes back the room the box keeps for that column. A message stays symmetric, so date and time remain centred on
+   it; what is read in it keeps the room, so no text lies under a button. The composer stays beside the column. */
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log {
+  --nx-under-rail:max(var(--first-pad,1rem),var(--nx-rail-room,48px));
+  margin-inline-end:calc(-1 * var(--nx-under-rail));padding-inline-end:.25rem;
+}
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry > :not(.first-entry-meta),
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log > :not(.first-entry,:has(.first-entry)),
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log :has(.first-entry) > :not(.first-entry,:has(.first-entry),.first-entry *) {margin-inline-end:calc(.4rem + var(--nx-under-rail));}
+/* The heading of a message is laid out left to right in every language, so its cell at the column is named by side. */
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-message-address,
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-chat-sender {margin-right:calc(.4rem + var(--nx-under-rail));}
+html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry-meta :is(.nx-message-address,.nx-chat-sender) {margin-right:0;}
+html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-chat-sender,
+html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {margin-left:calc(.4rem + var(--nx-under-rail));}
 .first-entry[data-speaker=owner] {margin-left:auto;background:var(--raised);}
 .first-entry[data-speaker=agent] {margin-right:auto;}
 .first-entry[data-speaker=system] {margin-inline:auto;}
