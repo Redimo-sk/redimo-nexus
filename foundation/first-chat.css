@@ -2,7 +2,7 @@
 /* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
 .nexus-console main:has(.first-workspace) {
   --first-gap: clamp(.85rem, 1.4vw, 1.65rem);
-  --first-pad: clamp(.85rem, 1.6vw, 1.75rem);
+  --first-pad: var(--rd-agenda-padding);
   padding-block: var(--first-pad);
   column-gap: var(--first-gap);
 }
@@ -62,24 +62,31 @@ body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log {
 body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry > :not(.first-entry-meta),
 body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log > :not(.first-entry,:has(.first-entry)),
 body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log :has(.first-entry) > :not(.first-entry,:has(.first-entry),.first-entry *) {margin-inline-end:calc(.4rem + var(--nx-under-rail));}
-/* The heading of a message is laid out left to right in every language, so its cell at the column is named by side. */
-body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-message-address,
-body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-chat-sender {margin-right:calc(.4rem + var(--nx-under-rail));}
-html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry-meta :is(.nx-message-address,.nx-chat-sender) {margin-right:0;}
-html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-chat-sender,
-html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {margin-left:calc(.4rem + var(--nx-under-rail));}
+/* Keep the whole heading clear of the controls at the logical end of the transcript. */
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry-meta {
+  margin-inline-end:calc(.4rem + var(--nx-under-rail));
+}
 .first-entry[data-speaker=owner] {margin-left:auto;background:var(--raised);}
 .first-entry[data-speaker=agent] {margin-right:auto;}
 .first-entry[data-speaker=system] {margin-inline:auto;}
-.first-entry-meta {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:baseline;gap:.12rem .45rem;margin-bottom:.35rem;direction:ltr;}
-.first-entry-meta > * {min-width:0;unicode-bidi:plaintext;}
-.first-entry-meta .nx-chat-sender,.first-entry-meta time {grid-column:1; text-align:left;}
-/* Date and time are centred at the top of the message; the sender and the addressee follow under them. */
-.first-entry-meta .nx-chat-sender,.first-entry-meta .nx-message-address {grid-row:2;}
-.first-entry-meta .nx-message-address {grid-column:2;margin:0;text-align:right;font-size:.86em;color:var(--muted);}
-.first-entry[data-speaker=owner] .nx-chat-sender {grid-column:2;text-align:right;}
-.first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {grid-column:1;text-align:left;}
-.first-entry[data-speaker] .first-entry-meta time {grid-column:1/-1;grid-row:1;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;font-size:.8em;}
+.first-entry-meta {
+  display:grid;grid-template-columns:minmax(0,1fr) max-content minmax(0,1fr);
+  align-items:center;column-gap:clamp(.15rem,1vw,.45rem);margin-block-end:.35rem;
+}
+.first-entry-meta > * {grid-row:1;min-inline-size:0;}
+.first-entry-meta .nx-message-address,.first-entry-meta .nx-chat-sender {
+  white-space:nowrap;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;
+  padding:.25rem;scroll-padding-inline:.25rem;
+}
+.first-entry-meta .nx-message-address {grid-column:1;margin:0;text-align:start;font-size:.86em;color:var(--ink);}
+.first-entry-meta time {grid-column:2;white-space:nowrap;text-align:center;color:var(--ink);font-variant-numeric:tabular-nums;font-size:.8em;}
+.first-entry-meta .nx-chat-sender {grid-column:3;text-align:end;text-align:safe end;color:var(--ink);}
+.first-entry-meta :is(.nx-message-address,.nx-chat-sender):focus-visible {
+  outline:2px solid var(--focus,currentColor);outline-offset:-2px;
+}
+@media (forced-colors:active) {
+  .first-entry-meta :is(.nx-message-address,.nx-chat-sender):focus-visible {outline-color:Highlight;}
+}
 .first-entry .first-owner-text {margin-block:.35rem;}
 /* The owner's own text and its notes are set to the right edge. */
 .first-entry[data-speaker=owner] :is(.first-owner-text, small) {text-align:right;}
@@ -224,3 +231,38 @@ body.nexus-console > .nx-terminal-tab > span {white-space:nowrap;flex:none;direc
   .nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border:3px solid Highlight;}
 }
 html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;color:CanvasText;border:1px solid CanvasText;}
+
+/* One Studio surface per workspace box. The first chat places its two boxes
+   inside the transparent content pane. Their inner sections share that surface. */
+.nx-workspace main { --rd-agenda-width: 100%; }
+.nx-workspace .first-workspace > .rd-agenda-box {
+  border: var(--rd-agenda-border-width) solid var(--rd-border, var(--line));
+  border-radius: var(--rd-agenda-radius);
+  background: color-mix(in srgb, var(--sheet) 88%, transparent);
+  padding-block: var(--rd-agenda-padding);
+  padding-inline-start: var(--rd-agenda-padding);
+}
+.nx-workspace .first-context.rd-agenda-box > :is(.first-identity, .first-glass) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  padding: 0;
+}
+@media (forced-colors: active) {
+  .nx-workspace .first-workspace > .rd-agenda-box { border-color: CanvasText; background: Canvas; }
+}
+
+/* Put the address itself first on phones. Its localized role remains in reading order. */
+@media (max-width: 700px) {
+  body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry .first-entry-meta {
+    margin-inline-end: max(.45rem, calc(var(--nx-under-rail) - 1.5rem));
+  }
+  .first-entry-meta { grid-template-columns: minmax(0, 1.65fr) max-content minmax(2.5rem, 1fr); }
+  .first-entry-meta time { font-size: .77em; }
+  .first-entry-meta .nx-message-address, .first-entry-meta .nx-chat-sender { padding-inline: .1rem; }
+  .first-entry-meta .nx-to-prefix {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
+}

@@ -63,6 +63,7 @@
     if (!panel.hidden) { dismiss(true); return; }
     sync();
     if (trigger.hidden) return;
+    announceRailPanel(panel.id);
     panel.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     load();
@@ -140,6 +141,9 @@
     }
   }
 
+  document.addEventListener('nexus:rail-opening', event => {
+    if (event.detail !== panel.id && !panel.hidden) dismiss(false);
+  });
   document.addEventListener('nexus:navigated', sync);
   new MutationObserver(sync).observe(document.body, {attributes:true, attributeFilter:['data-risk-pending']});
   document.addEventListener('pointerdown', event => {

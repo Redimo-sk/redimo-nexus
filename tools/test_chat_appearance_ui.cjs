@@ -35,7 +35,7 @@ const fixtures={
 };
 const mime={html:'text/html',js:'text/javascript',json:'application/json',css:'text/css',woff2:'font/woff2',svg:'image/svg+xml',webp:'image/webp'};
 async function check(browser,width,forced){
-  const page=await browser.newPage({viewport:{width,height:width===390?844:900},locale:'sk-SK',reducedMotion:forced?'reduce':'no-preference',
+  const page=await browser.newPage({viewport:{width,height:width===320?740:width===390?844:900},locale:'sk-SK',reducedMotion:forced?'reduce':'no-preference',
     colorScheme:width===390?'light':'dark',forcedColors:forced?'active':'none',serviceWorkers:'block'});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -116,16 +116,21 @@ async function check(browser,width,forced){
       const coords=await group.evaluate(el=>{
         const bubble=el.getBoundingClientRect(), track=el.parentElement.getBoundingClientRect();
         const sender=el.querySelector('.nx-chat-sender').getBoundingClientRect(),address=el.querySelector('.nx-message-address').getBoundingClientRect();
-        const time=el.querySelector('.first-entry-meta time')?.getBoundingClientRect(),own=el.querySelector('.first-owner-text');
-        return {who:el.dataset.speaker,left:bubble.left-track.left,right:track.right-bubble.right,senderCenter:sender.x+sender.width/2,addressCenter:address.x+address.width/2,
-          timeOff:time?Math.abs(time.x+time.width/2-(bubble.x+bubble.width/2)):null,timeAbove:time?time.bottom<=sender.top+1:null,ownAlign:own?getComputedStyle(own).textAlign:null};
+        const meta=el.querySelector('.first-entry-meta'),time=meta.querySelector('time')?.getBoundingClientRect(),own=el.querySelector('.first-owner-text');
+        const mid=r=>r.y+r.height/2;
+        return {who:el.dataset.speaker,left:bubble.left-track.left,right:track.right-bubble.right,
+          cells:[...meta.children].map(c=>c.matches('.nx-message-address')?'to':c.matches('time')?'when':'from'),
+          ordered:getComputedStyle(meta).direction==='rtl'?
+            (time?address.left>=time.right && time.left>=sender.right:address.left>=sender.right):
+            (time?address.right<=time.left && time.right<=sender.left:address.right<=sender.left),
+          maxOffset:Math.max(...[sender,address,...(time?[time]:[])].map(r=>Math.abs(mid(r)-mid(sender)))),
+          ownAlign:own?getComputedStyle(own).textAlign:null};
       });
-      const owner=coords.who==='owner';
-      // Owner's request of 7. 12.: every message takes the whole width; date and time are centred above the names; the owner's text is set right.
+      // One row in reading order, including for agent replies with no recorded timestamp.
       assert.ok(Math.abs(coords.left-coords.right)<=1 && coords.left<=16,JSON.stringify(coords));
-      if(coords.timeOff!==null)assert.ok(coords.timeOff<=2 && coords.timeAbove,JSON.stringify(coords));
-      if(owner && coords.ownAlign!==null)assert.equal(coords.ownAlign,'right');
-      assert.ok(owner?coords.senderCenter>coords.addressCenter:coords.addressCenter>coords.senderCenter);
+      assert.ok(coords.ordered && coords.maxOffset<=1,JSON.stringify(coords));
+      assert.deepEqual(coords.cells,coords.cells.includes('when')?['to','when','from']:['to','from']);
+      if(coords.who==='owner' && coords.ownAlign!==null)assert.equal(coords.ownAlign,'right');
       return Object.fromEntries(Object.entries(coords).map(([k,v])=>[k,typeof v==='number'?b(v):v]));
     }
     const teamReply=page.locator('[data-replies-to="3"] .first-entry');
@@ -165,6 +170,13 @@ async function check(browser,width,forced){
     const opener=trio.locator('button.nx-recipient[data-provider=codex]'), steps=trio.locator('.nx-team-review');
     assert.equal(await opener.getAttribute('aria-expanded'),'false');
     assert.equal(await opener.getAttribute('aria-controls'),await steps.getAttribute('id'));
+    // On a narrow screen Tab brings the next address into view inside its own scrolling cell.
+    await opener.focus();await opener.press('Tab');
+    const next=trio.locator('button.nx-recipient[data-provider=claude]');
+    assert.ok(await next.evaluate(button=>{
+      const rect=button.getBoundingClientRect(),cell=button.closest('.nx-message-address').getBoundingClientRect();
+      return document.activeElement===button && rect.left>=cell.left-1 && rect.right<=cell.right+1;
+    }));
     await opener.focus();await opener.press('Enter');
     await steps.getByRole('button',{name:'Náhľad pre manažéra'}).waitFor();
     await steps.getByText('Agent odpovedal').waitFor();
@@ -184,7 +196,23 @@ async function check(browser,width,forced){
     await page.locator('[data-event-id="m1"]').evaluate(el=>{
       const log=el.closest('.first-log');log.scrollTop+=el.getBoundingClientRect().top-log.getBoundingClientRect().top-4;
     });
+    if(width<=390){
+      const first=page.locator('[data-event-id="m1"] .nx-message-address');
+      assert.ok(await first.evaluate(cell=>{
+        const [chip]=cell.querySelectorAll('.nx-recipient'),frame=cell.getBoundingClientRect();
+        const text=document.createRange();text.selectNodeContents(chip.querySelector('strong'));
+        const visible=r=>r.width>0 && r.left>=frame.left-1 && r.right<=frame.right+1;
+        return cell.querySelector('.nx-to-prefix')?.textContent.includes('Adresát') &&
+          visible(text.getBoundingClientRect()) && visible(chip.querySelector('.nx-delivery-mark').getBoundingClientRect());
+      }),'first recipient name and status are visible together at initial position');
+    }
     await capture('chat');
+    if(width===320){
+      // Narrow header regression. The composer has a separate responsive suite.
+      await page.reload();await chat();await sides(page.locator('[data-event-id="m1"]'));await sides(saved);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      return metrics;
+    }
     // Owner's request of 7. 12.: attachment, dictation and send stand above each other beside the message field,
     // in the order of the keyboard, and nothing of the right column of buttons lies over them.
     const stack=await page.evaluate(()=>{
@@ -220,14 +248,26 @@ async function check(browser,width,forced){
       const strip=[...document.querySelectorAll('body > button[aria-controls]')].filter(n=>n.checkVisibility()).map(n=>box(n.getBoundingClientRect()));
       const log=document.querySelector('.first-conversation > .first-log');
       const over=r=>r.width>1.5 && r.height>1.5 && strip.some(s=>r.left<s.right-.5 && r.right>s.left+.5);
+      // A raw Range includes glyphs beyond the scrollport of a long participant name.
+      // Check its painted horizontal interval, at any vertical scroll position of the log.
+      const painted=(rect,el)=>{
+        let left=rect.left,right=rect.right;
+        for(let container=el;container && container!==log;container=container.parentElement){
+          if(!['auto','scroll','hidden','clip'].includes(getComputedStyle(container).overflowX))continue;
+          const clip=container.getBoundingClientRect();
+          left=Math.max(left,clip.left+container.clientLeft);
+          right=Math.min(right,clip.left+container.clientLeft+container.clientWidth);
+        }
+        return {left,right,width:Math.max(0,right-left),height:rect.height};
+      };
       const bad=[], walk=document.createTreeWalker(log,NodeFilter.SHOW_TEXT);
       for(let node;(node=walk.nextNode());){
         if(!node.data.trim() || !node.parentElement.checkVisibility({visibilityProperty:true}))continue;
         const range=document.createRange();range.selectNodeContents(node);
-        if([...range.getClientRects()].some(over))bad.push(node.data.trim().slice(0,40));
+        if([...range.getClientRects()].some(r=>over(painted(r,node.parentElement))))bad.push(node.data.trim().slice(0,40));
       }
       for(const node of log.querySelectorAll('button,a[href],summary,input,select,textarea'))
-        if(node.checkVisibility({visibilityProperty:true}) && over(node.getBoundingClientRect()))bad.push('control '+(node.getAttribute('aria-label') || node.textContent.trim().slice(0,30)));
+        if(node.checkVisibility({visibilityProperty:true}) && over(painted(node.getBoundingClientRect(),node.parentElement)))bad.push('control '+(node.getAttribute('aria-label') || node.textContent.trim().slice(0,30)));
       const reach=[...log.querySelectorAll('.first-entry')].map(n=>n.getBoundingClientRect()).filter(r=>r.width>0)
         .map(r=>Math.min(...strip.map(s=>Math.min(r.right,s.right)-Math.max(r.left,s.left))));
       const edge=log.parentElement.getBoundingClientRect().right-log.getBoundingClientRect().right;
@@ -264,7 +304,7 @@ async function check(browser,width,forced){
   const browser=await chromium.launch({channel:'chrome'});
   try{
     const rows=[];
-    for(const width of [390,1440])for(const forced of baseline?[false]:[false,true])rows.push(await check(browser,width,forced));
+    for(const width of [320,390,1440])for(const forced of baseline?[false]:[false,true])rows.push(await check(browser,width,forced));
     const report={chrome:browser.version(),synthetic:true,rows};
     if(output)await fs.writeFile(path.join(output,baseline?'before.json':'after.json'),JSON.stringify(report,null,2));
     console.log(JSON.stringify(report));

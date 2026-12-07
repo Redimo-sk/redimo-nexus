@@ -6,11 +6,11 @@ function chatEntry(parent, speaker, author, when) {
   box.className='first-entry';
   box.dataset.speaker=speaker;
   const meta=add(box,'div');meta.className='first-entry-meta';
-  const sender=add(meta,'strong',author);sender.className='nx-chat-sender';sender.dataset.userContent='';
   if(when && Number.isFinite(when.valueOf())){
     const time=add(meta,'time',when.toLocaleString(document.documentElement.lang || 'sk',{dateStyle:'short',timeStyle:'short'}));
     time.dateTime=when.toISOString();
   }
+  const sender=add(meta,'strong',author);sender.className='nx-chat-sender';sender.dataset.userContent='';
   return box;
 }
 
@@ -19,11 +19,32 @@ function chatTime(value) {
   return new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(utc)?utc:utc+'Z');
 }
 
+// Keep the role available to assistive technology while the compact header gives
+// the first recipient and its evidence mark the space normally used by the label.
+function chatAddressLabel(line) {
+  const name=line.firstElementChild;
+  if(!name)return;
+  const separator=name.nextSibling;
+  const prefix=document.createElement('span');prefix.className='nx-to-prefix';
+  name.before(prefix);prefix.append(name);
+  if(separator?.nodeType===Node.TEXT_NODE && separator.textContent.trim()==='·')prefix.append(separator);
+  line.addEventListener('focusin',event=>{
+    const button=event.target.closest('button');
+    if(!button || line.scrollWidth<=line.clientWidth)return;
+    const frame=line.getBoundingClientRect(),target=button.getBoundingClientRect();
+    const left=frame.left+line.clientLeft,right=left+line.clientWidth;
+    // Scroll this list only. A partly visible next recipient must fit with its focus ring.
+    const delta=target.left<left+3 ? target.left-left-3 : target.right>right-3 ? target.right-right+3 : 0;
+    if(delta)line.scrollBy({left:delta,behavior:'instant'});
+  });
+}
+
 function chatAddress(box, name) {
-  const line=add(box.querySelector('.first-entry-meta'),'p');
-  line.className='nx-message-address';
+  const line=document.createElement('p');line.className='nx-message-address';
+  box.querySelector('.first-entry-meta').prepend(line);
   add(line,'span','Adresát');line.append(' · ');
   add(line,'strong',name).dataset.userContent='';
+  chatAddressLabel(line);
 }
 
 const savedChatReplies=new WeakMap();
@@ -41,7 +62,7 @@ function showChatRecipients(owner, row) {
   // Keep the delivery receipt on the outgoing entry. A stored reply is its own incoming entry.
   displayLocalRecipients(owner,hasReply?{...row,manager_delivery:{...delivery,reply:''}}:row);
   const address=owner.querySelector(':scope > .nx-message-address');
-  if(address)owner.querySelector('.first-entry-meta').append(address);
+  if(address){chatAddressLabel(address);owner.querySelector('.first-entry-meta').prepend(address);}
   if(hasReply){
     const reply=chatReply(owner.parentNode,address.querySelector('strong').textContent,delivery.reply);
     savedChatReplies.set(owner,{provider:row.recipients[0],text:delivery.reply});

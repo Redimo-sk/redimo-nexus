@@ -34,7 +34,7 @@ function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
 }
 function addStudioHeading(parent,tag,text) {
-  const heading=add(parent,tag);
+  const heading=add(parent,tag);heading.classList.add('rd-agenda-heading');
   add(heading,'span',text).className='rd-kristal';
   return heading;
 }
@@ -123,7 +123,7 @@ function formFor(action,extra,label) {
 function title(text){
   if(history.state?.managerThread)history.replaceState(null,'');
   delete pane.dataset.itemId;
-  pane.replaceChildren();
+  pane.replaceChildren();pane.classList.add('rd-agenda-box');
   queueMicrotask(()=>document.dispatchEvent(new Event('nexus:navigated')));
   return addStudioHeading(pane,'h1',text);
 }
@@ -335,8 +335,8 @@ function setSidebar(collapsed,remember){
 function sidebarCollapse(){
   const box=workspaceMain.querySelector(':scope > .sidebar');
   // Before the box in the document, so Tab reaches it first, as it reaches the box's first control.
-  sidebarToggle=panelToggle(workspaceMain,'Zbaliť panel',box.id,()=>setSidebar(!sidebarCollapsed(),true));
-  sidebarToggle.id='nx-sidebar-toggle';
+  sidebarToggle=panelToggle(workspaceMain,'Zbaliť panel',box.id,()=>setSidebar(!sidebarCollapsed(),true),'›');
+  sidebarToggle.id='nx-sidebar-toggle';sidebarToggle.classList.add('rd-agenda-collapse');
   box.before(sidebarToggle);
   const remembered=sidebarRemembered();
   setSidebar(remembered ?? matchMedia('(max-width: 768px)').matches,false);

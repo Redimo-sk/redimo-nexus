@@ -12,8 +12,9 @@ function renderFirstChat(item, heading, detail) {
     node.className=className;
     return node;
   }
+  pane.classList.remove('rd-agenda-box');
   const workspace=block(pane,'div','first-workspace');
-  const left=block(workspace,'div','first-context');
+  const left=block(workspace,'div','first-context rd-agenda-box');
   const identity=block(left,'div','first-identity');
   identity.append(heading,detail);
   const setupPanel=block(left,'div','first-setup first-glass');
@@ -50,7 +51,7 @@ function renderFirstChat(item, heading, detail) {
   const goalFeedback=add(goalForm,'p');
   goalFeedback.setAttribute('role','status');
 
-  const chat=block(workspace,'div','first-conversation first-glass');
+  const chat=block(workspace,'div','first-conversation first-glass rd-agenda-box');
   chat.setAttribute('role','region');
   const chatTitle=addStudioHeading(chat,'h2','Rozhovor CEO');
   chatTitle.id='first-chat-title';
@@ -403,6 +404,10 @@ function panelToggle(parent,label,controls,fn,glyph='❯'){
   b.setAttribute('aria-expanded','false');
   b.setAttribute('aria-controls',controls);
   return b;
+}
+// Right-side panels share one visible slot. Each panel keeps its own state when folded.
+function announceRailPanel(id){
+  document.dispatchEvent(new CustomEvent('nexus:rail-opening',{detail:id}));
 }
 function createOwnerTerminal(session){
   const host=document.body;
@@ -853,9 +858,7 @@ function createOwnerTerminal(session){
   function openSide(s){
     if(!chat?.isConnected || !unlocked() || trigger.hidden || s.trigger.hidden)return;
     if(!s.panel.hidden){s.trigger.focus();return;}
-    if(workspace?.visible)enqueue(()=>change({action:'visibility',visible:false}));
-    hide(false);
-    for(const other of sides)if(other!==s)hideSide(other,false);
+    announceRailPanel(s.panel.id);
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
     s.panel.hidden=false;s.panel.inert=false;s.trigger.setAttribute('aria-expanded','true');
     position();
@@ -1010,7 +1013,7 @@ function createOwnerTerminal(session){
   function showPanel(source,focus){
     if(!chat?.isConnected || !unlocked() || routeMissing)return;
     if(!panel.hidden){if(focus)trigger.focus();return;}
-    for(const s of sides)hideSide(s,false);
+    announceRailPanel(panel.id);
     opener=source || opener || trigger;
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
     panel.hidden=false;panel.inert=false;trigger.hidden=false;trigger.setAttribute('aria-expanded','true');
@@ -1049,6 +1052,13 @@ function createOwnerTerminal(session){
       if(event.key==='Escape'){event.preventDefault();hideSide(s,true);}
     });
   }
+  document.addEventListener('nexus:rail-opening',event=>{
+    if(event.detail!==panel.id){
+      if(workspace?.visible)enqueue(()=>change({action:'visibility',visible:false}));
+      hide(false);
+    }
+    for(const side of sides)if(side.panel.id!==event.detail && !side.panel.hidden)hideSide(side,false);
+  },events);
   document.addEventListener('nexus:navigated',sync,events);
   document.addEventListener('scroll',position,{capture:true,signal:life.signal});
   window.addEventListener('resize',position,events);
