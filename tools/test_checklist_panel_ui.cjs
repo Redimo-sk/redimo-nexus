@@ -97,6 +97,17 @@ async function scenario(browser, width) {
     await panel.getByRole('button',{name:'Zavrieť'}).press('Enter');
     assert.equal(await button.evaluate(el=>el===document.activeElement),true);
 
+    const repository = page.getByRole('button',{name:'Repozitár',exact:true});
+    await repository.click();
+    await page.locator('#nx-repo').waitFor();
+    await button.press('Enter');
+    await heading('Systémový koordinačný zoznam').waitFor();
+    assert.equal(await page.locator('#nx-repo').isVisible(),false);
+    assert.equal(await repository.getAttribute('aria-expanded'),'false');
+    assert.equal(await editor.evaluate(el=>Boolean(el.closest('[inert]'))),false);
+    await page.keyboard.press('Escape');
+    assert.equal(await editor.inputValue(),'Synthetic draft');
+
     delay = true;
     await button.press('Enter');
     await panel.getByText('Načítava sa…').waitFor();

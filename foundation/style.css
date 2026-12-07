@@ -36,7 +36,7 @@ body {
   font: 1rem/1.53 "Instrument Sans", "Segoe UI", Arial, sans-serif;
   color: var(--ink); background: var(--paper); overflow-wrap: anywhere;
 }
-.skip { position: absolute; transform: translateY(-160%); z-index: 4; background: white; padding: 8px; }
+.skip { position: fixed; inset-block-start: .5rem; inset-inline-start: .5rem; transform: translateY(calc(-100% - 1rem)); z-index: 1000; color: var(--link); background: var(--sheet); padding: 8px; }
 .skip:focus { transform: none; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .node-state {padding-inline:var(--gutter);display:flex;align-items:center;gap:.75rem;}
@@ -63,12 +63,12 @@ main button, .nx-terminal-panel button, .nx-agent-card button {
 #content { min-width: 0; }
 #content > h1 {
   margin: 0; min-height: clamp(112px, 9.5vw, 164px); display: flex; align-items: center;
-  font-size: clamp(2.2rem, 3.7vw, 4.3rem); color: #122c3d; letter-spacing: -.048em;
+  font-size: clamp(2.2rem, 3.7vw, 4.3rem); color: var(--studio-title, var(--ink)); letter-spacing: -.048em;
   font-weight: 560; line-height: 1.045; padding: 1rem clamp(16px, 3vw, 48px);
   background: transparent;
   border-block-end: 1px solid var(--line);
 }
-h2, h3 { line-height: 1.2; text-wrap: balance; color: #122c3d; }
+h2, h3 { line-height: 1.2; text-wrap: balance; color: var(--studio-title, var(--ink)); }
 h2 { font-size: clamp(1.35rem, 2vw, 1.9rem); letter-spacing: -.035em; font-weight: 565; margin: 1.45rem 0 .7rem; }
 h3 { font-size: 1.14rem; letter-spacing: -.021em; font-weight: 610; margin: .2rem 0 .5rem; }
 p { margin: .5rem 0; }
@@ -209,9 +209,9 @@ html body.nexus-console main #content section::after {
 }
 html body.nexus-console main #content,
 .nexus-console main .sidebar {
-  padding:clamp(1rem, 2.2vw, 2rem);
-  border:1px solid var(--line);
-  border-radius:1rem;
+  padding:var(--rd-agenda-padding);
+  border:var(--rd-agenda-border-width) solid var(--rd-border,var(--line));
+  border-radius:var(--rd-agenda-radius);
   background:color-mix(in srgb, var(--sheet) 88%, transparent);
 }
 .nexus-console #content > section:has(select[name=mode]) {padding-inline:0;}
@@ -429,7 +429,7 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
     overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
     scrollbar-width: thin; scrollbar-color: var(--edge) transparent;
   }
-  html body.nx-workspace:not([data-risk-pending]) main > .sidebar { display: block; padding: clamp(.75rem, 1.4vw, 1.25rem); }
+  html body.nx-workspace:not([data-risk-pending]) main > .sidebar { display: block; padding: var(--rd-agenda-padding); }
   body.nx-workspace:not([data-risk-pending]) main > .sidebar nav { display: grid; margin-block-start: 1rem; }
   body.nx-workspace:not([data-risk-pending]) main > .sidebar nav button { width: 100%; }
   html body.nx-workspace:not([data-risk-pending]) main > #content:has(> .first-workspace) { display: flex; flex-direction: column; overflow: hidden; }
@@ -445,7 +445,7 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
   /* The scene controls float at the right edge; keep the rightmost box's controls clear of them. */
   body.nx-workspace:not([data-risk-pending]) .first-conversation,
   html body.nx-workspace:not([data-risk-pending]) main > #content:not(:has(> .first-workspace)) {
-    padding-inline-end: max(var(--first-pad, 1rem), var(--nx-rail-room));
+    padding-inline-end: max(var(--rd-agenda-padding), var(--nx-rail-room));
   }
   .nx-box-switch { display: none; }
 }
@@ -512,6 +512,9 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
   body.nx-workspace:not([data-risk-pending]) main[data-nx-box=context] .first-workspace > .first-conversation,
   body.nx-workspace:not([data-risk-pending]) main[data-nx-box=chat] .first-workspace > .first-context { display: none !important; }
   body.nx-workspace:not([data-risk-pending]) .first-workspace { grid-template-columns: minmax(0, 1fr); }
+  /* With several recipients the editor grows. Let the scrollable history yield
+     height first, keeping the composer above the fixed footer. */
+  body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log { min-block-size: 3rem; }
   /* The conversation shortcut works wherever the conversation is a separate box. */
   body.nx-workspace:not([data-risk-pending]) .first-jump { display: inline-flex; align-items: center; min-height: 44px; }
   html body.nx-workspace:not([data-risk-pending]) main > .sidebar { padding-inline-end: max(.75rem, var(--nx-rail-room)); }

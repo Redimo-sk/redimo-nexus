@@ -40,6 +40,133 @@ html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas);
   html .rd-text-underlay, html[data-theme=hc] .rd-text-underlay { background: none; padding: 0; color: #000; }
 }
 
+/* Shared agenda surfaces and recipient evidence. These classes have no behavior
+   or network side effects. Keep the localized status visible beside the mark. */
+:root {
+  --rd-agenda-width: var(--rd-container-wide, 1280px);
+  --rd-agenda-border-width: 1px;
+  --rd-agenda-radius: var(--rd-radius-lg, 16px);
+  --rd-agenda-padding: var(--rd-space-md, 16px);
+  --rd-agenda-control-size: max(44px, var(--rd-tap-target-min, 44px));
+}
+
+.rd-agenda-box {
+  box-sizing: border-box;
+  inline-size: min(100%, var(--rd-agenda-width));
+  min-inline-size: 0;
+  margin-inline: auto;
+  padding: var(--rd-agenda-padding);
+  border: var(--rd-agenda-border-width) solid var(--rd-border, var(--edge, CanvasText));
+  border-radius: var(--rd-agenda-radius);
+  background-color: var(--rd-surface, var(--sheet, Canvas));
+  color: var(--rd-text, var(--ink, CanvasText));
+  overflow-wrap: anywhere;
+}
+.rd-agenda-heading {
+  color: var(--rd-text, var(--ink, CanvasText));
+  -webkit-text-fill-color: currentColor;
+  background: none;
+  opacity: 1;
+  overflow-wrap: anywhere;
+}
+button.rd-agenda-collapse,
+input[type="search"].rd-agenda-search {
+  box-sizing: border-box;
+  min-block-size: var(--rd-agenda-control-size);
+  border: var(--rd-agenda-border-width) solid var(--rd-border-strong, var(--edge, CanvasText));
+  border-radius: var(--rd-radius-md, 12px);
+  color: var(--rd-text, var(--ink, CanvasText));
+  background-color: var(--rd-surface, var(--sheet, Canvas));
+  font: inherit;
+}
+button.rd-agenda-collapse {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: var(--rd-agenda-control-size);
+  padding: 0;
+  cursor: pointer;
+}
+button.rd-agenda-collapse > span[aria-hidden="true"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font: 600 1.5em/1 system-ui, sans-serif;
+}
+button.rd-agenda-collapse:dir(rtl) > span[aria-hidden="true"] { transform: scaleX(-1); }
+input[type="search"].rd-agenda-search {
+  display: inline-block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline: var(--rd-space-sm, 8px);
+}
+.rd-agenda-search::placeholder { color: var(--rd-text-muted, var(--muted, currentColor)); opacity: 1; }
+button.rd-agenda-collapse:hover { background-color: var(--rd-surface-muted, var(--raised, ButtonFace)); }
+button.rd-agenda-collapse:focus-visible,
+input[type="search"].rd-agenda-search:focus {
+  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset, 2px);
+}
+
+.rd-recipient-state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--rd-space-xs, 4px);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  color: var(--rd-text, var(--ink, CanvasText));
+}
+.rd-recipient-state > .rd-state-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-inline-size: 1.4em;
+  font: 700 1em/1.2 system-ui, sans-serif;
+}
+.rd-recipient-state > .rd-state-marker::before { content: "?"; }
+.rd-recipient-state[data-rd-state="blocked"] > .rd-state-marker { color: var(--rd-danger, currentColor); }
+.rd-recipient-state:is([data-rd-state="bridge_read"],[data-rd-state="working"]) > .rd-state-marker { color: var(--rd-info, var(--link, currentColor)); }
+.rd-recipient-state:is([data-rd-state="bridge_ack"],[data-rd-state="received"],[data-rd-state="bridge_reply"],[data-rd-state="complete"]) > .rd-state-marker { color: var(--rd-success, currentColor); }
+.rd-recipient-state[data-rd-state="pending"] > .rd-state-marker::before { content: "◷"; }
+.rd-recipient-state[data-rd-state="blocked"] > .rd-state-marker::before { content: "⊘"; }
+.rd-recipient-state[data-rd-state="stored"] > .rd-state-marker::before { content: "▣"; }
+.rd-recipient-state[data-rd-state="bridge_read"] > .rd-state-marker::before { content: "◉"; }
+.rd-recipient-state:is([data-rd-state="bridge_ack"],[data-rd-state="received"]) > .rd-state-marker::before { content: "✓"; }
+.rd-recipient-state[data-rd-state="bridge_reply"] > .rd-state-marker::before { content: "↩"; }
+.rd-recipient-state[data-rd-state="complete"] > .rd-state-marker::before { content: "✓✓"; }
+.rd-recipient-state[data-rd-state="working"] > .rd-state-marker::before { content: "•••"; }
+.rd-recipient-state > .rd-state-marker > i { display: none; }
+.rd-recipient-state[data-rd-state="working"] > .rd-state-marker:has(> i:nth-child(3):last-child)::before { content: none; }
+.rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i {
+  display: inline-block;
+  inline-size: .24em;
+  block-size: .24em;
+  margin-inline: .06em;
+  border: .12em solid currentColor;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+@keyframes rd-recipient-bounce {
+  0%, 62%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-.24em); }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* Four short cycles leave a static status even if work continues. */
+  .rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i {
+    animation: rd-recipient-bounce .8s ease-in-out 4;
+  }
+  .rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i:nth-child(2) { animation-delay: .12s; }
+  .rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i:nth-child(3) { animation-delay: .24s; }
+}
+@media (forced-colors: active) {
+  .rd-agenda-box { border-color: CanvasText; background: Canvas; color: CanvasText; }
+  .rd-agenda-heading, .rd-recipient-state { color: CanvasText; }
+  button.rd-agenda-collapse { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+  input[type="search"].rd-agenda-search { border-color: FieldText; background: Field; color: FieldText; }
+  button.rd-agenda-collapse:focus-visible, input[type="search"].rd-agenda-search:focus { outline-color: Highlight; }
+}
+
 /* SPDX-License-Identifier: AGPL-3.0-only
    Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
    Studio palette, typography and optical material from the REDIMO site.
@@ -78,7 +205,7 @@ body {
   font: 1rem/1.53 "Instrument Sans", "Segoe UI", Arial, sans-serif;
   color: var(--ink); background: var(--paper); overflow-wrap: anywhere;
 }
-.skip { position: absolute; transform: translateY(-160%); z-index: 4; background: white; padding: 8px; }
+.skip { position: fixed; inset-block-start: .5rem; inset-inline-start: .5rem; transform: translateY(calc(-100% - 1rem)); z-index: 1000; color: var(--link); background: var(--sheet); padding: 8px; }
 .skip:focus { transform: none; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .node-state {padding-inline:var(--gutter);display:flex;align-items:center;gap:.75rem;}
@@ -105,12 +232,12 @@ main button, .nx-terminal-panel button, .nx-agent-card button {
 #content { min-width: 0; }
 #content > h1 {
   margin: 0; min-height: clamp(112px, 9.5vw, 164px); display: flex; align-items: center;
-  font-size: clamp(2.2rem, 3.7vw, 4.3rem); color: #122c3d; letter-spacing: -.048em;
+  font-size: clamp(2.2rem, 3.7vw, 4.3rem); color: var(--studio-title, var(--ink)); letter-spacing: -.048em;
   font-weight: 560; line-height: 1.045; padding: 1rem clamp(16px, 3vw, 48px);
   background: transparent;
   border-block-end: 1px solid var(--line);
 }
-h2, h3 { line-height: 1.2; text-wrap: balance; color: #122c3d; }
+h2, h3 { line-height: 1.2; text-wrap: balance; color: var(--studio-title, var(--ink)); }
 h2 { font-size: clamp(1.35rem, 2vw, 1.9rem); letter-spacing: -.035em; font-weight: 565; margin: 1.45rem 0 .7rem; }
 h3 { font-size: 1.14rem; letter-spacing: -.021em; font-weight: 610; margin: .2rem 0 .5rem; }
 p { margin: .5rem 0; }
@@ -251,9 +378,9 @@ html body.nexus-console main #content section::after {
 }
 html body.nexus-console main #content,
 .nexus-console main .sidebar {
-  padding:clamp(1rem, 2.2vw, 2rem);
-  border:1px solid var(--line);
-  border-radius:1rem;
+  padding:var(--rd-agenda-padding);
+  border:var(--rd-agenda-border-width) solid var(--rd-border,var(--line));
+  border-radius:var(--rd-agenda-radius);
   background:color-mix(in srgb, var(--sheet) 88%, transparent);
 }
 .nexus-console #content > section:has(select[name=mode]) {padding-inline:0;}
@@ -471,7 +598,7 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
     overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
     scrollbar-width: thin; scrollbar-color: var(--edge) transparent;
   }
-  html body.nx-workspace:not([data-risk-pending]) main > .sidebar { display: block; padding: clamp(.75rem, 1.4vw, 1.25rem); }
+  html body.nx-workspace:not([data-risk-pending]) main > .sidebar { display: block; padding: var(--rd-agenda-padding); }
   body.nx-workspace:not([data-risk-pending]) main > .sidebar nav { display: grid; margin-block-start: 1rem; }
   body.nx-workspace:not([data-risk-pending]) main > .sidebar nav button { width: 100%; }
   html body.nx-workspace:not([data-risk-pending]) main > #content:has(> .first-workspace) { display: flex; flex-direction: column; overflow: hidden; }
@@ -487,7 +614,7 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
   /* The scene controls float at the right edge; keep the rightmost box's controls clear of them. */
   body.nx-workspace:not([data-risk-pending]) .first-conversation,
   html body.nx-workspace:not([data-risk-pending]) main > #content:not(:has(> .first-workspace)) {
-    padding-inline-end: max(var(--first-pad, 1rem), var(--nx-rail-room));
+    padding-inline-end: max(var(--rd-agenda-padding), var(--nx-rail-room));
   }
   .nx-box-switch { display: none; }
 }
@@ -554,6 +681,9 @@ body[data-risk-pending] :is(#nx-logout, .nx-box-switch) { display: none !importa
   body.nx-workspace:not([data-risk-pending]) main[data-nx-box=context] .first-workspace > .first-conversation,
   body.nx-workspace:not([data-risk-pending]) main[data-nx-box=chat] .first-workspace > .first-context { display: none !important; }
   body.nx-workspace:not([data-risk-pending]) .first-workspace { grid-template-columns: minmax(0, 1fr); }
+  /* With several recipients the editor grows. Let the scrollable history yield
+     height first, keeping the composer above the fixed footer. */
+  body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log { min-block-size: 3rem; }
   /* The conversation shortcut works wherever the conversation is a separate box. */
   body.nx-workspace:not([data-risk-pending]) .first-jump { display: inline-flex; align-items: center; min-height: 44px; }
   html body.nx-workspace:not([data-risk-pending]) main > .sidebar { padding-inline-end: max(.75rem, var(--nx-rail-room)); }
@@ -788,7 +918,7 @@ dialog.nx-notification-window::backdrop {background:rgb(7 20 34 / .48);}
 /* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
 .nexus-console main:has(.first-workspace) {
   --first-gap: clamp(.85rem, 1.4vw, 1.65rem);
-  --first-pad: clamp(.85rem, 1.6vw, 1.75rem);
+  --first-pad: var(--rd-agenda-padding);
   padding-block: var(--first-pad);
   column-gap: var(--first-gap);
 }
@@ -848,24 +978,31 @@ body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log {
 body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry > :not(.first-entry-meta),
 body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log > :not(.first-entry,:has(.first-entry)),
 body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log :has(.first-entry) > :not(.first-entry,:has(.first-entry),.first-entry *) {margin-inline-end:calc(.4rem + var(--nx-under-rail));}
-/* The heading of a message is laid out left to right in every language, so its cell at the column is named by side. */
-body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-message-address,
-body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-chat-sender {margin-right:calc(.4rem + var(--nx-under-rail));}
-html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry-meta :is(.nx-message-address,.nx-chat-sender) {margin-right:0;}
-html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry:not([data-speaker=owner]) .first-entry-meta .nx-chat-sender,
-html[dir=rtl] body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {margin-left:calc(.4rem + var(--nx-under-rail));}
+/* Keep the whole heading clear of the controls at the logical end of the transcript. */
+body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry-meta {
+  margin-inline-end:calc(.4rem + var(--nx-under-rail));
+}
 .first-entry[data-speaker=owner] {margin-left:auto;background:var(--raised);}
 .first-entry[data-speaker=agent] {margin-right:auto;}
 .first-entry[data-speaker=system] {margin-inline:auto;}
-.first-entry-meta {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:baseline;gap:.12rem .45rem;margin-bottom:.35rem;direction:ltr;}
-.first-entry-meta > * {min-width:0;unicode-bidi:plaintext;}
-.first-entry-meta .nx-chat-sender,.first-entry-meta time {grid-column:1; text-align:left;}
-/* Date and time are centred at the top of the message; the sender and the addressee follow under them. */
-.first-entry-meta .nx-chat-sender,.first-entry-meta .nx-message-address {grid-row:2;}
-.first-entry-meta .nx-message-address {grid-column:2;margin:0;text-align:right;font-size:.86em;color:var(--muted);}
-.first-entry[data-speaker=owner] .nx-chat-sender {grid-column:2;text-align:right;}
-.first-entry[data-speaker=owner] .first-entry-meta .nx-message-address {grid-column:1;text-align:left;}
-.first-entry[data-speaker] .first-entry-meta time {grid-column:1/-1;grid-row:1;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums;font-size:.8em;}
+.first-entry-meta {
+  display:grid;grid-template-columns:minmax(0,1fr) max-content minmax(0,1fr);
+  align-items:center;column-gap:clamp(.15rem,1vw,.45rem);margin-block-end:.35rem;
+}
+.first-entry-meta > * {grid-row:1;min-inline-size:0;}
+.first-entry-meta .nx-message-address,.first-entry-meta .nx-chat-sender {
+  white-space:nowrap;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;
+  padding:.25rem;scroll-padding-inline:.25rem;
+}
+.first-entry-meta .nx-message-address {grid-column:1;margin:0;text-align:start;font-size:.86em;color:var(--ink);}
+.first-entry-meta time {grid-column:2;white-space:nowrap;text-align:center;color:var(--ink);font-variant-numeric:tabular-nums;font-size:.8em;}
+.first-entry-meta .nx-chat-sender {grid-column:3;text-align:end;text-align:safe end;color:var(--ink);}
+.first-entry-meta :is(.nx-message-address,.nx-chat-sender):focus-visible {
+  outline:2px solid var(--focus,currentColor);outline-offset:-2px;
+}
+@media (forced-colors:active) {
+  .first-entry-meta :is(.nx-message-address,.nx-chat-sender):focus-visible {outline-color:Highlight;}
+}
 .first-entry .first-owner-text {margin-block:.35rem;}
 /* The owner's own text and its notes are set to the right edge. */
 .first-entry[data-speaker=owner] :is(.first-owner-text, small) {text-align:right;}
@@ -1010,6 +1147,41 @@ body.nexus-console > .nx-terminal-tab > span {white-space:nowrap;flex:none;direc
   .nx-terminal-panel .nx-terminal-tabs [aria-selected=true] {border:3px solid Highlight;}
 }
 html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;color:CanvasText;border:1px solid CanvasText;}
+
+/* One Studio surface per workspace box. The first chat places its two boxes
+   inside the transparent content pane. Their inner sections share that surface. */
+.nx-workspace main { --rd-agenda-width: 100%; }
+.nx-workspace .first-workspace > .rd-agenda-box {
+  border: var(--rd-agenda-border-width) solid var(--rd-border, var(--line));
+  border-radius: var(--rd-agenda-radius);
+  background: color-mix(in srgb, var(--sheet) 88%, transparent);
+  padding-block: var(--rd-agenda-padding);
+  padding-inline-start: var(--rd-agenda-padding);
+}
+.nx-workspace .first-context.rd-agenda-box > :is(.first-identity, .first-glass) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  padding: 0;
+}
+@media (forced-colors: active) {
+  .nx-workspace .first-workspace > .rd-agenda-box { border-color: CanvasText; background: Canvas; }
+}
+
+/* Put the address itself first on phones. Its localized role remains in reading order. */
+@media (max-width: 700px) {
+  body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .first-entry .first-entry-meta {
+    margin-inline-end: max(.45rem, calc(var(--nx-under-rail) - 1.5rem));
+  }
+  .first-entry-meta { grid-template-columns: minmax(0, 1.65fr) max-content minmax(2.5rem, 1fr); }
+  .first-entry-meta time { font-size: .77em; }
+  .first-entry-meta .nx-message-address, .first-entry-meta .nx-chat-sender { padding-inline: .1rem; }
+  .first-entry-meta .nx-to-prefix {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
+}
 
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */

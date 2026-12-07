@@ -1,0 +1,126 @@
+/* Shared agenda surfaces and recipient evidence. These classes have no behavior
+   or network side effects. Keep the localized status visible beside the mark. */
+:root {
+  --rd-agenda-width: var(--rd-container-wide, 1280px);
+  --rd-agenda-border-width: 1px;
+  --rd-agenda-radius: var(--rd-radius-lg, 16px);
+  --rd-agenda-padding: var(--rd-space-md, 16px);
+  --rd-agenda-control-size: max(44px, var(--rd-tap-target-min, 44px));
+}
+
+.rd-agenda-box {
+  box-sizing: border-box;
+  inline-size: min(100%, var(--rd-agenda-width));
+  min-inline-size: 0;
+  margin-inline: auto;
+  padding: var(--rd-agenda-padding);
+  border: var(--rd-agenda-border-width) solid var(--rd-border, var(--edge, CanvasText));
+  border-radius: var(--rd-agenda-radius);
+  background-color: var(--rd-surface, var(--sheet, Canvas));
+  color: var(--rd-text, var(--ink, CanvasText));
+  overflow-wrap: anywhere;
+}
+.rd-agenda-heading {
+  color: var(--rd-text, var(--ink, CanvasText));
+  -webkit-text-fill-color: currentColor;
+  background: none;
+  opacity: 1;
+  overflow-wrap: anywhere;
+}
+button.rd-agenda-collapse,
+input[type="search"].rd-agenda-search {
+  box-sizing: border-box;
+  min-block-size: var(--rd-agenda-control-size);
+  border: var(--rd-agenda-border-width) solid var(--rd-border-strong, var(--edge, CanvasText));
+  border-radius: var(--rd-radius-md, 12px);
+  color: var(--rd-text, var(--ink, CanvasText));
+  background-color: var(--rd-surface, var(--sheet, Canvas));
+  font: inherit;
+}
+button.rd-agenda-collapse {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: var(--rd-agenda-control-size);
+  padding: 0;
+  cursor: pointer;
+}
+button.rd-agenda-collapse > span[aria-hidden="true"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font: 600 1.5em/1 system-ui, sans-serif;
+}
+button.rd-agenda-collapse:dir(rtl) > span[aria-hidden="true"] { transform: scaleX(-1); }
+input[type="search"].rd-agenda-search {
+  display: inline-block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline: var(--rd-space-sm, 8px);
+}
+.rd-agenda-search::placeholder { color: var(--rd-text-muted, var(--muted, currentColor)); opacity: 1; }
+button.rd-agenda-collapse:hover { background-color: var(--rd-surface-muted, var(--raised, ButtonFace)); }
+button.rd-agenda-collapse:focus-visible,
+input[type="search"].rd-agenda-search:focus {
+  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset, 2px);
+}
+
+.rd-recipient-state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--rd-space-xs, 4px);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  color: var(--rd-text, var(--ink, CanvasText));
+}
+.rd-recipient-state > .rd-state-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-inline-size: 1.4em;
+  font: 700 1em/1.2 system-ui, sans-serif;
+}
+.rd-recipient-state > .rd-state-marker::before { content: "?"; }
+.rd-recipient-state[data-rd-state="blocked"] > .rd-state-marker { color: var(--rd-danger, currentColor); }
+.rd-recipient-state:is([data-rd-state="bridge_read"],[data-rd-state="working"]) > .rd-state-marker { color: var(--rd-info, var(--link, currentColor)); }
+.rd-recipient-state:is([data-rd-state="bridge_ack"],[data-rd-state="received"],[data-rd-state="bridge_reply"],[data-rd-state="complete"]) > .rd-state-marker { color: var(--rd-success, currentColor); }
+.rd-recipient-state[data-rd-state="pending"] > .rd-state-marker::before { content: "◷"; }
+.rd-recipient-state[data-rd-state="blocked"] > .rd-state-marker::before { content: "⊘"; }
+.rd-recipient-state[data-rd-state="stored"] > .rd-state-marker::before { content: "▣"; }
+.rd-recipient-state[data-rd-state="bridge_read"] > .rd-state-marker::before { content: "◉"; }
+.rd-recipient-state:is([data-rd-state="bridge_ack"],[data-rd-state="received"]) > .rd-state-marker::before { content: "✓"; }
+.rd-recipient-state[data-rd-state="bridge_reply"] > .rd-state-marker::before { content: "↩"; }
+.rd-recipient-state[data-rd-state="complete"] > .rd-state-marker::before { content: "✓✓"; }
+.rd-recipient-state[data-rd-state="working"] > .rd-state-marker::before { content: "•••"; }
+.rd-recipient-state > .rd-state-marker > i { display: none; }
+.rd-recipient-state[data-rd-state="working"] > .rd-state-marker:has(> i:nth-child(3):last-child)::before { content: none; }
+.rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i {
+  display: inline-block;
+  inline-size: .24em;
+  block-size: .24em;
+  margin-inline: .06em;
+  border: .12em solid currentColor;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+@keyframes rd-recipient-bounce {
+  0%, 62%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-.24em); }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* Four short cycles leave a static status even if work continues. */
+  .rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i {
+    animation: rd-recipient-bounce .8s ease-in-out 4;
+  }
+  .rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i:nth-child(2) { animation-delay: .12s; }
+  .rd-recipient-state[data-rd-state="working"] > .rd-state-marker > i:nth-child(3) { animation-delay: .24s; }
+}
+@media (forced-colors: active) {
+  .rd-agenda-box { border-color: CanvasText; background: Canvas; color: CanvasText; }
+  .rd-agenda-heading, .rd-recipient-state { color: CanvasText; }
+  button.rd-agenda-collapse { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+  input[type="search"].rd-agenda-search { border-color: FieldText; background: Field; color: FieldText; }
+  button.rd-agenda-collapse:focus-visible, input[type="search"].rd-agenda-search:focus { outline-color: Highlight; }
+}
