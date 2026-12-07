@@ -1,6 +1,6 @@
 # Addressed manual messages for an existing work session
 
-This unnumbered proposal follows 936e7781. It creates no login, grants or sessions and adds no migration to the release. A gateway owner supplies the authenticated work-session context. The candidate runs locally over MCP stdio and the MariaDB Unix socket. It exposes three tools.
+This unnumbered proposal follows released schema source 7e4a0c96. It creates no login, grants or sessions and adds no migration to the release. A gateway owner supplies the authenticated work-session context. The candidate runs locally over MCP stdio and the MariaDB Unix socket. It exposes three tools.
 
 | Tool | Result |
 |---|---|
@@ -25,4 +25,15 @@ Each permit allocation locks its session row until the writing transaction commi
 
 ### Isolated acceptance
 
-Run `tools/test-manager-bootstrap.sh addressed-message-bridge` in the project's disposable MariaDB fixture. The test uses synthetic owner text, independent Unix users, two projects, real MCP stdio requests and the original 60 released migration units. It also checks overlapping requests on an authorized channel, concurrent approval writers, another unregistered process using the same account and session ID, and a replacement session. The pending SQL is installed separately for the test. The browser, production bridge, external tunnels and providers are outside this source test.
+Run `tools/test-manager-bootstrap.sh addressed-message-bridge` in the project's disposable MariaDB fixture. The test uses synthetic owner text, independent Unix users, two projects, real MCP stdio requests and all 61 predecessor migration units. It also checks overlapping requests on an authorized channel, concurrent approval writers, another unregistered process using the same account and session ID, and a replacement session. The pending SQL is installed separately for the test. The browser, production bridge, external tunnels and providers are outside this source test.
+
+### Released 0061 and the normal migration path
+
+For an ordinary project conversation, record its directly assigned project and leave both canonical fields empty. For a standalone system conversation, the registrar reads the authoritative `owner_canonical_project_thread` row for the session owner, thread and project, and records its generation and scope_epoch in the two canonical fields of the new grant. The readiness connection generation is a separate value. Stop if the authoritative binding is absent. A rotation immediately invalidates all three operations in the old grant. Retire that grant, authenticate the new session, issue a separate grant from the current binding, and obtain new per-message decisions. No permit follows the rotation.
+
+This source branch has no assigned migration number. Its normal installation ZIP still contains the 0061 release only. The integration inputs are the SQL proposal, Python MCP entry point, migration classification suffix and unit template in this directory. For the numbered release:
+
+1. Acquire the assigned migration number and the exact installation base from the schema owner. Keep migrations already present on that base unchanged. Do not assign or consume the units reserved for other changes.
+2. Install the SQL as `foundation/addressed-message-bridge.sql`, followed by the contents of `bridge-classes.sql.in` with the assigned unit substituted. Calculate the SHA-256 of those final LF bytes. Fill in the provided `bridge-unit.json.in` and append it to the manifest. Include the MCP entry point as `foundation/addressed_message_bridge.py` beside its existing dependency `nexus_mcp.py`.
+3. Add both files to the public distribution inventory, regenerate guide-source and SHA256SUMS from the resulting tree, build reproducibly and run the installed migration checks against that same predecessor. Verify the unit with the deployed migrator, the data classification check and an upgrade from the intended registered predecessor, including the operator's backup and restoration procedure. In the numbered test path, use the installed entry point and the normal schema register; remove the special SQL import used solely by this unnumbered proof.
+4. Integration does not create a Unix user, DB login, peer enrollment, routing permit, task lease, provider connection or grant. The gateway owner must provision the precise authenticated non-root worker and local registrar. The owner-side approval writer must bind each manually addressed message to an eligible live connection, the approved content, and matching claimed task. The UI also needs a scoped read of the accepted receipt and reply to demonstrate delivery on VM119. The database test exercises the three MCP operations, not this UI or any external provider.
