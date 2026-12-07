@@ -59,18 +59,21 @@ def seed(socket):
         sql("""INSERT INTO owner_thread(thread_key,title,owner_id)
              SELECT UUID(),'Synthetic canonical thread',owner_id FROM owner_thread WHERE thread_key='first'""")
         tid = int(sql("SELECT id FROM owner_thread WHERE title='Synthetic canonical thread'"))
-        # Model only the installer-owned authority and its addressed-member projection
-        # on this private DB. The consumer never creates, seeds or grants these.
-        sql("""CREATE TABLE qa_install_binding(thread_id INT PRIMARY KEY, project_id BIGINT, owner_id BIGINT);
-            CREATE VIEW owner_canonical_project_thread AS SELECT thread_id,project_id,owner_id FROM qa_install_binding""")
-        old = (ROOT / "foundation/manager-threads.sql").read_text().split("CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS")[1].split(";")[0]
-        sql("CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS "+old+
-            """ UNION ALL SELECT b.thread_id,p.provider_key,p.display_name FROM qa_install_binding b
-                JOIN project_member c ON c.project_id=b.project_id AND c.is_active AND c.source='owner-manager-assignment'
-                JOIN owner_manager_identity ident ON ident.agent_id=c.agent_id JOIN provider p ON p.id=ident.provider_id""")
-        sql((ROOT/"tools/pending-migrations/canonical-single-codex.sql").read_text())
+        # Only the installer side is synthetic. The installed 0060 projection,
+        # capture trigger and sender are exercised without replacing any of them.
+        assert sql("SELECT state FROM schema_migration WHERE unit_id='0060'") == "applied"
+        assert not owner(f"SELECT provider_key FROM owner_console_thread_members WHERE thread_id={tid}")
+        sql("""CREATE TABLE qa_install_binding(thread_id INT UNSIGNED PRIMARY KEY,project_id BIGINT UNSIGNED,
+                     owner_id BIGINT UNSIGNED,generation BIGINT UNSIGNED,scope_epoch CHAR(36) CHARACTER SET ascii COLLATE ascii_bin);
+               CREATE OR REPLACE ALGORITHM=TEMPTABLE SQL SECURITY DEFINER VIEW owner_canonical_project_thread AS
+                     SELECT thread_id,project_id,owner_id,generation,scope_epoch FROM qa_install_binding""")
         owner(f"CALL owner_edit_project_manager({pid},'{cid}',0,1)")
-        sql(f"INSERT INTO qa_install_binding SELECT {tid},{pid},owner_id FROM owner_thread WHERE thread_key='first'")
+        epoch = str(uuid.uuid4())
+        sql(f"""INSERT INTO manager_pair_scope(thread_id,project_id,scope_epoch,policy_revision,valid_until)
+                VALUES({tid},{pid},'{epoch}','policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR)""")
+        bind = f"INSERT INTO qa_install_binding SELECT {tid},{pid},owner_id,1,'{epoch}' FROM owner_thread WHERE thread_key='first'"
+        sql(bind)
+        assert owner(f"SELECT provider_key FROM owner_console_thread_members WHERE thread_id={tid}") == "codex"
     recipients = '["' + '","'.join(RECIPIENTS) + '"]'
     def message(text=PRIVATE):
         return int(owner(f"""CALL owner_post_addressed({tid},UUID(),'{text}','[]','{recipients}','{recipients}')"""))
@@ -83,10 +86,15 @@ def seed(socket):
         CREATE USER 'bin'@'localhost' IDENTIFIED VIA unix_socket;
         GRANT nexus_manager_export_reporter TO 'bin'@'localhost';
         SET DEFAULT ROLE nexus_manager_export_reporter FOR 'bin'@'localhost';
-        INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
+        INSERT IGNORE INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
         VALUES({tid},{pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
         CALL team_pilot_set('codex',1)""")
     if CANONICAL:
+        assert owner(f"SELECT provider_key FROM owner_console_thread_members WHERE thread_id={tid}") == "codex"
+        try:
+            print("QA before HTTP compose: " + owner(f"SELECT COUNT(*) FROM owner_console_thread_members WHERE thread_id={tid} AND BINARY provider_key=BINARY 'codex' LOCK IN SHARE MODE"),flush=True)
+        except subprocess.CalledProcessError:
+            raise AssertionError("presented recipient not lockable in registered projection")
         mid, no_review, lost = map(int, subprocess.check_output(
             ["runuser","-u","nobody","--",sys.executable,"-B",__file__,"compose",str(tid)],text=True).split())
     else:
@@ -96,7 +104,13 @@ def seed(socket):
     if CANONICAL:
         sql("DELETE FROM qa_install_binding")
         assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={mid}")=="0"
-        sql(f"INSERT INTO qa_install_binding SELECT {tid},{pid},owner_id FROM owner_thread WHERE thread_key='first'")
+        sql(bind)
+        sql("UPDATE qa_install_binding SET generation=2")
+        assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={mid}")=="0"
+        assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={mid}")=="0"
+        assert sql(f"SELECT COUNT(*) FROM owner_message WHERE id={mid}")=="1"
+        # Restore the original fixture binding solely to exercise its approved send.
+        sql("UPDATE qa_install_binding SET generation=1")
         assert sql(f"SELECT COUNT(*) FROM owner_manager_pair_candidate WHERE message={mid}")=="1"
     cmd=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"client",socket,str(tid),cid,str(mid),str(unbound),str(no_review),str(lost)]
     subprocess.run(cmd+["off"],check=True)

@@ -24,38 +24,26 @@ def check(local, sock, env, personal_thread, old_connection):
                                 env=env, text=True, capture_output=True)
         return result.returncode, result.stdout.strip().splitlines()
 
-    tid, own = map(int, sql("SELECT id,owner_id FROM owner_thread WHERE thread_key='first'").split())
+    own = int(sql("SELECT owner_id FROM owner_thread WHERE thread_key='first'"))
+    sql(f"INSERT INTO owner_thread(thread_key,owner_id,title) VALUES('single-fixture',{own},'Synthetic')")
+    tid = int(sql("SELECT id FROM owner_thread WHERE thread_key='single-fixture'"))
     project = int(sql("SELECT id FROM project WHERE project_key='private'"))
-    # Reuse an existing empty authority table for this synthetic projection: the
-    # audit will see exactly one additional physical table, the candidate intake.
-    sql(f"""CREATE VIEW owner_canonical_project_thread AS
-         SELECT thread_id,{project} AS project_id,owner_id FROM owner_coordination_thread""")
+    epoch = str(uuid.uuid4())
+    sql(f"""CREATE OR REPLACE VIEW owner_canonical_project_thread AS
+         SELECT thread_id,{project} AS project_id,owner_id,1 AS generation,
+                CAST('{epoch}' AS CHAR(36) CHARACTER SET ascii) COLLATE ascii_bin AS scope_epoch FROM owner_coordination_thread""")
     binding = f"INSERT INTO owner_coordination_thread VALUES({own},{tid})"
     sql(binding)
-    sql((PENDING/"canonical-single-codex.sql").read_text().rstrip(";\n"))
-    code, missing = audit()
-    assert code and {line.split(".")[-1] for line in missing if line.startswith("UNCLASSIFIED ")} == {
-        "message_id","connection_id","membership_id"}, missing
-    template = (PENDING/"canonical-single-codex-class.sql.in").read_text().rstrip(";\n")
-    sql(template, ok=False)
-    assert sql("SELECT COUNT(*) FROM data_class WHERE table_name='codex_single_intake'") == "0"
-    # Synthetic rendering only, never registered or released as a real unit.
-    rendered = template.replace("@UNIT_ID@", "0000")
-    sql(rendered)
-    sql(rendered)
     assert audit() == (0, ["OK"])
-    assert sql("SELECT COUNT(*) FROM data_class WHERE table_name='codex_single_intake' AND class='T3' AND retention_profile='while_active'") == "4"
-    sql("UPDATE data_class SET class='T4' WHERE table_name='codex_single_intake' AND column_name='connection_id'")
-    sql(rendered, ok=False)
-    assert sql("SELECT class FROM data_class WHERE table_name='codex_single_intake' AND column_name='connection_id'") == "T4"
+    assert sql("SELECT COUNT(*) FROM data_class WHERE table_name='codex_single_intake' AND unit_id='0060' AND class='T3' AND retention_profile='while_active'") == "5"
     cid = str(uuid.uuid4())
     sql(f"""CALL readiness_personal_transition('codex','subscription','chatgpt_device','{cid}');
         CALL readiness_local_report('codex','subscription','chatgpt_device','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL);
         CALL owner_manager_thread('codex','subscription','chatgpt_device','{cid}',NULL,NULL);
         CALL owner_edit_project_manager({project},'{cid}',0,1)""","nobody")
     sql(f"""INSERT INTO manager_export_policy VALUES({project},'qa',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
-        INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
-        VALUES({tid},{project},'qa',UTC_TIMESTAMP()+INTERVAL 1 HOUR)""")
+        INSERT INTO manager_pair_scope(thread_id,project_id,scope_epoch,policy_revision,valid_until)
+        VALUES({tid},{project},'{epoch}','qa',UTC_TIMESTAMP()+INTERVAL 1 HOUR)""")
     mid=int(sql(f"""CALL owner_post_addressed({tid},UUID(),'Synthetic lifecycle example','[]','["codex"]','["codex"]')""","nobody"))
     def active():
         return int(sql(f"SELECT COUNT(*) FROM manager_pair_eligible WHERE message={mid}"))
@@ -75,7 +63,7 @@ def check(local, sock, env, personal_thread, old_connection):
     sql(f"CALL owner_edit_project_manager({project},'{cid}',{revision},1)", "nobody")
     assert active()==0
     assert sql(f"SELECT COUNT(*) FROM manager_pair_effect WHERE message_id={mid}")=="0"
-    print("PASS classes 3 missing -> OK; 4 matching T3 rows; rerun and conflict refusal; missing binding=0, identical binding=1, new scope epoch=0, new nomination=0, effects=0")
+    print("PASS classes OK; 5 registered T3 rows; missing binding=0, identical binding=1, new scope epoch=0, new nomination=0, effects=0")
 
 
 if __name__=="__main__":

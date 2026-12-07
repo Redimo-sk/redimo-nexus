@@ -72,7 +72,7 @@ if [[ $2 = historical ]]; then
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 if [[ $2 = reviewed-pair-upgrade ]]; then
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0059";m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0060";assert m["units"].pop()["id"]=="0059";m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
     cp "$D/pkg/schema-migrations.json" "$D/announced.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
@@ -181,13 +181,14 @@ fi
 if [[ $2 = codex-k1-pilot || $2 = reviewed-pair || $2 = reviewed-pair-upgrade ]]; then
     : "${K1_CODEX_BINARY:?expected pinned official Linux Codex executable}"
     printf '%s  %s\n' fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63 "$K1_CODEX_BINARY" | sha256sum --strict -c -
-    mount -t tmpfs -o mode=0755 tmpfs /opt
+    mkdir -m 0755 "$D/provider-opt"
+    mount --bind "$D/provider-opt" /opt
     install -D -m 0755 "$K1_CODEX_BINARY" /opt/redimo-nexus/providers/codex-0.173.0
     if [[ $2 = reviewed-pair || $2 = reviewed-pair-upgrade ]]; then
         mkdir "$D/etc-upper" "$D/etc-work"
         mount -t overlay overlay -o "lowerdir=/etc,upperdir=$D/etc-upper,workdir=$D/etc-work" /etc
         mkdir -p /etc/redimo-nexus
-        mount -t tmpfs -o mode=0755 tmpfs /etc/redimo-nexus
+        mount -t tmpfs -o mode=0755,size=1M tmpfs /etc/redimo-nexus
         echo on > /etc/redimo-nexus/ai-manager-messages
         python3 -B tools/test_reviewed_pair.py "$D/db.sock"
         umount /etc/redimo-nexus
