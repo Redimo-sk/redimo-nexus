@@ -139,20 +139,27 @@ async function sameAsTerminal(page,check){
     const left=document.querySelector('#nx-sidebar-toggle'),term=document.querySelector('body > .nx-terminal-tab');
     const look=n=>{const s=getComputedStyle(n);return {width:s.width,height:s.height,radius:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius],
       bg:s.backgroundImage,font:s.font,weight:s.fontWeight,lineHeight:s.lineHeight,spacing:s.letterSpacing,padding:s.padding,shadow:s.boxShadow,glyph:n.querySelector(':scope > span[aria-hidden=true]')?.textContent};};
+    const mark=term?.querySelector(':scope > span[aria-hidden=true]')?.firstChild;
+    const glyphRects=mark?.nodeType===Node.TEXT_NODE && mark.length===2 ? [0,1].map(i=>{
+      const range=document.createRange();range.setStart(mark,i);range.setEnd(mark,i+1);
+      const {top,height,width}=range.getBoundingClientRect();return {top,height,width};
+    }) : [];
     const r=left?.getBoundingClientRect(),box=document.querySelector('main > .sidebar').getBoundingClientRect();
-    return {left:left && {cls:[...left.classList],tag:left.tagName,...look(left)},term:term && {cls:[...term.classList],...look(term)},
+    return {glyphRects,left:left && {cls:[...left.classList],tag:left.tagName,...look(left)},term:term && {cls:[...term.classList],...look(term)},
       rect:r && {w:r.width,h:r.height,cx:(r.left+r.right)/2,cy:(r.top+r.bottom)/2},
       termRect:term && !term.hidden && (({width,height})=>({w:width,h:height}))(term.getBoundingClientRect()),box:{right:box.right,cy:(box.top+box.bottom)/2},
       grips:document.querySelectorAll('.nx-sidebar-grip, main > .sidebar > button:first-child').length};
   });
   check(m.term && m.left,`toggle: terminal ${!!m.term} / left ${!!m.left}`);
   if(!m.term || !m.left)return;
-  check(m.left.tag==='BUTTON' && m.left.cls.join(' ')==='nx-terminal-icon' && m.term.cls.includes('nx-terminal-icon'),
+  check(m.left.tag==='BUTTON' && m.left.cls.includes('nx-terminal-icon') && m.left.cls.includes('rd-agenda-collapse') && m.term.cls.includes('nx-terminal-icon'),
     `toggle: class ${JSON.stringify([m.left.cls,m.term.cls])}`);
   for(const k of ['width','height','bg','font','padding','shadow','weight','lineHeight','spacing'])
     check(JSON.stringify(m.left[k])===JSON.stringify(m.term[k]),`toggle: ${k} differs ${JSON.stringify([m.left[k],m.term[k]])}`);
-  // B2: the terminal shows its own symbol ❯_ (as on its window tabs); the left box keeps the arrow ❯.
-  check(m.left.glyph==='❯' && m.term.glyph==='❯_',`toggle: glyphs ${JSON.stringify([m.left.glyph,m.term.glyph])}`);
+  // Studio uses a chevron for the left panel. The terminal keeps both characters on one line.
+  check(m.left.glyph==='›' && m.term.glyph==='❯_',`toggle: glyphs ${JSON.stringify([m.left.glyph,m.term.glyph])}`);
+  check(m.glyphRects.length===2 && m.glyphRects.every(r=>r.height>0 && r.width>0) &&
+    Math.abs(m.glyphRects[0].top-m.glyphRects[1].top)<.5,`toggle: terminal glyph wraps or is empty ${JSON.stringify(m.glyphRects)}`);
   check(m.left.radius.every(v=>v==='50%') && JSON.stringify(m.left.radius)===JSON.stringify(m.term.radius),`toggle: shape ${JSON.stringify([m.left.radius,m.term.radius])}`);
   check(m.termRect && Math.abs(m.rect.w-44)<=.5 && Math.abs(m.rect.w-m.termRect.w)<=.5 && Math.abs(m.rect.h-m.termRect.h)<=.5,
     `toggle: rendered ${m.rect.w}x${m.rect.h}, terminal ${JSON.stringify(m.termRect)}`);
