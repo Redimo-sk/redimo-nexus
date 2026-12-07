@@ -44,6 +44,8 @@ function recipientMark(chip,state){
 }
 // The states of one message are read once it is on the screen and are kept for the next drawing of the conversation.
 const teamTargetCache=new Map();
+// A read in flight is shared by every drawing of the same message, so a conversation drawn again asks once.
+const teamTargetReads=new Map();
 const seenWork=new WeakMap();
 const seenWatch=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
   for(const entry of entries){
@@ -297,14 +299,18 @@ function teamMessageActions(parent,scope,recipients,latest){
     }
   }
   const cacheKey=scope.thread+':'+scope.message;
-  let reading=null;
   // One reading at a time serves both the marks and the opened steps.
   function readTargets(){
-    return reading ??= fetchTargets().then(targets=>{
-      teamTargetCache.delete(cacheKey);teamTargetCache.set(cacheKey,{at:Date.now(),targets});
-      if(teamTargetCache.size>200)teamTargetCache.delete(teamTargetCache.keys().next().value);
-      paint(targets);return targets;
-    }).finally(()=>{reading=null;});
+    let shared=teamTargetReads.get(cacheKey);
+    if(!shared){
+      shared=fetchTargets().then(targets=>{
+        teamTargetCache.delete(cacheKey);teamTargetCache.set(cacheKey,{at:Date.now(),targets});
+        if(teamTargetCache.size>200)teamTargetCache.delete(teamTargetCache.keys().next().value);
+        return targets;
+      }).finally(()=>{teamTargetReads.delete(cacheKey);});
+      teamTargetReads.set(cacheKey,shared);
+    }
+    return shared.then(targets=>{paint(targets);return targets;});
   }
   const body=add(details,'div');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
@@ -485,15 +491,21 @@ function teamMessageActions(parent,scope,recipients,latest){
   let byItself=false;
   details.ontoggle=()=>{
     showOpen();
-    const fresh=byItself && known && Date.now()-known.at<15000;byItself=false;
-    if(details.open)void load(fresh?known.targets:undefined);
+    const now=teamTargetCache.get(cacheKey),fresh=byItself && now && Date.now()-now.at<15000;byItself=false;
+    if(details.open)void load(fresh?now.targets:undefined);
     else {revision++;body.replaceChildren();}
   };
   const known=teamTargetCache.get(cacheKey);
   if(known)paint(known.targets);
   if(singleClaude || latest){byItself=true;details.open=true;}
   else if(chips.size && !(known && Date.now()-known.at<15000)){
-    whenSeen(parent,()=>{if(parent.isConnected && !details.open)readTargets().catch(()=>paint(null));});
+    whenSeen(parent,()=>{
+      if(!parent.isConnected || details.open)return;
+      // A state read moments ago by another drawing of this message is used as it is.
+      const now=teamTargetCache.get(cacheKey);
+      if(now && Date.now()-now.at<15000){paint(now.targets);return;}
+      readTargets().catch(()=>paint(null));
+    });
   }
 }
 
