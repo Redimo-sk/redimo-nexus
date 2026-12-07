@@ -108,6 +108,27 @@ nenačíta nič. Suchý beh vypíše pri každej identite, či už existuje, ale
 Overenie hlavičiek bota (`over_kontext`) je čisté čítanie. `lastSeen` účastníka (a jeho registráciu ako adresáta) zapisuje
 osobitne `zaznamenaj_ucastnika`, ktoré handler volá až po úspešnom overení; odmietnutá požiadavka nič nezapíše.
 
+#### Vydané pravidlá politiky (architekt 7. 12. 2026 23:52 SEČ)
+
+1. **Zástup:** zástup nie je. Zastupujúca identita dostane operácie len vlastným riadkom zoznamu, inak dostane zamietnutie.
+2. **Prednosť:** model obsahuje len povolenia, záznamy zamietnutia neexistujú. Účinné povolenie identity je zjednotenie
+   jej platných riadkov. Odobrať ho možno len dvoma spôsobmi: odstránením riadku alebo odvolaním pripojenia. Dva riadky si
+   preto nemôžu protirečiť.
+3. **`revoke` a `list` podľa hierarchie (v6):** principal (UID), ktorý smie konať za úroveň, smie vypísať a odvolať
+   pripojenia svojej úrovne a jej podriadených úrovní aj bez operácie v role. Je to výslovné rozhodnutie politiky pre v6,
+   pretože odvolanie je ochranná operácia. Každé odvolanie sa zapisuje do auditu brány v tej istej transakcii
+   (`riadenie`: subjekt uid/gid/pid, žiadaná identita a úroveň, pripojenie, generácia, čas).
+   Prechod na `pripojenie.revoke` a `pripojenie.list` v role (len `manazer-l0p`) ide spolu s podmienkou 7.
+4. **Zdieľané UID:** pod jedným UID most identity neodlíši. Obmedzenie roly (napríklad dispečer bez `approve`, `cancel` a
+   `return`) preto platí len pre poctivý proces. Ide o prijaté zostatkové riziko do splnenia podmienky 7
+   (riadok 2000701). Dovtedy sa zoznam nerozširuje o ďalšie identity ani projekty.
+5. **Platnosť v čase:** riadok platí od zápisu do odstránenia; časové okná `valid_from` a `valid_to` most zatiaľ nečíta.
+   Keď jadro deaktivuje identitu, treba odstrániť aj jej riadky (`odober-povolenie`).
+6. **Postup odoberania:** najprv odvolaj pripojenie identity (`nexus-bot odvolaj`). Odvolanie sa overuje znova v transakcii
+   zápisu (N1), takže zastaví aj požiadavku, ktorá práve prebieha. Až potom odstráň riadok (`odober-povolenie`). Samotné
+   odstránenie riadku platí od nasledujúcej požiadavky a opätovné overenie v transakcii zápisu príde v riadku 2000702.
+7. **Neznámy adresát:** jednotná odpoveď pre neznámeho a nepovoleného adresáta príde v riadku 2000702 (Pi 11. 12. 2026).
+
 ### `POST /api/connections/revoke`
 Telo: `{"connection": "con_…", "revoked_generation": <n>}`. Odpoveď `{"ok": true}`.
 Jadro si zapamätá najvyššiu odvolanú generáciu a odmietne každú požiadavku bota s touto alebo staršou generáciou
