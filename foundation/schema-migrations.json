@@ -2,9 +2,7 @@
  "format": 1,
  "schema": "nexus",
  "note": "Only ordered source of the nexus schema. Clean installation and upgrades run these units through nexus_migrate.py. Baseline units are the schema before the register; every later change is a new expand unit (contract only when announced one release earlier).",
- "announced_contracts": [
-  "0059"
- ],
+ "announced_contracts": [],
  "units": [
   {
    "id": "0001",
@@ -495,6 +493,15 @@
    "sha256": "f8598da52c1d04585c3ea8657bf65873a699b02faa0c6d880d4ef407acf59e7e",
    "rerunnable": true,
    "rollback": "Earlier clients ignore this procedure. Retain bound observations when reverting application code."
+  },
+  {
+   "id": "0059",
+   "file": "reviewed-codex-pair.sql",
+   "kind": "contract",
+   "requires_fenced_upgrade": true,
+   "sha256": "ee318225ad85a0568eb32beb4a1bf883b2d6cc0c95623287bd4b284fe8088676",
+   "rerunnable": true,
+   "rollback": "Fence writers; use the verified pre-upgrade backup and the announced 0058 release. Reconcile any subsequent delivery receipts before reopening writers."
   }
  ]
 }

@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Isolated current-schema integration; the synthetic reporter and console have distinct DB identities."""
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import time
+import uuid
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "foundation"))
+from agent_dispatch import Session
+from maria_owner import OwnerStore
+from manager_message import handle
+from onboarding import Onboarding
+from owner_setup import SetupConflict
+from risk_consent import terms
+
+SAFE = "Reviewed question about a public example."
+PRIVATE = "Fixture-only original not approved for export."
+
+
+def seed(socket):
+    def sql(statement, user="root"):
+        args = ["mariadb", "--no-defaults", "--socket="+socket, "-Ns", "nexus"]
+        if user != "root":
+            args = ["runuser", "-u", user, "--", *args]
+        return subprocess.check_output(args, input=statement, text=True).strip()
+    def owner(statement):
+        return sql(statement, "nobody")
+    assert sql("SELECT state FROM schema_migration WHERE unit_id='0059'") == "applied"
+    assert sql("SELECT enabled FROM reviewed_codex_pair_setting WHERE singleton=1") == "0"
+    _, digest = terms(ROOT / "foundation/START.md")
+    sql(f"""SET @o=(SELECT id FROM person WHERE person_key='foundation-owner');
+        INSERT INTO risk_owner_install VALUES (1,UUID(),@o,'fixture');
+        INSERT INTO risk_owner_terms VALUES ('{digest}','fixture');
+        INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
+        SELECT instance_id,owner_id,'{digest}',1 FROM risk_owner_install;
+        INSERT INTO project(project_key,display_name,status,source,owner_person_id,created_by)
+        VALUES('ordinary','Ordinary','active','fixture',@o,'fixture')""")
+    owner("""CALL owner_change_setup_roster(UUID(),0,'managers','2','["codex","grok"]');
+          CALL owner_change_setup_roster(UUID(),1,'nodes','1',NULL);
+          CALL owner_change_setup_roster(UUID(),2,'path','new',NULL);
+          CALL readiness_bind_selected_managers()""")
+    tid = int(owner("SELECT id FROM owner_console_threads WHERE thread_key='first'"))
+    cid = str(uuid.uuid4())
+    owner(f"""CALL readiness_personal_transition('codex','subscription','chatgpt_device','{cid}');
+        CALL readiness_local_report('codex','subscription','chatgpt_device','{cid}',UTC_TIMESTAMP(3),1,'ready','official_app',NULL,NULL);
+        START TRANSACTION;CALL owner_manager_thread('codex','subscription','chatgpt_device','{cid}',NULL,NULL);COMMIT""")
+    def message():
+        return int(owner(f"""CALL owner_post_addressed({tid},UUID(),'{PRIVATE}','[]','["codex","grok"]','["codex","grok"]')"""))
+    unbound = message()
+    pid = int(sql("SELECT id FROM project WHERE project_key='ordinary'"))
+    sql(f"""INSERT INTO project_member(project_id,agent_id,member_role,source,created_by)
+        SELECT {pid},agent_id,'lead','fixture','fixture' FROM readiness_connection WHERE connection_id='{cid}';
+        INSERT INTO manager_export_policy VALUES({pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
+        INSERT INTO manager_export_reporter_scope VALUES({pid},'{cid}','bin');
+        CREATE USER 'bin'@'localhost' IDENTIFIED VIA unix_socket;
+        GRANT nexus_manager_export_reporter TO 'bin'@'localhost';
+        SET DEFAULT ROLE nexus_manager_export_reporter FOR 'bin'@'localhost';
+        INSERT INTO manager_pair_scope(thread_id,project_id,policy_revision,valid_until)
+        VALUES({tid},{pid},'policy-1',UTC_TIMESTAMP()+INTERVAL 1 HOUR);
+        CALL team_pilot_set('codex',1)""")
+    mid, no_review, lost = message(), message(), message()
+    for reviewed_id, safe in ((mid, SAFE), (lost, "synthetic server failure")):
+        sql(f"CALL manager_review_pair_export({reviewed_id},'{cid}',{pid},'policy-1',SHA2('{PRIVATE}',256),'{safe}',UTC_TIMESTAMP()+INTERVAL 10 MINUTE)", "bin")
+    cmd=["runuser","-u","nobody","--",sys.executable,"-B",__file__,"client",socket,str(tid),cid,str(mid),str(unbound),str(no_review),str(lost)]
+    subprocess.run(cmd+["off"],check=True)
+    sql("UPDATE reviewed_codex_pair_setting SET enabled=1 WHERE singleton=1")
+    subprocess.run(cmd+["on"],check=True)
+    sql("UPDATE reviewed_codex_pair_setting SET enabled=0 WHERE singleton=1")
+    sql("CALL team_pilot_set('codex',0)")
+    subprocess.run(cmd+["receipt"],check=True)
+    assert sql(f"SELECT COUNT(*),COUNT(task_assignment_id) FROM manager_pair_effect WHERE message_id={mid}").split()==["1","0"]
+    assert sql(f"SELECT COUNT(*),COUNT(reply) FROM manager_pair_effect WHERE message_id={lost}").split()==["1","0"]
+    print("PASS one durable effect per message, no migration assignment; both receipts survive switches off")
+
+
+def client(socket,tid,cid,mid,unbound,no_review,lost,phase):
+    tid,mid=int(tid),int(mid)
+    service=Onboarding(OwnerStore(socket))
+    req=dict(thread=tid,message=mid)
+    def targets(message=mid):
+        return handle(service,dict(thread=tid,message=message,action="team_targets"))["targets"]
+    read=dict(req,action="preview",target_connection_id=cid)
+    assert targets(int(unbound))==targets(int(no_review))==[]
+    if phase=="off":
+        assert targets()==[]
+        try:handle(service,read)
+        except SetupConflict as error:assert str(error)=="public_team_brief_required"
+        else:raise AssertionError("ordinary opt-in was bypassed")
+        return
+    if phase=="receipt":
+        historical = targets()
+        assert len(historical)==1
+        assert {k:v for k,v in historical[0].items() if v is not None}==dict(provider="codex",connection_id=cid,state="sent",reply="Local plan.")
+        assert handle(service,read)["reply"]=="Local plan."
+        assert handle(service,dict(read,message=int(lost)))["state"]=="uncertain"
+        return
+    assert targets()==[dict(provider="codex",connection_id=cid,state="review")]
+    reviewed=handle(service,read)
+    assert reviewed["preview"]==SAFE and reviewed["recipients"]=="codex,grok" and "assignment_id" not in reviewed
+    send=dict(read,action="send",connection_id=cid,confirm=True,accept_charges=False,digest=reviewed["digest"])
+    service.dispatch.sessions["codex"]=Session("subscription","chatgpt_device",cid,True,True)
+    def observe(provider,mode,*,seat_id,connection_generation):
+        assert connection_generation==cid
+        now=int(time.time())
+        return dict(status="observed",observed_at=now,binding=dict(provider_key=provider,mode=mode,seat_id=seat_id,connection_generation=cid),
+                    windows=[dict(used_percent=20,window_minutes=w,resets_at=now+3600) for w in (300,10080)])
+    def actual():
+        with patch("agent_dispatch.collect",side_effect=observe):
+            for bad in (dict(send,confirm=False),dict(send,digest="0"*64),dict(send,connection_id=str(uuid.uuid4()))):
+                try:handle(service,bad)
+                except SetupConflict as e:assert str(e)=="manager_export_review_changed"
+                else:raise AssertionError("changed review accepted")
+            result=handle(service,send)
+            assert result["state"]=="sent" and handle(service,send)==result
+            ambiguous = handle(service,dict(read,message=int(lost)))
+            assert ambiguous["preview"]=="synthetic server failure"
+            second = dict(send,message=int(lost),digest=ambiguous["digest"])
+            uncertain=handle(service,second)
+            assert uncertain["state"]=="uncertain" and handle(service,second)==uncertain
+    runpy.run_path(str(ROOT/"tools/test-official-codex.py"))["test"](reviewed_pair=(actual,SAFE,PRIVATE))
+
+
+if __name__=="__main__":
+    if sys.argv[1]=="client":client(*sys.argv[2:])
+    else:seed(sys.argv[1])

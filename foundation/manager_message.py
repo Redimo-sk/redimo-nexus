@@ -211,6 +211,7 @@ def _team_targets(onboarding, payload):
     ):
         raise ValueError("invalid_manager_message")
     thread, message = payload["thread"], payload["message"]
+    ordinary = getattr(onboarding, "ordinary_codex_pair_enabled", False) is True
     targets = []
     blocked = []
     with onboarding.store.cursor() as cur:
@@ -229,7 +230,7 @@ def _team_targets(onboarding, payload):
                                WHERE s.thread=%s AND s.message=%s ORDER BY s.connection_id""", (thread, message))
                 for row in cur.fetchall():
                     if (getattr(onboarding, "public_team_brief_only", False) and
-                            row["state"] == "review" and row["assignment_id"] is None):
+                            row["state"] == "review" and row["assignment_id"] is None and not ordinary):
                         continue
                     if row["assignment_id"] is None:
                         del row["assignment_id"]
@@ -343,7 +344,8 @@ def handle(onboarding, payload):
             raise SetupConflict("manager_pair_export_unavailable")
     if (target is not None and getattr(onboarding, "public_team_brief_only", False)
             and result["state"] == "needs_approval" and result.get("provider") == "codex"
-            and not manager_bootstrap.is_public_brief(result["preview"])):
+            and not manager_bootstrap.is_public_brief(result["preview"])
+            and getattr(onboarding, "ordinary_codex_pair_enabled", False) is not True):
         raise SetupConflict("public_team_brief_required")
     if action == "preview":
         return result
@@ -388,6 +390,16 @@ def handle(onboarding, payload):
                     raise SetupConflict("grok_pilot_assignment_changed" if result.get("accepted_envelope") else "codex_pilot_assignment_changed")
                 return result
             check(result)
+            if target is not None and provider == "codex" and getattr(onboarding, "public_team_brief_only", False):
+                if not ai_manager_messages_enabled():
+                    raise SetupConflict("ai_messages_disabled")
+                if not manager_bootstrap.is_public_brief(result["preview"]):
+                    if (mode, method) != ("subscription", "chatgpt_device"):
+                        raise SetupConflict("unsupported_mode")
+                    cur.execute("SELECT enabled FROM reviewed_codex_pair_setting WHERE singleton=1 LOCK IN SHARE MODE")
+                    setting = cur.fetchone()
+                    if not setting or not setting["enabled"]:
+                        raise SetupConflict("public_team_brief_required")
             manager_bootstrap.require_current(cur, result.get("manager_thread", thread), provider, mode, method, cid)
             _, terms = risk_consent.terms(Path(__file__).with_name("START.md"))
             cur.execute("SELECT seq FROM risk_console_latest WHERE accepted=1 AND digest=%s FOR UPDATE", (terms,))

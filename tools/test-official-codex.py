@@ -23,7 +23,7 @@ import re
 import manager_bootstrap
 
 
-def test(approved_pilot=None):
+def test(approved_pilot=None,reviewed_pair=None):
     assert [line.split(':',1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines() if ':' in line]==['lo']
     assert cli.available()
     requests=[]
@@ -198,6 +198,16 @@ def test(approved_pilot=None):
                     assert subscription and not api and not body.get("tools")
                     assert any(part.get("text")==pilot for entry in body["input"] for part in entry.get("content",[]) if isinstance(part,dict))
                     print("PASS one wire request for the committed K1 attempt via official subscription CLI")
+                if reviewed_pair:
+                    submit, approved, withheld = reviewed_pair
+                    before = len(requests)
+                    submit()
+                    assert len(requests) == before + 2
+                    for (_, api, subscription, body), text in zip(requests[before:], (approved, "synthetic server failure")):
+                        assert subscription and not api and not body.get("tools")
+                        texts=[p.get("text") for entry in body["input"] for p in entry.get("content",[]) if isinstance(p,dict)]
+                        assert text in texts and withheld not in json.dumps(body)
+                    print("PASS pinned Codex: each approved question sent once even on 503; no original text, no tools")
                 for rejected in ("fixture-denied","fixture-quota","fixture-unconfirmed"):
                     try: cli.connect_api(rejected,'gpt-5.4',api_consent=True)
                     except RuntimeError as err: assert rejected not in str(err)

@@ -71,6 +71,11 @@ if [[ $2 = historical ]]; then
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));f=[u["file"] for u in m["units"]];m["units"]=m["units"][:f.index("manager-bootstrap.sql")];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
 fi
 (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+if [[ $2 = reviewed-pair-upgrade ]]; then
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0059";m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
+    cp "$D/pkg/schema-migrations.json" "$D/announced.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+fi
 if [[ $2 = k3-legacy-hold ]]; then
     # Export an immutable 90de4117:foundation tree to this directory before running.
     : "${K3_LEGACY_DIR:?expected 90de4117 foundation export}"
@@ -99,6 +104,17 @@ chmod 0777 "$D/db.sock"
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }
+if [[ $2 = reviewed-pair-upgrade ]]; then
+    cp foundation/schema-migrations.json "$D/pkg/"
+    python3 -B "$D/pkg/nexus_migrate.py" check --previous "$D/announced.json"
+    if python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"; then
+        echo "Unfenced 0059 unexpectedly accepted" >&2; exit 1
+    fi
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM schema_migration") = 58 ]]
+    python3 -B "$D/pkg/nexus_migrate.py" apply --fenced --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+fi
 if [[ $2 = owner-checklists-upgrade ]]; then
     prior=$(db -Ns nexus -e "SELECT SHA2(GROUP_CONCAT(id,thread_id,body ORDER BY id),256) FROM owner_message")
     [[ -n $prior && $prior != NULL ]]
@@ -162,11 +178,22 @@ if [[ $2 = codex-k1-retired ]]; then
     python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected worker source}" codex "${K1_PREVIOUS_CODEX_SQL:?exact 6ae9bbd codex-k1-pilot.sql}"
     exit
 fi
-if [[ $2 = codex-k1-pilot ]]; then
+if [[ $2 = codex-k1-pilot || $2 = reviewed-pair || $2 = reviewed-pair-upgrade ]]; then
     : "${K1_CODEX_BINARY:?expected pinned official Linux Codex executable}"
     printf '%s  %s\n' fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63 "$K1_CODEX_BINARY" | sha256sum --strict -c -
     mount -t tmpfs -o mode=0755 tmpfs /opt
     install -D -m 0755 "$K1_CODEX_BINARY" /opt/redimo-nexus/providers/codex-0.173.0
+    if [[ $2 = reviewed-pair || $2 = reviewed-pair-upgrade ]]; then
+        mkdir "$D/etc-upper" "$D/etc-work"
+        mount -t overlay overlay -o "lowerdir=/etc,upperdir=$D/etc-upper,workdir=$D/etc-work" /etc
+        mkdir -p /etc/redimo-nexus
+        mount -t tmpfs -o mode=0755 tmpfs /etc/redimo-nexus
+        echo on > /etc/redimo-nexus/ai-manager-messages
+        python3 -B tools/test_reviewed_pair.py "$D/db.sock"
+        umount /etc/redimo-nexus
+        umount /etc
+        exit 0
+    fi
     python3 -B tools/test_codex_k1_pilot.py "$B" "$D/db.sock" "${K1_WORKER_SOURCE:?expected verified worker review checkout}"
     exit 0
 fi
