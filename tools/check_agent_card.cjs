@@ -130,13 +130,14 @@ async function run(browser,width,failures,options={}){
       reset:new Intl.DateTimeFormat('sk',{day:'numeric',month:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'}).format(new Date(l.reset_at)),
       due:new Intl.DateTimeFormat('sk',{dateStyle:'medium',timeZone:'UTC'}).format(new Date(p.due+'T00:00:00Z'))}),[limit,plan]);
     const want={'Pripojenie@Stav pripojenia':'Pripojený','Využitie@Limity a ich obnova':expected.percent,
-      'Obnovenie limitu@Limity a ich obnova':expected.reset,'Plán@Predplatné':plan.plan,'Cena za obdobie@Predplatné':'90.00 EUR',
-      'Najbližšia platba@Predplatné':expected.due,'Rozhovory s agentom@Informácie':'2','Zariadenie@Informácie':'Syntetický uzol','Typ pripojenia@Poskytovateľ a účet':'Predplatné',
+      'Obnovenie limitu@Limity a ich obnova':expected.reset,'Plán@Predplatné':plan.plan,'Platba@Predplatné':'V poriadku','Overenie plánu@Predplatné':'Neoverené',
+      'Rozhovory s agentom@Informácie':'2','Zariadenie@Informácie':'Syntetický uzol','Model@Poskytovateľ a účet':'Neoverené','Účet@Poskytovateľ a účet':'Neoverené',
       'Možno mu zadať prácu@Stav pripojenia':'Áno'};
     for(const [k,v] of Object.entries(want))check(s.pairs[k]===v,`value ${k}: "${s.pairs[k]}" expected "${v}"`);
-    // Card v1: only the model and the account have no read source yet; every other value of the full fixture is shown.
+    // Card v1: what the base does not confirm is "Neoverené"; nothing of the full fixture is left pending.
     const open=Object.entries(s.pairs).filter(([,v])=>v===pending).map(([k])=>k).sort().join('|');
-    check(open==='Model@Poskytovateľ a účet|Účet@Poskytovateľ a účet',`full fixture shows "${pending}" at: ${open}`);
+    check(open==='',`full fixture shows "${pending}" at: ${open}`);
+    check(!/90\.00|EUR|2026-12-18|18\. 12\./.test(s.values.join(' ')),`the card shows an amount or a charge date: ${JSON.stringify(s.values)}`);
     const work=await page.evaluate(()=>[...document.querySelectorAll('.nx-agent-card-work li button')].map(b=>b.textContent.trim()).join('|'));
     check(work==='Prvý rozhovor|Druhý rozhovor',`conversations of the agent: "${work}"`);
     check(s.scroll[0]<=s.scroll[1] && s.scroll[2]<=s.scroll[3] && s.scroll[4]<=s.scroll[5],`horizontal scroll ${s.scroll}`);
@@ -172,7 +173,7 @@ async function run(browser,width,failures,options={}){
     await openCard(page,{agent_id:'neznamy-agent'});
     s=await cardState(page);
     check(s.open && s.name==='neznamy-agent' && s.role===pending,`unknown agent: ${JSON.stringify([s.name,s.role])}`);
-    check(s.values.length && s.values.filter(v=>!['neznamy-agent','Stav neznámy','Základ o tomto agentovi neposiela stav pripojenia.'].includes(v)).every(v=>v===pending),`unknown agent values ${JSON.stringify(s.values)}`);
+    check(s.values.length && s.values.filter(v=>!['neznamy-agent','Stav neznámy','Základ o tomto agentovi neposiela stav pripojenia.','Neoverené'].includes(v)).every(v=>v===pending),`unknown agent values ${JSON.stringify(s.values)}`);
     await page.keyboard.press('Escape');
     // 2. The name in the Agenti agenda: mouse, then Enter and Space.
     await page.evaluate(()=>{location.hash='#/nexus/organizacia/agenti';});
@@ -301,14 +302,14 @@ async function runRtl(browser,width,failures){
     check(Math.abs(m.close.left-m.inner.left)<=2,`"Zavrieť" not at the left (end) edge ${JSON.stringify([m.close,m.inner])}`);
     check(m.scroll[0]<=m.scroll[1] && m.scroll[2]<=m.scroll[3] && m.scroll[4]<=m.scroll[5],`horizontal scroll ${m.scroll}`);
     check(m.rect[0]>=-.5 && m.rect[1]<=m.rect[2]+.5,`card outside the window ${m.rect}`);
-    // A value keeps its own order in the mirrored card: the digits of "90.00 EUR" and "5 h" stay left of the letters.
+    // A value keeps its own order in the mirrored card: the digits of "5 h" stay left of the letters.
     const orders=await page.evaluate(()=>[...document.querySelectorAll('.nx-agent-card dd, .nx-agent-card-window > strong')]
       .filter(n=>/^\d[\d.,]* [A-Za-z]+$/.test(n.textContent.trim())).map(n=>{
         const walker=document.createTreeWalker(n,NodeFilter.SHOW_TEXT),t=walker.nextNode(),at=i=>{const r=document.createRange();r.setStart(t,i);r.setEnd(t,i+1);return r.getBoundingClientRect().left;};
         const letter=t.data.search(/[A-Za-z]/);
         return {text:n.textContent.trim(),ok:at(0)<at(letter)};
       }));
-    check(orders.length>=2 && orders.every(o=>o.ok),`bidi order of values ${JSON.stringify(orders)}`);
+    check(orders.length>=1 && orders.every(o=>o.ok),`bidi order of values ${JSON.stringify(orders)}`);
     await shot(page,`b2-karta-rtl-${width}.png`);
     const order=[];
     for(let i=0;i<m.dom.length+1;i++){

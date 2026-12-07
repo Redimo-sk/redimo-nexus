@@ -19,7 +19,9 @@ const reasons={authentication_unknown:'Prihlásenie účtu nie je overené.',con
   identity_unverified:'Totožnosť agenta nie je overená.',not_measured:'Stav ešte nebol zmeraný.',stale:'Posledné meranie je zastarané.',
   availability_unknown:'Dostupnosť sa nepodarilo zistiť.',quota_exhausted:'Limit je vyčerpaný.',quota_unknown:'Limit sa nepodarilo zistiť.',
   quota_stale:'Údaj o limite je zastaraný.',no_source:'Základ o tomto agentovi neposiela stav pripojenia.'};
-const modeNames={subscription:'Predplatné',api:'API'};
+// A value the base does not confirm today (account, sign-in method, model, client version, node, project binding):
+// said in a word, never guessed from an old sign-in attempt or from the catalogue of possible methods.
+const unverified='Neoverené';
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 let hooks={};
 let layer=null,opener=null,sequence=0,escape=null;
@@ -38,6 +40,7 @@ function value(parent,text){
   const node=isolated(parent,'dd',String(text));node.dataset.userContent='';return node;
 }
 function row(dl,label,text){const line=add(dl,'div');add(line,'dt',label);return value(line,text);}
+function unconfirmed(dl,label){const node=local(dl,label,unverified);node.dataset.nxUnverified='';return node;}
 function local(dl,label,text){const line=add(dl,'div');add(line,'dt',label);return isolated(line,'dd',text);}
 function time(raw){
   if(typeof raw!=='string' || !/(Z|[+-]\d\d:\d\d)$/i.test(raw))return null;
@@ -200,6 +203,7 @@ function paint(card){
   if(why)local(statusList,'Dôvod',why);
   if(who.agent)local(statusList,'Možno mu zadať prácu',who.agent.eligible===true ? 'Áno' : 'Nie');
   row(statusList,'Posledná kontrola',time(who.agent?.observed_at));
+  row(statusList,'Posledné prevzatie',time(who.agent?.last_agent_ack_at));
   row(statusList,'Posledná odpoveď',time(who.agent?.last_agent_reply_at));
 
   const info=add(body,'section');add(info,'h3','Informácie');
@@ -210,12 +214,14 @@ function paint(card){
   const account=add(body,'section');add(account,'h3','Poskytovateľ a účet');
   const accountList=add(account,'dl');
   row(accountList,'Poskytovateľ',provider);
-  const modes=(Array.isArray(who.slot?.modes) ? who.slot.modes : []).filter(mode=>Object.hasOwn(modeNames,mode)).map(mode=>modeNames[mode]);
-  if(modes.length)local(accountList,'Typ pripojenia',modes.join(', '));else row(accountList,'Typ pripojenia',null);
-  // No read source names the model or the account of an agent yet.
-  row(accountList,'Model',null);
-  row(accountList,'Účet',null);
+  unconfirmed(accountList,'Spôsob prihlásenia');
+  unconfirmed(accountList,'Model');
+  unconfirmed(accountList,'Verzia nástroja');
+  // The account is shown by a label only once the base confirms it; never an address, a key or a path.
+  unconfirmed(accountList,'Účet');
   row(infoList,'Zariadenie',text(who.agent?.device));
+  unconfirmed(infoList,'Uzol');
+  unconfirmed(infoList,'Projekt a vlákno');
 
   // The agent's conversations and tasks: each opens the record (the view under the card is then redrawn).
   const jobs=add(body,'section');jobs.className='nx-agent-card-work';add(jobs,'h3','Rozhovory a úlohy agenta');
@@ -304,8 +310,11 @@ function paint(card){
   for(const plan of own){
     const dl=add(plans,'dl');dl.className='nx-agent-card-plan';
     row(dl,'Plán',text(plan.plan));
-    row(dl,'Cena za obdobie',plan.price==null ? null : plan.price+(text(plan.currency) ? ' '+plan.currency : ''));
-    row(dl,plan.basis==='period_end' ? 'Koniec obdobia' : 'Najbližšia platba',day(plan.due));
+    local(dl,'Overenie plánu',plan.plan_verified===true ? 'Overený' : plan.manual===true ? 'Zadaný ručne' : unverified);
+    // The payment is said only as in order or overdue: no amount, no card, no date of the charge.
+    const iso=/^\d{4}-\d\d-\d\d$/,today=text(calendar?.today);
+    if(iso.test(plan.due ?? '') && iso.test(today ?? ''))local(dl,'Platba',plan.due>=today ? 'V poriadku' : 'Po splatnosti');
+    else row(dl,'Platba',null);
   }
   return heading;
 }
