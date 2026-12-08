@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
 """Validated transfer for the Windows SSH installer. Inputs are never shell programs."""
+import json
+import time
 import hashlib
 import os
 from pathlib import Path
@@ -50,6 +52,19 @@ def verified_unpack(source, expected, target):
     return hashlib.sha256(manifest).hexdigest()
 
 
+def verify_partial_setup(path, revision, started):
+    # Preserve the browser handoff only after this setup published its own receipt.
+    # An unrelated exit 4 or an old successful run must remain a hard failure.
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and not info.st_uid and not info.st_mode & 0o022 and
+            info.st_ctime_ns >= started and 0 < info.st_size <= 32768, "invalid partial setup receipt")
+    receipt = json.loads(path.read_bytes())
+    summary = receipt.get("coverage", {})
+    require(receipt.get("release") == revision and summary.get("outcome") == "incomplete" and
+            summary.get("total") == 13 and isinstance(summary.get("incomplete"),list) and
+            bool(summary["incomplete"]), "partial setup was not confirmed")
+
+
 def install(upload, expected, owner, *options):
     require(options in ((), ('--without-claude',), ('--with-terminal',), ('--without-claude', '--with-terminal')), "invalid component option")
     import pwd
@@ -79,8 +94,14 @@ def install(upload, expected, owner, *options):
                 tree = base / "release"
                 tree.mkdir(mode=0o700)
                 revision = verified_unpack(frozen, expected, tree)
-            subprocess.run(["/usr/bin/bash", str(tree / "setup-ubuntu.sh"), "--owner", owner, *options],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True)
+            started = time.time_ns()
+            setup = subprocess.run(["/usr/bin/bash", str(tree / "setup-ubuntu.sh"), "--owner", owner, *options],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            if setup.returncode == 4:
+                verify_partial_setup(Path("/etc/redimo-nexus/provider-preparation.json"), revision, started)
+                print("Nexus portal installed. Provider preparation is incomplete (4).", file=sys.stderr)
+            else:
+                setup.check_returncode()
             active = Path("/opt/redimo-nexus/current")
             require(active.is_symlink() and active.resolve(strict=True) == Path("/opt/redimo-nexus/releases") / revision,
                     "installed revision mismatch")

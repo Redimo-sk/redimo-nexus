@@ -12,6 +12,12 @@ Posledný výsledok aktuálneho vydania je v `/etc/redimo-nexus/provider-prepara
 
 Pri prechode z predchádzajúceho vydania správca po riadnom prepnutí slotu spustí `sudo bash /opt/redimo-nexus/current/provider-preparation.sh prepare` a potom `sudo bash /opt/redimo-nexus/current/provider-preparation.sh install-monitor`. Prvý krok publikuje výsledok aj pri čiastočnom úspechu, druhý nainštaluje iba dve dodané jednotky pre pravidelnú kontrolu. Pri odlišnej existujúcej jednotke skončí pred zápisom. Oba kroky sú opakovateľné a nesiahajú na prihlasovanie, párovanie, existujúce účty ani databázu. Pri návrate na vydanie bez tejto funkcie správca vypne časovač a odstráni iba dve pridané jednotky po porovnaní ich odtlačkov s týmto vydaním. Pripravené klienty a účty sa automaticky neodstraňujú.
 
+### Strojová kontrola 13 poskytovateľov
+
+`python3 -IB /opt/redimo-nexus/current/provider_bootstrap.py gate` vráti JSON s položkou `coverage`. Pole `incomplete` menuje chýbajúce integrácie. Vedomé vynechanie zostáva v `skipped`. Hodnota `verified` počíta iba poskytovateľov, u ktorých prešli všetky požadované kontroly. Celkový počet je vždy 13. Návratový kód 0 znamená úplnú prípravu, 4 znamená neúplnú prípravu. Pri výslovnej požiadavke cez `--require` má neúspech vyžiadaného komponentu kód 3. Pasívny príkaz `status` vráti rovnaký prehľad bez požiadavky na úspech všetkých integrácií. Kontroly neoverujú osobné prihlásenie ani odpoveď modelu.
+
+Inštalátor vyhodnotí ostatné komponenty aj pri chybe a ponechá portál funkčný. Pri bežnej inštalácii oznámi neúplnú prípravu až po overení stránky. Pre SSH vstup platí aj kontrola nového potvrdenia presnej revízie. Pri GrokBot sa kontrolujú vlastníctvo a odtlačky miestneho kódu a jednotky vydania K7, skutočný stav služby a príslušnosť bežiaceho procesu. Miestny most môže byť overený aj keď vonkajšia brána ešte chýba. Bez dôkazu o prístupe z brány sa GrokBot nezapočíta do úplnej prípravy. V tomto vydaní K7 nemá všeobecnú sondu vonkajšej pripravenosti pred párovaním. Inštalátor sám nepripája bota.
+
 ## Samostatná vývojová ukážka
 
 Vývojová ukážka pre jedného vlastníka. Vyžaduje Linux, Python 3.10+, GNU coreutils a prehliadač. Rozbaľ archív, v priečinku spusti `sh install.sh` a potom `~/.local/bin/redimo-nexus`. Server otvorí na svojej slučkovej adrese konzolu s náhodným prístupom pre dané spustenie. Na serveri bez grafického prostredia použi `--no-browser` a vlastný SSH tunel na rovnaký lokálny port. Prístupový odkaz patrí vlastníkovi.

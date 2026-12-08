@@ -3,6 +3,7 @@ Description=Recheck the installed Nexus provider packages without contacting pro
 After=local-fs.target
 [Service]
 Type=oneshot
+SuccessExitStatus=4
 ExecStart=/bin/bash /opt/redimo-nexus/current/provider-preparation.sh check
 Nice=15
 IOSchedulingClass=idle

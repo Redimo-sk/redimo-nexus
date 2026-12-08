@@ -18,6 +18,10 @@ RELEASE = Path(__file__).resolve().parent
 if __name__ == "__main__":
     sys.path.insert(0, str(RELEASE))
 import provider_prepare as native
+import grokbot_bridge_probe as bridge
+
+LOCAL_BRIDGE = "grokbot-local-bridge"
+REQUIRED_PROVIDERS = ("codex","claude","grok","grokbot","qwen","meta","mistral","deepseek","kimi","groq","cerebras","gemini","antigravity")
 
 REPORT = Path("/etc/redimo-nexus/provider-preparation.json")
 CATALOG = json.loads((RELEASE / "provider-bootstrap.json").read_text(encoding="utf-8"))["providers"]
@@ -32,6 +36,8 @@ WATCH = {"qwen": ("node/bin/node", "lib/cli-entry.js"), "mistral": ("bin/vibe", 
 
 
 def _generation(key):
+    if key == LOCAL_BRIDGE:
+        return bridge.generation()
     root = Path(native.APPS[key][1])
     paths = [root]
     if key == "kimi":
@@ -57,6 +63,8 @@ def _generation(key):
 
 
 def _installed(key):
+    if key == LOCAL_BRIDGE:
+        return bridge.verified()
     _, _, module, probe = native.APPS[key]
     # The allow-list and probes are shared with the existing socket worker.
     try:
@@ -68,6 +76,8 @@ def _installed(key):
 def component(key, install, skip, *, backend=native, verify=_installed, clock=time.monotonic, sleep=time.sleep):
     if key in skip:
         return "skipped"
+    if key == LOCAL_BRIDGE:
+        return "verified" if verify(key) else "not_prepared"
     if not backend.packaged(key):
         return "unavailable"
     if verify(key):
@@ -90,7 +100,7 @@ def assemble(values, observed_at):
         states = {c: values[c] for c in entry["components"]}
         distinct = set(states.values())
         if entry["prerequisite"]:
-            state, reason = "unavailable", entry["prerequisite"]
+            state, reason = ("partial" if "verified" in distinct else "unavailable"), entry["prerequisite"]
         elif distinct == {"verified"}:
             state, reason = "verified", None
         elif "verified" in distinct:
@@ -101,11 +111,34 @@ def assemble(values, observed_at):
                       "unavailable": "component_or_worker_unavailable", "not_prepared": "no_current_verification",
                       "skipped": "explicitly_skipped"}[state]
         result[key] = {"state": state, "reason": reason, "components": states}
-    return {"schema_version": 1, "release": RELEASE.name, "observed_at": observed_at, "providers": result}
+    coverage = completeness(result)
+    return {"schema_version": 1, "release": RELEASE.name, "observed_at": observed_at, "providers": result, "coverage": coverage}
+
+
+def completeness(rows):
+    def confirmed(key):
+        row = rows.get(key, {})
+        parts = row.get("components", {})
+        return (row.get("state") == "verified" and row.get("reason") is None and bool(parts) and
+                all(value == "verified" for value in parts.values()) and
+                set(parts) == set(CATALOG.get(key, {}).get("components", ())))
+    missing = [key for key in REQUIRED_PROVIDERS if not confirmed(key)]
+    skipped = [key for key in missing if rows.get(key,{}).get("state") == "skipped"]
+    manifest_matches = set(rows) == set(REQUIRED_PROVIDERS)
+    return {"outcome": "complete" if manifest_matches and not missing else "incomplete",
+            "total": len(REQUIRED_PROVIDERS), "verified": len(REQUIRED_PROVIDERS)-len(missing),
+            "incomplete": missing, "skipped": skipped, "manifest_matches": manifest_matches}
+
+
+def outcome(report, required):
+    values = {k:v for row in report["providers"].values() for k,v in row["components"].items()}
+    if any(values.get(k) != "verified" for k in required):
+        return 3
+    return 0 if report["coverage"]["outcome"] == "complete" else 4
 
 
 def _baseline():
-    return assemble({c: "not_prepared" if native.packaged(c) else "unavailable" for c in COMPONENTS}, None)
+    return assemble({c: "not_prepared" if c == LOCAL_BRIDGE or native.packaged(c) else "unavailable" for c in COMPONENTS}, None)
 
 
 def snapshot():
@@ -128,7 +161,7 @@ def snapshot():
         for key in values:
             if values[key] == "verified":
                 old = raw["generations"].get(key)
-                if key not in native.APPS or not old or old != _generation(key):
+                if (key != LOCAL_BRIDGE and key not in native.APPS) or not old or old != _generation(key):
                     values[key] = "not_prepared"
         # Never pass free-form fields from a file into the portal.
         return assemble(values, stamp)
@@ -160,7 +193,7 @@ def run(install=True, skip=(), *, sleep=time.sleep):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare", "check", "status", "summary"])
+    parser.add_argument("command", choices=["prepare", "check", "status", "summary", "gate"])
     parser.add_argument("--skip", choices=sorted(COMPONENTS), action="append", default=[])
     parser.add_argument("--require", choices=sorted(COMPONENTS), action="append", default=[])
     args = parser.parse_args()
@@ -168,17 +201,18 @@ def main():
         import pwd
         if os.geteuid() != pwd.getpwnam("nexus-console").pw_uid:
             parser.error("prepare requires the existing nexus-console socket identity")
-    if args.command in ("status", "summary"):
+    if args.command in ("status", "summary", "gate"):
         report = snapshot()
     else:
         report = run(args.command == "prepare", set(args.skip))
     if args.command == "summary":
+        coverage = report["coverage"]
+        print(f"providers={coverage['outcome']} verified={coverage['verified']}/{coverage['total']}")
         for key, row in report["providers"].items():
             print(f"{key}: {row['state']}" + (f" ({row['reason']})" if row['reason'] else ""))
     else:
         print(json.dumps(report, sort_keys=True))
-    values = {k:v for row in report["providers"].values() for k,v in row["components"].items()}
-    return 3 if any(values[k] != "verified" for k in args.require) else 0
+    return outcome(report, args.require) if args.command in ("prepare", "check", "gate") or args.require else 0
 
 
 if __name__ == "__main__":
