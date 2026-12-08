@@ -16,7 +16,8 @@ const steps=['Poskytovateľ','Účet a prihlásenie','Hotovo'];
 const k9States={key_saved:'Kľúč je uložený v trezore',verifying:'Overuje sa spojenie',ready:'Pripojený',failed:'Overenie zlyhalo',
   vault_locked:'Trezor je zamknutý',vault_unavailable:'Trezor nie je dostupný'};
 const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provider_unreachable:'Poskytovateľ nie je dostupný.',
-  model_unavailable:'Zvolený model nie je dostupný.',vault_locked:'Trezor je zamknutý.',vault_unavailable:'Trezor nie je dostupný.'};
+  model_unavailable:'Zvolený model nie je dostupný.',vault_locked:'Trezor je zamknutý.',
+  vault_unavailable:'Trezor nie je dostupný alebo v ňom nie je platný kľúč. Over spojenie znova; ak to nepomôže, zadaj kľúč znova.'};
 // Each fact is shown only when K9 sent its time: the key in the vault, the explicit grant to a new connection, the verified connection.
 const k9Facts=[['key_saved_at','Kľúč uložený'],['access_granted_at','Prístup povolený'],['verified_at','Spojenie overené']];
 const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
@@ -349,10 +350,75 @@ function accountRow(list,item){
     time.dateTime=item[field];
   }
   if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
-  if(item.state!=='verifying')btn(line,'Overiť spojenie',()=>{
+  const vaultDown=item.state==='vault_locked' || item.state==='vault_unavailable';
+  if(vaultDown)add(line,'span','Keď bude trezor znova dostupný, over spojenie. Ak overenie zlyhá, zadaj kľúč znova.').className='nx-wizard-reason';
+  if(item.state!=='verifying')btn(line,item.state==='failed' ? 'Overiť znova' : 'Overiť spojenie',()=>{
     const host=line.closest('.nx-wizard-way');
     status(host,'Overujem spojenie…',false);
     void verify(item.account_id,item.generation,host,run);
+  });
+  const again=btn(line,'Zadať kľúč znova',()=>rotateForm(line,item),'rotate-open');
+  // K9 answers busy while it verifies and a sealed or unreachable vault takes no key, so the button is inactive then.
+  if(item.state==='verifying' || vaultDown)again.disabled=true;
+}
+// "Zadať kľúč znova" replaces the key of this account (K9 rotate) under the same catalogue consent sentence and the
+// same "Pripojiť" as a new account. Each submit by the owner has its own request_id; an uncertain answer is resolved by
+// action result with that id and the key is never sent again by itself. The new key is verified with the generation
+// from the rotate answer.
+function rotateForm(line,item){
+  const host=line.closest('.nx-wizard-way');
+  const mine=run;
+  host.querySelectorAll('.nx-wizard-rotate').forEach(other=>other.remove());
+  const form=add(line,'form');form.className='nx-wizard-rotate';form.noValidate=true;
+  const fields=add(form,'fieldset');fields.disabled=true;
+  const key=input(fields,'Nový kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
+  const consent=add(fields,'p');consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-rotate-consent';
+  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='rotate';
+  submit.setAttribute('aria-describedby',consent.id);
+  btn(fields,'Zrušiť',()=>{form.remove();line.querySelector('[data-act=rotate-open]')?.focus();},'rotate-cancel');
+  const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');note.textContent='Načítavam text súhlasu…';
+  consentText().then(ct=>{
+    if(!live(mine) || !form.isConnected)return;
+    if(ct.why){note.textContent=ct.why;return;}
+    consent.textContent=ct.text;
+    consent.dataset.version=ct.version;consent.lang=ct.lang;consent.dataset.sha=ct.sha256;
+    note.textContent='';fields.disabled=false;key.focus({preventScroll:false});
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(submit.disabled || fields.disabled)return;
+    submit.disabled=true;
+    const shown=await sha256(consent.textContent);
+    submit.disabled=false;
+    if(!live(mine))return;
+    if(!shown || shown!==consent.dataset.sha){key.value='';note.setAttribute('role','alert');
+      note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
+    let secret=key.value;key.value='';
+    if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
+    const rotateId=crypto.randomUUID();
+    const data={action:'rotate',account_id:item.account_id,credential:secret,expected_generation:item.generation,api_consent:true,
+      consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:rotateId};
+    secret='';
+    submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
+    const answer=await k9(data);
+    data.credential='';key.value='';submit.disabled=false;
+    if(!live(mine))return;
+    const unsure=answer.uncertain;
+    if(unsure){
+      s.pending=rotateId;
+      note.textContent='Výsledok uloženia nie je istý. Kľúč neposielaj znova – over výsledok.';
+      btn(form,'Overiť výsledok uloženia',()=>result(rotateId,host),'result');
+      return;
+    }
+    if(answer.code==='consent_stale'){keyFormRedraw(host);status(host,answer.error,true);return;}
+    // Another tab changed the account (stale generation) or removed it: the list is read again and said in words.
+    if(answer.code==='conflict' || answer.code==='not_found'){
+      await loadAccounts(mine);if(!live(mine))return;
+      keyFormRedraw(host);status(host,answer.error,true);return;
+    }
+    if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
+    const fresh=answer.body;
+    stored(fresh,host);
   });
 }
 
