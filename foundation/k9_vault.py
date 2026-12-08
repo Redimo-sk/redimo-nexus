@@ -86,20 +86,38 @@ def broker_accessors(admin):
     policies (Codex R7 24e4ac10, finding 2: a broker-policy token without the mark must not survive a provision).
     Every listed token is looked up (Codex, posudok 24.6 v2): a token that ended between the listing and its lookup
     (a used reader token) is no longer listed and is gone; any other failed lookup stops the provision. Tokens of
-    other roles are not touched; the reader tokens carry only their reader policy."""
+    other roles are not touched; the reader tokens carry only their reader policy.
+
+    The inventory is the token store's accessor list only (auth/token/accessors): a token is the broker's by the
+    meta k9 = BROKER_MARK or by the policy BROKER_POLICY by name. Only a failed accessor that a second listing no
+    longer holds counts as gone; any failure of a listing, or of a lookup (403, 5xx, a timeout, an answer of another
+    shape) of a token still listed, stops with ProvisionStopped, so a partial inventory never passes as complete
+    (Codex R7 07c0c52, F2)."""
     found, failed = [], []
-    for accessor in accessors(admin):
+    for accessor in listed(admin):
         try:
             info = vault.call('POST', 'auth/token/lookup-accessor', {'accessor': accessor}, admin)['data']
-        except vault.VaultError:
+            held = set(info.get('policies') or []) | set(info.get('identity_policies') or [])
+            mark = (info.get('meta') or {}).get('k9')
+        except (vault.VaultError, OSError, KeyError, TypeError, AttributeError):
             failed.append(accessor)
             continue
-        held = set(info.get('policies') or []) | set(info.get('identity_policies') or [])
-        if (info.get('meta') or {}).get('k9') == BROKER_MARK or BROKER_POLICY in held:
+        if mark == BROKER_MARK or BROKER_POLICY in held:
             found.append(accessor)
-    if failed and set(failed) & set(accessors(admin)):
+    if failed and set(failed) & set(listed(admin)):
         raise ProvisionStopped('an earlier token could not be checked')
     return found
+
+
+def listed(admin):
+    """The accessor list for broker_accessors; a listing that fails stops the provision."""
+    try:
+        keys = accessors(admin)
+    except (vault.VaultError, OSError, KeyError, TypeError):
+        raise ProvisionStopped('the token accessors could not be listed') from None
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        raise ProvisionStopped('the token accessors could not be listed')
+    return keys
 
 
 def identity(expected=None):

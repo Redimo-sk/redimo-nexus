@@ -5,6 +5,7 @@
 
   python3 -m unittest tools/test_k9_unit.py      (also runs under pytest)"""
 import contextlib
+import datetime
 import hashlib
 import io
 import json
@@ -116,6 +117,23 @@ class Output(unittest.TestCase):
                         (b'{"text": "' + b'a' * (k9_runtime.MAX_OUTPUT + 1) + b'"}', 0)):
             self.assertEqual(parse(raw, rc, KEY, 'work'), invalid, raw[:40])
         self.assertEqual(parse(('{"text": "%s"}' % KEY).encode(), 0, KEY, 'work'), invalid)
+
+    def test_structured_error_on_failure_is_invalid_output(self):
+        """Codex R7 07c0c52, F1: a non-zero exit whose error is not a string (or no JSON at all) is the stable code
+        provider_invalid_output, never an exception and never any text of the answer."""
+        parse = k9_runtime.parse_output
+        marker = 'answer-text-' + os.urandom(6).hex()
+        for error in ({'code': marker}, [marker], [], {}, None, 7, 0, True, 1.5):
+            raw = (json.dumps({'error': error}) + '\n').encode('ascii')
+            for rc in (1, 2, 255):
+                answer = parse(raw, rc, KEY, 'work')
+                self.assertEqual(answer, {'error': 'provider_invalid_output'}, (error, rc))
+                self.assertNotIn(marker, json.dumps(answer))
+        for raw in (b'{"error": ', b'{"error": "' + marker.encode() + b'"', b'error ' + marker.encode(), b'\xff\xfe'):
+            for action in ('work', 'probe'):
+                answer = parse(raw, 1, KEY, action)
+                self.assertEqual(answer, {'error': 'provider_invalid_output'}, raw)
+                self.assertNotIn(marker, json.dumps(answer))
 
     @staticmethod
     def spellings(word):
@@ -368,6 +386,186 @@ class Validation(unittest.TestCase):
 
 
 
+class ConsentCursor:
+    """The statements of Broker.store and Broker.rotate on k9_request, k9_account and k9_consent, in memory. Writes
+    take effect at once (no rollback), so a refused request that wrote anything would show it."""
+    NOW = datetime.datetime(2026, 12, 8, 10, 0, 0)
+    CONSENT_NAMES = ('request_id', 'account_id', 'action', 'generation', 'provider', 'access_method', 'actor',
+                     'consent_version', 'consent_lang', 'consent_sha256')
+
+    def __init__(self, db):
+        self.db, self.result = db, []
+
+    def execute(self, sql, args=()):
+        text, db = ' '.join(sql.split()), self.db
+        if text.startswith('SELECT * FROM k9_request WHERE request_id=%s'):
+            row = db.requests.get(args[0])
+            self.result = [dict(row)] if row else []
+        elif text.startswith('INSERT INTO k9_request'):
+            rid, action, fp, account, phase = args
+            assert rid not in db.requests, 'a second k9_request row for one request_id'
+            db.requests[rid] = {'request_id': rid, 'action': action, 'fingerprint': fp, 'account_id': account,
+                                'phase': phase, 'response': None}
+        elif text.startswith('INSERT INTO k9_account'):
+            account, provider, method, worker, ref, label, model = args
+            db.accounts[account] = {'account_id': account, 'provider': provider, 'access_method': method,
+                                    'worker': worker, 'secret_ref': ref, 'label': label, 'model': model,
+                                    'state': 'storing', 'generation': 1, 'kv_version': 0, 'reason': None,
+                                    'key_saved_at': None, 'state_changed_at': self.NOW, 'access_granted_at': None,
+                                    'verified_at': None}
+        elif text.startswith('INSERT INTO k9_consent'):
+            assert all(row['request_id'] != args[0] for row in db.consents), 'a second consent row for one request_id'
+            db.consents.append(dict(zip(self.CONSENT_NAMES, args)))
+        elif text.startswith(('SELECT * FROM k9_account WHERE account_id=%s',
+                              'SELECT k.*, b.connection_id FROM k9_account')):
+            row = db.accounts.get(args[0])
+            self.result = [dict(row, connection_id=None)] if row else []
+        elif text.startswith('CALL readiness_personal_transition'):
+            self.result = [{'bound': 0}]
+        elif text.startswith("UPDATE k9_account SET state='key_saved'"):
+            version, _, account = args
+            db.accounts[account].update(state='key_saved', kv_version=version, key_saved_at=self.NOW)
+        elif text.startswith("UPDATE k9_connection SET state='superseded'"):
+            pass
+        elif text.startswith('UPDATE k9_account SET generation=%s'):
+            generation, version, _, _, account = args
+            db.accounts[account].update(generation=generation, kv_version=version, state='key_saved',
+                                        key_saved_at=self.NOW)
+        elif text.startswith("UPDATE k9_request SET phase='done'"):
+            response, rid = args
+            db.requests[rid].update(phase='done', response=response)
+        else:
+            raise AssertionError(text)
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
+
+    def nextset(self):
+        return None
+
+
+class ConsentDatabase:
+    def __init__(self):
+        self.requests, self.accounts, self.consents = {}, {}, []
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield ConsentCursor(self)
+
+
+class ConsentVault:
+    """The broker's vault side for store and rotate; every call is recorded."""
+    cluster_id = str(uuid.UUID(int=42))
+
+    def __init__(self):
+        self.calls, self.leaves = [], {}
+
+    def ready(self):
+        self.calls.append('ready')
+
+    def versions(self, ref):
+        self.calls.append('versions')
+        current = self.leaves.get(ref, 0)
+        return current, ({str(current): {}} if current else {})
+
+    def write(self, ref, key, expected):
+        self.calls.append('write')
+        self.leaves[ref] = expected + 1
+        return expected + 1
+
+    def prune(self, ref, keep):
+        self.calls.append('prune')
+
+
+class ConsentPerActor(unittest.TestCase):
+    """Codex R7 07c0c52, F5 (broker side): a request_id names one request of one actor, account, action and
+    generation. The same actor repeating the same request gets the recorded answer and no second row; the same
+    request_id from another actor or for another account, action or generation is conflict before any database row or
+    vault call; a consent with an earlier wording is consent_stale without a row."""
+
+    ALICE, BOB = 'unix:1000:owner-a', 'unix:1001:owner-b'
+
+    def setUp(self):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db, broker.vault = ConsentDatabase(), ConsentVault()
+        broker.methods = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'}}
+        broker.worker_uids = {wire.principal('groq'): 1}
+        broker.fences = [threading.RLock() for _ in range(64)]
+        broker.stop = lambda row: None
+        self.broker, self.current = broker, k9_broker.consent_text()
+
+    def consent(self):
+        return {'api_consent': True, 'consent_version': self.current['version'],
+                'consent_lang': self.current['lang'], 'consent_sha256': self.current['sha256']}
+
+    @staticmethod
+    def key():
+        return 'sk-unit-' + os.urandom(8).hex()
+
+    def store(self, actor, rid, label='Ucet'):
+        return dict({'action': 'store', 'provider': 'groq', 'access_method': 'groq_vault_api', 'label': label,
+                     'credential': self.key(), 'request_id': rid, 'actor': actor}, **self.consent())
+
+    def rotate(self, actor, rid, account, generation, consent=None):
+        return dict({'action': 'rotate', 'account_id': account, 'expected_generation': generation,
+                     'credential': self.key(), 'request_id': rid, 'actor': actor}, **(consent or self.consent()))
+
+    def snapshot(self):
+        db = self.broker.db
+        return (json.dumps(db.consents, sort_keys=True), json.dumps(db.requests, sort_keys=True),
+                json.dumps(db.accounts, sort_keys=True, default=str), list(self.broker.vault.calls))
+
+    def accepted(self, data, actor, action, generation, account=None):
+        answer = self.broker.console(0, dict(data))
+        account = account or answer['account_id']
+        self.assertEqual(answer['generation'], generation)
+        rows = [r for r in self.broker.db.consents if r['request_id'] == data['request_id']]
+        self.assertEqual(rows, [{'request_id': data['request_id'], 'account_id': account, 'action': action,
+                                 'generation': generation, 'provider': 'groq', 'access_method': 'groq_vault_api',
+                                 'actor': actor, 'consent_version': self.current['version'],
+                                 'consent_lang': self.current['lang'], 'consent_sha256': self.current['sha256']}])
+        # The same actor repeats the same request (another key value): the recorded answer, no row, no vault call.
+        before = self.snapshot()
+        self.assertEqual(self.broker.console(0, dict(data, credential=self.key())), answer)
+        self.assertEqual(self.snapshot(), before)
+        return answer
+
+    def refused(self, data, code):
+        before = self.snapshot()
+        with self.assertRaises(wire.Refused) as caught:
+            self.broker.console(0, dict(data))
+        self.assertEqual(caught.exception.code, code)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_request_id_belongs_to_one_actor_account_action_and_generation(self):
+        rid = [str(uuid.uuid4()) for _ in range(6)]
+        store_x = self.store(self.ALICE, rid[0])
+        account_x = self.accepted(store_x, self.ALICE, 'store', 1)['account_id']
+        self.refused(dict(store_x, actor=self.BOB), 'conflict')
+        self.refused(dict(store_x, label='Iny ucet'), 'conflict')
+        account_y = self.accepted(self.store(self.BOB, rid[1]), self.BOB, 'store', 1)['account_id']
+        self.refused(self.rotate(self.ALICE, rid[0], account_x, 1), 'conflict')
+        rotate_x = self.rotate(self.ALICE, rid[2], account_x, 1)
+        self.accepted(rotate_x, self.ALICE, 'rotate', 2, account_x)
+        for other in (dict(rotate_x, actor=self.BOB), dict(rotate_x, account_id=account_y),
+                      dict(rotate_x, expected_generation=2), self.store(self.ALICE, rid[2])):
+            self.refused(other, 'conflict')
+        self.accepted(self.rotate(self.BOB, rid[3], account_x, 2), self.BOB, 'rotate', 3, account_x)
+        lang, text = k9_broker.CONSENT_TEXTS['k9-pripojit-2']
+        stale = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': lang,
+                 'consent_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
+        self.refused(self.rotate(self.ALICE, rid[4], account_y, 1, stale), 'consent_stale')
+        self.assertNotIn(rid[4], self.broker.db.requests)
+        self.accepted(self.rotate(self.ALICE, rid[5], account_y, 1), self.ALICE, 'rotate', 2, account_y)
+        consents = self.broker.db.consents
+        self.assertEqual([(r['request_id'], r['actor'], r['account_id'], r['action'], r['generation'])
+                          for r in consents],
+                         [(rid[0], self.ALICE, account_x, 'store', 1), (rid[1], self.BOB, account_y, 'store', 1),
+                          (rid[2], self.ALICE, account_x, 'rotate', 2), (rid[3], self.BOB, account_x, 'rotate', 3),
+                          (rid[5], self.ALICE, account_y, 'rotate', 2)])
+        self.assertNotIn('sk-unit-', json.dumps(consents) + json.dumps(self.broker.db.requests))
+
+
 class FakeVersions:
     def __init__(self, current, versions):
         self.current, self.doc, self.writes = current, versions, []
@@ -538,25 +736,93 @@ class Reconcile(unittest.TestCase):
             self.assertEqual(broker.reconcile(), {'held': 0, 'destroyed': 0, 'skipped': 0})
         self.assertEqual(journal.getvalue(), 'k9-broker: reconcile held=0 destroyed=0 skipped=0\n')
 
+    @staticmethod
+    def scope_cursor(account, row):
+        """The two reads of Broker.admit (k9_work_scope, then k9_account) for one active current binding."""
+        scope = {'account_id': account, 'binding_state': 'active', 'connection_generation': 1, 'is_current': 1,
+                 'is_active': 1, 'access_mode': 'api', 'access_method': 'groq_vault_api', 'provider_key': 'groq',
+                 'account_generation': row['generation']}
+
+        class Cursor:
+            def __init__(self):
+                self.answers = [scope, dict(row, account_id=account, access_method='groq_vault_api',
+                                            provider='groq')]
+
+            def execute(self, sql, args=()):
+                pass
+
+            def fetchone(self):
+                return self.answers.pop(0)
+        return Cursor()
+
+    @staticmethod
+    def shown(broker, account, row):
+        """The state list and status report to the owner for this account (vault ready, no other overlay)."""
+        stamp = datetime.datetime(2026, 12, 8, 10, 0, 0)
+        full = dict(row, account_id=account, provider='groq', access_method='groq_vault_api', label='unit',
+                    state_changed_at=stamp, key_saved_at=stamp, access_granted_at=stamp, verified_at=stamp,
+                    connection_id=None)
+        return broker.view(full, None)['state']
+
     def test_reconcile_skips_an_account_the_vault_refuses(self):
+        """Codex R7 07c0c52, F6 (posudok 24.6 v2): a transient vault refusal while an account is checked leaves the
+        account unchecked, not verified: it gets no work, the journal names its UUID and code (no value), the pass is
+        not complete and the owner is not shown ready. The housekeeping retry 30 s later, with no other event,
+        covers it once the fault is gone; then it gets work and is shown as recorded again."""
         ids = [str(uuid.UUID(int=n)) for n in (1, 2)]
         rows = {ids[0]: {'state': 'ready', 'reason': None, 'generation': 1, 'kv_version': 1, 'secret_ref': 'ref-1'},
                 ids[1]: {'state': 'ready', 'reason': None, 'generation': 1, 'kv_version': 1, 'secret_ref': 'ref-2'}}
-        broker = self.broker(rows, {}, refuse=('ref-1',))
+        broker = self.broker(rows, {'ref-1': (1, {'1': {}})}, refuse=('ref-1',))
+        broker.methods = RestoreChecks.METHODS
+        broker.guard, broker.tickets, broker.leases, broker.reconciled = threading.Condition(), {}, {}, False
+        broker.vault.state = lambda: 'ready'
+        broker.vault.renew = lambda: None
+        passes, seen = [], {}
+        reconcile = broker.reconcile
+
+        def counted():
+            passes.append(clock[0])
+            return reconcile()
+        broker.reconcile = counted
+        clock, stop = [0.0], threading.Event()
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] == 5:
+                # (1) after the first pass, the fault still there
+                seen['unreconciled'] = broker.unreconciled
+                seen['reconciled'] = broker.reconciled
+                seen['db_state'] = rows[ids[0]]['state']
+                seen['shown'] = self.shown(broker, ids[0], rows[ids[0]])
+                try:
+                    broker.admit(self.scope_cursor(ids[0], rows[ids[0]]), 'c', 1)
+                    seen['admit'] = 'admitted'
+                except wire.Refused as exc:
+                    seen['admit'] = exc.code
+            if clock[0] == 10:
+                broker.vault.refuse = ()  # the fault goes away; nothing else happens
+            if clock[0] >= 120:
+                stop.set()
         journal = io.StringIO()
-        with contextlib.redirect_stderr(journal):
-            self.assertEqual(broker.reconcile(), {'held': 1, 'destroyed': 0, 'skipped': 1})
-        self.assertEqual(rows[ids[0]]['state'], 'ready')
+        fake = mock.Mock(monotonic=lambda: clock[0], sleep=sleep)
+        with mock.patch.object(k9_broker, 'time', fake), contextlib.redirect_stderr(journal):
+            broker.housekeeping(stop)
+        self.assertEqual(seen, {'unreconciled': frozenset({ids[0]}), 'reconciled': False, 'db_state': 'ready',
+                                'shown': 'vault_unavailable', 'admit': 'vault_unavailable'})
+        # (1) the journal: the account's UUID and code, then the counts with skipped=1; the other account was held.
         self.assertEqual((rows[ids[1]]['state'], rows[ids[1]]['reason']), ('failed', 'vault_unavailable'))
-        # Codex, posudok 24.6 v2: the skipped account is named (UUID and code, no value) and gets no work until a
-        # later reconcile covers it; the next pass without a refusal clears it.
-        self.assertEqual(journal.getvalue(), 'k9-broker: reconcile skipped account=%s code=vault_unavailable\n'
-                                             'k9-broker: reconcile held=1 destroyed=0 skipped=1\n' % ids[0])
-        self.assertEqual(broker.unreconciled, frozenset({ids[0]}))
-        broker.vault.refuse = ()
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(broker.reconcile()['skipped'], 0)
+        lines = journal.getvalue().splitlines()
+        self.assertEqual(lines[:2], ['k9-broker: reconcile skipped account=%s code=vault_unavailable' % ids[0],
+                                     'k9-broker: reconcile held=1 destroyed=0 skipped=1'])
+        # (2) the retry 30 s later without another event covers it and the pass is complete; no further pass.
+        self.assertEqual(passes, [0.0, 30.0])
+        self.assertEqual(lines[2:], ['k9-broker: reconcile held=0 destroyed=0 skipped=0'])
+        self.assertTrue(broker.reconciled)
         self.assertEqual(broker.unreconciled, frozenset())
+        self.assertEqual(broker.admit(self.scope_cursor(ids[0], rows[ids[0]]), 'c', 1)['account_id'], ids[0])
+        # (3) shown as recorded again only now.
+        self.assertEqual(self.shown(broker, ids[0], rows[ids[0]]), 'ready')
+        self.assertNotIn('ref-1', journal.getvalue())
 
 
 class Leases(unittest.TestCase):
@@ -699,18 +965,29 @@ class RestoreChecks(unittest.TestCase):
         def __init__(self, tokens, cluster, sealed=False):
             self.tokens, self.cluster, self.sealed = dict(tokens), cluster, sealed
             self.fail, self.vanish, self.keep, self.writes, self.made = set(), set(), set(), [], 0
+            # How a lookup of a listed token in fail ends (an HTTP status or 'timeout'); list_error fails the LIST.
+            self.error, self.list_error = 400, None
+
+        def raise_error(self, error):
+            if error == 'timeout':
+                raise TimeoutError('timed out')
+            raise k9_vault.vault.VaultError(error)
 
         def call(self, method, path, data=None, token=None, timeout=None):
             if path == 'sys/seal-status':
                 return {'sealed': self.sealed, 'cluster_id': self.cluster}
             if method == 'LIST':
+                if self.list_error is not None:
+                    self.raise_error(self.list_error)
                 return {'data': {'keys': sorted(self.tokens)}}
             if path == 'auth/token/lookup-accessor':
                 accessor = data['accessor']
                 if accessor in self.vanish:
                     del self.tokens[accessor]
-                if accessor in self.fail or accessor not in self.tokens:
+                if accessor not in self.tokens:
                     raise k9_vault.vault.VaultError(400)
+                if accessor in self.fail:
+                    self.raise_error(self.error)
                 return {'data': self.tokens[accessor]}
             if path == 'sys/auth':
                 return {'data': {'token/': {'accessor': 'auth_token_1'}}}
@@ -789,6 +1066,49 @@ class RestoreChecks(unittest.TestCase):
         with self.assertRaises(k9_vault.ProvisionStopped) as caught:
             self.provision(bao, expect_cluster=self.CLUSTER)
         self.assertIn('earlier broker token is left', str(caught.exception))
+
+    def test_a_failed_lookup_of_a_listed_token_stops_before_any_change(self):
+        """Codex R7 07c0c52, F2: a lookup of a token that is still listed fails (403, 500, 503, a timeout): the
+        provision stops before any change, nothing is created or revoked; once the fault is gone the same provision
+        ends with exactly one broker token. Synthetic accessors only."""
+        for error in (403, 500, 503, 'timeout'):
+            bao = self.Bao({'old': self.BROKER, 'odd': self.OTHER_ROLE}, self.CLUSTER)
+            bao.fail, bao.error = {'odd'}, error
+            with self.assertRaises(k9_vault.ProvisionStopped) as caught:
+                self.provision(bao, expect_cluster=self.CLUSTER)
+            self.assertIn('could not be checked', str(caught.exception), error)
+            self.assertEqual((bao.writes, bao.made, sorted(bao.tokens)), ([], 0, ['odd', 'old']), error)
+            bao.fail = set()
+            report = {}
+            doc = self.provision(bao, expect_cluster=self.CLUSTER, report=report)
+            self.assertEqual(doc['accessor'], 'new-1', error)
+            self.assertEqual(report, {'cluster_id': self.CLUSTER, 'revoked': 1, 'broker_tokens': 1}, error)
+            self.assertEqual(sorted(bao.tokens), ['new-1', 'odd'], error)
+
+    def test_a_listing_error_stops_before_any_change(self):
+        for error in (403, 500, 'timeout'):
+            bao = self.Bao({'old': self.BROKER}, self.CLUSTER)
+            bao.list_error = error
+            with self.assertRaises(k9_vault.ProvisionStopped) as caught:
+                self.provision(bao, expect_cluster=self.CLUSTER)
+            self.assertIn('could not be listed', str(caught.exception), error)
+            self.assertEqual((bao.writes, sorted(bao.tokens)), ([], ['old']), error)
+
+    def test_a_partial_final_inventory_issues_no_credential(self):
+        """The check after the revocation fails on a token still listed (here the new one): no credential, no
+        report; the next provision revokes that token as an earlier one and ends with one broker token."""
+        bao = self.Bao({'old': self.BROKER}, self.CLUSTER)
+        bao.fail, bao.error = {'new-1'}, 500
+        report = {}
+        with self.assertRaises(k9_vault.ProvisionStopped) as caught:
+            self.provision(bao, expect_cluster=self.CLUSTER, report=report)
+        self.assertIn('could not be checked', str(caught.exception))
+        self.assertEqual(report, {})
+        bao.fail = set()
+        doc = self.provision(bao, expect_cluster=self.CLUSTER, report=report)
+        self.assertEqual(doc['accessor'], 'new-2')
+        self.assertEqual(sorted(bao.tokens), ['new-2'])
+        self.assertEqual(report, {'cluster_id': self.CLUSTER, 'revoked': 1, 'broker_tokens': 1})
 
     def test_an_account_the_reconcile_skipped_gets_no_work(self):
         account = str(uuid.UUID(int=7))

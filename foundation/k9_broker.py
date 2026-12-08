@@ -200,6 +200,10 @@ class Broker:
         return row
 
     def view(self, row, overlay=None):
+        # An account the last reconcile skipped is not shown as ready or verified to its owner while its vault leaf
+        # is unchecked (Codex R7 07c0c52, F6): list and status say vault_unavailable until a reconcile covers it.
+        if overlay is None and row['account_id'] in self.unreconciled:
+            overlay = 'vault_unavailable'
         out = {'account_id': row['account_id'], 'provider': row['provider'], 'access_method': row['access_method'],
                'label': row['label'], 'state': overlay or row['state'],
                'state_changed_at': wire.stamp(row['state_changed_at']), 'key_saved_at': wire.stamp(row['key_saved_at']),

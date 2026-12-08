@@ -60,7 +60,8 @@ def parse_output(raw, returncode, key, action):
             return invalid
         return {'text': answer}
     code = value.get('error')
-    return {'error': code} if code in wire.ADAPTER_ERRORS else invalid
+    # Only a string is looked up: a list or object would raise TypeError in the set (Codex R7 07c0c52, F1).
+    return {'error': code} if isinstance(code, str) and code in wire.ADAPTER_ERRORS else invalid
 
 
 class Worker:

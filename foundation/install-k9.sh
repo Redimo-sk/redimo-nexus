@@ -12,9 +12,17 @@
 # installation (VM 119) receives it from the .230 vault into /run/redimo-nexus-k9-cred after every restart.
 # The mode is kept in /etc/redimo-nexus/k9-credential-mode, exactly "ecosystem" or "product" and a newline: a run
 # without a flag (setup-ubuntu.sh on every installation step) keeps the mode the installation has; product only for a
-# new installation (no mode file and no credential drop-in). Any other content of the mode file, or a drop-in
-# without it, stops every run except --remove before any change. After the reload the broker's credential is read
-# back from systemd itself (D-Bus), not from a file: the run fails unless systemd holds the credential of the mode.
+# new installation (no mode file and no credential drop-in). Any other content of the mode file stops every run
+# except --remove before any change. The mode file is written only after systemd-analyze verify accepted the units,
+# so a refused run leaves it byte for byte as it was (or absent). The calls by the state found:
+#   call          mode file valid          no mode file, no drop-in   drop-in without a mode file
+#   (no flag)     keeps the recorded mode  product                    stops, nothing changed
+#   --ecosystem   ecosystem                ecosystem                  ecosystem only if the drop-in is byte for byte
+#   --product     product                  product                    the release drop-in of that mode, else stops
+#   --units       units only, mode kept    units only, no mode file   stops, nothing changed
+#   --remove      removes the units; the mode file and its content are not read
+# A stop names the explicit --ecosystem or --product run. After the reload the broker's credential is read back
+# from systemd itself (D-Bus), not from a file: the run fails unless systemd holds the credential of the mode.
 #
 # Units: this script is the one step that installs the K9 units and the one that removes them (--remove). Release
 # file names carry no "@", so the worker template is released as redimo-nexus-k9-worker.service and .socket and
@@ -61,15 +69,24 @@ if [[ $mode != remove && -e $marker ]]; then
         exit 1
     fi
 fi
+# A drop-in without a mode file (Codex R7 07c0c52, F3), the same for every call except --remove: only an explicit
+# --ecosystem or --product whose release drop-in is byte for byte the installed one records the missing mode; a run
+# without a flag, --units or the other mode stops before any change.
+if [[ $mode != remove && -z $recorded && ( -e $dropin/credential.conf || -L $dropin/credential.conf ) ]]; then
+    case $mode in
+        ecosystem|product)
+            if [[ -L $dropin || -L $dropin/credential.conf || ! -f redimo-nexus-k9-credential-$mode.conf ]] \
+               || ! cmp -s -- "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf"; then
+                echo "K9: the credential drop-in exists without $marker and is not the $mode drop-in of this release; nothing was changed." >&2
+                exit 1
+            fi ;;
+        *)
+            echo "K9: the credential drop-in exists without $marker; nothing was changed (run install-k9.sh <socket> --ecosystem or --product, the mode whose drop-in is installed)." >&2
+            exit 1 ;;
+    esac
+fi
 if [[ -z $mode ]]; then
-    if [[ -n $recorded ]]; then
-        mode=$recorded
-    elif [[ -e $dropin/credential.conf || -L $dropin/credential.conf ]]; then
-        echo "K9: the credential drop-in exists without $marker; nothing was changed (run with --ecosystem or --product)." >&2
-        exit 1
-    else
-        mode=product
-    fi
+    mode=${recorded:-product}
 fi
 
 # Release file -> installed unit, fixed.
@@ -149,14 +166,6 @@ for name in "${names[@]}"; do
     [[ $(id -Gn -- "$name") = "$name" ]] || { echo "K9: the account $name is in another group than $name." >&2; exit 1; }
 done
 
-if [[ $mode != units ]]; then
-    install -d -o root -g root -m 0755 "$config" "$adapters"
-    rm -f -- "$marker.new"
-    echo "$mode" > "$marker.new"
-    chmod 0644 "$marker.new"
-    mv -f -T -- "$marker.new" "$marker"
-fi
-
 # Install the units and (not with --units) the drop-in; keep the previous copies until systemd-analyze verify
 # accepted the new ones.
 previous=$(mktemp -d /run/redimo-nexus-k9-install.XXXXXX)
@@ -195,6 +204,14 @@ if ! systemd-analyze verify --man=no -- "${verify[@]}"; then
     done
     echo 'K9: systemd-analyze verify refused the units; the previous units are back, nothing was reloaded.' >&2
     exit 1
+fi
+# The mode file only after the verification (Codex R7 07c0c52, F4): a refused run leaves it as it was, or absent.
+if [[ $mode != units ]]; then
+    install -d -o root -g root -m 0755 "$config" "$adapters"
+    rm -f -- "$marker.new"
+    echo "$mode" > "$marker.new"
+    chmod 0644 "$marker.new"
+    mv -f -T -- "$marker.new" "$marker"
 fi
 if [[ $mode = units ]]; then
     systemctl daemon-reload

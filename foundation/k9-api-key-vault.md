@@ -71,9 +71,20 @@ of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, 
 with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
 `k9_consent` row per accepted request in the transaction of the request record: `request_id, account_id, action,
 generation, provider, access_method, actor, consent_version, consent_lang, consent_sha256, consented_at` (UTC).
-`consent_sha256` comes with unit 0074 and is nullable there (expand: a broker of the previous release, which never
-stored a key, writes no value); this broker always writes it. Never a key or any part of it; a repeated `request_id`
-adds nothing; a refused request (conflict, busy, sealed vault, consent_stale) leaves no row. The broker may insert and
+`consent_sha256` comes with unit 0074 (`k9-consent-text-sha.sql`, register `schema-migrations.json`, data_class row
+with unit_id `0074`): an expand unit, the column is nullable; the migrator runs it once (not rerunnable) and a later
+start of the migrator does not run it again or change anything; consent rows written before it keep NULL (a broker
+of the previous release, which never stored a key, writes no value); on a return to the previous application the
+column stays (No-Delete) and that broker leaves it NULL. This broker always writes it. The test on a real MariaDB
+is run by the owner in the workshop. Never a key or any part of it; a repeated `request_id`
+adds nothing; a refused request (conflict, busy, sealed vault, consent_stale) leaves no row.
+A `request_id` belongs to one actor, account, action and generation (Codex R7 07c0c52, F5): the comparison of a
+repeated request covers every field but the key, among them `actor`, `account_id`, `expected_generation` and the
+consent triple. The same actor repeating the same request gets the recorded answer and no second row; the same
+`request_id` from another actor, or for another account, action or generation, is 409 `conflict` before any row is
+written and before the vault is called. The actor comes only from the server session (`guard_owner` of nexus.py),
+never from the body. Showing the text `consent_text` served and a new click after a 409 (`consent_stale`, or
+`conflict` with a new `request_id`) belong to the wizard (owner: Konzola). The broker may insert and
 read the table, never change or delete it. Retention (data_class profile `audit_chain` until then) and the sentence
 are confirmed by the lawyer before the public release.
 
@@ -115,13 +126,20 @@ finding 1). Never print the key, the request or a provider error body (providers
   `--expect-cluster-id ID`, exactly the cluster_id kept outside the vault and MariaDB being restored (the credential
   in the .230 vault for VM 119, the owner's record for a product installation); `--first` only for the first
   provision of an installation and only while no broker token exists; exactly one of the two is required. Then it
-  writes the policies and roles, creates a new broker token, revokes every earlier broker token and no other token,
-  and checks that the new token is the only broker token left. A token counts as a broker token when it carries the
-  K9 mark (`meta` `k9` = `k9-broker`) or holds the policy `k9-broker` among its token or identity policies, so a
-  broker-policy token without the mark (made by hand or by an earlier step) does not survive a provision either
-  (Codex R7 24e4ac10, finding 2). Every listed token is looked up: a token that ended between the listing and its
-  lookup (a used reader token) is gone; any other failed lookup stops the provision before any change (run
-  `auth/token/tidy`, then repeat). Stderr gets the evidence line `k9-admin: provision cluster_id=ID revoked=N
+  writes the policies and roles, creates a new broker token, revokes every earlier broker token it inventoried and no
+  other token, and checks that the new token is the only broker token left. The inventory is bounded (Codex R7
+  07c0c52, F2): it is the accessor list of the token store (`LIST auth/token/accessors`) and nothing else, and a
+  listed token counts as a broker token when it carries the K9 mark (`meta` `k9` = `k9-broker`) or holds the policy
+  named `k9-broker` among its token or identity policies, so a broker-policy token without the mark (made by hand or
+  by an earlier step) does not survive a provision either (Codex R7 24e4ac10, finding 2). Equivalent rights under
+  another policy name, through another auth method (an entity of another mount, a role or login that is not a token
+  of the token store) or through a token that holds a policy granting the same paths are not inventoried and not
+  revoked; the vault owner must not create such grants. Every listed token is looked up: only a token the second
+  listing no longer holds counts as gone (a used reader token between the listing and its lookup); a failed lookup
+  of a token still listed (403, 5xx, a timeout, an answer of another shape) or a failed listing stops the provision
+  with `ProvisionStopped`, before any change at the first inventory and without a credential at the check after the
+  revocation (run `auth/token/tidy`, remove the fault, then repeat); a partial inventory never ends as
+  `broker_tokens=1`. Stderr gets the evidence line `k9-admin: provision cluster_id=ID revoked=N
   broker_tokens=1`; a provision that stops exits 1 with `K9 provision stopped: <reason>; no credential was issued.`
   (Codex, posudok 24.6 v2). The credential always carries the cluster_id: the broker refuses one without it (exit 78)
   and never takes the identity of the vault that answers.
@@ -166,9 +184,21 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   setup-ubuntu.sh runs it on every installation step, it keeps the mode in `/etc/redimo-nexus/k9-credential-mode`,
   so a later setup run never switches VM 119 back. The mode file holds exactly `ecosystem` or `product` and a
   newline; any other content (empty, another word or case, a space, a carriage return, a second line, a directory)
-  and a credential drop-in without a mode file stop every run except `--remove` before any change, with one line
-  that names the file and no service tool called (Codex R7 24e4ac10, finding 3). Product is the default only for a
-  new installation (no mode file and no drop-in). After `daemon-reload` the script reads back over D-Bus which
+  stops every run except `--remove` before any change, with one line that names the file and no service tool called
+  (Codex R7 24e4ac10, finding 3). Product is the default only for a new installation (no mode file and no drop-in).
+  A credential drop-in without a mode file (Codex R7 07c0c52, F3), by call:
+
+  | call | valid mode file | no mode file, no drop-in | drop-in without a mode file |
+  |---|---|---|---|
+  | no flag | keeps the recorded mode | product | stops before any change, names the explicit run |
+  | `--ecosystem` | ecosystem | ecosystem | ecosystem only when the drop-in is byte for byte the release's ecosystem drop-in, else stops before any change |
+  | `--product` | product | product | product only when the drop-in is byte for byte the release's product drop-in, else stops before any change |
+  | `--units` | units only, mode kept | units only, no mode file | stops before any change, names the explicit run |
+  | `--remove` | removes the units; the mode file is not read | same | same |
+
+  The mode file is written only after `systemd-analyze verify` accepted the units (F4): a refused verification puts
+  the previous units and drop-in back and leaves the mode file byte for byte as it was, or absent, so the next run
+  without a flag picks the same mode. After `daemon-reload` the script reads back over D-Bus which
   credential systemd itself holds for the broker (`busctl get-property org.freedesktop.systemd1 <unit>
   org.freedesktop.systemd1.Service LoadCredential LoadCredentialEncrypted`; `systemctl show` prints them as
   unprintable) and fails, before anything is enabled, unless it is exactly the credential of the mode; on success it
@@ -223,7 +253,11 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   `k9-broker: reconcile skipped account=<UUID> code=<code>` for each account the vault refused (never a value). A
   skipped account gets no work (`vault_unavailable`) until a later reconcile covers it; the broker tries again every
   30 s and counts the reconcile as done only with `skipped=0`. Neither `held=0` nor a running broker proves that
-  every account was checked; the restore procedure reads `skipped=0` (Codex, posudok 24.6 v2).
+  every account was checked; the restore procedure reads `skipped=0` (Codex, posudok 24.6 v2). The database row of a
+  skipped account keeps its recorded state, but the owner never sees it as ready meanwhile (Codex R7 07c0c52, F6):
+  `list` and `status` show `vault_unavailable` for it until a reconcile covers it (`verified_at` stays the time of
+  the last verification, it is not a new one). The retry needs no other event: once the fault is gone the next 30 s
+  retry reconciles the account, it gets work again and is shown as recorded.
 * A rotation whose database step fails after the vault write leaves the account `failed`/`vault_unavailable`; the
   owner enters the key again.
 * Restore of MariaDB and OpenBao together from an older copy (Infra, restore procedure). Both stores agree with each

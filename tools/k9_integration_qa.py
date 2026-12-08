@@ -38,6 +38,8 @@ VAULT_RUN = Path('/run/redimo-nexus-vault')
 VAULT_DATA = Path('/var/lib/redimo-nexus-vault')
 ADAPTERS = Path('/etc/redimo-nexus/k9-adapters')
 PROVIDER_PORT, CONSOLE_PORT = 18931, 18932
+# A second console fixture with another owner principal (Codex R7 07c0c52, F5: two actors).
+CONSOLE_PORT_B = 18933
 # The two vault methods the test runs, as 0063 (3f0747f0) and ec750f00 add them. A catalogue that already has them
 # (window C) keeps its own entries; prepare_tree leaves every other vault method out of the test copy.
 OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vault_api', 'ANTHROPIC_API_KEY')}
@@ -48,6 +50,9 @@ OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vau
 CONSENT_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-3', 'consent_lang': 'sk', 'consent_sha256': CONSENT_SHA}
 OWNER_ACTOR = 'unix:4242:k9-qa-owner'
+OWNER_ACTOR_B = 'unix:4243:k9-qa-owner-b'
+# The pinned SHA-256 of the k9-pripojit-2 sentence (an earlier wording): a consent with it is consent_stale.
+CONSENT_SHA_2 = 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06'
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
 
@@ -325,7 +330,7 @@ class OpenBao:
         wait_for(lambda: self.vault.call('GET', 'sys/leader')['is_self'], 'Raft leadership')
 
 
-def console_fixture(port, tree):
+def console_fixture(port, tree, actor=OWNER_ACTOR):
     """Stand-in for POST /api-key-account of nexus.py under UID nexus-console: the hook in
     tools/pending-migrations/k9-hooks makes nexus.py do exactly this call with the parsed JSON body."""
     sys.path.insert(0, tree)
@@ -342,7 +347,7 @@ def console_fixture(port, tree):
                     body = json.loads(self.rfile.read(size))
                 except ValueError:
                     body = None
-            status, answer = k9_console.handle(body, actor=OWNER_ACTOR)
+            status, answer = k9_console.handle(body, actor=actor)
             data = json.dumps(answer, ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -540,10 +545,14 @@ class Scenario:
         self.services['console'] = Service('console', [PYTHON, '-IB', QA.qa, '--console',
                                                        CONSOLE_PORT, QA.tree], 'nexus-console').start()
         wait_for(lambda: socket.create_connection(('127.0.0.1', CONSOLE_PORT), 1).close() is None, 'console fixture')
+        self.services['console-b'] = Service('console-b', [PYTHON, '-IB', QA.qa, '--console', CONSOLE_PORT_B, QA.tree,
+                                                           OWNER_ACTOR_B], 'nexus-console').start()
+        wait_for(lambda: socket.create_connection(('127.0.0.1', CONSOLE_PORT_B), 1).close() is None,
+                 'second console fixture')
         self.broker(self.credential)
 
-    def api(self, body=None, raw=None):
-        connection = http.client.HTTPConnection('127.0.0.1', CONSOLE_PORT, timeout=120)
+    def api(self, body=None, raw=None, port=CONSOLE_PORT):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=120)
         try:
             connection.request('POST', '/api-key-account', headers={'Content-Type': 'application/json'},
                                body=raw if raw is not None else json.dumps(body).encode())
@@ -556,21 +565,21 @@ class Scenario:
         assert not any(mark in text for mark in ('bao:', '/run/', '/var/', '/etc/', 'nexus/data')), text[:200]
         return response.status, json.loads(payload)
 
-    def expect(self, body, status, error=None):
-        got, answer = self.api(body)
+    def expect(self, body, status, error=None, port=CONSOLE_PORT):
+        got, answer = self.api(body, port=port)
         assert got == status, (body.get('action') if isinstance(body, dict) else body, got, answer)
         if error is not None:
             assert answer == {'error': error}, answer
         return answer
 
-    def consented(self, rid, account, action, generation, provider, show=False):
+    def consented(self, rid, account, action, generation, provider, show=False, actor=OWNER_ACTOR):
         """The consent record of one accepted request: the row with the session's owner principal, the sentence
         version, language and SHA-256 of the text consent_text served and a fresh UTC time; the primary key keeps it
         to one row per request_id. show prints the whole row (synthetic UUIDs and principal, no key) as evidence."""
         row = self.sql("SELECT account_id, action, generation, provider, access_method, actor, consent_version, "
                        "consent_lang, consent_sha256, TIMESTAMPDIFF(SECOND, consented_at, UTC_TIMESTAMP(3)) "
                        "BETWEEN 0 AND 900 FROM k9_consent WHERE request_id='%s'" % rid).split('\t')
-        assert row == [account, action, str(generation), provider, OVERLAY[provider][0], OWNER_ACTOR,
+        assert row == [account, action, str(generation), provider, OVERLAY[provider][0], actor,
                        CONSENT['consent_version'], CONSENT['consent_lang'], CONSENT_SHA, '1'], row
         if show:
             names = ('request_id', 'account_id', 'action', 'generation', 'provider', 'access_method', 'actor',
@@ -1620,6 +1629,80 @@ class Scenario:
               'answered %.2f s after the removal: %s), further status, verify, rotate, remove and work are refused'
               % (outcome['end'] - removed, outcome['answer']['error']), flush=True)
 
+    def consent_actors(self):
+        """Codex R7 07c0c52, F5: a consent never passes between people, accounts or actions. Two owner principals
+        (two console fixtures, the actor from the session as nexus.py sets it) on two accounts and on one account,
+        with store and rotate: each accepted request writes exactly one k9_consent row with its actor, action,
+        generation and the current sentence; a repeat by the same actor is answered from the record without a row;
+        the same request_id from the other actor, for another account, action or generation is 409 conflict without
+        a row and without a vault write; a k9-pripojit-2 triple is 409 consent_stale without a row, and the next
+        request with the current triple and a new request_id is accepted. Synthetic keys and principals only."""
+        port = {OWNER_ACTOR: CONSOLE_PORT, OWNER_ACTOR_B: CONSOLE_PORT_B}
+        rids = []
+
+        def count():
+            return int(self.sql('SELECT COUNT(*) FROM k9_consent'))
+
+        def accepted(body, actor, account, action, generation):
+            answer = self.expect(dict(body), 200, port=port[actor])
+            account = account or answer['account_id']
+            assert answer['generation'] == generation, answer
+            self.consented(body['request_id'], account, action, generation, 'groq', actor=actor)
+            rows = count()
+            assert self.api(dict(body), port=port[actor]) == (200, answer)
+            assert count() == rows, 'a repeat by the same actor added a consent row'
+            rids.append(body['request_id'])
+            return answer
+
+        def refused(body, actor, code, account_versions):
+            rows, versions = count(), {a: self.versions('groq', a) for a in account_versions}
+            self.expect(dict(body), 409, code, port=port[actor])
+            assert count() == rows and self.sql("SELECT COUNT(*) FROM k9_consent WHERE request_id='%s'"
+                                                % body['request_id']) == ('1' if body['request_id'] in rids else '0')
+            assert {a: self.versions('groq', a) for a in account_versions} == versions, 'a refused request wrote'
+
+        def store(key, label):
+            return {'action': 'store', 'provider': 'groq', 'access_method': OVERLAY['groq'][0], 'label': label,
+                    'credential': QA.canaries[key], **CONSENT, 'request_id': str(uuid.uuid4())}
+
+        def rotate(account, key, generation, rid=None, consent=CONSENT):
+            return {'action': 'rotate', 'account_id': account, 'credential': QA.canaries[key], **consent,
+                    'expected_generation': generation, 'request_id': rid or str(uuid.uuid4())}
+        start = count()
+        # Two actors, two accounts.
+        store_x, store_y = store('x1', 'Súhlas X'), store('y1', 'Súhlas Y')
+        account_x = accepted(store_x, OWNER_ACTOR, None, 'store', 1)['account_id']
+        account_y = accepted(store_y, OWNER_ACTOR_B, None, 'store', 1)['account_id']
+        both = (account_x, account_y)
+        # The same request_id from the other actor, or for another action: refused, no row, nothing written.
+        refused(store_x, OWNER_ACTOR_B, 'conflict', both)
+        refused(store_y, OWNER_ACTOR, 'conflict', both)
+        refused(rotate(account_x, 'x2', 1, rid=store_x['request_id']), OWNER_ACTOR, 'conflict', both)
+        # Rotations: both actors on one account, each with its own generation; then the other account.
+        rotate_x = rotate(account_x, 'x2', 1)
+        accepted(rotate_x, OWNER_ACTOR, account_x, 'rotate', 2)
+        refused(rotate_x, OWNER_ACTOR_B, 'conflict', both)
+        refused(dict(rotate_x, account_id=account_y), OWNER_ACTOR, 'conflict', both)
+        refused(dict(rotate_x, expected_generation=2), OWNER_ACTOR, 'conflict', both)
+        refused(dict(store('x2', 'Súhlas X'), request_id=rotate_x['request_id']), OWNER_ACTOR, 'conflict', both)
+        accepted(rotate(account_x, 'y2', 2), OWNER_ACTOR_B, account_x, 'rotate', 3)
+        accepted(rotate(account_y, 'y3', 1), OWNER_ACTOR_B, account_y, 'rotate', 2)
+        # A consent with an earlier wording: 409 consent_stale, no row; a new request with the current triple passes.
+        stale = rotate(account_y, 'y4', 2, consent={'api_consent': True, 'consent_version': 'k9-pripojit-2',
+                                                     'consent_lang': 'sk', 'consent_sha256': CONSENT_SHA_2})
+        refused(stale, OWNER_ACTOR, 'consent_stale', both)
+        accepted(rotate(account_y, 'y4', 2), OWNER_ACTOR, account_y, 'rotate', 3)
+        assert count() == start + len(rids) == start + 6, (count(), start, len(rids))
+        assert self.sql("SELECT COUNT(DISTINCT request_id) FROM k9_consent WHERE request_id IN ('%s')"
+                        % "','".join(rids)) == str(len(rids))
+        print('PASS consent per actor (Codex R7 07c0c52, F5): two owner principals on two accounts and on one '
+              'account, store and rotate; %d accepted requests wrote one k9_consent row each with their actor, '
+              'action, generation and the current sentence; repeats by the same actor added no row; the same '
+              'request_id from the other actor, for another account, action or generation was 409 conflict without a '
+              'row or a vault write; a k9-pripojit-2 triple was 409 consent_stale without a row and the next request '
+              'with the current triple passed' % len(rids), flush=True)
+        return [(account_x, 'groq'), (account_y, 'groq')]
+
     def final(self, accounts):
         for account, provider in accounts:
             view = self.status(account)
@@ -1637,7 +1720,7 @@ class Scenario:
         assert consents == self.sql('SELECT COUNT(*) FROM k9_consent') and int(consents) > 0, consents
         assert self.sql("SELECT COUNT(*) FROM k9_consent c LEFT JOIN k9_request r ON r.request_id=c.request_id "
                         "WHERE r.action IS NULL OR BINARY r.action<>BINARY c.action OR r.account_id<>c.account_id "
-                        "OR c.actor<>'%s'" % OWNER_ACTOR) == '0'
+                        "OR c.actor NOT IN ('%s','%s')" % (OWNER_ACTOR, OWNER_ACTOR_B)) == '0'
         self.no_leases()
         print('PASS cleanup: every account removed through the route, no K9 leaf left in OpenBao, no active binding, '
               'no unfinished request, one consent record per accepted store and rotate, no lease or request file',
@@ -1698,7 +1781,8 @@ class Scenario:
         self.recovery_rights()
         self.sweep_check()
         self.removal(account_b, connection, generation)
-        self.final([(account_a, 'claude'), (account_c, 'groq'), (account_d, 'groq')])
+        consent_accounts = self.consent_actors()
+        self.final([(account_a, 'claude'), (account_c, 'groq'), (account_d, 'groq')] + consent_accounts)
         self.leaks()
 
     def shutdown(self):
@@ -1784,7 +1868,8 @@ def integration(argv):
     shutil.copyfile(__file__, QA.qa)
     QA.qa.chmod(0o644)
     QA.canaries = {name: 'sk-k9qa-%s-%s' % (name, secrets.token_hex(20))
-                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1', 'bad', 'tmp')}
+                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1', 'bad', 'tmp',
+                                'x1', 'x2', 'y1', 'y2', 'y3', 'y4')}
     prepare_tree()
     sampler = Sampler(QA.canaries.values())
     sampler.start()
@@ -1837,7 +1922,7 @@ def main(argv):
         cut = argv.index('--')
         activate(json.loads(argv[1]), argv[cut + 1:])
     elif argv[:1] == ['--console']:
-        console_fixture(int(argv[1]), argv[2])
+        console_fixture(int(argv[1]), argv[2], *argv[3:4])
     elif argv[:1] == ['--impostor']:
         impostor(argv[1], argv[2])
     else:

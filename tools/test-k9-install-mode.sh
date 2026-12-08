@@ -186,6 +186,49 @@ cp -p -- "$work/marker.keep" "$marker"
 run;              expect ecosystem 'the repaired mode file'
 installed 'the damaged mode file runs'
 
+# A drop-in without a mode file, every call (Codex R7 07c0c52, F3): no flag, --units and the other mode stop before
+# any change and reach no service tool; a changed drop-in stops even the explicit run of its mode; only the explicit
+# run of the mode whose release drop-in is installed byte for byte records the mode again.
+for have in ecosystem product; do
+    other=product; [[ $have = product ]] && other=ecosystem
+    run --$have;      expect $have "--$have before the mode file goes"
+    rm -f -- "$marker"
+    before=$(state)
+    : > "$K9_TEST_CALLS"
+    for flags in '' --units --$other; do
+        refused 1 $flags
+        [[ $(state) = "$before" ]] || fail "a $have drop-in without a mode file changed the installation: '$flags'"
+    done
+    cp -p -- "$dropin" "$work/dropin.keep"
+    echo '# changed' >> "$dropin"
+    before=$(state)
+    refused 1 --$have
+    [[ $(state) = "$before" ]] || fail "a changed $have drop-in without a mode file changed the installation"
+    [[ ! -s $K9_TEST_CALLS ]] || fail "a $have drop-in without a mode file reached a service tool"
+    cp -p -- "$work/dropin.keep" "$dropin"
+    run --$have;      expect $have "the explicit --$have over its drop-in without a mode file"
+    run;              expect $have "a setup run after the mode file was recorded again ($have)"
+done
+run --ecosystem;  expect ecosystem 'back to ecosystem after the drop-in checks'
+
+# A refused verification leaves the mode file as it was (Codex R7 07c0c52, F4): byte for byte, or still absent; the
+# drop-in is back and the next run without a flag picks the same mode.
+cp -p -- "$marker" "$work/marker.before"
+cp -p -- "$dropin" "$work/dropin.before"
+echo 1 > "$K9_TEST_VERIFY_RC"
+refused 1 --product
+echo 0 > "$K9_TEST_VERIFY_RC"
+cmp -s "$work/marker.before" "$marker" || fail 'a refused verification changed the mode file'
+cmp -s "$work/dropin.before" "$dropin" || fail 'a refused verification left the new drop-in'
+run;              expect ecosystem 'a setup run after a refused verification'
+rm -f -- "$marker" "$dropin"
+echo 1 > "$K9_TEST_VERIFY_RC"
+refused 1 --ecosystem
+echo 0 > "$K9_TEST_VERIFY_RC"
+[[ ! -e $marker && ! -e $dropin ]] || fail 'a refused first verification left a mode file or a drop-in'
+run --ecosystem;  expect ecosystem 'the explicit --ecosystem after a refused first verification'
+installed 'the refused verifications'
+
 # Accounts: home /nonexistent, shell /usr/sbin/nologin, the own group and no other; nexus-k9-workers comes only from
 # SupplementaryGroups= of the units. A static membership an earlier release added goes, a repeated run changes no
 # account file, and an account with a login shell or another group stops the run before any change.
@@ -309,4 +352,4 @@ grep -q '^systemctl enable --now redimo-nexus-k9-lease-files.socket' "$K9_TEST_C
 : > "$K9_TEST_CALLS"
 run --units;      expect ecosystem '--units on a complete installation'
 ! grep -qE '^(mariadb|systemctl (enable|start|restart))' "$K9_TEST_CALLS" || fail '--units on a complete installation enabled, started or called mariadb'
-echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; a damaged or incomplete mode file (10 forms, a directory) or a drop-in without a mode file stops every run except --remove before any change and reaches no service tool; after the reload the broker credential is read back from systemd over D-Bus before anything is enabled, and a manager without the credential of the mode fails the run; a running broker stops when its drop-in changed and its credential is not there, and with the credential it is reset and restarted; the accounts have the home /nonexistent, the shell nologin and only their own group, a static nexus-k9-workers membership goes, a repeated run changes no account file, and an account with a login shell or another group stops the run before any change; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode; --units (the upgrade step before nexus_upgrade.py apply) installs and verifies the units, reloads after the verification, writes no mode file, drop-in or adapter, calls no mariadb and enables nothing, brings the previous units back when the verification refuses, keeps the mode and the drop-in of a complete installation, and a later run completes the installation'
+echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; a damaged or incomplete mode file (10 forms, a directory) or a drop-in without a mode file stops every run except --remove before any change and reaches no service tool; after the reload the broker credential is read back from systemd over D-Bus before anything is enabled, and a manager without the credential of the mode fails the run; a running broker stops when its drop-in changed and its credential is not there, and with the credential it is reset and restarted; the accounts have the home /nonexistent, the shell nologin and only their own group, a static nexus-k9-workers membership goes, a repeated run changes no account file, and an account with a login shell or another group stops the run before any change; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode; --units (the upgrade step before nexus_upgrade.py apply) installs and verifies the units, reloads after the verification, writes no mode file, drop-in or adapter, calls no mariadb and enables nothing, brings the previous units back when the verification refuses, keeps the mode and the drop-in of a complete installation, and a later run completes the installation; a drop-in without a mode file stops a run without a flag, --units and the other mode, and only the explicit run of the mode whose release drop-in is installed byte for byte records the mode; a refused verification leaves the mode file byte for byte as it was (or absent) and the next run picks the same mode'
