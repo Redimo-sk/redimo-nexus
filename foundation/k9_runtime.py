@@ -169,7 +169,10 @@ class Worker:
             self.check_workdir()
         except (wire.Refused, OSError):
             return {'error': 'provider_failed'}
-        fd, request = tempfile.mkstemp(dir=self.workdir, prefix='request-')
+        # The worker owns the entire Kimi job. A stopped child cannot leave a profile behind.
+        job = (tempfile.TemporaryDirectory(dir=self.workdir, prefix='kimi-job-')
+               if method == 'kimi_vault_api' else None)
+        fd, request = tempfile.mkstemp(dir=job.name if job else self.workdir, prefix='request-')
         process = reader = None
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as handle:
@@ -219,6 +222,8 @@ class Worker:
                 os.unlink(request)
             except FileNotFoundError:
                 pass
+            if job:
+                job.cleanup()
 
     @staticmethod
     def collect(stream, chunks):

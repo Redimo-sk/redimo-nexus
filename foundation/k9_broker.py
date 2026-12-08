@@ -56,13 +56,13 @@ FIELDS = {
     'list': ({'action'}, {'provider'}),
     'status': ({'action', 'account_id'}, set()),
     'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
-              {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model'}),
+              {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'selected_connection_id'}),
     'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id', 'actor'},
-               {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model'}),
+               {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model', 'selected_connection_id'}),
     'verify': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'model'}),
     'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
     'result': ({'action', 'request_id'}, set()),
-    'work': ({'action', 'connection_id', 'generation', 'model', 'prompt'}, set()),
+    'work': ({'action', 'connection_id', 'generation', 'model', 'prompt'}, {'expected_method'}),
 }
 ACCOUNT = """SELECT k.*, b.connection_id FROM k9_account k
     LEFT JOIN k9_connection b ON b.account_id=k.account_id AND b.state='active' """
@@ -277,6 +277,25 @@ class Broker:
         row = cur.fetchone()
         return bool(row and row['is_current'] == 1)
 
+    @staticmethod
+    def kimi_binding(cur, account, generation, connection):
+        # The owner console checked its own roster. Make the binding and verify the
+        # current seat inside this transaction. A duplicate connection rolls back.
+        wire.identifier(connection)
+        cur.execute("""INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at)
+                       VALUES (%s,%s,%s,'active',UTC_TIMESTAMP(3))""", (connection, account, generation))
+        Broker.kimi_current(cur, account, generation, connection)
+        return connection
+
+    @staticmethod
+    def kimi_current(cur, account, generation, connection):
+        cur.execute('SELECT * FROM k9_work_scope WHERE connection_id=%s', (connection,))
+        scope = cur.fetchone()
+        wire.require(scope and scope['account_id'] == account and scope['account_generation'] == generation
+                     and scope['binding_state'] == 'active' and scope['is_current'] == scope['is_active'] == 1
+                     and scope['access_mode'] == 'api' and scope['access_method'] == 'kimi_vault_api'
+                     and scope['provider_key'] == 'kimi', 'conflict')
+
     def connect(self, cur, provider, method, account, generation):
         """A new readiness connection of the provider's personal slot, bound to this account (decision 2)."""
         if (provider, method) == ('grok', 'xai_vault_api'):
@@ -386,6 +405,12 @@ class Broker:
         provider, method = data['provider'], data['access_method']
         wire.require(isinstance(provider, str) and isinstance(method, str))
         wire.method_for(provider, method, self.methods)
+        if method == 'kimi_vault_api':
+            wire.identifier(data.get('selected_connection_id'))
+            wire.require(isinstance(data.get('model'), str) and
+                         re.fullmatch(r'(?:kimi-|moonshot-|k[23])[a-zA-Z0-9._-]{0,90}', data['model']))
+        else:
+            wire.require('selected_connection_id' not in data)
         wire.require(wire.principal(provider) in self.worker_uids, 'unsupported_method')
         consent = consent_of(data, key)
         wire.require(label_ok(data['label'], key), 'label_invalid')
@@ -406,6 +431,8 @@ class Broker:
                                state,generation,kv_version,created_at,state_changed_at) VALUES
                                (%s,%s,%s,%s,%s,%s,%s,'storing',1,0,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))""",
                             (account, provider, method, wire.principal(provider), ref, data['label'], model))
+                if method == 'kimi_vault_api':
+                    self.kimi_binding(cur, account, 1, data['selected_connection_id'])
                 self.consent(cur, rid, account, 'store', 1, provider, method, consent)
         else:
             account = prior['account_id']
@@ -417,7 +444,11 @@ class Broker:
             version = self.put(row['secret_ref'], key, 0, prior is not None)
             del key
             with self.db.transaction() as cur:
-                connection = self.connect(cur, provider, method, account, 1)
+                if method == 'kimi_vault_api':
+                    connection = data['selected_connection_id']
+                    self.kimi_current(cur, account, 1, connection)
+                else:
+                    connection = self.connect(cur, provider, method, account, 1)
                 cur.execute("""UPDATE k9_account SET state='key_saved',kv_version=%s,key_saved_at=UTC_TIMESTAMP(3),
                                state_changed_at=UTC_TIMESTAMP(3),
                                access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
@@ -449,6 +480,20 @@ class Broker:
                 row = self.account(cur, account, lock=True)
                 wire.require(row['generation'] == expected, 'conflict')
                 wire.require(row['state'] != 'verifying', 'busy')
+                kimi = row['access_method'] == 'kimi_vault_api'
+                if kimi:
+                    selected = wire.identifier(data.get('selected_connection_id'))
+                    wire.require(re.fullmatch(r'(?:kimi-|moonshot-|k[23])[a-zA-Z0-9._-]{0,90}',
+                                              model or row['model'] or '') is not None)
+                    if prior is None:
+                        # Reserve the new identity first. No credential has been changed yet.
+                        cur.execute("UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3) "
+                                    "WHERE account_id=%s AND state='active'", (account,))
+                        self.kimi_binding(cur, account, expected + 1, selected)
+                    else:
+                        self.kimi_current(cur, account, expected + 1, selected)
+                else:
+                    wire.require('selected_connection_id' not in data)
                 if prior is None:
                     self.begin(cur, rid, 'rotate', fp, account)
                     self.consent(cur, rid, account, 'rotate', expected + 1, row['provider'], row['access_method'],
@@ -459,11 +504,15 @@ class Broker:
                 with self.db.transaction() as cur:
                     row = self.account(cur, account, lock=True)
                     wire.require(row['generation'] == expected, 'conflict')
-                    rebind = self.is_current(cur, row['connection_id'])
-                    cur.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
-                                   WHERE account_id=%s AND state='active'""", (account,))
-                    connection = self.connect(cur, row['provider'], row['access_method'], account,
-                                              expected + 1) if rebind else None
+                    if kimi:
+                        connection = selected
+                        self.kimi_current(cur, account, expected + 1, connection)
+                    else:
+                        rebind = self.is_current(cur, row['connection_id'])
+                        cur.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
+                                       WHERE account_id=%s AND state='active'""", (account,))
+                        connection = self.connect(cur, row['provider'], row['access_method'], account,
+                                                  expected + 1) if rebind else None
                     cur.execute("""UPDATE k9_account SET generation=%s,kv_version=%s,state='key_saved',reason=NULL,
                                    verified_at=NULL,model=COALESCE(%s,model),key_saved_at=UTC_TIMESTAMP(3),
                                    state_changed_at=UTC_TIMESTAMP(3),access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
@@ -520,6 +569,9 @@ class Broker:
                         cur.execute("UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) WHERE account_id=%s",
                                     (account,))
                         row = dict(row, connection_id=cid)
+                elif row['access_method'] == 'kimi_vault_api':
+                    self.kimi_current(cur, account, expected, row['connection_id'])
+                    wire.require(row['model'] and (not model or row['model'] == model), 'conflict')
                 self.begin(cur, rid, 'verify', fp, account, 'running')
                 cur.execute("""UPDATE k9_account SET state='verifying',reason=NULL,state_changed_at=UTC_TIMESTAMP(3)
                                WHERE account_id=%s""", (account,))
@@ -541,6 +593,8 @@ class Broker:
             redeemed = self.drop_ticket(ticket)
         code = answer.get('error')
         # Success counts only when the account's worker UID redeemed this very ticket.
+        if row['access_method'] == 'kimi_vault_api' and code is None and str(answer.get('text')).strip() != 'OK':
+            code = 'provider_invalid_output'
         if code is None and isinstance(answer.get('text'), str) and redeemed:
             state, reason = 'ready', None
         elif code in ('provider_rejected_key', 'model_unavailable', 'vault_locked', 'vault_unavailable'):
@@ -556,6 +610,11 @@ class Broker:
                 pass
         try:
             with self.fence(account), self.db.transaction() as cur:
+                if row['access_method'] == 'kimi_vault_api' and state == 'ready':
+                    try:
+                        self.kimi_current(cur, account, row['generation'], row['connection_id'])
+                    except wire.Refused:
+                        state, reason = 'failed', 'provider_unreachable'
                 cur.execute("""UPDATE k9_account SET state=%s,reason=%s,state_changed_at=UTC_TIMESTAMP(3),
                                verified_at=IF(%s='ready',UTC_TIMESTAMP(3),verified_at)
                                WHERE account_id=%s AND state='verifying' AND generation=%s""",
@@ -598,7 +657,8 @@ class Broker:
                                    WHERE account_id=%s AND state='active'""", (account,))
                     cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
                                    state_changed_at=UTC_TIMESTAMP(3) WHERE account_id=%s""", (account,))
-                    if current and (row['provider'], row['access_method']) != ('grok', 'xai_vault_api'):
+                    if current and (row['provider'], row['access_method']) != ('grok', 'xai_vault_api') \
+                            and row['access_method'] != 'kimi_vault_api':
                         cur.execute('CALL readiness_personal_transition(%s,%s,%s,NULL)',
                                     (row['provider'], 'api', row['access_method']))
                         self.drain(cur)
@@ -661,6 +721,11 @@ class Broker:
         self.vault.ready()
         with self.db.transaction() as cur:
             row = self.admit(cur, connection, generation)
+        if 'expected_method' in data:
+            wire.require(data['expected_method'] == 'kimi_vault_api'
+                         and row['provider'] == 'kimi' and row['access_method'] == data['expected_method'], 'conflict')
+        if row['access_method'] == 'kimi_vault_api':
+            wire.require(model and model == row['model'], 'conflict')
         ticket = self.ticket(row, 'work', connection, generation)
         try:
             answer = wire.rpc(self.worker_socket(row), {'action': 'work', 'ticket': ticket,
@@ -672,6 +737,11 @@ class Broker:
         finally:
             redeemed = self.drop_ticket(ticket)
         if set(answer) == {'text'} and isinstance(answer['text'], str) and redeemed:
+            if row['access_method'] == 'kimi_vault_api':
+                with self.db.transaction() as cur:
+                    current = self.admit(cur, connection, generation)
+                    wire.require(all(current[k] == row[k] for k in ('account_id', 'generation', 'kv_version', 'model')),
+                                 'conflict')
             return {'text': answer['text']}
         code = answer.get('error')
         return {'error': code if code in wire.ERRORS or code in wire.ADAPTER_ERRORS else 'unavailable'}
@@ -769,8 +839,11 @@ class Broker:
                     if (current['provider'], current['access_method']) == ('grok', 'xai_vault_api'):
                         wire.require(current['connection_id'] == row['connection_id'], 'conflict')
                         self.check_xai_target(cur, account, current['connection_id'])
+                    elif row['access_method'] == 'kimi_vault_api':
+                        self.kimi_current(cur, account, row['generation'], current['connection_id'])
                 else:
-                    self.admit(cur, entry['connection'], entry['generation'])
+                    admitted = self.admit(cur, entry['connection'], entry['generation'])
+                    wire.require(admitted['account_id'] == account, 'conflict')
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
             # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored

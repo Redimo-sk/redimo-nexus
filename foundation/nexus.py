@@ -452,6 +452,16 @@ def main():
                 try:return self.respond(200,json.dumps(manager_bootstrap.threads(store)).encode())
                 except InactiveOwner:return self.respond(403,b"{}")
                 except DatabaseUnavailable:return self.respond(503,b"{}")
+            if self.path == "/kimi-approved-connections":
+                if not access or not store or not self.permitted():return self.respond(403,b"{}")
+                import k9_console
+                try:
+                    with store.cursor() as cur:
+                        require_active_owner(cur)
+                        choices=k9_console.kimi_choices(cur)
+                    return self.respond(200,json.dumps({"connections":choices}).encode())
+                except InactiveOwner:return self.respond(403,b"{}")
+                except DatabaseUnavailable:return self.respond(503,b'{"error":"unavailable"}')
             if self.path == "/agent-readiness":
                 if not access or not onboarding or not self.permitted():
                     return self.respond(403,b"{}")
@@ -592,6 +602,15 @@ def main():
                     body=json.loads(self.rfile.read(size))
                 except (ValueError,RecursionError):
                     body=None
+                if isinstance(body,dict) and 'selected_connection_id' in body:
+                    try:
+                        with store.cursor() as cur:
+                            require_active_owner(cur)
+                            choices=k9_console.kimi_choices(cur)
+                    except (InactiveOwner,DatabaseUnavailable):
+                        return self.respond(403,b'{}')
+                    if not any(a['connection_id']==body['selected_connection_id'] for a in choices):
+                        return self.respond(409,b'{"error":"conflict"}')
                 status,answer=k9_console.handle(body,actor=AUDIT_ACTOR.get())
                 body=None
                 return self.respond(status,json.dumps(answer,ensure_ascii=False).encode())

@@ -224,7 +224,13 @@ function keyForm(host){
   // A proposed label (provider and order); the owner may rewrite it.
   const providerName=names().get(s.provider) || s.provider;
   labelField.value=labelField.dataset.default=(providerName+' '+(mineAccounts.length+1)).slice(0,60);
-  const model=input(fields,'Model (nepovinné)','model','text');model.autocomplete='off';
+  let selected=null;
+  if(s.provider==='kimi'){
+    const wrap=add(fields,'label');add(wrap,'span','Schválené pripojenie Moonshot API');
+    selected=add(wrap,'select');selected.required=true;
+    add(selected,'option','Vyber pripojenie').value='';
+  }
+  const model=input(fields,selected ? 'Model Moonshot API' : 'Model (nepovinné)','model','text');model.autocomplete='off';
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
   const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
@@ -235,11 +241,14 @@ function keyForm(host){
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
   if(s.k9===false){why.textContent='Pripojenie kľúčom API bude dostupné po aktualizácii trezoru Nexusu.';return;}
   why.textContent='Načítavam spôsoby pripojenia…';
-  access(s.provider).then(slot=>{
+  access(s.provider).then(async slot=>{
     if(!live(mine))return;
     if(!slot){why.textContent='Spôsoby pripojenia sa nepodarilo načítať. Zatvor sprievodcu a skús to znova.';return;}
     const methods=(slot.access?.methods || []).filter(method=>method?.flow==='vault_worker_api' && typeof method.id==='string' && method.id);
     if(!methods.length){why.textContent='Pre tohto poskytovateľa Nexus pripojenie kľúčom API zatiaľ neponúka.';return;}
+    if(selected && !methods.some(m=>m.id==='kimi_vault_api' && m.app_installed===true)){
+      why.textContent='Na tomto uzle chýba overený klient Kimi alebo jeho pracovník trezora.';return;
+    }
     if(methods.length===1){
       // The only vault method is taken without asking; it is named so the choice stays visible.
       const only=add(methodsHost,'p');only.className='nx-wizard-method';only.append('Spôsob: ');
@@ -249,6 +258,19 @@ function keyForm(host){
       const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
       const select=add(wrap,'select');select.name='access_method';
       for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+    }
+    if(selected){
+      let agents=[];
+      try{
+        const res=await fetch('/kimi-approved-connections',{headers:{'X-Nexus-Key':typeof token!=='undefined' ? token : ''}});
+        if(res.ok)agents=(await res.json()).connections || [];
+      }catch{}
+      if(!live(mine))return;
+      for(const row of agents.filter(r=>r.connection_id && !mineAccounts.some(a=>a.connection_id===r.connection_id))){
+        const option=add(selected,'option',(row.name || row.agent)+' · '+row.connection_id);
+        option.value=row.connection_id;
+      }
+      if(selected.options.length<2){why.textContent='Pre tento účet zatiaľ nie je schválené pripojenie Moonshot API.';return;}
     }
     why.textContent='';fields.disabled=false;
     // The cursor goes to the key unless the owner has already moved elsewhere in the form.
@@ -264,11 +286,15 @@ function keyForm(host){
     if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
     const chosen=fields.disabled ? '' : form.querySelector('[name=access_method]')?.value;
     if(!chosen){secret='';note.setAttribute('role','alert');note.textContent='Vyber spôsob pripojenia.';return;}
+    if(selected && (!selected.value || !model.value.trim())){
+      secret='';note.setAttribute('role','alert');note.textContent='Vyber schválené pripojenie a zadaj model Moonshot API.';return;
+    }
     const requestId=crypto.randomUUID();
     // The record of the consent names the wording the owner saw (version and language); the server adds owner and time.
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,
       consent_version:consent.dataset.version,consent_lang:consent.lang,request_id:requestId};
     secret='';
+    if(selected)data.selected_connection_id=selected.value;
     if(model.value.trim())data.model=model.value.trim();
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
     const answer=await k9(data);

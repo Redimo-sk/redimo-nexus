@@ -12,6 +12,8 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import TestCase
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'foundation'))
 import kimi_native as app
@@ -67,9 +69,24 @@ def must_fail(fn,*args):
     raise AssertionError('Expected request rejection')
 
 
+def check_membership_key_unavailable():
+    method = 'kimi_membership_key'
+    with patch.object(app, 'Account', side_effect=AssertionError('Disabled method created a Kimi account')) as account, \
+            patch.object(app.subprocess, 'Popen', side_effect=AssertionError('Disabled method started Kimi Code')) as popen:
+        with TestCase().assertRaisesRegex(app.ProviderError, '^kimi_membership_endpoint_unverified$'):
+            app.connect('sk-syntheticfixture', 'kimi-for-coding', method)
+        assert not app.ready(method)
+        assert app.status(method) == {
+            'ready': False, 'login_state': 'unavailable', 'error': 'kimi_membership_endpoint_unverified',
+        }
+        account.assert_not_called()
+        popen.assert_not_called()
+
+
 def main():
+    check_membership_key_unavailable()
     assert os.geteuid()!=0 and app.available()
-    methods=('kimi_device','kimi_membership_key','moonshot_api')
+    methods=('kimi_device','moonshot_api')
     with tempfile.TemporaryDirectory(dir='/dev/shm') as tmp:
         base=Path(tmp);app.RUNTIME=base/'private';app.RUNTIME.mkdir(mode=0o700)
         key=base/'key';ca=base/'ca'
@@ -94,22 +111,21 @@ def main():
                 while time.monotonic()<end and not app.ready('kimi_device'):time.sleep(.1)
                 assert app.status('kimi_device')=={'ready':True,'login_state':'ready'} and not server.calls
                 assert not app.ready('moonshot_api') and not app.ready('kimi_membership_key')
-                app.connect(keys['kimi_membership_key'],'kimi-for-coding','kimi_membership_key')
                 app.connect(keys['moonshot_api'],'kimi-k2.5','moonshot_api')
                 for m in methods:
                     assert app.plan(BRIEF,m)=='OK'
                     must_fail(app.plan,'Arbitrary user content',m)
-                assert [c[0] for c in server.calls]==['kimi_membership_key','moonshot_api',*methods]
+                assert [c[0] for c in server.calls]==['moonshot_api',*methods]
                 assert len(server.device_ids)==1 and None not in server.device_ids
                 app.disconnect('kimi_device')
-                assert not app.ready('kimi_device') and app.ready('moonshot_api') and app.ready('kimi_membership_key')
+                assert not app.ready('kimi_device') and app.ready('moonshot_api')
                 must_fail(app.connect,'sk-'+secrets.token_urlsafe(24),'kimi-k2.5','moonshot_api')
-                assert not app.ready('moonshot_api') and app.ready('kimi_membership_key')
+                assert not app.ready('moonshot_api')
             finally:
                 for m in methods:app.disconnect(m)
                 app._environment=original;server.shutdown()
             assert not list(app.RUNTIME.iterdir())
-    print('PASS 2.8.1: native global device grant, 2 explicit key probes, 3 isolated fixed plans, single device identity, no tools, rejection and cleanup.')
+    print('PASS 2.8.1: native global device grant, Moonshot key probe, 2 isolated fixed plans, single device identity, no tools, rejection and cleanup.')
 
 
 if __name__=='__main__':main()

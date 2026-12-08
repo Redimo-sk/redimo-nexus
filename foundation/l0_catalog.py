@@ -120,6 +120,13 @@ def catalogue(cur, key=None):
         methods = []
         for entry in access.get("methods", []):
             method = dict(entry)
+            if provider == "kimi" and method["id"] == "kimi_vault_api":
+                from k9_console import kimi_installed
+                prepared = kimi_installed()
+                method.update(application="Kimi Code CLI (ACP)", app_installed=prepared, prepare_allowed=False,
+                              prepare_state=None if prepared else "vault_worker_unavailable", install_flag=None)
+                methods.append(method)
+                continue
             if vault_api_choice(provider, method["id"]):
                 method.update(nexus_mode=None, application=None, app_installed=False, prepare_allowed=False,
                               prepare_state="vault_worker_unavailable", install_flag=None)

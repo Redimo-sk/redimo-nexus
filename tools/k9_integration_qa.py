@@ -1861,7 +1861,7 @@ def diagnose():
     sys.stderr.flush()
 
 
-def integration(argv):
+def integration(argv, *, provider_check=None, prepare_provider=None):
     assert os.geteuid() == 0 and os.environ.get('NEXUS_K9_QA') == '1' and len(argv) == 1, \
         'run only through tools/test-k9-integration.sh <OpenBao 2.7.3 binary>'
     binary = argv[0]
@@ -1877,6 +1877,8 @@ def integration(argv):
                    for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1', 'bad', 'tmp',
                                 'x1', 'x2', 'y1', 'y2', 'y3', 'y4')}
     prepare_tree()
+    if prepare_provider:
+        prepare_provider()
     sampler = Sampler(QA.canaries.values())
     sampler.start()
     sys.path[:0] = [str(QA.tree), str(TOOLS)]
@@ -1905,7 +1907,7 @@ def integration(argv):
         scenario.codex_connection = other_connection
         scenario.provision()
         try:
-            scenario.run()
+            (provider_check or Scenario.run)(scenario)
         finally:
             scenario.shutdown()
         done.append(first_thread_id)
@@ -1919,6 +1921,8 @@ def integration(argv):
         bao.stop()
         provider.shutdown()
     assert len(done) == 1
+    if provider_check:
+        return
     print('PASS K9 integration: scenarios 1-10 and the conditions (a)-(d) of unit 0066 on real OpenBao 2.7.3, real '
           'MariaDB with the registered schema and real Linux UIDs', flush=True)
 
