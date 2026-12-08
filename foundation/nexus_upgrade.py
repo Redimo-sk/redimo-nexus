@@ -371,8 +371,14 @@ class Node:
 
     # services -------------------------------------------------------
     def systemctl(self, *args, check=True):
-        done = subprocess.run([self.ctl, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90,
-                              check=False)
+        # a start waits for every job of the group: the K9 broker's ExecStartPre may wait up to 60 s and its
+        # TimeoutStartSec is 90 s, so start, stop and restart get 180 s; an expired call is a failure, not a crash
+        limit = 180 if args and args[0] in ("start", "stop", "restart") else 90
+        try:
+            done = subprocess.run([self.ctl, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=limit, check=False)
+        except subprocess.TimeoutExpired:
+            raise Failed("systemctl %s did not return within %d s" % (args[0], limit)) from None
         if check and done.returncode != 0:
             raise Failed("systemctl %s failed" % args[0])
         return done.returncode, done.stdout.decode("utf-8", "replace")
