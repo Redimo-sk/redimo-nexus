@@ -103,7 +103,7 @@ chat_packages=()
 if [[ $lan_mode != off ]]; then chat_packages+=(pamtester); fi
 if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-backup mariadb-client python3-pymysql python3-cryptography python3-venv libseccomp2 openssh-server ca-certificates openssl iproute2 curl gnupg sudo acl util-linux "${chat_packages[@]}"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-backup mariadb-client python3-pymysql python3-cryptography python3-venv libseccomp2 openssh-server ca-certificates openssl iproute2 curl gnupg sudo acl util-linux bubblewrap gnome-keyring dbus-daemon libglib2.0-bin "${chat_packages[@]}"
 systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
@@ -141,6 +141,7 @@ done
 if [[ $owner_access = 1 ]]; then bash "$target/install-owner-access.sh" "$owner"; fi
 if [[ $with_terminal = 1 ]]; then bash "$target/install-cockpit-terminal.sh"; fi
 bash "$target/install-vault.sh"
+bash "$target/install-antigravity.sh" --configure-host
 echo "3/4  Databáza vlastníka"
 socket=/run/mysqld/mysqld.sock
 if [[ ! -f $state/db-ready ]]; then

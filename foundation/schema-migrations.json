@@ -664,6 +664,14 @@
    "sha256": "3f38965392866c4ec0efd65a996929aaa2cb78a6a53407cd7709d0247063d940",
    "rerunnable": true,
    "rollback": "Restore the previous application. The xAI account tables, bindings and consent history stay (No-Delete); an active legacy personal K9 binding stops the unit with xai_existing_personal_api_binding and is handed to its owner."
+  },
+  {
+   "id": "0079",
+   "file": "antigravity-personal-enrollment.sql",
+   "kind": "expand",
+   "sha256": "3368a438df49f5f8f12fd90b6536eabd04722eccad514c87b8c6b8924fc439b0",
+   "rollback": "Restore the previous application and stop the personal Antigravity host. Retain the enrollment and history tables. Never reactivate withdrawn generations.",
+   "rerunnable": true
   }
  ]
 }

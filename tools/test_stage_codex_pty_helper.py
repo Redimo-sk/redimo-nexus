@@ -26,7 +26,9 @@ def check(old, new):
             return 0, "inactive" if args[0] == "show" else active
         node = SimpleNamespace(base=base, systemctl=systemctl)
         revs = []
-        for source, pin in ((old, k.OLD), (new, k.NEW)):
+        pins = tuple(g.digest(path.read_bytes()) for path in (old,new))
+        assert pins in k.APPROVED_PAIRS
+        for source, pin in zip((old,new),pins):
             data = source.read_bytes()
             assert g.digest(data) == pin
             sums = f"{pin}  {k.NAME}\n".encode()

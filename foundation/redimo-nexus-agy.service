@@ -1,0 +1,34 @@
+[Unit]
+Description=Nexus instance-local Antigravity profile broker
+Requires=redimo-nexus-agy.socket
+After=redimo-nexus-vault.service redimo-nexus-agy.socket
+PartOf=redimo-nexus-vault.service
+ConditionPathExists=/etc/redimo-nexus/credentials/agy-vault.cred
+
+[Service]
+User=nexus-agy
+Group=nexus-agy
+Sockets=redimo-nexus-agy.socket
+RuntimeDirectory=redimo-nexus-agy-private
+RuntimeDirectoryMode=0700
+LoadCredentialEncrypted=agy-vault:/etc/redimo-nexus/credentials/agy-vault.cred
+ExecStartPre=+/usr/bin/python3 -IB /opt/redimo-nexus/current/antigravity_control.py grant-vault-socket
+ExecStart=/usr/bin/python3 -IB /opt/redimo-nexus/current/antigravity_control.py serve
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+NoNewPrivileges=yes
+LimitCORE=0
+TasksMax=256
+MemoryMax=3G
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

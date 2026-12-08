@@ -176,6 +176,8 @@ def dispatch(command,payload):
         return {'sealed':False,'cluster_id':data['cluster_id']}
     if command=='provision':
         vault.provision(payload['token'])
+        from antigravity_vault_admin import provision as provision_antigravity
+        provision_antigravity(payload['token'])
         return {'configured':True}
     if command in ('tls-request','tls-grant','tls-revoke'):
         import vault_tls

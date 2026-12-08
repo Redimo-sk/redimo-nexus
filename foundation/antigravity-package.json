@@ -19,5 +19,6 @@
   ],
   "distribute_vendor_binary": false,
   "enable_chat": false,
+  "personal_enrollment_route": "/antigravity-profile",
   "enable_login": false
 }

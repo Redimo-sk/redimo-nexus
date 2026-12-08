@@ -463,3 +463,15 @@ ziva-hudba.js
 k9-adapter-deepseek_vault_api.py
 k9-adapter-qwen_vault_api.py
 k9-adapter-gemini_vault_api.py
+antigravity-personal-enrollment.sql
+antigravity-personal.md
+antigravity-private-bus.conf
+antigravity_control.py
+antigravity_enrollment.py
+antigravity_personal.py
+antigravity_profile_worker.py
+antigravity_quota.py
+antigravity_sandbox.py
+antigravity_vault_admin.py
+redimo-nexus-agy.service
+redimo-nexus-agy.socket
