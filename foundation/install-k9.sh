@@ -6,7 +6,7 @@
 # New installations and ordinary updates use only the local encrypted systemd credential.
 # A historical marker or other credential configuration is preserved and requires a separate maintenance
 # action (k9-product.py migrate --expect-cluster-id ID). --units prepares units only. --remove is explicit.
-# Check the effective systemd credential before enabling units. Record product only after success.
+# Check the effective systemd credential before enabling units and record the mode as soon as systemd holds it.
 #
 # Units: this script is the one step that installs the K9 units and the one that removes them (--remove). Release
 # file names carry no "@", so the worker template is released as redimo-nexus-k9-worker.service and .socket and
@@ -75,9 +75,18 @@ fi
 if [[ -z $mode ]]; then
     mode=${recorded:-product}
 fi
+# The directives of a drop-in are its lines without blank lines and comments (R7 of 3c86039, finding N1). Under the
+# product marker the product drop-in of an earlier release (the same directives, other comments) is replaced by
+# the one of this release (not by --units); any other drop-in stays and stops the run.
+directives() { sed -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*[#;]/d' -- "$1"; }
 if [[ $mode != remove && -e $dropin/credential.conf ]] && ! cmp -s -- redimo-nexus-k9-credential-product.conf "$dropin/credential.conf"; then
-    echo 'K9: unexpected credential drop-in preserved. Inspect the migration state before proceeding.' >&2
-    exit 1
+    if [[ $recorded = product && -f $dropin/credential.conf \
+          && $(directives "$dropin/credential.conf") = "$(directives redimo-nexus-k9-credential-product.conf)" ]]; then
+        [[ $mode = units ]] || echo 'K9: the product credential drop-in of an earlier release is replaced by the one of this release.'
+    else
+        echo 'K9: unexpected credential drop-in preserved. Inspect the migration state before proceeding.' >&2
+        exit 1
+    fi
 fi
 
 # Release file -> installed unit, fixed.
@@ -230,17 +239,23 @@ held=$(busctl get-property org.freedesktop.systemd1 "$unit" org.freedesktop.syst
        LoadCredentialEncrypted)
 [[ $held = "$want" ]] || { echo "K9: after the reload systemd does not hold the $mode credential of the broker." >&2; exit 1; }
 echo "K9: systemd holds the $mode credential of the broker."
+# The mode is recorded as soon as systemd holds its credential (R7 of 3c86039, finding N4): a socket or broker step
+# that fails below leaves the recorded mode, so a plain rerun after the cause is fixed completes the installation.
+rm -f -- "$marker.new"
+echo "$mode" > "$marker.new"
+chmod 0644 "$marker.new"
+mv -f -T -- "$marker.new" "$marker"
 
 # systemctl enable --now returns 0 even when a socket fails to start (systemd 255, K9 QA 8. 12. 2026, finding N1), so
-# every socket is enabled, started and then checked: a socket that is not active stops the run before the mode is
-# recorded (for example a missing SocketUser account).
+# every socket is enabled, started and then checked: a socket that is not active stops the run (for example a missing
+# SocketUser account); the mode is already recorded, so the rerun after the fix needs no option.
 sockets=(redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket)
 for provider in $providers; do sockets+=("redimo-nexus-k9-worker@$provider.socket"); done
 systemctl enable "${sockets[@]}"
 systemctl start "${sockets[@]}" || true
 for name in "${sockets[@]}"; do
     systemctl is-active --quiet "$name" \
-        || { echo "K9: $name is not active (see journalctl -u $name); the mode was not recorded." >&2; exit 1; }
+        || { echo "K9: $name is not active (see journalctl -u $name); the $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2; exit 1; }
 done
 systemctl enable redimo-nexus-k9.service
 if [[ -f $credential ]]; then
@@ -251,11 +266,5 @@ elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet redimo-nexus-k9.
     # A broker still running with the credential of the previous mode stops; it starts once its credential exists.
     systemctl stop redimo-nexus-k9.service
     echo "K9: the broker was stopped: the credential drop-in changed to $mode and its credential is not there yet."
-fi
-if [[ $mode != units ]]; then
-    rm -f -- "$marker.new"
-    echo "$mode" > "$marker.new"
-    chmod 0644 "$marker.new"
-    mv -f -T -- "$marker.new" "$marker"
 fi
 echo "K9: installed (providers: ${providers:-none}; broker credential: $mode)."

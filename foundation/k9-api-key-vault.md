@@ -180,7 +180,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 ## Operations
 
 * Installation and recovery of the local broker credential are described in [K9-PRODUCT-MIGRATION.md](K9-PRODUCT-MIGRATION.md).
-  The release writes the product marker after successful setup and effective systemd credential verification.
+  The release writes the product marker as soon as systemd holds the product credential (read back over D-Bus).
   An unexpected or historical configuration stops setup before it changes the host.
   Missing credentials produce systemd status 243; the broker exits 78 on an invalid document.
   Both require correction by the installation owner before the service starts.
@@ -190,7 +190,10 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   (`Result=service-start-limit-hit`). Running `install-k9.sh` again, or `systemctl reset-failed
   redimo-nexus-k9.service` followed by `systemctl start redimo-nexus-k9.service`, makes both sockets active again
   even while the broker itself still waits for its credential.
-  The installer starts every K9 socket and checks that it is active before it records the mode.
+  The installer records the mode as soon as systemd holds the credential, then starts every K9 socket and checks
+  that it is active; a socket that is not active stops the run with the mode recorded, and a plain rerun after the
+  fix completes it. Under the product marker an ordinary update replaces a product drop-in of an earlier release
+  that differs only in comments; any other drop-in stops the update.
 * Accounts: `nexus-k9` and `nxv-<provider>` are system accounts with the home `/nonexistent` (none is created), the
   shell `/usr/sbin/nologin`, their own primary group and no other group, no password and no sudo. The group
   `nexus-k9-workers` (of `readers.sock`) comes only from `SupplementaryGroups=` of the broker and worker units; a

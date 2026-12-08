@@ -58,6 +58,24 @@ def grant_socket():
     return {'granted': granted}
 
 
+class EncryptionUnavailable(Exception):
+    """systemd-creds cannot encrypt to the product credential; nothing was asked of the vault."""
+
+
+class CredentialNotStored(Exception):
+    """The vault made the new broker token and revoked the earlier ones, but the encrypted credential was not
+    stored. args: (cluster_id, name of the failure)."""
+
+
+def synced(path):
+    """fsync a file or a directory (the durability of put() in k9-product.py)."""
+    fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if Path(path).is_dir() else 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def provision(admin, period, store, expect_cluster):
     # Validate the local destination before asking the vault to issue or revoke anything.
     target = PRODUCT_CREDENTIAL
@@ -78,15 +96,25 @@ def provision(admin, period, store, expect_cluster):
             subprocess.run([SYSTEMD_CREDS,'encrypt','--with-key=auto','--name='+wire.CREDENTIAL,'-',str(pending)],
                            input=payload,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
         # Verify the host can encrypt to this destination before a separately authorised rotation.
-        encrypt(b'K9 product credential format check')
+        try:
+            encrypt(b'K9 product credential format check')
+        except Exception as exc:
+            raise EncryptionUnavailable(type(exc).__name__) from None
         pending.unlink()
         report = {}
         doc = k9_vault.provision(admin, wire.methods(), period, expect_cluster, report)
-        encrypt(json.dumps(doc).encode('ascii'))
-        os.chmod(pending,0o600)
-        os.replace(pending,target)
-    print('k9-admin: provision cluster_id=%(cluster_id)s revoked=%(revoked)d broker_tokens=%(broker_tokens)d'
-          % report, file=sys.stderr, flush=True)
+        # R7 of 3c86039, finding N2: from here the vault holds only the new broker token. The evidence line (no
+        # secret) comes first, and a failure while storing the credential has its own message with the way back.
+        try:
+            print('k9-admin: provision cluster_id=%(cluster_id)s revoked=%(revoked)d broker_tokens=%(broker_tokens)d'
+                  % report, file=sys.stderr, flush=True)
+            encrypt(json.dumps(doc).encode('ascii'))
+            os.chmod(pending,0o600)
+            synced(pending)
+            os.replace(pending,target)
+            synced(target.parent)
+        except Exception as exc:
+            raise CredentialNotStored(doc['cluster_id'], type(exc).__name__) from None
     return {'stored': True, 'cluster_id': doc['cluster_id']}
 
 
@@ -148,6 +176,13 @@ def main(argv):
                 raise ValueError('administrator token required')
             result = provision(admin, args.period, args.store_credential, args.expect_cluster_id)
         print(json.dumps(result, separators=(',', ':')))
+    except EncryptionUnavailable as exc:
+        sys.exit('K9 provision stopped: systemd-creds cannot encrypt to the product credential (%s); nothing was '
+                 'issued or revoked.' % exc)
+    except CredentialNotStored as exc:
+        sys.exit('K9 provision made a new broker token and revoked the earlier ones, but the encrypted credential '
+                 'was not stored (%s). Fix the cause, then run k9-admin.py provision --expect-cluster-id %s.'
+                 % (exc.args[1], exc.args[0]))
     except k9_vault.ProvisionStopped as exc:
         sys.exit('K9 provision stopped: %s; no credential was issued.' % exc)
     except Exception:
