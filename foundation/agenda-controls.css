@@ -1,3 +1,5 @@
+@import "./dialog-form.css";
+
 /* Shared agenda surfaces and recipient evidence. These classes have no behavior
    or network side effects. Keep the localized status visible beside the mark. */
 :root {
@@ -214,7 +216,48 @@ rd-recipient-list > [data-rd-recipient-detail] {
   font: inherit;
   text-align: start;
 }
+rd-recipient-list[data-rd-variant="index"] > [data-rd-recipient-detail] {
+  inline-size: max-content;
+  pointer-events: none;
+}
 @media (forced-colors: active) {
   rd-recipient-list .rd-recipient-compact:focus-visible { outline-color: Highlight; }
   rd-recipient-list > [data-rd-recipient-detail] { background: Canvas; color: CanvasText; }
+}
+
+/* Only refresh the layout when the host requests marks as superscripts. */
+rd-recipient-list[data-rd-variant="index"] [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact {
+  grid-template-columns: minmax(0, auto) max-content;
+  min-inline-size: 44px;
+  min-block-size: max(44px, 2em);
+  column-gap: .12em;
+  row-gap: 0;
+}
+rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-marker {
+  min-inline-size: 10px;
+  min-block-size: 10px;
+  font-size: max(10px, .7em);
+  line-height: 1;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+  transform: translateY(-.65em);
+}
+rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact[data-rd-state="ready_for_approval"] > .rd-state-marker::before {
+  content: "◇";
+}
+rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (forced-colors: active) {
+  rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-marker {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background-color: Canvas;
+  }
+  rd-recipient-list[data-rd-variant="index"] a.rd-recipient-compact[href] > .rd-state-marker { color: LinkText; }
 }

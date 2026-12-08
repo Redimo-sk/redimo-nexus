@@ -1,0 +1,72 @@
+/* Only native dialogs explicitly participating in Studio form materials.
+   The host retains its layout, validation, disabled state and dialog lifecycle. */
+dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea).rd-form-input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
+  padding: .35em .65em;
+  font: inherit;
+  border: 1px solid var(--rd-border-strong, var(--edge, FieldText));
+  border-radius: 7px;
+  background: var(--rd-pane-face, var(--rd-surface, var(--sheet, Field)));
+  color: var(--rd-pane-ink, var(--rd-text, var(--ink, FieldText)));
+}
+dialog[data-rd-studio-form] button.rd-btn {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
+  padding: .45em max(1.25em, 12px);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font: inherit;
+  font-weight: 600;
+  border: 1px solid var(--rd-border-strong, var(--edge, ButtonText));
+  border-radius: 1.5em;
+  background: var(--rd-pane-face, var(--rd-surface, var(--sheet, ButtonFace)));
+  color: var(--rd-lens-ink, var(--rd-text, var(--ink, ButtonText)));
+}
+/* Same stretchable lens and slice proportions as the website's main action.
+   Its source is a host token. The control remains legible without the image. */
+dialog[data-rd-studio-form] button.rd-btn::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border: 0 solid transparent;
+  border-image: var(--rd-lens-image, none) 0 92 0 132 fill / 0 1.62em 0 2.3em stretch;
+  /* The crystal can contain white and black facets. Keep an opaque base below
+     its image so glyphs and the inner edge remain legible across both themes. */
+  opacity: .35;
+}
+dialog[data-rd-studio-form] button.rd-btn::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  z-index: 0;
+  inset: 3px;
+  border: 1px solid currentColor;
+  border-radius: inherit;
+  background: none;
+  opacity: 1;
+}
+dialog[data-rd-studio-form] :is(.rd-form-input, button.rd-btn):focus-visible {
+  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: 2px;
+}
+dialog[data-rd-studio-form] :is(.rd-form-input, button.rd-btn):disabled {
+  border-style: dashed;
+  cursor: not-allowed;
+}
+dialog[data-rd-studio-form] button.rd-btn:disabled::after { border-style: dashed; }
+@media (forced-colors: active) {
+  dialog[data-rd-studio-form] .rd-form-input { background: Field; color: FieldText; border-color: FieldText; }
+  dialog[data-rd-studio-form] button.rd-btn { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  dialog[data-rd-studio-form] button.rd-btn::before { content: none; }
+  dialog[data-rd-studio-form] :is(.rd-form-input,button.rd-btn):disabled { color: GrayText; border-color: GrayText; }
+  dialog[data-rd-studio-form] :is(.rd-form-input,button.rd-btn):focus-visible { outline-color: Highlight; }
+}

@@ -21,7 +21,7 @@ function composerIcon(parent,kind,label,type='button'){
 // so it is told apart without colour, and the words of the state are its accessible name.
 const recipientMarks={
   saved:['Uložené lokálne','stored'],
-  approval:['Pripravené na schválenie','pending'],
+  approval:['Pripravené na schválenie','ready_for_approval'],
   waiting:['Čaká na pracovné spojenie','pending'],
   approved:['Schválené, čaká na prevzatie','pending'],
   delivered:['Doručenie potvrdené','received'],
@@ -32,17 +32,26 @@ const recipientMarks={
 };
 function recipientMark(chip,state){
   const [label,shown]=recipientMarks[Object.hasOwn(recipientMarks,state)?state:'unknown'];
-  // Catalogue element recipient-list (Studio rc.16): name, marker and the words of the state, in this order.
+  // Catalogue element recipient-list (Studio rc.16, index variant since rc.21): name, marker and the words of the state,
+  // in this order. The words are the accessible name and are shown in the detail on hover, touch and focus.
   chip.classList.add('rd-recipient-state','rd-recipient-compact');
   const name=chip.querySelector(':scope > strong');name?.classList.add('rd-recipient-name');
   let mark=chip.querySelector(':scope > .rd-state-marker');
   if(!mark){mark=document.createElement('span');mark.className='rd-state-marker';mark.setAttribute('aria-hidden','true');chip.append(mark);}
   let words=chip.querySelector(':scope > .rd-state-label');
   if(!words){words=document.createElement('span');words.className='rd-state-label';chip.append(words);}
+  // The accessible name is the visible name and the state words joined by the separator the detail shows
+  // ("Codex · Uložené lokálne"). It is read from the chip's own text, so it follows every change of the state.
+  if(name && !chip.hasAttribute('aria-labelledby') && !chip.querySelector(':scope > .nx-recipient-gap')){
+    const gap=document.createElement('span');gap.className='nx-recipient-gap';gap.hidden=true;gap.textContent='·';
+    chip.insertBefore(gap,words);
+    for(const part of [name,gap,words])part.id||=('nx-recipient-'+crypto.randomUUID());
+    chip.setAttribute('aria-labelledby',[name.id,gap.id,words.id].join(' '));
+  }
+  // A name that is not a button is still reached by Tab, so its whole name and state can be read in a narrow cell.
+  if(chip.tagName!=='BUTTON'){chip.setAttribute('role','group');chip.tabIndex=0;}
   if(chip.dataset.state===state)return;
   chip.dataset.state=state;words.textContent=label;
-  // A name that is not a button is still reached by Tab, so its whole name and state can be read in a narrow cell.
-  if(chip.tagName!=='BUTTON'){chip.setAttribute('role','group');chip.tabIndex=0;chip.setAttribute('aria-label',(name?.textContent || '')+' · '+label);}
   // A state the catalogue does not name keeps its question mark.
   if(shown)chip.dataset.rdState=shown; else delete chip.dataset.rdState;
 }
@@ -170,6 +179,8 @@ function displayLocalRecipients(parent,row){
     keys.length>1?'saved':delivery?.state==='sent'?'delivered':delivery?.state==='uncertain'?'uncertain':'saved';
   // The addressees stand in one strip that scrolls on its own, so the heading of the message keeps one line.
   const list=add(line,'rd-recipient-list'),strip=add(list,'span');strip.dataset.rdRecipientStrip='';
+  // Owner's request of 8. 12.: at rest only the name with a small index; the words come on request.
+  list.dataset.rdVariant='index';
   keys.forEach(key=>{
     const chip=add(strip,'span');chip.className='nx-recipient';chip.dataset.provider=key;
     add(chip,'strong',names.get(key) || key).dataset.userContent='';
@@ -272,6 +283,8 @@ function teamMessageActions(parent,scope,recipients,latest){
     chip.dataset.provider=provider;if(shown.dataset.state)chip.dataset.state=shown.dataset.state;
     if(shown.dataset.rdState)chip.dataset.rdState=shown.dataset.rdState;
     chip.append(...shown.childNodes);shown.replaceWith(chip);
+    // The moved name, separator and state words keep naming the control.
+    if(shown.hasAttribute('aria-labelledby'))chip.setAttribute('aria-labelledby',shown.getAttribute('aria-labelledby'));
     chip.setAttribute('aria-expanded','false');chip.setAttribute('aria-controls',details.id);
     chip.addEventListener('click',()=>{details.open=!details.open;showOpen();});
     chips.set(provider,chip);

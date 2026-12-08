@@ -1,0 +1,70 @@
+/* Existing native buttons retain their labels, icons and host actions. */
+button.rd-surface-close,
+button.rd-action-icon {
+  box-sizing: border-box;
+  position: relative;
+  overflow: visible;
+  isolation: isolate;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: max(44px, var(--rd-tap-target-min, 44px));
+  block-size: max(44px, var(--rd-tap-target-min, 44px));
+  min-inline-size: max(44px, var(--rd-tap-target-min, 44px));
+  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
+  padding: 0;
+  border: 1px solid var(--rd-border-strong, var(--edge, ButtonText));
+  border-radius: 50%;
+  color: var(--rd-text, var(--ink, ButtonText));
+  background: var(--rd-surface, var(--sheet, ButtonFace));
+  cursor: pointer;
+}
+button:is(.rd-surface-close, .rd-action-icon)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--rd-lens-compact, none) center / 100% 100% no-repeat;
+  opacity: .35;
+  pointer-events: none;
+}
+button.rd-surface-close > span[aria-hidden="true"] {
+  position: relative;
+  z-index: 1;
+  font: 600 1.5rem/1 system-ui, sans-serif;
+  color: inherit;
+  pointer-events: none;
+}
+/* Keep the host drawing and its currentColor strokes. Only the box is shared. */
+button.rd-action-icon > svg[aria-hidden="true"],
+button.rd-action-icon > span[aria-hidden="true"] > svg {
+  position: relative;
+  z-index: 1;
+  display: block;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  pointer-events: none;
+}
+@media (hover: hover) {
+  button:is(.rd-surface-close, .rd-action-icon):enabled:hover {
+    color: var(--rd-accent-text, var(--link, ButtonText));
+    border-color: currentColor;
+  }
+  button:is(.rd-surface-close, .rd-action-icon):enabled:hover::before {
+    background-image: var(--rd-lens-compact-shade, var(--rd-lens-compact, none));
+  }
+}
+button:is(.rd-surface-close, .rd-action-icon):focus-visible {
+  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: 2px;
+}
+button:is(.rd-surface-close, .rd-action-icon):disabled { border-style: dashed; cursor: default; }
+button:is(.rd-surface-close, .rd-action-icon)[hidden] { display: none; }
+html[data-theme="hc"] button:is(.rd-surface-close, .rd-action-icon)::before { content: none; }
+@media (forced-colors: active) {
+  button:is(.rd-surface-close, .rd-action-icon),
+  button:is(.rd-surface-close, .rd-action-icon):enabled:hover { background: ButtonFace; border-color: ButtonText; color: ButtonText; }
+  button:is(.rd-surface-close, .rd-action-icon)::before { content: none; }
+  button:is(.rd-surface-close, .rd-action-icon):focus-visible { outline-color: Highlight; }
+  button:is(.rd-surface-close, .rd-action-icon):disabled { border-color: GrayText; color: GrayText; }
+}
