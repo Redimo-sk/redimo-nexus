@@ -43,9 +43,10 @@ PROVIDER_PORT, CONSOLE_PORT = 18931, 18932
 OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vault_api', 'ANTHROPIC_API_KEY')}
 # The consent of the click on "Pripojiť" (route contract with Konzola) and the owner principal that nexus.py
 # guard_owner puts in AUDIT_ACTOR for the owner's session; the console fixture passes it like the hook does.
-# consent_sha256 is taken from the route's consent_text answer in scenario 9, as the wizard takes it.
-CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk'}
+# consent_sha256 starts as the pinned SHA-256 of that sentence (the restore test stores without scenario 9);
+# scenario 9 takes it again from the route's consent_text answer, as the wizard does, after checking both agree.
 CONSENT_SHA = 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06'
+CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk', 'consent_sha256': CONSENT_SHA}
 OWNER_ACTOR = 'unix:4242:k9-qa-owner'
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
@@ -1457,14 +1458,17 @@ class Scenario:
                                                                    'ttl': '1h'}, **extra), self.root)['auth']
                     for extra in ({}, {'meta': {'k9': 'other'}})]
         QA.tokens.extend(auth['client_token'] for auth in unmarked)
+        # A token with only k9-broker (no default policy) may not look itself up, so lookup-self proves nothing about
+        # it; root looks each accessor up before and after the provision.
         for auth in unmarked:
-            assert call('GET', 'auth/token/lookup-self', None, auth['client_token'])['data']['policies'] == ['k9-broker']
+            assert lookup(auth['accessor'])['policies'] == ['k9-broker'], auth['accessor']
         old = self.doc
+        assert lookup(old['accessor'])['policies'] == ['k9-broker']
         self.provision()
-        denied(lambda: call('GET', 'auth/token/lookup-self', None, old['token']), 403)
+        denied(lambda: lookup(old['accessor']), 400, 403, 404)
         denied(lambda: call('GET', leaf_a, None, child), 403)
         for auth in unmarked:
-            denied(lambda: call('GET', 'auth/token/lookup-self', None, auth['client_token']), 403)
+            denied(lambda: lookup(auth['accessor']), 400, 403, 404)
         assert call('GET', 'auth/token/lookup-self', None, unrelated['client_token'])['data']['accessor'] == unrelated['accessor']
         self.broker(self.credential)
         print('PASS Codex condition (b): the broker revokes, looks up and administers nothing; provisioning revoked '
