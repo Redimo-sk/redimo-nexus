@@ -1,0 +1,21 @@
+[Unit]
+Description=REDIMO Nexus K9 lease-file publisher (root; one-use reader tokens, never keys)
+Requires=redimo-nexus-k9-lease-files.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9_lease_files.py
+Sockets=redimo-nexus-k9-lease-files.socket
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Kept across restarts of this helper: vault-admin publishes the console TLS lease in the same directory.
+RuntimeDirectory=redimo-nexus-vault-leases
+RuntimeDirectoryMode=0711
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+LimitCORE=0
+UMask=0077

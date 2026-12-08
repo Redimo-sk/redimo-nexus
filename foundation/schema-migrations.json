@@ -582,6 +582,14 @@
    "sha256": "12585c8220003c8fb3f30b57da6cb39f2701b9e9d8f7935d5aa2e6d9723791a0",
    "rerunnable": true,
    "rollback": "Earlier applications never call bridge_launch_context; keep it. bridge_claude_launch and the registration of unit 0064 stay untouched."
+  },
+  {
+   "id": "0066",
+   "file": "k9-api-key-binding.sql",
+   "kind": "expand",
+   "sha256": "cb213ada20621bef384a0ca4f529dc7598258c3752e90908532ba3797935c8b8",
+   "rerunnable": false,
+   "rollback": "Stop the K9 units and restore the previous application. The K9 tables, view and role stay unused; vault entries and rows are kept (No-Delete) until the owner removes the accounts."
   }
  ]
 }

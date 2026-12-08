@@ -1,0 +1,42 @@
+--- a/foundation/mistral_native.py
++++ b/foundation/mistral_native.py
+@@ -1,7 +1,8 @@
+ # SPDX-License-Identifier: AGPL-3.0-only
+ # Copyright (C) 2026 Ing. Mgr. Milan Pleško – REDIMO
+ # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+-"""Integrity inspection only. Vibe 3.2.0 advertised tools in the restricted profile."""
++"""Integrity inspection of Vibe 3.2.0 (it advertised tools in the restricted profile). Turns of a
++mistral_vault_api account go through K9 (vault_turn) and never through Vibe."""
+ import functools
+ import hashlib
+ import os
+@@ -43,3 +44,29 @@
+ def available():
+     """No executable first-task route until the effective outbound toolset is empty."""
+     return False
++
++
++class ProviderError(RuntimeError):
++    """A fixed K9 code from k9_client.work, never provider text."""
++
++    def __init__(self, code):
++        super().__init__(code)
++        self.code = code
++
++
++def vault_turn(connection_id, generation, model, prompt):
++    """One turn on a mistral_vault_api account whose API key is only in the Nexus vault (K9).
++
++    Sample for the other *_native.py modules. The dispatch passes the provider's readiness connection and its
++    generation as selected. K9 admits only the current connection of a verified account, loads the key in the
++    nxv-mistral worker and runs /etc/redimo-nexus/k9-adapters/mistral_vault_api. Neither the key nor its vault
++    reference reaches this process, so there is no key to pass, keep or clear here. Returns the answer text.
++    Raises ProviderError with the K9 code: provider_rejected_key, model_unavailable, provider_unreachable,
++    provider_timeout, provider_invalid_output, provider_failed, vault_locked, vault_unavailable, busy,
++    unavailable; not_found or conflict when the connection or its generation is no longer current (rotation
++    or removal): read the selected connection again and never retry with the old values."""
++    import k9_client
++    answer = k9_client.work(connection_id, generation, model, prompt)
++    if "text" in answer:
++        return answer["text"]
++    raise ProviderError(answer["error"])

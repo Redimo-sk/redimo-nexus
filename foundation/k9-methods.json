@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "note": "K9 key delivery for catalogue methods whose flow is vault_worker_api (provider-access.json). env names the variable of the native process; null means one line on stdin. A method without an entry uses fallback_env. An entry whose provider differs from the catalogue disables that method.",
+  "fallback_env": "NEXUS_PROVIDER_API_KEY",
+  "methods": {
+    "openai_vault_api": {"provider": "codex", "env": "OPENAI_API_KEY"},
+    "anthropic_vault_api": {"provider": "claude", "env": "ANTHROPIC_API_KEY"},
+    "kimi_vault_api": {"provider": "kimi", "env": "NEXUS_KIMI_KEY"},
+    "qwen_vault_api": {"provider": "qwen", "env": "OPENAI_API_KEY"},
+    "xai_vault_api": {"provider": "grok", "env": "XAI_API_KEY"},
+    "meta_vault_api": {"provider": "meta", "env": null},
+    "mistral_vault_api": {"provider": "mistral", "env": "MISTRAL_API_KEY"},
+    "deepseek_vault_api": {"provider": "deepseek", "env": "DEEPSEEK_API_KEY"},
+    "groq_vault_api": {"provider": "groq", "env": "GROQ_API_KEY"},
+    "cerebras_vault_api": {"provider": "cerebras", "env": "CEREBRAS_API_KEY"},
+    "gemini_vault_api": {"provider": "gemini", "env": "GEMINI_API_KEY"}
+  }
+}

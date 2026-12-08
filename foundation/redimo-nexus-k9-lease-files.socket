@@ -1,0 +1,13 @@
+[Unit]
+Description=REDIMO Nexus K9 lease-file publisher socket (broker only)
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/lease-files.sock
+FileDescriptorName=files
+SocketUser=nexus-k9
+SocketGroup=nexus-k9
+SocketMode=0600
+Service=redimo-nexus-k9-lease-files.service
+
+[Install]
+WantedBy=sockets.target

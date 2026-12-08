@@ -1,0 +1,744 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""K9 broker (UID nexus-k9): API-key accounts whose value lives only in the Nexus OpenBao.
+
+Console socket (peer nexus-console only): list, status, store, rotate, verify, remove and result for the route
+/api-key-account, and work for k9_client. Readers socket (peers nxv-<provider> only): lease and consume of one
+broker ticket. A key arrives only in store or rotate; it is written to OpenBao with CAS and dropped. It is never
+logged, put in the database, returned or passed on. The broker token comes only from
+$CREDENTIALS_DIRECTORY/k9-broker-token; its policy has no read on any value."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+import time
+import uuid
+
+# The units run python3 -I, which keeps the script directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import k9_protocol as wire
+import k9_vault
+import local_vault
+
+TICKET_SECONDS = 30
+LEASE_SECONDS = 10
+PROBE_TIMEOUT = 90
+WORK_TIMEOUT = 330
+MAX_PROMPT = 600000
+KEY_TEXT = re.compile(r'[!-~]{8,16384}')
+TOKEN_TEXT = re.compile(r'[A-Za-z0-9._-]{1,4096}')
+# Consent record (route contract with Konzola, RSaK): the version and language of the sentence shown at the click
+# and the owner principal that the console takes from the session (nexus.py guard_owner, AUDIT_ACTOR).
+CONSENT_VERSION = re.compile(r'[a-z0-9][a-z0-9.-]{0,39}')
+CONSENT_LANG = re.compile(r'[a-z]{2,3}(?:-[A-Z]{2})?')
+ACTOR_TEXT = re.compile(r'(?:unix:[0-9]{1,10}:|windows:S-1-)[!-~]{1,160}')
+FIELDS = {
+    'list': ({'action'}, {'provider'}),
+    'status': ({'action', 'account_id'}, set()),
+    'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
+              {'api_consent', 'consent_version', 'consent_lang', 'model'}),
+    'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id', 'actor'},
+               {'api_consent', 'consent_version', 'consent_lang', 'model'}),
+    'verify': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'model'}),
+    'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
+    'result': ({'action', 'request_id'}, set()),
+    'work': ({'action', 'connection_id', 'generation', 'model', 'prompt'}, set()),
+}
+ACCOUNT = """SELECT k.*, b.connection_id FROM k9_account k
+    LEFT JOIN k9_connection b ON b.account_id=k.account_id AND b.state='active' """
+
+
+def shape(data):
+    required, optional = FIELDS.get(data.get('action'), (None, None))
+    wire.require(required is not None and required <= set(data) <= required | optional)
+
+
+def fingerprint(data):
+    fields = {k: v for k, v in data.items() if k != 'credential'}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=True,
+                                     separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+def key_text(value):
+    wire.require(isinstance(value, str))
+    value = value.strip(' \t\r\n')
+    wire.require(KEY_TEXT.fullmatch(value) is not None)
+    return value
+
+
+def label_ok(label, key):
+    return (isinstance(label, str) and 1 <= len(label) <= 60 and label.isprintable() and label.strip() == label
+            and key not in label and not (len(label) >= 8 and label in key))
+
+
+def model_of(value, key=None):
+    if value is None or value == '':
+        return None
+    wire.require(isinstance(value, str) and wire.MODEL.fullmatch(value) is not None
+                 and (key is None or key not in value))
+    return value
+
+
+def consent_of(data, key):
+    """The owner's consent to provider calls with this key: api_consent true plus the version and language of the
+    sentence shown at the click. A missing part is consent_required, a malformed one invalid_request. The actor is
+    the session's owner principal added by the console; no part of the key may appear in a recorded value."""
+    wire.require(data.get('api_consent') is True and 'consent_version' in data and 'consent_lang' in data,
+                 'consent_required')
+    version, lang, actor = data['consent_version'], data['consent_lang'], data['actor']
+    wire.require(isinstance(version, str) and CONSENT_VERSION.fullmatch(version) is not None and key not in version)
+    wire.require(isinstance(lang, str) and CONSENT_LANG.fullmatch(lang) is not None)
+    wire.require(isinstance(actor, str) and ACTOR_TEXT.fullmatch(actor) is not None and key not in actor)
+    return actor, version, lang
+
+
+def generation_of(value):
+    wire.require(type(value) is int and 0 < value < 2 ** 31)
+    return value
+
+
+class Database:
+    def __init__(self, socket_path, user=wire.BROKER):
+        self.socket_path = socket_path
+        self.user = user
+
+    @contextmanager
+    def transaction(self):
+        import pymysql
+        try:
+            conn = pymysql.connect(unix_socket=self.socket_path, user=self.user, database='nexus', charset='utf8mb4',
+                                   cursorclass=pymysql.cursors.DictCursor, connect_timeout=5, read_timeout=60,
+                                   write_timeout=60, autocommit=False)
+        except pymysql.MySQLError:
+            raise wire.Refused('unavailable') from None
+        try:
+            with conn.cursor() as cur:
+                cur.execute('SET ROLE nexus_k9')
+                yield cur
+            conn.commit()
+        except pymysql.err.IntegrityError:
+            conn.rollback()
+            raise wire.Refused('conflict') from None
+        except pymysql.MySQLError:
+            conn.rollback()
+            raise wire.Refused('unavailable') from None
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+class Broker:
+    def __init__(self, db, vault, table=None, run=None):
+        self.db = db
+        self.vault = vault
+        self.methods = wire.methods() if table is None else table
+        self.run_dir = Path(run or wire.RUN)
+        self.workers = {}
+        for provider in sorted({spec['provider'] for spec in self.methods.values()}):
+            try:
+                self.workers[wire.uid_of(wire.principal(provider))] = wire.principal(provider)
+            except wire.Refused:
+                pass
+        self.worker_uids = {name: uid for uid, name in self.workers.items()}
+        self.fences = [threading.RLock() for _ in range(64)]
+        self.guard = threading.Condition()
+        self.tickets = {}
+        self.redeemed = set()
+        self.leases = {}
+
+    def fence(self, account):
+        return self.fences[uuid.UUID(account).int % len(self.fences)]
+
+    def account(self, cur, account, lock=False):
+        cur.execute(ACCOUNT + 'WHERE k.account_id=%s' + (' FOR UPDATE' if lock else ''), (account,))
+        row = cur.fetchone()
+        wire.require(row is not None and row['state'] not in ('removed', 'storing'), 'not_found')
+        return row
+
+    def view(self, row, overlay=None):
+        out = {'account_id': row['account_id'], 'provider': row['provider'], 'access_method': row['access_method'],
+               'label': row['label'], 'state': overlay or row['state'],
+               'state_changed_at': wire.stamp(row['state_changed_at']), 'key_saved_at': wire.stamp(row['key_saved_at']),
+               'generation': int(row['generation'])}
+        if row['reason'] and not overlay:
+            out['reason'] = row['reason']
+        for name in ('access_granted_at', 'verified_at'):
+            if row[name] is not None:
+                out[name] = wire.stamp(row[name])
+        if row.get('connection_id'):
+            out['connection_id'] = row['connection_id']
+        return out
+
+    def overlay(self):
+        state = self.vault.state()
+        return None if state == 'ready' else state
+
+    @staticmethod
+    def prior(cur, rid, action, fp):
+        cur.execute('SELECT * FROM k9_request WHERE request_id=%s FOR UPDATE', (rid,))
+        row = cur.fetchone()
+        if row is not None:
+            wire.require(row['action'] == action and row['fingerprint'] == fp, 'conflict')
+        return row
+
+    @staticmethod
+    def begin(cur, rid, action, fp, account, phase='pending'):
+        cur.execute("""INSERT INTO k9_request(request_id,action,fingerprint,account_id,phase,created_at)
+                       VALUES (%s,%s,%s,%s,%s,UTC_TIMESTAMP(3))""", (rid, action, fp, account, phase))
+
+    @staticmethod
+    def finish(cur, rid, answer):
+        cur.execute("""UPDATE k9_request SET phase='done',response=%s,finished_at=UTC_TIMESTAMP(3)
+                       WHERE request_id=%s""", (json.dumps(answer, ensure_ascii=False, separators=(',', ':')), rid))
+
+    @staticmethod
+    def consent(cur, rid, account, action, generation, provider, method, consent):
+        """The consent record (RSaK): who agreed, to which account, key generation, provider and method, with which
+        wording version and language, at what UTC time; written with the request record, once per request_id.
+        Never the key or any part of it. The broker may insert and read the table, never change or delete it."""
+        actor, version, lang = consent
+        cur.execute("""INSERT INTO k9_consent(request_id,account_id,action,generation,provider,access_method,actor,
+                       consent_version,consent_lang,consented_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(3))""",
+                    (rid, account, action, generation, provider, method, actor, version, lang))
+
+    @staticmethod
+    def drain(cur):
+        row = cur.fetchone()
+        while cur.nextset():
+            pass
+        return row
+
+    def is_current(self, cur, connection):
+        if not connection:
+            return False
+        cur.execute('SELECT is_current FROM k9_work_scope WHERE connection_id=%s', (connection,))
+        row = cur.fetchone()
+        return bool(row and row['is_current'] == 1)
+
+    def connect(self, cur, provider, method, account, generation):
+        """A new readiness connection of the provider's personal slot, bound to this account (decision 2)."""
+        connection = str(uuid.uuid4())
+        cur.execute('CALL readiness_personal_transition(%s,%s,%s,%s)', (provider, 'api', method, connection))
+        row = self.drain(cur)
+        if not row or int(row.get('bound') or 0) != 1:
+            return None
+        cur.execute("""INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at)
+                       VALUES (%s,%s,%s,'active',UTC_TIMESTAMP(3))""", (connection, account, generation))
+        return connection
+
+    def put(self, ref, key, expected, retry):
+        current, versions = self.vault.versions(ref)
+        if current == expected:
+            return self.vault.write(ref, key, expected)
+        # A stop between the vault write and the database update left the next version behind. The same request
+        # (retry) owns it; a new request writes its own key over it and the abandoned version is pruned.
+        entry = versions.get(str(current)) or {}
+        wire.require(current == expected + 1 and not entry.get('destroyed') and not entry.get('deletion_time'),
+                     'conflict')
+        return current if retry else self.vault.write(ref, key, current)
+
+    def worker_socket(self, row):
+        return self.run_dir / ('worker-%s.sock' % row['provider'])
+
+    def worker_uid(self, row):
+        uid = self.worker_uids.get(row['worker'])
+        wire.require(uid is not None, 'unavailable')
+        return uid
+
+    def stop(self, row):
+        try:
+            wire.rpc(self.worker_socket(row), {'action': 'stop', 'account_id': row['account_id']}, timeout=10,
+                     expect_uid=self.worker_uid(row))
+        except wire.Refused:
+            pass
+
+    # ---- console actions (route /api-key-account) ----------------------------------------------------------
+    def console(self, uid, data):
+        handler = {'list': self.list, 'status': self.status, 'store': self.store, 'rotate': self.rotate,
+                   'verify': self.verify, 'remove': self.remove, 'result': self.result,
+                   'work': self.work}.get(data.get('action'))
+        wire.require(handler is not None)
+        return handler(data)
+
+    def list(self, data):
+        shape(data)
+        provider = data.get('provider')
+        wire.require(provider is None or (isinstance(provider, str)
+                     and any(s['provider'] == provider for s in self.methods.values())), 'unsupported_method')
+        with self.db.transaction() as cur:
+            cur.execute(ACCOUNT + """WHERE k.state NOT IN ('removed','storing') AND (%s IS NULL OR k.provider=%s)
+                                     ORDER BY k.created_at, k.account_id""", (provider, provider))
+            rows = cur.fetchall()
+        overlay = self.overlay()
+        return {'accounts': [self.view(row, overlay) for row in rows]}
+
+    def status(self, data):
+        shape(data)
+        account = wire.identifier(data['account_id'])
+        with self.db.transaction() as cur:
+            row = self.account(cur, account)
+        return self.view(row, self.overlay())
+
+    def store(self, data):
+        shape(data)
+        key = key_text(data.pop('credential'))
+        provider, method = data['provider'], data['access_method']
+        wire.require(isinstance(provider, str) and isinstance(method, str))
+        wire.method_for(provider, method, self.methods)
+        wire.require(wire.principal(provider) in self.worker_uids, 'unsupported_method')
+        consent = consent_of(data, key)
+        wire.require(label_ok(data['label'], key), 'label_invalid')
+        model = model_of(data.get('model'), key)
+        rid = wire.identifier(data['request_id'])
+        fp = fingerprint(data)
+        with self.db.transaction() as cur:
+            prior = self.prior(cur, rid, 'store', fp)
+        if prior is not None and prior['phase'] == 'done':
+            return json.loads(prior['response'])
+        self.vault.ready()
+        if prior is None:
+            account = str(uuid.uuid4())
+            ref = local_vault.reference(self.vault.cluster_id, wire.principal(provider), provider, method, account)
+            with self.db.transaction() as cur:
+                self.begin(cur, rid, 'store', fp, account)
+                cur.execute("""INSERT INTO k9_account(account_id,provider,access_method,worker,secret_ref,label,model,
+                               state,generation,kv_version,created_at,state_changed_at) VALUES
+                               (%s,%s,%s,%s,%s,%s,%s,'storing',1,0,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))""",
+                            (account, provider, method, wire.principal(provider), ref, data['label'], model))
+                self.consent(cur, rid, account, 'store', 1, provider, method, consent)
+        else:
+            account = prior['account_id']
+        with self.fence(account):
+            with self.db.transaction() as cur:
+                cur.execute('SELECT * FROM k9_account WHERE account_id=%s FOR UPDATE', (account,))
+                row = cur.fetchone()
+            wire.require(row is not None and row['state'] == 'storing', 'conflict')
+            version = self.put(row['secret_ref'], key, 0, prior is not None)
+            del key
+            with self.db.transaction() as cur:
+                connection = self.connect(cur, provider, method, account, 1)
+                cur.execute("""UPDATE k9_account SET state='key_saved',kv_version=%s,key_saved_at=UTC_TIMESTAMP(3),
+                               state_changed_at=UTC_TIMESTAMP(3),
+                               access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
+                               WHERE account_id=%s AND state='storing'""",
+                            (version, 1 if connection else 0, account))
+                row = self.account(cur, account)
+                answer = {'account_id': account, 'provider': provider, 'access_method': method,
+                          'label': row['label'], 'state': 'key_saved', 'key_saved_at': wire.stamp(row['key_saved_at']),
+                          'generation': 1}
+                self.finish(cur, rid, answer)
+        return answer
+
+    def rotate(self, data):
+        shape(data)
+        key = key_text(data.pop('credential'))
+        account = wire.identifier(data['account_id'])
+        expected = generation_of(data['expected_generation'])
+        consent = consent_of(data, key)
+        model = model_of(data.get('model'), key)
+        rid = wire.identifier(data['request_id'])
+        fp = fingerprint(data)
+        with self.db.transaction() as cur:
+            prior = self.prior(cur, rid, 'rotate', fp)
+        if prior is not None and prior['phase'] == 'done':
+            return json.loads(prior['response'])
+        self.vault.ready()
+        with self.fence(account):
+            with self.db.transaction() as cur:
+                row = self.account(cur, account, lock=True)
+                wire.require(row['generation'] == expected, 'conflict')
+                wire.require(row['state'] != 'verifying', 'busy')
+                if prior is None:
+                    self.begin(cur, rid, 'rotate', fp, account)
+                    self.consent(cur, rid, account, 'rotate', expected + 1, row['provider'], row['access_method'],
+                                 consent)
+            version = self.put(row['secret_ref'], key, row['kv_version'], prior is not None)
+            del key
+            with self.db.transaction() as cur:
+                row = self.account(cur, account, lock=True)
+                wire.require(row['generation'] == expected, 'conflict')
+                rebind = self.is_current(cur, row['connection_id'])
+                cur.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
+                               WHERE account_id=%s AND state='active'""", (account,))
+                connection = self.connect(cur, row['provider'], row['access_method'], account,
+                                          expected + 1) if rebind else None
+                cur.execute("""UPDATE k9_account SET generation=%s,kv_version=%s,state='key_saved',reason=NULL,
+                               verified_at=NULL,model=COALESCE(%s,model),key_saved_at=UTC_TIMESTAMP(3),
+                               state_changed_at=UTC_TIMESTAMP(3),access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
+                               WHERE account_id=%s""", (expected + 1, version, model, 1 if connection else 0, account))
+                row = self.account(cur, account)
+                answer = {'account_id': account, 'state': 'key_saved', 'key_saved_at': wire.stamp(row['key_saved_at']),
+                          'generation': expected + 1}
+                self.finish(cur, rid, answer)
+        try:
+            self.vault.prune(row['secret_ref'], row['kv_version'])
+        except wire.Refused:
+            pass
+        self.stop(row)
+        return answer
+
+    def verify(self, data):
+        shape(data)
+        account = wire.identifier(data['account_id'])
+        expected = generation_of(data['expected_generation'])
+        model = model_of(data.get('model'))
+        rid = wire.identifier(data['request_id'])
+        fp = fingerprint(data)
+        with self.db.transaction() as cur:
+            prior = self.prior(cur, rid, 'verify', fp)
+        if prior is not None:
+            if prior['phase'] == 'done':
+                return json.loads(prior['response'])
+            return {'account_id': account, 'state': 'verifying'}
+        self.vault.ready()
+        with self.fence(account):
+            with self.db.transaction() as cur:
+                row = self.account(cur, account, lock=True)
+                wire.require(row['generation'] == expected, 'conflict')
+                wire.require(row['state'] in ('key_saved', 'ready', 'failed'), 'busy')
+                wire.require(row['worker'] in self.worker_uids, 'unsupported_method')
+                self.begin(cur, rid, 'verify', fp, account, 'running')
+                cur.execute("""UPDATE k9_account SET state='verifying',reason=NULL,state_changed_at=UTC_TIMESTAMP(3)
+                               WHERE account_id=%s""", (account,))
+                row = dict(row, state='verifying')
+            ticket = self.ticket(row, 'probe')
+        threading.Thread(target=self.probe, args=(row, rid, ticket, model or row['model'] or ''),
+                         daemon=True).start()
+        return {'account_id': account, 'state': 'verifying'}
+
+    def probe(self, row, rid, ticket, model):
+        account = row['account_id']
+        try:
+            answer = wire.rpc(self.worker_socket(row), {'action': 'probe', 'ticket': ticket, 'account_id': account,
+                                                        'model': model},
+                              timeout=PROBE_TIMEOUT, expect_uid=self.worker_uid(row))
+        except wire.Refused:
+            answer = {'error': 'unavailable'}
+        finally:
+            redeemed = self.drop_ticket(ticket)
+        code = answer.get('error')
+        # Success counts only when the account's worker UID redeemed this very ticket.
+        if code is None and isinstance(answer.get('text'), str) and redeemed:
+            state, reason = 'ready', None
+        elif code in ('provider_rejected_key', 'model_unavailable', 'vault_locked', 'vault_unavailable'):
+            state, reason = 'failed', code
+        else:
+            state, reason = 'failed', 'provider_unreachable'
+        try:
+            with self.fence(account), self.db.transaction() as cur:
+                cur.execute("""UPDATE k9_account SET state=%s,reason=%s,state_changed_at=UTC_TIMESTAMP(3),
+                               verified_at=IF(%s='ready',UTC_TIMESTAMP(3),verified_at)
+                               WHERE account_id=%s AND state='verifying' AND generation=%s""",
+                            (state, reason, state, account, row['generation']))
+                if cur.rowcount != 1:
+                    state, reason = 'failed', 'provider_unreachable'
+                result = {'account_id': account, 'state': state}
+                if reason:
+                    result['reason'] = reason
+                self.finish(cur, rid, result)
+        except wire.Refused:
+            pass
+
+    def remove(self, data):
+        shape(data)
+        account = wire.identifier(data['account_id'])
+        expected = generation_of(data['expected_generation'])
+        wire.require(data.get('confirm') is True)
+        rid = wire.identifier(data['request_id'])
+        fp = fingerprint(data)
+        with self.db.transaction() as cur:
+            prior = self.prior(cur, rid, 'remove', fp)
+        if prior is not None and prior['phase'] == 'done':
+            return json.loads(prior['response'])
+        self.vault.ready()
+        with self.fence(account):
+            with self.db.transaction() as cur:
+                cur.execute('SELECT * FROM k9_account WHERE account_id=%s FOR UPDATE', (account,))
+                row = cur.fetchone()
+                wire.require(row is not None and row['state'] != 'storing', 'not_found')
+                if prior is None:
+                    wire.require(row['state'] != 'removed', 'not_found')
+                    wire.require(row['generation'] == expected, 'conflict')
+                    self.begin(cur, rid, 'remove', fp, account)
+                    cur.execute("SELECT connection_id FROM k9_connection WHERE account_id=%s AND state='active'",
+                                (account,))
+                    active = cur.fetchone()
+                    current = active is not None and self.is_current(cur, active['connection_id'])
+                    cur.execute("""UPDATE k9_connection SET state='removed',ended_at=UTC_TIMESTAMP(3)
+                                   WHERE account_id=%s AND state='active'""", (account,))
+                    cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
+                                   state_changed_at=UTC_TIMESTAMP(3) WHERE account_id=%s""", (account,))
+                    if current:
+                        cur.execute('CALL readiness_personal_transition(%s,%s,%s,NULL)',
+                                    (row['provider'], 'api', row['access_method']))
+                        self.drain(cur)
+            self.stop(row)
+            self.release(account=account)
+            self.vault.remove(row['secret_ref'])
+            answer = {'account_id': account, 'state': 'removed'}
+            with self.db.transaction() as cur:
+                self.finish(cur, rid, answer)
+        return answer
+
+    def result(self, data):
+        shape(data)
+        rid = wire.identifier(data['request_id'])
+        with self.db.transaction() as cur:
+            cur.execute('SELECT * FROM k9_request WHERE request_id=%s', (rid,))
+            row = cur.fetchone()
+        if row is not None and row['phase'] == 'done':
+            return json.loads(row['response'])
+        if row is not None and row['action'] == 'verify':
+            return {'account_id': row['account_id'], 'state': 'verifying'}
+        return {'state': 'unknown'}
+
+    # ---- work (k9_client in the dispatch process) ----------------------------------------------------------
+    def admit(self, cur, connection, generation):
+        """The exact current readiness row behind an active binding of a verified account (contract d8201d30)."""
+        cur.execute('SELECT * FROM k9_work_scope WHERE connection_id=%s', (connection,))
+        scope = cur.fetchone()
+        wire.require(scope is not None, 'not_found')
+        cur.execute('SELECT * FROM k9_account WHERE account_id=%s', (scope['account_id'],))
+        row = cur.fetchone()
+        wire.require(row is not None and row['state'] != 'removed' and scope['binding_state'] == 'active',
+                     'not_found')
+        wire.require(int(scope['connection_generation']) == generation and scope['is_current'] == 1
+                     and scope['is_active'] == 1 and scope['access_mode'] == 'api'
+                     and scope['access_method'] == row['access_method'] and scope['provider_key'] == row['provider']
+                     and scope['account_generation'] == row['generation'] and row['state'] == 'ready', 'conflict')
+        wire.method_for(row['provider'], row['access_method'], self.methods)
+        return row
+
+    def work(self, data):
+        shape(data)
+        connection = wire.identifier(data['connection_id'])
+        generation = data['generation']
+        wire.require(type(generation) is int and generation > 0)
+        model = data['model']
+        wire.require(model == '' or (isinstance(model, str) and wire.MODEL.fullmatch(model) is not None))
+        prompt = data['prompt']
+        wire.require(isinstance(prompt, str) and 1 <= len(prompt) <= MAX_PROMPT)
+        self.vault.ready()
+        with self.db.transaction() as cur:
+            row = self.admit(cur, connection, generation)
+        ticket = self.ticket(row, 'work', connection, generation)
+        try:
+            answer = wire.rpc(self.worker_socket(row), {'action': 'work', 'ticket': ticket,
+                                                        'account_id': row['account_id'], 'connection_id': connection,
+                                                        'model': model, 'prompt': prompt},
+                              timeout=WORK_TIMEOUT, expect_uid=self.worker_uid(row))
+        except wire.Refused as exc:
+            answer = {'error': exc.code}
+        finally:
+            redeemed = self.drop_ticket(ticket)
+        if set(answer) == {'text'} and isinstance(answer['text'], str) and redeemed:
+            return {'text': answer['text']}
+        code = answer.get('error')
+        return {'error': code if code in wire.ERRORS or code in wire.ADAPTER_ERRORS else 'unavailable'}
+
+    # ---- tickets and leases (readers socket) ---------------------------------------------------------------
+    def ticket(self, row, purpose, connection=None, generation=None):
+        value = str(uuid.uuid4())
+        with self.guard:
+            self.tickets[value] = {'row': dict(row), 'purpose': purpose, 'connection': connection,
+                                   'generation': generation, 'expires': time.monotonic() + TICKET_SECONDS}
+        return value
+
+    def drop_ticket(self, ticket):
+        """Forget the ticket and its lease. Returns whether the account's worker redeemed it."""
+        with self.guard:
+            self.tickets.pop(ticket, None)
+            redeemed = ticket in self.redeemed
+            self.redeemed.discard(ticket)
+        self.release(ticket=ticket)
+        return redeemed
+
+    def acquire(self, account, ticket, ref):
+        deadline = time.monotonic() + LEASE_SECONDS
+        with self.guard:
+            while account in self.leases:
+                left = deadline - time.monotonic()
+                wire.require(left > 0, 'busy')
+                self.guard.wait(left)
+            self.leases[account] = {'ticket': ticket, 'ref': ref, 'deadline': time.monotonic() + LEASE_SECONDS}
+
+    def release(self, ticket=None, account=None):
+        with self.guard:
+            found = [(a, e) for a, e in self.leases.items() if a == account or (ticket and e['ticket'] == ticket)]
+        for name, entry in found:
+            try:
+                wire.rpc(self.run_dir / 'lease-files.sock', {'action': 'delete', 'ref': entry['ref']}, timeout=10,
+                         expect_uid=0)
+            except wire.Refused:
+                pass
+            with self.guard:
+                if self.leases.get(name) is entry:
+                    del self.leases[name]
+                self.guard.notify_all()
+
+    def reader(self, uid, data):
+        action, ticket = data.get('action'), data.get('ticket')
+        wire.require(action in ('lease', 'consume') and isinstance(ticket, str))
+        if action == 'consume':
+            self.release(ticket=ticket)
+            return {'released': True}
+        with self.guard:
+            entry = self.tickets.pop(ticket, None)
+        wire.require(entry is not None and entry['expires'] > time.monotonic(), 'not_found')
+        row = entry['row']
+        wire.require(self.workers.get(uid) == row['worker'], 'not_found')
+        self.vault.ready()
+        account = row['account_id']
+        self.acquire(account, ticket, row['secret_ref'])
+        try:
+            with self.db.transaction() as cur:
+                current = self.account(cur, account)
+                wire.require(current['generation'] == row['generation'] and current['kv_version'] == row['kv_version'],
+                             'conflict')
+                if entry['purpose'] == 'probe':
+                    wire.require(current['state'] == 'verifying', 'conflict')
+                else:
+                    self.admit(cur, entry['connection'], entry['generation'])
+            version, versions = self.vault.versions(row['secret_ref'])
+            meta = versions.get(str(version)) or {}
+            wire.require(version == row['kv_version'] and not meta.get('destroyed') and not meta.get('deletion_time'),
+                         'conflict')
+            token = self.vault.issue(row['access_method'], account)
+            answer = wire.rpc(self.run_dir / 'lease-files.sock', {'action': 'put', 'ref': row['secret_ref'],
+                                                                  'token': token}, timeout=10, expect_uid=0)
+            del token
+            wire.require(answer.get('written') is True, 'vault_unavailable')
+            with self.guard:
+                self.redeemed.add(ticket)
+            return {'ref': row['secret_ref']}
+        except BaseException:
+            self.release(ticket=ticket)
+            raise
+
+    # ---- service -------------------------------------------------------------------------------------------
+    def recover(self):
+        """Verifications interrupted by a restart end as failed/provider_unreachable, never silently ready; stale
+        lease files go, replaced key versions left by a stop are destroyed, unfinished removals are finished."""
+        with self.db.transaction() as cur:
+            cur.execute("SELECT request_id,account_id FROM k9_request WHERE phase='running' FOR UPDATE")
+            for row in cur.fetchall():
+                self.finish(cur, row['request_id'], {'account_id': row['account_id'], 'state': 'failed',
+                                                     'reason': 'provider_unreachable'})
+            cur.execute("""UPDATE k9_account SET state='failed',reason='provider_unreachable',
+                           state_changed_at=UTC_TIMESTAMP(3) WHERE state='verifying'""")
+            cur.execute("""SELECT secret_ref,state,kv_version FROM k9_account
+                           WHERE state<>'removed' OR removed_at > UTC_TIMESTAMP(3) - INTERVAL 1 DAY""")
+            accounts = cur.fetchall()
+        # Lease files of an earlier broker process are deleted before any new lease is issued.
+        for row in accounts:
+            try:
+                wire.rpc(self.run_dir / 'lease-files.sock', {'action': 'delete', 'ref': row['secret_ref']},
+                         timeout=10, expect_uid=0)
+            except wire.Refused:
+                pass
+        try:
+            if self.vault.state() == 'ready':
+                for row in accounts:
+                    if row['state'] != 'removed' and row['kv_version'] > 1:
+                        try:
+                            self.vault.prune(row['secret_ref'], row['kv_version'])
+                        except wire.Refused:
+                            pass
+                self.sweep()
+        except wire.Refused:
+            pass
+
+    def sweep(self):
+        """Finish removals stopped after their database step and drop stores abandoned for over an hour."""
+        with self.db.transaction() as cur:
+            cur.execute("""SELECT r.request_id, k.account_id, k.secret_ref FROM k9_request r
+                           JOIN k9_account k ON k.account_id=r.account_id
+                           WHERE r.action='remove' AND r.phase='pending' AND k.state='removed'""")
+            removals = cur.fetchall()
+            cur.execute("""SELECT account_id, secret_ref FROM k9_account
+                           WHERE state='storing' AND created_at < UTC_TIMESTAMP(3) - INTERVAL 1 HOUR""")
+            abandoned = cur.fetchall()
+        for row in removals:
+            with self.fence(row['account_id']):
+                self.vault.remove(row['secret_ref'])
+                with self.db.transaction() as cur:
+                    self.finish(cur, row['request_id'], {'account_id': row['account_id'], 'state': 'removed'})
+        for row in abandoned:
+            with self.fence(row['account_id']):
+                self.vault.remove(row['secret_ref'])
+                with self.db.transaction() as cur:
+                    cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
+                                   state_changed_at=UTC_TIMESTAMP(3) WHERE account_id=%s AND state='storing'""",
+                                (row['account_id'],))
+
+    def housekeeping(self, stop=None):
+        retry = 0.0
+        sweep_at = time.monotonic() + 60
+        while stop is None or not stop.is_set():
+            now = time.monotonic()
+            if now >= sweep_at:
+                sweep_at = now + 60
+                try:
+                    if self.vault.state() == 'ready':
+                        self.sweep()
+                except wire.Refused:
+                    pass
+            with self.guard:
+                for ticket in [t for t, e in self.tickets.items() if e['expires'] <= now]:
+                    del self.tickets[ticket]
+                late = [a for a, e in self.leases.items() if e['deadline'] <= now]
+            for account in late:
+                self.release(account=account)
+            if now >= retry:
+                try:
+                    if self.vault.state() == 'ready':
+                        self.vault.renew()
+                except wire.Refused:
+                    retry = now + 30
+            time.sleep(1)
+
+
+def credential(directory):
+    """(token, cluster_id) from $CREDENTIALS_DIRECTORY/k9-broker-token, else None. Never echoes the file."""
+    try:
+        doc = json.loads((Path(directory) / wire.CREDENTIAL).read_bytes().decode('ascii'))
+        token, cluster = doc['token'], doc.get('cluster_id')
+        if not (isinstance(token, str) and TOKEN_TEXT.fullmatch(token)):
+            return None
+        if cluster is not None:
+            wire.identifier(cluster, 'unavailable')
+        return token, cluster
+    except Exception:
+        return None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='k9_broker.py')
+    parser.add_argument('--mariadb-socket', default='/run/mysqld/mysqld.sock')
+    args = parser.parse_args(argv)
+    directory = os.environ.get('CREDENTIALS_DIRECTORY')
+    found = credential(directory) if directory else None
+    if found is None:
+        print('k9-broker: credential %s is missing or invalid' % wire.CREDENTIAL, file=sys.stderr)
+        return 78
+    vault = k9_vault.Vault(*found)
+    broker = Broker(Database(args.mariadb_socket), vault)
+    sockets = wire.activated(('console', 'readers'))
+    console_uid = wire.uid_of(wire.CONSOLE)
+    broker.recover()
+    readers = wire.Server(sockets['readers'], broker.reader, lambda uid: uid in broker.workers)
+    threading.Thread(target=readers.serve_forever, daemon=True).start()
+    threading.Thread(target=broker.housekeeping, daemon=True).start()
+    wire.Server(sockets['console'], broker.console, lambda uid: uid == console_uid).serve_forever()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

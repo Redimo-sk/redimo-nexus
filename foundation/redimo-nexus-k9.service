@@ -1,0 +1,40 @@
+[Unit]
+Description=REDIMO Nexus K9 broker (API-key accounts in the Nexus vault)
+Documentation=file:///opt/redimo-nexus/current/k9-api-key-vault.md
+Requires=redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket mariadb.service
+Wants=redimo-nexus-k9-lease-files.socket
+After=redimo-nexus-vault.service mariadb.service redimo-nexus-k9-lease-files.socket
+# An OpenBao restart recreates its socket without the ACL: the broker restarts with it (grant-socket).
+PartOf=redimo-nexus-vault.service
+
+[Service]
+# The credential k9-broker-token comes from a drop-in: redimo-nexus-k9-credential-product.conf
+# (LoadCredentialEncrypted) or redimo-nexus-k9-credential-ecosystem.conf (LoadCredential from /run).
+User=nexus-k9
+Group=nexus-k9
+SupplementaryGroups=nexus-k9-workers
+Sockets=redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
+ExecStartPre=+/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9-admin.py grant-socket
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9_broker.py --mariadb-socket /run/mysqld/mysqld.sock
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

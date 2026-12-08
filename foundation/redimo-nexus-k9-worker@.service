@@ -1,0 +1,33 @@
+[Unit]
+Description=REDIMO Nexus K9 worker for provider %i (UID nxv-%i)
+Requires=redimo-nexus-k9-worker@%i.socket
+After=redimo-nexus-vault.service
+
+[Service]
+User=nxv-%i
+Group=nxv-%i
+SupplementaryGroups=nexus-k9-workers
+Sockets=redimo-nexus-k9-worker@%i.socket
+RuntimeDirectory=redimo-nexus-k9/work-%i
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9_runtime.py serve %i
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# Native adapters reach the provider over the network.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077

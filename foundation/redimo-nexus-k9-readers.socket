@@ -1,0 +1,13 @@
+[Unit]
+Description=REDIMO Nexus K9 broker socket for lease requests of the workers (nxv-<provider>)
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/readers.sock
+FileDescriptorName=readers
+SocketUser=nexus-k9
+SocketGroup=nexus-k9-workers
+SocketMode=0660
+Service=redimo-nexus-k9.service
+
+[Install]
+WantedBy=sockets.target

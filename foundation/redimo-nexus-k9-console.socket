@@ -1,0 +1,13 @@
+[Unit]
+Description=REDIMO Nexus K9 broker socket for the console and the dispatch process (nexus-console only)
+
+[Socket]
+ListenStream=/run/redimo-nexus-k9/console.sock
+FileDescriptorName=console
+# No SocketGroup: nexus-console has the primary group nexus-owners (setup-ubuntu.sh); mode 0600 is enough.
+SocketUser=nexus-console
+SocketMode=0600
+Service=redimo-nexus-k9.service
+
+[Install]
+WantedBy=sockets.target
