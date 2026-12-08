@@ -426,6 +426,13 @@ class Onboarding:
                     return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'reconnect_required', 'account_verified': True}
                 return {'provider': name, 'mode': mode, 'ready': lifecycle == 'ready', 'login_state': lifecycle}
             if mode == 'subscription' and selected['flow'] != 'api_key' and name in SUBSCRIPTION_APPS:
+                if (name,method) == ('grok','grok_device'):
+                    with self.lock:
+                        session = self.dispatch.sessions.get(name)
+                        state = SUBSCRIPTION_APPS[name].status()
+                        if session and (session.mode,session.method)==(mode,method):
+                            state['connection_id'] = session.generation
+                        return {'provider': name, 'mode': mode, **state}
                 return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}
             return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
         with self.lock, self.store.provider_lock(name):
@@ -439,6 +446,22 @@ class Onboarding:
                 action=='connect' and selected['flow']=='api_key' and data.get('api_consent') is True))
             if not allowed:
                 raise ValueError('unsupported_connection_action')
+            device_login = (name,mode,method) == ('grok','subscription','grok_device')
+            current = self.dispatch.sessions.get(name) if name == 'grok' else None
+            if name == 'grok' and current and (current.mode,current.method) != (mode,method):
+                raise ValueError('agent_connection_changed')
+            if device_login:
+                expected = data.get('connection_id')
+                if expected is not None and (not current or current.generation != expected):
+                    raise ValueError('agent_connection_changed')
+                if action == 'login' and current:
+                    state = SUBSCRIPTION_APPS[name].status()
+                    if state['ready'] or state['login_state'] == 'pending':
+                        if not state['ready']:
+                            state.update(SUBSCRIPTION_APPS[name].begin(current.generation))
+                        return dict(state, connection_id=current.generation)
+                if action == 'disconnect' and not current:
+                    return {'ready': False, 'provider': name, 'mode': mode}
             session=self.dispatch.begin_action(name,mode,method,action)
             if action == 'disconnect':
                 if name == 'kimi':
@@ -458,7 +481,7 @@ class Onboarding:
             elif action == 'login' and name == 'codex' and mode == 'subscription':
                 result = codex_adapter.begin()
             elif action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
-                result = SUBSCRIPTION_APPS[name].begin(session.generation)
+                result = dict(SUBSCRIPTION_APPS[name].begin(session.generation), connection_id=session.generation)
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
                 result = SUBSCRIPTION_APPS[name].begin()
             elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:
