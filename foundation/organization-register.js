@@ -7,6 +7,13 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
     const rows=await request('/organization');
     if(!panel.isConnected)return;
     const label=(el,tag,text)=>{const node=add(el,tag,text);node.dataset.userContent='';return node;};
+    // The name of an agent opens its card over the register (NexusAgentCard.link); without a key it stays text.
+    const agentName=(el,tag,text,detail)=>{
+      if(!window.NexusAgentCard || !detail?.agent_id)return label(el,tag,text);
+      const holder=add(el,tag);
+      NexusAgentCard.link(holder,text,{...detail,name:text}).dataset.userContent='';
+      return holder;
+    };
     const byParent=(data)=>{
       const map=new Map();
       for(const row of data){if(!map.has(row.parent))map.set(row.parent,[]);map.get(row.parent).push(row);}
@@ -18,7 +25,7 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
     if(managers.length){
       add(result,'h3','Zvolení manažéri');
       const list=add(result,'ul');
-      for(const manager of managers)label(list,'li',manager.label);
+      for(const manager of managers)agentName(list,'li',manager.label,{agent_id:manager.id,provider:manager.id});
     }
     const units=rows.filter(r=>r.kind==='unit'), children=byParent(units);
     const projects=byParent(rows.filter(r=>r.kind==='project'));
@@ -47,7 +54,7 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
             if(!reply.managers.length)add(section,'p','Najprv pripoj manažéra v jeho oficiálnej aplikácii.');
             for(const manager of reply.managers){
               const row=add(section,'div');
-              label(row,'span',manager.agent_name);
+              agentName(row,'span',manager.agent_name,manager.provider_key ? {agent_id:manager.provider_key,provider:manager.provider_key} : null);
               if(manager.external_member && !manager.assigned){
                 add(row,'span','Členstvo spravuje iný zdroj.');
               }else{
@@ -66,7 +73,7 @@ export async function showOrganization(panel,{add,button,request,openItem,first}
           if(team.length){
             add(teamBox,'p','Agenti');
             const list=add(teamBox,'ul');
-            for(const agent of team)label(list,'li',agent.label);
+            for(const agent of team)agentName(list,'li',agent.label,agent.agent_key ? {agent_id:agent.agent_key} : null);
           }else add(teamBox,'p','Projekt zatiaľ nemá priradených agentov.');
         }
         showTeam(members.get(project.id)||[]);

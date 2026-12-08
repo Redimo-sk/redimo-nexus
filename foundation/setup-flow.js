@@ -137,6 +137,14 @@ function showSetupFlow(host, actions) {
     const line=add(parent,'p');add(line,'span',label);
     line.append(' ');add(line,'strong',String(value));
   }
+  // The name of a manager opens its agent card over this view (NexusAgentCard.link); without the card it is text.
+  function agentNames(parent,keys) {
+    keys.forEach((key,i)=>{
+      if(i)parent.append(', ');
+      const name=names[key] || key;
+      (window.NexusAgentCard ? NexusAgentCard.link(parent,name,{agent_id:key,provider:key}) : add(parent,'span',name)).dataset.userContent='';
+    });
+  }
   function group(parent=body) {
     const group=add(parent,'div');group.className='first-actions setup-actions';return group;
   }
@@ -179,7 +187,7 @@ function showSetupFlow(host, actions) {
     const available=candidates.filter(key=>!roster.includes(key));
     if(roster.length>=3 || saved.manager_draft || !available.length){goto(nextStep(),false);return;}
     add(body,'h3','Pridať manažéra');
-    row(body,'Aktuálna zostava',roster.map(key=>names[key] || key).join(', '));
+    const current=add(body,'p');add(current,'span','Aktuálna zostava');current.append(' ');agentNames(add(current,'strong'),roster);
     const select=field(body,'Poskytovateľ','additional_manager',[['','—'],...available.map(key=>[key,names[key]])]);
     const buttons=group();
     const confirm=button(buttons,'Potvrdiť manažéra',()=>save(roster.length+1,select.value,roster));
@@ -269,7 +277,7 @@ function showSetupFlow(host, actions) {
         const members=add(content,'ul');
         for(const member of plan.members){
           const item=add(members,'li');
-          const name=add(item,'strong',names[member.provider] || member.provider);
+          const name=add(item,'strong');agentNames(name,[member.provider]);
           name.dataset.userContent='';
           item.append(' · ');
           add(item,'span',member.eligible?'Pripravený':memberState[member.state] || 'Stav neznámy');

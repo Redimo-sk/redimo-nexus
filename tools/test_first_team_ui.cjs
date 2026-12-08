@@ -115,7 +115,9 @@ async function scenario(browser,catalog,individual,width){
       assert.equal(await direct.count(),0);
       await button(team,'Pripraviť úlohy a uložiť správu pre vybraných manažérov').click();
       await team.getByText('Čiastkové úlohy sú pripravené v Nexuse.').waitFor();
-      assert.equal(await team.getByRole('button').count(),0);
+      // Only the managers' names stay controls: each opens its agent card (NexusAgentCard.link).
+      assert.equal(await team.locator('button:not(.nx-agent-card-open)').count(),0);
+      assert.equal(await team.locator('li strong > button.nx-agent-card-open[aria-haspopup=dialog]').count(),roster.length);
     }
     await show('chat');
     assert.equal(await editor.inputValue(),draft);
