@@ -32,11 +32,17 @@ const recipientMarks={
 };
 function recipientMark(chip,state){
   const [label,shown]=recipientMarks[Object.hasOwn(recipientMarks,state)?state:'unknown'];
-  chip.classList.add('rd-recipient-state');
+  // Catalogue element recipient-list (Studio rc.16): name, marker and the words of the state, in this order.
+  chip.classList.add('rd-recipient-state','rd-recipient-compact');
+  const name=chip.querySelector(':scope > strong');name?.classList.add('rd-recipient-name');
   let mark=chip.querySelector(':scope > .rd-state-marker');
-  if(!mark){mark=document.createElement('span');mark.className='rd-state-marker';mark.setAttribute('role','img');chip.prepend(mark);}
+  if(!mark){mark=document.createElement('span');mark.className='rd-state-marker';mark.setAttribute('aria-hidden','true');chip.append(mark);}
+  let words=chip.querySelector(':scope > .rd-state-label');
+  if(!words){words=document.createElement('span');words.className='rd-state-label';chip.append(words);}
   if(chip.dataset.state===state)return;
-  chip.dataset.state=state;mark.title=label;mark.setAttribute('aria-label',label);
+  chip.dataset.state=state;words.textContent=label;
+  // A name that is not a button is still reached by Tab, so its whole name and state can be read in a narrow cell.
+  if(chip.tagName!=='BUTTON'){chip.setAttribute('role','group');chip.tabIndex=0;chip.setAttribute('aria-label',(name?.textContent || '')+' · '+label);}
   // A state the catalogue does not name keeps its question mark.
   if(shown)chip.dataset.rdState=shown; else delete chip.dataset.rdState;
 }
@@ -162,9 +168,10 @@ function displayLocalRecipients(parent,row){
   // Every addressee carries its own mark; with several of them the marks are told apart once their states are read.
   const mark=db.mode==='qa'?(row.qa_delivery?.state==='received'?'delivered':'saved'):
     keys.length>1?'saved':delivery?.state==='sent'?'delivered':delivery?.state==='uncertain'?'uncertain':'saved';
-  keys.forEach((key,index)=>{
-    if(index)line.append(', ');
-    const chip=add(line,'span');chip.className='nx-recipient';chip.dataset.provider=key;
+  // The addressees stand in one strip that scrolls on its own, so the heading of the message keeps one line.
+  const list=add(line,'rd-recipient-list'),strip=add(list,'span');strip.dataset.rdRecipientStrip='';
+  keys.forEach(key=>{
+    const chip=add(strip,'span');chip.className='nx-recipient';chip.dataset.provider=key;
     add(chip,'strong',names.get(key) || key).dataset.userContent='';
     recipientMark(chip,mark);
   });

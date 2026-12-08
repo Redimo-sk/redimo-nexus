@@ -74,14 +74,20 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-team-review li {margin-block:.5rem;overflow-wrap:anywhere;}
 /* Owner's request of 7. 12.: the state of delivery stands at the name of each addressee (catalogue element
    recipient-state); the name with its mark opens the steps for that message, so the list needs no heading. */
-/* Where the cell is too narrow for both, the name goes under its marker, so both are seen at the first place. */
-.nx-message-address .rd-recipient-state {flex-wrap:wrap;justify-content:center;}
+/* The addressees stand in the catalogue strip rd-recipient-list beside the word Adresát, in the one line of the
+   heading; only the strip scrolls, and a long name ends with an ellipsis while its marker stays whole. */
+.first-entry-meta .nx-message-address:has(> rd-recipient-list) {display:flex;align-items:center;gap:.25em;overflow:visible;}
+.nx-message-address > rd-recipient-list {flex:1 1 auto;inline-size:auto;min-inline-size:0;}
+/* On a wide screen the strip of addressees takes the room the short sender does not need, as in the acceptance
+   of the catalogue (Studio rc.16); a narrow screen keeps the columns of the heading. */
+@media (min-width:701px) {
+  .first-entry-meta:has(> .nx-message-address > rd-recipient-list) {grid-template-columns:minmax(0,1fr) max-content minmax(3rem,.15fr);}
+}
 main .nx-message-address button.nx-recipient {
   font:inherit;color:inherit;background:none;border:0;box-shadow:none;border-radius:.4rem;
   min-height:0;padding:.1rem .2rem;margin:0;cursor:pointer;text-align:start;
 }
 main .nx-message-address button.nx-recipient:hover:enabled {box-shadow:none;background:color-mix(in srgb,currentColor 12%,transparent);}
-main .nx-message-address button.nx-recipient strong {text-decoration:underline;text-underline-offset:3px;}
 main .nx-message-address button.nx-recipient:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
 .nx-team-review[data-marks] > summary {display:none;}
 .nx-manager-notice {margin:0 0 .4rem;padding:.2rem .6rem;border-inline-start:3px solid var(--edge);font-size:.86em;line-height:1.45;color:var(--ink);}
