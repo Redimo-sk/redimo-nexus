@@ -191,6 +191,7 @@ instalovat.sh
 instance-identity.sql
 instrument-sans-latin-italic.woff2 75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83
 instrument-sans-latin.woff2 bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c
+kimi_acp.py
 kimi_native.py
 klavir-banka-v1.json
 klavir-banka-v1.mp3 092153b603144cc4e3ee54053d73c2552c01dae90ec2dce78f88f09d96323128

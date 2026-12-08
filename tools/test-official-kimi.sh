@@ -27,6 +27,8 @@ bash "$here/../foundation/install-kimi.sh" --artifact "$2"
 [[ $(sha256sum /opt/redimo-nexus-kimi/device_id) = "$before" ]]
 setpriv --reuid=nobody --regid=nexus-owners --clear-groups --bounding-set=-all \
     python3 -I -B "$here/test_kimi_native.py"
+setpriv --reuid=nobody --regid=nexus-owners --clear-groups --bounding-set=-all \
+    python3 -I -B "$here/test_kimi_acp.py"
 printf x >>/opt/redimo-nexus-kimi/kimi
 if bash "$here/../foundation/install-kimi.sh" --artifact "$2"; then exit 1;fi
 echo 'Verified native Kimi Code installation, stable device ID and corruption rejection.'

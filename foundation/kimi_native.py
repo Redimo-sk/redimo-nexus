@@ -78,17 +78,21 @@ def _stop(process):
 
 
 class Account:
-    def __init__(self):
+    def __init__(self, *, runtime_root=None):
         if not available():
             raise ProviderError('Overená aplikácia Kimi Code nie je dostupná.')
-        m=RUNTIME.lstat()
+        runtime=RUNTIME if runtime_root is None else Path(runtime_root)
+        if runtime_root is not None and (not runtime.is_absolute() or runtime.resolve(strict=True)!=runtime
+                                         or stat.S_IMODE(runtime.lstat().st_mode)!=0o700):
+            raise ProviderError('Kimi Code vyžaduje súkromný dočasný priečinok.')
+        m=runtime.lstat()
         if not stat.S_ISDIR(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o022:
             raise ProviderError('Skontroluj vlastníka a práva dočasného priestoru Kimi Code.')
-        fs=subprocess.check_output(['/usr/bin/findmnt','-n','-o','FSTYPE','-T',str(RUNTIME)],
+        fs=subprocess.check_output(['/usr/bin/findmnt','-n','-o','FSTYPE','-T',str(runtime)],
                                    env={'PATH':'/usr/bin:/bin'},timeout=4)
         if fs.strip()!=b'tmpfs':
             raise ProviderError('Kimi Code vyžaduje súkromný dočasný priestor v pamäti.')
-        self.tmp=tempfile.TemporaryDirectory(prefix='kimi-',dir=RUNTIME)
+        self.tmp=tempfile.TemporaryDirectory(prefix='kimi-',dir=runtime)
         self.home=Path(self.tmp.name)
         self.work=self.home/'work';self.work.mkdir(mode=0o700)
         self.profile=self.home/'plan.md';self.profile.write_text(PROFILE)
