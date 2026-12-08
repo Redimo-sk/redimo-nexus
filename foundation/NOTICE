@@ -25,6 +25,7 @@ Parts under other licenses
   SIL Open Font License 1.1, LICENSES/OFL-1.1.txt; copyright lines of the font authors in
   REUSE.toml and next to the files.
 - The licence of every file is stated in its SPDX header or in REUSE.toml (REUSE 3.3).
+- The moveBefore function in app.js is from Idiomorph v0.8.0, revision 02908a2a2addaaf1cba7688f391c3b7bcb2af9ae (0BSD).
 - The names REDIMO and REDIMO Nexus and the REDIMO logos are marks, not covered by the
   licenses above. See TRADEMARKS.md.
 
