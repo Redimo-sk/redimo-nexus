@@ -331,6 +331,7 @@ qa_workspace.py
 qwen_native.py
 qwen_subscription.py
 recipient-list.js
+qwen_limits.py
 redimo-nazov-svetly.svg
 redimo-nazov-tmavy.svg
 redimo-nexus-audit-seal.service
@@ -458,3 +459,4 @@ xai-account-lifecycle.sql
 ziva-hudba.js
 # K9: API-key provider accounts held only in the Nexus vault (window C)
 k9-adapter-deepseek_vault_api.py
+k9-adapter-qwen_vault_api.py
