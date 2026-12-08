@@ -231,8 +231,17 @@ held=$(busctl get-property org.freedesktop.systemd1 "$unit" org.freedesktop.syst
 [[ $held = "$want" ]] || { echo "K9: after the reload systemd does not hold the $mode credential of the broker." >&2; exit 1; }
 echo "K9: systemd holds the $mode credential of the broker."
 
-systemctl enable --now redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
-for provider in $providers; do systemctl enable --now "redimo-nexus-k9-worker@$provider.socket"; done
+# systemctl enable --now returns 0 even when a socket fails to start (systemd 255, K9 QA 8. 12. 2026, finding N1), so
+# every socket is enabled, started and then checked: a socket that is not active stops the run before the mode is
+# recorded (for example a missing SocketUser account).
+sockets=(redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket)
+for provider in $providers; do sockets+=("redimo-nexus-k9-worker@$provider.socket"); done
+systemctl enable "${sockets[@]}"
+systemctl start "${sockets[@]}" || true
+for name in "${sockets[@]}"; do
+    systemctl is-active --quiet "$name" \
+        || { echo "K9: $name is not active (see journalctl -u $name); the mode was not recorded." >&2; exit 1; }
+done
 systemctl enable redimo-nexus-k9.service
 if [[ -f $credential ]]; then
     systemctl reset-failed redimo-nexus-k9.service 2>/dev/null || true

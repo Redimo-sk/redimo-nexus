@@ -331,7 +331,15 @@ run --product;    expect product 'the run after apply'
 installed 'the run after apply'
 [[ -d ${marker%/*}/k9-adapters ]] || fail 'the run after apply did not create the adapter directory'
 grep -q '^mariadb ' "$K9_TEST_CALLS" || fail 'the run after apply did not create the MariaDB login'
-grep -q '^systemctl enable --now redimo-nexus-k9-lease-files.socket' "$K9_TEST_CALLS" || fail 'the run after apply enabled nothing'
+grep -q '^systemctl enable redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket' \
+    "$K9_TEST_CALLS" || fail 'the run after apply enabled nothing'
+# enable --now does not report a failed socket (systemd 255): each socket is started and checked (finding N1).
+grep -q '^systemctl start redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket' \
+    "$K9_TEST_CALLS" || fail 'the run after apply started no socket'
+for socket_unit in redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket; do
+    grep -qx "systemctl is-active --quiet $socket_unit" "$K9_TEST_CALLS" || fail "the run after apply did not check $socket_unit"
+done
+! grep -q '^systemctl enable --now' "$K9_TEST_CALLS" || fail 'the run after apply still relies on enable --now'
 # The next upgrade: --units keeps the mode and the drop-in of a complete installation.
 : > "$K9_TEST_CALLS"
 run --units;      expect product '--units on a complete installation'
