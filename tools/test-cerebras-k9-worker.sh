@@ -17,7 +17,7 @@ for name in k9_runtime.py k9_protocol.py local_vault.py k9-methods.json provider
             cerebras_sdk.py cerebras-sdk-lock.json install-cerebras.sh install_cerebras.py; do
     install -m 0644 "$here/../foundation/$name" "$base/$name"
 done
-install -m 0755 "$here/../foundation/k9-adapter-cerebras_vault_api" /opt/qa/adapters/cerebras_vault_api
+install -m 0755 "$here/../foundation/k9-adapter-cerebras_vault_api.py" /opt/qa/adapters/cerebras_vault_api
 bash "$base/install-cerebras.sh" --wheelhouse "$2"
 tls=$(mktemp -d /opt/qa/tls.XXXXXX)
 cd "$tls"

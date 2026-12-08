@@ -60,7 +60,7 @@ def main():
     adapters = BASE/'adapters'
     adapters.mkdir()
     candidate = adapters/METHOD
-    shutil.copyfile(SRC/('k9-adapter-'+METHOD), candidate)
+    shutil.copyfile(SRC/('k9-adapter-'+METHOD+'.py'), candidate)
     candidate.chmod(0o755)
     user = pwd.getpwnam('nobody')
     wd = BASE/'work-groq'
