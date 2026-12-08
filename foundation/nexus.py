@@ -202,6 +202,8 @@ def main():
         parser.error("--owner-socket requires --mariadb-socket")
     from transcription import Dictation
     dictation = Dictation()
+    # Owner's request of 8. 12.: the installed model is loaded when the service starts, not on the first press.
+    dictation.status()
     access = None
     os.umask(0o077)
     if args.owner_socket == Path('/run/redimo-nexus/owner.sock'):
