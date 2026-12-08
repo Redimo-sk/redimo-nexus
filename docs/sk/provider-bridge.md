@@ -83,5 +83,5 @@ python3 -B tools/test_bridge_link.py        # kontrakt mosta: pamäť aj proces 
 python3 -B tools/test_provider_bridge.py    # linka s falošnými aplikáciami poskytovateľov
 ```
 
-Text správy sa v zozname procesov nikdy neobjaví: `/proc` na VM 119 nemá `hidepid` (overené
+Text správy sa v zozname procesov nikdy neobjaví: `/proc` na referenčnom uzle nemá `hidepid` (overené
 7. 12. 2026), preto argv správu niesť nesmie.

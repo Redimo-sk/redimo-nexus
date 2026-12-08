@@ -358,7 +358,8 @@ function showOnboarding(parent,chat,providerKey) {
       showOfficialTerminal(method);
       return;
     }
-    if(!method?.nexus_mode || !(method.app_installed ?? slot.app_installed) || !slot.modes?.includes(method.nexus_mode)){
+    // A vault method only says where the key goes, whatever its billing mode and the app state.
+    if(method?.flow==='vault_worker_api' || !method?.nexus_mode || !(method.app_installed ?? slot.app_installed) || !slot.modes?.includes(method.nexus_mode)){
       showMethod(method);
       return;
     }

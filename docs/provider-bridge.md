@@ -85,5 +85,5 @@ python3 -B tools/test_bridge_link.py        # bridge contract: in memory and ove
 python3 -B tools/test_provider_bridge.py    # the link with synthetic provider applications
 ```
 
-The message text never appears in the process list: `/proc` on VM 119 has no `hidepid` (checked
+The message text never appears in the process list: `/proc` on the reference node has no `hidepid` (checked
 7 Dec 2026), so argv must not carry it.
