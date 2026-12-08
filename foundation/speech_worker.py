@@ -40,17 +40,9 @@ def disable_network():
         lib.seccomp_release(ctx)
 
 
-def run():
-    disable_network()
-    from faster_whisper import WhisperModel
+def decode(model, body):
     import numpy as np
-    mode, directory = sys.argv[1:]
-    local = Path(directory)
-    model = WhisperModel(str(local), device="cpu", compute_type="int8",
-                         cpu_threads=4, local_files_only=True, num_workers=1)
-    if mode == "probe":
-        return {"ready": True}
-    with wave.open(io.BytesIO(sys.stdin.buffer.read(964097)), "rb") as wav:
+    with wave.open(io.BytesIO(body), "rb") as wav:
         if (wav.getframerate(),wav.getnchannels(),wav.getsampwidth(),wav.getcomptype()) != (16000,1,2,"NONE"):
             raise ValueError()
         count = wav.getnframes()
@@ -68,8 +60,43 @@ def run():
     return {"text":text,"language":"sk"}
 
 
+def serve(model):
+    # Owner's request of 8. 12.: dictation is fully active from the first press, so the model is loaded once and stays
+    # loaded. One request is a 4-byte length and a WAV body, one reply is one JSON line. A closed input ends the worker.
+    source = sys.stdin.buffer
+    print(json.dumps({"ready": True}), flush=True)
+    while True:
+        head = source.read(4)
+        if not head:
+            return None
+        size = int.from_bytes(head, "big") if len(head) == 4 else 0
+        body = source.read(size) if 44 <= size <= 964096 else b""
+        if not body or len(body) != size:
+            sys.exit(1)
+        try:
+            reply = decode(model, body)
+        except Exception:
+            reply = {"error": "invalid_audio"}
+        print(json.dumps(reply, ensure_ascii=True), flush=True)
+
+
+def run():
+    disable_network()
+    from faster_whisper import WhisperModel
+    mode, directory = sys.argv[1:]
+    model = WhisperModel(str(Path(directory)), device="cpu", compute_type="int8",
+                         cpu_threads=4, local_files_only=True, num_workers=1)
+    if mode == "probe":
+        return {"ready": True}
+    if mode == "serve":
+        return serve(model)
+    return decode(model, sys.stdin.buffer.read(964097))
+
+
 if __name__ == "__main__":
     try:
-        print(json.dumps(run(),ensure_ascii=True))
+        result = run()
+        if result is not None:
+            print(json.dumps(result,ensure_ascii=True))
     except Exception:
         sys.exit(1)
