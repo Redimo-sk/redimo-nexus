@@ -23,7 +23,9 @@ const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsu
   consent_required:'Potvrď súhlas s použitím kľúča.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
   busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
-  vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.'};
+  vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.',
+  consent_stale:'Text súhlasu sa medzitým zmenil. Prečítaj si ho znova a kľúč vlož ešte raz.',
+  k9_not_approved:'Pripojenie kľúčom API zatiaľ nie je povolené.'};
 let hooks={},dlg=null,opener=null,run=0;
 let s=null; // {step,provider,way,accounts,k9,pending,notice,connected}
 
@@ -51,6 +53,25 @@ async function loadAccounts(mine){
   s.k9=!answer.status || answer.status!==404;
   s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
   if(answer.error)s.notice=answer.error;
+}
+// The consent sentence has one source: the K9 catalogue. The same version, language and text hash go into the
+// consent record, so the page shows only a text whose hash matches what K9 sent; otherwise "Pripojiť" stays inactive.
+async function sha256(text){
+  if(!globalThis.crypto?.subtle)return null;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+async function consentText(){
+  const answer=await k9({action:'consent_text'});
+  if(answer.uncertain || answer.status || answer.error!=null)
+    return {why:answer.code==='k9_not_approved' ? k9Errors.k9_not_approved+' Kľúč sa zatiaľ nedá uložiť.' :
+      'Text súhlasu sa nepodarilo načítať, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
+  const b=answer.body;
+  const whole=typeof b.text==='string' && b.text.trim() && /^[a-z0-9][a-z0-9.-]{0,39}$/.test(b.version || '') &&
+    /^[a-z]{2,3}(-[A-Z]{2})?$/.test(b.lang || '') && /^[0-9a-f]{64}$/.test(b.sha256 || '');
+  const sha=whole ? await sha256(b.text) : null;
+  if(!sha || sha!==b.sha256)return {why:'Text súhlasu sa nepodarilo overiť, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
+  return {text:b.text,version:b.version,lang:b.lang,sha256:sha};
 }
 async function access(key){
   try{return await request('/provider',{action:'access',provider:key});}catch{return null;}
@@ -191,15 +212,15 @@ function keyForm(host){
   const model=input(fields,'Model (nepovinné)','model','text');model.autocomplete='off';
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
-  const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
-  // Wording agreed by quality management on 8. 12.; the version names this exact text for the consent record.
-  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';consent.dataset.version='k9-pripojit-2';consent.lang='sk';
+  // Its text, version and language come from the K9 catalogue once the methods are known (see consentText).
+  const consent=add(fields,'p');
+  consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';
   const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='store';
   submit.setAttribute('aria-describedby',consent.id);
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
   if(s.k9===false){why.textContent='Pripojenie kľúčom API bude dostupné po aktualizácii trezoru Nexusu.';return;}
   why.textContent='Načítavam spôsoby pripojenia…';
-  access(s.provider).then(slot=>{
+  access(s.provider).then(async slot=>{
     if(!live(mine))return;
     if(!slot){why.textContent='Spôsoby pripojenia sa nepodarilo načítať. Zatvor sprievodcu a skús to znova.';return;}
     const methods=(slot.access?.methods || []).filter(method=>method?.flow==='vault_worker_api' && typeof method.id==='string' && method.id);
@@ -214,6 +235,11 @@ function keyForm(host){
       const select=add(wrap,'select');select.name='access_method';
       for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
     }
+    const ct=await consentText();
+    if(!live(mine))return;
+    if(ct.why){why.textContent=ct.why;return;}
+    consent.textContent=ct.text;
+    consent.dataset.version=ct.version;consent.lang=ct.lang;consent.dataset.sha=ct.sha256;
     why.textContent='';fields.disabled=false;
     // The cursor goes to the key unless the owner has already moved elsewhere in the form.
     if(!form.contains(document.activeElement))key.focus({preventScroll:false});
@@ -221,6 +247,13 @@ function keyForm(host){
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     if(submit.disabled)return;
+    // The sentence on the screen is what the owner agrees to: its hash goes with the store and K9 checks it against the catalogue.
+    submit.disabled=true;
+    const shown=await sha256(consent.textContent);
+    submit.disabled=false;
+    if(!live(mine))return;
+    if(!shown || shown!==consent.dataset.sha){key.value='';note.setAttribute('role','alert');
+      note.textContent='Text súhlasu sa nepodarilo overiť. Zatvor sprievodcu a skús to znova.';return;}
     // The key is read once and the field is emptied before anything else happens.
     let secret=key.value;key.value='';
     const name=labelField.value.trim();
@@ -231,7 +264,7 @@ function keyForm(host){
     const requestId=crypto.randomUUID();
     // The record of the consent names the wording the owner saw (version and language); the server adds owner and time.
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,
-      consent_version:consent.dataset.version,consent_lang:consent.lang,request_id:requestId};
+      consent_version:consent.dataset.version,consent_lang:consent.lang,consent_sha256:shown,request_id:requestId};
     secret='';
     if(model.value.trim())data.model=model.value.trim();
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
@@ -246,6 +279,8 @@ function keyForm(host){
       btn(form,'Overiť výsledok uloženia',()=>result(requestId,host),'result');
       return;
     }
+    // A changed catalogue text: the form is drawn again with the new sentence and the owner decides once more.
+    if(answer.code==='consent_stale'){keyFormRedraw(host);status(host,answer.error,true);return;}
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
     labelField.value='';model.value='';
     stored(answer.body,host);
