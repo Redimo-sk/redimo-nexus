@@ -174,6 +174,7 @@ up recover --approve-manifest "$RB"
 rows() { mariadb --no-defaults --socket="$S" -N -e "SELECT COUNT(*) FROM nexus.upgrade_live_probe"; }
 touch "$N/ctl.d/k9.fail"
 up apply --archive "$W/D.zip" --approve-manifest "$RD"
+bid=$(j 'backup_id')
 [[ $RC_UP = 3 && $(cur) = "$RB" && $(rows) = 1 ]] || bad "second k9 fail: $(steps) / $out"
 rm -f "$N/ctl.d/k9.fail"; "$N/ctl" start redimo-nexus-k9.service redimo-nexus.service; settle "$RB"
 mariadb --no-defaults --socket="$S" -e "INSERT INTO nexus.upgrade_live_probe VALUES (42)"  # written after the restore
