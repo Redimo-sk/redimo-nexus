@@ -164,3 +164,21 @@ v adresári z `NEXUS_BRANA_STAV`, v tej istej transakcii ako samotná zmena, spo
 a s tým, o čo žiadala. Text správ sa do auditu nezapisuje.
 Prístupové tokeny a kód adresy pripojenia sa ukladajú len ako odtlačky (sha256), nie v čitateľnej podobe.
 Úložisko má práva 0600 a adresár 0700.
+
+## Skúšobný rozhovor K7 v jadre
+
+Migrácia 0076 pripraví vlákno **K7 – skúška botov**, projekt `k7-skuska` a povolenia pre `iris` a `eunomia` podľa
+`povolenia-k7-skuska.json`. Správca databázy vloží schválené číselné UID obsluhy do `nexus.k7_bot_principal(uid)`.
+Rovnaké UID sa pridá do `NEXUS_BRANA_VLASTNIK_UID` a má mať prístup k riadiacemu socketu brány. Úrovne a povolenia
+v režime Nexus spravuje MariaDB. Príkazy na správu SQLite zapisujú skúšobnú databázu SQLite.
+
+Brána aj most pre K7 čítajú z rovnakého súboru prostredia `NEXUS_MOST_ULOZISKO=nexus`. Most používa socket
+`NEXUS_MOST_MARIADB_SOCKET` a účet `redimo-nexus-brana@localhost` s overením `unix_socket`. Brána povoľuje identity
+`iris,eunomia` cez `NEXUS_BRANA_IDENTITY`. Pre odoslanie z konzoly musí správca zapnúť existujúci prepínač správ AI
+manažérom. Správy K7 používajú textový formát v6.
+
+Obsluha vydá pre každého bota vlastnú adresu cez `nexus-bot pripoj --uroven K7-skuska --identita iris` a rovnakým
+príkazom pre `eunomia`. Adresu zadá priamo do nastavenia MCP príslušného bota a dokončí OAuth. Adresu považuje za
+tajomstvo a nekopíruje ju do akceptačného záznamu. Po OAuth konzola umožní vybrať obe identity. Odpovede viazané na
+správu sa zobrazia vo vlákne s menom bota. Pri `nexus-bot odvolaj --uroven K7-skuska iris` má výsledok potvrdiť,
+že jadro odvolanie prijalo. Stav oboch identít zostáva dostupný v konzole aj cez `nexus-bot stav --uroven K7-skuska`.

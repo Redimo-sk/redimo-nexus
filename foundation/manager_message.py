@@ -281,6 +281,19 @@ def _team_targets(onboarding, payload):
             raise SetupConflict("message_unavailable")
         cur.execute("SELECT provider_key FROM owner_console_message_recipients WHERE message_id=%s", (message,))
         addressed = {entry["provider_key"] for entry in cur.fetchall()}
+        if not addressed:
+            cur.execute("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
+                        "AND TABLE_NAME='owner_console_bot_receipts'")
+            if cur.fetchone():
+                cur.execute("""SELECT provider,agent_id,connection_id,display_name,state,reply
+                               FROM owner_console_bot_receipts WHERE thread_id=%s AND message_id=%s ORDER BY agent_id""",
+                            (thread,message))
+                bot_receipts = {}
+                for row in cur.fetchall():
+                    provider = row["provider"]
+                    bot_receipts.setdefault(provider,[]).append(row)
+                if bot_receipts:
+                    return {"thread":thread,"message":message,"targets":[],"delivery_receipts":bot_receipts}
         if addressed == {"codex"} and single_codex_effects_available(cur):
             # The single-recipient sender records the approved message and effect, but no
             # connection ID. Never attribute old replies to the currently selected account.

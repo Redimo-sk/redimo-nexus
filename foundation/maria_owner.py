@@ -7,6 +7,7 @@ import hashlib
 from dataclasses import dataclass
 import os
 import pwd
+import re
 import stat
 import subprocess
 import threading
@@ -414,6 +415,24 @@ class OwnerStore:
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
+            bot_threads = {r["id"] for r in rows if r["thread_key"] == "k7-skuska"}
+            if participants and bot_threads:
+                cur.execute("SELECT * FROM owner_console_bot_members ORDER BY thread_id, agent_id")
+                for member in cur.fetchall():
+                    thread = member.pop("thread_id")
+                    member["selectable"] = bool(member["selectable"])
+                    members.setdefault(thread, []).append(member)
+                cur.execute("""SELECT message_id,agent_id,connection_id,provider,display_name,state
+                               FROM owner_console_bot_receipts ORDER BY message_id,agent_id""")
+                for row in cur.fetchall():
+                    receipts.setdefault(row.pop("message_id"), []).append(row)
+                cur.execute("SELECT * FROM owner_console_bot_messages")
+                origins = {r.pop("id"): r for r in cur.fetchall()}
+                for msg in messages:
+                    if msg["id"] in origins:
+                        origin = origins[msg["id"]]
+                        msg["body"] = origin.pop("body")
+                        msg["origin"] = origin
             if ["codex"] in receipts.values() and single_codex_effects_available(cur):
                 cur.execute("""SELECT e.message_id,e.reply FROM manager_message_effect e
                                JOIN owner_console_messages visible ON visible.id=e.message_id
@@ -436,6 +455,7 @@ class OwnerStore:
                 "item":[{"id":r["id"],"kind":"chat","is_system_coordination":r["id"] in coordination,"name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
                          **({"archived":r["id"] not in live_managers} if r["thread_key"].startswith("mgr-") else {}),
                          **({"parent":parents[r["id"]]} if r["id"] in parents else {}),
+                         **({"bot_gateway":True} if participants and r["id"] in bot_threads else {}),
                          "recipients":members.get(r["id"],[]),"project":r["project_name"] is not None} for r in rows],
                 "message":messages,"link":[],"subscription":[]}
 
@@ -509,8 +529,11 @@ class OwnerStore:
             raise ValueError("invalid_message")
         targets = data["recipients"]
         dest = data["thread"]
-        if (type(dest) is not int or not 1<=dest<=4294967295 or not isinstance(targets,list) or len(targets)>3
-                or any(not isinstance(key,str) or not key.isascii() or not key.isalnum() or len(key)>16 for key in targets)
+        if type(dest) is not int or not 1<=dest<=4294967295 or not isinstance(targets,list) or len(targets)>3:
+            raise ValueError("invalid_recipients")
+        if any(isinstance(target,dict) for target in targets):
+            return self.post_bot_message(data, dest, targets)
+        if (any(not isinstance(key,str) or not key.isascii() or not key.isalnum() or len(key)>16 for key in targets)
                 or len(set(targets))!=len(targets)):
             raise ValueError("invalid_recipients")
         if targets and not ai_manager_messages_enabled():
@@ -560,6 +583,28 @@ class OwnerStore:
             mid = cur.fetchone()["message_id"]
         return {"id":dest,"message_id":mid,"recipients":sorted(targets),
                 "delivery_state":"local_receipt" if targets else "thread_local","agent_received":False}
+
+    def post_bot_message(self, data, dest, targets):
+        for target in targets:
+            if (not isinstance(target,dict) or set(target)!={"agent_id","connection_id"}
+                    or not isinstance(target["agent_id"],str) or not re.fullmatch(r"idt_[0-9a-f]{16}",target["agent_id"])
+                    or not isinstance(target["connection_id"],str) or not re.fullmatch(r"con_[0-9a-f]{16}",target["connection_id"])):
+                raise ValueError("invalid_recipients")
+        if len({target["agent_id"] for target in targets})!=len(targets) or "primary_preference" in data:
+            raise ValueError("invalid_recipients")
+        if not ai_manager_messages_enabled():
+            raise SetupConflict("ai_messages_disabled")
+        if data.get("attachments",[]) != []:
+            raise SetupConflict("bot_attachments_unavailable")
+        rid = str(uuid.UUID(data["request_id"]))
+        body, _ = message_input(data)
+        targets = sorted(targets,key=lambda target: target["agent_id"])
+        with self.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("CALL owner_post_bot_message(%s,%s,%s,%s)",(dest,rid,body,json.dumps(targets)))
+            mid = cur.fetchone()["message_id"]
+        return {"id":dest,"message_id":mid,"recipients":targets,
+                "delivery_state":"local_receipt","agent_received":False}
 
     def change(self, data):
         rid = str(uuid.UUID(data["request_id"]))

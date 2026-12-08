@@ -16,7 +16,7 @@ Zoznam povoleni (v6): kazda operacia identity plati len vtedy, ked ju vyslovne p
 rola -> projekt a rola obsahuje tu operaciu. Neznama identita, rola alebo vazba = zamietnutie. Nic sa neodvodzuje
 z mena urovne (ani L0+) ani z urovne doveryhodnosti D0-D4. Odvolanie pripojenia ostava pravom urovne (bezpecnost).
 
-Ulozisko je vymenitelne rozhranie (trieda Ulozisko): UloziskoSqlite (plne funkcne, skusky a vzor), UloziskoNexus (kostra).
+Ulozisko je vymenitelne rozhranie (trieda Ulozisko): UloziskoSqlite (plne funkcne, skusky a vzor), UloziskoNexus (MariaDB, skúšobný rozhovor K7).
 
 Pomocne prikazy (subor sqlite z NEXUS_MOST_SQLITE):
   python most.py uroven --meno <L0> [--nadradena <meno>] [--projekty p1,p2] [--uid 1000,0]  -> zapise uroven, vypise jej id
@@ -31,7 +31,7 @@ Pomocne prikazy (subor sqlite z NEXUS_MOST_SQLITE):
   python most.py                                                                           -> spusti sluzbu
 """
 import argparse, base64, hashlib, hmac, json, os, re, secrets, sqlite3, sys, threading, uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 
 PORT = int(os.environ.get("NEXUS_MOST_PORT", "8770"))
@@ -159,11 +159,199 @@ class Ulozisko:
 
 
 class UloziskoNexus(Ulozisko):
-    """Kostra: napoji sa na rozhranie jadra Nexusu. Musi zachovat vsetko, co je v TVAR-API.md (autorita urovni a identit,
-    odvolania podla generacie, vazba na projekt a vlakno, 404 nenajdene pre objekty mimo dosahu, idempotencia, strankovanie)."""
+    """K7 nad jadrom. Účet mosta má prístup len k procedúram skúšobného rozhovoru."""
 
-    def __init__(self, *a, **kw):
-        raise NotImplementedError("UloziskoNexus sa napoji na rozhranie jadra Nexusu - zatial pouzi NEXUS_MOST_ULOZISKO=sqlite.")
+    def __init__(self, socket=None, user="redimo-nexus-brana"):
+        import pymysql
+        self.driver = pymysql
+        self.socket = socket or os.environ.get("NEXUS_MOST_MARIADB_SOCKET", "/run/mysqld/mysqld.sock")
+        self.user = user
+
+    @contextmanager
+    def _db(self):
+        try:
+            with closing(self.driver.connect(
+                unix_socket=self.socket, user=self.user, database="nexus", charset="utf8mb4",
+                autocommit=False, cursorclass=self.driver.cursors.DictCursor,
+                connect_timeout=3, read_timeout=8, write_timeout=8,
+            )) as db, db.cursor() as cur:
+                yield cur
+                db.commit()
+        except self.driver.MySQLError as err:
+            # Niektoré chyby ovládača obsahujú hodnoty argumentov SQL.
+            code = err.args[1] if len(err.args) > 1 and err.args[0] == 1644 else ""
+            if code in {"zla_identita", "zle_pripojenie", "neznama_uroven", "pripojenie_odvolane",
+                        "mimo_urovne", "cudzie_vlakno"}:
+                raise Odmietnute(code, "poziadavka bota bola odmietnuta", 403) from None
+            if code == "nepovolena_operacia":
+                raise Odmietnute(code, "operacia nie je v zozname povoleni", 403, "zoznam_povoleni") from None
+            if code in {"nenajdene", "neexistuje", "nie_je_prijemca", "nie_je_ucastnik", "odpoved_na_cudziu_spravu"}:
+                raise nenajdene("nie_je_ucastnik" if code == "nenajdene" else code) from None
+            if code in {"ine_vlakno", "neznamy_adresat", "zle_telo"}:
+                raise Odmietnute(code, "neplatna sprava") from None
+            if code == "konflikt_idempotencie":
+                raise Odmietnute(code, "kluc uz bol pouzity pre inu poziadavku", 409) from None
+            raise Odmietnute("most_nedostupny", "ulozisko jadra je nedostupne", 503) from None
+
+    @staticmethod
+    def _call(cur, routine, *args):
+        cur.callproc(routine, args)
+        result = []
+        while True:
+            if cur.description:
+                result.append(list(cur.fetchall()))
+            if not cur.nextset():
+                break
+        return result
+
+    @staticmethod
+    def _json(data):
+        return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    def autorizuj(self, principal, operacia, uroven, identita, pripojenie):
+        def nie(kod):
+            return {"allowed": False, "code": kod}
+
+        uid = principal.get("uid") if isinstance(principal, dict) else None
+        if type(uid) is not int or not 0 <= uid < 2**32:
+            return nie("nepovolene-uid")
+        if operacia not in OPERACIE:
+            return nie("neznama-operacia")
+        with self._db() as cur:
+            levels, identities = self._call(cur, "k7_bot_authority", uid)
+        if not levels or not levels[0]["allowed"]:
+            return nie("nepovolene-uid")
+        row = levels[0]
+        level = {"id": row["level_id"], "name": row["level_name"]}
+        if operacia == "list" and not uroven:
+            return {"allowed": True, "level": None, "visible_level_ids": [level["id"]]}
+        if uroven != level["name"]:
+            return nie("neznama-uroven")
+        if operacia == "list":
+            return {"allowed": True, "level": level, "visible_level_ids": [level["id"]]}
+        entry = next((i for i in identities if i["agent_key"] == identita), None)
+        if operacia == "connect" and not entry:
+            return nie("neznama-identita")
+        if operacia in ("revoke", "renew"):
+            c = pripojenie if isinstance(pripojenie, dict) else {}
+            if (not entry or entry["agent_id"] != c.get("identity_id")
+                or not PRIPOJENIE_RE.fullmatch(str(c.get("id") or ""))
+                or type(c.get("generation")) is not int or not 1 <= c["generation"] <= 999999999):
+                return nie("nezname-pripojenie")
+            if c.get("level_id") != level["id"]:
+                return nie("cudzia-uroven")
+        if operacia != "revoke" and "pripojenie." + operacia not in json.loads(entry["operations"] or "[]"):
+            return nie("nepovolena-operacia")
+        return {"allowed": True, "level": level, "identity": {"id": entry["agent_id"], "name": entry["agent_key"]}}
+
+    def odvolaj_pripojenie(self, pripojenie, generacia):
+        with self._db() as cur:
+            # Larger revocations cover every generation representable in the v6 headers.
+            self._call(cur, "k7_bot_revoke", pripojenie, min(generacia, 999999999))
+
+    def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia, operacia="-"):
+        if not (IDENTITA_RE.fullmatch(identita) and STABILNE_ID_RE.fullmatch(identita_id)
+                and UROVEN_RE.fullmatch(uroven) and STABILNE_ID_RE.fullmatch(uroven_id)):
+            raise Odmietnute("zla_identita", "nespravna identita alebo uroven", 403)
+        if not PRIPOJENIE_RE.fullmatch(pripojenie) or not re.fullmatch(r"[0-9]{1,9}", generacia) or not int(generacia):
+            raise Odmietnute("zle_pripojenie", "nespravne pripojenie", 403)
+        if not OPERACIA_RE.fullmatch(operacia):
+            raise Odmietnute("zla_operacia", "zle id operacie")
+        ctx = self._json(dict(agent_id=identita_id, agent_key=identita, level=uroven, level_id=uroven_id,
+                              connection_id=pripojenie, generation=int(generacia), operation_id=operacia))
+        with self._db() as cur:
+            rows, = self._call(cur, "k7_bot_context", ctx, False)
+        row = rows[0]
+        project = row["project_key"]
+        return {"identita": identita, "identita_id": identita_id, "uroven_id": uroven_id, "ctx": ctx,
+                "pripojenie": pripojenie, "generacia": int(generacia), "projekty": {project},
+                "operacie": {project: set(json.loads(row["operations"]))}}
+
+    def zaznamenaj_ucastnika(self, ja):
+        with self._db() as cur:
+            self._call(cur, "k7_bot_context", ja["ctx"], True)
+
+    @staticmethod
+    def _sprava(row):
+        return dict(json.loads(row["payload"]), id=row["public_id"],
+                    createdAt=row["submitted_at"].replace(tzinfo=timezone.utc).isoformat())
+
+    def _citaj(self, cur, ja, mode, **args):
+        rows, = self._call(cur, "k7_bot_read", ja["ctx"], mode, self._json(args))
+        return rows
+
+    def _strana(self, cur, ja, mode, limit, cursor, **args):
+        if cursor:
+            at, mid = UloziskoSqlite._z_kurzora(cursor)
+            try:
+                instant = datetime.fromisoformat(at)
+                if instant.utcoffset() is None or len(mid) != 40:
+                    raise ValueError()
+                args.update(cursor_time=instant.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f"), cursor_id=mid)
+            except (ValueError, OverflowError):
+                raise Odmietnute("zly_kurzor", "zly kurzor") from None
+        rows = self._citaj(cur, ja, mode, limit=limit + 1, **args)
+        messages = [self._sprava(row) for row in rows[:limit]]
+        count = v_bajtoch(messages)
+        messages = messages[:count]
+        next_cursor = UloziskoSqlite._kurzor(messages[-1]) if count and count < len(rows) else None
+        return messages, next_cursor
+
+    def neprecitane(self, ja, limit=20, po=None, vsetky=False):
+        with self._db() as cur:
+            messages, cursor = self._strana(cur, ja, "inbox", max(1, min(100, limit)), po, all=int(vsetky))
+            if messages:
+                self._call(cur, "k7_bot_take", ja["ctx"], self._json([m["id"] for m in messages]), False)
+        return messages, cursor
+
+    def sprava(self, ja, id_alebo_predpona):
+        if not MSG_RE.fullmatch(id_alebo_predpona):
+            raise nenajdene("zly_tvar")
+        with self._db() as cur:
+            rows = self._citaj(cur, ja, "message", id=id_alebo_predpona)
+        if len(rows) != 1:
+            raise nenajdene("nejednoznacne" if rows else "neexistuje")
+        return self._sprava(rows[0])
+
+    def vlakno(self, ja, projekt, vlakno, limit=30, pred=None):
+        if projekt not in ja["projekty"]:
+            raise nenajdene("mimo_urovne")
+        with self._db() as cur:
+            messages, cursor = self._strana(cur, ja, "thread", max(1, min(200, limit)), pred,
+                                             project=projekt, thread=vlakno)
+        return messages[::-1], cursor
+
+    def zapis_spravu(self, ja, sprava, idem=None):
+        if not sprava.get("threadId"):
+            raise Odmietnute("chyba_vlakno", "chyba vlakno")
+        for field in ("sessionId", "projectId", "threadId", "type", "subject", "replyToMessageId"):
+            if sprava.get(field) is not None and not isinstance(sprava[field], str):
+                raise Odmietnute("zle_telo", "neplatne pole spravy")
+        with self._db() as cur:
+            rows, = self._call(cur, "k7_bot_write", ja["ctx"], self._json(sprava), idem, str(uuid.uuid4()))
+        return rows[0]["id"], bool(rows[0]["replayed"])
+
+    def potvrd(self, ja, id_spravy):
+        if len(id_spravy) != 40 or not MSG_RE.fullmatch(id_spravy):
+            raise nenajdene("zly_tvar")
+        with self._db() as cur:
+            self._call(cur, "k7_bot_take", ja["ctx"], self._json([id_spravy]), True)
+        return True
+
+    def stav(self, ja):
+        with self._db() as cur:
+            rows = self._citaj(cur, ja, "state")
+        agents = [{"id": row["agent_key"], "status": "active" if row["selectable"] else "offline",
+                   "lastSeen": row["last_seen"].replace(tzinfo=timezone.utc).isoformat() if row["last_seen"] else None,
+                   "role": row["role_key"]} for row in rows]
+        agents.append({"id": "ceo", "status": "active", "lastSeen": None, "role": "owner"})
+        return {"agents": agents, "projects": [{"id": rows[0]["project_key"], "name": rows[0]["project_name"],
+                                                "agents": sorted(a["id"] for a in agents)}]}
+
+    def ulohy(self, *_a, **_kw):
+        raise Odmietnute("nepovolena_operacia", "operacia nie je v zozname povoleni", 403, "zoznam_povoleni")
+
+    uloha = zapis_ulohu = zmen_ulohu = ulohy
 
 
 class UloziskoSqlite(Ulozisko):
@@ -1057,7 +1245,10 @@ def aplikacia(ulozisko, token):
     async def zdravie(request):
         return JSONResponse({"ok": True, "most": "nexus-most"})
 
-    return Starlette(routes=[
+    async def chyba_uloziska(_request, exc):
+        return odmietnute(exc)
+
+    return Starlette(exception_handlers={Odmietnute: chyba_uloziska}, routes=[
         Route("/zdravie", zdravie, methods=["GET"]),
         Route("/api/levels/authorize", autorizuj, methods=["POST"]),
         Route("/api/connections/revoke", odvolanie, methods=["POST"]),

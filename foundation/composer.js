@@ -158,6 +158,13 @@ function displayChatFiles(parent,row){
     displayReader(parent,file);
   }
 }
+function botRecipient(row){
+  return row && typeof row.agent_id==='string' && typeof row.connection_id==='string';
+}
+function recipientKey(row){
+  if(typeof row==='string')return row;
+  return botRecipient(row)?row.agent_id+':'+row.connection_id:row?.agent_id || row?.recipient_id || row?.provider_key;
+}
 function displayLocalRecipients(parent,row){
   const keys=Array.isArray(row.recipients)?row.recipients:[];
   if(!keys.length)return;
@@ -171,10 +178,11 @@ function displayLocalRecipients(parent,row){
   // The addressees stand in one strip that scrolls on its own, so the heading of the message keeps one line.
   const list=add(line,'rd-recipient-list'),strip=add(list,'span');strip.dataset.rdRecipientStrip='';
   keys.forEach(key=>{
-    const chip=add(strip,'span');chip.className='nx-recipient';chip.dataset.provider=key;
-    add(chip,'strong',names.get(key) || key).dataset.userContent='';
-    recipientMark(chip,mark);
+    const chip=add(strip,'span');chip.className='nx-recipient';chip.dataset.provider=key.provider || key;
+    add(chip,'strong',key.display_name || names.get(key) || key).dataset.userContent='';
+    recipientMark(chip,botRecipient(key)?({answered:'answered',received:'delivered',acknowledged:'delivered'}[key.state] || 'saved'):mark);
   });
+  if(keys.some(botRecipient))return;
   if(db.mode==='qa'){
     add(parent,'small',row.qa_delivery?.state==='received'?'Prevzatie potvrdené adresátom.':'Uložená. Čaká na potvrdenie adresáta.');
     return;
@@ -195,7 +203,7 @@ function displayLocalRecipients(parent,row){
 }
 function managerMessageAction(parent,item,row,onRefresh,latest=false){
   if(db.mode==='qa')return;
-  if(!item || item.archived || !Array.isArray(row.recipients))return;
+  if(!item || item.archived || !Array.isArray(row.recipients) || row.recipients.some(botRecipient))return;
   const scope={thread:item.id,message:row.id};
   if(row.recipients.length>1 || (item.id===db.first && row.recipients[0]==='claude')){
     teamMessageActions(parent,scope,row.recipients,latest);
@@ -678,7 +686,8 @@ function composeChat(form,thread,onSent,openManager=null){
   const note=add(review,'span');note.setAttribute('role','status');
   const reset=button(review,'Použiť dostupný výber',()=>{
     for(const key of chosen)if(!available(key))chosen.delete(key);
-    selectAvailableIfEmpty();mustReview=false;remember();draftId=null;paintSelection();text.focus();
+    if(!botChat)selectAvailableIfEmpty();
+    mustReview=false;remember();draftId=null;paintSelection();text.focus();
   });
   const reload=button(review,'Obnoviť stav',refreshMembers);
   const row=add(form,'div');row.className='nx-compose-row';
@@ -711,10 +720,14 @@ function composeChat(form,thread,onSent,openManager=null){
       remove.setAttribute('aria-label','Odstrániť prílohu');remove.title=file.name;
     }
   }
-  let members=new Map(), slots=new Map(), nominations=[], rosterKey=null;
+  let members=new Map(), slots=new Map(), nominations=[], rosterKey=null, botChat=false;
   let mustReview=false, rosterUnknown=false, refreshId=0, aiOff=false;
   const chosen=new Set();
-  function available(key){return members.has(key) && (!firstConversation || nominations.includes(key));}
+  function available(key){
+    const member=members.get(key);
+    return member && member.selectable!==false &&
+      (botRecipient(member) || !firstConversation || nominations.includes(key));
+  }
   let historyId=0, historyRecipients=[], initialized=false, changedChoice=false, storageKey=null, storageReady=false;
   function selectAvailableIfEmpty(){
     if([...chosen].some(available))return;
@@ -731,20 +744,20 @@ function composeChat(form,thread,onSent,openManager=null){
     try{sessionStorage.setItem(storageKey,JSON.stringify({historyId,keys:[...chosen],review:mustReview}));}catch{}
   }
   function initializeChoice(){
-    if(!storageReady || initialized || (firstConversation && !nominations.length))return;
+    if(!storageReady || initialized || (!botChat && firstConversation && !nominations.length))return;
     let previous;
     try{previous=storageKey && JSON.parse(sessionStorage.getItem(storageKey));}catch{}
-    if(previous?.historyId===historyId && Array.isArray(previous.keys) && previous.keys.length &&
+    if(previous?.historyId===historyId && Array.isArray(previous.keys) && (botChat || previous.keys.length) &&
        previous.keys.every(key=>typeof key==='string')){
       previous.keys.forEach(key=>chosen.add(key));
       mustReview=previous.review===true;
     }else{
       historyRecipients.forEach(key=>chosen.add(key));
-      selectAvailableIfEmpty();
+      if(!botChat)selectAvailableIfEmpty();
     }
     if(chosen.size && ![...chosen].some(available))mustReview=true;
-    selectAvailableIfEmpty();
-    initialized=chosen.size>0;
+    if(!botChat)selectAvailableIfEmpty();
+    initialized=chosen.size>0 || botChat;
     if([...chosen].some(key=>!available(key)))mustReview=true;
     remember();
   }
@@ -769,6 +782,10 @@ function composeChat(form,thread,onSent,openManager=null){
       const chip=box.closest('.nx-manager-chip'),reason=chip.querySelector('.nx-recipient-state');
       chip.toggleAttribute('data-unavailable',missing);
       reason.hidden=!missing;
+      if(botChat){
+        const label=members.get(box.value)?.connection_id && missing?'Odpojený':'Nedostupný';
+        reason.title=label;reason.firstElementChild.textContent=label;
+      }
       if(missing)box.setAttribute('aria-describedby',reason.id);else box.removeAttribute('aria-describedby');
     }
     const stale=mustReview || [...chosen].some(key=>!available(key));
@@ -778,11 +795,10 @@ function composeChat(form,thread,onSent,openManager=null){
       stale?'Výber adresátov sa zmenil. Skontroluj ho pred odoslaním.':'';
   }
   function renderRecipients(){
-    const providers=firstConversation?nominations:[...members.keys()];
-    const entries=providers.map(key=>{
-      const slot=slots.get(key);
-      const name=members.get(key) || slot?.display_name || key;
-      return {key,name};
+    const keys=firstConversation && !botChat?nominations:[...members.keys()];
+    const entries=keys.map(key=>{
+      const member=members.get(key);
+      return {key,name:member?.display_name || slots.get(key)?.display_name || key,bot:botChat};
     });
     const signature=JSON.stringify(entries);
     if(signature!==rosterKey){
@@ -790,11 +806,11 @@ function composeChat(form,thread,onSent,openManager=null){
       const active=options.contains(document.activeElement)?document.activeElement:null;
       const previous=active?.closest('.nx-manager-chip')?.dataset.provider;
       const fragment=document.createDocumentFragment();
-      entries.forEach(({key,name},index)=>{
+      entries.forEach(({key,name,bot},index)=>{
         const chip=add(fragment,'span');chip.className='nx-manager-chip';chip.dataset.provider=key;
         const label=add(chip,'label');const box=add(label,'input');box.type='checkbox';box.value=key;
         let control;
-        if(db.mode==='qa'){
+        if(db.mode==='qa' || bot){
           control=add(chip,'span',name);
         }else if(window.NexusAgentCard){
           control=NexusAgentCard.link(chip,name,{agent_id:key,provider:key,thread,name});
@@ -813,15 +829,19 @@ function composeChat(form,thread,onSent,openManager=null){
         const facts=add(description,'span');facts.className='nx-recipient-facts';
         const reason=add(description,'span');reason.className='nx-recipient-state nx-chip-icon';
         reason.id=control.id+'-state';reason.title='Nedostupný';
-        add(reason,'span','Nedostupný').className='nx-chip-assist';
-        reason.append(NexusMenu.icon('lock'));
+        const status=add(reason,'span','Nedostupný');
+        if(!bot){
+          status.className='nx-chip-assist';
+          reason.append(NexusMenu.icon('lock'));
+        }
         control.setAttribute('aria-describedby',description.id);
         box.onchange=()=>{
           if(box.checked){
-            if(db.mode==='qa')chosen.clear();
+            if(db.mode==='qa' && !botChat)chosen.clear();
             chosen.add(key);
           }else chosen.delete(key);
-          selectAvailableIfEmpty();changedChoice=true;remember();draftId=null;paintSelection();
+          if(!botChat)selectAvailableIfEmpty();
+          changedChoice=true;remember();draftId=null;paintSelection();
         };
       });
       options.replaceChildren(fragment);
@@ -832,7 +852,7 @@ function composeChat(form,thread,onSent,openManager=null){
         (focus || text).focus({preventScroll:true});
       }
     }else paintSelection();
-    if(db.mode!=='qa' && options.childElementCount)import('/agent-readiness.js').then(
+    if(db.mode!=='qa' && !botChat && options.childElementCount)import('/agent-readiness.js').then(
       module=>module.refreshRecipientIndicators(options,request)
     ).catch(()=>{});
   }
@@ -840,14 +860,18 @@ function composeChat(form,thread,onSent,openManager=null){
     const chat=state.item?.find(item=>item.kind==='chat' && item.id===thread);
     const roster=Array.isArray(chat?.recipients)?chat.recipients:[];
     const keyField=state.mode==='qa'?'recipient_id':'provider_key';
+    botChat=chat?.bot_gateway===true || roster.some(botRecipient) ||
+      (state.mode!=='qa' && roster.some(person=>typeof person?.recipient_id==='string'));
+    clip.hidden=botChat || state.mode==='qa';
     slots=new Map((state.l0_providers || []).map(slot=>[slot[keyField],slot]));
-    members=new Map(roster.filter(person=>typeof person?.[keyField]==='string' && typeof person.display_name==='string')
-      .map(person=>[person[keyField],person.display_name]));
+    members=new Map(roster.filter(person=>typeof (botChat?recipientKey(person):person?.[keyField])==='string' &&
+      typeof person.display_name==='string')
+      .map(person=>[botChat?recipientKey(person):person[keyField],person]));
     aiOff=state.ai_manager_messages===false;rosterUnknown=false;
     const latest=(state.message || []).reduce((last,row)=>row.thread===thread && Number.isSafeInteger(row.id)
       && row.id>(last?.id || 0) && Array.isArray(row.recipients) && row.recipients.length ? row:last,null);
     if(latest && latest.id>historyId){
-      historyId=latest.id;historyRecipients=state.mode==='qa'?[latest.qa_delivery.recipient_id]:latest.recipients;
+      historyId=latest.id;historyRecipients=state.mode==='qa' && !botChat?[latest.qa_delivery.recipient_id]:latest.recipients.map(recipientKey);
       // A newer local receipt supersedes an old default. Keep an in-progress draft for explicit review.
       if(initialized && !sending && !pendingId){
         if(text.value || files.length || changedChoice){
@@ -858,7 +882,7 @@ function composeChat(form,thread,onSent,openManager=null){
     }
     initializeChoice();
     if([...chosen].some(key=>!available(key)))mustReview=true;
-    if(initialized)selectAvailableIfEmpty();
+    if(initialized && !botChat)selectAvailableIfEmpty();
     remember();renderRecipients();
   }
   async function refreshMembers(){
@@ -869,9 +893,33 @@ function composeChat(form,thread,onSent,openManager=null){
     }catch{if(form.isConnected && sequence===refreshId){rosterUnknown=true;paintSelection();}}
   }
   updateMembers(db);loadChoice();
+  if(botChat){
+    async function refreshBotChat(){
+      if(!form.isConnected)return;
+      if(!sending && !document.hidden){
+        const sequence=++refreshId;
+        try{
+          const state=await request('/state');
+          if(form.isConnected && !sending && sequence===refreshId){
+            const threadState=s=>JSON.stringify([s.item?.find(i=>i.id===thread)?.recipients,
+                                                 s.message?.filter(m=>m.thread===thread),s.ai_manager_messages]);
+            const changed=threadState(db)!==threadState(state);
+            updateMembers(state);
+            if(changed)onSent(state);
+          }
+        }catch{
+          if(form.isConnected && sequence===refreshId){rosterUnknown=true;paintSelection();}
+        }
+      }
+      if(form.isConnected)setTimeout(refreshBotChat,5000);
+    }
+    setTimeout(refreshBotChat,5000);
+  }
+
   clip.onclick=()=>picker.click();
   // One way in for attachments, from the picker and from a drop: the same limits, the same list.
   function takeFiles(added){
+    if(botChat)return;
     const chosen=[...files,...added];
     if(!added.length || !chosen.length)return;
     const err=validateChatFiles(chosen);
@@ -944,6 +992,9 @@ function composeChat(form,thread,onSent,openManager=null){
     if(sending || (!text.value.trim() && !files.length))return;
     // Off: the message field has no route at all; the text and the chosen recipients stay with the draft.
     if(aiOff){feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';return;}
+    if(botChat && storageReady && !chosen.size && [...members.keys()].some(available)){
+      feedback.textContent='Vyber aspoň jedného adresáta.';options.querySelector('input:enabled')?.focus();return;
+    }
     if(!storageReady || ![...members.keys()].some(available) || !chosen.size){
       feedback.replaceChildren();add(feedback,'span','Adresát:');feedback.append(' ');add(feedback,'span','Nedostupný');return;
     }
@@ -951,10 +1002,13 @@ function composeChat(form,thread,onSent,openManager=null){
     if(!checkingPrior && ((rosterUnknown && chosen.size) || mustReview || [...chosen].some(key=>!available(key)))){
       paintSelection();(rosterUnknown?reload:reset).focus();return;
     }
-    const targets=checkingPrior?pendingTargets:[...chosen].sort();
+    const targets=checkingPrior?pendingTargets:[...chosen].sort().map(key=>{
+      const member=members.get(key);
+      return botRecipient(member)?{agent_id:member.agent_id,connection_id:member.connection_id}:key;
+    });
     const storedBeforeSend=storedChoice();
     const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
-    sending=true;paintSelection();send.disabled=clip.disabled=true;if(!voice.busy())mic.disabled=true;
+    ++refreshId;sending=true;paintSelection();send.disabled=clip.disabled=true;if(!voice.busy())mic.disabled=true;
     for(const b of chips.querySelectorAll('button'))b.disabled=true;
     if(!voice.busy())feedback.textContent='';
     try{
@@ -964,12 +1018,12 @@ function composeChat(form,thread,onSent,openManager=null){
       const receipt=await request('/change',payload);
       if(targets.length && (!receipt.message_id || receipt.id!==thread ||
           receipt.delivery_state!=='local_receipt' || receipt.agent_received!==false ||
-          (db.mode==='qa' ? targets.length!==1 || receipt.recipient_id!==targets[0] :
-           !Array.isArray(receipt.recipients) || JSON.stringify([...receipt.recipients].sort())!==JSON.stringify(targets)))){
+          (db.mode==='qa' && !botChat ? targets.length!==1 || receipt.recipient_id!==targets[0] :
+           !Array.isArray(receipt.recipients) || JSON.stringify(receipt.recipients.map(recipientKey).sort())!==JSON.stringify(targets.map(recipientKey).sort())))){
         throw new Error('Zápis pre vybraných adresátov sa nepodarilo potvrdiť.');
       }
       if(Number.isSafeInteger(receipt.message_id) && receipt.message_id>historyId){
-        historyId=receipt.message_id;historyRecipients=targets;
+        historyId=receipt.message_id;historyRecipients=targets.map(recipientKey);
         // A later draft may already own the same thread in a newly mounted composer.
         if(form.isConnected || storedChoice()===storedBeforeSend)remember();
       }
@@ -1011,7 +1065,7 @@ function composeChat(form,thread,onSent,openManager=null){
       nominations=[...new Set(keys)];
       initializeChoice();
       if([...chosen].some(key=>!available(key)))mustReview=true;
-      if(initialized)selectAvailableIfEmpty();
+      if(initialized && !botChat)selectAvailableIfEmpty();
       remember();renderRecipients();
     }
   };

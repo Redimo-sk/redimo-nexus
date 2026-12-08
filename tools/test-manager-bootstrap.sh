@@ -28,6 +28,9 @@ echo 'nexus-update:x:51832:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/
 if [[ $2 = bridge-registrar-lifetime ]]; then
     printf '%s\n' 'nx-test-other:x:48126:65534:fixture:/nonexistent:/usr/sbin/nologin' 'nx-test-holder:x:48127:65534:fixture:/nonexistent:/usr/sbin/nologin' 'nexus-bridge-registrar:x:48128:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/passwd"
 fi
+if [[ $2 = k7-two-bots ]]; then
+    printf '%s\n' 'redimo-nexus-brana:x:48129:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/passwd"
+fi
 mount --bind "$D/passwd" /etc/passwd
 chmod 0711 "$D"
 getent passwd nexus-update >/dev/null
@@ -145,6 +148,58 @@ if [[ $2 = k4-profile-upgrade ]]; then
     echo "PASS 0061->0062 registered apply and replay with canonical binding, generation history, scoped exports and historical message/upload preserved."
     python3 -B tools/test_codex_personal_enrollment.py "$B" "$D/db.sock"
     exit 0
+fi
+if [[ $2 = k7-two-bots ]]; then
+    cp "$D/pkg/schema-migrations.json" "$D/full.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0076";open(p,"w").write(json.dumps(m))' "$D/pkg/schema-migrations.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+    sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
+    chmod 0777 "$D/db.sock"
+    ip link set lo up
+    db nexus <<'SQL'
+CALL owner_change_setup_roster(UUID(),0,'managers','3','["codex","claude","grok"]');
+SET @first=(SELECT id FROM owner_console_threads WHERE thread_key='first');
+CALL owner_post_addressed(@first,'8dfc6347-6b59-455b-a49f-80b38949aff2','Synthetic provider routing','[]','["claude","codex","grok"]','["claude","codex","grok"]');
+SQL
+    snapshot() {
+        db -Ns nexus -e "SELECT m.id,m.thread_id,m.request_id,HEX(m.body),r.provider_id,p.provider_key
+            FROM owner_message m JOIN owner_message_recipient r ON r.message_id=m.id
+            JOIN provider p ON p.id=r.provider_id
+            WHERE m.request_id='8dfc6347-6b59-455b-a49f-80b38949aff2' ORDER BY r.provider_id"
+    }
+    snapshot > "$D/before"
+    [[ $(wc -l < "$D/before") = 3 ]]
+    cp "$D/full.json" "$D/pkg/schema-migrations.json"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    db nexus <<'SQL'
+SET @first=(SELECT id FROM owner_console_threads WHERE thread_key='first');
+CALL owner_post_addressed(@first,'8dfc6347-6b59-455b-a49f-80b38949aff2','Synthetic provider routing','[]','["claude","codex","grok"]','["claude","codex","grok"]');
+CALL owner_post_addressed(@first,'0cf5afd3-d137-44d5-aa48-15d29262fc51','Synthetic provider routing after 0076','[]','["claude","codex","grok"]','["claude","codex","grok"]');
+INSERT INTO k7_bot_principal(uid) VALUES (0);
+INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal)
+SELECT 1,i.instance_uuid,p.id,'unix:65534:nobody' FROM instance_identity i CROSS JOIN person p
+WHERE i.singleton=1 AND p.person_key='foundation-owner';
+SQL
+    snapshot > "$D/after"
+    cmp "$D/before" "$D/after"
+    cut -f5,6 "$D/before" > "$D/provider-rows"
+    db -Ns nexus -e "SELECT r.provider_id,p.provider_key FROM owner_message_recipient r
+        JOIN owner_message m ON m.id=r.message_id JOIN provider p ON p.id=r.provider_id
+        WHERE m.request_id='0cf5afd3-d137-44d5-aa48-15d29262fc51' ORDER BY r.provider_id" > "$D/new-provider-rows"
+    cmp "$D/provider-rows" "$D/new-provider-rows"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock" | rg '^applied 0 units'
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+    if runuser -u redimo-nexus-brana -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" \
+            -uredimo-nexus-brana nexus -e 'SELECT id FROM person' >"$D/wide-grant" 2>&1; then
+        echo 'K7 bridge account can read a core table' >&2
+        exit 1
+    fi
+    rg -q 'ERROR 1142' "$D/wide-grant"
+    "${K7_PYTHON:-python3}" -B brana-botov/testy/skuska_k7_nexus.py "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='sprava' AND replayed=0") = 3 ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='sprava' AND replayed=1") = 2 ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='potvrdenie'") = 2 ]]
+    exit
 fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"

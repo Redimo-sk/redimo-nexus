@@ -632,6 +632,14 @@
      "reason": "The optional Grok capture absorbs ordinary statement errors so an addressed owner message is still saved locally. Transaction failures and interruptions are re-raised so the writer cannot report a rolled-back message as saved."
     }
    ]
+  },
+  {
+   "id": "0076",
+   "file": "bot-gateway-k7.sql",
+   "kind": "expand",
+   "sha256": "5bf3dd312e3049cdee642b201aea623efd4878933891ec86deb053be5f649fe0",
+   "rerunnable": true,
+   "rollback": "Stop the K7 gateway and withdraw its local account and owner console grants. Preserve the trial conversation, identities, delivery receipts, revocations and audit history."
   }
  ]
 }

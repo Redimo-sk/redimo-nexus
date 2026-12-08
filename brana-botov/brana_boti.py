@@ -678,6 +678,15 @@ class BranaOAuth(OAuthAuthorizationServerProvider):
             tok, seria = self._vydaj(db, r, client.client_id, authorization_code.scopes)
             UL.audit_v(db, "oauth-token", self._audit_z("oauth-token", True, klient=client.client_id, generacia=r["generacia"], seria=seria,
                                                         identita_id=r["identita_id"], uroven_id=r["uroven_id"]), r["id"])
+        if os.environ.get("NEXUS_MOST_ULOZISKO") == "nexus":
+            # Publish the connection only after OAuth's local commit. The first MCP call retries
+            # presence if the bridge was temporarily unavailable. No credential is sent as data.
+            k = {key: r[key] for key in ("identita", "identita_id", "uroven", "uroven_id", "generacia")}
+            k["pripojenie"] = r["id"]
+            try:
+                await _poziadavka_mosta("GET", "/api/state", _hlavicky_mosta(k), timeout=3)
+            except (MostOdmietol, ChybaBrany):
+                pass
         return tok
 
     def _token_plati(self, db, d, r, client_id=None):
