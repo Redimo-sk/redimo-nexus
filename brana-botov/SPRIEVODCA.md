@@ -63,11 +63,86 @@ Jedna úroveň môže mať viac botov a jeden bot viac pripojení.
 Aplikácia bota sa pripája z internetu, preto brána potrebuje verejnú adresu s https.
 Brána sama počúva len na `127.0.0.1:8766`. Zverejnite výlučne tento port. Port mosta (8770) nezverejňujte nikdy.
 
-Vyberte jednu možnosť:
+Certifikát musí byť verejne dôveryhodný, lebo sa k bráne pripája cloud poskytovateľa bota, nie váš počítač.
+Vlastná certifikačná autorita (napríklad LAN CA) ani certifikát podpísaný sám sebou tu nestačia.
 
-- **Tailscale Funnel.** Vhodné, ak už Tailscale používate. Funnel zverejní port 8766 pod adresou vášho stroja.
-- **Vlastná doména.** Reverzná proxy s certifikátom (napríklad Caddy alebo nginx) posiela požiadavky na `127.0.0.1:8766`.
-- **Rýchly tunel na skúšku.** Dočasná adresa od poskytovateľa tunelov. Po každom spustení sa zmení, preto sa hodí len na vyskúšanie.
+Vyberte jednu z možností. Všetky vedú k tomu istému výsledku: adrese `https://…`, ktorá posiela požiadavky na
+`127.0.0.1:8766`. Ktorú si vyberiete, rozhodujete vy. Nexus nevyžaduje žiadnu konkrétnu službu ani účet.
+
+| Možnosť | Kedy sa hodí | Čo potrebujete | Adresa |
+|---|---|---|---|
+| A. Tailscale Funnel | Tailscale už používate alebo nechcete otvárať porty | účet Tailscale, Funnel povolený v nastaveniach siete | stála, `https://<stroj>.<sieť>.ts.net` |
+| B. Vlastná doména a Caddy | máte doménu a verejnú IP adresu | záznam DNS, otvorený port 443 | stála, vaša doména |
+| C. Vlastná doména a nginx | nginx už na serveri beží | záznam DNS, port 443, certifikát (napríklad Let's Encrypt) | stála, vaša doména |
+| D. Pomenovaný tunel (napríklad Cloudflare Tunnel) | nemáte verejnú IP adresu, doména je u poskytovateľa tunela | účet u poskytovateľa tunela | stála, vaša doména |
+| E. Rýchly tunel na skúšku | chcete len vyskúšať, či bot funguje | nič | dočasná, mení sa pri každom spustení |
+| F. Služba Redimo (voliteľná) | nechcete nič z toho nastavovať sami | dohodu s Redimom | podľa dohody |
+
+Možnosť F je len ponuka. Brána funguje rovnako s ktoroukoľvek z možností A až E a bez akejkoľvek väzby na Redimo.
+
+### A. Tailscale Funnel
+
+1. V administrácii Tailscale zapnite pre sieť HTTPS certifikáty a pre tento stroj povoľte Funnel.
+2. Na serveri: `sudo tailscale funnel --bg 8766`. Funnel zverejní port 8766 na adrese `https://<stroj>.<sieť>.ts.net`.
+3. Kontrola: `tailscale funnel status` ukáže práve jedno pravidlo, a to na `127.0.0.1:8766` (alebo `localhost:8766`).
+   Iný port nezverejňujte.
+4. Funnel posiela požiadavky zo samotného stroja. Hlavičku adresy klienta nechajte vypnutú, kým si neoveríte,
+   že ju Funnel nastavuje sám a klient ju nevie podvrhnúť. Dovtedy brána počíta limity spoločne pre všetkých.
+
+### B. Vlastná doména a Caddy
+
+Záznam DNS (A alebo AAAA) nasmerujte na server a otvorte port 443. Do `Caddyfile` pridajte:
+
+```
+bot.vasa-domena.sk {
+    reverse_proxy 127.0.0.1:8766
+}
+```
+
+Caddy si certifikát vybaví sám. Direktívu `log` do tohto bloku nedávajte. V `brana.env` nastavte
+`NEXUS_BRANA_ADRESA_HLAVICKA=X-Forwarded-For` a `NEXUS_BRANA_PROXY=127.0.0.1,::1`.
+
+### C. Vlastná doména a nginx
+
+```
+server {
+    listen 443 ssl;
+    server_name bot.vasa-domena.sk;
+    ssl_certificate     /etc/letsencrypt/live/bot.vasa-domena.sk/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/bot.vasa-domena.sk/privkey.pem;
+    access_log off;
+    error_log /var/log/nginx/brana-botov.error.log crit;
+    location / {
+        proxy_pass http://127.0.0.1:8766;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+    }
+}
+```
+
+V `brana.env` nastavte `NEXUS_BRANA_ADRESA_HLAVICKA=X-Real-IP` a `NEXUS_BRANA_PROXY=127.0.0.1,::1`.
+`proxy_buffering off` je potrebné kvôli priebežným odpovediam MCP.
+
+### D. Pomenovaný tunel
+
+Pri Cloudflare Tunnel založte tunel (`cloudflared tunnel create brana-botov`) a v jeho nastavení dajte jediné
+pravidlo `ingress` pre vašu doménu na `http://127.0.0.1:8766`, potom `http_status:404`. Úroveň záznamov tunela
+nastavte na `warn`. Adresu klienta posiela hlavička `Cf-Connecting-Ip`: zapíšte ju do
+`NEXUS_BRANA_ADRESA_HLAVICKA` a `NEXUS_BRANA_PROXY=127.0.0.1,::1`.
+
+### E. Rýchly tunel na skúšku
+
+Napríklad `cloudflared tunnel --url http://127.0.0.1:8766`. Adresa sa mení pri každom spustení, takže po
+reštarte tunela treba zmeniť `NEXUS_BRANA_URL` a všetkých botov pripojiť znova. Na trvalú prevádzku sa nehodí.
+
+### F. Služba Redimo (voliteľná)
+
+Redimo vie verejnú adresu pripraviť a spravovať za vás. Podmienky sa dohodnú osobitne. Na vašom serveri sa aj tak
+zverejňuje len port 8766 a ostatné kroky tohto sprievodcu sa nemenia.
+
+### Po ktorejkoľvek možnosti
 
 Výslednú adresu zapíšte do `NEXUS_BRANA_URL` (bez cesty a bez lomky na konci) a reštartujte bránu.
 Ak vaša proxy alebo tunel posiela adresu klienta v hlavičke, zapíšte názov tej hlavičky do `NEXUS_BRANA_ADRESA_HLAVICKA`.
@@ -85,7 +160,7 @@ hlavička `Authorization` nesie token a query pri prihlásení nesie kódy OAuth
   `warning`, teda bez adries požiadaviek (dokladá skúška R3 v `testy/skuska_v6.py`).
 
 Skúška po nastavení: zvonka zavolajte `curl -s -o /dev/null "$NEXUS_BRANA_URL/p/ZNACKA-SKUSKY-R3-0000000000000000000000000/mcp?x=ZNACKA-SKUSKY-R3"`
-a potom prehľadajte záznamy proxy, tunela, trasovania aj brány (`journalctl -u nexus-brana-botov --since -5min`)
+a potom prehľadajte záznamy proxy, tunela, trasovania aj brány (`journalctl -u redimo-nexus-brana-boti -u redimo-nexus-most --since -5min`)
 na reťazec `ZNACKA-SKUSKY-R3`. Výsledok musí byť prázdny; inak nastavenie opravte skôr, než pripojíte prvého bota.
 Keď sa verejná adresa zmení, botov treba pripojiť znova.
 
