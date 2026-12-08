@@ -180,7 +180,7 @@ function displayLocalRecipients(parent,row){
   keys.forEach(key=>{
     const chip=add(strip,'span');chip.className='nx-recipient';chip.dataset.provider=key.provider || key;
     add(chip,'strong',key.display_name || names.get(key) || key).dataset.userContent='';
-    recipientMark(chip,botRecipient(key)?({answered:'answered',received:'delivered',acknowledged:'delivered'}[key.state] || 'saved'):mark);
+    recipientMark(chip,botRecipient(key)?({answered:'answered',received:'delivered',acknowledged:'delivered',saved:'saved'}[key.state] || 'unknown'):mark);
   });
   if(keys.some(botRecipient))return;
   if(db.mode==='qa'){

@@ -232,7 +232,7 @@ function openItem(id){
       const latest=messages.reduce((max,row)=>Math.max(max,row.id),0);
       for(const msg of messages){
         if(msg.origin){
-          const agent=chatEntry(history,'agent',msg.origin.display_name+' · '+msg.origin.provider,chatTime(msg.at));
+          const agent=chatEntry(history,'agent',(typeof msg.origin.display_name==='string'&&msg.origin.display_name||'Neznámy bot')+(typeof msg.origin.provider==='string'&&msg.origin.provider?' · '+msg.origin.provider:''),chatTime(msg.at));
           agent.dataset.eventId='message-'+msg.id;
           chatAddress(agent,'CEO');
           renderAgentMessage(agent,msg.body);
