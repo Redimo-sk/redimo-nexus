@@ -263,6 +263,7 @@ function openItem(id){
 const workspaceMain=document.querySelector('main');
 const boxSwitch=document.createElement('div');
 let preferredBox='chat';
+let mobileMenuOpener=null, boxBeforeMenu='chat';
 function workspaceBoxes(){
   if(boxSwitch.isConnected)return;
   document.body.classList.add('nx-workspace');
@@ -271,6 +272,9 @@ function workspaceBoxes(){
   boxSwitch.setAttribute('aria-label','Zobrazená časť');
   for(const [name,label] of [['nav','Menu'],['context','Obsah'],['chat','Rozhovor']]){
     const choice=button(boxSwitch,label,()=>{
+      if(name==='nav' && preferredBox!=='nav' && rendered(boxSwitch)){
+        mobileMenuOpener=choice;boxBeforeMenu=preferredBox;
+      }
       preferredBox=name;showBox();
       // From Prehľad (tiles first) the one tap on Menu also moves focus into its list.
       if(name==='nav' && route?.l2==='prehlad' && rendered(boxSwitch))
@@ -279,6 +283,10 @@ function workspaceBoxes(){
     choice.dataset.nxBox=name;choice.setAttribute('aria-pressed','false');
   }
   workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
+  workspaceMain.addEventListener('keydown',event=>{
+    if(event.key!=='Escape' || !mobileMenuOpener || preferredBox!=='nav' || !rendered(boxSwitch))return;
+    event.preventDefault();preferredBox=boxBeforeMenu;showBox();
+  });
   sidebarCollapse();
   document.querySelector('#nav').addEventListener('click',event=>{
     if(event.target.closest('a,button')){preferredBox='context';showBox();}
@@ -361,9 +369,12 @@ function showBox(){
   // Only the one-box layout hides boxes; keep keyboard focus inside what is shown.
   const toOverview=overviewFocus;overviewFocus=false;
   const fromSearch=searchJump;searchJump=false;
+  const menuOpener=shown==='nav'?null:mobileMenuOpener;
+  if(menuOpener)mobileMenuOpener=null;
   if(!rendered(boxSwitch))return;
   if(fromSearch && shown!=='nav'){focusBox(shown);return;}
   if(toOverview && shown==='context' && pane.querySelector('.nx-tiles')){focusBox(shown);return;}
+  if(menuOpener){menuOpener.focus({preventScroll:true});return;}
   const active=document.activeElement;
   const lost=!active || active===document.body ? Boolean(boxFocus && !boxFocus.isConnected) : !rendered(active);
   if(lost)focusBox(shown);

@@ -1,3 +1,5 @@
+@import "./dialog-form.css";
+
 /* Shared agenda surfaces and recipient evidence. These classes have no behavior
    or network side effects. Keep the localized status visible beside the mark. */
 :root {
@@ -214,7 +216,127 @@ rd-recipient-list > [data-rd-recipient-detail] {
   font: inherit;
   text-align: start;
 }
+rd-recipient-list[data-rd-variant="index"] > [data-rd-recipient-detail] {
+  inline-size: max-content;
+  pointer-events: none;
+}
 @media (forced-colors: active) {
   rd-recipient-list .rd-recipient-compact:focus-visible { outline-color: Highlight; }
   rd-recipient-list > [data-rd-recipient-detail] { background: Canvas; color: CanvasText; }
+}
+
+/* Only refresh the layout when the host requests marks as superscripts. */
+rd-recipient-list[data-rd-variant="index"] [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact {
+  grid-template-columns: minmax(0, auto) max-content;
+  min-inline-size: 44px;
+  min-block-size: max(44px, 2em);
+  column-gap: .12em;
+  row-gap: 0;
+}
+rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-marker {
+  min-inline-size: 10px;
+  min-block-size: 10px;
+  font-size: max(10px, .7em);
+  line-height: 1;
+  white-space: nowrap;
+  direction: ltr;
+  unicode-bidi: isolate;
+  transform: translateY(-.65em);
+}
+rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact[data-rd-state="ready_for_approval"] > .rd-state-marker::before {
+  content: "◇";
+}
+rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (forced-colors: active) {
+  rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-marker {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background-color: Canvas;
+  }
+  rd-recipient-list[data-rd-variant="index"] a.rd-recipient-compact[href] > .rd-state-marker { color: LinkText; }
+}
+
+/* A console opts in only once it supplies --nx-scene-top. Its layout owns
+   the combined height and short-window placement. Existing controls and their
+   handlers stay mounted. Do not select toolbar buttons inside an open panel. */
+@media screen {
+  body.nexus-console[data-rd-rail="combined"] {
+    --rd-rail-ink: var(--rd-lens-ink, var(--ink, CanvasText));
+    --rd-rail-size: 44px;
+  }
+  html[data-theme="hc"] body.nexus-console[data-rd-rail="combined"] {
+    --rd-rail-ink: CanvasText;
+  }
+  body.nexus-console[data-rd-rail="combined"] .nx-scene-rail[data-rd-side-controls] {
+    position: fixed;
+    right: 0;
+    left: auto;
+    bottom: auto;
+    top: var(--nx-scene-top);
+    z-index: 65;
+    inline-size: var(--rd-rail-size);
+  }
+  body.nexus-console[data-rd-rail="combined"] :is(.nx-scene-rail, .nx-scene-rail > .rd-trace) {
+    display: flex;
+    flex-flow: column nowrap;
+    align-items: center;
+    gap: 4px;
+  }
+  body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button[aria-pressed]) {
+    box-sizing: border-box;
+    inline-size: var(--rd-rail-size);
+    block-size: var(--rd-rail-size);
+    min-inline-size: var(--rd-rail-size);
+    min-block-size: var(--rd-rail-size);
+    color: var(--rd-rail-ink);
+  }
+  body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button):focus-visible {
+    outline: 3px solid var(--rd-control-focus, var(--focus, Highlight));
+    outline-offset: -3px;
+  }
+  body.nexus-console[data-rd-rail="combined"] .nx-scene-rail button[data-nx-tip] {
+    position: relative;
+    overflow: visible;
+  }
+  /* Use the console's localized caption and Escape handling. An explicit
+     physical right inset keeps the caption left of this right-edge column in RTL. */
+  body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail button)[data-nx-tip] > .nx-tip {
+    position: absolute;
+    display: block;
+    inset: 50% calc(100% + var(--nx-tip-gap, 1px)) auto auto;
+    transform: translateY(-50%);
+    width: max-content;
+    height: auto;
+    max-width: min(18rem, calc(100vw - var(--rd-rail-size) - 8px));
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    clip-path: none;
+    color: var(--ink, CanvasText);
+    background-color: var(--sheet, Canvas);
+    border: 1px solid var(--edge, CanvasText);
+    direction: inherit;
+    unicode-bidi: normal;
+    text-align: start;
+  }
+  body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail button)[data-nx-tip] > .nx-tip::before {
+    inset: 0 auto 0 100%;
+    width: calc(var(--nx-tip-gap, 1px) + 1px);
+    height: auto;
+  }
+}
+@media (forced-colors: active) {
+  html body.nexus-console[data-rd-rail="combined"],
+  html[data-theme="hc"] body.nexus-console[data-rd-rail="combined"] {
+    --rd-rail-ink: ButtonText;
+  }
+  body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button):focus-visible {
+    outline-color: Highlight;
+  }
 }

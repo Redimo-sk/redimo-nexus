@@ -254,7 +254,34 @@
       if (host.matches(':hover, :focus-visible, :has(:focus-visible), [aria-expanded=true], details[open] > summary')) dismiss(host);
   }, true);
 
+  // Place the console rail at body level before its scene components initialize.
+  const rail = document.querySelector('body.nexus-console > .nx-stage > .nx-scene-rail[data-rd-side-controls]');
+  if (rail) rail.parentElement.after(rail);
+
+  // Keep the caption in sync with the localized name or a more specific hint from the control.
+  function railCaption(control) {
+    if (!document.body.matches('[data-rd-rail="combined"]') || control.hasAttribute('data-nx-tip')) return;
+    control.dataset.nxTip = '';
+    const caption = document.createElement('span');
+    caption.className = 'nx-tip';
+    caption.setAttribute('aria-hidden', 'true');
+    control.append(caption);
+    let name = '', hint = '';
+    const sync = () => {
+      const label = control.getAttribute('aria-label') || '';
+      if (name !== label) { name = label; hint = ''; }
+      if (control.hasAttribute('title')) {
+        hint = control.title;
+        control.removeAttribute('title');
+      }
+      const text = hint || name;
+      if (caption.textContent !== text) caption.textContent = text;
+    };
+    sync();
+    new MutationObserver(sync).observe(control, {attributes:true, attributeFilter:['aria-label','title']});
+  }
+
   window.NexusMenu = Object.freeze({icons: Object.freeze({...icons}), level2: Object.freeze(level2.map(Object.freeze)),
-    icon, paintIcons, iconLink, buildLevel2, paintLevel1, paintLevel2});
+    icon, paintIcons, iconLink, railCaption, buildLevel2, paintLevel1, paintLevel2});
   paintIcons();
 })();

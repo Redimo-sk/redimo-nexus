@@ -410,10 +410,21 @@ function announceRailPanel(id){
 }
 function createOwnerTerminal(session){
   const host=document.body;
+  const rail=host.querySelector(':scope > .nx-scene-rail[data-rd-side-controls]');
+  const checklist=rail?.querySelector('#nx-checklist-trigger');
+  const main=host.querySelector('main');
+  const scrollport=main?.closest('.nx-scroll');
+  const railGap=4, railSize=44, railStep=railSize+railGap;
   const icon=lensIcon;
   // The right strip, top to bottom: the terminal, the repository, the handbook and "Ako spravovať ekosystém".
   // All four are the same toggle (panelToggle) and open the same panel type; only one panel is open at a time.
-  const trigger=panelToggle(host,'Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):dismiss(),'❯_');
+  function agendaToggle(...args){
+    if(!rail)return panelToggle(host,...args);
+    const control=panelToggle(document.createDocumentFragment(),...args);
+    rail.before(control);
+    return control;
+  }
+  const trigger=agendaToggle('Terminál Ubuntu','nx-terminal',()=>panel.hidden?open(trigger):dismiss(),'❯_');
   trigger.classList.add('nx-terminal-tab');
   const panel=add(host,'div');
   // The console CSS (site-studio.css, @layer base) forces every [hidden] to display:none !important,
@@ -427,7 +438,7 @@ function createOwnerTerminal(session){
   const sides=[];
   function side(id,label,title,glyph,openLabel){
     const s={label,title,openLabel,focus:null,load:null,when:null};
-    s.trigger=panelToggle(host,label,id,()=>s.panel.hidden?openSide(s):hideSide(s,true),glyph);
+    s.trigger=agendaToggle(label,id,()=>s.panel.hidden?openSide(s):hideSide(s,true),glyph);
     s.trigger.classList.add('nx-repo-tab');s.trigger.title=title;s.trigger.hidden=true;
     s.panel=add(host,'div');
     s.panel.className='nx-terminal-panel nx-repo-panel';s.panel.id=id;s.panel.hidden=true;
@@ -814,66 +825,78 @@ function createOwnerTerminal(session){
       if(valid())sync();
     }
   }
+  function railAgendas(){
+    return [trigger,...sides.map(s=>s.trigger),checklist].filter(control=>control && !control.hidden && control.offsetHeight);
+  }
+  function joinRailColumn(agendas,minTop,maxBottom,sceneHeight){
+    const height=agendas.length*railStep+sceneHeight;
+    if(height<=maxBottom-minTop){
+      const top=Math.max(minTop,Math.min(innerHeight/2-railSize/2,maxBottom-height));
+      return {top,rightCount:agendas.length,sceneRight:0};
+    }
+    const rightCount=Math.min(agendas.length,Math.max(0,Math.floor((maxBottom-minTop+railGap)/railStep)));
+    return {top:minTop,rightCount,sceneRight:railSize};
+  }
+  function placeRailColumn(agendas,{top,rightCount,sceneRight}){
+    for(const [index,control] of agendas.entries()){
+      const wrapped=index>=rightCount;
+      control.style.right=(wrapped?railSize:0)+'px';
+      control.style.top=(top+(wrapped?index-rightCount:index)*railStep)+'px';
+      control.style.removeProperty('--nx-shift');
+    }
+    if(!rail)return;
+    const last=agendas.at(-1);
+    const followsAgenda=last && (!sceneRight || agendas.length>rightCount);
+    const sceneTop=followsAgenda?last.getBoundingClientRect().bottom+railGap:top;
+    host.style.setProperty('--nx-scene-top',sceneTop+'px');
+    rail.style.right=sceneRight+'px';
+  }
   function position(){
-    if(!chat?.isConnected)return;
+    const view=(scrollport || chat?.closest('.nx-scroll'))?.getBoundingClientRect();
+    if(!view)return;
+    const {top,bottom}=view;
     const mobile=innerWidth<=720;
-    const view=chat.closest('.nx-scroll').getBoundingClientRect();
-    const top=view.top,bottom=view.bottom;
+    const narrow=matchMedia('(max-width: 899.98px)').matches;
+    const switcher=narrow?main?.querySelector('.nx-box-switch'):null;
+    const mainTop=Math.max(0,main?.getBoundingClientRect().top || top)+railGap;
+    if(rail && !host.hasAttribute('data-rd-rail')){
+      host.style.setProperty('--nx-scene-top',mainTop+'px');
+      host.dataset.rdRail='combined';
+      if(checklist)rail.before(checklist);
+      for(const control of [trigger,...sides.map(s=>s.trigger),checklist,...rail.querySelectorAll('.rd-trace button')]){
+        if(control)window.NexusMenu?.railCaption?.(control);
+      }
+    }
+    const menuOpen=narrow && main?.dataset.nxBox==='nav';
+    for(const control of [trigger,...sides.map(s=>s.trigger),checklist,rail]){
+      if(control)control.inert=menuOpen;
+    }
+    const agendas=railAgendas();
+    const sceneHeight=rail?.offsetHeight || 0;
+    const floor=Math.min(bottom,innerHeight);
+    const switchBox=switcher?.getBoundingClientRect();
+    let railTop=Math.max(mainTop,(switchBox?.bottom || 0)+railGap);
+    // On very short screens use the space alongside the switcher when both lanes clear it.
+    const rows=Math.min(agendas.length,Math.ceil((agendas.length+(sceneHeight+railGap)/railStep)/2));
+    const twoColumns=Math.max(rows*railStep-railGap,(agendas.length-rows)*railStep+sceneHeight);
+    if(switchBox && switchBox.right<=document.documentElement.clientWidth-2*railSize){
+      railTop=Math.max(mainTop,Math.min(railTop,floor-twoColumns));
+    }
+    const column=joinRailColumn(agendas,railTop,floor,sceneHeight);
+    placeRailColumn(agendas,column);
+    if(rail)host.style.setProperty('--nx-rail-room',(railStep+column.sceneRight)+'px');
+    if(!chat?.isConnected || bottom<=top)return;
     const left=mobile?0:chat.getBoundingClientRect().left;
-    // The button column stands at the conversation's own edge and every panel starts right of it: the gap
-    // between the boxes is narrower than a button, so the column must not reach into the left block.
-    // The terminal keeps this box while closed (Z7: same width off screen, the PTY is not resized).
-    const gutter=mobile?0:(trigger.offsetWidth || 44)+4;
+    const gutter=mobile?0:railStep;
+    for(const node of [panel,...sides.map(s=>s.panel)]){
+      node.style.setProperty('--nx-terminal-left',(left+gutter)+'px');
+      node.style.setProperty('--nx-terminal-right',(gutter+(mobile?0:column.sceneRight))+'px');
+      Object.assign(node.style,{top:top+'px',height:(bottom-top)+'px'});
+    }
+    // Only the open drawer's toggle moves to its folding edge on a wide LTR layout.
+    const open=agendas.find(node=>node!==checklist && node.getAttribute('aria-expanded')==='true');
     const rtl=getComputedStyle(document.documentElement).direction==='rtl';
-    if(bottom>top && left<innerWidth){
-      for(const node of [panel,...sides.map(s=>s.panel)]){
-        node.style.setProperty('--nx-terminal-left',(left+gutter)+'px');
-        // The box ends before the button column, which stays on the right edge (CEO 7. 12.).
-        node.style.setProperty('--nx-terminal-right',(rtl?0:gutter)+'px');
-        Object.assign(node.style,{top:top+'px',height:(bottom-top)+'px'});
-      }
-    }
-    // The other buttons stand below the terminal button, one button and a 4 px gap apart.
-    const step=(trigger.offsetHeight || 44)+4;
-    const below=sides.map(s=>s.trigger).filter(node=>!node.hidden);
-    for(const node of [trigger,...sides.map(s=>s.trigger)])for(const edge of ['left','right','top'])node.style.removeProperty(edge);
-    // CEO 7. 12.: the column stays on the right edge. Only the button of the open box moves, animated, to the
-    // box's left edge and shows ❯ (fold); folding moves it back to its own place in the column.
-    // The button that says its box is open (aria-expanded, which also draws ❯) is the one that moves.
-    const open=[trigger,...sides.map(s=>s.trigger)].find(node=>!node.hidden && node.getAttribute('aria-expanded')==='true');
-    for(const node of [trigger,...sides.map(s=>s.trigger)])node.style.removeProperty('--nx-shift');
-    // Right to left keeps the earlier column at the box's edge until the RTL layout is redone (with the full card).
-    if(open && !mobile && rtl){
-      const middle=(top+bottom)/2-below.length*step/2;
-      for(const [i,node] of [trigger,...below].entries())
-        Object.assign(node.style,{left:left+'px',right:'auto',top:(middle+i*step)+'px'});
-      return;
-    }
-    if(trigger.hidden)return;
-    // The column's own place (right:0, top:50 %) from the viewport, not from a rect that may still be moving
-    // back from a lane or a shift.
-    const viewWidth=document.documentElement.clientWidth || innerWidth;
-    const own={width:trigger.offsetWidth || 44,height:trigger.offsetHeight || 44};
-    const edge={left:viewWidth-own.width,right:viewWidth,top:innerHeight/2-own.height/2,bottom:innerHeight/2+own.height/2,height:own.height};
-    const column=edge.bottom+below.length*step;
-    const occupied=[...document.querySelectorAll('.nx-scene-rail :is(button[aria-pressed], #nx-checklist-trigger)')]
-      .map(node=>node.getBoundingClientRect())
-      .filter(box=>box.width && box.height && box.right>edge.left && box.left<edge.right);
-    // Without an inline top the terminal button sits at top:50% (fixed); read that, not a rect still in transition.
-    let middle=innerHeight/2;
-    if(occupied.some(box=>box.top<column+3 && box.bottom>edge.top-3)){
-      const firstTop=Math.min(...occupied.map(box=>box.top));
-      middle=Math.max(top+edge.height/2,firstTop-4-edge.height/2-below.length*step);
-      trigger.style.top=middle+'px';
-      // Too little height above the rail (a short window, 200 % zoom): the column takes its own lane left of the
-      // rail, still at the right edge, so no button covers another and every touch target keeps its 44 px.
-      if(middle+edge.height/2+below.length*step>firstTop-4){
-        const lane=viewWidth-Math.min(...occupied.map(box=>box.left))+4;
-        for(const node of [trigger,...below])node.style.right=lane+'px';
-      }
-    }
-    for(const [i,node] of below.entries())node.style.top=(middle+(i+1)*step)+'px';
-    if(open && !mobile)open.style.setProperty('--nx-shift',(left-open.offsetLeft)+'px');
+    if(open && !mobile && !rtl)open.style.setProperty('--nx-shift',(left-open.offsetLeft)+'px');
   }
   function showSides(){
     for(const s of sides)s.trigger.hidden=trigger.hidden || (s.when?!s.when():false);
@@ -1062,13 +1085,15 @@ function createOwnerTerminal(session){
     prepare(selected);
   }
   const size=new ResizeObserver(position);
-  // The scene rail (Checklist and the scene switches) can change after the column was placed: the Checklist
-  // shows only once a conversation is open. Place the column again whenever the rail changes.
-  const rail=document.querySelector('.nx-scene-rail');
+  const railSizeObserver=new ResizeObserver(position);
+  const railChanges=new MutationObserver(position);
   if(rail){
-    new ResizeObserver(position).observe(rail);
-    new MutationObserver(position).observe(rail,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+    railSizeObserver.observe(rail);
+    railChanges.observe(rail,{subtree:true,attributes:true,attributeFilter:['hidden']});
   }
+  if(checklist)railChanges.observe(checklist,{attributes:true,attributeFilter:['hidden']});
+  if(main)railChanges.observe(main,{attributes:true,attributeFilter:['data-nx-box']});
+  if(scrollport)railSizeObserver.observe(scrollport);
   function sync(){
     if(!unlocked()){hide(false);return;}
     const id=Number(pane.dataset.itemId || 0);
@@ -1079,7 +1104,7 @@ function createOwnerTerminal(session){
       if(!reopen){hide(false);for(const s of sides)hideSide(s,false);}
       if(chat)chat.inert=false;
       size.disconnect();chat=current;threadId=id;
-      if(chat){chat.inert=reopen;size.observe(chat);size.observe(chat.closest('.nx-scroll'));
+      if(chat){chat.inert=reopen;size.observe(chat);
         if(workspace?.visible && panel.hidden && !routeMissing)showPanel(null,false);}
     }
     trigger.hidden=!chat || routeMissing;
@@ -1117,6 +1142,17 @@ function createOwnerTerminal(session){
   return {matches:key=>valid() && key===session,open,openManager,sync,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     for(const s of sides){s.panel.remove();s.trigger.remove();}
+    railSizeObserver.disconnect();railChanges.disconnect();
+    if(rail){
+      delete host.dataset.rdRail;
+      host.style.removeProperty('--nx-scene-top');
+      host.style.removeProperty('--nx-rail-room');
+      rail.style.removeProperty('right');rail.inert=false;
+      if(checklist){
+        checklist.style.removeProperty('right');checklist.style.removeProperty('top');checklist.inert=false;
+        rail.prepend(checklist);
+      }
+    }
     for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
   }};
 }

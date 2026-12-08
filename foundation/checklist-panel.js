@@ -3,13 +3,13 @@
 (() => {
   const rail = document.querySelector('.nx-scene-rail');
   const label = 'Kontrolné zoznamy';
-  const trigger = panelToggle(rail, label, 'nx-checklists', toggle);
-  rail.prepend(trigger);
+  const trigger = panelToggle(document.createDocumentFragment(), label, 'nx-checklists', toggle);
   trigger.id = 'nx-checklist-trigger';
   trigger.hidden = true;
   trigger.replaceChildren(NexusMenu.icon('clipcheck'));
+  rail.prepend(trigger);
 
-  const panel = add(rail.parentElement, 'section');
+  const panel = add(document.querySelector('.nx-stage'), 'section');
   panel.id = 'nx-checklists';
   panel.hidden = true;
   const bar = add(panel, 'header');
