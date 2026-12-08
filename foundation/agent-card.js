@@ -24,7 +24,7 @@ const reasons={authentication_unknown:'Prihlásenie účtu nie je overené.',con
 const unverified='Neoverené';
 const windowNames={five_hour:'5 h',weekly:'7 dní',daily:'24 h',monthly:'Mesiac',credits:'Kredity'};
 let hooks={};
-let layer=null,opener=null,sequence=0,escape=null;
+let layer=null,opener=null,sequence=0,escape=null,nestedEscape=false;
 
 function add(parent,tag,text){
   const node=document.createElement(tag);
@@ -377,7 +377,10 @@ async function open(detail){
     // A native modal dialog named after the agent: the page under it is inert in every browser.
     layer=document.createElement('dialog');layer.className='nx-agent-card-layer';
     layer.setAttribute('aria-labelledby','nx-agent-card-title');
-    layer.addEventListener('cancel',event=>{event.preventDefault();close();});
+    // Escape reaches the dialog as "cancel" only when nothing inside took it; an Escape that a nested description
+    // let through closes nothing. A dialog the browser closed on its own is still cleaned up.
+    layer.addEventListener('cancel',event=>{event.preventDefault();if(nestedEscape){nestedEscape=false;return;}close();});
+    layer.addEventListener('close',event=>{if(event.target===layer && !layer.open)close();});
     const card=add(layer,'section');card.className='nx-agent-card';
     layer.addEventListener('keydown',trapFocus);
     layer.addEventListener('click',event=>{if(event.target===layer)close();});
@@ -385,9 +388,10 @@ async function open(detail){
     // closes on the next one. The dialog's own close on Escape stays off in both cases, so it never closes twice.
     escape=event=>{
       if(event.key!=='Escape' || !layer || event.isComposing)return;
-      event.preventDefault();
-      if(layer.querySelector(':popover-open, [aria-expanded="true"], details[open]'))return;
-      event.stopPropagation();close();
+      // Left untouched, so the nested element (for example the catalogue strip of addressees) can take it.
+      nestedEscape=Boolean(layer.querySelector(':popover-open, [aria-expanded="true"], details[open]'));
+      if(nestedEscape)return;
+      event.preventDefault();event.stopPropagation();close();
     };
     document.addEventListener('keydown',escape,true);
     document.body.append(layer);
