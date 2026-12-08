@@ -297,6 +297,7 @@ function showOnboarding(parent,chat,providerKey) {
         open.remove();open=null;
       }
     };
+    const limits=add(controls,'nexus-provider-limits');limits.hidden=true;
     const rev=generation;
     let timer,checking=false;
     const active=()=>rev===generation && notice.isConnected;
@@ -308,6 +309,10 @@ function showOnboarding(parent,chat,providerKey) {
         if(!active())return;
         // The drawer shares this answer, so a restored route also lets the terminal open.
         chat.noteTerminalStatus?.(state);
+        if(Object.keys(state).some(k=>k.endsWith('_limits'))){
+          const {defineProviderLimitElement}=await import('./provider-limits.js');if(!active())return;
+          defineProviderLimitElement();limits.setResult(state);
+        }else limits.clear?.();
         const usable=state.available===true && state.purposes?.includes('claude_manager')===true &&
           chat.terminalRoute?.()!=='missing';
         offer(usable);
@@ -318,7 +323,7 @@ function showOnboarding(parent,chat,providerKey) {
           'Osobné prihlásenie v Claude Code zatiaľ nie je overené.';
         accountStatus.textContent=state.available!==true?terminalUnavailableText(state.reason):
           !usable?'Príprava Claude Code zatiaľ nie je overená.':'';
-      }catch{
+      }catch{limits.clear?.();
         if(active()){
           offer(false);accountStatus.textContent='';notice.textContent='Stav účtu sa zatiaľ nepodarilo overiť.';
         }

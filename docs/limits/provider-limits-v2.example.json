@@ -1,0 +1,379 @@
+{
+  "version": 2,
+  "services": [
+    {
+      "connection_id": "demo-a",
+      "connection_label": "Iris",
+      "provider_id": "codex",
+      "service_id": "assistant",
+      "service_label": "Asistent",
+      "access_mode": "subscription",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "short",
+          "label": "5 h",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-a",
+            "evidence_ref": "fixture-demo-a-short"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 28,
+          "resets_at": "2030-01-15T12:20:00Z"
+        },
+        {
+          "window_id": "week",
+          "label": "7 dní",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-a",
+            "evidence_ref": "fixture-demo-a-week"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 91,
+          "resets_at": "2030-01-17T04:00:00Z"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-a",
+        "evidence_ref": "fixture-context-demo-a",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "source_label": "Lokálne meranie",
+        "state": "near_limit",
+        "plan": {
+          "name": "Plus",
+          "renews_at": "2030-02-01",
+          "ends_at": "2030-02-01"
+        },
+        "resets": {
+          "available": 2,
+          "usable_now": 1,
+          "entries": [
+            {
+              "id": "grant-a",
+              "label": "Reset 1",
+              "count": 1,
+              "expires_at": "2030-01-26T05:24:00Z",
+              "usable_now": true,
+              "clears": [
+                "5 h",
+                "7 dní"
+              ]
+            },
+            {
+              "id": "grant-b",
+              "label": "Reset 2",
+              "count": 1,
+              "expires_at": "2030-02-04T20:45:00Z",
+              "usable_now": false
+            }
+          ]
+        },
+        "registration_account": {
+          "id": "registration-demo-a",
+          "label": "Demo Iris"
+        }
+      }
+    },
+    {
+      "connection_id": "demo-b",
+      "connection_label": "Eunomia",
+      "provider_id": "codex",
+      "service_id": "assistant",
+      "service_label": "Asistent",
+      "access_mode": "subscription",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "week",
+          "label": "7 dní",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-b",
+            "evidence_ref": "fixture-demo-b-week"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 48,
+          "resets_at": "2030-01-19T13:00:00Z"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-b",
+        "evidence_ref": "fixture-context-demo-b",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "source_label": "Lokálne meranie",
+        "state": "ok",
+        "plan": {
+          "name": "Team"
+        },
+        "resets": {
+          "available": 0
+        },
+        "facts": [
+          {
+            "id": "spend",
+            "label": "Výdavkový strop",
+            "value": "Nedosiahnutý",
+            "secondary": true
+          }
+        ],
+        "registration_account": {
+          "id": "registration-demo-b",
+          "label": "Demo Eunomia"
+        }
+      }
+    },
+    {
+      "connection_id": "demo-c",
+      "connection_label": "Lyra",
+      "provider_id": "codex",
+      "service_id": "assistant",
+      "service_label": "Asistent",
+      "access_mode": "subscription",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "month",
+          "label": "Mesiac",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-c",
+            "evidence_ref": "fixture-demo-c-month"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 14,
+          "resets_at": "2030-02-01T00:00:00Z"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-c",
+        "evidence_ref": "fixture-context-demo-c",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "source_label": "Lokálne meranie",
+        "state": "ok",
+        "plan": {
+          "name": "Mesačný plán",
+          "renews_at": "2030-02-01"
+        },
+        "registration_account": {
+          "id": "registration-demo-c",
+          "label": "Demo Lyra"
+        }
+      }
+    },
+    {
+      "connection_id": "demo-d",
+      "connection_label": "Atlas",
+      "provider_id": "claude",
+      "service_id": "assistant",
+      "service_label": "Asistent",
+      "access_mode": "subscription",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "session",
+          "label": "5 h",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-d",
+            "evidence_ref": "fixture-demo-d-session"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 62,
+          "resets_at": "2030-01-15T13:35:00Z"
+        },
+        {
+          "window_id": "model",
+          "label": "7 dní",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-d",
+            "evidence_ref": "fixture-demo-d-model"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 77,
+          "resets_at": "2030-01-20T08:30:00Z",
+          "group_label": "Model A"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-d",
+        "evidence_ref": "fixture-context-demo-d",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "source_label": "Lokálne meranie",
+        "state": "limited",
+        "plan": {
+          "name": "Studio"
+        },
+        "facts": [
+          {
+            "id": "extra",
+            "label": "Extra využitie",
+            "value": false,
+            "secondary": true
+          }
+        ],
+        "registration_account": {
+          "id": "registration-demo-d",
+          "label": "orion@example.test"
+        }
+      }
+    },
+    {
+      "connection_id": "demo-e",
+      "connection_label": "Vega",
+      "provider_id": "example",
+      "service_id": "api",
+      "service_label": "API",
+      "access_mode": "api",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "requests",
+          "label": "Za minútu",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-e",
+            "evidence_ref": "fixture-demo-e-requests"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "quantity": "remaining",
+          "unit": "requests",
+          "value": 0
+        }
+      ],
+      "context": {
+        "connection_id": "demo-e",
+        "evidence_ref": "fixture-context-demo-e",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "source_label": "Lokálne rozhranie",
+        "registration_account": {
+          "id": "registration-demo-e",
+          "label": "Demo API"
+        }
+      }
+    },
+    {
+      "connection_id": "demo-none",
+      "connection_label": "Bez odpočtu",
+      "provider_id": "codex",
+      "service_id": "assistant",
+      "service_label": "Asistent",
+      "access_mode": "subscription",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "service",
+          "label": "Kvóta",
+          "status": "unknown"
+        }
+      ]
+    }
+  ],
+  "subscriptions": [
+    {
+      "issuer_id": "claude",
+      "subscription_id": "demo-sub-orion",
+      "registration_account": {
+        "id": "registration-demo-d",
+        "label": "orion@example.test"
+      },
+      "label": "Tím Orion",
+      "evidence_ref": "fixture-subscription-link",
+      "measured_at": "2030-01-15T10:00:00Z",
+      "valid_until": "2030-01-15T12:00:00Z",
+      "members": [
+        {
+          "provider_id": "claude",
+          "connection_id": "demo-d",
+          "service_id": "assistant",
+          "access_mode": "subscription",
+          "agent_id": "demo-agent-atlas",
+          "agent_label": "Atlas",
+          "usage": [
+            {
+              "metric_id": "requests",
+              "label": "Dnes",
+              "unit": "requests",
+              "value": 24,
+              "agent_id": "demo-agent-atlas",
+              "connection_id": "demo-d",
+              "evidence_ref": "fixture-usage-demo-agent-atlas",
+              "measured_at": "2030-01-15T10:00:00Z",
+              "valid_until": "2030-01-15T12:00:00Z"
+            }
+          ]
+        },
+        {
+          "provider_id": "claude",
+          "connection_id": "demo-d",
+          "service_id": "assistant",
+          "access_mode": "subscription",
+          "agent_id": "demo-agent-nova",
+          "agent_label": "Nova",
+          "usage": [
+            {
+              "metric_id": "requests",
+              "label": "Dnes",
+              "unit": "requests",
+              "value": 7,
+              "agent_id": "demo-agent-nova",
+              "connection_id": "demo-d",
+              "evidence_ref": "fixture-usage-demo-agent-nova",
+              "measured_at": "2030-01-15T10:00:00Z",
+              "valid_until": "2030-01-15T12:00:00Z"
+            }
+          ]
+        }
+      ],
+      "summary_from": {
+        "provider_id": "claude",
+        "connection_id": "demo-d",
+        "service_id": "assistant",
+        "access_mode": "subscription"
+      },
+      "summary_fields": [
+        "source_label",
+        "state",
+        "plan",
+        "facts"
+      ],
+      "summary_windows": [
+        "session",
+        "model"
+      ]
+    }
+  ]
+}

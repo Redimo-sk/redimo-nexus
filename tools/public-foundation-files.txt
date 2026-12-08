@@ -476,3 +476,11 @@ antigravity_sandbox.py
 antigravity_vault_admin.py
 redimo-nexus-agy.service
 redimo-nexus-agy.socket
+provider-limits-guides.js
+provider-limits-messages.js
+provider-limits-model.js
+provider-limits-v1.schema.json
+provider-limits-v2.schema.json
+provider-limits-v3.schema.json
+provider-limits.css
+provider-limits.js

@@ -1,0 +1,9 @@
+# Registračný účet a spoločné predplatné
+
+Registračný účet má nepriehľadné lokálne ID a zobrazovaný názov povolený v aktuálnom pohľade. V kontexte samostatnej služby ho uvádza pole `registration_account`. Rozdielne plány toho istého účtu ostávajú oddelené. Zhodná e-mailová adresa, názov, suma alebo prihlasovací profil nie sú dôkazom spoločného predplatného.
+
+Pre potvrdené predplatné uvádza snímka v2 v zozname `subscriptions` vydavateľa, stabilné ID predplatného, registračný účet, zobrazovaný názov, časovo ohraničený odkaz na dôkaz a členstvo agentov. Identitu skupiny tvorí trojica vydavateľ, registračný účet a predplatné. Každý člen obsahuje úplnú adresu služby a stabilnú identitu agenta. Viacerí agenti môžu zdieľať aj jedno spojenie. Člen bez pripojenej služby sa nezobrazí. API ostáva samostatné. Zobrazenie dvakrát nepoužije tú istú službu v rôznych skupinách.
+
+Karta skupiny zobrazuje čísla spoločného okna iba raz. Zdieľané okno musí pokrývať presne doložené spojenia predplatného. Kvóta širšej organizácie ostáva v údajoch spojenia. Odpojenie iného člena samo osebe nerozšíri rozsah spoločnej kvóty. Pre priamo meranú kvótu celého predplatného môže producent doložiť reprezentatívne spojenie cez `summary_from` a vymenovať `summary_windows`. Iba uvedené `summary_fields` tohto spojenia sa smú zobraziť ako spoločný údaj o pláne alebo resetoch. Množstvá rôznych spojení sa nesčítavajú.
+
+V rozkliku sa oddelene zobrazia údaje `members[].usage` s identitou agenta, spojenia, jednotkou, vlastným dôkazom a lehotou platnosti. Môžu byť nulové, ak sa nula zmerala. Ak chýbajú, člen má text „Spotreba nezmeraná“. Merania na úrovni jednotlivého spojenia sú popísané oddelene a nepripisujú sa konkrétnemu agentovi. Agregovaná spotreba sa medzi členov nerozdeľuje. Pri zmene plánu, členstva alebo odpojení producent nahradí celú snímku. Zakázané účty sa nesmú odovzdať komponentu.
