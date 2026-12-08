@@ -45,7 +45,7 @@ const data={
 };
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
 const height=820;
-const ids=['nx-terminal','nx-repo','nx-book','nx-guide'];
+const ids=['nx-terminal','nx-repo','nx-book','nx-guide','nx-checklist-box'];
 const mutants={
   // CEO 7. 12.: the open box's button must move to the box's edge, the rest stay on the right edge.
   'stĺpec bez presunu':[["if(open && !mobile)open.style.setProperty('--nx-shift'","if(false)open.style.setProperty('--nx-shift'"]],
@@ -207,12 +207,19 @@ async function runHits(browser,width,h,forced,mutant=null){
     await settle(page);
     // The Checklist may show only after the column was placed (a conversation opens later): hide it, let the
     // column settle, then show it again, as the checklist panel does.
-    await page.evaluate(()=>{document.getElementById('nx-checklist-trigger').hidden=true;});
+    // The scene rail grows too (a switch shows later at its top, where the Checklist stood): the column must
+    // follow the rail itself.
+    await page.evaluate(()=>{document.getElementById('nx-checklist-trigger').hidden=true;
+      const rail=document.querySelector('.nx-scene-rail'),like=rail?.querySelector('button[aria-pressed]');
+      if(like){const late=like.cloneNode(true);late.removeAttribute('id');late.dataset.late='';late.hidden=true;rail.prepend(late);}});
     await settle(page);
     // A layout change while it is hidden places the column without it (as on first load).
     await page.setViewportSize({width,height:h+24});await settle(page);
     await page.setViewportSize({width,height:h});await settle(page);await page.waitForTimeout(150);
     await page.evaluate(()=>{document.getElementById('nx-checklist-trigger').hidden=false;});
+    await settle(page);await page.waitForTimeout(150);
+    // Only then the rail grows: nothing but the rail itself tells the column.
+    await page.evaluate(()=>{const late=document.querySelector('.nx-scene-rail button[data-late]');if(late)late.hidden=false;});
     await settle(page);
     const take=()=>page.evaluate(()=>{
       const shown=n=>!n.hidden && !n.closest('[hidden]') && n.getClientRects().length>0 && getComputedStyle(n).visibility!=='hidden';
@@ -247,7 +254,7 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
   const t=k=>lang==='sk'?k:(dict[k] ?? k);
   const {ctx,page,errors}=await open(browser,width,lang,mutant,options);
   const overlap=(a,b)=>a.left<b.right-.5 && b.left<a.right-.5 && a.top<b.bottom-.5 && b.top<a.bottom-.5;
-  const names={'nx-terminal':t('Terminál Ubuntu'),'nx-repo':t('Repozitár'),'nx-book':bookTitle,'nx-guide':t('Ako spravovať ekosystém')};
+  const names={'nx-terminal':t('Terminál Ubuntu'),'nx-repo':t('Repozitár'),'nx-book':bookTitle,'nx-guide':t('Ako spravovať ekosystém'),'nx-checklist-box':t('Kontrolné zoznamy')};
   const get=()=>page.evaluate(measure,ids);
   const strip=(m,what)=>{
     check(JSON.stringify(m.order)===JSON.stringify(ids),`${what}: order ${JSON.stringify(m.order)}`);

@@ -408,6 +408,16 @@ function panelToggle(parent,label,controls,fn,glyph='❯'){
 function announceRailPanel(id){
   document.dispatchEvent(new CustomEvent('nexus:rail-opening',{detail:id}));
 }
+// Agendas kept by their own script (the checklist) join the same right column and the same box (CEO 8. 12.):
+// {trigger,panel} registered here are placed by the column exactly like the repository and the handbook.
+const railAgendas=[];
+function joinRailColumn(agenda){
+  railAgendas.push(agenda);
+  // Showing, hiding, opening or folding the agenda places the column again, whoever changes it.
+  new MutationObserver(placeRailColumn).observe(agenda.trigger,{attributes:true,attributeFilter:['hidden','aria-expanded']});
+  placeRailColumn();
+}
+function placeRailColumn(){ownerTerminal?.place?.();}
 function createOwnerTerminal(session){
   const host=document.body;
   const icon=lensIcon;
@@ -477,6 +487,9 @@ function createOwnerTerminal(session){
   const guideTitle=stripHeading(guide.panel,'h2','Ako spravovať ekosystém');guideTitle.tabIndex=-1;
   guide.load=renderStartGuide(guide.panel);
   guide.focus=guideTitle;
+  // Registered agendas follow in the column and in the reading and Tab order.
+  const all=()=>[...sides,...railAgendas];
+  for(const agenda of railAgendas)host.append(agenda.trigger,agenda.panel);
   const toolbar=add(panel,'div');toolbar.className='nx-terminal-toolbar';
   const tabs=add(toolbar,'div');tabs.className='nx-terminal-tabs';
   tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Terminál Ubuntu');
@@ -826,7 +839,7 @@ function createOwnerTerminal(session){
     const gutter=mobile?0:(trigger.offsetWidth || 44)+4;
     const rtl=getComputedStyle(document.documentElement).direction==='rtl';
     if(bottom>top && left<innerWidth){
-      for(const node of [panel,...sides.map(s=>s.panel)]){
+      for(const node of [panel,...all().map(s=>s.panel)]){
         node.style.setProperty('--nx-terminal-left',(left+gutter)+'px');
         // The box ends before the button column, which stays on the right edge (CEO 7. 12.).
         node.style.setProperty('--nx-terminal-right',(rtl?0:gutter)+'px');
@@ -835,13 +848,13 @@ function createOwnerTerminal(session){
     }
     // The other buttons stand below the terminal button, one button and a 4 px gap apart.
     const step=(trigger.offsetHeight || 44)+4;
-    const below=sides.map(s=>s.trigger).filter(node=>!node.hidden);
-    for(const node of [trigger,...sides.map(s=>s.trigger)])for(const edge of ['left','right','top'])node.style.removeProperty(edge);
+    const below=all().map(s=>s.trigger).filter(node=>!node.hidden);
+    for(const node of [trigger,...all().map(s=>s.trigger)])for(const edge of ['left','right','top'])node.style.removeProperty(edge);
     // CEO 7. 12.: the column stays on the right edge. Only the button of the open box moves, animated, to the
     // box's left edge and shows ❯ (fold); folding moves it back to its own place in the column.
     // The button that says its box is open (aria-expanded, which also draws ❯) is the one that moves.
-    const open=[trigger,...sides.map(s=>s.trigger)].find(node=>!node.hidden && node.getAttribute('aria-expanded')==='true');
-    for(const node of [trigger,...sides.map(s=>s.trigger)])node.style.removeProperty('--nx-shift');
+    const open=[trigger,...all().map(s=>s.trigger)].find(node=>!node.hidden && node.getAttribute('aria-expanded')==='true');
+    for(const node of [trigger,...all().map(s=>s.trigger)])node.style.removeProperty('--nx-shift');
     // Right to left keeps the earlier column at the box's edge until the RTL layout is redone (with the full card).
     if(open && !mobile && rtl){
       const middle=(top+bottom)/2-below.length*step/2;
@@ -856,7 +869,7 @@ function createOwnerTerminal(session){
     const own={width:trigger.offsetWidth || 44,height:trigger.offsetHeight || 44};
     const edge={left:viewWidth-own.width,right:viewWidth,top:innerHeight/2-own.height/2,bottom:innerHeight/2+own.height/2,height:own.height};
     const column=edge.bottom+below.length*step;
-    const occupied=[...document.querySelectorAll('.nx-scene-rail :is(button[aria-pressed], #nx-checklist-trigger)')]
+    const occupied=[...document.querySelectorAll('.nx-scene-rail button[aria-pressed]')]
       .map(node=>node.getBoundingClientRect())
       .filter(box=>box.width && box.height && box.right>edge.left && box.left<edge.right);
     // Without an inline top the terminal button sits at top:50% (fixed); read that, not a rect still in transition.
@@ -1114,7 +1127,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(()=>{sync();if(unlocked() && !initialized)initialize();});
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,sync,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
+  return {matches:key=>valid() && key===session,open,openManager,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     for(const s of sides){s.panel.remove();s.trigger.remove();}
     for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});

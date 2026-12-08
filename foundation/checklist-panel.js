@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
 (() => {
-  const rail = document.querySelector('.nx-scene-rail');
   const label = 'Kontrolné zoznamy';
-  const trigger = panelToggle(rail, label, 'nx-checklists', toggle);
-  rail.prepend(trigger);
+  // An agenda like the repository and the handbook (CEO 8. 12.): the same toggle in the same right column and the
+  // same box; the button of the open box shows ❯ and folds it, there is no separate close button.
+  const trigger = panelToggle(document.body, label, 'nx-checklist-box', toggle, NexusMenu.icon('clipcheck'));
   trigger.id = 'nx-checklist-trigger';
+  trigger.classList.add('nx-repo-tab');
   trigger.hidden = true;
-  trigger.replaceChildren(NexusMenu.icon('clipcheck'));
 
-  const panel = add(rail.parentElement, 'section');
-  panel.id = 'nx-checklists';
+  const panel = add(document.body, 'div');
+  panel.id = 'nx-checklist-box';
+  panel.className = 'nx-terminal-panel nx-repo-panel';
   panel.hidden = true;
-  const bar = add(panel, 'header');
-  const heading = addStudioHeading(bar, 'h2', label);
+  panel.setAttribute('role', 'region');
+  const heading = stripHeading(panel, 'h2', label);
   heading.id = 'nx-checklist-title';
+  heading.tabIndex = -1;
   panel.setAttribute('aria-labelledby', heading.id);
-  const close = button(bar, '×', () => dismiss(true));
-  close.setAttribute('aria-label', 'Zavrieť');
+  joinRailColumn({trigger, panel});
   const body = add(panel, 'div');
   body.className = 'nx-checklist-body';
   body.tabIndex = 0;
@@ -67,7 +68,7 @@
     panel.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     load();
-    close.focus({preventScroll:true});
+    heading.focus({preventScroll:true});
   }
 
   trigger.addEventListener('pointerdown', () => {
@@ -117,7 +118,7 @@
   async function load() {
     const serial = ++generation, id = thread, ownerSession = token;
     const fresh = () => serial === generation && !panel.hidden && token === ownerSession && currentThread() === id;
-    if (body.contains(document.activeElement)) close.focus({preventScroll:true});
+    if (body.contains(document.activeElement)) heading.focus({preventScroll:true});
     body.replaceChildren();
     const conversation = scopeBlock(body, 'Kontrolný zoznam vlákna');
     async function read(view, scope, project) {
@@ -146,12 +147,16 @@
   });
   document.addEventListener('nexus:navigated', sync);
   new MutationObserver(sync).observe(document.body, {attributes:true, attributeFilter:['data-risk-pending']});
+  // Another button of the column opens its own box and that announces itself: folding here on pointerdown or on
+  // focus would move the column (right to left) under the pointer before the click.
   document.addEventListener('pointerdown', event => {
-    if (!panel.hidden && !panel.contains(event.target) && !trigger.contains(event.target)) dismiss(false);
+    if (!panel.hidden && !panel.contains(event.target) && !trigger.contains(event.target) &&
+        !event.target.closest?.('body > button[aria-controls]')) dismiss(false);
   }, true);
   // Keyboard activation of a second panel has no pointerdown to dismiss this one.
   document.addEventListener('focusin', event => {
     if (!panel.hidden && !panel.contains(event.target) && event.target !== trigger &&
+        !event.target.closest('body > button[aria-controls]') &&
         event.target.closest('[aria-controls], [aria-haspopup], [popover], dialog, .rd-header__toolbar, .nx-terminal-panel')) {
       dismiss(false);
     }

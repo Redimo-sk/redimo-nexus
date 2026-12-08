@@ -55,7 +55,7 @@ async function scenario(browser, width) {
     }
     return route.fulfill({status:404,json:{}});
   });
-  const button = page.locator('#nx-checklist-trigger'), panel = page.locator('#nx-checklists');
+  const button = page.locator('#nx-checklist-trigger'), panel = page.locator('#nx-checklist-box');
   const heading = name => panel.getByRole('heading',{name,exact:true});
   const changeThread = async id => {
     const link=page.locator('#nav a[data-nx-record="'+id+'"]').first();
@@ -64,6 +64,7 @@ async function scenario(browser, width) {
   };
   const settled = () => page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   try {
+    await page.emulateMedia({reducedMotion:'reduce'});
     await page.goto(origin);
     await button.waitFor();
     assert.deepEqual(calls,[]);
@@ -88,18 +89,26 @@ async function scenario(browser, width) {
     }),'the terminal tab remains reachable next to the open checklist');
     const railButton = await button.boundingBox(), panelBox = await panel.boundingBox();
     assert.ok(railButton.width>=44 && railButton.height>=44);
-    assert.ok(panelBox.x>=0 && panelBox.x+panelBox.width<=railButton.x);
+    assert.ok(panelBox.x>=0 && panelBox.x+panelBox.width<=width);
+    // CEO 8. 12.: an agenda like the others, the same box type and the open button shows the fold sign, no own close.
+    assert.equal(await panel.getAttribute('class'),'nx-terminal-panel nx-repo-panel');
+    assert.equal(await panel.getAttribute('role'),'region');
+    assert.equal(await button.evaluate(el=>getComputedStyle(el,'::before').content),'"\u276f"');
+    assert.equal(await panel.getByRole('button',{name:'Zavrieť'}).count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     await page.keyboard.press('Escape');
     assert.deepEqual(await editor.evaluate(el=>[document.activeElement===el,el.selectionStart,el.selectionEnd]),[true,2,7]);
     await button.focus(); await page.keyboard.press('Enter');
     await panel.getByText('List 11').waitFor();
-    await panel.getByRole('button',{name:'Zavrieť'}).press('Enter');
+    await button.press('Enter');
+    await panel.waitFor({state:'hidden'});
     assert.equal(await button.evaluate(el=>el===document.activeElement),true);
 
     const repository = page.getByRole('button',{name:'Repozitár',exact:true});
     await repository.click();
     await page.locator('#nx-repo').waitFor();
+    // The repository opens in the very box the checklist used: the same place and the same size.
+    assert.deepEqual(await page.locator('#nx-repo').boundingBox(),panelBox);
     await button.press('Enter');
     await heading('Systémový koordinačný zoznam').waitFor();
     assert.equal(await page.locator('#nx-repo').isVisible(),false);
@@ -152,11 +161,11 @@ async function scenario(browser, width) {
     await page.emulateMedia({forcedColors:'active'});
     await button.focus();await button.press('Enter');
     await panel.getByText('List P').waitFor();
-    const close = panel.getByRole('button',{name:'Zavrieť'});
-    assert.ok(await close.evaluate(el=>el.matches(':focus-visible') && parseFloat(getComputedStyle(el).outlineWidth)>0));
+    await button.focus();
+    assert.ok(await button.evaluate(el=>el.matches(':focus-visible') && parseFloat(getComputedStyle(el).outlineWidth)>0));
     await page.evaluate(()=>document.documentElement.dir='rtl');
     await settled();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
-    await close.press('Escape');
+    await button.press('Escape');
     delay=true;await button.press('Enter');
     await panel.getByText('Načítava sa…').waitFor();
     await page.evaluate(()=>document.body.setAttribute('data-risk-pending',''));
