@@ -38,7 +38,8 @@ VAULT_RUN = Path('/run/redimo-nexus-vault')
 VAULT_DATA = Path('/var/lib/redimo-nexus-vault')
 ADAPTERS = Path('/etc/redimo-nexus/k9-adapters')
 PROVIDER_PORT, CONSOLE_PORT = 18931, 18932
-# The vault methods exactly as 0063 (3f0747f0) and ec750f00 add them; the catalogue of this base lacks them yet.
+# The two vault methods the test runs, as 0063 (3f0747f0) and ec750f00 add them. A catalogue that already has them
+# (window C) keeps its own entries; prepare_tree leaves every other vault method out of the test copy.
 OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vault_api', 'ANTHROPIC_API_KEY')}
 # The consent of the click on "Pripojiť" (route contract with Konzola) and the owner principal that nexus.py
 # guard_owner puts in AUDIT_ACTOR for the owner's session; the console fixture passes it like the hook does.
@@ -375,18 +376,44 @@ def impostor(tree, record):
 
 
 def prepare_tree():
-    """A root-owned copy of foundation/ with the vault methods of 0063/ec750f00 in the catalogue, the fixture
-    adapters in /etc/redimo-nexus/k9-adapters (root, 0755) and the runtime directories of the units."""
+    """A root-owned copy of foundation/ whose catalogue has exactly the two vault methods of OVERLAY: the catalogue's
+    own entries when it has them (window C brings 0063/ec750f00), otherwise added as 0063 defines them. Every other
+    vault_worker_api method is left out of the copy, so the run never depends on workers it does not start. K9 must
+    still read every vault method of the source catalogue. Then the fixture adapters in /etc/redimo-nexus/k9-adapters
+    (root, 0755) and the runtime directories of the units."""
+    count = subprocess.run([PYTHON, '-I', '-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
+                            'import k9_protocol as w; print(len(w.methods()))', str(SOURCE)],
+                           capture_output=True, text=True, check=True).stdout.strip()
     QA.tree = QA.root / 'tree'
     shutil.copytree(SOURCE, QA.tree, ignore=shutil.ignore_patterns('__pycache__'))
     catalogue_path = QA.tree / 'provider-access.json'
     catalogue = json.loads(catalogue_path.read_text(encoding='utf-8'))
+    wanted = {method: provider for provider, (method, _) in OVERLAY.items()}
+    taken, left_out = [], []
+    for provider, spec in catalogue['providers'].items():
+        kept = []
+        for entry in spec['methods']:
+            if entry.get('flow') != 'vault_worker_api':
+                assert entry.get('id') not in wanted, entry
+                kept.append(entry)
+            elif wanted.get(entry['id']) == provider:
+                assert entry['billing'] == 'api' and entry['id'] not in taken, entry
+                taken.append(entry['id'])
+                kept.append(entry)
+            else:
+                assert entry['id'] not in wanted, entry
+                left_out.append(entry['id'])
+        spec['methods'] = kept
     for provider, (method, _) in OVERLAY.items():
-        methods = catalogue['providers'][provider]['methods']
-        assert all(entry['id'] != method for entry in methods)
-        methods.append({'id': method, 'billing': 'api', 'flow': 'vault_worker_api', 'nexus_mode': 'api',
-                        'label_sk': 'Kľúč API v trezore Nexusu', 'guide_sk': 'Vlož kľúč API a over spojenie.'})
+        if method not in taken:
+            catalogue['providers'][provider]['methods'].append(
+                {'id': method, 'billing': 'api', 'flow': 'vault_worker_api', 'nexus_mode': 'api',
+                 'label_sk': 'Kľúč API v trezore Nexusu', 'guide_sk': 'Vlož kľúč API a over spojenie.'})
     catalogue_path.write_text(json.dumps(catalogue, ensure_ascii=False, indent=1), encoding='utf-8')
+    assert int(count) == len(taken) + len(left_out), (count, taken, left_out)
+    print('INFO catalogue: K9 reads %s vault methods of the source catalogue; the run uses %s (%d of them from the '
+          'source catalogue) and leaves %d out of its copy' % (count, ', '.join(sorted(wanted)), len(taken),
+                                                               len(left_out)), flush=True)
     for path in [QA.tree, *QA.tree.rglob('*')]:
         os.chown(path, 0, 0)
         os.chmod(path, 0o755 if path.is_dir() else 0o644)
