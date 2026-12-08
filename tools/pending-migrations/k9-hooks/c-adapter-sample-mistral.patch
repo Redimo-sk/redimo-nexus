@@ -1,11 +1,11 @@
 --- /dev/null
-+++ b/foundation/k9-adapter-mistral_vault_api
++++ b/foundation/k9-adapter-mistral_vault_api.py
 @@ -0,0 +1,57 @@
 +#!/usr/bin/python3 -I
 +# SPDX-License-Identifier: AGPL-3.0-only
 +# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 +"""Sample K9 adapter for mistral_vault_api (K9 runtime contract W2-W5). The real adapters belong to the thread
-+Grok Boti a poskytovatelia; install-k9.sh installs every k9-adapter-<method> as /etc/redimo-nexus/k9-adapters/<method>.
++Grok Boti a poskytovatelia; install-k9.sh installs k9-adapter-<method>.py as /etc/redimo-nexus/k9-adapters/<method>.
 +
 +The worker runs it as nxv-mistral with argv [adapter, action, model], action probe or work. The key comes only in
 +MISTRAL_API_KEY (k9-methods.json), the prompt only in the 0600 file NEXUS_K9_REQUEST_FILE. Exactly one JSON line on

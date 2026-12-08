@@ -133,6 +133,13 @@ for file in redimo-nexus-k9-worker.service redimo-nexus-k9-worker.socket; do
     [[ ! -e $units/$file && ! -L $units/$file ]] \
         || { echo "K9: $units/$file must not exist (the worker template is installed with @)." >&2; exit 1; }
 done
+# Adapters are released as k9-adapter-<method>.py, which the standalone gate of the release reads as Python, and
+# installed as /etc/redimo-nexus/k9-adapters/<method>. Any other k9-adapter-* member stops the run here.
+for adapter in k9-adapter-*; do
+    [[ -e $adapter || -L $adapter ]] || continue
+    [[ $adapter =~ ^k9-adapter-[a-z0-9_]+\.py$ && -f $adapter && ! -L $adapter ]] \
+        || { echo "K9: $adapter is not a regular file named k9-adapter-<method>.py; nothing was changed." >&2; exit 1; }
+done
 
 providers=$(/usr/bin/python3 -IB -c 'import sys
 sys.path.insert(0, ".")
@@ -213,10 +220,11 @@ fi
 
 install -d -o root -g root -m 0755 "$config" "$adapters"
 
-# Adapters (K9 runtime contract W2-W5) run only from this root-owned directory.
-for adapter in k9-adapter-*; do
+# Adapters (K9 runtime contract W2-W5) run only from this root-owned directory, installed without the .py suffix.
+for adapter in k9-adapter-*.py; do
     [[ -f $adapter ]] || continue
-    install -o root -g root -m 0755 "$adapter" "$adapters/${adapter#k9-adapter-}"
+    method=${adapter#k9-adapter-}
+    install -o root -g root -m 0755 "$adapter" "$adapters/${method%.py}"
 done
 
 mariadb --no-defaults --socket="$socket" --user=root <<'SQL'

@@ -102,7 +102,9 @@ provider_invalid_output, provider_failed`.
 
 ## Adapter runtime contract (W2-W5)
 
-`/etc/redimo-nexus/k9-adapters/<method>`, root-owned, not writable by others, run by the worker with argv
+`/etc/redimo-nexus/k9-adapters/<method>` (released as `k9-adapter-<method>.py` and installed without the suffix by
+`install-k9.sh`; any other `k9-adapter-*` file stops the installer before a change), root-owned, not writable by
+others, run by the worker with argv
 `[adapter, action, model]` (`probe` 60 s, `work` 300 s), in a new session, cwd `/`, environment `PATH, LANG, HOME`
 plus `NEXUS_K9_REQUEST_FILE` (0600 JSON `{"prompt","model","connection_id"}`) and the key in the variable of
 `k9-methods.json` (or one stdin line when it is null). Exactly one JSON line on stdout: `{"text": ...}` or
@@ -182,14 +184,19 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 * Installation and recovery of the local broker credential are described in [K9-PRODUCT-MIGRATION.md](K9-PRODUCT-MIGRATION.md).
   The release writes the product marker as soon as systemd holds the product credential (read back over D-Bus).
   An unexpected or historical configuration stops setup before it changes the host.
-  Missing credentials produce systemd status 243; the broker exits 78 on an invalid document.
-  Both require correction by the installation owner before the service starts.
-  Without its credential the broker unit stops after 10 failed starts within 5 minutes (start limit) instead of
-  restarting without end; once the credential exists, `install-k9.sh` runs `reset-failed` and restarts it.
+  Without its credential the broker does not start: until `k9-admin.py provision` stores it, systemd skips every
+  start of the unit (`ConditionFileNotEmpty=`, `ConditionResult=no`), nothing restarts and the sockets stay active,
+  also after a cold start. A client that connects to the `console` or `readers` socket before the provision does
+  not start it either; on systemd 255 that socket then stops with `Result=trigger-limit-hit`, and the next run of
+  `install-k9.sh` (the one after the provision) makes it active again.
+  A credential that exists but cannot be loaded produces systemd status 243; the broker exits 78 on an invalid
+  document. Both require correction by the installation owner before the service starts.
+  Such a broker unit stops after 10 failed starts within 5 minutes (start limit) instead of restarting without end;
+  once the credential is fixed, `install-k9.sh` runs `reset-failed` and restarts it.
   On systemd 255 the start limit also fails the `console` and `readers` sockets
   (`Result=service-start-limit-hit`). Running `install-k9.sh` again, or `systemctl reset-failed
   redimo-nexus-k9.service` followed by `systemctl start redimo-nexus-k9.service`, makes both sockets active again
-  even while the broker itself still waits for its credential.
+  even while the broker itself still waits for a valid credential.
   The installer records the mode as soon as systemd holds the credential, then starts every K9 socket and checks
   that it is active; a socket that is not active stops the run with the mode recorded, and a plain rerun after the
   fix completes it. Under the product marker an ordinary update replaces a product drop-in of an earlier release

@@ -6,12 +6,18 @@ Wants=redimo-nexus-k9-lease-files.socket
 After=redimo-nexus-vault.service mariadb.service redimo-nexus-k9-lease-files.socket
 # An OpenBao restart recreates its socket without the ACL: the broker restarts with it (grant-socket).
 PartOf=redimo-nexus-vault.service
-# Without its credential every start ends with 243/CREDENTIALS already in ExecStartPre (the control process), where
-# RestartPreventExitStatus= does not apply, so Restart=on-failure alone restarts every 5 seconds without end (K9 QA
-# 8. 12. 2026 on systemd 255, finding N2). After 10 starts within 5 minutes the unit stays failed; once the
-# credential exists, install-k9.sh runs reset-failed and restart. The start limit also fails the console and
-# readers sockets (Result=service-start-limit-hit, K9 QA T8); running install-k9.sh again, or reset-failed and a
-# start of this unit, makes them active again (K9 QA T9).
+# Without its credential the broker does not start at all: before k9-admin.py provision systemd skips the start
+# (ConditionResult=no), nothing restarts and the sockets stay active (architect 8. 12. 2026: on the cold start of
+# VM 119 with release 1 the broker restarted every 5 seconds, NRestarts 22 in about 3 minutes; K9 QA T8). A client
+# that connects before the provision stops the socket it used by its trigger limit; the next install-k9.sh run
+# starts it again (K9 QA T9).
+# install-k9.sh never installs this unit under the historical ecosystem marker, whose credential lived elsewhere.
+# A credential that exists but cannot be loaded ends every start with 243/CREDENTIALS already in ExecStartPre (the
+# control process), where RestartPreventExitStatus= does not apply: after 10 starts within 5 minutes the unit stays
+# failed (K9 QA 8. 12. 2026 on systemd 255, finding N2). That start limit also fails the console and readers
+# sockets (Result=service-start-limit-hit); running install-k9.sh again, or reset-failed and a start of this unit,
+# makes them active again (K9 QA T11).
+ConditionFileNotEmpty=/etc/redimo-nexus/credentials/k9-broker-token.cred
 StartLimitIntervalSec=300
 StartLimitBurst=10
 
