@@ -9,7 +9,9 @@ PartOf=redimo-nexus-vault.service
 # Without its credential every start ends with 243/CREDENTIALS already in ExecStartPre (the control process), where
 # RestartPreventExitStatus= does not apply, so Restart=on-failure alone restarts every 5 seconds without end (K9 QA
 # 8. 12. 2026 on systemd 255, finding N2). After 10 starts within 5 minutes the unit stays failed; once the
-# credential exists, install-k9.sh runs reset-failed and restart.
+# credential exists, install-k9.sh runs reset-failed and restart. The start limit also fails the console and
+# readers sockets (Result=service-start-limit-hit, K9 QA T8); running install-k9.sh again, or reset-failed and a
+# start of this unit, makes them active again (K9 QA T9).
 StartLimitIntervalSec=300
 StartLimitBurst=10
 

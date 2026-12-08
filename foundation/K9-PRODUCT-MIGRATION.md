@@ -19,6 +19,8 @@ A normal install or update stops on the old `ecosystem` marker. The historical d
 4. When admission succeeds, the tool changes the drop-in, reloads systemd and reads back both credential properties. It writes the `product` marker only after those checks succeed. On a handled failure after the first configuration change it puts back both original values, then reloads and verifies the previous effective configuration. It does not restart K9 or access a former token. If rollback verification also fails, or the machine loses power, keep K9 closed and have the operator compare the exact marker, both released drop-ins and effective D-Bus configuration against the saved configuration before starting anything.
 5. The ordinary product installer now checks the local mode and restarts the broker with the local source. Verify D-Bus, the broker's reconciliation result, authorized accounts and the original web login separately. Do not infer a provider delivery or a working TLS boot from this change.
 
+Do not run `install-k9.sh --remove` on an installation that still carries the `ecosystem` marker. It removes the historical drop-in but keeps the marker, after which the installer stops on the marker and `k9-product.py migrate` refuses the missing drop-in. If that already happened, restore the saved drop-in before planning the migration.
+
 ## VM119 when the marker is absent
 
 Recheck the current marker, drop-in, broker and activation sockets before the approved maintenance window. The earlier inspection found no marker and an inactive broker.
@@ -27,7 +29,7 @@ Recheck the current marker, drop-in, broker and activation sockets before the ap
 - With an exact product drop-in and no marker, explicit `--product` can verify and adopt it. The script refuses automatic adoption.
 - With a historical or unrecognized drop-in and no marker, no credential mode may be inferred. Restore known configuration from the installation record under the existing operator's control before attempting migration. Do not manufacture a marker or discard the drop-in.
 
-Moving K9 does not migrate the certificate or private key currently used by the web and terminal listeners. Retain the current trusted entry during a separate TLS change owned by Infra. If the existing private key cannot move within its approved boundary, generate a fresh key in the local product vault, submit only its public CSR to the approved issuer and validate both ports before switching. Never export a private key to establish compatibility.
+K9 does not touch TLS. The certificate and private key of the web and terminal listeners stay outside K9 and outside this migration; any TLS change is a separate change under its own procedure. Never export a private key.
 
 ## Scope of verification
 

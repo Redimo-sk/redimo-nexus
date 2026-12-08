@@ -1516,7 +1516,8 @@ class Scenario:
         assert self.provision_report['revoked'] >= 3
         print('PASS posudok 24.6 v2: provision with another expected cluster_id, with --first while broker tokens '
               'exist and without either stopped before any token was made or revoked; the provision then revoked '
-              'every earlier broker token and left only the new one (evidence line on stderr)', flush=True)
+              'every earlier broker token and left only the new one (checked on the report of the provision call, '
+              'which bypasses the CLI; its stderr evidence line is not checked here)', flush=True)
         denied(lambda: lookup(old['accessor']), 400, 403, 404)
         denied(lambda: call('GET', leaf_a, None, child), 403)
         for auth in unmarked:

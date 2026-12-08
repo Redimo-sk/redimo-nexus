@@ -57,7 +57,7 @@ one); 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with 
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
 
 Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
-shows right above "PripojiĹĄ": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
+shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
 `lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, now `sk`), `text` and `sha256` (lowercase hex SHA-256 of the UTF-8 bytes of
 `text`). The wizard shows exactly that text, and the click sends `api_consent: true`, `consent_version`,
 `consent_lang` and `consent_sha256` back with `store` and `rotate`. A missing part is 400 `consent_required`, a
@@ -65,7 +65,7 @@ malformed one 400 `invalid_request`, and a well-formed one that is not the curre
 (nothing stored, no consent recorded; the wizard fetches the sentence again and the owner clicks again). A version
 names one wording for good: a new wording is a new version in `CONSENT_TEXTS` of `k9_broker.py`, and the unit test
 pins the SHA-256 of every version. The current `k9-pripojit-3` has an empty `text` (architect, 8. 12.): the CEO
-did not order the `k9-pripojit-2` sentence, so nothing is shown above "PripojiĹĄ" and the click is the consent.
+did not order the `k9-pripojit-2` sentence, so nothing is shown above "Pripojiť" and the click is the consent.
 The browser never names the user or the time: nexus.py passes the owner principal
 of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, actor=...)`, which refuses a body
 with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
@@ -186,6 +186,10 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   Both require correction by the installation owner before the service starts.
   Without its credential the broker unit stops after 10 failed starts within 5 minutes (start limit) instead of
   restarting without end; once the credential exists, `install-k9.sh` runs `reset-failed` and restarts it.
+  On systemd 255 the start limit also fails the `console` and `readers` sockets
+  (`Result=service-start-limit-hit`). Running `install-k9.sh` again, or `systemctl reset-failed
+  redimo-nexus-k9.service` followed by `systemctl start redimo-nexus-k9.service`, makes both sockets active again
+  even while the broker itself still waits for its credential.
   The installer starts every K9 socket and checks that it is active before it records the mode.
 * Accounts: `nexus-k9` and `nxv-<provider>` are system accounts with the home `/nonexistent` (none is created), the
   shell `/usr/sbin/nologin`, their own primary group and no other group, no password and no sudo. The group
@@ -282,12 +286,12 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 * Scope: the integration test runs two of the 11 methods of `k9-methods.json` (`groq_vault_api`,
   `anthropic_vault_api`) with a mock provider and the example adapter, and proves the K9 path (vault, broker, lease,
   worker, binding, consent, restore) with synthetic keys. It does not prove the adapter of any real provider: each
-  method gets its adapter (vlĂˇkno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
+  method gets its adapter (vlákno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
   24e4ac10, finding 5).
 
 ## Clicks for the user
 
-Connecting a key: open the provider in the wizard, paste the key, one click "PripojiĹĄ" under the consent text
+Connecting a key: open the provider in the wizard, paste the key, one click "Pripojiť" under the consent text
 (store and verify in one step; the label is prefilled and editable, a single method is selected automatically) -
 2 clicks and a paste. Rotation: the same in the account row; removal: 2 clicks (remove, confirm).
 What prevents fewer clicks: the provider cannot be derived safely from the key alone (formats overlap), so the
