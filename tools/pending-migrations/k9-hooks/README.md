@@ -21,7 +21,9 @@ through every later setup run; a product installation stays product.
 (d) and `install-k9.sh` (variant A): `install-k9.sh` is the one step that installs the K9 units and
 `install-k9.sh <socket> --remove` (from the release being left) the one that removes them on a return to a release
 without K9; no other package or script installs the K9 release files under their own names (Nasadzovanie's unit
-packages leave them out). `tools/public-foundation-files.txt` and `SHA256SUMS` list `redimo-nexus-k9-worker.service`
+packages leave them out). An upgrade runs `install-k9.sh <socket> --units` of the new release before
+`apply --fenced --system-installed` (the units only: the role `nexus_k9` exists only after unit 0066) and
+`install-k9.sh <socket>` once more after it (`--ecosystem` for the first K9 release on VM 119). `tools/public-foundation-files.txt` and `SHA256SUMS` list `redimo-nexus-k9-worker.service`
 and `redimo-nexus-k9-worker.socket` instead of the two `@` names (Integrator).
 
 Not needed: onboarding (`foundation/onboarding.py`). K9 binds a verified account to the provider's readiness

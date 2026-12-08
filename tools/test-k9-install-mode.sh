@@ -5,7 +5,8 @@
 # K9: install-k9.sh keeps the credential mode of an installation and installs the units only as released.
 # setup-ubuntu.sh runs it without a flag on every installation step, and an ecosystem installation (VM 119) must stay
 # ecosystem through it. The worker template is released without "@" (release file names allow none) and installed
-# with it; --remove takes every K9 unit away again for a return to a release without K9.
+# with it; --remove takes every K9 unit away again for a return to a release without K9. --units, the upgrade step
+# before nexus_upgrade.py apply (the role nexus_k9 exists only after unit 0066), installs and verifies the units only.
 #   bash tools/test-k9-install-mode.sh
 # Root in a disposable container only: it creates the K9 accounts and writes /etc/systemd/system and
 # /etc/redimo-nexus. systemctl, systemd-analyze and mariadb are stubs that record their calls, nothing starts.
@@ -27,7 +28,7 @@ sums
 { echo '#!/bin/sh'; echo 'echo "systemctl $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/systemctl"
 { echo '#!/bin/sh'; echo 'echo "systemd-analyze $*" >> "$K9_TEST_CALLS"'
   echo 'exit "$(cat "$K9_TEST_VERIFY_RC" 2>/dev/null || echo 0)"'; } > "$stub/systemd-analyze"
-{ echo '#!/bin/sh'; echo 'exit 0'; } > "$stub/mariadb"
+{ echo '#!/bin/sh'; echo 'echo "mariadb $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/mariadb"
 for c in systemctl systemd-analyze mariadb; do
     chmod 0755 "$stub/$c"
     [[ $(PATH=$stub:$PATH command -v "$c") = "$stub/$c" ]] || { echo "K9 install mode: the $c stub is not used." >&2; exit 2; }
@@ -134,4 +135,44 @@ done
 grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail '--remove did not reload'
 run;              expect ecosystem 'an installation after the return'
 installed 'an installation after the return'
-echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode'
+
+# --units, the upgrade step before nexus_upgrade.py apply (the role nexus_k9 exists only after unit 0066): the units
+# as released, verified, then reloaded; no mode file, no drop-in, no adapters, no MariaDB call, nothing enabled.
+run --remove
+rm -rf -- "$marker" "${marker%/*}/k9-adapters"
+: > "$K9_TEST_CALLS"
+run --units
+installed '--units'
+[[ ! -e $marker ]] || fail '--units wrote the mode file'
+[[ ! -e $dropin && ! -e ${dropin%/*} ]] || fail '--units installed the credential drop-in'
+[[ ! -e ${marker%/*}/k9-adapters ]] || fail '--units installed the adapters'
+! grep -q '^mariadb' "$K9_TEST_CALLS" || fail '--units called mariadb'
+! grep -qE '^systemctl (enable|start|restart|reload-or-restart)' "$K9_TEST_CALLS" || fail '--units enabled or started a unit'
+grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail '--units did not reload'
+[[ $(grep -n -m1 '^systemd-analyze verify' "$K9_TEST_CALLS" | cut -d: -f1) -lt $(grep -n -m1 '^systemctl daemon-reload' "$K9_TEST_CALLS" | cut -d: -f1) ]] \
+    || fail '--units reloaded before systemd-analyze verify'
+cp -p -- "$units/redimo-nexus-k9-worker@.service" "$work/units.keep"
+cp -p -- "$src/redimo-nexus-k9-worker.service" "$work/release.keep"
+echo '# a release verify refuses' >> "$src/redimo-nexus-k9-worker.service"
+sums
+echo 1 > "$K9_TEST_VERIFY_RC"
+: > "$K9_TEST_CALLS"
+refused 1 --units
+cmp -s "$work/units.keep" "$units/redimo-nexus-k9-worker@.service" || fail '--units left a refused unit installed'
+! grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail '--units reloaded after a refused verify'
+echo 0 > "$K9_TEST_VERIFY_RC"
+cp -p -- "$work/release.keep" "$src/redimo-nexus-k9-worker.service"
+sums
+installed 'a refused --units'
+# After apply: a run without --units completes the installation (mode, drop-in, adapters, MariaDB login, enable).
+: > "$K9_TEST_CALLS"
+run --ecosystem;  expect ecosystem 'the run after apply'
+installed 'the run after apply'
+[[ -d ${marker%/*}/k9-adapters ]] || fail 'the run after apply did not create the adapter directory'
+grep -q '^mariadb ' "$K9_TEST_CALLS" || fail 'the run after apply did not create the MariaDB login'
+grep -q '^systemctl enable --now redimo-nexus-k9-lease-files.socket' "$K9_TEST_CALLS" || fail 'the run after apply enabled nothing'
+# The next upgrade: --units keeps the mode and the drop-in of a complete installation.
+: > "$K9_TEST_CALLS"
+run --units;      expect ecosystem '--units on a complete installation'
+! grep -qE '^(mariadb|systemctl (enable|start|restart))' "$K9_TEST_CALLS" || fail '--units on a complete installation enabled, started or called mariadb'
+echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode; --units (the upgrade step before nexus_upgrade.py apply) installs and verifies the units, reloads after the verification, writes no mode file, drop-in or adapter, calls no mariadb and enables nothing, brings the previous units back when the verification refuses, keeps the mode and the drop-in of a complete installation, and a later run completes the installation'
