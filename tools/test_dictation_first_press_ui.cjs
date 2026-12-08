@@ -26,7 +26,7 @@ async function run(){
       window.add=(p,t,v='')=>{const el=document.createElement(t);el.textContent=v;p.append(el);return el;};
       window.button=(p,t,event)=>{const b=add(p,'button',t);b.type='button';b.onclick=event;return b;};
       window.counts={mic:0,status:0,native:0};window.phase='checking';window.refuse='';
-      // The browser offers its own recognizer on this device; the Nexus server stays the default.
+      // The browser offers its own recognizer on this device; only the Nexus server is ever used.
       class Native{start(){counts.native++;}stop(){}abort(){}}
       Native.prototype.processLocally=false;
       Native.available=async()=>'available';
@@ -39,6 +39,7 @@ async function run(){
       };
       window.request=async route=>{
         if(route!=='/transcribe/status')throw Error('unexpected route');
+        if(window.down)throw Error('unreachable');
         counts.status++;
         if(window.hang){counts.hung=(counts.hung || 0)+1;return new Promise(()=>{});}
         return {state:phase,available:phase==='ready',preparation:'installed',language:'sk',
@@ -72,6 +73,13 @@ async function run(){
     assert.equal(await form.locator('.nx-compose-feedback').textContent(),'');
     assert.equal(await start.getAttribute('aria-pressed'),'false');
     assert.equal(await form.getByRole('button',{name:/Odoslať správu|Uložiť správu/}).isDisabled(),false);
+    // Owner's request of 8. 12.: the sound never leaves Nexus. Where the Nexus server cannot be reached, the browser's
+    // own recognizer is not used either; the owner learns that the service is not reachable.
+    await page.evaluate(()=>{window.down=true;});
+    await start.click();
+    await form.getByText('Služba prepisu v Nexuse nie je dostupná.').waitFor();
+    assert.equal(await page.evaluate(()=>counts.native),0,'the browser recognizer is never used');
+    await page.evaluate(()=>{window.down=false;});
 
     // 2. A ready model: one press, a slow transcript says where it runs, the text lands at the caret.
     answer={status:200,body:{text:'druhá veta',language:'sk'},delay:6000};
