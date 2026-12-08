@@ -179,7 +179,7 @@ function displayLocalRecipients(parent,row){
   const list=add(line,'rd-recipient-list'),strip=add(list,'span');strip.dataset.rdRecipientStrip='';
   keys.forEach(key=>{
     const chip=add(strip,'span');chip.className='nx-recipient';chip.dataset.provider=key.provider || key;
-    add(chip,'strong',key.display_name || names.get(key) || key).dataset.userContent='';
+    add(chip,'strong',typeof key==='object'?(typeof key.display_name==='string'&&key.display_name||'Neznámy bot'):(names.get(key) || key)).dataset.userContent='';
     recipientMark(chip,botRecipient(key)?({answered:'answered',received:'delivered',acknowledged:'delivered',saved:'saved'}[key.state] || 'unknown'):mark);
   });
   if(keys.some(botRecipient))return;
