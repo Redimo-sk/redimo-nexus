@@ -58,6 +58,8 @@ agent-wizard.css
 agent-wizard.js
 agent_dispatch.py
 agent_readiness.py
+antigravity-package.json
+antigravity_native.py
 app.js
 approve-first-device.py
 attach-personal-terminal.py
@@ -76,6 +78,7 @@ canonical-project-thread.sql
 addressed-message-bridge.sql
 addressed_message_bridge.py
 bridge_link.py
+install-antigravity.sh
 provider_application.py
 provider_bootstrap.py
 provider_bridge.py

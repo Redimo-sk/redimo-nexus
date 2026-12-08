@@ -1,0 +1,23 @@
+{
+  "product": "Google Antigravity CLI",
+  "provider_key": "antigravity",
+  "version": "1.5.26",
+  "platform": "linux_amd64",
+  "build": "5842117080252416",
+  "terms": "https://antigravity.google/terms/",
+  "vendor_manifest": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+  "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.26-5842117080252416/linux-x64/cli_linux_x64.tar.gz",
+  "archive_bytes": 109211890,
+  "archive_sha512": "329e6075826b130477140cc53d19c51dc92336d417283902d33414a0bef4e3fbc9c504c93d8c3174ed5e2449d9378edffefbaeaca0c0a1c40a4b2fb74fb7fe81",
+  "member": "antigravity",
+  "elf_bytes": 320197608,
+  "elf_sha256": "e3750a6a1ff2fe9270e1ba85fecb3299e425aea6c372b8cc3ae4781803c83d82",
+  "install_path": "/opt/redimo-nexus/providers/antigravity-1.5.26/agy",
+  "offline_cache": "/var/cache/redimo-nexus/providers/antigravity-1.5.26-linux-amd64.tar.gz",
+  "diagnostic_argv": [
+    "--version"
+  ],
+  "distribute_vendor_binary": false,
+  "enable_chat": false,
+  "enable_login": false
+}
