@@ -90,12 +90,15 @@ class Transport:
 
 
 def accounts(s, keys, transport):
+    import qwen_limits
+    def limits():
+        return qwen_limits.collect_vault_v1(s.api)
     s.setup_db()
     s.sql("""CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","qwen"]');
              CALL readiness_bind_selected_managers()""")
     s.services_up()
     assert s.expect({'action': 'list'}, 200) == {'accounts': []}
-    assert transport.calls == []
+    assert transport.calls == [] and limits() == {'version': 1, 'services': []}
     print('PASS installed before login: adapter integrity and empty account list; zero network requests', flush=True)
 
     def store(label):
@@ -122,6 +125,13 @@ def accounts(s, keys, transport):
             future.result()
     transport.both = None
     work(b, 'B-before')
+    snapshot = limits()
+    assert snapshot['version'] == 1
+    assert {row['connection_id'] for row in snapshot['services']} == {a[1], b[1]}
+    assert all(row['provider_id'] == 'qwen' and row['service_id'] == METHOD and row['access_mode'] == 'api'
+               and row['windows'] == [{'window_id':'service','label':'Kvóta','status':'unknown','reason':'not_reported'}]
+               for row in snapshot['services'])
+    b_service = next(row for row in snapshot['services'] if row['connection_id'] == b[1])
     before = len(transport.calls)
     assert s.work(a[1], a[2], 'A-old-slot', MODEL) == {'error': 'conflict'}
     assert s.work(b[1], b[2], 'missing-model', '') == {'error': 'model_unavailable'}
@@ -157,6 +167,9 @@ def accounts(s, keys, transport):
         pending.result()
     work(b, 'B-after')
     assert history_b == history(b[0]) and view_b == s.status(b[0])
+    assert limits() == {'version':1, 'services':[b_service]}
+    print('PASS Qwen limits v1 via the owner K9 route: distinct A/B rows, unsupported counts and reset omitted; '
+          'after removal only the identical B row remains', flush=True)
     assert [i['account_id'] for i in s.expect({'action':'list','provider':'qwen'}, 200)['accounts']] == [b[0]]
     assert sorted(transport.calls) == sorted([('A', PROBE), ('A', 'A-before'), ('A', PROBE), ('B', PROBE),
                                               ('B', 'B-before'), ('B', 'B-during'), ('B', 'B-after')])
