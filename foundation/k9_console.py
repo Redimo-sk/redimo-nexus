@@ -25,7 +25,7 @@ def kimi_installed():
     import kimi_native
     try:
         p = wire.ADAPTERS / 'kimi_vault_api'
-        source = wire.HERE / 'k9-adapter-kimi_vault_api'
+        source = wire.HERE / 'k9-adapter-kimi_vault_api.py'
         for path in (wire.ADAPTERS, p):
             meta = path.lstat()
             if meta.st_uid != 0 or meta.st_mode & 0o022 or path.is_symlink():

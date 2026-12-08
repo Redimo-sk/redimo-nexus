@@ -455,4 +455,4 @@ workspace-guide.js
 xai-account-lifecycle.sql
 ziva-hudba.js
 # K9: API-key provider accounts held only in the Nexus vault (window C)
-k9-adapter-kimi_vault_api
+k9-adapter-kimi_vault_api.py
