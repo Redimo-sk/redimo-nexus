@@ -21,12 +21,19 @@ Classes 2 and 3 use nexus_backup.py and nexus_migrate.py of the new release. Eve
 STATE/upgrade-pending.json before it runs, so recover knows whether the database changed and restores the backup
 only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
 writes made after the upgrade leave the running database (the replaced data directory is kept aside). A backup
-is put back once per journal: the journal then reads "restored" (a journal of an earlier version finds the restore
-in its receipts), so a recover after a failed return never sets aside what was written since.
+is put back once per journal: the journal then reads "restored", so a recover after a failed return never sets
+aside what was written since. A journal of an earlier version of this tool does not say whether its backup was put
+back: recover refuses it when a receipt shows the restore (it never restores that backup again) and otherwise
+restores only with --restore-backup. Such a journal is closed in two steps: --attest-legacy (read only) prints an
+attestation of the last restore, the verified backup and the running release with its SHA-256; --attestation FILE
+--attestation-sha256 SHA (the digest relayed independently) measures again, records the completion and keeps the
+original journal byte for byte in STATE/journals. Any doubt refuses without a change; a repeat changes nothing.
 The vault (OpenBao: program and storage outside the release) is never stopped or restarted: a restarted vault is
-sealed until its owner unseals it, and the K9 broker cannot start without it. apply and rollback are refused while
-the vault unit is loaded but not running unsealed. The services start in one systemctl call, so systemd keeps their
-After= order, and the main service starts last; they stop the other way round.
+sealed until its owner unseals it, and the K9 broker cannot start without it. apply and rollback are refused unless
+the vault unit is absent or the vault is ready (initialized, unsealed, KV v2 mount "nexus/", as vault_health.py
+measures it, without a token); before the services start the vault must be ready within 60 seconds. The services
+start in one systemctl call, so systemd keeps their After= order, and the main service starts last; they stop the
+other way round.
 The tool runs as root from an installed release or straight from the unpacked archive of the new release: it uses
 only the standard library and the archive it deploys, nothing of the installed release. One JSON document goes to
 stdout and is appended to STATE/releases.jsonl. Exit status: 0 done, planned or unchanged; 1 refused (nothing
@@ -62,6 +69,12 @@ VAULT = "redimo-nexus-vault.service"
 VAULT_SOCKET = "/run/redimo-nexus-vault/bao.sock"
 # Run outside the release; never stopped, started or restarted by this tool (journals of earlier versions list them).
 OUTSIDE = frozenset({VAULT})
+JOURNAL_VERSION = 2  # journals without it were written by an earlier version (their phase is not moved on a restore)
+K9 = "redimo-nexus-k9.service"
+# What a legacy completion needs, attested and measured again (the K9 grant itself is not probed: its renewal has
+# an effect; k9_grant_accepted means the broker runs with its credential and the invocation the attestation saw).
+LEGACY_CHECKS = ("database", "services", "source", "owner_boundary", "git_units_restored", "git_socket_restored",
+                 "vault_ready", "k9_grant_accepted")
 # Installed outside the release directory by setup-ubuntu.sh; a change needs that installation step, not a switch.
 SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
 SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
@@ -317,6 +330,7 @@ class Node:
         self.db_unit = args.db_unit
         self.backups = args.backups
         self.vault_socket = getattr(args, "vault_socket", VAULT_SOCKET)
+        self.vault_wait = getattr(args, "vault_wait", 60.0)
 
     # releases -------------------------------------------------------
     def current(self):
@@ -398,30 +412,106 @@ class Node:
             self.call("stop", group)
 
     def start(self, services):
-        for group in self.groups(services):
+        groups = self.groups(services)
+        if groups:
+            self.vault_gate()
+        for group in groups:
             self.call("start", group)
 
+    def vault_call(self, route):
+        conn = http.client.HTTPConnection("localhost", timeout=2)
+        try:
+            conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.sock.settimeout(2)
+            conn.sock.connect(str(self.vault_socket))
+            conn.request("GET", "/v1/" + route)
+            resp = conn.getresponse()
+            body = resp.read(1024 * 1024 + 1)
+            if resp.status != 200 or len(body) > 1024 * 1024:
+                raise ValueError("vault answered %d" % resp.status)
+            out = json.loads(body)
+            if not isinstance(out, dict):
+                raise ValueError("vault answer")
+            return out
+        finally:
+            conn.close()
+
     def vault_state(self):
-        """absent (no vault unit), inactive, sealed, unsealed or unknown (running, no answer on its socket)."""
+        """absent (no vault unit), inactive, or as vault_health.measure() without a token: awaiting_owner, sealed,
+        configure, ready or unavailable."""
         _, out = self.systemctl("show", "-p", "LoadState", "-p", "ActiveState", VAULT, check=False)
         props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         if props.get("LoadState") != "loaded":
             return "absent"
         if props.get("ActiveState") != "active":
             return "inactive"
-        conn = http.client.HTTPConnection("localhost", timeout=3)
         try:
-            conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            conn.sock.settimeout(3)
-            conn.sock.connect(str(self.vault_socket))
-            conn.request("GET", "/v1/sys/seal-status")
-            body = json.loads(conn.getresponse().read(65536) or b"{}")
-        except (OSError, ValueError, http.client.HTTPException):
-            return "unknown"
+            state = self.vault_call("sys/seal-status")
+            if state.get("initialized") is False and state.get("sealed") is True:
+                return "awaiting_owner"
+            if state.get("initialized") is not True:
+                return "unavailable"
+            if state.get("sealed") is True:
+                return "sealed"
+            if state.get("sealed") is not False:
+                return "unavailable"
+            mount = self.vault_call("sys/internal/ui/mounts")["data"]["secret"].get("nexus/")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+            return "unavailable"
+        if mount is None:
+            return "configure"
+        options = mount.get("options") if isinstance(mount, dict) else None
+        return "ready" if mount.get("type") == "kv" and isinstance(options, dict) and options.get("version") == "2" \
+            else "unavailable"
+
+    def vault_gate(self):
+        """Before the services start: the vault unit is absent or the vault is ready within vault_wait seconds."""
+        deadline = time.monotonic() + self.vault_wait
+        while True:
+            state = self.vault_state()
+            if state in ("absent", "ready"):
+                return state
+            if time.monotonic() >= deadline:
+                raise Failed("the vault is %s after %d s: its owner unseals it; this tool never restarts the vault"
+                             % (state, self.vault_wait))
+            time.sleep(1)
+
+    def identity(self):
+        root = Path(self.system_root)
+        machine = (root / "etc" / "machine-id").read_text(encoding="ascii").strip()
+        boot = (root / "proc" / "sys" / "kernel" / "random" / "boot_id").read_text(encoding="ascii").strip()
+        require(machine and boot, "no machine or boot identity")
+        return machine, boot
+
+    def invocations(self, names):
+        out = {}
+        for name in names:
+            _, value = self.systemctl("show", "-p", "InvocationID", "--value", name, check=False)
+            out[name] = value.strip() or None
+        return out
+
+    def active(self, name):
+        return self.systemctl("is-active", "--quiet", name, check=False)[0] == 0
+
+    def probe(self, rev):
+        """One read of /source and /state, no retry: (release served, status of /state)."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            conn.request("GET", "/source", headers={"Host": "127.0.0.1:%d" % self.port})
+            resp = conn.getresponse()
+            body = resp.read(CAP + 1)
+            served = None
+            if resp.status == 200 and len(body) <= CAP:
+                with zipfile.ZipFile(io.BytesIO(body)) as zipped:
+                    served = digest(zipped.read("SHA256SUMS"))
+            conn.request("GET", "/state", headers={"Host": "127.0.0.1:%d" % self.port})
+            resp = conn.getresponse()
+            resp.read()
+            return served, resp.status
+        except (OSError, http.client.HTTPException, zipfile.BadZipFile, KeyError):
+            return None, None
         finally:
             conn.close()
-        sealed = body.get("sealed") if isinstance(body, dict) else None
-        return "unsealed" if sealed is False else "sealed" if sealed is True else "unknown"
 
     # database tools of a release (classes 2 and 3) -------------------
     def tool(self, rev, name, *args):
@@ -521,7 +611,8 @@ class Report:
         self.doc["result"] = result
         self.doc["finished_at"] = now()
         text = json.dumps(self.doc, sort_keys=True, ensure_ascii=False)
-        if node is not None and self.doc["mode"] != "plan" and node.state.is_dir():
+        # plan and an attestation only read: they leave no receipt
+        if node is not None and self.doc["mode"] != "plan" and result != "attested" and node.state.is_dir():
             with open(node.state / "releases.jsonl", "a", encoding="utf-8") as log:
                 log.write(text + "\n")
                 log.flush()
@@ -747,7 +838,8 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         require((node.base / "releases" / new / name).is_file(), "the new release carries no " + name)
     services = node.services()
     pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
-               "backup_id": None, "fenced": fenced, "fence": False, "fence_accounts": []}
+               "backup_id": None, "fenced": fenced, "fence": False, "fence_accounts": [],
+               "journal_version": JOURNAL_VERSION}
     if getattr(node, "git_proof", None):
         old = check_release(node.base / "releases" / prev, prev)
         snap = git_snapshot(node, prev, old)
@@ -835,7 +927,7 @@ def return_to(node, report, pending):
         if "git_units" in pending:
             git_restore_units(node, pending)
             report.step("git_restore_units")
-        if pending["phase"] == "restored" or (pending["phase"] in CHANGED_DB and restore_recorded(node, pending)):
+        if pending["phase"] == "restored":
             # put back by an earlier run of this journal: what was written since stays in the running database
             pending["phase"] = "restored"
             write_journal(node, pending)
@@ -869,31 +961,252 @@ def return_to(node, report, pending):
         return False
 
 
-def restore_recorded(node, pending):
-    """True when the backup of this journal was already put back: a journal of an earlier version of this tool kept
-    its phase after the restore, so a receipt of this journal's backup that lists the verified restore counts."""
-    backup = pending.get("backup_id")
+# ---------------------------------------------------------------- journals of an earlier version
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def moment(value):
+    if isinstance(value, bool) or value is None:
+        raise ValueError("no time")
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value)
+    if re.fullmatch(r"\d{8}T\d{6}Z", text):
+        text = "%s-%s-%sT%s:%s:%sZ" % (text[:4], text[4:6], text[6:8], text[9:11], text[11:13], text[13:15])
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def receipts(node):
+    """(sha256 of the line, entry) of every receipt in releases.jsonl."""
     path = node.state / "releases.jsonl"
-    if not backup or not path.is_file():
-        return False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict) or entry.get("backup_id") != backup:
-            continue
-        for step in entry.get("steps") or []:
+    out = []
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                out.append((digest(line.encode("utf-8")), entry))
+    return out
+
+
+def restore_records(node, backup_id):
+    """Receipts with a verified restore of this backup (the step is written only after its check passed)."""
+    found = []
+    for sha, entry in receipts(node):
+        for i, step in enumerate(entry.get("steps") or []):
             detail = step.get("detail") if isinstance(step, dict) else None
-            if step.get("step") == "restore" and isinstance(detail, dict) and detail.get("id") == backup:
-                return True
-    return False
+            if step.get("step") == "restore" and isinstance(detail, dict) and detail.get("id") == backup_id \
+                    and not detail.get("already"):
+                found.append((sha, entry, i))
+    return found
+
+
+def completions(node):
+    return [entry["legacy_completion"] for _, entry in receipts(node) if isinstance(entry.get("legacy_completion"), dict)]
+
+
+def fence_records():
+    folder = Path(os.environ.get("NEXUS_FENCE_DIR", "/var/lib/redimo-nexus-migrate"))
+    return sorted(str(p) for p in folder.glob("fence-*.json")) + \
+        [p for p in ("/run/lock/redimo-nexus-migrate.fence",) if os.path.exists(p)]
+
+
+def backup_evidence(node, backup_id):
+    """The backup as nexus_backup.py left it, read only: (record, SHA-256 of files.sha256 when every file matches)."""
+    require(re.fullmatch(r"\d{8}T\d{6}Z(-\d+)?", backup_id or ""), "invalid backup id")
+    copy = Path(node.backups) / backup_id
+    doc = json.loads((copy / "backup.json").read_text(encoding="utf-8"))
+    listed = (copy / "files.sha256").read_bytes()
+    data = copy / "data"
+    lines = ["%s  %s" % (digest(p.read_bytes()), p.relative_to(data).as_posix())
+             for p in sorted(p for p in data.rglob("*") if p.is_file())]
+    actual = digest(listed) if ("\n".join(lines) + "\n").encode("utf-8") == listed else None
+    checked = copy / "verified.json"
+    verified = checked.is_file() and json.loads(checked.read_text(encoding="utf-8")).get("result") == "ok"
+    machine, _ = node.identity()
+    return {"id": doc.get("id"), "sha256": digest(listed), "release": doc.get("release"), "instance": machine,
+            "verified": verified, "taken_at": doc.get("created_at"),
+            "logical_digest": (doc.get("fingerprint") or {}).get("sha256")}, actual
+
+
+def live_state(node, pending):
+    """The running node, read only, in the terms of LEGACY_CHECKS."""
+    names = [n for n in pending["services"] if n not in OUTSIDE]
+    vault = node.vault_state()
+    machine, boot = node.identity()
+    current = node.current()
+    served, status = node.probe(current)
+    units_ok = socket_ok = True
+    snap = pending.get("git_units")
+    if snap:
+        units_ok = all(git_unit_info(installed_path(node.system_root, n)) == snap["units"][n] for n in GIT_UNITS) \
+            and git_socket_link(node)[1] == snap["link"]
+        state = git_socket_state(node)
+        socket_ok = state["ActiveState"] == ("active" if snap["active"] else "inactive") \
+            and (state["UnitFileState"] == "enabled") == (snap["link"] is not None)
+    try:
+        database = node.db_state(current) == "ok" and not fence_records()
+    except (Failed, Refused, OSError, ValueError, KeyError):
+        database = False
+    return {"instance": machine, "boot": boot, "manifest": current, "database": database,
+            "services": all(node.active(n) for n in names), "source": served == current,
+            "owner_boundary": status == 403, "git_units_restored": units_ok, "git_socket_restored": socket_ok,
+            "vault_ready": vault in ("absent", "ready"), "k9_grant_accepted": K9 not in names or node.active(K9),
+            "as_of": now(), "service_invocations": node.invocations(names + ([VAULT] if vault != "absent" else []))}
+
+
+def legacy_completion(inputs):
+    """Pure decision for a journal of an earlier version after a changed database: ("already_completed", receipt)
+    when a completion of these journal bytes is stored, ("completed", receipt) when the independently anchored
+    attestation, the verified backup and the running node agree; Refused otherwise (nothing to change)."""
+    try:
+        journal = inputs["pending_bytes"]
+        jsha = digest(journal)
+        for done in inputs.get("stored_completion") or []:
+            if isinstance(done, dict) and done.get("pending_sha256") == jsha:
+                return "already_completed", done
+        pending = json.loads(journal)
+        require(isinstance(pending, dict) and pending.get("journal_version") is None and pending.get("class") in (2, 3)
+                and pending.get("phase") in CHANGED_DB and HEX64.fullmatch(str(pending.get("prev")))
+                and HEX64.fullmatch(str(pending.get("new"))) and pending.get("backup_id"),
+                "not a journal of an earlier version after a changed database")
+        att, anchor = inputs["restore_receipt"], inputs["trusted_anchor"]
+        require(isinstance(att, dict) and HEX64.fullmatch(str(anchor)) and digest(canonical(att)) == anchor,
+                "the attestation does not match its independently relayed digest")
+        backup, actual, live = inputs["verified_backup"], inputs["actual_backup_sha256"], inputs["live_read_only"]
+        require(att.get("pending_sha256") == jsha, "the attestation names another journal")
+        require(att.get("backup_id") == pending["backup_id"] == backup.get("id"), "the backup id differs")
+        require(backup.get("verified") is True and HEX64.fullmatch(str(actual)) and backup.get("sha256") == actual
+                and att.get("backup_sha256") == actual, "the backup is not the verified copy the attestation names")
+        require(backup.get("release") == pending["prev"] == att.get("manifest") == live.get("manifest"),
+                "the release differs from the journal's previous release")
+        require(att.get("restored_db_digest") is not None and att.get("restored_db_digest") == backup.get("logical_digest"),
+                "the attestation does not show the database put back to that backup")
+        checks = att.get("checks")
+        require(isinstance(checks, dict) and all(checks.get(k) is True for k in LEGACY_CHECKS),
+                "the attestation lacks a passed check")
+        require(all(live.get(k) is True for k in LEGACY_CHECKS), "the running node does not pass every check now")
+        require(att.get("instance") and att.get("instance") == live.get("instance") == backup.get("instance"),
+                "another node")
+        require(att.get("boot") and att.get("boot") == live.get("boot"), "the node booted since the attestation")
+        require(moment(backup["taken_at"]) < moment(att["restored_at"]) <= moment(att["checked_at"])
+                <= moment(live["as_of"]), "the times of backup, restore, attestation and now are out of order")
+        require(att.get("service_invocations") and att.get("service_invocations") == live.get("service_invocations"),
+                "a service started again since the attestation")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise Refused("incomplete evidence: %s" % exc) from None
+    return "completed", {"pending_sha256": jsha, "manifest": pending["prev"], "backup_sha256": actual,
+                         "restore_receipt_sha256": anchor}
+
+
+def keep_journal(node, data):
+    folder = node.state / "journals"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    secure(folder, stat.S_ISDIR)
+    path = folder / ("upgrade-pending-%s.json" % digest(data))
+    if path.exists():
+        require(path.read_bytes() == data, "a different journal is kept under " + path.name, Failed)
+    else:
+        atomic(path, data)
+    return path
+
+
+def legacy_attestation(node, pending, journal_bytes, records):
+    require(records, "no receipt shows backup %s put back: nothing to attest" % pending["backup_id"])
+    line_sha, entry, i = max(records, key=lambda r: moment(r[1]["steps"][r[2]]["at"]))
+    after = entry["steps"][i + 1:]
+    names = [s.get("step") for s in after]
+    require("switch" in names and after[names.index("switch")].get("detail") == pending["prev"],
+            "the receipt of the last restore does not switch back to " + pending["prev"][:12])
+    require(not pending.get("fence") or "unfence" in names[:names.index("switch")],
+            "the receipt of the last restore does not lift the fence")
+    backup, actual = backup_evidence(node, pending["backup_id"])
+    require(backup["verified"] and actual, "backup %s is not verified or its files differ" % pending["backup_id"])
+    live = live_state(node, pending)
+    failing = [k for k in LEGACY_CHECKS if live[k] is not True] + ([] if live["manifest"] == pending["prev"] else ["manifest"])
+    require(not failing, "the running node does not pass: " + ", ".join(failing))
+    return {"instance": live["instance"], "boot": live["boot"], "manifest": live["manifest"],
+            "backup_id": pending["backup_id"], "backup_sha256": actual, "restored_at": entry["steps"][i]["at"],
+            "checked_at": live["as_of"], "restored_db_digest": backup["logical_digest"],
+            "pending_sha256": digest(journal_bytes), "checks": {k: live[k] for k in LEGACY_CHECKS},
+            "service_invocations": live["service_invocations"], "restore_record_sha256": line_sha,
+            "restore_record_mode": entry.get("mode")}
+
+
+def legacy_inputs(node, args, pending, journal_bytes):
+    require(args.attestation_sha256, "--attestation needs --attestation-sha256, the digest relayed independently")
+    backup, actual = backup_evidence(node, pending["backup_id"])
+    return {"pending_bytes": journal_bytes, "trusted_anchor": args.attestation_sha256,
+            "restore_receipt": json.loads(Path(args.attestation).read_bytes()), "verified_backup": backup,
+            "actual_backup_sha256": actual, "live_read_only": live_state(node, pending),
+            "stored_completion": completions(node)}
+
+
+def legacy_recover(node, report, args, pending, journal_bytes):
+    """A journal of an earlier version after a changed database: its phase does not say whether the backup was put
+    back. A receipt that shows the restore means never restore it again: attest, then complete."""
+    journal = node.state / "upgrade-pending.json"
+    records = restore_records(node, pending["backup_id"])
+    report.doc["legacy_journal"] = {"sha256": digest(journal_bytes), "restores": len(records)}
+    if args.attest_legacy:
+        att = legacy_attestation(node, pending, journal_bytes, records)
+        report.doc["attestation"] = att
+        report.doc["attestation_sha256"] = digest(canonical(att))
+        report.step("attest", report.doc["attestation_sha256"])
+        return "attested"
+    if args.attestation:
+        outcome, receipt = legacy_completion(legacy_inputs(node, args, pending, journal_bytes))
+        kept = keep_journal(node, journal_bytes)
+        if outcome == "completed":
+            report.doc["legacy_completion"] = dict(receipt, journal_kept=kept.name)
+            report.step("complete", receipt["restore_receipt_sha256"])
+            atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+            report.record("ok", node)
+        else:
+            report.doc["legacy_completion_found"] = receipt
+            report.step("complete", "already recorded")
+        journal.unlink()
+        sync_dir(node.state)
+        return "ok" if outcome == "completed" else "unchanged"
+    require(not records, "backup %s of this journal of an earlier version was already put back (%d receipts): this "
+            "tool never restores it again; attest the running release with --attest-legacy, then complete it with "
+            "--attestation" % (pending["backup_id"], len(records)))
+    require(args.restore_backup, "journal of an earlier version: its phase does not prove the database state; "
+            "confirm the restore of backup %s with --restore-backup" % pending["backup_id"])
+    keep_journal(node, journal_bytes)
+    check_release(node.base / "releases" / pending["new"], pending["new"])
+    report.doc["prev"] = pending["new"]
+    report.step("journal", pending["phase"])
+    if not return_to(node, report, pending):
+        return "failed"
+    atomic(node.state / "revision", (pending["prev"] + "\n").encode("ascii"))
+    report.record("ok", node)
+    journal.unlink()
+    sync_dir(node.state)
+    return "ok"
+
+
+def legacy_repeat(node, report, args):
+    """No journal left: the same completion again answers unchanged."""
+    require(args.attestation_sha256, "--attestation needs --attestation-sha256")
+    att = json.loads(Path(args.attestation).read_bytes())
+    for done in completions(node):
+        if done.get("pending_sha256") == att.get("pending_sha256") and \
+                done.get("restore_receipt_sha256") == args.attestation_sha256 and done.get("manifest") == node.current():
+            report.doc["legacy_completion_found"] = done
+            report.step("complete", "already recorded")
+            return "unchanged"
+    raise Refused("no interrupted upgrade")
 
 
 def vault_ready(node, report):
     """Refuses (nothing changed) unless the vault is absent or runs unsealed."""
     state = report.doc["vault"] = node.vault_state()
-    require(state in ("absent", "unsealed"), "the vault is %s: its owner starts and unseals it first; this tool "
+    require(state in ("absent", "ready"), "the vault is %s: its owner starts and unseals it first; this tool "
             "never restarts the vault" % state)
 
 
@@ -949,7 +1262,7 @@ def run(args, report):
                 verdict["refused"].append("no Git panel unit transition in this release")
             if new != prev:
                 vault = report.doc["vault"] = node.vault_state()
-                if vault not in ("absent", "unsealed"):
+                if vault not in ("absent", "ready"):
                     verdict["refused"].append("the vault is %s: its owner starts and unseals it first; this tool "
                                               "never restarts the vault" % vault)
             refusal = system_refusal(getattr(args, "system_root", "/"), old_other, new_other, installed)
@@ -973,8 +1286,11 @@ def run(args, report):
                     "and the application accounts locked for the runner")
             return apply_db(node, report, prev, new, files, verdict["class"], verdict["class"] == 3)
         if args.mode == "recover":
+            if not journal.exists() and getattr(args, "attestation", None):
+                return legacy_repeat(node, report, args)
             require(journal.exists(), "no interrupted upgrade")
-            pending = json.loads(journal.read_text(encoding="ascii"))
+            journal_bytes = journal.read_bytes()
+            pending = json.loads(journal_bytes.decode("ascii"))
             report.doc.update({"new": pending["new"], "class": pending["class"],
                                "backup_id": pending.get("backup_id"), "vault": node.vault_state()})
             require(args.approve_manifest == pending["prev"], "recover returns to %s: approve that release"
@@ -994,6 +1310,12 @@ def run(args, report):
                 journal.unlink()
                 sync_dir(node.state)
                 return "ok"
+            if pending["class"] != 1 and pending.get("journal_version") != JOURNAL_VERSION \
+                    and pending["phase"] in CHANGED_DB:
+                return legacy_recover(node, report, args, pending, journal_bytes)
+            require(not (getattr(args, "attest_legacy", False) or getattr(args, "attestation", None)),
+                    "--attest-legacy and --attestation apply only to a journal of an earlier version after a changed "
+                    "database")
             report.doc["prev"] = pending["new"]
             if pending["class"] == 1:
                 ok = back_to(node, report, pending["prev"], pending["services"])
@@ -1029,6 +1351,7 @@ def run(args, report):
                        "phase": "migrating", "backup_id": receipt["backup_id"], "fenced": receipt["class"] == 3,
                        "fence": bool(receipt.get("fence_accounts")), "fence_accounts": receipt.get("fence_accounts") or []}
             pending["direction"] = "return"
+            pending["journal_version"] = JOURNAL_VERSION
             if "git_units" in receipt:
                 pending["git_units"] = receipt["git_units"]
             write_journal(node, pending)
@@ -1081,7 +1404,12 @@ def main(argv=None):
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock", help="database socket (classes 2 and 3)")
     parser.add_argument("--db-unit", default="mariadb.service", help="database service restarted by a restore")
     parser.add_argument("--backups", default="/var/backups/redimo-nexus", help="backup root of nexus_backup.py")
-    parser.add_argument("--vault-socket", default=VAULT_SOCKET, help="OpenBao socket (seal status only)")
+    parser.add_argument("--vault-socket", default=VAULT_SOCKET, help="OpenBao socket (seal status and mounts only)")
+    parser.add_argument("--vault-wait", type=float, default=60.0, help=argparse.SUPPRESS)
+    parser.add_argument("--attest-legacy", action="store_true",
+                        help="recover, journal of an earlier version: print an attestation (read only)")
+    parser.add_argument("--attestation", type=Path, help="recover: the attestation file to complete with")
+    parser.add_argument("--attestation-sha256", help="recover: SHA-256 of the attestation, relayed independently")
     args = parser.parse_args(argv)
     report = Report(args.mode)
     os.umask(0o022)
@@ -1099,7 +1427,7 @@ def main(argv=None):
         report.finish("failed", node)
         return 3
     report.finish(result, node)
-    return {"ok": 0, "planned": 0, "unchanged": 0, "refused": 1, "failed_rolled_back": 2}.get(result, 3)
+    return {"ok": 0, "planned": 0, "unchanged": 0, "attested": 0, "refused": 1, "failed_rolled_back": 2}.get(result, 3)
 
 
 if __name__ == "__main__":

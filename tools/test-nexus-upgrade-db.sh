@@ -19,6 +19,7 @@ W=$(mktemp -d /tmp/k3u.XXXX); chmod 755 "$W"
 cleanup() { for c in "$W"/n*/ctl; do [ -x "$c" ] && for u in redimo-nexus.service mariadb.service; do "$c" stop $u; done; done
             pkill -f nexus_upgrade_fixture.py; rm -rf -- "$W"; }; trap cleanup EXIT
 getent passwd nexus-console >/dev/null || useradd -r -M -s /usr/sbin/nologin nexus-console
+[ -s /etc/machine-id ] || printf '%032x\n' 41 > /etc/machine-id  # the node identity of a legacy attestation
 echo "utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) server=$(mariadbd --version | cut -d' ' -f4)"
 resum() { (cd "$1" && sha256sum $(ls | grep -v '^SHA256SUMS$' | LC_ALL=C sort) > SHA256SUMS); }
 rev() { sha256sum "$1/SHA256SUMS" | cut -c1-64; }
@@ -132,7 +133,7 @@ python3 -I -B "$BK" backup --root "$N/backups" --socket "$S" >/dev/null && bid=$
 python3 -I -B "$BK" verify --root "$N/backups" --socket "$S" --id "$bid" >/dev/null
 "$N/ctl" stop redimo-nexus.service; python3 -I -B "$N/opt/releases/$RD/nexus_migrate.py" apply --socket "$S" --release "$RD" >/dev/null
 ln -sfn "$N/opt/releases/$RD" "$N/opt/current.tmp" && mv -T "$N/opt/current.tmp" "$N/opt/current"; "$N/ctl" start redimo-nexus.service
-printf '{"prev": "%s", "new": "%s", "class": 2, "services": ["redimo-nexus.service"], "phase": "switching", "backup_id": "%s", "fenced": false}' "$RB" "$RD" "$bid" > "$N/state/upgrade-pending.json"
+printf '{"prev": "%s", "new": "%s", "class": 2, "services": ["redimo-nexus.service"], "phase": "switching", "backup_id": "%s", "fenced": false, "journal_version": 2}' "$RB" "$RD" "$bid" > "$N/state/upgrade-pending.json"
 up apply --archive "$W/G.zip" --approve-manifest "$RG" --fenced
 [[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"recover first"* ]] && ok "apply refuses while an interrupted class 2 upgrade is pending" || bad "apply over pending: $out"
 up recover --approve-manifest "$RB"
@@ -163,13 +164,48 @@ bid=$(j 'backup_id')
     && ok "B->D with a broker that does not start: restored once, the return fails, the journal reads restored" || bad "k9 fail: $(steps) / $out"
 rm -f "$N/ctl.d/k9.fail"; "$N/ctl" start redimo-nexus-k9.service redimo-nexus.service
 mariadb --no-defaults --socket="$S" -e "CREATE TABLE nexus.upgrade_live_probe (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO nexus.upgrade_live_probe VALUES (41)"
-# the journal as the earlier version of this tool leaves it (its phase stays switching after the restore)
-python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["phase"]="switching";json.dump(d,open(p,"w"))' "$N/state/upgrade-pending.json"
 up recover --approve-manifest "$RB"
 [[ $RC_UP = 0 && $(j 'result') = ok && $(steps) = "journal restore unfence switch start health" && $(j '[s["detail"] for s in steps if s["step"] == "restore"][0]["already"]') = True \
    && $(cur) = "$RB" && $(has upgrade_live_probe) = 1 && $(locked) = false && ! -e "$N/state/upgrade-pending.json" \
    && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" ]] && settle "$RB" \
-    && ok "recover after the failed return (journal of the earlier version): no second restore, the write made since stays, B runs, accounts unlocked" || bad "recover once: $(steps) / $out"
+    && ok "recover after the failed return: no second restore, the write made since stays, B runs, accounts unlocked" || bad "recover once: $(steps) / $out"
+
+# ---- a journal of the earlier version after a restore (VM 119, R4.1): never restored again, attested, completed
+rows() { mariadb --no-defaults --socket="$S" -N -e "SELECT COUNT(*) FROM nexus.upgrade_live_probe"; }
+touch "$N/ctl.d/k9.fail"
+up apply --archive "$W/D.zip" --approve-manifest "$RD"
+[[ $RC_UP = 3 && $(cur) = "$RB" && $(rows) = 1 ]] || bad "second k9 fail: $(steps) / $out"
+rm -f "$N/ctl.d/k9.fail"; "$N/ctl" start redimo-nexus-k9.service redimo-nexus.service; settle "$RB"
+mariadb --no-defaults --socket="$S" -e "INSERT INTO nexus.upgrade_live_probe VALUES (42)"  # written after the restore
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d.pop("journal_version");d["phase"]="switching";open(p,"w").write(json.dumps(d))' "$N/state/upgrade-pending.json"
+cp "$N/state/upgrade-pending.json" "$W/legacy-journal.json"; jsha=$(sha256sum "$W/legacy-journal.json" | cut -c1-64)
+up recover --approve-manifest "$RB"
+[[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"never restores it again"* && $(rows) = 2 && $(cur) = "$RB" ]] && cmp -s "$W/legacy-journal.json" "$N/state/upgrade-pending.json" \
+    && ok "legacy journal after a restore: a plain recover is refused, nothing changes (the write made since stays)" || bad "legacy plain: $out"
+nrec=$(wc -l < "$N/state/releases.jsonl")
+attest() {
+    up recover --approve-manifest "$RB" --attest-legacy
+    python3 -c 'import json,sys;d=json.loads(sys.argv[1]);open(sys.argv[2],"wb").write(json.dumps(d["attestation"],sort_keys=True,separators=(",",":"),ensure_ascii=True).encode())' "$out" "$W/att.json" 2>/dev/null
+    asha=$(j 'attestation_sha256')
+}
+attest
+[[ $RC_UP = 0 && $(j 'result') = attested && $(sha256sum "$W/att.json" | cut -c1-64) = "$asha" && $(wc -l < "$N/state/releases.jsonl") = "$nrec" \
+   && $(j 'attestation["pending_sha256"]') = "$jsha" && $(j 'attestation["backup_id"]') = "$bid" && $(j 'attestation["manifest"]') = "$RB" ]] && cmp -s "$W/legacy-journal.json" "$N/state/upgrade-pending.json" \
+    && ok "--attest-legacy reads only: the attestation names the journal, the backup and B, no receipt is written" || bad "attest: $out"
+up recover --approve-manifest "$RB" --attestation "$W/att.json" --attestation-sha256 "$(printf '%064d' 0)"
+[[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"independently relayed digest"* && -e "$N/state/upgrade-pending.json" ]] && ok "a foreign digest of the attestation is refused" || bad "foreign digest: $out"
+"$N/ctl" restart redimo-nexus-k9.service
+up recover --approve-manifest "$RB" --attestation "$W/att.json" --attestation-sha256 "$asha"
+[[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"started again"* && -e "$N/state/upgrade-pending.json" ]] && ok "a service restarted since the attestation is refused" || bad "restarted since: $out"
+attest
+kpid=$(cat "$N/ctl.d/redimo-nexus-k9.service.pid"); mpid=$(cat "$N/ctl.d/redimo-nexus.service.pid")
+up recover --approve-manifest "$RB" --attestation "$W/att.json" --attestation-sha256 "$asha"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(steps) = complete && $(j 'legacy_completion["restore_receipt_sha256"]') = "$asha" && $(rows) = 2 && $(cur) = "$RB" \
+   && ! -e "$N/state/upgrade-pending.json" && $(cat "$N/ctl.d/redimo-nexus-k9.service.pid") = "$kpid" && $(cat "$N/ctl.d/redimo-nexus.service.pid") = "$mpid" \
+   && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" ]] && cmp -s "$W/legacy-journal.json" "$N/state/journals/upgrade-pending-$jsha.json" \
+    && ok "complete: recorded without a restore or a restart, both writes stay, the journal is kept byte for byte" || bad "complete: $(steps) / $out"
+up recover --approve-manifest "$RB" --attestation "$W/att.json" --attestation-sha256 "$asha"
+[[ $RC_UP = 0 && $(j 'result') = unchanged && $(rows) = 2 ]] && ok "the same completion again changes nothing" || bad "repeat: $out"
 mariadb --no-defaults --socket="$S" -e "DROP TABLE nexus.upgrade_live_probe"
 "$N/ctl" stop redimo-nexus-k9.service redimo-nexus-vault.service; rm -f "$N/ctl.d/vault.unit"
 

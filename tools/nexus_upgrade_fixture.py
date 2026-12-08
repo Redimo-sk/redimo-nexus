@@ -11,7 +11,8 @@ for the Nexus service and for the database service.
   nexus_upgrade_fixture.py ctl DIR BASE PORT ARGS   the systemctl subset nexus_upgrade.py and nexus_backup.py use
       (list-units, show, is-active, start, stop, restart, several units per call); mariadb.service runs mariadbd
       with DIR/db.json; with DIR/vault.unit the vault unit is loaded: it starts sealed (DIR/vault.sealed, removed by
-      the test as its owner would unseal it) and answers GET /v1/sys/seal-status on DIR/bao.sock; the K9 broker
+      the test as its owner would unseal it) and answers GET /v1/sys/seal-status and, unsealed, the KV v2 mount
+      "nexus/" on /v1/sys/internal/ui/mounts on DIR/bao.sock; show -p InvocationID names the running process; the K9 broker
       (redimo-nexus-k9.service) does not start without a running unsealed vault or while DIR/k9.fail exists (its
       ExecStartPre needs the vault socket); any other unit is a process that only waits
 """
@@ -87,8 +88,15 @@ def vault(directory):
             return "unix"
 
         def do_GET(self):
-            body = json.dumps({"sealed": (directory / "vault.sealed").exists()}).encode()
-            self.send_response(200 if self.path == "/v1/sys/seal-status" else 404)
+            sealed = (directory / "vault.sealed").exists()
+            if self.path == "/v1/sys/seal-status":
+                status, doc = 200, {"initialized": True, "sealed": sealed}
+            elif self.path == "/v1/sys/internal/ui/mounts" and not sealed:
+                status, doc = 200, {"data": {"secret": {"nexus/": {"type": "kv", "options": {"version": "2"}}}}}
+            else:
+                status, doc = (503 if sealed else 404), {"errors": []}
+            body = json.dumps(doc).encode()
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -170,7 +178,10 @@ def ctl(directory, base, port, args):
                 print(p.name[:-4], "loaded active running fixture")
         return 0
     if verb == "show":
-        if "LoadState" in args:
+        if "InvocationID" in args:
+            pidfile = directory / (args[-1] + ".pid")
+            print(("invocation-" + pidfile.read_text().strip()) if alive(pidfile) else "")
+        elif "LoadState" in args:
             loaded = args[-1] == VAULT and (directory / "vault.unit").exists()
             print("LoadState=" + ("loaded" if loaded else "not-found"))
             print("ActiveState=" + ("active" if loaded and alive(directory / (VAULT + ".pid")) else "inactive"))

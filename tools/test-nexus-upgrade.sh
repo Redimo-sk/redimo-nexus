@@ -110,7 +110,7 @@ up "$W/unpacked" apply --archive "$W/A.zip" --approve-manifest "$RA"
     && ok "a sealed vault refuses the switch before any change" || bad "apply sealed: $out"
 rm -f "$W/ctl.d/vault.sealed"
 up "$W/unpacked" apply --archive "$W/A.zip" --approve-manifest "$RA"
-[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RA" && $(served) = "$RA" && $(j 'vault') = unsealed \
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RA" && $(served) = "$RA" && $(j 'vault') = ready \
    && $(cat "$W/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && ! -e "$W/ctl.d/vault.sealed" \
    && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$W/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 \
    && $(j '[s["detail"] for s in steps if s["step"] == "restart"][0]') != *vault* ]] \
@@ -120,7 +120,7 @@ up "$W/unpacked" apply --archive "$W/B.zip" --approve-manifest "$RB"
 [[ $RC_UP = 1 && $(j 'vault') = inactive && $(cur) = "$RA" ]] && ok "a stopped vault refuses before any change" || bad "apply vault stopped: $out"
 "$W/ctl" start redimo-nexus-vault.service; rm -f "$W/ctl.d/vault.sealed"
 up "$W/unpacked" rollback --approve-manifest "$RB"
-[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(served) = "$RB" && $(j 'vault') = unsealed ]] && ok "rollback A->B with the vault running unsealed" || bad "rollback with vault: $out"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(served) = "$RB" && $(j 'vault') = ready ]] && ok "rollback A->B with the vault running unsealed" || bad "rollback with vault: $out"
 "$W/ctl" stop redimo-nexus-k9.service redimo-nexus-vault.service; rm -f "$W/ctl.d/vault.unit"
 exec 9>"$W/lock/setup.lock"; flock 9
 up "$W/opt/current" plan --archive "$W/B.zip" --approve-manifest "$RB"
