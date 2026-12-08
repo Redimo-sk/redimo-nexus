@@ -354,12 +354,12 @@
           "billing": "api",
           "flow": "vault_worker_api",
           "nexus_mode": "api",
-          "label_sk": "Kľúč API Mistral v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Mistral vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
-          "guide_url": "https://docs.mistral.ai/vibe/code/cli",
-          "label_en": "Mistral API key in the Nexus vault",
-          "guide_en": "Create an API key with Mistral. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
-          "console_url": "https://chat.mistral.ai/code/extensions"
+          "label_sk": "Mistral Chat API · zadaj model",
+          "guide_sk": "Zadaj vlastný kľúč Mistral Studio a presné ID svojho modelu. Nexus uloží kľúč do trezoru tejto inštancie. Overenie aj ďalšie volania môže Mistral účtovať. Odpojenie vykonaj pri vybranom účte.",
+          "guide_url": "https://docs.mistral.ai/api/endpoint/chat",
+          "label_en": "Mistral Chat API · enter a model",
+          "guide_en": "Enter your Mistral Studio API key and the exact model ID. Nexus stores the key in this installation’s vault. Mistral may bill verification and subsequent calls. Disconnect the selected account in Nexus.",
+          "console_url": "https://console.mistral.ai/"
         }
       ],
       "note_en": "Use Mistral Vibe directly in your terminal.",
