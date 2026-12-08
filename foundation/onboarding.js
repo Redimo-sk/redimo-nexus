@@ -41,7 +41,7 @@ function showOnboarding(parent,chat,providerKey) {
     placeholder.value='';
     const personal=providerKey==='claude'?methods.get('claude_personal'):null;
     const manager=providerKey==='claude'?methods.get('claude_manager_terminal'):null;
-    const defaultMethod=manager || personal;
+    const defaultMethod=(providerKey==='claude' && methods.get('claude_subscription')) || manager || personal;
     const forManager=method=>Boolean(method.nexus_mode) || officialTerminal(method) || method.flow==='vault_worker_api';
     for(const [connected,label] of [[true,'Pripojenie manažéra k Nexusu'],[false,'Samostatné použitie u poskytovateľa']]){
       const entries=[...methods].filter(([,method])=>forManager(method)===connected);
@@ -266,6 +266,83 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if(!['hosted_app','hosted_service'].includes(method.flow) && method.prepare_allowed!==false && !(method.app_installed ?? slot.app_installed))showPreparation(add(controls,'div'),method);
   }
+  function showClaudeSubscription(notice){
+    const choices=add(controls,'div'), card=add(controls,'div');
+    const limits=add(controls,'nexus-provider-limits');limits.hidden=true;
+    let cancel=null, selected=null, operation='login', previous='', timer, checking=false, signature=null, latest=[], stopped=false;
+    const live=()=>!stopped && notice.isConnected;
+    const states={ready:'prihlásené',idle:'neprihlásené',expired:'prihlásenie vypršalo',unavailable:'neoverené',unverified:'neoverené'};
+    const check=async()=>{
+      if(!live() || checking)return;
+      checking=true;clearTimeout(timer);
+      try{
+        const state=await request('/terminal/status');if(!live())return;
+        const profiles=Array.isArray(state.claude_connections)?state.claude_connections:[];
+        latest=profiles;
+        const snapshot=state.claude_limits;
+        const visible=new Set(profiles.map(row=>row.connection_id));
+        // A missing producer, foreign seat or lost owner session clears the previous observation.
+        if(state.available===true && snapshot?.version===2 && Array.isArray(snapshot.services) &&
+            snapshot.services.length>0 && snapshot.services.every(s=>s?.provider_id==='claude' &&
+              s.service_id==='claude-code' && s.access_mode==='subscription' && visible.has(s.connection_id))){
+          try{
+            const {defineProviderLimitElement}=await import('./provider-limits.js');if(!live())return;
+            defineProviderLimitElement();limits.setResult({claude_limits:snapshot});
+          }catch{limits.clear?.();if(!live())return;}
+        }else limits.clear?.();
+        let outcome=null;
+        if(selected){
+          const row=profiles.find(r=>r.connection_id===selected);
+          if(operation==='disconnect' && row?.local_hold){
+            cancel?.();outcome='Pripojenie '+row.label+' je v Nexuse odpojené.';
+          }else if(!row || (operation!=='disconnect' && !row.can_connect) || state.available!==true){
+            cancel?.();outcome='Pripojenie vybraného účtu už nie je dostupné. Iný účet sa nepoužil.';
+          }else if(operation==='usage' && (row.local_hold || row.login_state!=='ready')){
+            cancel?.();outcome='Vybrané pripojenie už nie je dostupné.';
+          }else if(operation==='usage' && row.quota_panel_evidence && row.quota_panel_evidence!==previous){
+            cancel?.();outcome='Limity pre '+row.label+' boli načítané.';
+          }else if(operation!=='usage' && operation!=='disconnect' && !row.local_hold && row.login_state==='ready' && row.reported_at && (operation==='restore' || row.reported_at!==previous)){
+            cancel?.();outcome='Claude Code potvrdil prihlásenie pre '+row.label+'.';
+          }
+        }
+        const key=JSON.stringify([state.available,profiles.map(p=>[p.connection_id,p.label,p.login_state,p.can_connect,p.local_hold])]);
+        if(key!==signature){
+          signature=key;choices.replaceChildren();
+          if(!profiles.length)notice.textContent=state.available===true?'Pre tvoje účty ešte nie sú pripravené profily v trezore tejto inštancie.':'Služba prihlásenia je nedostupná.';
+          else if(!selected)notice.textContent='Vyber účet, ktorý chceš pripojiť.';
+          for(const row of profiles){
+            const line=add(choices,'div');add(line,'span',row.label+' · '+(row.local_hold?'odpojené':(states[row.login_state] || 'neoverené'))+' ');
+            const act=row.local_hold?'restore':row.login_state==='ready'?'disconnect':'login';
+            for(const op of act==='disconnect'?['disconnect','usage']:[act]){
+              const verb=op==='usage'?'Načítať limity':op==='restore'?'Obnoviť':op==='disconnect'?'Odpojiť':'Pripojiť';
+              const b=button(line,verb,()=>{
+                if(selected || !live())return;
+                selected=row.connection_id;operation=op;previous=(op==='usage'?latest.find(p=>p.connection_id===selected)?.quota_panel_evidence:row.reported_at) || '';
+                choices.hidden=true;card.replaceChildren();
+                add(card,'strong',row.label);
+                const mount=add(card,'div');const back=button(card,op==='usage'?'Zavrieť odpočet':'Zavrieť prihlásenie',()=>cancel?.());
+                notice.textContent=op==='usage'?'Čítajú sa limity vybraného účtu.':op==='disconnect'?'Odpája sa iba tento účet v Nexuse. Predplatné u Anthropic zostáva aktívne.':
+                  op==='restore'?'Overuje sa pôvodný účet a jeho uložené pripojenie.':'Prihlasuješ sa do Claude Code vlastným predplatným.';
+                const restore=message=>{
+                  selected=null;cancel=null;card.replaceChildren();choices.hidden=false;notice.textContent=message || 'Vyber účet, ktorý chceš pripojiť.';
+                  if(live() && b.isConnected)b.focus();
+                };
+                cancel=chat.openClaudeSignIn?.(mount,row.connection_id,state,restore,op);
+                if(!cancel)restore(op==='usage'?'Odpočet limitov nie je dostupný.':'Prihlásenie je nedostupné. Obnov stav a skús znova.');
+                else {back.focus();clearTimeout(timer);timer=setTimeout(check,800);}
+              });
+              b.setAttribute('aria-label',op==='usage'?verb+' pre '+row.label:verb+' účet '+row.label);
+              b.disabled=state.available!==true || (op!=='disconnect' && row.can_connect!==true);
+            }
+          }
+        }
+        if(outcome)notice.textContent=outcome;
+      }catch{if(live()){limits.clear?.();cancel?.();choices.replaceChildren();signature=null;notice.textContent='Dostupnosť účtov sa nepodarilo overiť.';}}
+      finally{checking=false;if(live())timer=setTimeout(check,selected?2500:15000);}
+    };
+    stopWatching=()=>{stopped=true;clearTimeout(timer);limits.clear?.();cancel?.();};
+    action(controls,'Obnoviť stav',check);void check();
+  }
   function showOfficialTerminal(method){
     controls.replaceChildren();results.replaceChildren();displayed=null;taskView=false;shownChoice='';
     if(providerKey!=='claude'){
@@ -278,11 +355,13 @@ function showOnboarding(parent,chat,providerKey) {
     add(controls,'p',binaryState);
     const notice=add(controls,'p','Osobné prihlásenie v Claude Code zatiaľ nie je overené.');
     notice.setAttribute('role','status');
-    add(controls,'p','Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.');
+    const purpose=method.id==='claude_manager_terminal'?'claude_manager':method.id;
+    if(purpose!=='claude_subscription')add(controls,'p','Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.');
     if(installed!==true){
       if(method.prepare_allowed!==false)showPreparation(add(controls,'div'),method);
       return;
     }
+    if(purpose==='claude_subscription'){showClaudeSubscription(notice);return;}
     add(controls,'p','Prihlás sa v oficiálnej aplikácii Claude Code. Ak si vyžiada kód, vlož ho priamo do aplikácie.');
     if(!chat.openClaudeManagerTerminal)return;
     // The button exists only while the terminal route works: nothing that fails is clickable.
@@ -291,7 +370,7 @@ function showOnboarding(parent,chat,providerKey) {
     const offer=usable=>{
       if(usable && !open){
         open=button(place,'Otvoriť Claude Code',()=>{
-          if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
+          if(!chat.openClaudeManagerTerminal(open,purpose))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
         });
       }else if(!usable && open){
         open.remove();open=null;
@@ -313,13 +392,13 @@ function showOnboarding(parent,chat,providerKey) {
           const {defineProviderLimitElement}=await import('./provider-limits.js');if(!active())return;
           defineProviderLimitElement();limits.setResult(state);
         }else limits.clear?.();
-        const usable=state.available===true && state.purposes?.includes('claude_manager')===true &&
-          chat.terminalRoute?.()!=='missing';
+        const usable=state.available===true && state.purposes?.includes(purpose)===true && chat.terminalRoute?.()!=='missing';
         offer(usable);
         const report=state.claude_personal;
         notice.textContent=report?.reported_at && report.login_state==='ready'?
           'Osobný profil Ubuntu hlási prihlásenie v Claude Code.':
           report?.reported_at && report.login_state==='expired'?'Platnosť prihlásenia vypršala. Môžeš ho začať znova.':
+          report?.reported_at && report.login_state==='idle'?'Claude Code hlási odhlásený profil.':
           'Osobné prihlásenie v Claude Code zatiaľ nie je overené.';
         accountStatus.textContent=state.available!==true?terminalUnavailableText(state.reason):
           !usable?'Príprava Claude Code zatiaľ nie je overená.':'';

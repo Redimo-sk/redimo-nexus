@@ -11,6 +11,7 @@ import time
 import deepseek_native
 import grok_acp
 import grok_native
+import meta_api_native
 from provider_application import LoginMethod, Provider, ProviderFailure, _write_private, private_directory
 import provider_prepare
 import qwen_native
@@ -103,7 +104,16 @@ def _deepseek_prepare_turn(profile: Path) -> None:
 # Do not convert a generic "api" or "subscription" choice into a Kimi account.
 # Vibe 3.2.0 accepts stdin, but even its restricted agent advertised seven
 # tools. Verify an empty outbound tool inventory and no tool execution first.
+def _meta_link(bridge, selection, owner_state, store):
+    from meta_bridge import MetaLink, OwnerScope
+    return MetaLink(bridge, selection, owner_state, OwnerScope(store))
+
+
 PROVIDERS = {
+    "meta": Provider(
+        key="meta", binary=meta_api_native.meta_native.BINARY, available=meta_api_native.available,
+        command=(), environment=lambda _: {}, login_methods={}, addressed_link=_meta_link,
+    ),
     "grok": Provider(
         key="grok",
         binary=Path(provider_prepare.APPS["grok"][1]),

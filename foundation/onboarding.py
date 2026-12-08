@@ -14,7 +14,7 @@ import time
 from l0_catalog import VAULT_API_METHODS, retired_api, vault_api_choice
 import codex_adapter
 import kimi_native
-import meta_api_native
+import meta_sessions
 import provider_prepare
 from l0_catalog import API_APPS, METHOD_APPS, SUBSCRIPTION_APPS, application, catalogue
 from maria_owner import require_active_owner
@@ -333,10 +333,12 @@ class Onboarding:
             return kimi_native.ready(method)
         if name == 'codex':
             return mode != "subscription" and codex_adapter.ready(mode)
+        if name == 'meta':
+            route = (mode, method or ('meta_device' if mode == 'subscription' else 'meta_api'))
+            handle = meta_sessions.sessions.wizard(route)
+            return bool(handle and handle.ready())
         if mode == 'subscription' and name in SUBSCRIPTION_APPS:
             return SUBSCRIPTION_APPS[name].ready()
-        if name == 'meta':
-            return meta_api_native.ready()
         return name in API_APPS and API_APPS[name].ready()
 
     def invoke(self, data):
@@ -384,6 +386,13 @@ class Onboarding:
             elif not application(name)[1]:
                 slot['prepare_state'] = provider_prepare.request_install(name)
             return slot
+        if name == 'meta' and 'connection_id' in data:
+            # An addressed UI request can inspect or remove only its own current wizard selection.
+            current = self.dispatch.sessions.get(name)
+            if (action not in ('status', 'disconnect') or current is None
+                    or current.generation != data['connection_id']
+                    or (current.mode, current.method) != (mode, method_requested)):
+                raise SetupConflict('agent_connection_changed')
         if action == 'assign' and set(data)-{'action','request_id','provider','mode','access_method','send_brief','retry_of','brief_digest','review_id','approve_new_assignment'}:
             raise ValueError('only_fixed_migration_brief_supported')
         if action == "assign" and data.get("send_brief") is True:
@@ -434,6 +443,13 @@ class Onboarding:
         if action == 'status':
             if name == 'kimi':
                 return {'provider': name, 'mode': mode, **kimi_native.status(method)}
+            if name == 'meta' and 'connection_id' in data:
+                handle = meta_sessions.sessions.get(data['connection_id'], (mode, method))
+                result = handle.status() if (mode, method) == meta_sessions.DEVICE else {'ready': handle.ready()}
+                return {'provider': name, 'mode': mode, **result}
+            if name == 'meta' and (mode, method) == meta_sessions.DEVICE:
+                handle = meta_sessions.sessions.wizard((mode, method))
+                return {'provider': name, 'mode': mode, **(handle.status() if handle else {'ready': False, 'login_state': 'idle'})}
             if mode == 'subscription' and selected['flow'] != 'api_key' and name in SUBSCRIPTION_APPS:
                 if (name,method) == ('grok','grok_device'):
                     with self.lock:
@@ -471,6 +487,22 @@ class Onboarding:
                         return dict(state, connection_id=current.generation)
                 if action == 'disconnect' and not current:
                     return {'ready': False, 'provider': name, 'mode': mode}
+            previous = self.dispatch.sessions.get(name) if name == 'meta' else None
+            if previous is not None and action in ('connect','login','disconnect'):
+                if ((previous.mode, previous.method) != (mode,method) or action != 'disconnect'
+                        or data.get('connection_id', previous.generation) != previous.generation):
+                    raise SetupConflict('agent_connection_changed')
+            if name == 'meta' and action == 'disconnect':
+                if previous is None:
+                    raise SetupConflict('agent_connection_changed')
+                removed = self.dispatch.revoke_local(name, mode, method, previous.generation, lock_held=True)
+                # A stale process can clear only its own native handle, never a newer durable selection.
+                if self.dispatch.sessions.get(name) is previous:
+                    self.dispatch.sessions.pop(name)
+                meta_sessions.sessions.remove(previous.generation, (mode, method))
+                if previous.bound and not removed:
+                    raise SetupConflict('agent_connection_changed')
+                return {'ready': False, 'provider': name, 'mode': mode}
             session=self.dispatch.begin_action(name,mode,method,action)
             if action == 'disconnect':
                 if name == 'kimi':
@@ -481,14 +513,14 @@ class Onboarding:
                     codex_adapter.disconnect(mode)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
                     SUBSCRIPTION_APPS[name].disconnect()
-                elif name == 'meta':
-                    meta_api_native.disconnect()
                 elif name in API_APPS:
                     API_APPS[name].disconnect()
             elif action == 'login' and name == 'kimi' and method == 'kimi_device':
                 result = kimi_native.begin()
             elif action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
                 result = dict(SUBSCRIPTION_APPS[name].begin(session.generation), connection_id=session.generation)
+            elif name == 'meta' and action == 'login' and (mode,method) == meta_sessions.DEVICE:
+                result = dict(meta_sessions.sessions.select_wizard(session.generation, (mode,method)).begin(), connection_id=session.generation)
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
                 result = SUBSCRIPTION_APPS[name].begin()
             elif action == 'connect' and selected['flow'] == 'api_key' and data.get('api_consent') is True:
@@ -497,7 +529,8 @@ class Onboarding:
                 elif name == 'qwen' and method in qwen_native.CLOUD_ENDPOINTS:
                     qwen_native.connect(data['credential'], data['model'], method)
                 elif name == 'meta':
-                    meta_api_native.finish(data['credential'], data['model'], api_consent=True)
+                    meta_sessions.sessions.select_wizard(session.generation, (mode,method)).finish(
+                        data['credential'], data['model'], api_consent=True)
                 elif name in API_APPS:
                     API_APPS[name].connect(data['credential'], data['model'])
                 else:
@@ -656,10 +689,10 @@ class Onboarding:
                     answer = qwen_native.plan(approved_brief, method)
                 elif name == 'codex':
                     answer = codex_adapter.plan(approved_brief, mode)
+                elif name == 'meta':
+                    answer = meta_sessions.sessions.get(connection_id, (mode,method)).plan(approved_brief)
                 elif mode == 'subscription' and name in SUBSCRIPTION_APPS:
                     answer = SUBSCRIPTION_APPS[name].plan(approved_brief)
-                elif name == 'meta' and mode == 'api':
-                    answer = meta_api_native.plan(approved_brief)
                 elif name in API_APPS and mode == 'api':
                     answer = API_APPS[name].plan(approved_brief)
                 else:

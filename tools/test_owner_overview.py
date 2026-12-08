@@ -14,6 +14,7 @@ def exercise(request, key, work, maria):
     assert status == 200 and initial["documents"] == {} and initial["measured"].endswith("Z"), (status, initial)
     assert initial["release"]["check_state"] == "never"
     assert set(initial["notifications"]) == {"info", "warning", "critical"}
+    assert initial["provider_limits"] == {"version": 3, "services": []}
     def post(action, **params):
         status, reply = request("/change", key, dict(action=action, request_id=str(uuid.uuid4()), **params))
         assert status == 200, (status, reply)

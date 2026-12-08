@@ -485,6 +485,11 @@
         "connection_id": {
           "$ref": "#/$defs/id"
         },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "service_id": {
           "$ref": "#/$defs/id"
         },

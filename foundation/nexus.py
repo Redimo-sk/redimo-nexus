@@ -431,7 +431,7 @@ def main():
             if self.path == "/owner-overview":
                 if not access or not store or not self.permitted():return self.respond(403,b"{}")
                 try:
-                    return self.respond(200,json.dumps(owner_overview.snapshot(store)).encode())
+                    return self.respond(200,json.dumps(owner_overview.snapshot(store,self.owner_uid())).encode())
                 except InactiveOwner:return self.respond(403,b"{}")
                 except DatabaseUnavailable:return self.respond(503,b'{"error":"database_unavailable"}')
             if self.path == "/subscription-calendar":

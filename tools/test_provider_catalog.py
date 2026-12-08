@@ -199,7 +199,8 @@ def main():
             assert removed not in [method["id"] for method in slot["access"]["methods"]]
             if provider == "claude":
                 assert {m["id"]: m["billing"] for m in slot["access"]["methods"]} == {
-                    "claude_manager_terminal": "subscription", "claude_personal": "subscription", "anthropic_vault_api": "api"}
+                    "claude_subscription": "subscription", "claude_manager_terminal": "subscription",
+                    "claude_personal": "subscription", "anthropic_vault_api": "api"}
             assert "api" not in slot["modes"] and not slot.get("console_url")
             generation = str(uuid.uuid4())
             session = Session("api", removed, generation, True)

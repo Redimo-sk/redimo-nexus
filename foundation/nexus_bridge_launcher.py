@@ -323,6 +323,15 @@ def cycle(cfg, holder):
     grok = cfg.grok.get(holder)
     provider = worker = None
     try:
+        # Only the preconfigured Claude transport uses Claude's profile policy.
+        # An independently assigned Grok transport retains its own pinned context.
+        if not grok:
+            import claude_connection as seats
+            try:
+                if seats.roster(entry.pw_uid) is not None:
+                    return 'personal_terminal_only'
+            except (seats.Unavailable,OSError):
+                return 'unavailable'
         env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=holder, LOGNAME=holder)
         program = 'bridge_grok_start.py' if grok else 'bridge_provider_start.py'
         if grok:

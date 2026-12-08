@@ -85,7 +85,7 @@ class Windows:
             op="create"
         if op == "enumerate" and set(data) == {"op"}:
             pass
-        elif op == "create" and set(data) == {"op", "id", "purpose"} and (data["purpose"] in ("shell", "claude_manager") or personal_command is not None):
+        elif op == "create" and set(data) == {"op", "id", "purpose"} and (data["purpose"] in ("shell", "claude_manager", "claude_subscription") or personal_command is not None):
             pass
         elif (op == "close" or (attach and op == "attach-existing")) and set(data) == {"op", "id"}:
             pass
@@ -109,7 +109,7 @@ class Windows:
                     if not stat.S_ISREG(st.st_mode) or st.st_uid!=self.uid or st.st_mode & 0o077:
                         raise Failure("invalid_registration")
                     record=entry.read(128).split()
-                if len(record)!=2 or not re.fullmatch(r"\$[0-9]{1,20}",record[0]) or record[1] not in ("shell","claude_manager","codex_account","agy_account"):
+                if len(record)!=2 or not re.fullmatch(r"\$[0-9]{1,20}",record[0]) or record[1] not in ("shell","claude_manager","claude_subscription","codex_account","agy_account"):
                     raise Failure("incomplete_registration")
                 return record
 
@@ -135,9 +135,11 @@ class Windows:
                     raise Failure("window_capacity")
                 purpose=data["purpose"]
                 command = personal_command or []
-                if purpose=="claude_manager":
+                if purpose in ("claude_manager", "claude_subscription"):
                     try:
                         command = claude_command()
+                        if purpose == "claude_subscription":
+                            command[-1] = "connect"
                     except (OSError, ImportError, RuntimeError) as err:
                         raise Failure("claude_unavailable") from err
                 # Never reuse a consumed ID. If this process dies after the tmux

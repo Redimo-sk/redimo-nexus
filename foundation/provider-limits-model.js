@@ -209,7 +209,9 @@ export function validateLimits(snapshot) {
   const keys=new Set(), pools=new Map(), samples=new Map();
   for(const s of snapshot.services) {
     const v=snapshot.version;
-    fields(s,[...address,'service_label','connection_label','windows',...(v>=2?['connection_state']:[])],v>=2?['context']:[]);
+    fields(s,[...address,'service_label','connection_label','windows',...(v>=2?['connection_state']:[])],
+      [...(v>=2?['context']:[]),...(v>=3?['generation']:[])]);
+    if(own(s,'generation'))demand(Number.isSafeInteger(s.generation)&&s.generation>0);
     if(v>=2){demand(['connected','disconnected','unknown'].includes(s.connection_state));if(own(s,'context'))contextOf(s.context,s,v);}
     identity(s); label(s.service_label); label(s.connection_label);
     const key=serviceKey(s); demand(!keys.has(key)); keys.add(key);

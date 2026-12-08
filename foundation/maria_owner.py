@@ -80,8 +80,10 @@ def audit_actor(principal):
 def require_active_owner(cur):
     # This first-thread view is scoped to the currently active foundation owner.
     cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first' LOCK IN SHARE MODE")
-    if cur.fetchone() is None:
+    owner = cur.fetchone()
+    if owner is None:
         raise InactiveOwner()
+    return owner["id"]
 
 
 def connected_recipients(slots):
@@ -244,11 +246,14 @@ class OwnerStore:
             raise SchemaNotVerified(state)
 
     @contextmanager
-    def cursor(self):
+    def cursor(self, *, read_committed=False):
         self.require_schema()
         with self._schema_lock:
             verified = self._schema.get("fingerprint")
         with self._session() as cur:
+            if read_committed:
+                # Set this before the first transactional read, including the schema register.
+                cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             try:
                 current = schema_fingerprint(cur)
             except self.driver.MySQLError:
