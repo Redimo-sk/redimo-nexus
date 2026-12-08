@@ -641,7 +641,7 @@ class Restore(qa.Scenario):
         self.services.pop('broker').stop()
         mark = self.reconciles()
         self.provision()
-        evidence = self.admin_stderr.decode('ascii', 'replace').strip()
+        evidence = dict(self.provision_report)
         self.broker(self.credential)
         wait_for(lambda: self.reconciles() > mark, 'broker reconcile on the new credential', 60)
         line = (QA.logs / 'broker.log').read_bytes().rsplit(b'k9-broker: reconcile held=', 1)[1].split(b'\n')[0]
@@ -653,7 +653,7 @@ class Restore(qa.Scenario):
         record('24.6', 'po odpečatení: identita trezora = údaj mimo obnovenej dvojice; nové poverenie ukončilo skorší '
                        'token brokera, ktorý vrátila kópia, a ostal len nový; zosúladenie bez vynechaného účtu; '
                        'poskytovateľ nevolaný', same and ended and line.endswith(b'skipped=0')
-               and 'broker_tokens=1' in evidence and len(self.provider.seen()) == seen,
+               and evidence.get('broker_tokens') == 1 and len(self.provider.seen()) == seen,
                dokaz=evidence, zosuladenie='held=' + line.decode('ascii', 'replace'))
         decisions = {'S': 'overiť', 'R': 'odobrať', 'P': 'bez rozhodnutia', 'Q': 'bez rozhodnutia'}
         record('24.6', 'rozhodnutie vlastníka zapísané pri každom zadržanom účte pred akýmkoľvek volaním '

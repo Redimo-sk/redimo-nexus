@@ -5,17 +5,10 @@
 
   provision (--first | --expect-cluster-id ID) [--period 168h] [--store-credential PATH]
       stdin {"token": <OpenBao administrator token>}. First checks the vault: unsealed and, with --expect-cluster-id,
-      exactly that cluster_id, kept outside the vault and MariaDB being restored (the credential in the .230 vault,
-      the owner's record); --first only while no broker token exists (the first provision of an installation).
-      Then idempotently writes the K9 policies and one reader role per catalogue method (flow vault_worker_api),
-      creates a new periodic orphan broker token, revokes every earlier broker token (every token is looked up, a
-      failed lookup stops) and checks that the new one is the only broker token left; stderr gets the evidence line
-      "k9-admin: provision cluster_id=ID revoked=N broker_tokens=1". A provision that stops exits 1 with
-      "K9 provision stopped: <reason>; no credential was issued." (Codex, posudok 24.6 v2). Prints the credential
-      k9-broker-token
-      {"token","accessor","cluster_id"} for the ecosystem installation (an Infra step stores it in the .230 vault
-      and delivers it into /run after a restart). With --store-credential PATH (product) it encrypts it with
-      systemd-creds (TPM2 if present, else the host key) and prints {"stored":true,"accessor":...} instead.
+      exactly that cluster_id, checked against the owner's recovery record; --first only while no broker token exists (the first provision of an installation).
+      Then configures the narrow broker credential in this installation, replacing earlier broker tokens. It
+      stores only the encrypted local systemd credential at the fixed product path. No token is returned
+      to stdout. The public result identifies the cluster. Rotation is not a reversible configuration switch.
   grant-socket
       ACL rw on the OpenBao socket for nexus-k9 and every nxv-<provider> account that exists (ExecStartPre).
   after-restore [--mariadb-socket /run/mysqld/mysqld.sock]
@@ -31,6 +24,7 @@ from pathlib import Path
 import re
 import resource
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -41,6 +35,7 @@ import local_vault as vault
 
 SETFACL = '/usr/bin/setfacl'
 SYSTEMD_CREDS = '/usr/bin/systemd-creds'
+PRODUCT_CREDENTIAL = Path('/etc/redimo-nexus/credentials') / (wire.CREDENTIAL+'.cred')
 PERIOD = re.compile(r'[1-9][0-9]{0,5}[smh]')
 
 
@@ -64,24 +59,35 @@ def grant_socket():
 
 
 def provision(admin, period, store, expect_cluster):
-    report = {}
-    doc = k9_vault.provision(admin, wire.methods(), period, expect_cluster, report)
+    # Validate the local destination before asking the vault to issue or revoke anything.
+    target = PRODUCT_CREDENTIAL
+    if store is not None and Path(store) != target:
+        raise ValueError('unsupported credential location')
+    if (target.parent.parent.is_symlink() or target.parent.is_symlink() or target.is_symlink()
+            or target.exists() and not target.is_file()):
+        raise ValueError('invalid product credential path')
+    target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if (target.parent.stat().st_uid != 0 or target.parent.stat().st_mode & 0o077
+            or target.parent.parent.stat().st_uid != 0 or target.parent.parent.stat().st_mode & 0o022):
+        raise ValueError('invalid product credential directory')
+    if target.exists() and (target.stat().st_uid != 0 or target.stat().st_mode & 0o077):
+        raise ValueError('invalid product credential file')
+    with tempfile.TemporaryDirectory(dir=target.parent,prefix='.k9-') as stage:
+        pending = Path(stage) / 'sealed'
+        def encrypt(payload):
+            subprocess.run([SYSTEMD_CREDS,'encrypt','--with-key=auto','--name='+wire.CREDENTIAL,'-',str(pending)],
+                           input=payload,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+        # Verify the host can encrypt to this destination before a separately authorised rotation.
+        encrypt(b'K9 product credential format check')
+        pending.unlink()
+        report = {}
+        doc = k9_vault.provision(admin, wire.methods(), period, expect_cluster, report)
+        encrypt(json.dumps(doc).encode('ascii'))
+        os.chmod(pending,0o600)
+        os.replace(pending,target)
     print('k9-admin: provision cluster_id=%(cluster_id)s revoked=%(revoked)d broker_tokens=%(broker_tokens)d'
           % report, file=sys.stderr, flush=True)
-    if store is None:
-        return doc
-    target = Path(store)
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    pending = target.with_name(target.name + '.new')
-    try:
-        subprocess.run([SYSTEMD_CREDS, 'encrypt', '--with-key=auto', '--name=' + wire.CREDENTIAL, '-', str(pending)],
-                       input=json.dumps(doc).encode('ascii'), check=True, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=30)
-        os.chmod(pending, 0o600)
-        os.replace(pending, target)
-    finally:
-        pending.unlink(missing_ok=True)
-    return {'stored': True, 'accessor': doc['accessor']}
+    return {'stored': True, 'cluster_id': doc['cluster_id']}
 
 
 def after_restore(socket_path):

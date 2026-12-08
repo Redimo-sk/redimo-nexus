@@ -761,14 +761,19 @@ class Scenario:
         return {int(n): bool(v.get('destroyed')) for n, v in meta['versions'].items()}
 
     def provision(self, *args):
-        """k9-admin.py provision with the administrator token on stdin; the new credential is delivered. The first
-        provision of the installation passes --first; every later one --expect-cluster-id with the cluster_id the
-        scenario read at its start (its record outside the vault, as the .230 vault is for VM 119)."""
+        """Issue an ephemeral fixture credential using the product vault policy and synthetic owner.
+        The real CLI stores its encrypted document locally; test-local-vault.sh --k9-product verifies that boundary."""
         if not set(args) & {'--first', '--expect-cluster-id'}:
             args = (('--expect-cluster-id', self.cluster) if self.doc else ('--first',)) + args
-        self.doc = self.admin('provision', *args, token=self.root)
-        assert re.search(rb'k9-admin: provision cluster_id=%s revoked=[0-9]+ broker_tokens=1\n'
-                         % self.cluster.encode(), self.admin_stderr), self.admin_stderr[-300:]
+        # The integration fixture owns its disposable vault and emulates the credential DIRECTORY below.
+        # The product CLI emits only status; use the vault operation directly for this fixture's synthetic token.
+        import k9_vault
+        expected = args[args.index('--expect-cluster-id')+1] if '--expect-cluster-id' in args else None
+        period = args[args.index('--period')+1] if '--period' in args else k9_vault.PERIOD
+        report = {}
+        self.doc = k9_vault.provision(self.root, self.wire.methods(), period, expected, report)
+        assert report['cluster_id'] == self.cluster and report['broker_tokens'] == 1
+        self.provision_report = report
         QA.tokens.append(self.doc['token'])
         self.sampler.add(self.doc['token'])
         self.credential = self.deliver(self.doc)
@@ -1508,7 +1513,7 @@ class Scenario:
         for accessor in [old['accessor']] + [auth['accessor'] for auth in unmarked]:
             assert lookup(accessor)['policies'] == ['k9-broker'], accessor
         self.provision()
-        assert int(re.search(rb'revoked=([0-9]+)', self.admin_stderr).group(1)) >= 3, self.admin_stderr[-200:]
+        assert self.provision_report['revoked'] >= 3
         print('PASS posudok 24.6 v2: provision with another expected cluster_id, with --first while broker tokens '
               'exist and without either stopped before any token was made or revoked; the provision then revoked '
               'every earlier broker token and left only the new one (evidence line on stderr)', flush=True)

@@ -116,6 +116,9 @@ gpg2,pub2=pgp(scratch/'owner2')
 with server('one'):
     assert not vault.call('GET','sys/init')['initialized']
     env,root,key,cluster=init(gpg1,pub1)
+    if Path('/run/k9-product-disposable').is_file():
+        import k9_product_vault_qa
+        k9_product_vault_qa.verify(src,scratch,vault,root,cluster)
     owner.enroll(scratch/'owner1','local-fixture')
     owner.enroll(scratch/'owner1','local-fixture')
     assert subprocess.run(gpg2+['--decrypt'],input=base64.b64decode(env['unseal']),capture_output=True).returncode

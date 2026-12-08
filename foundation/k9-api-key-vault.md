@@ -57,7 +57,7 @@ one); 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with 
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
 
 Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
-shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
+shows right above "PripojiĹĄ": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
 `lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, now `sk`), `text` and `sha256` (lowercase hex SHA-256 of the UTF-8 bytes of
 `text`). The wizard shows exactly that text, and the click sends `api_consent: true`, `consent_version`,
 `consent_lang` and `consent_sha256` back with `store` and `rotate`. A missing part is 400 `consent_required`, a
@@ -65,7 +65,7 @@ malformed one 400 `invalid_request`, and a well-formed one that is not the curre
 (nothing stored, no consent recorded; the wizard fetches the sentence again and the owner clicks again). A version
 names one wording for good: a new wording is a new version in `CONSENT_TEXTS` of `k9_broker.py`, and the unit test
 pins the SHA-256 of every version. The current `k9-pripojit-3` has an empty `text` (architect, 8. 12.): the CEO
-did not order the `k9-pripojit-2` sentence, so nothing is shown above "Pripojiť" and the click is the consent.
+did not order the `k9-pripojit-2` sentence, so nothing is shown above "PripojiĹĄ" and the click is the consent.
 The browser never names the user or the time: nexus.py passes the owner principal
 of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, actor=...)`, which refuses a body
 with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
@@ -123,8 +123,8 @@ finding 1). Never print the key, the request or a provider error body (providers
   `auth/token/renew-self`. No read of a value, no revoke, no lookup, no `sys/`.
 * Broker token: periodic orphan, period 168 h, renewed every hour (at most a third of its remaining time).
   `k9-admin.py provision` (root, administrator token on stdin) first checks the vault: unsealed and, with
-  `--expect-cluster-id ID`, exactly the cluster_id kept outside the vault and MariaDB being restored (the credential
-  in the .230 vault for VM 119, the owner's record for a product installation); `--first` only for the first
+  `--expect-cluster-id ID`, exactly the cluster_id kept outside the vault and MariaDB being restored (the owner's independent
+  installation record); `--first` only for the first
   provision of an installation and only while no broker token exists; exactly one of the two is required. Then it
   writes the policies and roles, creates a new broker token, revokes every earlier broker token it inventoried and no
   other token, and checks that the new token is the only broker token left. The inventory is bounded (Codex R7
@@ -164,8 +164,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
    seal, step-down, rotation, raft snapshot and peers, policies, audit, mounts, auth, orphan tokens, roles and
    identity; no K9 file calls unseal, rekey, root or recovery generation or snapshot endpoints. The ceremony of
    the first initialisation (Infra, VM 119) gives the unseal and recovery shares to the owner (PGP handoff) and
-   keeps a copy that does not depend on .230 being up; the .230 vault may hold only the K9 broker credential,
-   which is not a recovery right.
+   keeps a recovery record independent of the installation. The local broker has no recovery right.
 3. Recovery after an outage: restarts of the broker, the workers, the lease helper and OpenBao, a sealed start
    and a reboot with an empty /run are proven by the integration test (scenarios 5 and 10); the vault itself is
    restored from a raft snapshot across instances in test-local-vault. The integration test also restores the
@@ -180,42 +179,11 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 
 ## Operations
 
-* Installation: `install-k9.sh <mariadb socket> --product` or `--ecosystem` (VM 119). Without a flag, as
-  setup-ubuntu.sh runs it on every installation step, it keeps the mode in `/etc/redimo-nexus/k9-credential-mode`,
-  so a later setup run never switches VM 119 back. The mode file holds exactly `ecosystem` or `product` and a
-  newline; any other content (empty, another word or case, a space, a carriage return, a second line, a directory)
-  stops every run except `--remove` before any change, with one line that names the file and no service tool called
-  (Codex R7 24e4ac10, finding 3). Product is the default only for a new installation (no mode file and no drop-in).
-  A credential drop-in without a mode file (Codex R7 07c0c52, F3), by call:
-
-  | call | valid mode file | no mode file, no drop-in | drop-in without a mode file |
-  |---|---|---|---|
-  | no flag | keeps the recorded mode | product | stops before any change, names the explicit run |
-  | `--ecosystem` | ecosystem | ecosystem | ecosystem only when the drop-in is byte for byte the release's ecosystem drop-in, else stops before any change |
-  | `--product` | product | product | product only when the drop-in is byte for byte the release's product drop-in, else stops before any change |
-  | `--units` | units only, mode kept | units only, no mode file | stops before any change, names the explicit run |
-  | `--remove` | removes the units; the mode file is not read | same | same |
-
-  The mode file is written only after `systemd-analyze verify` accepted the units (F4): a refused verification puts
-  the previous units and drop-in back and leaves the mode file byte for byte as it was, or absent, so the next run
-  without a flag picks the same mode. After `daemon-reload` the script reads back over D-Bus which
-  credential systemd itself holds for the broker (`busctl get-property org.freedesktop.systemd1 <unit>
-  org.freedesktop.systemd1.Service LoadCredential LoadCredentialEncrypted`; `systemctl show` prints them as
-  unprintable) and fails, before anything is enabled, unless it is exactly the credential of the mode; on success it
-  prints `K9: systemd holds the <mode> credential of the broker.` (finding 4). Runbook C repeats the same read as an
-  independent check after the step. The broker starts when its credential exists: product
-  `/etc/redimo-nexus/credentials/k9-broker-token.cred` (systemd-creds, TPM2 if present) from the vault owner step;
-  ecosystem `/run/redimo-nexus-k9-cred/k9-broker-token`, delivered from the .230 vault after every restart (Infra
-  step together with the TLS key). When the credential exists, the script resets and restarts the broker; when the
-  drop-in changed and the credential is not there yet, it stops a broker that still runs with the previous one. A
-  start without the credential file ends before the broker runs with 243/CREDENTIALS (systemd 255 cannot load the
-  source); an invalid credential makes the broker exit 78 with `credential k9-broker-token is missing or invalid`
-  and no value. `RestartPreventExitStatus=78 243` keeps both from restarting in a loop; the delivery step starts the
-  broker. The two differ (Codex, posudok 24.6 v2): 243 is systemd before the process (the credential source is
-  missing: deliver it, or run the owner step); 78 is the running broker refusing what it read (no JSON, no token or
-  no cluster_id: deliver the credential of the last provision again). After the fix `systemctl reset-failed
-  redimo-nexus-k9.service` (it also clears the counter of failed starts, so a reached start limit does not keep the
-  broker down), then `systemctl start redimo-nexus-k9.service`.
+* Installation and recovery of the local broker credential are described in [K9-PRODUCT-MIGRATION.md](K9-PRODUCT-MIGRATION.md).
+  The release writes the product marker after successful setup and effective systemd credential verification.
+  An unexpected or historical configuration stops setup before it changes the host.
+  Missing credentials produce systemd status 243; the broker exits 78 on an invalid document.
+  Both require correction by the installation owner before the service starts.
 * Accounts: `nexus-k9` and `nxv-<provider>` are system accounts with the home `/nonexistent` (none is created), the
   shell `/usr/sbin/nologin`, their own primary group and no other group, no password and no sudo. The group
   `nexus-k9-workers` (of `readers.sock`) comes only from `SupplementaryGroups=` of the broker and worker units; a
@@ -233,8 +201,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   K9 units (from a release without K9 it is class 3) runs three steps from the new release:
   `install-k9.sh <mariadb socket> --units` (accounts, the units verified and reloaded, nothing enabled; no mode
   file, drop-in, adapters or MariaDB, because the role `nexus_k9` exists only after `apply` has run unit 0066), then
-  `apply --fenced --system-installed`, then `install-k9.sh <mariadb socket>` once more (`--ecosystem` for the first
-  K9 release on VM 119, later without a flag, which keeps the mode; it adds the mode file, the drop-in, the adapters,
+  `apply --fenced --system-installed`, then `install-k9.sh <mariadb socket>` once more (it adds the mode file, the drop-in, the adapters,
   the MariaDB login and the enablement). `plan --system-installed` shows
   the same check as `apply`. Its return paths leave the K9
   units installed: `rollback` does not look at system files, and a failed `apply` switches the release back without
@@ -269,15 +236,14 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
      `ready`, `verifying`, `failed`) as `failed`/`vault_unavailable` and prints counts only
      `{"held","accounts","vault"}`. `"vault":"sealed"` confirms the order; any other value is an incident (work may
      have run between the unseal and the step). Unseal only after the step succeeded.
-  3. Compare `cluster_id` of `sys/seal-status` with the record kept outside the restored pair (the credential in the
-     .230 vault, the owner's record). On a mismatch the accounts stay held and the procedure stops: a new credential
+  3. Compare `cluster_id` of `sys/seal-status` with the record kept outside the restored pair (the owner's recovery record). On a mismatch the accounts stay held and the procedure stops: a new credential
      does not cure references to another cluster.
   4. `k9-admin.py provision --expect-cluster-id ID` after every restore of OpenBao from an older copy, also when the
      current credential still works: the copy may bring back broker tokens revoked after it. The evidence line must
      read `broker_tokens=1`. A restored broker token is valid while less than 168 h passed between its last
      successful issue or renewal recorded in the copy and its use after the restore; the age of the copy alone
      decides nothing, and the provision ends that token either way.
-  5. Deliver the new credential (VM 119: .230 vault, `/run/redimo-nexus-k9-cred/`; product: `--store-credential`),
+  5. Store the new encrypted credential locally (the provision default),
      `systemctl reset-failed` and `systemctl start` the broker; its journal must show `reconcile ... skipped=0`.
   6. Each owner decides per held account, against their own record outside the restored pair, before it is used
      again: verify (key unchanged and use still authorized after the copy), enter the key again, or remove. The
@@ -313,12 +279,12 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 * Scope: the integration test runs two of the 11 methods of `k9-methods.json` (`groq_vault_api`,
   `anthropic_vault_api`) with a mock provider and the example adapter, and proves the K9 path (vault, broker, lease,
   worker, binding, consent, restore) with synthetic keys. It does not prove the adapter of any real provider: each
-  method gets its adapter (vlákno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
+  method gets its adapter (vlĂˇkno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
   24e4ac10, finding 5).
 
 ## Clicks for the user
 
-Connecting a key: open the provider in the wizard, paste the key, one click "Pripojiť" under the consent text
+Connecting a key: open the provider in the wizard, paste the key, one click "PripojiĹĄ" under the consent text
 (store and verify in one step; the label is prefilled and editable, a single method is selected automatically) -
 2 clicks and a paste. Rotation: the same in the account row; removal: 2 clicks (remove, confirm).
 What prevents fewer clicks: the provider cannot be derived safely from the key alone (formats overlap), so the
@@ -334,11 +300,9 @@ is stored, so this adds no new key; the exposure stays within its method bases, 
 
 * Catalogue methods `<provider>_vault_api` (0063 3f0747f0, ec750f00); hooks in `tools/pending-migrations/k9-hooks/`.
 * `SHA256SUMS` and `tools/public-foundation-files.txt` with the new K9 files (Integrator).
-* Product: the vault owner step calls `k9-admin.py provision --first --store-credential ...` and keeps the cluster_id
-  of the evidence line in its record (later provisions `--expect-cluster-id`); ecosystem: the Infra step stores the
-  credential in the .230 vault and delivers it to `/run/redimo-nexus-k9-cred/`. The comments in `install-k9.sh` and
-  `redimo-nexus-k9-credential-product.conf` name that step in short; the full command is the one here, and a
-  provision without `--first` or `--expect-cluster-id` stops with a message naming both.
+* The authorized local administrator provisions the broker for the installation. Credentials are only
+  stored at the fixed local encrypted path. Provision is a distinct credential-rotation operation.
+  For an existing historical source follow K9-PRODUCT-MIGRATION.md before enabling K9.
 * Alerts are outside K9: Infra monitors `sys/seal-status` and the reconcile journal line (`held` or `skipped` above 0).
 * The restore procedure of VM 119 (Infra) gets the order above (`after-restore`, identity, provision, `skipped=0`,
   owner decisions) and the MariaDB-not-older-than-OpenBao rule.
