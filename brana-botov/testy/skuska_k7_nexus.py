@@ -195,7 +195,7 @@ def check(owner, bridge, work):
     }
     foreign = next(row["id"] for row in items if row["id"] != thread)
     steps["foreign_thread_targets"] = targets(mid, foreign, 409)
-    assert steps["foreign_thread_targets"]["body"] == {"error":"message_unavailable"}
+    assert steps["foreign_thread_targets"]["body"] == {"error":"message_unavailable","code":"message_unavailable"}
 
     subprocess.run([sys.executable,str(BRANA/"nexus-bot"),"--socket",str(cli),
                     "odvolaj","--uroven",LEVEL,"iris","--pripojenie",iris["connection_id"]],
@@ -237,7 +237,7 @@ def check(owner, bridge, work):
     rec("anonymous_state", "/state", "GET", api(owner, "/state", status=(401,403)))
     assert "item" not in http["anonymous_state"]["response"]
     targets(mid, foreign, 409, label="other_thread_receipts")
-    assert http["other_thread_receipts"]["response"] == {"error":"message_unavailable"}
+    assert http["other_thread_receipts"]["response"] == {"error":"message_unavailable","code":"message_unavailable"}
     worker["complete"] = True
     trace.update(scope="synthetic-only", source_commit=source_commit(), thread=thread, http=http,
                  worker_evidence=worker,

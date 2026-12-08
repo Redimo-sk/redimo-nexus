@@ -242,8 +242,10 @@ Prístupové tokeny a kód adresy pripojenia sa ukladajú len ako odtlačky (sha
 
 ## Skúšobný rozhovor K7 v jadre
 
-Migrácia 0076 pripraví vlákno **K7 – skúška botov**, projekt `k7-skuska` a povolenia pre `iris` a `eunomia` podľa
-`povolenia-k7-skuska.json`. Správca databázy vloží schválené číselné UID obsluhy do `nexus.k7_bot_principal(uid)`.
+Čistá migrácia 0076 pripraví schému a poskytovateľa GrokBot. Nevytvorí žiadneho bota, skúšobné vlákno, používateľskú rolu ani spojenie.
+Syntetické údaje pre izolovanú skúšku sú v `tools/fixtures/k7-disposable-bots.sql`. Do inštalácie vlastníka nepatria.
+Vlastník potvrdzuje dve samostatné pripojenia vo svojej inštancii. Postup nižšie opisuje výhradne príklad v skúšobnom prostredí.
+Správca skúšobnej databázy vloží schválené číselné UID obsluhy do `nexus.k7_bot_principal(uid)`.
 Rovnaké UID sa pridá do `NEXUS_BRANA_VLASTNIK_UID` a má mať prístup k riadiacemu socketu brány. Úrovne a povolenia
 v režime Nexus spravuje MariaDB. Príkazy na správu SQLite zapisujú skúšobnú databázu SQLite.
 
@@ -255,5 +257,5 @@ manažérom. Správy K7 používajú textový formát v6.
 Obsluha vydá pre každého bota vlastnú adresu cez `nexus-bot pripoj --uroven K7-skuska --identita iris` a rovnakým
 príkazom pre `eunomia`. Adresu zadá priamo do nastavenia MCP príslušného bota a dokončí OAuth. Adresu považuje za
 tajomstvo a nekopíruje ju do akceptačného záznamu. Po OAuth konzola umožní vybrať obe identity. Odpovede viazané na
-správu sa zobrazia vo vlákne s menom bota. Pri `nexus-bot odvolaj --uroven K7-skuska iris` má výsledok potvrdiť,
+správu sa zobrazia vo vlákne s menom bota. Pri `nexus-bot odvolaj --uroven K7-skuska iris --pripojenie <ID-skúšobného-spojenia>` má výsledok potvrdiť,
 že jadro odvolanie prijalo. Stav oboch identít zostáva dostupný v konzole aj cez `nexus-bot stav --uroven K7-skuska`.

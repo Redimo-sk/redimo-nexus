@@ -171,6 +171,12 @@ SQL
     [[ $(wc -l < "$D/before") = 3 ]]
     cp "$D/full.json" "$D/pkg/schema-migrations.json"
     python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT (SELECT COUNT(*) FROM k7_bot_identity)+(SELECT COUNT(*) FROM k7_bot_scope)+(SELECT COUNT(*) FROM k7_bot_role)+(SELECT COUNT(*) FROM k7_bot_principal)") = 0 ]]
+    db nexus < tools/fixtures/k7-disposable-bots.sql
+    ids_before=$(db -Ns nexus -e "SELECT id FROM k7_bot_identity ORDER BY agent_key")
+    [[ $(printf '%s\n' "$ids_before" | sort -u | wc -l) = 2 ]]
+    db nexus < tools/fixtures/k7-disposable-bots.sql
+    [[ $(db -Ns nexus -e "SELECT id FROM k7_bot_identity ORDER BY agent_key") = "$ids_before" ]]
     db nexus <<'SQL'
 SET @first=(SELECT id FROM owner_console_threads WHERE thread_key='first');
 CALL owner_post_addressed(@first,'8dfc6347-6b59-455b-a49f-80b38949aff2','Synthetic provider routing','[]','["claude","codex","grok"]','["claude","codex","grok"]');

@@ -1290,7 +1290,8 @@ def nacitaj_povolenia(u, subor, suchy=False, zname=None):
     if zname is None:
         raise ValueError("chyba zoznam agent_key jadra (--zname-identity); identitu mimo neho most nezalozi")
     zname = set(zname)
-    d = json.load(open(subor, encoding="utf-8"))
+    with open(subor, encoding="utf-8") as vstup:
+        d = json.load(vstup)
     roly, vazby = d.get("roly") or {}, d.get("povolenia") or []
     if not isinstance(roly, dict) or not isinstance(vazby, list):
         raise ValueError("subor musi mat roly (objekt) a povolenia (zoznam)")
