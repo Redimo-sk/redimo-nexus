@@ -66,7 +66,8 @@ def scenario(s, peer):
     s.services_up()
     if 'consent_sha256' in k.CONSENT:
         consent = s.expect({'action': 'consent_text'}, 200)
-        assert consent['text'].strip() and k.sha(consent['text']) == consent['sha256']
+        # k9-pripojit-3 (architect, 8. 12. 2026): the text above "Pripojiť" is empty, the click itself is the consent.
+        assert set(consent) == {'version', 'lang', 'text', 'sha256'} and k.sha(consent['text']) == consent['sha256']
         k.CONSENT.update(consent_version=consent['version'], consent_lang=consent['lang'], consent_sha256=consent['sha256'])
     def connect(label):
         key = next(x for x, name in peer.labels.items() if name == label)
@@ -133,7 +134,7 @@ def main():
     shutil.copyfile(k.__file__, k.QA.qa)
     k.QA.canaries = {label: 'sk-test-' + secrets.token_hex(24) for label in ('A','B')}
     k.prepare_tree()
-    source = k.SOURCE / ('k9-adapter-' + METHOD)
+    source = k.SOURCE / ('k9-adapter-' + METHOD + '.py')
     adapter = k.ADAPTERS / METHOD
     shutil.copyfile(source, adapter)
     adapter.chmod(0o755)
