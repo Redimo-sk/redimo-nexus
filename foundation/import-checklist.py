@@ -2,6 +2,7 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Import a reviewed local checklist or update one existing item using its expected state."""
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -55,8 +56,7 @@ def load_pages(files, m1):
     return validate({"key":head["checklist_key"],"title":head["name"],"items":rows}),proj
 
 
-def import_list(cur,thread,scope,doc,expected_project=None):
-    validate(doc)
+def scope_ids(cur,thread,scope,expected_project):
     if scope not in ("system","thread","project"):raise ValueError("invalid_scope")
     cur.execute("""SELECT t.owner_id,t.project_id,s.project_key FROM owner_console_threads s
                  JOIN owner_thread t ON t.id=s.id WHERE t.id=%s FOR UPDATE""",(thread,))
@@ -68,36 +68,85 @@ def import_list(cur,thread,scope,doc,expected_project=None):
     owner=anchor["owner_id"]
     cur.execute("SELECT thread_id FROM owner_coordination_thread WHERE owner_id=%s FOR UPDATE",(owner,))
     bound=cur.fetchone()
-    if scope=="system":
-        # Only the thread that the installer bound to the project (unit 0061) carries the system checklist.
-        # Nothing is claimed on first use, and an installation without that binding refuses.
-        cur.execute("SELECT thread_id FROM owner_canonical_project_thread WHERE owner_id=%s",(owner,))
-        canonical=cur.fetchone()
-        if (anchor["project_id"] is not None or not canonical or canonical["thread_id"]!=thread
-                or not bound or bound["thread_id"]!=thread):
+    # The checklist reader uses unit 0056. The chat flags the canonical thread through 0065.
+    # An import cannot create either binding. Require both projections to agree for this thread.
+    system_project=None
+    if scope in ("system","thread"):
+        cur.execute("""SELECT c.project_id FROM owner_canonical_project_thread c
+                       JOIN owner_console_coordination_threads f ON f.thread_id=c.thread_id
+                       JOIN project p ON p.id=c.project_id AND p.owner_person_id=c.owner_id
+                       WHERE c.owner_id=%s AND c.thread_id=%s FOR UPDATE""",(owner,thread))
+        canonical=list(cur.fetchall())
+        local_system=bool(bound and bound["thread_id"]==thread)
+        if len(canonical)>1 or bool(canonical)!=local_system:
             raise ValueError("different_coordination_thread")
-    elif scope=="thread" and bound and bound["thread_id"]==thread:
-        raise ValueError("use_system_scope")
+        if scope=="system":
+            if anchor["project_id"] is not None or not local_system:
+                raise ValueError("different_coordination_thread")
+            system_project=canonical[0]["project_id"]
+        elif local_system:
+            raise ValueError("use_system_scope")
     tid=thread if scope!="project" else None
     pid=anchor["project_id"] if scope=="project" else None
+    return (owner,tid,pid),system_project
+
+
+def stored_list(cur,ids,key):
     cur.execute("""SELECT id,title FROM owner_checklist WHERE owner_id=%s AND thread_id<=>%s AND project_id<=>%s
-                 AND list_key=%s FOR UPDATE""",(owner,tid,pid,doc["key"]))
-    prior=cur.fetchone()
-    if prior:
-        cur.execute("SELECT item_key AS id,title,state FROM owner_checklist_item WHERE checklist_id=%s ORDER BY position",(prior["id"],))
-        if prior["title"]!=doc["title"] or list(cur.fetchall())!=doc["items"]:
-            raise ValueError("existing_checklist_differs")
+                   AND list_key=%s FOR UPDATE""", (*ids,key))
+    row=cur.fetchone()
+    if not row:
+        return None,None
+    cur.execute("""SELECT item_key AS id,title,state FROM owner_checklist_item
+                   WHERE checklist_id=%s ORDER BY position FOR UPDATE""",(row["id"],))
+    return row["id"],{"key":key,"title":row["title"],"items":list(cur.fetchall())}
+
+
+def fingerprint(thread,scope,ids,list_id,doc,system_project=None):
+    payload=["nexus-checklist-v1",thread,scope,ids,list_id,doc]
+    if scope=="system":
+        if system_project is None: raise ValueError("different_coordination_thread")
+        payload=["nexus-system-checklist-v2",thread,scope,ids,system_project,list_id,doc]
+    canonical=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+class RefreshDeclined(ValueError):
+    """Safe operator diagnostic without any checklist content."""
+
+
+def import_list(cur,thread,scope,doc,expected_project=None,expected_sha256=None):
+    validate(doc)
+    ids,system_project=scope_ids(cur,thread,scope,expected_project)
+    ident,prior=stored_list(cur,ids,doc["key"])
+    if expected_sha256 is not None and (prior is None or expected_sha256!=fingerprint(thread,scope,ids,ident,prior,system_project)):
+        raise RefreshDeclined("Previous fingerprint does not match the stored checklist in this scope.")
+    if prior==doc:
         return "unchanged"
-    cur.execute("INSERT INTO owner_checklist(owner_id,thread_id,project_id,list_key,title) VALUES(%s,%s,%s,%s,%s)",
-                (owner,tid,pid,doc["key"],doc["title"]))
-    ident=cur.lastrowid
-    cur.executemany("INSERT INTO owner_checklist_item(checklist_id,item_key,position,title,state) VALUES(%s,%s,%s,%s,%s)",
-                    [(ident,row["id"],n,row["title"],row["state"]) for n,row in enumerate(doc["items"])])
-    return "imported"
+    insert="INSERT INTO owner_checklist_item(checklist_id,item_key,position,title,state) VALUES(%s,%s,%s,%s,%s)"
+    if prior is None:
+        cur.execute("INSERT INTO owner_checklist(owner_id,thread_id,project_id,list_key,title) VALUES(%s,%s,%s,%s,%s)",
+                    (*ids,doc["key"],doc["title"]))
+        ident=cur.lastrowid
+    else:
+        if expected_sha256 is None:
+            raise ValueError("existing_checklist_differs")
+        previous_ids={item["id"] for item in prior["items"]}
+        missing=previous_ids.difference(item["id"] for item in doc["items"])
+        if missing:
+            raise RefreshDeclined(f"Incomplete checklist: {len(missing)} existing item(s) missing.")
+        cur.execute("UPDATE owner_checklist SET title=%s WHERE id=%s",(doc["title"],ident))
+        # Free the target positions before reordering existing rows or inserting a new ID.
+        cur.execute("""UPDATE owner_checklist_item SET position=position+%s
+                       WHERE checklist_id=%s ORDER BY position DESC""",(len(doc["items"]),ident))
+        insert+=" ON DUPLICATE KEY UPDATE position=VALUES(position),title=VALUES(title),state=VALUES(state)"
+    cur.executemany(insert,[(ident,row["id"],n,row["title"],row["state"]) for n,row in enumerate(doc["items"])])
+    return "imported" if prior is None else "updated"
 
 
 def update_state(cur, thread, scope, change):
     """Compare and set one existing item using a current locking read."""
+    scope_ids(cur,thread,scope,None)
     checklist, item, expected, target = change
     if not KEY.fullmatch(checklist) or not KEY.fullmatch(item) or expected not in STATES or target not in STATES:
         raise ValueError("invalid_change")
@@ -135,28 +184,43 @@ def main():
     parser.add_argument("--thread",type=int,required=True)
     parser.add_argument("--scope",choices=["thread","project","system"],required=True)
     parser.add_argument("--m1-item-count",type=int,help="read archived M1 item pages; expected total from project listing")
-    parser.add_argument("--set-state", nargs=4, metavar=("LIST", "ITEM", "EXPECTED", "TARGET"),
+    operation=parser.add_mutually_exclusive_group()
+    operation.add_argument("--fingerprint",metavar="LIST",help="SHA-256 of the current list in the exact local scope")
+    operation.add_argument("--replace-if-sha256",metavar="SHA256",help="refresh a complete existing list matching the prior fingerprint")
+    operation.add_argument("--set-state", nargs=4, metavar=("LIST", "ITEM", "EXPECTED", "TARGET"),
                         help="update one existing item using its expected current state")
     parser.add_argument("files",type=Path,nargs="*")
     args=parser.parse_args()
     try:
         if not args.socket.is_absolute() or not args.socket.is_socket():raise ValueError("local_socket_required")
-        if args.set_state:
+        if args.set_state or args.fingerprint is not None:
             if args.files or args.m1_item_count is not None:
-                parser.error("--set-state cannot be combined with import files or --m1-item-count")
+                parser.error("this operation cannot be combined with import files or --m1-item-count")
+            if args.fingerprint is not None and not KEY.fullmatch(args.fingerprint):
+                parser.error("invalid checklist key")
         else:
             if not args.files:
                 parser.error("an import requires at least one source file")
+            if args.replace_if_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}",args.replace_if_sha256):
+                parser.error("expected a lowercase SHA-256 fingerprint")
             doc,expected=load_pages(args.files,args.m1_item_count)
         with pymysql.connect(unix_socket=str(args.socket),database="nexus",user="root",charset="utf8mb4",
                              cursorclass=pymysql.cursors.DictCursor) as db:
             with db.cursor() as cur:
                 if args.set_state:
                     outcome = update_state(cur, args.thread, args.scope, args.set_state)
+                elif args.fingerprint is not None:
+                    ids,system_project=scope_ids(cur,args.thread,args.scope,None)
+                    ident,prior=stored_list(cur,ids,args.fingerprint)
+                    if prior is None:
+                        raise RefreshDeclined("Checklist not found in this scope.")
+                    outcome=fingerprint(args.thread,args.scope,ids,ident,prior,system_project)
                 else:
-                    outcome = import_list(cur,args.thread,args.scope,doc,expected)
+                    outcome = import_list(cur,args.thread,args.scope,doc,expected,args.replace_if_sha256)
             db.commit()
         print(outcome)
+    except RefreshDeclined as error:
+        parser.exit(1,f"{error}\n")
     except (OSError,ValueError,TypeError,KeyError,pymysql.MySQLError):
         if args.set_state:
             parser.exit(1,"Checklist update declined. Check the owner, scope, item and current state.\n")

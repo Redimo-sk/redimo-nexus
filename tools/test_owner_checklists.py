@@ -95,6 +95,84 @@ def live_update(socket):
             owner.wait(timeout=20)
 
 
+def refresh_cases(sock):
+    """Apply a complete reviewed revision only to its locked, expected local predecessor."""
+    import pymysql
+    with tempfile.TemporaryDirectory() as name:
+        tmp=Path(name)
+        def file(label,doc):
+            path=tmp/(label+".json")
+            path.write_text(json.dumps(doc),encoding="utf-8")
+            return str(path)
+        def cmd(thread,scope,*args):
+            return [sys.executable,"-B","foundation/import-checklist.py","--socket",sock,"--thread",str(thread),"--scope",scope,*args]
+        def call(command,ok=True):
+            result=subprocess.run(command,capture_output=True,text=True,timeout=20)
+            assert (result.returncode==0)==ok,(result.returncode,result.stderr)
+            return (result.stdout if ok else result.stderr).strip()
+        def pin(thread=90004,scope="system"):
+            value=call(cmd(thread,scope,"--fingerprint","refresh"))
+            assert len(value)==64 and int(value,16)>=0
+            return value
+        def row(key,title,state):
+            return {"id":key,"title":title,"state":state}
+        original={"key":"refresh","title":"Register","items":[row("a","Pripravené · A","pending"),row("b","B","done")]}
+        changed={"key":"refresh","title":"New register","items":[row("b","B","done"),row("new","New","pending"),row("a","Aktuálny názov A","in_progress")]}
+        old=file("old",original);new=file("new",changed)
+        for t,scope in [(90004,"system"),(90001,"thread"),(90003,"project")]:
+            assert call(cmd(t,scope,old))=="imported"
+        prev=pin();other=pin(90001,"thread");project=pin(90003,"project")
+        assert len({prev,other,project})==3
+        with pymysql.connect(unix_socket=sock,user="root",database="nexus",autocommit=True) as db,db.cursor() as c:
+            c.execute("SELECT owner_id FROM owner_coordination_thread WHERE thread_id=90004")
+            owner=c.fetchone()[0]
+            c.execute("DELETE FROM owner_coordination_thread WHERE owner_id=%s",(owner,))
+            try:
+                for mode in ("system","thread"):
+                    call(cmd(90004,mode,"--fingerprint","refresh"),False)
+                    call(cmd(90004,mode,old),False)
+                    call(cmd(90004,mode,"--replace-if-sha256",prev,new),False)
+                c.execute("SELECT COUNT(*) FROM owner_coordination_thread WHERE owner_id=%s",(owner,))
+                assert c.fetchone()[0]==0
+            finally:
+                c.execute("INSERT INTO owner_coordination_thread(owner_id,thread_id) VALUES(%s,90004)",(owner,))
+        assert pin()==prev
+        def update(expected,path,thread=90004,scope="system"):
+            return cmd(thread,scope,"--replace-if-sha256",expected,path)
+        call(cmd(90004,"system",new),False)
+        for t,scope in [(90001,"thread"),(90003,"project"),(90002,"thread"),(90004,"thread"),(1,"system")]:
+            call(update(prev,new,t,scope),False)
+        call(update(prev,file("missing-list",dict(changed,key="absent"))),False)
+        short=file("short",dict(changed,items=changed["items"][1:2]))
+        assert "2 existing item(s) missing" in call(update(prev,short),False)
+        assert pin()==prev
+        # The real CLI must roll back a failure after the parent title and positions have been updated.
+        with pymysql.connect(unix_socket=sock,user="root",database="nexus",autocommit=True) as db,db.cursor() as c:
+            c.execute("""CREATE TRIGGER fixture_refresh_failure BEFORE INSERT ON owner_checklist_item FOR EACH ROW
+                         BEGIN IF NEW.item_key='new' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'; END IF; END""")
+            try:
+                call(update(prev,new),False)
+                assert pin()==prev
+                assert call(cmd(90004,"system",old))=="unchanged"
+            finally:
+                c.execute("DROP TRIGGER fixture_refresh_failure")
+        call(cmd(90004,"system","--set-state","refresh","a","pending","blocked"))
+        call(update(prev,new),False)
+        assert call(update(pin(),new))=="updated"
+        new_pin=pin();assert new_pin!=prev
+        assert call(update(new_pin,new))=="unchanged"
+        call(update(prev,new),False)
+        assert pin()==new_pin and call(cmd(90004,"system",new))=="unchanged"
+        proposals=[file("candidate-"+key,dict(changed,title=key)) for key in ["one","two"]]
+        processes=[subprocess.Popen(update(new_pin,path),stdout=subprocess.PIPE,stderr=subprocess.PIPE) for path in proposals]
+        for proc in processes:proc.communicate(timeout=20)
+        assert sorted(proc.returncode for proc in processes)==[0,1]
+        winner=proposals[next(i for i,proc in enumerate(processes) if proc.returncode==0)]
+        assert call(cmd(90004,"system",winner))=="unchanged"
+        assert pin(90001,"thread")==other and pin(90003,"project")==project
+        print("PASS complete refresh, predecessor scope, missing IDs, rollback, replay, competing writers, unchanged neighbours")
+
+
 def scenario(req,key,work,maria):
     path="/checklists?thread="
     assert req(path+"1")[0]==req(path+"1",key)[0]==403
@@ -127,5 +205,7 @@ def scenario(req,key,work,maria):
 
 if __name__=="__main__":
     if sys.argv[1]=="--prepare":prepare(sys.argv[2])
-    elif sys.argv[1]=="--live":live_update(sys.argv[2])
+    elif sys.argv[1]=="--live":
+        live_update(sys.argv[2])
+        refresh_cases(sys.argv[2])
     else:main(sys.argv[1],scenario)
