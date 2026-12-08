@@ -123,28 +123,37 @@ function close(){
 // and it never takes another agent of the same provider in its place.
 const slotPrefix='manager-slot:';
 function identify(detail,state,readiness){
-  const raw=text(detail.agent_id) || text(detail.provider) || '';
+  // A concrete account is named only by its exact agents[].id (a string). A number or any other type is never
+  // replaced by the provider or a name. Without agent_id the provider names the role of its L0+ slot, as before.
+  const given=detail.agent_id;
+  const raw=given==null ? (text(detail.provider) || '') : typeof given==='string' ? given.trim() : '';
   const slots=Array.isArray(state?.l0_providers) ? state.l0_providers : [];
   const agents=Array.isArray(readiness?.agents) ? readiness.agents.filter(a=>a && typeof a==='object') : [];
-  const direct=agents.find(a=>a.id===raw) || null;
+  const direct=raw && !raw.startsWith(slotPrefix) ? agents.find(a=>a.id===raw) || null : null;
   const manager=a=>a?.role==='L0+' && text(a.provider);
   const id=raw.startsWith(slotPrefix) ? raw.slice(slotPrefix.length) : manager(direct) ? direct.provider.trim() : raw;
-  const slot=slots.find(s=>s && s.provider_key===id) || null;
+  // An exact account that is not a manager is never taken for the slot (or the conversations) of a provider with the same key.
+  const role=!direct || manager(direct);
+  const slot=role ? slots.find(s=>s && s.provider_key===id) || null : null;
   let agent=direct;
-  if(slot){
+  // Only a reference to the role (manager-slot:<key> or a bare provider key) takes the single L0+ record of that provider;
+  // an exact account stays that account.
+  if(slot && !direct){
     const records=agents.filter(a=>manager(a) && a.provider.trim()===id);
     agent=records.length===1 ? records[0] : null;
   }
   let recipient=null,threads=0;const work=[];
   for(const item of Array.isArray(state?.item) ? state.item : []){
-    const hit=(Array.isArray(item?.recipients) ? item.recipients : []).find(r=>r && r.provider_key===id);
+    const hit=role ? (Array.isArray(item?.recipients) ? item.recipients : []).find(r=>r && r.provider_key===id) : null;
     if(hit){recipient=recipient || hit;threads++;if(Number.isSafeInteger(item.id) && text(item.name))work.push({id:item.id,name:item.name.trim()});}
   }
   const listed=Array.isArray(state?.item) && state.item.some(item=>Array.isArray(item?.recipients));
   const name=text(slot?.display_name) || text(agent?.name) || text(recipient?.display_name) || text(detail.name) || id || pending;
     // A count is shown only for an agent some source knows; for an unknown one it is not claimed.
   const known=Boolean(slot || agent || recipient);
-  return {id,slot,agent,name,threads:listed && known ? threads : null,work};
+  // An agent_id the current list of agents no longer holds (changed or removed) is shown as unavailable.
+  const missing=given!=null && Array.isArray(readiness?.agents) && !known;
+  return {id,slot,agent,name,threads:listed && known ? threads : null,work,missing};
 }
 
 // What the card edits, and how: the roster of L0+ managers is written here with the same attempt and
@@ -229,6 +238,7 @@ function paint(card){
   if(who.slot)role.textContent='Manažér L0+';
   else if(text(who.agent?.role)){role.textContent=who.agent.role.trim();role.dataset.userContent='';}
   else {role.textContent=pending;role.dataset.nxPending='';}
+  if(who.missing)add(titles,'p','Tento agent už nie je v zozname agentov. Karta je nedostupná.');
   const shut=add(head,'button','Zavrieť');shut.type='button';shut.className='nx-agent-card-close';
   shut.onclick=close;
   const body=add(card,'div');body.className='nx-agent-card-body';
