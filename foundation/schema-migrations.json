@@ -582,6 +582,20 @@
    "sha256": "12585c8220003c8fb3f30b57da6cb39f2701b9e9d8f7935d5aa2e6d9723791a0",
    "rerunnable": true,
    "rollback": "Earlier applications never call bridge_launch_context; keep it. bridge_claude_launch and the registration of unit 0064 stay untouched."
+  },
+  {
+   "id": "0071",
+   "file": "bridge-owner-capture-resilience.sql",
+   "kind": "expand",
+   "sha256": "a86262619ce2793b0adbaef3f62a68f8b0a2e405b470c9e49837fd777cb7a3d4",
+   "rerunnable": true,
+   "rollback": "Set capture_enabled=0 on the existing reviewed Codex setting to stop new provenance only. Preserve local history and old delivery receipts. This switch does not remove the migration or replace the release rollback procedure.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table",
+     "reason": "Only the optional capture handles ordinary SQL errors. Deadlocks, lock timeouts, interruptions, killed queries and rolled-back transactions are re-raised so the caller cannot report a lost message as saved."
+    }
+   ]
   }
  ]
 }

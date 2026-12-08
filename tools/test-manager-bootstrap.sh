@@ -81,6 +81,12 @@ if [[ $2 = bridge-0064-upgrade ]]; then
     cp "$D/pkg/schema-migrations.json" "$D/base-0061.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
+if [[ $2 = bridge-capture-history ]]; then
+    cp "$D/pkg/schema-migrations.json" "$D/capture-full.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));idx=[u["id"] for u in m["units"]].index("0071");m["units"]=m["units"][:idx];open(p,"w").write(json.dumps(m,indent=1,ensure_ascii=False)+"\n")' "$D/pkg/schema-migrations.json"
+    cp "$D/pkg/schema-migrations.json" "$D/capture-before.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+fi
 if [[ $2 = k3-legacy-hold ]]; then
     # Export an immutable 90de4117:foundation tree to this directory before running.
     : "${K3_LEGACY_DIR:?expected 90de4117 foundation export}"
@@ -151,6 +157,30 @@ if [[ $2 = bridge-0064-upgrade ]]; then
     [[ $(db -Ns nexus -e "SELECT id,SHA2(body,256) FROM owner_message ORDER BY id") = "$before" ]]
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM bridge_work_session") = 0 ]]
     echo "PASS: actual 0061 to 0064 test upgrade, unchanged repeat, classified tables, original message preserved, no registration."
+    exit
+fi
+if [[ $2 = bridge-capture-history ]]; then
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
+    before=$(db -Ns nexus -e "SELECT id,thread_id,request_id,SHA2(body,256) FROM owner_message ORDER BY id" | sha256sum)
+    cp "$D/capture-full.json" "$D/pkg/schema-migrations.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+    python3 -B "$D/pkg/nexus_migrate.py" check --previous "$D/capture-before.json"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0071'") = applied ]]
+    [[ $(db -Ns nexus -e "SELECT class FROM data_class WHERE table_name='reviewed_codex_pair_setting' AND column_name=''") = T1 ]]
+    [[ $(db -Ns nexus -e "SELECT id,thread_id,request_id,SHA2(body,256) FROM owner_message ORDER BY id" | sha256sum) = "$before" ]]
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM bridge_owner_input") = 0 ]]
+    echo "PASS previous schema to 0071; repeated apply, existing T1 classification, original message preserved, no backfill"
+    mkdir "$D/etc-upper" "$D/etc-work"
+    mount -t overlay overlay -o "lowerdir=/etc,upperdir=$D/etc-upper,workdir=$D/etc-work" /etc
+    mkdir -p /etc/redimo-nexus
+    mount -t tmpfs -o mode=0755,size=1M tmpfs /etc/redimo-nexus
+    echo on > /etc/redimo-nexus/ai-manager-messages
+    python3 -B tools/test_bridge_capture_history.py "$B" "$D/db.sock"
+    umount /etc/redimo-nexus
+    umount /etc
     exit
 fi
 if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner || $2 = provider-bridge-live ]]; then

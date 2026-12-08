@@ -16,8 +16,8 @@ authorised work session (NEXUS_LEASE_SESSION). This module is the client side:
 
 Order and retries follow the bridge contract: the cursor is stored only after the reply was
 accepted; a retried read before a grant change returns the same message; ack and an equal reply
-are idempotent. The provider answer is kept on disk until the cursor moves, so a retry sends the
-same text and never causes bridge_reply_conflict. Message text and answers never go to logs:
+are idempotent. The call intent precedes the external effect. A missing result stays unknown. A typed answer is kept
+on disk until the cursor moves, so a retry sends the same text. Message text and answers never go to logs:
 the log carries codes, message ids and lengths only. Standard library only.
 """
 from contextlib import contextmanager
@@ -32,7 +32,6 @@ import time
 
 REPLY_MAX = 12000
 CUT_MARK = "\n[…]"
-EMPTY_REPLY = "provider_empty_output"
 PROTOCOL = "2025-06-18"
 
 
@@ -361,6 +360,14 @@ class MemoryBridge:
 
 # ---------------------------------------------------------------- local state
 
+def _sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _atomic_write(path, data):
     d = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
@@ -371,6 +378,7 @@ def _atomic_write(path, data):
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        _sync_dir(d)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -380,49 +388,102 @@ def _atomic_write(path, data):
 
 
 class CursorStore:
-    """state.json in the connection's state directory (0700): cursor and the pending answer.
-    The cursor belongs to one session: a new session starts again from '0' (the bridge does not
-    carry messages over to a new session)."""
+    """Private state per connection. Keep unresolved message IDs across session changes."""
 
     def __init__(self, directory, session_id):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         os.chmod(directory, 0o700)
         self.path = os.path.join(directory, "state.json")
+        self.marker = os.path.join(directory, ".outcomes-v2")
         self.session = session_id
         self.reload()
 
-    def reload(self):
-        """Read the state again; the link calls it before every step (another worker may have moved it)."""
+    def reload(self, connection=None):
+        def require(ok):
+            if not ok:
+                raise BridgeError("bridge_state_unavailable")
+
         try:
             with open(self.path, encoding="utf-8") as f:
-                self.data = json.load(f)
-        except (FileNotFoundError, ValueError):
-            self.data = {}
-        if self.data.get("session") != self.session:
-            self.data = {"session": self.session, "after_id": "0", "pending": None}
+                d = json.load(f)
+        except FileNotFoundError:
+            require(not os.path.lexists(self.marker))
+            d = {"session": self.session, "after_id": "0", "pending": None}
+        except (ValueError, RecursionError):
+            raise BridgeError("bridge_state_unavailable") from None
+        require(isinstance(d, dict) and {"session", "after_id", "pending"} <= d.keys())
+        sid, after, pending = d["session"], d["after_id"], d["pending"]
+        require(isinstance(sid, str) and sid and isinstance(after, str) and (after == "0" or
+                (after.startswith(sid + ":") and after[len(sid) + 1:].isascii() and after[len(sid) + 1:].isdigit())))
+        legacy = "format" not in d
+        if legacy:
+            require(set(d) == {"session", "after_id", "pending"} and not os.path.lexists(self.marker))
+            d.update(format=2, connection=connection, held={})
+        else:
+            require(d["format"] == 2 and isinstance(d.get("connection"), str) and d["connection"]
+                    and (connection is None or d["connection"] == connection) and isinstance(d.get("held"), dict))
+        require(all(isinstance(mid, str) and mid and isinstance(v, list) and len(v) == 2
+                    and isinstance(v[0], str) and v[0] and v[1] in ("unknown", "no_reply")
+                    for mid, v in d["held"].items()))
+        if pending is not None:
+            require(isinstance(pending, dict) and isinstance(pending.get("message_id"), str) and pending["message_id"])
+            if legacy:
+                require(set(pending) == {"message_id", "text"} and isinstance(pending["text"], str))
+            else:
+                require((pending.get("kind") == "started" and set(pending) == {"kind", "message_id"}) or
+                        (pending.get("kind") == "answer" and set(pending) == {"kind", "message_id", "text"}
+                         and isinstance(pending["text"], str) and pending["text"].strip()))
+            if legacy or sid != self.session:
+                # A legacy pending text may be an error code. Do not send it or call the provider again.
+                d["held"][pending["message_id"]] = [sid, "unknown"]
+                d["pending"] = None
+        if sid != self.session:
+            d.update(session=self.session, after_id="0")
+        self.data = d
 
     @property
     def after_id(self):
         return self.data["after_id"]
 
-    def pending_for(self, message_id):
-        p = self.data.get("pending")
-        return p["text"] if p and p.get("message_id") == message_id else None
-
-    def keep_pending(self, message_id, text):
-        self.data["pending"] = {"message_id": message_id, "text": text}
+    def save(self):
         _atomic_write(self.path, self.data)
+        if not os.path.lexists(self.marker):
+            # Production creates <existing owner state>/provider-bridge/<connection> on first use.
+            parent = os.path.dirname(os.path.abspath(os.path.dirname(self.path)))
+            _sync_dir(parent)
+            _sync_dir(os.path.dirname(parent))
+            _atomic_write(self.marker, 2)
 
-    def advance(self, after_id):
-        self.data["after_id"] = after_id
-        self.data["pending"] = None
-        _atomic_write(self.path, self.data)
+    def prior(self, mid):
+        pending = self.data["pending"]
+        if pending and pending["message_id"] != mid:
+            # The old offer disappeared before completion. Never transfer its answer to the new offer.
+            self.data["held"][pending["message_id"]] = [self.session, "unknown"]
+            self.data["pending"] = None
+            self.save()
+        held = self.data["held"].get(mid)
+        if held:
+            return held[1], None
+        if self.data["pending"]:
+            return ("answer", pending["text"]) if pending["kind"] == "answer" else ("unknown", None)
+        return None, None
+
+    def pending(self, mid, kind, **fields):
+        self.data["pending"] = dict(message_id=mid, kind=kind, **fields)
+        self.save()
+
+    def advance(self, after_id, mid, outcome):
+        if outcome in ("unknown", "no_reply"):
+            self.data["held"].setdefault(mid, [self.session, outcome])
+        self.data.update(after_id=after_id, pending=None)
+        self.save()
 
 
 # ---------------------------------------------------------------- the link
 
 def fit_reply(text):
-    text = text if text.strip() else EMPTY_REPLY
+    if not isinstance(text, str) or not text.strip():
+        raise ProviderOutcomeUnknown("provider_invalid_output")
     if len(text) <= REPLY_MAX:
         return text
     return text[:REPLY_MAX - len(CUT_MARK)] + CUT_MARK
@@ -438,23 +499,29 @@ class Link:
         self.log = log or (lambda event, **fields: None)
 
     def step(self):
-        """One message. Returns 'idle', 'answered', 'already_answered' or raises BridgeError.
-        The caller serialises steps of one connection (ProviderLink holds the profile lock)."""
-        self.store.reload()
+        """Settle one offer under the caller's profile lock. A received message need not have an answer."""
+        self.store.reload(self.bridge.connection)
         message, next_after = self.bridge.read(self.store.after_id)
         if not message:
             return "idle"
         mid = str(message["message_id"])
         self.bridge.ack(mid)
-        answer = self.store.pending_for(mid)
-        if answer is None:
+        kind, answer = self.store.prior(mid)
+        if kind in ("unknown", "no_reply"):
+            self.store.advance(next_after, mid, kind)
+            self.log(kind, message_id=mid)
+            return kind
+        if kind is None:
+            # Persist the intent before an external effect; only a typed answer is safe to replay.
+            self.store.pending(mid, "started")
             try:
                 answer = fit_reply(self.run(message["text"]))
-                self.log("provider_ok", message_id=mid, length=len(answer))
             except ProviderFailure as err:
-                answer = err.code                   # a fixed code, never application output
+                self.store.advance(next_after, mid, err.outcome)
                 self.log("provider_failed", message_id=mid, code=err.code)
-            self.store.keep_pending(mid, answer)
+                return err.outcome
+            self.store.pending(mid, "answer", text=answer)
+            self.log("provider_ok", message_id=mid, length=len(answer))
         try:
             self.bridge.reply(mid, answer)
             outcome = "answered"
@@ -463,7 +530,7 @@ class Link:
                 raise
             outcome = "already_answered"   # another reply was recorded earlier; never overwrite it
             self.log("reply_conflict", message_id=mid)
-        self.store.advance(next_after)
+        self.store.advance(next_after, mid, outcome)
         self.log(outcome, message_id=mid)
         return outcome
 
@@ -485,6 +552,12 @@ class Link:
 
 
 class ProviderFailure(Exception):
+    outcome = "no_reply"
+
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+class ProviderOutcomeUnknown(ProviderFailure):
+    outcome = "unknown"
