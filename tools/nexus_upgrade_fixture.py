@@ -9,7 +9,11 @@ for the Nexus service and for the database service.
       release holds health-probe-fail or, with a database (DIR/db.json), when the runner of the release does not
       report state ok (as the closed schema gate of the store answers)
   nexus_upgrade_fixture.py ctl DIR BASE PORT ARGS   the systemctl subset nexus_upgrade.py and nexus_backup.py use
-      (list-units, show, is-active, start, stop, restart); mariadb.service runs mariadbd with DIR/db.json
+      (list-units, show, is-active, start, stop, restart, several units per call); mariadb.service runs mariadbd
+      with DIR/db.json; with DIR/vault.unit the vault unit is loaded: it starts sealed (DIR/vault.sealed, removed by
+      the test as its owner would unseal it) and answers GET /v1/sys/seal-status on DIR/bao.sock; the K9 broker
+      (redimo-nexus-k9.service) does not start without a running unsealed vault or while DIR/k9.fail exists (its
+      ExecStartPre needs the vault socket); any other unit is a process that only waits
 """
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
@@ -23,6 +27,9 @@ import time
 import zipfile
 
 DB_UNIT = "mariadb.service"
+MAIN = "redimo-nexus.service"
+VAULT = "redimo-nexus-vault.service"
+K9 = "redimo-nexus-k9.service"
 
 
 def gate_open(release, directory):
@@ -66,6 +73,29 @@ def service(base, port, directory):
     HTTPServer(("127.0.0.1", int(port)), Handler).serve_forever()
 
 
+def vault(directory):
+    import socketserver
+    directory = Path(directory)
+    path = directory / "bao.sock"
+    path.unlink(missing_ok=True)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def address_string(self):
+            return "unix"
+
+        def do_GET(self):
+            body = json.dumps({"sealed": (directory / "vault.sealed").exists()}).encode()
+            self.send_response(200 if self.path == "/v1/sys/seal-status" else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    socketserver.UnixStreamServer(str(path), Handler).serve_forever()
+
+
 def alive(pidfile):
     try:
         os.kill(int(pidfile.read_text()), 0)
@@ -107,39 +137,69 @@ def start(directory, base, port, name, pidfile):
                 return 1
             time.sleep(.2)
         return 1
-    proc = subprocess.Popen([sys.executable, "-I", "-B", __file__, "service", base, port, str(directory)],
-                            start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if name == VAULT:
+        (directory / "vault.sealed").write_text("sealed\n")  # OpenBao starts sealed
+        (directory / "bao.sock").unlink(missing_ok=True)
+        proc = subprocess.Popen([sys.executable, "-I", "-B", __file__, "vault", str(directory)],
+                                start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pidfile.write_text(str(proc.pid))
+        for _ in range(100):
+            if (directory / "bao.sock").is_socket():
+                return 0
+            time.sleep(.05)
+        return 1
+    if name == K9 and (not alive(directory / (VAULT + ".pid")) or (directory / "vault.sealed").exists()
+                       or (directory / "k9.fail").exists()):
+        return 1
+    if name == MAIN:
+        command = [sys.executable, "-I", "-B", __file__, "service", base, port, str(directory)]
+    else:
+        command = [sys.executable, "-I", "-B", __file__, "wait", str(directory)]
+    proc = subprocess.Popen(command, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pidfile.write_text(str(proc.pid))
     return 0
 
 
 def ctl(directory, base, port, args):
     directory = Path(directory)
-    name = args[-1] if args else ""
-    pidfile = directory / (name + ".pid")
-    if args[0] == "list-units":
+    verb = args[0] if args else ""
+    names = [a for a in args[1:] if not a.startswith("-")]
+    if verb == "list-units":
         for p in sorted(directory.glob("redimo-nexus*.service.pid")):
             if alive(p):
                 print(p.name[:-4], "loaded active running fixture")
         return 0
-    if args[0] == "show":
-        print("simple")
+    if verb == "show":
+        if "LoadState" in args:
+            loaded = args[-1] == VAULT and (directory / "vault.unit").exists()
+            print("LoadState=" + ("loaded" if loaded else "not-found"))
+            print("ActiveState=" + ("active" if loaded and alive(directory / (VAULT + ".pid")) else "inactive"))
+        else:
+            print("simple")
         return 0
-    if args[0] == "is-active":
-        return 0 if alive(pidfile) else 3
-    if args[0] == "stop":
-        stop(pidfile)
-        return 0
-    if args[0] == "start":
-        return start(directory, base, port, name, pidfile)
-    if args[0] == "restart":
-        stop(pidfile)
-        return start(directory, base, port, name, pidfile)
-    return 1
+    rc = 0
+    for name in names:
+        pidfile = directory / (name + ".pid")
+        if verb == "is-active":
+            rc = rc or (0 if alive(pidfile) else 3)
+        elif verb == "stop":
+            stop(pidfile)
+        elif verb == "start":
+            rc = start(directory, base, port, name, pidfile) or rc
+        elif verb == "restart":
+            stop(pidfile)
+            rc = start(directory, base, port, name, pidfile) or rc
+        else:
+            return 1
+    return rc if names else 1
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "service":
         service(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif sys.argv[1] == "vault":
+        vault(sys.argv[2])
+    elif sys.argv[1] == "wait":
+        signal.pause()
     else:
         sys.exit(ctl(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]))

@@ -7,7 +7,9 @@
 # Checks: an expand unit that fails is restored from the backup; an expand release goes through; a release that fails
 # its health check after the runner is restored; rollback of class 2 restores only on request and keeps the replaced
 # data aside; an interrupted class 2 upgrade is recovered; class 3 needs --fenced, refuses while a service session
-# is open and goes through with stopped writers; an installation from before the runner is adopted on the fenced path.
+# is open and goes through with stopped writers; an installation from before the runner is adopted on the fenced path;
+# incident 4.1 (VM 119, 8. 12. 2026): the vault keeps running and the K9 broker stops and starts after it, a sealed
+# vault refuses, and a backup is put back once: a recover after a failed return keeps what was written since.
 #   bash tools/test-nexus-upgrade-db.sh OLD_FOUNDATION NEW_FOUNDATION   (OLD: a release before the runner, 90de4117;
 #                                                                         run inside a container started with --init)
 set -u
@@ -74,7 +76,8 @@ node() {  # $1 node name, $2 installed release, $3 port: base, state, ctl, datab
 use() { N=$W/$1; S=$N/db/db.sock; PORT=$2; }
 up() {  # rest: arguments of nexus_upgrade.py, run from the unpacked new release; JSON in $out, status in $RC_UP
     out=$(python3 -I -B "$NEW/nexus_upgrade.py" "$@" --base "$N/opt" --state "$N/state" --lock "$N/lock/setup.lock" \
-          --systemctl "$N/ctl" --port "$PORT" --health-seconds 15 --socket "$S" --backups "$N/backups" 2>&1); RC_UP=$?
+          --systemctl "$N/ctl" --port "$PORT" --health-seconds 15 --socket "$S" --backups "$N/backups" \
+          --vault-socket "$N/ctl.d/bao.sock" 2>&1); RC_UP=$?
 }
 j() { python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(eval(sys.argv[2],{},d))' "$out" "$1" 2>/dev/null; }
 steps() { j '" ".join(s["step"] for s in steps)'; }
@@ -135,6 +138,40 @@ up apply --archive "$W/G.zip" --approve-manifest "$RG" --fenced
 up recover --approve-manifest "$RB"
 [[ $RC_UP = 0 && $(steps) = "journal restore switch start health" && $(cur) = "$RB" && $(has upgrade_probe) = 0 && ! -e "$N/state/upgrade-pending.json" ]] && settle "$RB" \
     && ok "recover: the backup is restored, B runs and is verified" || bad "recover: $(steps) / $out"
+
+# ---- incident 4.1 (VM 119, 8. 12. 2026): vault and K9 broker; a backup is put back once per journal
+touch "$N/ctl.d/vault.unit"; "$N/ctl" start redimo-nexus-vault.service; rm -f "$N/ctl.d/vault.sealed"
+"$N/ctl" start redimo-nexus-k9.service
+vpid=$(cat "$N/ctl.d/redimo-nexus-vault.service.pid"); kpid=$(cat "$N/ctl.d/redimo-nexus-k9.service.pid")
+touch "$N/ctl.d/vault.sealed"; n0=$(ls "$N/backups" | wc -l)
+up apply --archive "$W/D.zip" --approve-manifest "$RD"
+[[ $RC_UP = 1 && $(j 'vault') = sealed && $(cur) = "$RB" && $(ls "$N/backups" | wc -l) = "$n0" ]] && ok "class 2 with a sealed vault is refused before any change (no backup taken)" || bad "sealed D: $out"
+rm -f "$N/ctl.d/vault.sealed"
+up apply --archive "$W/D.zip" --approve-manifest "$RD"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RD" && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && ! -e "$N/ctl.d/vault.sealed" \
+   && $(cat "$N/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$N/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 \
+   && $(j '[s["detail"] for s in steps if s["step"] == "start"][0]') = *redimo-nexus-k9.service* && $(j '[s["detail"] for s in steps if s["step"] == "start"][0]') != *vault* ]] && settle "$RD" \
+    && ok "class 2 B->D: the vault keeps running unsealed, the K9 broker stops and starts after it, D serves" || bad "D with vault: $(steps) / $out"
+up rollback --approve-manifest "$RB" --restore-backup
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && $("$N/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 ]] && settle "$RB" \
+    && ok "rollback D->B with the vault and the K9 broker running" || bad "rollback with vault: $(steps) / $out"
+touch "$N/ctl.d/k9.fail"  # the broker does not start: the upgrade fails, the return restores and fails again
+up apply --archive "$W/D.zip" --approve-manifest "$RD"
+bid=$(j 'backup_id')
+[[ $RC_UP = 3 && $(j 'result') = failed && $(steps) = *"failed restore unfence switch rollback_failed"* && -n $bid && $(cur) = "$RB" \
+   && $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["phase"])' "$N/state/upgrade-pending.json") = restored ]] \
+    && ok "B->D with a broker that does not start: restored once, the return fails, the journal reads restored" || bad "k9 fail: $(steps) / $out"
+rm -f "$N/ctl.d/k9.fail"; "$N/ctl" start redimo-nexus-k9.service redimo-nexus.service
+mariadb --no-defaults --socket="$S" -e "CREATE TABLE nexus.upgrade_live_probe (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO nexus.upgrade_live_probe VALUES (41)"
+# the journal as the earlier version of this tool leaves it (its phase stays switching after the restore)
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["phase"]="switching";json.dump(d,open(p,"w"))' "$N/state/upgrade-pending.json"
+up recover --approve-manifest "$RB"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(steps) = "journal restore unfence switch start health" && $(j '[s["detail"] for s in steps if s["step"] == "restore"][0]["already"]') = True \
+   && $(cur) = "$RB" && $(has upgrade_live_probe) = 1 && $(locked) = false && ! -e "$N/state/upgrade-pending.json" \
+   && $(cat "$N/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" ]] && settle "$RB" \
+    && ok "recover after the failed return (journal of the earlier version): no second restore, the write made since stays, B runs, accounts unlocked" || bad "recover once: $(steps) / $out"
+mariadb --no-defaults --socket="$S" -e "DROP TABLE nexus.upgrade_live_probe"
+"$N/ctl" stop redimo-nexus-k9.service redimo-nexus-vault.service; rm -f "$N/ctl.d/vault.unit"
 
 # ---- class 3: a contract unit
 up apply --archive "$W/D.zip" --approve-manifest "$RD" >/dev/null

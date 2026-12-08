@@ -6,7 +6,8 @@
 # Checks: class 1 there and back, a failing class 1 switches back, class 2 without a database fails before any
 # database change, changed system files stay refused (classes 2 and 3 with MariaDB: tools/test-nexus-upgrade-db.sh),
 # an interrupted upgrade is recovered, the same release twice changes nothing, the tool deploys from the unpacked
-# archive onto a release that does not have it yet, a held lock refuses.
+# archive onto a release that does not have it yet, a held lock refuses; the vault is never restarted, a sealed or
+# stopped vault refuses before any change and the K9 broker restarts after it (incident 4.1 on VM 119, 8. 12. 2026).
 #   bash tools/test-nexus-upgrade.sh [FOUNDATION_DIR]      (run inside a container started with --init)
 set -u
 F=$(realpath "${1:-$(dirname "$0")/../foundation}"); TOOLS=$(dirname "$(realpath "$0")")
@@ -59,7 +60,7 @@ mkdir "$W/unpacked"; (cd "$W/unpacked" && python3 -c "import zipfile,sys; zipfil
 up() {  # $1 tool dir, rest: arguments; prints the JSON report, exit status of the tool in $RC_UP
     local dir=$1; shift
     out=$(python3 -I -B "$dir/nexus_upgrade.py" "$@" --base "$W/opt" --state "$W/state" --lock "$W/lock/setup.lock" \
-          --systemctl "$W/ctl" --port "$PORT" --health-seconds 8 2>&1); RC_UP=$?
+          --systemctl "$W/ctl" --port "$PORT" --health-seconds 8 --vault-socket "$W/ctl.d/bao.sock" 2>&1); RC_UP=$?
 }
 j() { python3 -c 'import json,sys;d=json.loads(sys.argv[1]);print(eval(sys.argv[2],{},d))' "$out" "$1" 2>/dev/null; }
 cur() { basename "$(readlink "$W/opt/current")"; }
@@ -97,6 +98,30 @@ up "$W/opt/current" apply --archive "$W/B.zip" --approve-manifest "$RB"
 [[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"recover first"* ]] && ok "apply refuses while an interrupted upgrade is pending" || bad "apply over a pending upgrade: $out"
 up "$W/unpacked" recover --approve-manifest "$RB"
 [[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(served) = "$RB" && ! -e "$W/state/upgrade-pending.json" ]] && ok "recover returns to B and verifies it" || bad "recover: $out"
+# ---- incident 4.1 (VM 119, 8. 12. 2026): the vault is never restarted; the K9 broker needs it running unsealed
+touch "$W/ctl.d/vault.unit"; "$W/ctl" start redimo-nexus-vault.service; rm -f "$W/ctl.d/vault.sealed"
+"$W/ctl" start redimo-nexus-k9.service
+vpid=$(cat "$W/ctl.d/redimo-nexus-vault.service.pid"); kpid=$(cat "$W/ctl.d/redimo-nexus-k9.service.pid")
+touch "$W/ctl.d/vault.sealed"
+up "$W/unpacked" plan --archive "$W/A.zip" --approve-manifest "$RA"
+[[ $RC_UP = 0 && $(j 'vault') = sealed && $(j 'str(refused)') = *"unseals it first"* ]] && ok "plan shows the sealed vault as a refusal" || bad "plan sealed: $out"
+up "$W/unpacked" apply --archive "$W/A.zip" --approve-manifest "$RA"
+[[ $RC_UP = 1 && $(j 'vault') = sealed && $(j 'steps[-1]["detail"]') = *"unseals it first"* && $(cur) = "$RB" && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") = "$kpid" ]] \
+    && ok "a sealed vault refuses the switch before any change" || bad "apply sealed: $out"
+rm -f "$W/ctl.d/vault.sealed"
+up "$W/unpacked" apply --archive "$W/A.zip" --approve-manifest "$RA"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RA" && $(served) = "$RA" && $(j 'vault') = unsealed \
+   && $(cat "$W/ctl.d/redimo-nexus-vault.service.pid") = "$vpid" && ! -e "$W/ctl.d/vault.sealed" \
+   && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$W/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 \
+   && $(j '[s["detail"] for s in steps if s["step"] == "restart"][0]') != *vault* ]] \
+    && ok "class 1 B->A: the vault keeps running unsealed, the K9 broker restarts, A serves" || bad "apply with vault: $out"
+"$W/ctl" stop redimo-nexus-vault.service
+up "$W/unpacked" apply --archive "$W/B.zip" --approve-manifest "$RB"
+[[ $RC_UP = 1 && $(j 'vault') = inactive && $(cur) = "$RA" ]] && ok "a stopped vault refuses before any change" || bad "apply vault stopped: $out"
+"$W/ctl" start redimo-nexus-vault.service; rm -f "$W/ctl.d/vault.sealed"
+up "$W/unpacked" rollback --approve-manifest "$RB"
+[[ $RC_UP = 0 && $(j 'result') = ok && $(cur) = "$RB" && $(served) = "$RB" && $(j 'vault') = unsealed ]] && ok "rollback A->B with the vault running unsealed" || bad "rollback with vault: $out"
+"$W/ctl" stop redimo-nexus-k9.service redimo-nexus-vault.service; rm -f "$W/ctl.d/vault.unit"
 exec 9>"$W/lock/setup.lock"; flock 9
 up "$W/opt/current" plan --archive "$W/B.zip" --approve-manifest "$RB"
 [[ $RC_UP = 1 && $(j 'steps[-1]["detail"]') = *"another installation"* ]] && ok "a held setup lock refuses" || bad "lock: $out"

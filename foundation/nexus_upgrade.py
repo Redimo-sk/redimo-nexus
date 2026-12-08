@@ -20,7 +20,13 @@ the change comes from the two manifests (release_class, a pure function the oper
 Classes 2 and 3 use nexus_backup.py and nexus_migrate.py of the new release. Every step of them is written to
 STATE/upgrade-pending.json before it runs, so recover knows whether the database changed and restores the backup
 only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
-writes made after the upgrade leave the running database (the replaced data directory is kept aside).
+writes made after the upgrade leave the running database (the replaced data directory is kept aside). A backup
+is put back once per journal: the journal then reads "restored" (a journal of an earlier version finds the restore
+in its receipts), so a recover after a failed return never sets aside what was written since.
+The vault (OpenBao: program and storage outside the release) is never stopped or restarted: a restarted vault is
+sealed until its owner unseals it, and the K9 broker cannot start without it. apply and rollback are refused while
+the vault unit is loaded but not running unsealed. The services start in one systemctl call, so systemd keeps their
+After= order, and the main service starts last; they stop the other way round.
 The tool runs as root from an installed release or straight from the unpacked archive of the new release: it uses
 only the standard library and the archive it deploys, nothing of the installed release. One JSON document goes to
 stdout and is appended to STATE/releases.jsonl. Exit status: 0 done, planned or unchanged; 1 refused (nothing
@@ -37,6 +43,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -51,6 +58,10 @@ CAP = 64 * 1024 * 1024
 UNITS = "schema-migrations.json"
 MAIN = "redimo-nexus.service"
 KEEP_RUNNING = frozenset({"redimo-nexus-cockpit.service"})
+VAULT = "redimo-nexus-vault.service"
+VAULT_SOCKET = "/run/redimo-nexus-vault/bao.sock"
+# Run outside the release; never stopped, started or restarted by this tool (journals of earlier versions list them).
+OUTSIDE = frozenset({VAULT})
 # Installed outside the release directory by setup-ubuntu.sh; a change needs that installation step, not a switch.
 SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
 SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
@@ -305,6 +316,7 @@ class Node:
         self.socket = args.socket
         self.db_unit = args.db_unit
         self.backups = args.backups
+        self.vault_socket = getattr(args, "vault_socket", VAULT_SOCKET)
 
     # releases -------------------------------------------------------
     def current(self):
@@ -356,27 +368,60 @@ class Node:
         names = {MAIN}
         for line in out.splitlines():
             name = line.split()[0] if line.split() else ""
-            if re.fullmatch(r"redimo-nexus[a-z0-9-]*\.service", name):
+            if re.fullmatch(r"redimo-nexus[a-z0-9-]*\.service", name) and name not in OUTSIDE:
                 _, kind = self.systemctl("show", "-p", "Type", "--value", name, check=False)
                 if kind.strip() != "oneshot":
                     names.add(name)
         return sorted(names)
 
+    @staticmethod
+    def groups(services, skip=()):
+        """The services this tool manages, in order: all but the main service in one systemctl call (systemd orders
+        them by their After= and Before=, so the K9 broker follows the vault it needs), then the main service."""
+        names = [n for n in services if n not in OUTSIDE and n not in skip]
+        return [g for g in ([n for n in names if n != MAIN], [n for n in names if n == MAIN]) if g]
+
+    def call(self, verb, group):
+        if self.systemctl(verb, *group, check=False)[0] != 0:
+            down = [n for n in group if verb != "stop"
+                    and self.systemctl("is-active", "--quiet", n, check=False)[0] != 0]
+            raise Failed("systemctl %s failed: %s" % (verb, ", ".join(down or group)))
+
     def restart(self, services):
         # A class 1 switch never restarts the owner's Cockpit terminal (socket activated); a changed
         # Cockpit file is a class 2 deployment, whose offline stop (stop below) still includes it.
-        for name in services:
-            if name in KEEP_RUNNING:
-                continue
-            self.systemctl("restart", name)
+        for group in self.groups(services, KEEP_RUNNING):
+            self.call("restart", group)
 
     def stop(self, services):
-        for name in reversed(services):
-            self.systemctl("stop", name)
+        for group in reversed(self.groups(services)):
+            self.call("stop", group)
 
     def start(self, services):
-        for name in services:
-            self.systemctl("start", name)
+        for group in self.groups(services):
+            self.call("start", group)
+
+    def vault_state(self):
+        """absent (no vault unit), inactive, sealed, unsealed or unknown (running, no answer on its socket)."""
+        _, out = self.systemctl("show", "-p", "LoadState", "-p", "ActiveState", VAULT, check=False)
+        props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        if props.get("LoadState") != "loaded":
+            return "absent"
+        if props.get("ActiveState") != "active":
+            return "inactive"
+        conn = http.client.HTTPConnection("localhost", timeout=3)
+        try:
+            conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.sock.settimeout(3)
+            conn.sock.connect(str(self.vault_socket))
+            conn.request("GET", "/v1/sys/seal-status")
+            body = json.loads(conn.getresponse().read(65536) or b"{}")
+        except (OSError, ValueError, http.client.HTTPException):
+            return "unknown"
+        finally:
+            conn.close()
+        sealed = body.get("sealed") if isinstance(body, dict) else None
+        return "unsealed" if sealed is False else "sealed" if sealed is True else "unknown"
 
     # database tools of a release (classes 2 and 3) -------------------
     def tool(self, rev, name, *args):
@@ -418,7 +463,7 @@ class Node:
         last = "no answer"
         while True:
             try:
-                for name in services:
+                for name in [n for n in services if n not in OUTSIDE]:
                     require(self.systemctl("is-active", "--quiet", name, check=False)[0] == 0, name + " inactive",
                             Failed)
                 conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -790,11 +835,18 @@ def return_to(node, report, pending):
         if "git_units" in pending:
             git_restore_units(node, pending)
             report.step("git_restore_units")
-        if pending["phase"] in CHANGED_DB:
+        if pending["phase"] == "restored" or (pending["phase"] in CHANGED_DB and restore_recorded(node, pending)):
+            # put back by an earlier run of this journal: what was written since stays in the running database
+            pending["phase"] = "restored"
+            write_journal(node, pending)
+            report.step("restore", {"id": pending["backup_id"], "already": True})
+        elif pending["phase"] in CHANGED_DB:
             require(pending.get("backup_id"), "no backup recorded for a changed database", Failed)
             out = node.backup_tool(pending["new"], "restore", "--id", pending["backup_id"], "--server", "systemd")
             require(out.get("check", {}).get("result") == "ok", "the restored database differs from backup %s"
                     % pending["backup_id"], Failed)
+            pending["phase"] = "restored"
+            write_journal(node, pending)
             report.step("restore", {"id": pending["backup_id"], "kept_aside": out.get("kept_aside")})
         if pending.get("fence") or (pending.get("fenced") and "git_units" not in pending):
             # the backup was taken under the fence: the restored accounts are locked even when the fence record is
@@ -815,6 +867,34 @@ def return_to(node, report, pending):
     except (Failed, Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         report.step("rollback_failed", str(exc))
         return False
+
+
+def restore_recorded(node, pending):
+    """True when the backup of this journal was already put back: a journal of an earlier version of this tool kept
+    its phase after the restore, so a receipt of this journal's backup that lists the verified restore counts."""
+    backup = pending.get("backup_id")
+    path = node.state / "releases.jsonl"
+    if not backup or not path.is_file():
+        return False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("backup_id") != backup:
+            continue
+        for step in entry.get("steps") or []:
+            detail = step.get("detail") if isinstance(step, dict) else None
+            if step.get("step") == "restore" and isinstance(detail, dict) and detail.get("id") == backup:
+                return True
+    return False
+
+
+def vault_ready(node, report):
+    """Refuses (nothing changed) unless the vault is absent or runs unsealed."""
+    state = report.doc["vault"] = node.vault_state()
+    require(state in ("absent", "unsealed"), "the vault is %s: its owner starts and unseals it first; this tool "
+            "never restarts the vault" % state)
 
 
 def last_receipt(node):
@@ -867,6 +947,11 @@ def run(args, report):
                     report.doc["project_repository_managed"] = True
             elif node.git_proof:
                 verdict["refused"].append("no Git panel unit transition in this release")
+            if new != prev:
+                vault = report.doc["vault"] = node.vault_state()
+                if vault not in ("absent", "unsealed"):
+                    verdict["refused"].append("the vault is %s: its owner starts and unseals it first; this tool "
+                                              "never restarts the vault" % vault)
             refusal = system_refusal(getattr(args, "system_root", "/"), old_other, new_other, installed)
             if refusal:
                 verdict["refused"].append(refusal)
@@ -891,7 +976,7 @@ def run(args, report):
             require(journal.exists(), "no interrupted upgrade")
             pending = json.loads(journal.read_text(encoding="ascii"))
             report.doc.update({"new": pending["new"], "class": pending["class"],
-                               "backup_id": pending.get("backup_id")})
+                               "backup_id": pending.get("backup_id"), "vault": node.vault_state()})
             require(args.approve_manifest == pending["prev"], "recover returns to %s: approve that release"
                     % pending["prev"][:12])
             require(prev in (pending["prev"], pending["new"]), "current release is neither side of the pending upgrade")
@@ -929,6 +1014,7 @@ def run(args, report):
         require(receipt is not None and receipt["new"] == prev, "the running release was not installed by this tool")
         require(args.approve_manifest == receipt["prev"], "rollback returns to %s: approve that release"
                 % receipt["prev"][:12])
+        vault_ready(node, report)
         previous = check_release(node.base / "releases" / receipt["prev"], receipt["prev"])
         if git_unit_change(previous, old_entries):
             require(receipt.get("git_units"), "no recorded pre-prepare Git units; use the verified separate restore")
@@ -995,6 +1081,7 @@ def main(argv=None):
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock", help="database socket (classes 2 and 3)")
     parser.add_argument("--db-unit", default="mariadb.service", help="database service restarted by a restore")
     parser.add_argument("--backups", default="/var/backups/redimo-nexus", help="backup root of nexus_backup.py")
+    parser.add_argument("--vault-socket", default=VAULT_SOCKET, help="OpenBao socket (seal status only)")
     args = parser.parse_args(argv)
     report = Report(args.mode)
     os.umask(0o022)
