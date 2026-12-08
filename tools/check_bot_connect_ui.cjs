@@ -61,12 +61,12 @@ async function open(browser,width,{get=F.get_200,mutate=null,theme=null,forced=f
   const ctx=await browser.newContext({viewport:{width,height:820},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     forcedColors:forced?'active':'none'});
   const data=appData();
-  const srv={get:clone(get),gets:0,posts:[],post:server(),stale:false};
+  const srv={get:clone(get),gets:0,langs:[],posts:[],post:server(),stale:false};
   await ctx.route('**/*',async r=>{
     const req=r.request(),u=new URL(req.url());
     if(u.origin!==origin)return r.abort();
     if(u.pathname==='/bot-connect'){
-      if(req.method()==='GET'){srv.gets++;return r.fulfill({status:srv.get.status,json:srv.get.body});}
+      if(req.method()==='GET'){srv.gets++;srv.langs.push(u.searchParams.get('lang'));return r.fulfill({status:srv.get.status,json:srv.get.body});}
       const body=JSON.parse(req.postData() || '{}');srv.posts.push(body);
       const answer=srv.post(body,srv);
       return r.fulfill({status:answer.status,json:answer.body});
@@ -214,6 +214,11 @@ async function runMain(browser,width,failures,mutate=null){
     await p.getByRole('group',{name:'eunomia'}).getByRole('button',{name:'Naozaj odpojiť'}).click();
     await p.getByText('Odpojené v bráne, jadro ešte nepotvrdilo.').waitFor({timeout:3000}).catch(()=>{});
     check(await statusText(page)==='Odpojené v bráne, jadro ešte nepotvrdilo.','core pending not said');
+    // The gateway names types in the console language: lang on the panel reads, create and refresh, not on disconnect.
+    const named=srv.langs.filter(l=>l!==null);
+    check(named.length>0 && named.every(l=>l==='sk'),'panel read without lang=sk '+JSON.stringify(srv.langs));
+    check(srv.posts.filter(b=>b.action==='create'||b.action==='refresh').every(b=>b.lang==='sk')
+      && srv.posts.filter(b=>b.action==='disconnect').every(b=>!('lang' in b)),'lang missing on create or refresh '+JSON.stringify(srv.posts));
     check((await rows(page)).find(r=>r.name==='eunomia')?.words==='Odpojený','disconnected row state');
     check((await domHas(page,secretValues)).length===0,'texts kept after disconnect');
     // name_taken at the name.
