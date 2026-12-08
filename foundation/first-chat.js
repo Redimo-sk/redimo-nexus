@@ -90,14 +90,26 @@ function renderFirstChat(item, heading, detail) {
     const owner=goal.source==='owner';
     goalText.toggleAttribute('data-user-content',owner);
     goalText.textContent=goal.text || 'Zatiaľ bez zadaného cieľa.';
-    const providers=[...new Set((goal.tasks || []).map(task=>names[task.provider] || task.provider))].join(', ');
+    const taskKeys=[...new Set((goal.tasks || []).map(task=>task.provider))];
+    const providers=taskKeys.map(key=>names[key] || key).join(', ');
+    // The names of the agents at work open their cards (NexusAgentCard.link); without the card they are text.
+    const workers=parent=>{
+      const who=add(parent,'strong');
+      if(!taskKeys.length)who.append('Agent');
+      taskKeys.forEach((key,i)=>{
+        if(i)who.append(', ');
+        if(window.NexusAgentCard)NexusAgentCard.link(who,names[key] || key,{agent_id:key,provider:key}).dataset.userContent='';
+        else who.append(names[key] || key);
+      });
+      who.append(' · ');
+    };
     goalPhase.replaceChildren();
-    if(providers && goal.phase!=='direction')add(goalPhase,'strong',providers+' · ');
+    if(providers && goal.phase!=='direction')workers(goalPhase);
     if(phaseLabels[goal.phase])add(goalPhase,'span',phaseLabels[goal.phase]);
     currentWork.hidden=!(owner && goal.phase==='direction' && goal.task_text);
     if(!currentWork.hidden){
       currentWork.replaceChildren();
-      add(currentWork,'strong',(providers || 'Agent')+' · ');
+      workers(currentWork);
       add(currentWork,'span',goal.task_text);
       if(phaseLabels[goal.work_phase]){
         add(currentWork,'br'); add(currentWork,'span',phaseLabels[goal.work_phase]);

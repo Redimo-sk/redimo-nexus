@@ -11,6 +11,9 @@ export async function showCalendar({pane,title,add,button,request},agent=null){
   if(!view.isConnected)return;
   feedback.textContent='';
   const plain=(parent,tag,text)=>{const el=add(parent,tag,text);el.dataset.userContent='';return el;};
+  // The name of an agent opens its card over the calendar (NexusAgentCard.link); without the card it is text.
+  const agentName=(parent,agent)=>window.NexusAgentCard ?
+    NexusAgentCard.link(parent,agent.name,{agent_id:agent.key,name:agent.name}).dataset.userContent='' : plain(parent,'span',agent.name);
   const userDate=value=>value?new Intl.DateTimeFormat(document.documentElement.lang||'sk',
     {dateStyle:'medium',timeZone:'UTC'}).format(new Date(value+'T00:00:00Z')):'—';
   const cadence={monthly:'Mesačne',annual:'Ročne',irregular:'Nepravidelne'};
@@ -64,7 +67,7 @@ export async function showCalendar({pane,title,add,button,request},agent=null){
     form(view,null);
   }else{
     const selected=visible.flatMap(p=>p.agents).find(a=>a.key===agent);
-    if(selected)plain(view,'h2',selected.name);
+    if(selected)agentName(add(view,'h2'),selected);
     button(view,'Celý kalendár platieb',()=>showCalendar({pane,title,add,button,request}));
   }
   add(view,'h2','Predplatné');
@@ -77,7 +80,10 @@ export async function showCalendar({pane,title,add,button,request},agent=null){
     pair('Cena za obdobie',row.price==null?'—':row.price+' '+(row.currency??''));
     if(row.cadence){add(dl,'dt','Obdobie');add(dl,'dd',cadence[row.cadence]);}
     pair(row.basis==='period_end'?'Koniec obdobia':'Ďalšia očakávaná platba',userDate(row.due));
-    if(row.agents.length)pair('Agenti',row.agents.map(a=>a.name).join(', '));
+    if(row.agents.length){
+      add(dl,'dt','Agenti');const names=add(dl,'dd');
+      row.agents.forEach((a,i)=>{if(i)names.append(', ');agentName(names,a);});
+    }
     pair('Zdroj evidencie',row.source);
     if(row.manual)add(card,'p','Zmena plánu bola zadaná vlastníkom.');
     const charge=row.last_charge;
