@@ -1264,7 +1264,9 @@ class Scenario:
         wait_for(lambda: self.vault.call('GET', 'sys/leader')['is_self'], 'restored vault')
         assert self.vault.call('GET', 'sys/seal-status')['sealed'] is False
         wait_for(lambda: self.status(account_a)['state'] not in ('vault_locked', 'vault_unavailable'), 'broker')
-        assert self.stored('groq', account_c) == (1, c1) and self.stored('groq', account_g) == (0, None)
+        # The restored c1 is there unless the broker already reconciled (it does when it sees the vault become
+        # ready again during the restore): then c1 is destroyed and C and G already wait as failed/vault_unavailable.
+        assert self.stored('groq', account_c) in ((1, c1), (1, None)) and self.stored('groq', account_g) == (0, None)
         before = len(self.provider.seen())
         self.verified(account_a, 2)
         assert self.last_key() == sha(QA.canaries['a2'])

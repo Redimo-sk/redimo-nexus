@@ -11,7 +11,13 @@
       and delivers it into /run after a restart). With --store-credential PATH (product) it encrypts it with
       systemd-creds (TPM2 if present, else the host key) and prints {"stored":true,"accessor":...} instead.
   grant-socket
-      ACL rw on the OpenBao socket for nexus-k9 and every nxv-<provider> account that exists (ExecStartPre)."""
+      ACL rw on the OpenBao socket for nexus-k9 and every nxv-<provider> account that exists (ExecStartPre).
+  after-restore [--mariadb-socket /run/mysqld/mysqld.sock]
+      Step of the restore procedure (Infra) after MariaDB and OpenBao came back together from an older copy, run
+      before the vault is unsealed. Nothing in either store tells that keys rotated or removed after the copy are
+      back, so every account that is not removed waits as failed/vault_unavailable until its owner verifies it or
+      enters the key again; the broker reconciles the rest when the vault becomes ready. No stdin; prints only
+      counts {"held":N,"accounts":M,"vault":"sealed"|"unsealed"|"unavailable"}."""
 import argparse
 import json
 import os
@@ -69,11 +75,40 @@ def provision(admin, period, store):
     return {'stored': True, 'accessor': doc['accessor']}
 
 
+def after_restore(socket_path):
+    """Hold every account that is not removed (failed/vault_unavailable) after a joint restore of an older copy;
+    root through the MariaDB socket (unix_socket authentication), no value is read. Returns counts only."""
+    import pymysql
+    conn = pymysql.connect(unix_socket=socket_path, user='root', database='nexus', charset='utf8mb4',
+                           connect_timeout=5, read_timeout=60, write_timeout=60, autocommit=False)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""UPDATE k9_account SET state='failed',reason='vault_unavailable',
+                           state_changed_at=UTC_TIMESTAMP(3)
+                           WHERE state IN ('key_saved','ready','failed','verifying')""")
+            held = cur.rowcount
+            cur.execute("SELECT COUNT(*) FROM k9_account WHERE state NOT IN ('removed','storing')")
+            accounts = int(cur.fetchone()[0])
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    try:
+        sealed = vault.call('GET', 'sys/seal-status', timeout=5).get('sealed')
+        state = 'sealed' if sealed is True else 'unsealed' if sealed is False else 'unavailable'
+    except Exception:
+        state = 'unavailable'
+    return {'held': held, 'accounts': accounts, 'vault': state}
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog='k9-admin.py')
-    parser.add_argument('operation', choices=('provision', 'grant-socket'))
+    parser.add_argument('operation', choices=('provision', 'grant-socket', 'after-restore'))
     parser.add_argument('--period', default=k9_vault.PERIOD)
     parser.add_argument('--store-credential')
+    parser.add_argument('--mariadb-socket', default='/run/mysqld/mysqld.sock')
     args = parser.parse_args(argv)
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -82,6 +117,8 @@ def main(argv):
     try:
         if args.operation == 'grant-socket':
             result = grant_socket()
+        elif args.operation == 'after-restore':
+            result = after_restore(args.mariadb_socket)
         else:
             raw = sys.stdin.buffer.read(200001)
             if len(raw) > 200000:

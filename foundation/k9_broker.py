@@ -152,6 +152,8 @@ class Broker:
         self.tickets = {}
         self.redeemed = set()
         self.leases = {}
+        # Whether MariaDB and OpenBao were reconciled since the vault last answered ready (recover, housekeeping).
+        self.reconciled = False
 
     def fence(self, account):
         return self.fences[uuid.UUID(account).int % len(self.fences)]
@@ -247,6 +249,23 @@ class Broker:
         wire.require(current == expected + 1 and not entry.get('destroyed') and not entry.get('deletion_time'),
                      'conflict')
         return current if retry else self.vault.write(ref, key, current)
+
+    def vault_differs(self, row):
+        """True when OpenBao does not hold the account's key as MariaDB records it: kv_version is not the current
+        live version (a restore of either side, or a write stopped between the vault and the database). A sealed or
+        unreachable vault raises Refused."""
+        current, versions = self.vault.versions(row['secret_ref'])
+        meta = versions.get(str(row['kv_version'])) or {}
+        return current != row['kv_version'] or bool(meta.get('destroyed')) or bool(meta.get('deletion_time'))
+
+    @staticmethod
+    def hold(cur, account, generation):
+        """The account waits as failed/vault_unavailable until its owner verifies it or enters the key again: what
+        the vault holds differs from what the database records, so it is never shown as ready meanwhile."""
+        cur.execute("""UPDATE k9_account SET state='failed',reason='vault_unavailable',state_changed_at=UTC_TIMESTAMP(3)
+                       WHERE account_id=%s AND generation=%s AND state IN ('key_saved','ready','failed')
+                       AND NOT (state='failed' AND reason<=>'vault_unavailable')""", (account, generation))
+        return cur.rowcount
 
     def worker_socket(self, row):
         return self.run_dir / ('worker-%s.sock' % row['provider'])
@@ -365,22 +384,34 @@ class Broker:
                                  consent)
             version = self.put(row['secret_ref'], key, row['kv_version'], prior is not None)
             del key
-            with self.db.transaction() as cur:
-                row = self.account(cur, account, lock=True)
-                wire.require(row['generation'] == expected, 'conflict')
-                rebind = self.is_current(cur, row['connection_id'])
-                cur.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
-                               WHERE account_id=%s AND state='active'""", (account,))
-                connection = self.connect(cur, row['provider'], row['access_method'], account,
-                                          expected + 1) if rebind else None
-                cur.execute("""UPDATE k9_account SET generation=%s,kv_version=%s,state='key_saved',reason=NULL,
-                               verified_at=NULL,model=COALESCE(%s,model),key_saved_at=UTC_TIMESTAMP(3),
-                               state_changed_at=UTC_TIMESTAMP(3),access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
-                               WHERE account_id=%s""", (expected + 1, version, model, 1 if connection else 0, account))
-                row = self.account(cur, account)
-                answer = {'account_id': account, 'state': 'key_saved', 'key_saved_at': wire.stamp(row['key_saved_at']),
-                          'generation': expected + 1}
-                self.finish(cur, rid, answer)
+            try:
+                with self.db.transaction() as cur:
+                    row = self.account(cur, account, lock=True)
+                    wire.require(row['generation'] == expected, 'conflict')
+                    rebind = self.is_current(cur, row['connection_id'])
+                    cur.execute("""UPDATE k9_connection SET state='superseded',ended_at=UTC_TIMESTAMP(3)
+                                   WHERE account_id=%s AND state='active'""", (account,))
+                    connection = self.connect(cur, row['provider'], row['access_method'], account,
+                                              expected + 1) if rebind else None
+                    cur.execute("""UPDATE k9_account SET generation=%s,kv_version=%s,state='key_saved',reason=NULL,
+                                   verified_at=NULL,model=COALESCE(%s,model),key_saved_at=UTC_TIMESTAMP(3),
+                                   state_changed_at=UTC_TIMESTAMP(3),access_granted_at=IF(%s,UTC_TIMESTAMP(3),NULL)
+                                   WHERE account_id=%s""", (expected + 1, version, model, 1 if connection else 0,
+                                                            account))
+                    row = self.account(cur, account)
+                    answer = {'account_id': account, 'state': 'key_saved',
+                              'key_saved_at': wire.stamp(row['key_saved_at']), 'generation': expected + 1}
+                    self.finish(cur, rid, answer)
+            except wire.Refused:
+                # The vault already holds the new version, the database did not record it: the account waits as
+                # failed/vault_unavailable (never ready on the replaced key) until the same request comes again or
+                # the owner enters a key again. A database that is down too leaves it to the next reconcile.
+                try:
+                    with self.db.transaction() as cur:
+                        self.hold(cur, account, expected)
+                except wire.Refused:
+                    pass
+                raise
         try:
             self.vault.prune(row['secret_ref'], row['kv_version'])
         except wire.Refused:
@@ -435,6 +466,13 @@ class Broker:
             state, reason = 'failed', code
         else:
             state, reason = 'failed', 'provider_unreachable'
+            # A lease refused because the vault does not hold the recorded version (a restore of either side, a
+            # write stopped between the vault and the database) is the vault's state, not the provider's.
+            try:
+                if self.vault_differs(row):
+                    reason = 'vault_unavailable'
+            except wire.Refused:
+                pass
         try:
             with self.fence(account), self.db.transaction() as cur:
                 cur.execute("""UPDATE k9_account SET state=%s,reason=%s,state_changed_at=UTC_TIMESTAMP(3),
@@ -634,7 +672,8 @@ class Broker:
     # ---- service -------------------------------------------------------------------------------------------
     def recover(self):
         """Verifications interrupted by a restart end as failed/provider_unreachable, never silently ready; stale
-        lease files go, replaced key versions left by a stop are destroyed, unfinished removals are finished."""
+        lease files go. With the vault ready the broker reconciles at once, else when the vault becomes ready (after
+        the unseal of a reboot), before housekeeping does anything else."""
         with self.db.transaction() as cur:
             cur.execute("SELECT request_id,account_id FROM k9_request WHERE phase='running' FOR UPDATE")
             for row in cur.fetchall():
@@ -642,7 +681,7 @@ class Broker:
                                                      'reason': 'provider_unreachable'})
             cur.execute("""UPDATE k9_account SET state='failed',reason='provider_unreachable',
                            state_changed_at=UTC_TIMESTAMP(3) WHERE state='verifying'""")
-            cur.execute("""SELECT secret_ref,state,kv_version FROM k9_account
+            cur.execute("""SELECT secret_ref FROM k9_account
                            WHERE state<>'removed' OR removed_at > UTC_TIMESTAMP(3) - INTERVAL 1 DAY""")
             accounts = cur.fetchall()
         # Lease files of an earlier broker process are deleted before any new lease is issued.
@@ -652,17 +691,50 @@ class Broker:
                          timeout=10, expect_uid=0)
             except wire.Refused:
                 pass
+        self.reconciled = False
         try:
             if self.vault.state() == 'ready':
-                for row in accounts:
-                    if row['state'] != 'removed' and row['kv_version'] > 1:
-                        try:
-                            self.vault.prune(row['secret_ref'], row['kv_version'])
-                        except wire.Refused:
-                            pass
-                self.sweep()
+                self.reconcile()
+                self.reconciled = True
         except wire.Refused:
             pass
+
+    def reconcile(self):
+        """MariaDB against OpenBao (posudok r4, point 6), at a start with the vault ready and again whenever the
+        vault becomes ready: replaced versions a stop left behind are destroyed; an account whose key the vault does
+        not hold as recorded (a restore of either side, a write stopped between them) waits as failed/
+        vault_unavailable at once; what a restored vault brought back for a removed account is destroyed;
+        unfinished removals and abandoned stores are finished (sweep). Only counts reach the journal."""
+        with self.db.transaction() as cur:
+            cur.execute("""SELECT account_id FROM k9_account WHERE state IN ('key_saved','ready','failed','removed')
+                           ORDER BY account_id""")
+            accounts = [row['account_id'] for row in cur.fetchall()]
+        counts = {'held': 0, 'destroyed': 0, 'skipped': 0}
+        for account in accounts:
+            try:
+                with self.fence(account), self.db.transaction() as cur:
+                    cur.execute("""SELECT account_id,state,reason,generation,kv_version,secret_ref FROM k9_account
+                                   WHERE account_id=%s FOR UPDATE""", (account,))
+                    row = cur.fetchone()
+                    if row is None or row['state'] not in ('key_saved', 'ready', 'failed', 'removed'):
+                        continue
+                    if row['state'] == 'removed':
+                        _, versions = self.vault.versions(row['secret_ref'])
+                        if versions:
+                            live = [n for n, v in versions.items() if not v.get('destroyed')]
+                            self.vault.remove(row['secret_ref'])
+                            counts['destroyed'] += 1 if live else 0
+                        continue
+                    if row['kv_version'] > 1:
+                        self.vault.prune(row['secret_ref'], row['kv_version'])
+                    if self.vault_differs(row):
+                        counts['held'] += self.hold(cur, account, row['generation'])
+            except wire.Refused:
+                counts['skipped'] += 1
+        self.sweep()
+        print('k9-broker: reconcile held=%(held)d destroyed=%(destroyed)d skipped=%(skipped)d' % counts,
+              file=sys.stderr, flush=True)
+        return counts
 
     def sweep(self):
         """Finish removals stopped after their database step and drop stores abandoned for over an hour."""
@@ -708,7 +780,14 @@ class Broker:
             if now >= retry:
                 try:
                     if self.vault.state() == 'ready':
+                        # The first time the vault answers ready after a start with it sealed, an unseal or a vault
+                        # restart, MariaDB and OpenBao are reconciled before anything else (posudok r4, point 6).
+                        if not self.reconciled:
+                            self.reconcile()
+                            self.reconciled = True
                         self.vault.renew()
+                    else:
+                        self.reconciled = False
                 except wire.Refused:
                     retry = now + 30
             time.sleep(1)
