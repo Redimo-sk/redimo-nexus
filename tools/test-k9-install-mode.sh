@@ -15,7 +15,7 @@ work=$(mktemp -d /var/tmp/k9-install-mode.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 stub=$work/stub
 src=$work/release
-export K9_TEST_CALLS=$work/calls K9_TEST_VERIFY_RC=$work/verify-rc
+export K9_TEST_CALLS=$work/calls K9_TEST_VERIFY_RC=$work/verify-rc K9_TEST_BROKER=$work/broker-state
 mkdir -p "$stub" "$src"
 find "$foundation" -maxdepth 1 -type f -exec cp -p -t "$src" -- {} +
 # The release copy has the vault methods of Groq and Claude, as window C brings them with eleven others, so the
@@ -36,7 +36,16 @@ PY
 sums() { (cd "$src" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort \
           | xargs -d '\n' sha256sum -- > SHA256SUMS); }
 sums
-{ echo '#!/bin/sh'; echo 'echo "systemctl $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/systemctl"
+# systemctl show answers as a broker that keeps running, or with $K9_TEST_BROKER when it is not empty.
+cat > "$stub/systemctl" <<'STUB'
+#!/bin/sh
+echo "systemctl $*" >> "$K9_TEST_CALLS"
+if [ "$1" = show ]; then
+    if [ -s "$K9_TEST_BROKER" ]; then cat "$K9_TEST_BROKER"
+    else printf 'ActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n'; fi
+fi
+exit 0
+STUB
 { echo '#!/bin/sh'; echo 'echo "systemd-analyze $*" >> "$K9_TEST_CALLS"'
   echo 'exit "$(cat "$K9_TEST_VERIFY_RC" 2>/dev/null || echo 0)"'; } > "$stub/systemd-analyze"
 { echo '#!/bin/sh'; echo 'echo "mariadb $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/mariadb"
@@ -122,9 +131,29 @@ line() { grep -n -m1 "$1" "$K9_TEST_CALLS" | cut -d: -f1; }
 run; expect product 'repeated local setup'
 ! grep -q '^systemctl stop' "$K9_TEST_CALLS" || fail 'unchanged local drop-in stopped the broker'
 install -d -m 0700 /etc/redimo-nexus/credentials
+# An empty credential is no credential (ConditionFileNotEmpty= of the unit): the broker is not restarted.
 : > /etc/redimo-nexus/credentials/k9-broker-token.cred
+: > "$K9_TEST_CALLS"
+run; expect product 'an empty credential'
+! grep -q '^systemctl restart' "$K9_TEST_CALLS" || fail 'the broker was restarted with an empty credential'
+printf 'K9 QA: stands for a credential\n' > /etc/redimo-nexus/credentials/k9-broker-token.cred
+: > "$K9_TEST_CALLS"
 run; expect product 'local credential present'
 [[ -n $(line '^systemctl reset-failed redimo-nexus-k9.service') && -n $(line '^systemctl restart redimo-nexus-k9.service') ]] || fail 'the broker was not reset and restarted'
+# R7 of 1ff6e37, finding N2: the start limits are reset before the sockets start, the state of the broker is read
+# after its restart, and the sockets are checked again after it.
+[[ $(line '^systemctl reset-failed redimo-nexus-k9.service') -lt $(line '^systemctl start ') \
+   && $(line '^systemctl reset-failed redimo-nexus-k9-console.socket') -lt $(line '^systemctl start ') ]] \
+    || fail 'a start limit was not reset before the sockets started'
+[[ $(line '^systemctl restart redimo-nexus-k9.service') -lt $(line '^systemctl show .*redimo-nexus-k9.service') ]] \
+    || fail 'the state of the broker was not read after its restart'
+[[ $(grep -c '^systemctl is-active --quiet redimo-nexus-k9-console.socket' "$K9_TEST_CALLS") = 2 ]] \
+    || fail 'the sockets were not checked again after the start of the broker'
+# A broker that does not keep running fails the run; the mode stays recorded.
+printf 'ActiveState=failed\nSubState=failed\nMainPID=0\nNRestarts=0\n' > "$K9_TEST_BROKER"
+refused 1
+expect product 'a broker that does not keep running'
+: > "$K9_TEST_BROKER"
 rm -- /etc/redimo-nexus/credentials/k9-broker-token.cred
 # A manager that does not hold the credential of the mode after the reload fails the run.
 echo wrong > "$K9_TEST_BUSCTL"

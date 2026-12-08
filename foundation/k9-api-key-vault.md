@@ -57,7 +57,7 @@ one); 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with 
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
 
 Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
-shows right above "PripojiĹĄ": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
+shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
 `lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, now `sk`), `text` and `sha256` (lowercase hex SHA-256 of the UTF-8 bytes of
 `text`). The wizard shows exactly that text, and the click sends `api_consent: true`, `consent_version`,
 `consent_lang` and `consent_sha256` back with `store` and `rotate`. A missing part is 400 `consent_required`, a
@@ -65,7 +65,7 @@ malformed one 400 `invalid_request`, and a well-formed one that is not the curre
 (nothing stored, no consent recorded; the wizard fetches the sentence again and the owner clicks again). A version
 names one wording for good: a new wording is a new version in `CONSENT_TEXTS` of `k9_broker.py`, and the unit test
 pins the SHA-256 of every version. The current `k9-pripojit-3` has an empty `text` (architect, 8. 12.): the CEO
-did not order the `k9-pripojit-2` sentence, so nothing is shown above "PripojiĹĄ" and the click is the consent.
+did not order the `k9-pripojit-2` sentence, so nothing is shown above "Pripojiť" and the click is the consent.
 The browser never names the user or the time: nexus.py passes the owner principal
 of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, actor=...)`, which refuses a body
 with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
@@ -102,7 +102,10 @@ provider_invalid_output, provider_failed`.
 
 ## Adapter runtime contract (W2-W5)
 
-`/etc/redimo-nexus/k9-adapters/<method>`, root-owned, not writable by others, run by the worker with argv
+`/etc/redimo-nexus/k9-adapters/<method>` (released as `k9-adapter-<method>.py` with its line in `SHA256SUMS` and installed without the suffix by
+`install-k9.sh` from a copy checked against that line; any other `k9-adapter-*` file, or one without its line, stops
+the installer before a change), root-owned, not writable by
+others, run by the worker with argv
 `[adapter, action, model]` (`probe` 60 s, `work` 300 s), in a new session, cwd `/`, environment `PATH, LANG, HOME`
 plus `NEXUS_K9_REQUEST_FILE` (0600 JSON `{"prompt","model","connection_id"}`) and the key in the variable of
 `k9-methods.json` (or one stdin line when it is null). Exactly one JSON line on stdout: `{"text": ...}` or
@@ -180,13 +183,34 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 ## Operations
 
 * Installation and recovery of the local broker credential are described in [K9-PRODUCT-MIGRATION.md](K9-PRODUCT-MIGRATION.md).
-  The release writes the product marker after successful setup and effective systemd credential verification.
+  The release writes the product marker as soon as systemd holds the product credential (read back over D-Bus).
   An unexpected or historical configuration stops setup before it changes the host.
-  Missing credentials produce systemd status 243; the broker exits 78 on an invalid document.
-  Both require correction by the installation owner before the service starts.
-  Without its credential the broker unit stops after 10 failed starts within 5 minutes (start limit) instead of
-  restarting without end; once the credential exists, `install-k9.sh` runs `reset-failed` and restarts it.
-  The installer starts every K9 socket and checks that it is active before it records the mode.
+  The broker credential fails in three different ways, each with its own sign in `systemctl status
+  redimo-nexus-k9.service` (R7 of 1ff6e37, finding N5):
+  - Missing or empty (before `k9-admin.py provision`): systemd skips every start of the unit
+    (`ConditionFileNotEmpty=`, `ConditionResult=no`, the unit stays inactive); there is no exit status, nothing
+    restarts and the sockets stay active, also after a cold start. A client that connects to the `console` or
+    `readers` socket before the provision does not start the broker either; on systemd 255 that socket then stops
+    with `Result=trigger-limit-hit`. The condition is read only at a start, so removing the file does not stop a
+    broker that is already running.
+  - Present but systemd cannot load it (a damaged file): every start ends with status 243 (`CREDENTIALS`) in
+    `ExecStartPre`, which `RestartPreventExitStatus=` does not cover; after 10 starts within 5 minutes the unit stays
+    failed (start limit), and on systemd 255 the `console` and `readers` sockets fail with it
+    (`Result=service-start-limit-hit`). Resetting the limit without fixing the file only starts the same failures
+    again.
+  - Loaded but refused by the broker (a document without a token or `cluster_id`): the main process exits 78 and is
+    not restarted.
+
+  The way back from each: the installation owner provisions a new credential (`k9-admin.py provision
+  --expect-cluster-id ID`) or, for a damaged file, removes it (the broker then waits as without a credential), and
+  runs `install-k9.sh` again. The installer resets the start limits of the broker and of every socket, starts the
+  sockets, restarts the broker when its credential is there, and succeeds only when the broker keeps running
+  (active, the same main process and no restart for six seconds) and every socket is active; otherwise it names the
+  state of the broker and stops. Without a credential it says that the broker waits.
+  The installer records the mode as soon as systemd holds the credential; a socket or a broker that is not active
+  stops the run with the mode recorded, and a plain rerun after the fix completes it. Under the product marker an
+  ordinary update replaces a product drop-in of an earlier release that differs only in comments; any other drop-in
+  stops the update.
 * Accounts: `nexus-k9` and `nxv-<provider>` are system accounts with the home `/nonexistent` (none is created), the
   shell `/usr/sbin/nologin`, their own primary group and no other group, no password and no sudo. The group
   `nexus-k9-workers` (of `readers.sock`) comes only from `SupplementaryGroups=` of the broker and worker units; a
@@ -282,12 +306,12 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 * Scope: the integration test runs two of the 11 methods of `k9-methods.json` (`groq_vault_api`,
   `anthropic_vault_api`) with a mock provider and the example adapter, and proves the K9 path (vault, broker, lease,
   worker, binding, consent, restore) with synthetic keys. It does not prove the adapter of any real provider: each
-  method gets its adapter (vlĂˇkno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
+  method gets its adapter (vlákno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
   24e4ac10, finding 5).
 
 ## Clicks for the user
 
-Connecting a key: open the provider in the wizard, paste the key, one click "PripojiĹĄ" under the consent text
+Connecting a key: open the provider in the wizard, paste the key, one click "Pripojiť" under the consent text
 (store and verify in one step; the label is prefilled and editable, a single method is selected automatically) -
 2 clicks and a paste. Rotation: the same in the account row; removal: 2 clicks (remove, confirm).
 What prevents fewer clicks: the provider cannot be derived safely from the key alone (formats overlap), so the

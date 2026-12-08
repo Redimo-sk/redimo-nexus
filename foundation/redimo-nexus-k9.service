@@ -6,10 +6,22 @@ Wants=redimo-nexus-k9-lease-files.socket
 After=redimo-nexus-vault.service mariadb.service redimo-nexus-k9-lease-files.socket
 # An OpenBao restart recreates its socket without the ACL: the broker restarts with it (grant-socket).
 PartOf=redimo-nexus-vault.service
-# Without its credential every start ends with 243/CREDENTIALS already in ExecStartPre (the control process), where
-# RestartPreventExitStatus= does not apply, so Restart=on-failure alone restarts every 5 seconds without end (K9 QA
-# 8. 12. 2026 on systemd 255, finding N2). After 10 starts within 5 minutes the unit stays failed; once the
-# credential exists, install-k9.sh runs reset-failed and restart.
+# The broker credential fails in three different ways (R7 of 1ff6e37, finding N5):
+# - Missing or empty: the start is skipped (ConditionResult=no), with no exit status and no restart, and the sockets
+#   stay active (architect 8. 12. 2026: on the cold start of VM 119 with release 1 the broker restarted every 5
+#   seconds, NRestarts 22 in about 3 minutes; K9 QA T8). A client that connects before the provision stops the
+#   socket it used by its trigger limit (K9 QA T9). The condition is read only at a start, so it never stops a broker
+#   that is already running.
+# - Present but systemd cannot load it: every start ends with 243/CREDENTIALS already in ExecStartPre (the control
+#   process), which RestartPreventExitStatus= does not cover, so after 10 starts within 5 minutes the unit stays
+#   failed (K9 QA 8. 12. 2026 on systemd 255, finding N2) and the console and readers sockets fail with it
+#   (Result=service-start-limit-hit, K9 QA T11). Resetting the limit alone only starts the same failures again.
+# - Loaded but refused by the broker (no token or cluster_id in it): the main process exits 78 and is not restarted.
+# The way back from each is a new k9-admin.py provision (for a damaged file also its removal, after which the
+# broker waits as without a credential) and then install-k9.sh, which resets the limits, starts the sockets and the
+# broker and checks that the broker keeps running and every socket is active (K9 QA T13).
+# install-k9.sh never installs this unit under the historical ecosystem marker, whose credential lived elsewhere.
+ConditionFileNotEmpty=/etc/redimo-nexus/credentials/k9-broker-token.cred
 StartLimitIntervalSec=300
 StartLimitBurst=10
 
@@ -24,9 +36,10 @@ ExecStartPre=+/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9-admin.py grant
 ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9_broker.py --mariadb-socket /run/mysqld/mysqld.sock
 Restart=on-failure
 RestartSec=5
-# 78: the broker refuses its configuration (an invalid credential, missing sockets). 243: systemd could not load
-# the credential of the main process. A 243 in ExecStartPre is ended by the start limit in [Unit]: the earlier
-# claim of doplnok 24.6 that 243 here ends the loop does not hold for this unit, whose ExecStartPre fails first.
+# 78: the main process refuses its configuration (a credential without a token or cluster_id, missing sockets).
+# 243 of the main process: systemd could not load its credential. Neither is restarted. A 243 of ExecStartPre (the
+# control process) is not covered here and is ended by the start limit in [Unit]: the earlier claim of doplnok 24.6
+# that 243 here ends the loop does not hold for this unit, whose ExecStartPre fails first.
 RestartPreventExitStatus=78 243
 NoNewPrivileges=yes
 ProtectSystem=strict
