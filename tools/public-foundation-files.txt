@@ -425,6 +425,6 @@ redimo-nexus-k9-credential-product.conf
 redimo-nexus-k9-lease-files.service
 redimo-nexus-k9-lease-files.socket
 redimo-nexus-k9-readers.socket
-redimo-nexus-k9-worker@.service
-redimo-nexus-k9-worker@.socket
+redimo-nexus-k9-worker.service
+redimo-nexus-k9-worker.socket
 redimo-nexus-k9.service

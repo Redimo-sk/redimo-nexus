@@ -19,7 +19,7 @@ OpenBao audit (HMAC only), the database outside OpenBao, process arguments, erro
 | `k9_client.py` | `nexus-console` | `work(connection_id, generation, model, prompt)` for the dispatch of provider calls |
 | `k9_vault.py`, `k9-admin.py` | broker / root | policies, per-method reader roles, broker token (`provision`), socket ACL (`grant-socket`) |
 | `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, `k9_consent`, view `k9_work_scope`, role `nexus_k9` |
-| `install-k9.sh` | root | accounts, units, credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost` |
+| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; `--remove` for a return |
 
 Every socket server checks the peer UID (console: `nexus-console`; readers: the worker UIDs; workers and the lease
 helper: the broker). A ticket lives 30 s; a lease file is deleted as soon as the worker consumed it or after 10 s.
@@ -134,6 +134,16 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   from the vault owner step; ecosystem `/run/redimo-nexus-k9-cred/k9-broker-token`, delivered from the .230 vault
   after every restart (Infra step together with the TLS key). Without a credential the broker exits 78 with
   `credential k9-broker-token is missing or invalid` and no value.
+* Units: `install-k9.sh` is the one step that installs the K9 units, and `install-k9.sh <mariadb socket> --remove`
+  the one that removes them on a return to a release without K9 (units, enablement and drop-in go; accounts,
+  adapters, the mode file and the MariaDB login stay). Release file names allow no `@`, so the worker template is
+  released as `redimo-nexus-k9-worker.service` and `.socket` and installed under the fixed names
+  `redimo-nexus-k9-worker@.service` and `.socket` (`INSTALLED_AS` in `nexus_upgrade.py`, hook d, so `plan
+  --system-installed` checks the installed copies). Every unit must match its line in the release's `SHA256SUMS`,
+  no target may be a link, a release name of the template must not be installed; `systemd-analyze verify` checks
+  the installed units before `daemon-reload`, and a refusal puts the previous units back without a reload. Later
+  releases go through `nexus_upgrade.py` (journal, `SHA256SUMS`, return) after `install-k9.sh` installed their
+  units.
 * After a reboot OpenBao starts sealed: every action answers `vault_locked` until the vault is unsealed; then
   everything works without entering a key again.
 * An OpenBao restart recreates its socket without the ACL. `PartOf=redimo-nexus-vault.service` restarts the
