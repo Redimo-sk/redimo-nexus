@@ -215,6 +215,48 @@ def manager_launcher():
 CLAUDE_WEB_LOGIN = "claude_browser_login"
 CLAUDE_WEB_ACTIONS = {CLAUDE_WEB_LOGIN:"web-login","claude_browser_disconnect":"disconnect","claude_browser_restore":"reconnect","claude_browser_usage":"quota-view"}
 
+
+def claude_roster(uid):
+    import claude_connection as seats
+
+    try:
+        return seats.roster(uid)
+    except (OSError, seats.Unavailable):
+        return {}
+
+
+def claude_quota_status(uid, slots):
+    """Read each connection's local status and quota receipts for this Unix owner."""
+    import claude_connection as seats
+    import claude_manager
+
+    for cid, entry in sorted(slots.items()):
+        report = claude_manager.status(uid, cid)
+        try:
+            stored = seats.lease(cid, uid, stored=True)
+            state = report["login_state"]
+        except seats.Unavailable:
+            stored = None
+            state = "unavailable"
+        try:
+            seats.lease(cid, uid)
+            can_connect = True
+        except seats.Unavailable:
+            can_connect = False
+        current = "idle" if report.get("local_hold") else state
+        stamp = int(time.time())
+        sample = claude_manager._usage_read(uid, cid) if current == "ready" else None
+        panel = claude_manager._usage_read(uid, cid, True) if current == "ready" else None
+        limits = seats.quota_service_v2(cid, entry["label"], current, stored, sample, panel, stamp)
+        detail = {
+            "connection_id": cid, "label": entry["label"],
+            "quota_panel_evidence": limits.get("context", {}).get("evidence_ref"),
+            "login_state": state, "can_connect": can_connect, "local_hold": report.get("local_hold", False),
+            "reported_at": report["reported_at"], "automatic_calls": False,
+        }
+        yield limits, detail
+
+
 class Window:
     def __init__(self,proof,now,purpose=None,source=None):
         self.purpose=purpose
@@ -467,11 +509,7 @@ class Terminal:
                 if launcher:
                     import claude_manager
                     if type(uid) is int and uid>0:
-                        import claude_connection as seats
-                        try:
-                            slots=seats.roster(uid)
-                        except (OSError,seats.Unavailable):
-                            slots={}
+                        slots=claude_roster(uid)
                         if slots is None:
                             report=claude_manager.status(uid)
                             value["claude_personal"]={"login_state":report["login_state"],
@@ -479,28 +517,9 @@ class Terminal:
                         else:
                             # Never represent a legacy or sibling account as this connection.
                             value["claude_connections"]=[]
-                            for cid,entry in sorted(slots.items()):
-                                report=claude_manager.status(uid,cid)
-                                try:
-                                    stored=seats.lease(cid,uid,stored=True)
-                                    state=report["login_state"]
-                                except seats.Unavailable:
-                                    stored=None
-                                    state="unavailable"
-                                try:
-                                    seats.lease(cid,uid)
-                                    can_connect=True
-                                except seats.Unavailable:
-                                    can_connect=False
-                                current="idle" if report.get("local_hold") else state
-                                stamp=int(time.time())
-                                sample=claude_manager._usage_read(uid,cid) if current=="ready" else None
-                                panel=claude_manager._usage_read(uid,cid,True) if current=="ready" else None
-                                limits=seats.quota_service_v2(cid,entry["label"],current,stored,sample,panel,stamp)
+                            for limits,detail in claude_quota_status(uid,slots):
                                 value["claude_limits"]["services"].append(limits)
-                                value["claude_connections"].append({"connection_id":cid,"label":entry["label"],
-                                    "quota_panel_evidence":limits.get("context",{}).get("evidence_ref"),
-                                    "login_state":state,"can_connect":can_connect,"local_hold":report.get("local_hold",False),"reported_at":report["reported_at"],"automatic_calls":False})
+                                value["claude_connections"].append(detail)
             else:
                 value["reason"]="terminal_origin_unavailable" if not origin else "cockpit_unavailable"
             return h.respond(200,json.dumps(value).encode())

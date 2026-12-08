@@ -63,9 +63,12 @@ def verify(issuer, socket):
         if emit and expected == 'positive' and config.get('currentPeriod',{}).get('type'):
             import owner_overview
             counters = (issuer.billing_requests,len(issuer.tasks))
-            response = owner_overview.snapshot(store)
+            response = owner_overview.snapshot(store, os.getuid())
             actual = response['provider_limits']
-            assert actual == {'version':2,'services':[detail]}
+            with store.cursor() as cur:
+                cur.execute("SELECT generation FROM owner_limits_scope WHERE connection_id=%s", (generation,))
+                revision = cur.fetchone()['generation']
+            assert actual == {'version': 3, 'services': [dict(detail, generation=revision)]}
             assert counters == (issuer.billing_requests,len(issuer.tasks))
             with open(emit, 'w', encoding='utf-8') as out:
                 json.dump(response, out)
@@ -113,7 +116,8 @@ def verify(issuer, socket):
         assert grok_limits.studio_services(cur) == []
     if os.environ.get('NEXUS_XAI_STUDIO_QA'):
         import owner_overview
-        assert 'provider_limits' not in owner_overview.snapshot(store)
+        services = owner_overview.snapshot(store, os.getuid())['provider_limits']['services']
+        assert all(service['provider_id'] != 'grok' for service in services)
     successor = login()
     assert successor != generation
     prior = issuer.billing_requests

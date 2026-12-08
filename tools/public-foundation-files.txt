@@ -301,6 +301,7 @@ organization-views-collation.sql
 owner-chat.sql
 owner-checklists.sql
 owner-coordination-flag.sql
+owner-limits-scope.sql
 owner-overview.js
 owner-setup.sql
 owner_access.py
@@ -327,6 +328,7 @@ provider_bridge_catalog.py
 provider_observations.py
 provider_prepare.py
 provider_requests.py
+provider_limits_schema.py
 publish-release.py
 qa-workspace.sql
 qa_receiver.py

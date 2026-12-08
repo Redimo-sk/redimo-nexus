@@ -664,6 +664,14 @@
    "sha256": "3f38965392866c4ec0efd65a996929aaa2cb78a6a53407cd7709d0247063d940",
    "rerunnable": true,
    "rollback": "Restore the previous application. The xAI account tables, bindings and consent history stay (No-Delete); an active legacy personal K9 binding stops the unit with xai_existing_personal_api_binding and is handed to its owner."
+  },
+  {
+   "id": "0081",
+   "file": "owner-limits-scope.sql",
+   "kind": "expand",
+   "sha256": "73e89fd1b73fb4cf7e5950af00a88e48130e69f60cddc70ac242ef7a56a59f20",
+   "rerunnable": true,
+   "rollback": "Restore the previous application, which does not read the new view."
   }
  ]
 }
