@@ -462,4 +462,4 @@ ziva-hudba.js
 # K9: API-key provider accounts held only in the Nexus vault (window C)
 k9-adapter-deepseek_vault_api.py
 k9-adapter-qwen_vault_api.py
-k9-adapter-gemini_vault_api
+k9-adapter-gemini_vault_api.py

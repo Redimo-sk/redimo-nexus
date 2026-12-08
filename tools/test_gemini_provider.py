@@ -16,7 +16,7 @@ import gemini_limits
 import k9_console
 import k9_runtime
 
-api = runpy.run_path(str(ROOT / "foundation/k9-adapter-gemini_vault_api"))
+api = runpy.run_path(str(ROOT / "foundation/k9-adapter-gemini_vault_api.py"))
 A, B, C, D = [str(UUID(int=n)) for n in range(1,5)]
 
 
