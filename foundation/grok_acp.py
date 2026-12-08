@@ -30,7 +30,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 FRAME_LIMIT = 1 << 20            # one JSON-RPC line
 STREAM_LIMIT = 16 << 20          # whole turn, including the history replay of session/load
 ANSWER_LIMIT = 12000             # same bound as the headless decoder and the bridge reply
-TOOL_UPDATES = {"tool_call", "tool_call_update"}
+TOOL_UPDATES = {"tool_call", "tool_call_update", "subagent_update"}  # ACP v1 session/update kinds
 REJECT_KINDS = ("reject_once", "reject_always")
 
 

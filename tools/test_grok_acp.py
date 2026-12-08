@@ -70,9 +70,10 @@ for line in sys.stdin:
                             "options": [{"optionId": "yes", "kind": "allow_once", "name": "Allow"},
                                         {"optionId": "no", "kind": "reject_once", "name": "Reject"}]}})
             note("reply", answer_of(900))
-        if mode == "toolcall":
+        if mode in ("toolcall", "subagent"):
+            kind = "tool_call" if mode == "toolcall" else "subagent_update"
             out({"jsonrpc": "2.0", "method": "session/update",
-                 "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "t1"}}})
+                 "params": {"sessionId": sid, "update": {"sessionUpdate": kind, "toolCallId": "t1"}}})
         if mode == "unknown":
             out({"jsonrpc": "2.0", "id": 901, "method": "fs/read_text_file", "params": {"path": "/etc/passwd"}})
             note("reply", answer_of(901))
@@ -179,9 +180,10 @@ class GrokAcpTest(unittest.TestCase):
             self.ask(mode="perm")
         self.assertEqual(self.entries("reply")[0]["result"], {"outcome": {"outcome": "selected", "optionId": "no"}})
 
-    def test_tool_call_drops_the_answer(self):
-        with self.assertRaisesRegex(ProviderOutcomeUnknown, "provider_invalid_output"):
-            self.ask(mode="toolcall")
+    def test_tool_call_or_subagent_drops_the_answer(self):
+        for mode in ("toolcall", "subagent"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ProviderOutcomeUnknown, "provider_invalid_output"):
+                self.ask(mode=mode)
 
     def test_unknown_agent_request_gets_method_not_found(self):
         self.assertEqual(self.ask(mode="unknown"), "Hello world")
