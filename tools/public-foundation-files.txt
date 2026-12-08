@@ -198,6 +198,7 @@ instance-identity.sql
 instrument-sans-latin-italic.woff2 75e4cb4d9608da566a4c5347311c30fbae508e4051fcbc959f664f2044345b83
 instrument-sans-latin.woff2 bd6534b76bcbe0cce45c0106507dcd8fb0cecb55810774e2c63c7c2941dd015c
 k9-adapter-cerebras_vault_api
+k9-adapter-groq_vault_api
 k9-admin.py
 k9-api-key-binding.sql
 k9-api-key-vault.md
