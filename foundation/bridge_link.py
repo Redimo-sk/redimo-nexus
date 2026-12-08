@@ -245,6 +245,16 @@ class _RegisteredStdio(BridgeStdio):
     def close(self):
         self._closed.set()
 
+    def _alive(self):
+        return not (self._closed.is_set() or self._ended.is_set()
+                    or self._provider.poll() is not None or self._worker.poll() is not None)
+
+    def working(self, message_id):
+        """Unit 0069: hold the 'working' mark of one message this process acknowledged, only while the
+        provider runs on it inside this registration. Read, delivery and ACK never set it."""
+        import bridge_turn_activity
+        return bridge_turn_activity.working(self.session, self.connection, message_id, self._alive)
+
     def _check(self):
         if (self._closed.is_set() or self._ended.is_set()
                 or self._provider.poll() is not None or self._worker.poll() is not None):

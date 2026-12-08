@@ -91,6 +91,9 @@ bridge_provider_start.py
 nexus_bridge_launcher.py
 bridge_child_guard.py
 redimo-nexus-bridge-launcher.service
+bridge-recipient-state.sql
+bridge-turn-activity.sql
+bridge_turn_activity.py
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py

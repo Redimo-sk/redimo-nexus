@@ -8,6 +8,30 @@ The registrar takes the first stderr line and keeps its grant open. After regist
 
 Inside this context the caller may explicitly read one reviewed message, acknowledge it, and record a supplied reply. Each call goes through the worker's SQL authorization checks. For acceptance on the real deployment, compare (1) the exact current session, project, thread and connection, (2) the received message ID and (3) the original owner's `POST /manager-message` with `action=team_targets`: after ACK it must show a receipt for that connection and task, and after reply the saved answer to that same message. Reopen the thread to verify the history. This API does not produce a content approval, start a Claude process, or add Claude to the provider application catalogue.
 
+### Message state and the working mark (units 0068 and 0069)
+
+The owner console reads `owner_bridge_state`. It has one row per message and recipient with the time of each step and these columns:
+
+- `state`: `stored`, `delivered` (offered to the worker), `received` (acknowledged), `answered` or `failed`;
+- `reason` for `failed`: `revoked`, `expired` or `session_ended`;
+- `working`: the working mark.
+
+The view carries no message text, reply or approval.
+
+`working` is 1 only while the launcher's provider is actually working on one message that this launch acknowledged. The launcher wraps only the provider run in `link.working(message_id)` (`foundation/bridge_turn_activity.py`). Opening the channel, `bridge_read`, delivery and `bridge_ack` never set it.
+
+During the run one thread holds a MariaDB user lock on its own connection of the existing `nexus-bridge-registrar` login. It uses no database and needs no new grant. It renews the lock once per 30 s bucket of the database clock.
+
+The view `bridge_turn_activity` accepts the lock only when all of these hold:
+
+- it comes from that local login;
+- it is for the same session, connection and message;
+- it is from one of the last three buckets.
+
+A hung launcher therefore loses the mark within 90 s, and a closed connection loses it at once. Revocation, expiry, the answer, the end of the session, or the loss of the worker peer or the selected connection clear the mark without any write. A database failure only hides the mark and never stops the work.
+
+Tests: `tools/test-bridge-turn-state.sh` (private throwaway MariaDB, any user).
+
 ## Separate provider application example
 
 The example below assumes its own registration mechanism. Its `register_peer(bridge.peer)` line is not the authenticated Claude registrar API described above.

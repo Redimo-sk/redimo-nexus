@@ -582,6 +582,22 @@
    "sha256": "12585c8220003c8fb3f30b57da6cb39f2701b9e9d8f7935d5aa2e6d9723791a0",
    "rerunnable": true,
    "rollback": "Earlier applications never call bridge_launch_context; keep it. bridge_claude_launch and the registration of unit 0064 stay untouched."
+  },
+  {
+   "id": "0068",
+   "file": "bridge-recipient-state.sql",
+   "kind": "expand",
+   "sha256": "04b436d992abba3fffaa327204c8c540daa8afcecb178712fdc1a8c81d8dd1fd",
+   "rerunnable": true,
+   "rollback": "Earlier applications never read owner_bridge_state; keep it. Bridge tables, procedures and the history view of unit 0064 stay untouched."
+  },
+  {
+   "id": "0069",
+   "file": "bridge-turn-activity.sql",
+   "kind": "expand",
+   "sha256": "5e1c5b8a4722204f759798f7a3adc4378f575628fc902dddc8a3477416c6f7e8",
+   "rerunnable": true,
+   "rollback": "Earlier applications never read bridge_turn_activity or the working column; keep both. No table, row, login or grant was added, so nothing has to be reverted; to hide the mark, rerun unit 0068."
   }
  ]
 }

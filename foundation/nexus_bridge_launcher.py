@@ -255,7 +255,8 @@ def cycle(cfg, holder):
                 if receipt.get('state') not in ('received',):
                     continue  # already handled or not ours: never send the text a second time
                 try:
-                    answer = app.ask(message.get('text') or '')
+                    with link.working(mid):  # unit 0069: dots only while the provider works on it
+                        answer = app.ask(message.get('text') or '')
                 except (TimeoutError, EOFError, ValueError) as problem:
                     log('provider_no_answer', message_id=mid, code=type(problem).__name__)
                     return 'provider'
