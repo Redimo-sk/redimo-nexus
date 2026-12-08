@@ -4,6 +4,8 @@
 """K9 unit tests without OpenBao or MariaDB: method selection, vault policies, adapter channel, validation.
 
   python3 -m unittest tools/test_k9_unit.py      (also runs under pytest)"""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,8 +13,10 @@ import signal
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'foundation'))
 import k9_broker  # noqa: E402
@@ -355,6 +359,128 @@ class Versions(unittest.TestCase):
         calls.clear()
         vault.prune('ref', 2)
         self.assertEqual(calls, [])
+
+
+class FakeCursor:
+    """The queries of Broker.reconcile and Broker.hold answered from k9_account rows in memory."""
+
+    def __init__(self, rows):
+        self.rows, self.result, self.rowcount = rows, [], 0
+
+    def execute(self, sql, args=()):
+        text = ' '.join(sql.split())
+        if text.startswith('SELECT account_id FROM k9_account WHERE state IN'):
+            self.result = [{'account_id': a} for a, r in sorted(self.rows.items())
+                           if r['state'] in ('key_saved', 'ready', 'failed', 'removed')]
+        elif text.startswith('SELECT account_id,state,reason,generation,kv_version,secret_ref'):
+            self.result = [dict(self.rows[args[0]], account_id=args[0])] if args[0] in self.rows else []
+        elif text.startswith("UPDATE k9_account SET state='failed',reason='vault_unavailable'"):
+            row = self.rows[args[0]]
+            self.rowcount = int(row['generation'] == args[1] and row['state'] in ('key_saved', 'ready', 'failed')
+                                and not (row['state'] == 'failed' and row['reason'] == 'vault_unavailable'))
+            if self.rowcount:
+                row.update(state='failed', reason='vault_unavailable')
+        else:
+            raise AssertionError(text)
+
+    def fetchall(self):
+        return self.result
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
+
+
+class FakeDatabase:
+    def __init__(self, rows):
+        self.rows = rows
+
+    @contextlib.contextmanager
+    def transaction(self):
+        yield FakeCursor(self.rows)
+
+
+class FakeLeaves:
+    def __init__(self, leaves, refuse=()):
+        self.leaves, self.refuse, self.pruned, self.removed = leaves, refuse, [], []
+
+    def versions(self, ref):
+        if ref in self.refuse:
+            raise wire.Refused('vault_unavailable')
+        return self.leaves.get(ref, (0, {}))
+
+    def prune(self, ref, keep):
+        self.pruned.append((ref, keep))
+
+    def remove(self, ref):
+        self.removed.append(ref)
+        self.leaves.pop(ref, None)
+
+
+class Reconcile(unittest.TestCase):
+    """Posudok r4, point 6: after a restore of either side or a write stopped between the vault and the database the
+    account waits as failed/vault_unavailable at once; a removed account's restored leaf is destroyed; an account
+    whose key the vault holds as recorded is left as it is; the journal gets one line of counts per pass."""
+
+    @staticmethod
+    def broker(rows, leaves, refuse=()):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.db, broker.vault = FakeDatabase(rows), FakeLeaves(leaves, refuse)
+        broker.fences = [threading.RLock() for _ in range(64)]
+        broker.swept = []
+        broker.sweep = lambda: broker.swept.append(True)
+        return broker
+
+    def test_vault_differs(self):
+        broker = Versions.broker(None)
+        for current, doc, kv, want in ((2, {'2': {}}, 2, False), (3, {'2': {}, '3': {}}, 2, True),
+                                       (1, {'1': {}}, 2, True), (2, {'2': {'destroyed': True}}, 2, True),
+                                       (2, {'2': {'deletion_time': 'x'}}, 2, True), (0, {}, 1, True)):
+            broker.vault = FakeVersions(current, doc)
+            self.assertEqual(broker.vault_differs({'secret_ref': 'ref', 'kv_version': kv}), want, (current, doc, kv))
+
+    def test_reconcile_holds_destroys_and_counts(self):
+        ids = {name: str(uuid.UUID(int=n)) for n, name in enumerate('ABCDEFG', 1)}
+
+        def row(name, state, generation, kv, reason=None):
+            return {'state': state, 'reason': reason, 'generation': generation, 'kv_version': kv,
+                    'secret_ref': 'ref-' + name}
+        rows = {ids['A']: row('A', 'ready', 1, 1),                       # the vault holds it as recorded
+                ids['B']: row('B', 'ready', 2, 2),                       # vault older than the database
+                ids['C']: row('C', 'key_saved', 1, 1),                   # rotation stopped after the vault write
+                ids['D']: row('D', 'failed', 1, 1, 'vault_unavailable'),  # already waiting, leaf lost
+                ids['E']: row('E', 'removed', 1, 1),                     # removed, leaf back from a restore
+                ids['F']: row('F', 'removed', 1, 1),                     # removed, nothing left
+                ids['G']: row('G', 'storing', 1, 0)}                     # a store in progress: not touched
+        leaves = {'ref-A': (1, {'1': {}}), 'ref-B': (1, {'1': {}}), 'ref-C': (2, {'1': {}, '2': {}}),
+                  'ref-E': (1, {'1': {}})}
+        broker = self.broker(rows, leaves)
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            counts = broker.reconcile()
+        self.assertEqual(counts, {'held': 2, 'destroyed': 1, 'skipped': 0})
+        self.assertEqual(journal.getvalue(), 'k9-broker: reconcile held=2 destroyed=1 skipped=0\n')
+        self.assertEqual({name: (rows[ids[name]]['state'], rows[ids[name]]['reason']) for name in 'ABCDEFG'},
+                         {'A': ('ready', None), 'B': ('failed', 'vault_unavailable'),
+                          'C': ('failed', 'vault_unavailable'), 'D': ('failed', 'vault_unavailable'),
+                          'E': ('removed', None), 'F': ('removed', None), 'G': ('storing', None)})
+        self.assertEqual(broker.vault.pruned, [('ref-B', 2)])
+        self.assertEqual(broker.vault.removed, ['ref-E'])
+        self.assertEqual(broker.swept, [True])
+        # A second pass finds nothing more to do; the journal line (counts only) marks every pass.
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            self.assertEqual(broker.reconcile(), {'held': 0, 'destroyed': 0, 'skipped': 0})
+        self.assertEqual(journal.getvalue(), 'k9-broker: reconcile held=0 destroyed=0 skipped=0\n')
+
+    def test_reconcile_skips_an_account_the_vault_refuses(self):
+        ids = [str(uuid.UUID(int=n)) for n in (1, 2)]
+        rows = {ids[0]: {'state': 'ready', 'reason': None, 'generation': 1, 'kv_version': 1, 'secret_ref': 'ref-1'},
+                ids[1]: {'state': 'ready', 'reason': None, 'generation': 1, 'kv_version': 1, 'secret_ref': 'ref-2'}}
+        broker = self.broker(rows, {}, refuse=('ref-1',))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(broker.reconcile(), {'held': 1, 'destroyed': 0, 'skipped': 1})
+        self.assertEqual(rows[ids[0]]['state'], 'ready')
+        self.assertEqual((rows[ids[1]]['state'], rows[ids[1]]['reason']), ('failed', 'vault_unavailable'))
 
 
 if __name__ == '__main__':

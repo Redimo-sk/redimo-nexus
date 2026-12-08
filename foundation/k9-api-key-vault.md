@@ -63,7 +63,9 @@ public release.
 `provider_unreachable` for every other outcome (timeout, invalid output, a failing or missing adapter, a worker that
 did not redeem the ticket, an interrupted verification). `vault_unavailable` is also the reason after OpenBao was
 restored from a snapshot older than the account's last store or rotation: the older restored key is never leased and
-the owner enters the key again (`rotate`, written over the restored version) or removes the account. `work`
+the owner enters the key again (`rotate`, written over the restored version) or removes the account. It is also the
+reason when a rotation wrote the new key to the vault but its database step failed, and when a verification fails
+while the vault holds another version of the leaf than the database. `work`
 (`k9_client.work`) answers `{"text": ...}` or
 `{"error": code}` with `not_found, conflict, busy, invalid_request, vault_locked, vault_unavailable, unavailable` or
 an adapter code `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
@@ -123,7 +125,8 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
    written over the restored version with CAS and the older version is destroyed; an account whose leaf the
    restore lost is removed through the route. A restore loses only what owners changed after the snapshot, so the
    snapshot schedule of the ceremony (Infra) sets that window; the owner sees `failed` with `vault_unavailable`
-   while the vault itself answers, verifies again once and then enters the key again.
+   as soon as the broker has reconciled (Operations) and enters the key again. `tools/test-k9-restore.sh` restores
+   cold copies of MariaDB and OpenBao, separately and together, and boots them in the order of VM 119.
 
 ## Operations
 
@@ -146,6 +149,22 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   units.
 * After a reboot OpenBao starts sealed: every action answers `vault_locked` until the vault is unsealed; then
   everything works without entering a key again.
+* Reconcile: when the vault is ready at the broker start, and again each time it becomes ready after a sealed or
+  unreachable period, the broker reconciles MariaDB with OpenBao without a restart. An account whose leaf has another
+  current version than the database, or whose version is destroyed or deleted, waits as `failed`/`vault_unavailable`;
+  replaced versions are destroyed; the leaf of a removed account that a restore brought back is destroyed. It writes
+  one journal line `k9-broker: reconcile held=N destroyed=N skipped=N` (counts only); an account the vault refused
+  is skipped and reconciled at the next transition or broker start.
+* A rotation whose database step fails after the vault write leaves the account `failed`/`vault_unavailable`; the
+  owner enters the key again.
+* Restore of MariaDB and OpenBao together from an older copy (Infra, restore procedure): start MariaDB, start OpenBao
+  (sealed), run `k9-admin.py after-restore` (root, MariaDB socket), then unseal. Both stores agree with each other,
+  so nothing in them tells that keys rotated or removed after the copy are back; the step holds every account that
+  is not removed as `failed`/`vault_unavailable` and prints counts only `{"held","accounts","vault"}`. Each owner
+  then verifies (key unchanged since the copy), enters the key again or removes the account.
+* Never restore MariaDB older than OpenBao. A leaf without an account row (an orphan of that order) is never
+  leased, because no account and no reader token refers to it, but the broker cannot find it (no LIST, Codex
+  condition); the vault owner lists `nexus/metadata/` with an administrator token and removes it.
 * An OpenBao restart recreates its socket without the ACL. `PartOf=redimo-nexus-vault.service` restarts the
   broker with it; `ExecStartPre grant-socket` waits for the socket and grants the broker and the workers again.
 * A broker start ends interrupted verifications as `failed`/`provider_unreachable`, deletes stale lease files,
@@ -160,6 +179,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   that echoes a wrong key in its 401 body. It checks scenarios 1-10 and the conditions (a)-(d), samples every
   process argv during the run and scans the service logs, the HTTP answers, a full MariaDB dump, the OpenBao audit
   and every file of the container for the canaries.
+* `bash tools/test-k9-restore.sh /usr/local/bin/bao` in the same kind of container: cold copies of MariaDB and
+  OpenBao restored separately and together, the boot order of VM 119 with the broker started sealed, reconcile,
+  `after-restore`, a rotation cut after the vault write, and the same canary scans. Output is metadata only.
 
 ## Clicks for the user
 
@@ -181,3 +203,5 @@ is stored, so this adds no new key; the exposure stays within its method bases, 
 * `SHA256SUMS` and `tools/public-foundation-files.txt` with the new K9 files (Integrator).
 * Product: the vault owner step calls `k9-admin.py provision --store-credential ...`; ecosystem: the Infra step
   stores the credential in the .230 vault and delivers it to `/run/redimo-nexus-k9-cred/`.
+* Alerts are outside K9: Infra monitors `sys/seal-status` and the reconcile journal line (`held` above 0).
+* The restore procedure of VM 119 (Infra) gets the `after-restore` step and the MariaDB-not-older-than-OpenBao rule.
