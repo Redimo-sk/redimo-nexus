@@ -19,7 +19,7 @@ OpenBao audit (HMAC only), the database outside OpenBao, process arguments, erro
 | `k9_client.py` | `nexus-console` | `work(connection_id, generation, model, prompt)` for the dispatch of provider calls |
 | `k9_vault.py`, `k9-admin.py` | broker / root | policies, per-method reader roles, broker token (`provision`), socket ACL (`grant-socket`) |
 | `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, `k9_consent`, view `k9_work_scope`, role `nexus_k9` |
-| `k9-consent-text-sha.sql` (unit 0070) | MariaDB | `k9_consent.consent_sha256`: the SHA-256 of the consent sentence shown at the click |
+| `k9-consent-text-sha.sql` (unit 0072) | MariaDB | `k9_consent.consent_sha256`: the SHA-256 of the consent sentence shown at the click |
 | `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; checks the mode file and the accounts before any change and reads the broker's credential back from systemd after the reload; `--units` (units only) before `apply` of an upgrade; `--remove` for a return |
 
 Every socket server checks the peer UID (console: `nexus-console`; readers: the worker UIDs; workers and the lease
@@ -69,7 +69,7 @@ of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, 
 with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
 `k9_consent` row per accepted request in the transaction of the request record: `request_id, account_id, action,
 generation, provider, access_method, actor, consent_version, consent_lang, consent_sha256, consented_at` (UTC).
-`consent_sha256` comes with unit 0070 and is nullable there (expand: a broker of the previous release, which never
+`consent_sha256` comes with unit 0072 and is nullable there (expand: a broker of the previous release, which never
 stored a key, writes no value); this broker always writes it. Never a key or any part of it; a repeated `request_id`
 adds nothing; a refused request (conflict, busy, sealed vault, consent_stale) leaves no row. The broker may insert and
 read the table, never change or delete it. Retention (data_class profile `audit_chain` until then) and the sentence
