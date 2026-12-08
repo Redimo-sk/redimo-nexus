@@ -612,6 +612,14 @@
    "sha256": "e4abb16295275956343d9f225fa2e7f3a4eb0873289432d7bdeaf02326866bf5",
    "rerunnable": false,
    "rollback": "Restore the previous application. The column consent_sha256 stays (No-Delete); the previous broker does not write it, so the consent rows it adds keep it NULL."
+  },
+  {
+   "id": "0078",
+   "file": "organization-views-collation.sql",
+   "kind": "expand",
+   "sha256": "ed5ad265fa36790f9e8f2592dd4fb2f9ed1303f6512ee55da8a61eaa475245bd",
+   "rerunnable": true,
+   "rollback": "Restore the previous application. Both views can be recreated from organization-register.sql and project-manager-membership.sql; no table, row or grant changes."
   }
  ]
 }
