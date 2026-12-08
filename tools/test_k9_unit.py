@@ -320,7 +320,7 @@ class Validation(unittest.TestCase):
         good = {'api_consent': True, 'consent_version': current['version'], 'consent_lang': current['lang'],
                 'consent_sha256': current['sha256'], 'actor': 'unix:1000:owner'}
         self.assertEqual(k9_broker.consent_of(dict(good), KEY),
-                         ('unix:1000:owner', 'k9-pripojit-2', 'sk', current['sha256']))
+                         ('unix:1000:owner', 'k9-pripojit-3', 'sk', current['sha256']))
         for missing in ('api_consent', 'consent_version', 'consent_lang', 'consent_sha256'):
             with self.assertRaises(wire.Refused) as caught:
                 k9_broker.consent_of({k: v for k, v in good.items() if k != missing}, KEY)
@@ -335,7 +335,8 @@ class Validation(unittest.TestCase):
             want = 'consent_required' if field == 'api_consent' else 'invalid_request'
             self.assertEqual(caught.exception.code, want, (field, value))
         # Well formed, but not the sentence the broker serves now: the owner saw another wording.
-        for field, value in (('consent_version', 'k9-pripojit-1'), ('consent_lang', 'en'), ('consent_lang', 'en-GB'),
+        for field, value in (('consent_version', 'k9-pripojit-1'), ('consent_version', 'k9-pripojit-2'),
+                             ('consent_lang', 'en'), ('consent_lang', 'en-GB'),
                              ('consent_sha256', hashlib.sha256(b'another sentence').hexdigest())):
             with self.assertRaises(wire.Refused) as caught:
                 k9_broker.consent_of(dict(good, **{field: value}), KEY)
@@ -344,16 +345,18 @@ class Validation(unittest.TestCase):
         self.assertEqual(k9_console.handle(['x']), (400, {'error': 'invalid_request'}))
 
     def test_consent_sentence_is_served_and_pinned(self):
-        """The wizard shows the sentence consent_text serves; a version names one wording for good (the record names
-        it by version, language and SHA-256), so the text of k9-pripojit-2 is pinned here byte for byte."""
-        pins = {'k9-pripojit-2': 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06'}
+        """The wizard shows the text consent_text serves; a version names one wording for good (the record names it
+        by version, language and SHA-256), so the text of every version is pinned here byte for byte. The current
+        k9-pripojit-3 is empty: nothing above "Pripojiť", the click is the consent (architect, 8. 12.)."""
+        pins = {'k9-pripojit-2': 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06',
+                'k9-pripojit-3': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'}
         self.assertEqual(set(k9_broker.CONSENT_TEXTS), set(pins))
         for version, (lang, text) in k9_broker.CONSENT_TEXTS.items():
             self.assertEqual(hashlib.sha256(text.encode('utf-8')).hexdigest(), pins[version], version)
         served = k9_broker.Broker.__new__(k9_broker.Broker).console(0, {'action': 'consent_text'})
-        self.assertEqual(served, {'version': 'k9-pripojit-2', 'lang': 'sk', 'sha256': pins['k9-pripojit-2'],
-                                  'text': k9_broker.CONSENT_TEXTS['k9-pripojit-2'][1]})
-        self.assertTrue(served['text'].startswith('Kliknutím na Pripojiť súhlasíš') and served['text'].endswith('overí.'))
+        self.assertEqual(served, {'version': 'k9-pripojit-3', 'lang': 'sk', 'sha256': pins['k9-pripojit-3'],
+                                  'text': ''})
+        self.assertEqual(k9_broker.CONSENT_CURRENT, 'k9-pripojit-3')
         with self.assertRaises(wire.Refused) as caught:
             k9_broker.Broker.__new__(k9_broker.Broker).console(0, {'action': 'consent_text', 'lang': 'en'})
         self.assertEqual(caught.exception.code, 'invalid_request')

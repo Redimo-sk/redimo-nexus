@@ -45,8 +45,8 @@ OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vau
 # guard_owner puts in AUDIT_ACTOR for the owner's session; the console fixture passes it like the hook does.
 # consent_sha256 starts as the pinned SHA-256 of that sentence (the restore test stores without scenario 9);
 # scenario 9 takes it again from the route's consent_text answer, as the wizard does, after checking both agree.
-CONSENT_SHA = 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06'
-CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk', 'consent_sha256': CONSENT_SHA}
+CONSENT_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-3', 'consent_lang': 'sk', 'consent_sha256': CONSENT_SHA}
 OWNER_ACTOR = 'unix:4242:k9-qa-owner'
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
@@ -792,7 +792,7 @@ class Scenario:
         # The sentence the wizard shows comes from the broker (Codex R7 24e4ac10, finding 5): version, language,
         # text and the SHA-256 of its UTF-8 bytes; store and rotate send the three back.
         sentence = self.expect({'action': 'consent_text'}, 200)
-        assert set(sentence) == {'version', 'lang', 'text', 'sha256'} and sentence['version'] == 'k9-pripojit-2' \
+        assert set(sentence) == {'version', 'lang', 'text', 'sha256'} and sentence['version'] == 'k9-pripojit-3' \
             and sentence['lang'] == 'sk' and sentence['sha256'] == CONSENT_SHA \
             and hashlib.sha256(sentence['text'].encode('utf-8')).hexdigest() == CONSENT_SHA, sentence
         CONSENT['consent_sha256'] = sentence['sha256']
@@ -835,10 +835,12 @@ class Scenario:
         for body, code in cases:
             self.expect(body, 400, code)
         # Well formed, but not the sentence the broker serves now: 409 consent_stale, nothing stored.
-        for body in (dict(base, consent_version='k9-pripojit-1'), dict(base, consent_lang='en'),
+        for body in (dict(base, consent_version='k9-pripojit-1'), dict(base, consent_version='k9-pripojit-2'),
+                     dict(base, consent_lang='en'),
                      dict(base, consent_sha256=hashlib.sha256(b'another sentence').hexdigest())):
             stale = self.expect(dict(body, credential=QA.canaries['tmp']), 409, 'consent_stale')
-        print('DOKLAD consent_stale HTTP 409 %s for consent_version k9-pripojit-1, for consent_lang en and for the '
+        print('DOKLAD consent_stale HTTP 409 %s for consent_version k9-pripojit-1 and k9-pripojit-2, for consent_lang en '
+              'and for the '
               'SHA-256 of another sentence; k9_consent rows %s, k9_account rows %s'
               % (json.dumps(stale), self.sql('SELECT COUNT(*) FROM k9_consent'),
                  self.sql('SELECT COUNT(*) FROM k9_account')), flush=True)

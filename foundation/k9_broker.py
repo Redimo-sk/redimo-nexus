@@ -38,16 +38,19 @@ CONSENT_VERSION = re.compile(r'[a-z0-9][a-z0-9.-]{0,39}')
 CONSENT_LANG = re.compile(r'[a-z]{2,3}(?:-[A-Z]{2})?')
 CONSENT_SHA = re.compile(r'[0-9a-f]{64}')
 ACTOR_TEXT = re.compile(r'(?:unix:[0-9]{1,10}:|windows:S-1-)[!-~]{1,160}')
-# The consent sentence the wizard shows right above "Pripojiť" (wording agreed by quality management on 8. 12.).
-# The console takes it from consent_text and shows exactly this text; store and rotate send back its version,
-# language and SHA-256 of the UTF-8 text. Anything other than the current entry is consent_stale (409): the owner
-# saw another wording, so the broker records no consent and stores no key. A new wording is a new version here.
+# The consent text the wizard shows right above "Pripojiť". The console takes it from consent_text and shows exactly
+# this text; store and rotate send back its version, language and SHA-256 of the UTF-8 text. Anything other than the
+# current entry is consent_stale (409): the owner saw another wording, so the broker records no consent and stores
+# no key. A new wording is a new version here; an old version stays listed, so its records keep naming its wording.
+# k9-pripojit-3 (architect, 8. 12.) is empty: the CEO did not order the k9-pripojit-2 sentence (a recommendation of
+# quality management), so nothing is shown above "Pripojiť" and the click itself is the consent.
 CONSENT_TEXTS = {
     'k9-pripojit-2': ('sk', 'Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania '
                             'vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a '
                             'spojenie sa hneď overí.'),
+    'k9-pripojit-3': ('sk', ''),
 }
-CONSENT_CURRENT = 'k9-pripojit-2'
+CONSENT_CURRENT = 'k9-pripojit-3'
 FIELDS = {
     'consent_text': ({'action'}, set()),
     'list': ({'action'}, {'provider'}),

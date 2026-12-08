@@ -57,14 +57,16 @@ one); 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with 
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
 
 Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
-shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-2`),
+shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-3`),
 `lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, now `sk`), `text` and `sha256` (lowercase hex SHA-256 of the UTF-8 bytes of
 `text`). The wizard shows exactly that text, and the click sends `api_consent: true`, `consent_version`,
 `consent_lang` and `consent_sha256` back with `store` and `rotate`. A missing part is 400 `consent_required`, a
 malformed one 400 `invalid_request`, and a well-formed one that is not the current sentence 409 `consent_stale`
 (nothing stored, no consent recorded; the wizard fetches the sentence again and the owner clicks again). A version
 names one wording for good: a new wording is a new version in `CONSENT_TEXTS` of `k9_broker.py`, and the unit test
-pins the SHA-256 of every version. The browser never names the user or the time: nexus.py passes the owner principal
+pins the SHA-256 of every version. The current `k9-pripojit-3` has an empty `text` (architect, 8. 12.): the CEO
+did not order the `k9-pripojit-2` sentence, so nothing is shown above "Pripojiť" and the click is the consent.
+The browser never names the user or the time: nexus.py passes the owner principal
 of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, actor=...)`, which refuses a body
 with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
 `k9_consent` row per accepted request in the transaction of the request record: `request_id, account_id, action,
