@@ -180,10 +180,12 @@ async function check(browser,width,forced){
         catalog:chip.matches('rd-recipient-list > [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact'),rd:chip.dataset.rdState ?? null,glyph,own:chip.querySelectorAll('svg').length,
         hidden:mark.getAttribute('aria-hidden'),control:chip.tagName,
         order:Boolean(name && words && name.compareDocumentPosition(mark)&4 && mark.compareDocumentPosition(words)&4),
+        // Owner's request of 8. 12.: the mark stands after the name in the same row, never above it.
+        row:Boolean(name) && Math.abs((m.top+m.bottom)/2-(name.getBoundingClientRect().top+name.getBoundingClientRect().bottom)/2)<=3 && m.left>=name.getBoundingClientRect().right-0.5,
         whole:m.width>=10 && m.height>=10 && m.left>=c.left-0.5 && m.right<=c.right+0.5,
         named:chip.tagName==='BUTTON' || (chip.getAttribute('role')==='group' && chip.tabIndex===0 && chip.getAttribute('aria-label')===name.textContent+' · '+words.textContent)};
     }));
-    for(const mark of marks)assert.ok(mark.catalog && mark.order && mark.whole && mark.named && mark.own===0 && mark.label && mark.hidden==='true' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
+    for(const mark of marks)assert.ok(mark.catalog && mark.order && mark.row && mark.whole && mark.named && mark.own===0 && mark.label && mark.hidden==='true' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
     const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.rd,mark.label,mark.control];};
     assert.deepEqual(markOf('m1','codex'),['answered','bridge_reply','Agent odpovedal','SPAN']);
     assert.deepEqual(markOf('m3','claude'),['answered','bridge_reply','Agent odpovedal','BUTTON']);
@@ -222,29 +224,9 @@ async function check(browser,width,forced){
     await page.keyboard.press('Escape');
     assert.ok(!(await detail.evaluate(tip=>tip.matches(':popover-open'))));
     assert.ok(await single.evaluate(chip=>chip===document.activeElement));
-    // Notice PA-21 v3 of 7. 12., word for word, above the composer. Architect's decision of 7. 12. night: both points
-    // stand in the summary and are seen at every width; the rest opens with it.
-    const notice=page.locator('.first-composer .nx-manager-notice');
-    assert.equal(await notice.locator('summary').innerText(),"Správy sa nefiltrujú ani neanonymizujú. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.");
-    assert.equal(await notice.locator('p').textContent(),"Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné.");
-    assert.ok(await notice.evaluate(n=>n.nextElementSibling?.classList.contains('nx-compose-head')));
-    assert.equal(await notice.evaluate(n=>n.open),false);
-    const seen=await notice.locator('summary').evaluate(node=>{
-      const rgb=c=>{const m=c.match(/[0-9.]+/g).map(Number);return {r:m[0],g:m[1],b:m[2],a:m.length>3?m[3]:1};};
-      const lum=({r,g,b})=>{const f=v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4;};return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b);};
-      let el=node,bg=null;
-      while(el){const c=rgb(getComputedStyle(el).backgroundColor);if(c.a>=0.99){bg=c;break;}el=el.parentElement;}
-      bg=bg || {r:255,g:255,b:255};
-      const fg=rgb(getComputedStyle(node).color),L1=lum(fg),L2=lum(bg);
-      const r=node.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(node);const t=range.getBoundingClientRect();
-      const hit=document.elementFromPoint(t.left+Math.min(20,t.width/2),t.top+Math.min(8,t.height/2));
-      return {ratio:(Math.max(L1,L2)+0.05)/(Math.min(L1,L2)+0.05),inView:t.left>=0 && t.right<=innerWidth+1 && t.width>0,
-        clipped:node.scrollWidth>node.clientWidth+1,own:node.contains(hit),height:r.height};
-    });
-    metrics.notice=seen;
-    assert.ok(seen.ratio>=4.5 && seen.inView && !seen.clipped && seen.own,JSON.stringify(seen));
-    await notice.locator('summary').click();assert.ok(await notice.locator('p').isVisible());
-    await notice.locator('summary').click();assert.ok(!(await notice.locator('p').isVisible()));
+    // Owner's request of 8. 12.: no notice above the composer.
+    assert.equal(await page.locator('.nx-manager-notice').count(),0);
+    assert.equal(await page.getByText(/nefiltrujú ani neanonymizujú/).count(),0);
     await capture('marks');
     // The name with its mark opens the same steps of approval as the heading did, by keyboard as well.
     const opener=trio.locator('button.nx-recipient[data-provider=codex]'), steps=trio.locator('.nx-team-review');
