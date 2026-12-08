@@ -32,6 +32,12 @@ function button(parent, text, action) {
   return node;
 }
 
+// The bot gateway names types in Slovak, Czech or English; other console languages get English.
+function apiLang() {
+  const lang = (document.documentElement.lang || 'sk').slice(0, 2).toLowerCase();
+  return ['sk', 'cs', 'en'].includes(lang) ? lang : 'en';
+}
+
 export function openBotConnect({opener, request}) {
   const dialog = add(document.body, 'dialog');
   dialog.className = 'nx-wizard nx-bot-connect';
@@ -395,7 +401,7 @@ export function openBotConnect({opener, request}) {
     reading = true;
     const at = revision;
     try {
-      const data = await request('/bot-connect', undefined, {signal: controller.signal});
+      const data = await request('/bot-connect?lang=' + apiLang(), undefined, {signal: controller.signal});
       if (!live() || at !== revision) return;
       if (data?.version !== 1 || !Array.isArray(data.types) || !Array.isArray(data.levels) ||
           !Array.isArray(data.bots) || typeof data.gateway?.public !== 'boolean') throw Error();
@@ -422,12 +428,12 @@ export function openBotConnect({opener, request}) {
     event.preventDefault();
     if (busy || submit.disabled) return;
     const values = new FormData(form);
-    void act({action: 'create', type: values.get('type'), name: name.value.trim(), level_id: level.value}, submit);
+    void act({action: 'create', type: values.get('type'), name: name.value.trim(), level_id: level.value, lang: apiLang()}, submit);
   });
 
   function changeBot(action, row) {
     const {connection_id, generation} = row.bot;
-    return act({action, connection_id, generation}, action === 'refresh' ? row.refresh : row.disconnect);
+    return act(action === 'refresh' ? {action, connection_id, generation, lang: apiLang()} : {action, connection_id, generation}, action === 'refresh' ? row.refresh : row.disconnect);
   }
 
   function applyResult(data, payload) {

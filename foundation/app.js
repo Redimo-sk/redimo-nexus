@@ -58,8 +58,9 @@ async function ownerAccessError(response) {
 }
 
 async function request(path,data,{signal}={}) {
+  const route=path.split("?")[0];
   const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},
-    body:data?JSON.stringify(data):undefined,signal,cache:path==='/bot-connect'?'no-store':'default'});
+    body:data?JSON.stringify(data):undefined,signal,cache:route==='/bot-connect'?'no-store':'default'});
   if(response.status===502 && response.headers.get('X-Nexus-Reconnect')==='1'
       && location.hostname==='127.0.0.1'){
     if(!document.getElementById('nx-reconnect')){
@@ -78,7 +79,7 @@ async function request(path,data,{signal}={}) {
     const why=(await response.json()).error;
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
   }
-  if(path==='/bot-connect' && !response.ok && response.status!==403){
+  if(route==='/bot-connect' && !response.ok && response.status!==403){
     const code=(await response.json().catch(()=>null))?.error;
     throw Object.assign(Error('Pripojenia botov sa nepodarilo spracovať.'),{status:response.status,code});
   }
@@ -102,7 +103,7 @@ async function request(path,data,{signal}={}) {
     if(denied.code==='risk_consent_required'){
       lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
     }
-    if(path==='/onboarding' || path==='/provider-requests' || path==='/bot-connect')throw denied;
+    if(path==='/onboarding' || path==='/provider-requests' || route==='/bot-connect')throw denied;
   }
   // A 404 may carry a code (e.g. ai_messages_disabled); any other 404 stays a plain failure.
   const failed=response.status===404?await response.clone().json().catch(()=>null):null;
