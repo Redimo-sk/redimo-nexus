@@ -656,6 +656,14 @@
    "sha256": "5bf3dd312e3049cdee642b201aea623efd4878933891ec86deb053be5f649fe0",
    "rerunnable": true,
    "rollback": "Stop the K7 gateway and withdraw its local account and owner console grants. Preserve the trial conversation, identities, delivery receipts, revocations and audit history."
+  },
+  {
+   "id": "0077",
+   "file": "xai-account-lifecycle.sql",
+   "kind": "expand",
+   "sha256": "3f38965392866c4ec0efd65a996929aaa2cb78a6a53407cd7709d0247063d940",
+   "rerunnable": true,
+   "rollback": "Restore the previous application. The xAI account tables, bindings and consent history stay (No-Delete); an active legacy personal K9 binding stops the unit with xai_existing_personal_api_binding and is handed to its owner."
   }
  ]
 }

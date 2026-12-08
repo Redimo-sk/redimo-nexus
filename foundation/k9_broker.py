@@ -222,6 +222,18 @@ class Broker:
         return None if state == 'ready' else state
 
     @staticmethod
+    def visible_binding(cur, row):
+        if (row['provider'], row['access_method']) != ('grok', 'xai_vault_api'):
+            return row
+        if row.get('connection_id'):
+            cur.execute('SELECT connection_id FROM xai_k9_account_target WHERE account_id=%s AND connection_id=%s',
+                        (row['account_id'], row['connection_id']))
+            if cur.fetchone():
+                return row
+        return dict(row, connection_id=None, access_granted_at=None,
+                    state='key_saved' if row['state']=='ready' else row['state'])
+
+    @staticmethod
     def prior(cur, rid, action, fp):
         cur.execute('SELECT * FROM k9_request WHERE request_id=%s FOR UPDATE', (rid,))
         row = cur.fetchone()
@@ -267,11 +279,22 @@ class Broker:
 
     def connect(self, cur, provider, method, account, generation):
         """A new readiness connection of the provider's personal slot, bound to this account (decision 2)."""
-        connection = str(uuid.uuid4())
-        cur.execute('CALL readiness_personal_transition(%s,%s,%s,%s)', (provider, 'api', method, connection))
-        row = self.drain(cur)
-        if not row or int(row.get('bound') or 0) != 1:
-            return None
+        if (provider, method) == ('grok', 'xai_vault_api'):
+            # Only the independently allocated, owner-approved account may be
+            # bound. Never revoke the device login or reuse a retired generation.
+            cur.execute("""SELECT t.connection_id FROM xai_k9_account_target t
+                           WHERE t.account_id=%s AND NOT EXISTS
+                           (SELECT 1 FROM k9_connection b WHERE b.connection_id=t.connection_id)""", (account,))
+            rows = cur.fetchall()
+            if len(rows) != 1:
+                return None
+            connection = rows[0]['connection_id']
+        else:
+            connection = str(uuid.uuid4())
+            cur.execute('CALL readiness_personal_transition(%s,%s,%s,%s)', (provider, 'api', method, connection))
+            row = self.drain(cur)
+            if not row or int(row.get('bound') or 0) != 1:
+                return None
         cur.execute("""INSERT INTO k9_connection(connection_id,account_id,account_generation,state,bound_at)
                        VALUES (%s,%s,%s,'active',UTC_TIMESTAMP(3))""", (connection, account, generation))
         return connection
@@ -346,7 +369,7 @@ class Broker:
         with self.db.transaction() as cur:
             cur.execute(ACCOUNT + """WHERE k.state NOT IN ('removed','storing') AND (%s IS NULL OR k.provider=%s)
                                      ORDER BY k.created_at, k.account_id""", (provider, provider))
-            rows = cur.fetchall()
+            rows = [self.visible_binding(cur, row) for row in cur.fetchall()]
         overlay = self.overlay()
         return {'accounts': [self.view(row, overlay) for row in rows]}
 
@@ -354,7 +377,7 @@ class Broker:
         shape(data)
         account = wire.identifier(data['account_id'])
         with self.db.transaction() as cur:
-            row = self.account(cur, account)
+            row = self.visible_binding(cur, self.account(cur, account))
         return self.view(row, self.overlay())
 
     def store(self, data):
@@ -487,6 +510,16 @@ class Broker:
                 wire.require(row['generation'] == expected, 'conflict')
                 wire.require(row['state'] in ('key_saved', 'ready', 'failed'), 'busy')
                 wire.require(row['worker'] in self.worker_uids, 'unsupported_method')
+                if (row['provider'], row['access_method']) == ('grok', 'xai_vault_api'):
+                    # Enrollment can finish after the key was stored. Recheck
+                    # the exact authority before a potentially billable probe.
+                    cid = row['connection_id'] or self.connect(cur, row['provider'], row['access_method'],
+                                                               account, expected)
+                    self.check_xai_target(cur, account, cid)
+                    if not row['connection_id']:
+                        cur.execute("UPDATE k9_account SET access_granted_at=UTC_TIMESTAMP(3) WHERE account_id=%s",
+                                    (account,))
+                        row = dict(row, connection_id=cid)
                 self.begin(cur, rid, 'verify', fp, account, 'running')
                 cur.execute("""UPDATE k9_account SET state='verifying',reason=NULL,state_changed_at=UTC_TIMESTAMP(3)
                                WHERE account_id=%s""", (account,))
@@ -565,7 +598,7 @@ class Broker:
                                    WHERE account_id=%s AND state='active'""", (account,))
                     cur.execute("""UPDATE k9_account SET state='removed',removed_at=UTC_TIMESTAMP(3),
                                    state_changed_at=UTC_TIMESTAMP(3) WHERE account_id=%s""", (account,))
-                    if current:
+                    if current and (row['provider'], row['access_method']) != ('grok', 'xai_vault_api'):
                         cur.execute('CALL readiness_personal_transition(%s,%s,%s,NULL)',
                                     (row['provider'], 'api', row['access_method']))
                         self.drain(cur)
@@ -590,6 +623,13 @@ class Broker:
         return {'state': 'unknown'}
 
     # ---- work (k9_client in the dispatch process) ----------------------------------------------------------
+    @staticmethod
+    def check_xai_target(cur, account, connection):
+        wire.require(connection is not None, 'conflict')
+        cur.execute('SELECT connection_id FROM xai_k9_account_target WHERE account_id=%s AND connection_id=%s',
+                    (account, connection))
+        wire.require(cur.fetchone() is not None, 'conflict')
+
     def admit(self, cur, connection, generation):
         """The exact current readiness row behind an active binding of a verified account (contract d8201d30)."""
         cur.execute('SELECT * FROM k9_work_scope WHERE connection_id=%s', (connection,))
@@ -605,6 +645,8 @@ class Broker:
                      and scope['account_generation'] == row['generation'] and row['state'] == 'ready', 'conflict')
         wire.method_for(row['provider'], row['access_method'], self.methods)
         wire.require(row['account_id'] not in self.unreconciled, 'vault_unavailable')
+        if (row['provider'], row['access_method']) == ('grok', 'xai_vault_api'):
+            self.check_xai_target(cur, row['account_id'], connection)
         return row
 
     def work(self, data):
@@ -724,6 +766,9 @@ class Broker:
                              'conflict')
                 if entry['purpose'] == 'probe':
                     wire.require(current['state'] == 'verifying', 'conflict')
+                    if (current['provider'], current['access_method']) == ('grok', 'xai_vault_api'):
+                        wire.require(current['connection_id'] == row['connection_id'], 'conflict')
+                        self.check_xai_target(cur, account, current['connection_id'])
                 else:
                     self.admit(cur, entry['connection'], entry['generation'])
             version, versions = self.vault.versions(row['secret_ref'])
