@@ -1,63 +1,25 @@
-# Registration of an addressed-message worker
+# Local registration for an addressed-message worker
 
-This 0064 fragment implements registration for a live, attached Claude **project** session.
-The normal Claude launcher verifies the first-party account, project nomination and current connection in
-`claude_manager_scope.py`. The original MCP attaches its launch lease. An owner-chat fallback, pending
-nomination, provider cookie, Codex sign-in report and Grok readiness report cannot satisfy this contract.
+## Who may register
 
-## Process boundary
+Unit 0070 follows the released 0064 bridge and 0067 launcher context. It requires a confirmed Claude project session, the current nomination, a valid owner decision, an attached project lease and a matching agent, account, connection generation, project and thread. It neither creates an account nor authorizes message content. The separate owner approval still controls each export. A sign-in report by itself cannot authorize a worker.
 
-The adapter exposes exactly its three original operations. The trusted local launcher must already own the
-two original child handles, the provider under the nominated Unix account and its dedicated bridge adapter
-under the separately provisioned Unix account named `nxbridge-<agent database id>`. The original launcher
-provides the concerned owner, connection, generation, project and thread from its authenticated start.
-It hands that context and its two **direct, still-live** subprocess handles to the registrar hook.
-No PID, pipe, command or session submitted by an MCP client constitutes such a handoff.
+The independent local Unix account `nexus-bridge-registrar` has only EXECUTE on `bridge_register_local`. The dedicated Unix worker `nxbridge-<agent id>` has only EXECUTE on `bridge_read`, `bridge_ack` and `bridge_reply`. The existing checks require unique localhost accounts using unix_socket, no extra direct privileges, roles or proxy grants. Unit 0070 additionally rejects ambient PUBLIC global, role or proxy privileges and PUBLIC grants on Nexus or its authority schemas (mysql, performance_schema, sys). Default PUBLIC grants confined to unrelated test databases do not attest the issuer, grant access to Nexus data or require server-wide changes. This check is evaluated on use. Administrative changes to MariaDB grants occur outside the application's authority history.
 
-`local_bridge_registrar.registered` does no spawning. It consumes its own bridge child's stderr pipe,
-uses kernel pidfds for lifetime, and connects to the private MariaDB socket under the independent,
-non-root `nexus-bridge-registrar` Unix account. That account has one EXECUTE privilege on
-`bridge_register_local`. The distinct worker has exactly the three EXECUTE privileges on
-`bridge_read`, `bridge_ack` and `bridge_reply`. Granting either account additional ordinary database
-privileges invalidates this route. No service, Unix account or grant is installed by the fragment.
+## What the launcher and database verify
 
-The stored procedure resolves an already active lease against the independently confirmed terminal project,
-holder, owner's decision and bounds of the local scope. It obtains the connection number and incarnation
-from the actual held database lock. The worker does not need a task-book actor binding. The registered
-task holder remains the original Claude login. A private DB channel held by the registrar owns an
-additional lock tied to the original account pin, scope, owner and generation. No grant outlives five
-minutes. Closing the context or observing either child's exit drops that channel. This exit check is
-asynchronous. The worker's own disconnect also releases its own lock. After DB restart the volatile
-peer map and locks disappear. A fresh approved start requires a fresh lease. Dormant database metadata
-does not confer permission. Removing or changing the nominated account or removing its confirmed
-project retires an existing grant. Returning to the original account requires a new registration.
+In the B1 launcher, `nexus_bridge_launcher` starts a fixed provider wrapper under the nominated Unix account and the addressed-message adapter under its separate Unix account. The registrar accepts only their original live direct subprocess handles, reads the kernel parent and UIDs, and watches both pidfds. It reads one descriptor from the worker's private pipe. The normal launcher discards all later diagnostics without storing their text.
 
-## Source integration
+The provider wrapper `bridge_provider_start.py` checks the signed-in profile and the confirmed project scope, holds the single-launch lock and starts the official CLI with the launch scope. It obtains context for its attached lease via 0067. The registrar's provider pidfd represents the wrapper. The database does not record an executable digest or an OS PID of the vendor process. The wrapper, its fixed commands and its controlled invocation are part of the trust boundary. Constructing an `ApprovedStart` value never authenticates the caller.
 
-Install the private SQL fragment after the three bridge tables and before any calls to its routines.
-For a source tree already defining fail-closed helper stubs, install these definitions after those stubs.
+SQL checks the holder login against the live attached project lease. The worker must own the recorded worker lock on its original SQL connection. An independent issuer lock must be owned by the exact registrar connection recorded when registration succeeded. Both connections must have their expected local logins. The owner-side observer checks liveness and scope without becoming the worker. The worker-side function also requires the caller's own connection and login. Previously issued rows without an issuer connection cannot pass these checks. A lost session cannot reconnect itself. A fresh approved start obtains a new UUID.
 
-* In the worker's `bridge_require_session`, compare `g.login_name` against
-  `bridge_local_holder(g.session_id,g.connection_id,g.thread_id,g.project_id)`. The return is the
-  original local holder's name, or NULL. This function binds the caller to the worker's exact live
-  database connection, incarnation and Unix login.
-* After that same check in the same transaction, compare `t.lease_login` against
-  `CONCAT(g.login_name,'@localhost')` in the message check. Keep its exact lease, epoch, attempt,
-  content and assignment tests.
-* For a trusted owner-side projection, `bridge_local_grant_live(sid,cid,th,project)` checks that the
-  specific worker and issuer both remain live. It does not depend on the caller being that worker.
-  A positive observation alone does not grant permission to publish any message.
-* The baseline's three providers cannot use a synthetic approval writer in production. Registering a
-  session does not decide which content may be exported.
+The stored grant is capped by the original membership, holder, lease and account deadlines and a five-minute maximum. The worker procedures use the server clock. Changes to required project assignment, holder authorization, suspension, owner consent, current manager selection, roster and connection state retire affected live rows in the same transaction. Returning to the original assignment requires a fresh registration. Removal of an agent's thread scope conservatively retires that agent's active bridge grant. A repeated registration cannot renew a consumed session UUID. The active-grant uniqueness constraint from 0064 still applies per connection.
 
-## Operational availability
+The registrar closes its SQL channel on exit, worker/provider termination, a disconnect readable on its idle SQL socket or the local monotonic deadline. The pidfd watcher acts asynchronously. The worker's own disconnect releases its lock immediately in MariaDB. Restarting MariaDB discards the volatile connection map and locks. Neither the provider nor a database agent gets permission to write grant tables.
 
-The current 24d78444 runtime has no installed handoff that supplies those two original process handles
-under the registrar identity. Its ordinary manager terminal starts the vendor CLI under the personal
-holder. It cannot instantiate another Unix identity or act as the independent registrar.
-The fixture starts two known Unix children in its private root process, then drops its identity to
-the registrar. **Do not move this fixture mechanism or grant elevated privileges to a production
-terminal.** An existing trusted system gateway would have to provide a reviewed fixed activation or
-an equivalent inherited local handoff for that deployment. Until then this route is unavailable.
-The shared read/ack/reply SQL and the owner-side approval producer need independent integration.
-No genuine personal authorization or provider call is part of the test.
+## Upgrade and verification
+
+Before activation, close new registrations and drain existing bridge sessions. Apply the registered unit through the schema runner. Its DDL is rerunnable. Trigger errors, lock conflicts and interruptions can reject an authority write because revocation must commit with that write. Do not copy previously issued grants forward. For a database restore, preserve later owner messages and use the project's controlled recovery procedure. No change to a user's password or to general database privileges is required.
+
+In a disposable Ubuntu instance, `tools/test-local-bridge-registrar.sh` exercises the schema transition and the three worker calls with local synthetic identities. The real-launch-path fixture uses the B1 fixed process-spawn machinery and the real adapter with a synthetic holder that attaches its own lease. It covers neither vendor authentication nor a personally authorized provider session. Independent runtime acceptance must use the installed service and an explicitly authorized local project.

@@ -187,7 +187,7 @@ class BridgeStdio:
 
 
 @contextmanager
-def registered_stdio(start, provider, worker, *, timeout=10.0):
+def registered_stdio(start, provider, worker, *, timeout=10.0, discard_worker_stderr=False):
     """Borrow the original worker pipes during a verified local launch. Linux only.
 
     The registrar owns the initial stderr handshake and live grant. The gateway owns
@@ -202,7 +202,8 @@ def registered_stdio(start, provider, worker, *, timeout=10.0):
         raise BridgeError("bridge_registrar_unavailable") from None
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 60:
         raise ValueError("invalid_bridge_timeout")
-    with registered(start, provider, worker) as ended:
+    opts = {"discard_worker_stderr": True} if discard_worker_stderr else {}
+    with registered(start, provider, worker, **opts) as ended:
         link = _RegisteredStdio(start, provider, worker, ended, timeout)
         try:
             response = link._request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},

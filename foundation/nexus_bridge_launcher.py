@@ -240,7 +240,7 @@ def cycle(cfg, holder):
         app = Provider(provider, rest)
         log('cycle_registering', holder=holder, connection=ctx['connection'], project=ctx['project'],
             thread=ctx['thread'])
-        with bridge_link.registered_stdio(start, provider, worker, timeout=30) as link:
+        with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
             log('cycle_registered', connection=ctx['connection'])
             cursor, end = '0', time.monotonic() + GRANT_SECONDS
             while time.monotonic() < end:

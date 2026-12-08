@@ -582,6 +582,20 @@
    "sha256": "12585c8220003c8fb3f30b57da6cb39f2701b9e9d8f7935d5aa2e6d9723791a0",
    "rerunnable": true,
    "rollback": "Earlier applications never call bridge_launch_context; keep it. bridge_claude_launch and the registration of unit 0064 stay untouched."
+  },
+  {
+   "id": "0070",
+   "file": "bridge-registrar-lifetime.sql",
+   "kind": "expand",
+   "sha256": "b47fd3128949bbe5e777848ab09b3c189ca4f1f594ccb7f909853b548e1c42f7",
+   "rerunnable": true,
+   "rollback": "Retain the new authorizations and re-register through fresh launches. A rollback of authorization routines must fence all admissions and restore a verified pre-upgrade backup with later messages reconciled. Never resume pre-upgrade grants.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table without an error handler",
+     "reason": "Grant retirement and the corresponding authority write must commit together. A trigger error, deadlock or interrupted write aborts the authority change and the caller can retry the operation."
+    }
+   ]
   }
  ]
 }
