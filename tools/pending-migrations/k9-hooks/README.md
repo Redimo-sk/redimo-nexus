@@ -11,6 +11,10 @@ was checked with `patch -p1 --dry-run` against d8201d3093df52e765bc6a7a3c73b49be
 | `c-adapter-sample-mistral.patch` | new `foundation/k9-adapter-mistral_vault_api` | Grok Boti a poskytovatelia | a sample adapter of the K9 runtime contract W2-W5 for `mistral_vault_api` | Shows the contract on a real provider; the real adapters stay with their owner. `install-k9.sh` installs every `k9-adapter-<method>` as `/etc/redimo-nexus/k9-adapters/<method>` (root, 0755) |
 | `c-native-sample-mistral.patch` | `foundation/mistral_native.py` | Grok Boti a poskytovatelia | `vault_turn(connection_id, generation, model, prompt)`: one turn of a `mistral_vault_api` account through `k9_client.work`; `ProviderError(code)` with the K9 code | Shows how a `*_native.py` module calls K9; the other modules follow it. The dispatch passes the selected readiness connection and its generation and never holds a key; on `conflict` or `not_found` it reads the selection again instead of retrying |
 
+(b) runs `install-k9.sh` without a flag. An installation keeps its credential mode in
+`/etc/redimo-nexus/k9-credential-mode`: VM 119 gets `install-k9.sh <socket> --ecosystem` once and stays ecosystem
+through every later setup run; a product installation stays product.
+
 Not needed: onboarding (`foundation/onboarding.py`). K9 binds a verified account to the provider's readiness
 connection itself (`readiness_personal_transition` through the role `nexus_k9`), so onboarding needs no change.
 

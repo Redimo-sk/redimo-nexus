@@ -4,17 +4,27 @@
 #
 # K9 (API-key accounts in the Nexus vault): service accounts, units, adapters and the MariaDB login. Idempotent.
 # setup-ubuntu.sh runs it after the owner database (unit 0066 creates the role nexus_k9):
-#   install-k9.sh <mariadb socket> [--ecosystem]
+#   install-k9.sh <mariadb socket> [--ecosystem|--product]
 # The broker starts once its credential exists. A product installation creates it in the vault owner step
 # (k9-admin.py provision --store-credential /etc/redimo-nexus/credentials/k9-broker-token.cred); the ecosystem
 # installation (VM 119) receives it from the .230 vault into /run/redimo-nexus-k9-cred after every restart.
+# The mode is kept in /etc/redimo-nexus/k9-credential-mode: a run without a flag (setup-ubuntu.sh on every
+# installation step) keeps the mode the installation has, product when it has none.
 set -euo pipefail
 umask 022
 cd -- "$(dirname -- "$0")"
-socket=${1:?usage: install-k9.sh <mariadb socket> [--ecosystem]}
-mode=product
-if [[ ${2:-} = --ecosystem ]]; then mode=ecosystem; fi
+socket=${1:?usage: install-k9.sh <mariadb socket> [--ecosystem|--product]}
 [[ $EUID = 0 ]] || { echo 'K9: root required.' >&2; exit 2; }
+config=/etc/redimo-nexus
+adapters=$config/k9-adapters
+marker=$config/k9-credential-mode
+[[ ! -L $config && ! -L $adapters && ! -L $marker ]] || { echo 'K9: configuration path is a link.' >&2; exit 1; }
+case ${2:-} in
+    --ecosystem) mode=ecosystem ;;
+    --product) mode=product ;;
+    '') mode=product; if [[ -f $marker && $(< "$marker") = ecosystem ]]; then mode=ecosystem; fi ;;
+    *) echo 'usage: install-k9.sh <mariadb socket> [--ecosystem|--product]' >&2; exit 2 ;;
+esac
 providers=$(/usr/bin/python3 -IB -c 'import sys
 sys.path.insert(0, ".")
 import k9_protocol as wire
@@ -32,6 +42,12 @@ for provider in $providers; do
     usermod -aG nexus-k9-workers "$name"
 done
 
+install -d -o root -g root -m 0755 "$config" "$adapters"
+rm -f -- "$marker.new"
+echo "$mode" > "$marker.new"
+chmod 0644 "$marker.new"
+mv -f -T -- "$marker.new" "$marker"
+
 for unit in redimo-nexus-k9.service redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket redimo-nexus-k9-lease-files.socket redimo-nexus-k9-lease-files.service redimo-nexus-k9-worker@.socket redimo-nexus-k9-worker@.service; do
     install -o root -g root -m 0644 "$unit" "/etc/systemd/system/$unit"
 done
@@ -39,10 +55,6 @@ install -d -o root -g root -m 0755 /etc/systemd/system/redimo-nexus-k9.service.d
 install -o root -g root -m 0644 "redimo-nexus-k9-credential-$mode.conf" /etc/systemd/system/redimo-nexus-k9.service.d/credential.conf
 
 # Adapters (K9 runtime contract W2-W5) run only from this root-owned directory.
-config=/etc/redimo-nexus
-adapters=$config/k9-adapters
-[[ ! -L $config && ! -L $adapters ]] || { echo 'K9: configuration path is a link.' >&2; exit 1; }
-install -d -o root -g root -m 0755 "$config" "$adapters"
 for adapter in k9-adapter-*; do
     [[ -f $adapter ]] || continue
     install -o root -g root -m 0755 "$adapter" "$adapters/${adapter#k9-adapter-}"
