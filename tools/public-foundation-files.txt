@@ -77,6 +77,7 @@ addressed-message-bridge.sql
 addressed_message_bridge.py
 bridge_link.py
 provider_application.py
+provider_bootstrap.py
 provider_bridge.py
 provider_bridge_catalog.py
 nexus-most
@@ -274,6 +275,8 @@ project-manager-membership.sql
 project_import.py
 project_membership.py
 provider-access.json
+provider-bootstrap.json
+provider-preparation.sh
 provider-catalog.sql
 provider-mode.sql
 provider_observations.py
@@ -297,6 +300,8 @@ redimo-nexus-owner-password.socket
 redimo-nexus-owner.pam
 redimo-nexus-prepare-worker.service
 redimo-nexus-prepare.socket
+redimo-nexus-provider-check.service
+redimo-nexus-provider-check.timer
 redimo-nexus-pty-control.service
 redimo-nexus-pty-control.socket
 redimo-nexus-pty.service

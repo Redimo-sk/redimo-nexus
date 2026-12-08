@@ -19,17 +19,20 @@ def inside():
     # Exercise the actual option parser and dispatch statements without Ubuntu package changes.
     setup = (FOUNDATION / "setup-ubuntu.sh").read_text()
     parser = setup[setup.index("lan_mode=auto"):setup.index("[[ $EUID = 0 && -n $owner")]
-    dispatch = next(line for line in setup.splitlines() if line.startswith("if [[ $with_claude = 1"))
+    dispatch = setup[setup.index("provider_args=()"):setup.index("provider_rc=0")]
+    assert '"$target/provider-preparation.sh" "$provider_command" "${provider_args[@]}"' in setup
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp)
         shim = target / "install-claude-native.sh"
-        shim.write_text('printf "%s\\n" "${1:-strict}"\n')
         env = dict(os.environ, target=tmp)
-        for args, expected in (([], "--defer-temporary-download"), (["--without-claude"], ""),
-                               (["--with-claude"], "strict"), (["--local-only"], "--defer-temporary-download")):
-            result = subprocess.check_output(["bash", "-ec", parser + "\n" + dispatch, "_", *args],
+        for args, expected in (([], "prepare"), (["--without-claude"], "prepare --skip claude"),
+                               (["--with-claude"], "prepare --require claude"), (["--local-only"], "prepare"),
+                               (["--providers-check-only"], "check"),
+                               (["--with-groq-chat","--with-claude","--without-claude"],"prepare --skip claude --require groq-chat")):
+            result = subprocess.check_output(["bash", "-ec", parser + "\n" + dispatch +
+                                             '\nprintf "%s " "$provider_command" "${provider_args[@]}"', "_", *args],
                                              env=env, text=True)
-            assert result.strip() == expected
+            assert result.strip() == expected, (args,result)
         curl = target / "curl"
         curl.write_text('#!/bin/sh\nprintf "%s" "$QA_HTTP"\nexit "$QA_RC"\n')
         curl.chmod(0o755)
@@ -44,7 +47,7 @@ def inside():
             assert not Path("/opt/redimo-nexus-claude/claude").exists()
             if success:
                 assert "sprievodcovi" in result.stderr.decode()
-    print("PASS Ubuntu default and omission; temporary failures defer only in setup; invalid TLS, missing release, and invalid signing material block.")
+    print("PASS setup preparation defaults, opt-out and explicit package requirements; signed Claude installer rejects invalid TLS, missing releases and invalid signing material.")
 
 
 if __name__ == "__main__":

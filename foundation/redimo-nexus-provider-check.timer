@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the local Nexus provider inventory
+[Timer]
+OnActiveSec=45min
+OnUnitInactiveSec=12h
+RandomizedDelaySec=15min
+[Install]
+WantedBy=timers.target
