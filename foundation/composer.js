@@ -371,11 +371,9 @@ function teamMessageActions(parent,scope,recipients,latest){
       if(seq!==revision || !details.isConnected || !details.open)return;
       body.replaceChildren();
       const list=add(body,'ul');
+      // Owner's request of 8. 12.: an addressee with nothing to approve gets no line under the message; the mark at its
+      // name carries the state.
       for(const [provider,entries] of targets)renderProvider(add(list,'li'),provider,entries);
-      if(targets.size===2 && targets.has('codex') && targets.has('grok') &&
-         !targets.get('codex').length && !targets.get('grok').length){
-        add(body,'p','V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.');
-      }
     }catch{
       if(seq!==revision || !details.isConnected || !details.open)return;
       paint(null);
@@ -385,18 +383,18 @@ function teamMessageActions(parent,scope,recipients,latest){
     }
   }
   function renderProvider(row,provider,entries,restoreTarget=null){
+    if(!entries.length){
+      const list=row.parentElement;
+      if(row.contains(document.activeElement))home()?.focus({preventScroll:true});
+      row.remove();if(list && !list.children.length)list.hidden=true;
+      return;
+    }
     row.replaceChildren();
     const name=add(row,'strong',names.get(provider)||provider);
     name.dataset.userContent='';name.id='team-recipient-'+crypto.randomUUID();
     let readiness;
-    if(provider==='grok' && (!entries.length || entries.some(target=>target.state==='review'))){
+    if(provider==='grok' && entries.some(target=>target.state==='review')){
       readiness=request('/agent-readiness').then(grokAvailability,()=>grokAvailability(null));
-    }
-    if(!entries.length){
-      add(row,'p','Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.');
-      readiness?.then(reason=>{
-        if(row.isConnected && reason && reason!=='Potvrdenie pre tohto adresáta nie je dostupné.')add(row,'p',reason);
-      });
     }
     let focusBox=null;
     for(const target of entries){
@@ -671,15 +669,8 @@ function composeChat(form,thread,onSent,openManager=null){
   const firstConversation=thread===db.first && db.mode!=='qa';
   form.classList.add('nx-composer');
   form.dataset.chatThread=String(thread);
-  // Notice of RSaK and the lawyer (PA-21 v3, 7. 12.): the same static words above every conversation with the
-  // managers; it is advice, nothing waits for it and nothing depends on the kind of account.
-  // Architect's decision of 7. 12. night: both points of v3 stand in the summary word for word and are always seen;
-  // the rest opens with it.
-  const notice=add(form,'details');notice.className='nx-manager-notice';
-  add(notice,'summary','Správy sa nefiltrujú ani neanonymizujú. Údaje klientov a správy z kontaktného formulára sem nepatria, heslá ani kľúče nikdy.');
-  add(notice,'p','Idú poskytovateľovi pripojeného účtu, aj mimo EÚ; pri účte bez zmluvy o spracúvaní ich spracúva podľa svojich podmienok. Údaje iných osôb píšte len vtedy, keď je to nevyhnutné.');
   const head=add(form,'div');head.className='nx-compose-head';
-  const uid=crypto.randomUUID();notice.id='notice-'+uid;
+  const uid=crypto.randomUUID();
   const addressLabel=add(head,'span','Adresát:');addressLabel.id='address-'+uid;
   const options=add(head,'div');options.className='nx-manager-chips';
   options.setAttribute('role','group');options.setAttribute('aria-labelledby',addressLabel.id);
@@ -950,7 +941,7 @@ function composeChat(form,thread,onSent,openManager=null){
   if(savedChatRefreshes.has(thread))queueMicrotask(refreshSavedChat);
   form.onsubmit=async event=>{
     event.preventDefault();
-    if(sending || voice.busy() || (!text.value.trim() && !files.length))return;
+    if(sending || (!text.value.trim() && !files.length))return;
     // Off: the message field has no route at all; the text and the chosen recipients stay with the draft.
     if(aiOff){feedback.textContent='Správy AI manažérom sú zatiaľ vypnuté. Text sa neuloží ani neodovzdá. Zapnú sa po schválení ochrany údajov.';return;}
     if(!storageReady || ![...members.keys()].some(available) || !chosen.size){
@@ -963,9 +954,9 @@ function composeChat(form,thread,onSent,openManager=null){
     const targets=checkingPrior?pendingTargets:[...chosen].sort();
     const storedBeforeSend=storedChoice();
     const body=text.value,selected=files.slice(),id=draftId??=crypto.randomUUID();
-    sending=true;paintSelection();send.disabled=mic.disabled=clip.disabled=true;
+    sending=true;paintSelection();send.disabled=clip.disabled=true;if(!voice.busy())mic.disabled=true;
     for(const b of chips.querySelectorAll('button'))b.disabled=true;
-    feedback.textContent='';
+    if(!voice.busy())feedback.textContent='';
     try{
       const payload={action:'message',thread,request_id:id,body,recipients:targets};
       if(selected.length)payload.attachments=await Promise.all(selected.map(async file=>({name:file.name,data:await composerBase64(file)})));
@@ -991,6 +982,10 @@ function composeChat(form,thread,onSent,openManager=null){
       if(body===text.value){
         text.value='';
         paintSelection();
+      }else if(text.value.startsWith(body)){
+        // A transcript that came while the message was being sent stays in the field without the sent words.
+        text.value=text.value.slice(body.length).trimStart();
+        paintSelection();
       }
       files=[];draftId=pendingId=null;showFiles();
       await refreshSavedChat();
@@ -1004,7 +999,7 @@ function composeChat(form,thread,onSent,openManager=null){
       }else if(form.isConnected)feedback.textContent=e.message;
     }
     finally{
-      sending=false;send.disabled=mic.disabled=clip.disabled=false;
+      sending=false;send.disabled=clip.disabled=false;if(!voice.busy())mic.disabled=false;
       paintSelection();
       for(const b of chips.querySelectorAll('button'))b.disabled=false;
     }
@@ -1062,7 +1057,8 @@ function bindComposerVoice(form,text,mic,feedback,send){
     window.removeEventListener('pagehide',dispose);
   }
   function state(mode){
-    active=mode;send.disabled=!!mode;
+    // Owner's request of 8. 12.: dictation never blocks sending; a transcript lands in the field when it comes.
+    active=mode;
     mic.disabled=mode==='checking' || mode==='transcribing';
     const listening=mode==='listening';
     mic.setAttribute('aria-pressed',String(listening));

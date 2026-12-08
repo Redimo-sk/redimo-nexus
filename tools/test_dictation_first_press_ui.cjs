@@ -113,7 +113,8 @@ async function run(){
     let stepped=0;
     for(;stepped<30000 && await page.evaluate(()=>counts.hung||0)<2;stepped+=1000){await page.waitForTimeout(50);await page.clock.runFor(1000);}
     assert.ok(await page.evaluate(()=>counts.hung)>=2,'an unanswered check is asked again');
-    assert.equal(await send.isDisabled(),true);
+    // Owner's request of 8. 12.: a pending transcript never blocks sending.
+    assert.equal(await send.isDisabled(),false);
     // The model has 90 seconds to get ready, also when its checks stay unanswered.
     await page.clock.runFor(96000-stepped);
     await form.getByText('Prepis sa nepodaril. Skús to znova.').waitFor();
