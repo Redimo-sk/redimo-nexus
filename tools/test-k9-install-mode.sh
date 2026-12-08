@@ -162,6 +162,8 @@ grep -qxF "systemd-analyze verify --man=no -- ${plain[*]/#/$units/} redimo-nexus
     || fail 'daemon-reload ran before systemd-analyze verify'
 # The credential is read back from systemd after the reload and before anything is enabled or started.
 line() { grep -n -m1 "$1" "$K9_TEST_CALLS" | cut -d: -f1; }
+# The last matching call: the state of the broker is read before its restart as well (R7 of 845edb7, finding N2).
+last() { grep -n "$1" "$K9_TEST_CALLS" | tail -n 1 | cut -d: -f1; }
 [[ -n $(line '^busctl get-property ') && $(line '^systemctl daemon-reload') -lt $(line '^busctl get-property ') \
    && $(line '^busctl get-property ') -lt $(line '^systemctl enable') ]] \
     || fail 'the credential was not read from systemd between the reload and the enable'
@@ -193,8 +195,11 @@ run; expect product 'local credential present'
 [[ $(line '^systemctl reset-failed redimo-nexus-k9.service') -lt $(line '^systemctl start ') \
    && $(line '^systemctl reset-failed redimo-nexus-k9-console.socket') -lt $(line '^systemctl start ') ]] \
     || fail 'a start limit was not reset before the sockets started'
-[[ $(line '^systemctl restart redimo-nexus-k9.service') -lt $(line '^systemctl show .*redimo-nexus-k9.service') ]] \
+[[ $(line '^systemctl restart redimo-nexus-k9.service') -lt $(last '^systemctl show .*redimo-nexus-k9.service') ]] \
     || fail 'the state of the broker was not read after its restart'
+# R7 of 845edb7, finding N2: its main process is read before the restart, so a restart that keeps it is seen.
+[[ $(line '^systemctl show .*redimo-nexus-k9.service') -lt $(line '^systemctl restart redimo-nexus-k9.service') ]] \
+    || fail 'the main process of the broker was not read before its restart'
 [[ $(grep -c '^systemctl is-active --quiet redimo-nexus-k9-console.socket' "$K9_TEST_CALLS") = 2 ]] \
     || fail 'the sockets were not checked again after the start of the broker'
 # R7 of 845edb7, finding N2: a restart that systemd refuses stops the run, and so does a broker that still has the
