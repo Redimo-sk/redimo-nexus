@@ -75,7 +75,7 @@ fi
 if [[ -z $mode ]]; then
     mode=${recorded:-product}
 fi
-# The directives of a drop-in are its lines without blank lines and comments (R7 of 3c86039, finding N1). Under the
+# The directives of a drop-in are its lines without blank lines and comments (R7 of b8b6d80, finding N1). Under the
 # product marker the product drop-in of an earlier release (the same directives, other comments) is replaced by
 # the one of this release (not by --units); any other drop-in stays and stops the run.
 directives() { sed -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*[#;]/d' -- "$1"; }
@@ -119,13 +119,16 @@ if [[ $mode = remove ]]; then
     exit 0
 fi
 
-# Nothing changes before every unit is verified against the release.
+# Nothing changes before every unit is verified against the release. Each installed copy is checked against the same
+# line again (R7 of 1ff6e37, finding N3: a file of the release tree may change between the check and the copy).
 [[ -f SHA256SUMS && ! -L SHA256SUMS ]] || { echo 'K9: the release has no SHA256SUMS.' >&2; exit 1; }
+declare -A release_sum
 for file in "${release_units[@]}"; do
     want=$(awk -v name="$file" '$2 == name {print $1}' SHA256SUMS)
     [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "K9: $file has no single line in SHA256SUMS." >&2; exit 1; }
     [[ -f $file && ! -L $file && $(sha256sum < "$file" | cut -d' ' -f1) = "$want" ]] \
         || { echo "K9: $file differs from SHA256SUMS." >&2; exit 1; }
+    release_sum[$file]=$want
     target=$units/$(installed_as "$file")
     [[ ! -L $target && ( ! -e $target || -f $target ) ]] || { echo "K9: $target is not a regular file." >&2; exit 1; }
 done
@@ -134,11 +137,20 @@ for file in redimo-nexus-k9-worker.service redimo-nexus-k9-worker.socket; do
         || { echo "K9: $units/$file must not exist (the worker template is installed with @)." >&2; exit 1; }
 done
 # Adapters are released as k9-adapter-<method>.py, which the standalone gate of the release reads as Python, and
-# installed as /etc/redimo-nexus/k9-adapters/<method>. Any other k9-adapter-* member stops the run here.
+# installed as /etc/redimo-nexus/k9-adapters/<method>. Any other k9-adapter-* member, and an adapter without its one
+# matching line in SHA256SUMS, stops the run here (a refused name is printed escaped). Only the adapters checked here
+# are installed below, each from a copy checked against the same line (R7 of 1ff6e37, finding N3).
+declare -A adapter_sum
 for adapter in k9-adapter-*; do
     [[ -e $adapter || -L $adapter ]] || continue
-    [[ $adapter =~ ^k9-adapter-[a-z0-9_]+\.py$ && -f $adapter && ! -L $adapter ]] \
-        || { echo "K9: $adapter is not a regular file named k9-adapter-<method>.py; nothing was changed." >&2; exit 1; }
+    if [[ ! $adapter =~ ^k9-adapter-[a-z0-9_]+\.py$ || ! -f $adapter || -L $adapter ]]; then
+        printf 'K9: %q is not a regular file named k9-adapter-<method>.py; nothing was changed.\n' "$adapter" >&2
+        exit 1
+    fi
+    want=$(awk -v name="$adapter" '$2 == name {print $1}' SHA256SUMS)
+    [[ $want =~ ^[0-9a-f]{64}$ && $(sha256sum < "$adapter" | cut -d' ' -f1) = "$want" ]] \
+        || { echo "K9: $adapter has no single matching line in SHA256SUMS; nothing was changed." >&2; exit 1; }
+    adapter_sum[$adapter]=$want
 done
 
 providers=$(/usr/bin/python3 -IB -c 'import sys
@@ -176,7 +188,8 @@ done
 # Install the units and (not with --units) the drop-in; keep the previous copies until systemd-analyze verify
 # accepted the new ones.
 previous=$(mktemp -d /run/redimo-nexus-k9-install.XXXXXX)
-trap 'rm -rf -- "$previous"' EXIT
+staged=
+trap 'rm -rf -- "$previous"; [[ -z $staged ]] || rm -f -- "$staged"' EXIT
 dropin_changed=no
 [[ $mode = units ]] || cmp -s -- "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf" || dropin_changed=yes
 targets=()
@@ -185,10 +198,25 @@ for file in "${release_units[@]}"; do targets+=("$units/$(installed_as "$file")"
 for target in "${targets[@]}"; do
     [[ ! -f $target ]] || cp -p -- "$target" "$previous/$(basename -- "$target")"
 done
+# The previous copies back (or none where there was none), without a reload.
+restore() {
+    local target
+    for target in "${targets[@]}"; do
+        if [[ -f $previous/$(basename -- "$target") ]]; then
+            install -o root -g root -m 0644 "$previous/$(basename -- "$target")" "$target"
+        else
+            rm -f -- "$target"
+        fi
+    done
+}
 for file in "${release_units[@]}"; do
     target=$units/$(installed_as "$file")
     install -o root -g root -m 0644 "$file" "$target"
-    cmp -s -- "$file" "$target" || { echo "K9: $target differs from the release." >&2; exit 1; }
+    if [[ $(sha256sum < "$target" | cut -d' ' -f1) != "${release_sum[$file]}" ]]; then
+        restore
+        echo "K9: $target differs from SHA256SUMS after the copy; the previous units are back, nothing was reloaded." >&2
+        exit 1
+    fi
 done
 if [[ $mode != units ]]; then
     install -d -o root -g root -m 0755 "$dropin"
@@ -202,13 +230,7 @@ for provider in ${providers:-k9}; do
     verify+=("redimo-nexus-k9-worker@$provider.socket" "redimo-nexus-k9-worker@$provider.service")
 done
 if ! systemd-analyze verify --man=no -- "${verify[@]}"; then
-    for target in "${targets[@]}"; do
-        if [[ -f $previous/$(basename -- "$target") ]]; then
-            install -o root -g root -m 0644 "$previous/$(basename -- "$target")" "$target"
-        else
-            rm -f -- "$target"
-        fi
-    done
+    restore
     echo 'K9: systemd-analyze verify refused the units; the previous units are back, nothing was reloaded.' >&2
     exit 1
 fi
@@ -221,10 +243,16 @@ fi
 install -d -o root -g root -m 0755 "$config" "$adapters"
 
 # Adapters (K9 runtime contract W2-W5) run only from this root-owned directory, installed without the .py suffix.
-for adapter in k9-adapter-*.py; do
-    [[ -f $adapter ]] || continue
+# Each adapter checked above is copied into the directory under a temporary name, the copy is checked against its
+# line in SHA256SUMS, and only that copy is renamed into place (R7 of 1ff6e37, finding N3).
+for adapter in "${!adapter_sum[@]}"; do
     method=${adapter#k9-adapter-}
-    install -o root -g root -m 0755 "$adapter" "$adapters/${method%.py}"
+    staged=$(mktemp "$adapters/.k9-adapter.XXXXXX")
+    install -o root -g root -m 0755 "$adapter" "$staged"
+    [[ $(sha256sum < "$staged" | cut -d' ' -f1) = "${adapter_sum[$adapter]}" ]] \
+        || { echo "K9: $adapter changed after its check; it was not installed." >&2; exit 1; }
+    mv -f -T -- "$staged" "$adapters/${method%.py}"
+    staged=
 done
 
 mariadb --no-defaults --socket="$socket" --user=root <<'SQL'
@@ -247,32 +275,63 @@ held=$(busctl get-property org.freedesktop.systemd1 "$unit" org.freedesktop.syst
        LoadCredentialEncrypted)
 [[ $held = "$want" ]] || { echo "K9: after the reload systemd does not hold the $mode credential of the broker." >&2; exit 1; }
 echo "K9: systemd holds the $mode credential of the broker."
-# The mode is recorded as soon as systemd holds its credential (R7 of 3c86039, finding N4): a socket or broker step
+# The mode is recorded as soon as systemd holds its credential (R7 of b8b6d80, finding N4): a socket or broker step
 # that fails below leaves the recorded mode, so a plain rerun after the cause is fixed completes the installation.
 rm -f -- "$marker.new"
 echo "$mode" > "$marker.new"
 chmod 0644 "$marker.new"
 mv -f -T -- "$marker.new" "$marker"
 
-# systemctl enable --now returns 0 even when a socket fails to start (systemd 255, K9 QA 8. 12. 2026, finding N1), so
-# every socket is enabled, started and then checked: a socket that is not active stops the run (for example a missing
-# SocketUser account); the mode is already recorded, so the rerun after the fix needs no option.
+# Sockets and broker. The mode is already recorded, so a plain rerun after a fixed cause completes the installation.
+# 1. The start limits of the broker and of every socket are reset first (R7 of 1ff6e37, finding N2): a socket that
+#    stopped by its trigger limit, or failed with the start limit of the broker, would fail again as soon as a
+#    waiting client activates a broker that still holds a failed start limit.
+# 2. systemctl enable --now returns 0 even when a socket fails to start (systemd 255, K9 QA 8. 12. 2026, finding N1),
+#    so every socket is enabled, started and then checked: a socket that is not active stops the run (for example a
+#    missing SocketUser account).
+# 3. With its credential (a non-empty regular file, as ConditionFileNotEmpty= of the unit reads it) the broker is
+#    restarted and must keep running: active and running with the same main PID and restart count for six seconds,
+#    longer than RestartSec=. systemctl returns 0 also for a start that the condition skipped, so the state is read,
+#    not the exit status. Then every socket is checked again.
 sockets=(redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket)
 for provider in $providers; do sockets+=("redimo-nexus-k9-worker@$provider.socket"); done
+broker=redimo-nexus-k9.service
+sockets_active() {
+    local name
+    for name in "${sockets[@]}"; do
+        systemctl is-active --quiet "$name" \
+            || { echo "K9: $name is not active (see journalctl -u $name); the $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2; return 1; }
+    done
+}
+broker_state() { systemctl show -p ActiveState -p SubState -p MainPID -p NRestarts "$broker" | LC_ALL=C sort; }
+broker_running() {
+    local first
+    first=$(broker_state)
+    grep -qx 'ActiveState=active' <<< "$first" && grep -qx 'SubState=running' <<< "$first" \
+        && ! grep -qx 'MainPID=0' <<< "$first" || return 1
+    for _ in 1 2 3 4 5 6; do
+        sleep 1
+        [[ $(broker_state) = "$first" ]] || return 1
+    done
+}
+for name in "$broker" "${sockets[@]}"; do systemctl reset-failed "$name" 2>/dev/null || true; done
 systemctl enable "${sockets[@]}"
 systemctl start "${sockets[@]}" || true
-for name in "${sockets[@]}"; do
-    systemctl is-active --quiet "$name" \
-        || { echo "K9: $name is not active (see journalctl -u $name); the $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2; exit 1; }
-done
-systemctl enable redimo-nexus-k9.service
-if [[ -f $credential ]]; then
-    systemctl reset-failed redimo-nexus-k9.service 2>/dev/null || true
-    systemctl restart redimo-nexus-k9.service
-    systemctl is-active --quiet redimo-nexus-k9.service
-elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet redimo-nexus-k9.service; then
+sockets_active || exit 1
+systemctl enable "$broker"
+if [[ -f $credential && -s $credential ]]; then
+    systemctl restart "$broker" || true
+    if ! broker_running; then
+        echo "K9: the broker does not keep running ($(systemctl show -p ActiveState -p SubState -p Result -p ConditionResult -p ExecMainStatus "$broker" | LC_ALL=C sort | tr '\n' ' ')); see journalctl -u $broker. The $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2
+        exit 1
+    fi
+    sockets_active || exit 1
+    echo 'K9: the broker keeps running and every K9 socket is active.'
+elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet "$broker"; then
     # A broker still running with the credential of the previous mode stops; it starts once its credential exists.
-    systemctl stop redimo-nexus-k9.service
+    systemctl stop "$broker"
     echo "K9: the broker was stopped: the credential drop-in changed to $mode and its credential is not there yet."
+else
+    echo 'K9: the broker credential is missing or empty, so the broker waits; after k9-admin.py provision run install-k9.sh again.'
 fi
 echo "K9: installed (providers: ${providers:-none}; broker credential: $mode)."

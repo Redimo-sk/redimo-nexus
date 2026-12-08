@@ -9,6 +9,9 @@
       Then configures the narrow broker credential in this installation, replacing earlier broker tokens. It
       stores only the encrypted local systemd credential at the fixed product path. No token is returned
       to stdout. The public result identifies the cluster. Rotation is not a reversible configuration switch.
+      When only the sync of the credential directory after the replacement fails, stdout says
+      {"stored":true,"durable":false,"cluster_id":ID} and the exit status is not 0: the new credential is in place,
+      and another provision would revoke its token.
   grant-socket
       ACL rw on the OpenBao socket for nexus-k9 and every nxv-<provider> account that exists (ExecStartPre).
   after-restore [--mariadb-socket /run/mysqld/mysqld.sock]
@@ -63,8 +66,14 @@ class EncryptionUnavailable(Exception):
 
 
 class CredentialNotStored(Exception):
-    """The vault made the new broker token and revoked the earlier ones, but the encrypted credential was not
-    stored. args: (cluster_id, name of the failure)."""
+    """The vault made the new broker token and revoked the earlier ones, but the encrypted credential did not reach
+    its path, which keeps what it had. args: (cluster_id, name of the failure)."""
+
+
+class CredentialNotDurable(Exception):
+    """The new encrypted credential is at its path, but the sync of its directory after the replacement failed, so
+    the replacement may not survive a crash of the host (R7 of 1ff6e37, finding N1). args: (cluster_id, name of the
+    failure)."""
 
 
 def synced(path):
@@ -90,7 +99,8 @@ def provision(admin, period, store, expect_cluster):
         raise ValueError('invalid product credential directory')
     if target.exists() and (target.stat().st_uid != 0 or target.stat().st_mode & 0o077):
         raise ValueError('invalid product credential file')
-    with tempfile.TemporaryDirectory(dir=target.parent,prefix='.k9-') as stage:
+    # A stage that cannot be removed after the credential was stored does not turn the result into a failure.
+    with tempfile.TemporaryDirectory(dir=target.parent,prefix='.k9-',ignore_cleanup_errors=True) as stage:
         pending = Path(stage) / 'sealed'
         def encrypt(payload):
             subprocess.run([SYSTEMD_CREDS,'encrypt','--with-key=auto','--name='+wire.CREDENTIAL,'-',str(pending)],
@@ -103,18 +113,29 @@ def provision(admin, period, store, expect_cluster):
         pending.unlink()
         report = {}
         doc = k9_vault.provision(admin, wire.methods(), period, expect_cluster, report)
-        # R7 of 3c86039, finding N2: from here the vault holds only the new broker token. The evidence line (no
-        # secret) comes first, and a failure while storing the credential has its own message with the way back.
+        # From here the vault holds only the new broker token (R7 of b8b6d80, finding N2). The evidence line (no
+        # secret) comes first, but it is best effort: a stderr that cannot be written never stops the storing, and a
+        # closed stderr (None) is skipped, so nothing goes to stdout instead (R7 of 1ff6e37, finding N1).
+        if sys.stderr is not None:
+            try:
+                print('k9-admin: provision cluster_id=%(cluster_id)s revoked=%(revoked)d broker_tokens=%(broker_tokens)d'
+                      % report, file=sys.stderr, flush=True)
+            except Exception:
+                pass
+        # Until os.replace the path keeps what it had: a failure here means that the new credential is not stored.
         try:
-            print('k9-admin: provision cluster_id=%(cluster_id)s revoked=%(revoked)d broker_tokens=%(broker_tokens)d'
-                  % report, file=sys.stderr, flush=True)
             encrypt(json.dumps(doc).encode('ascii'))
             os.chmod(pending,0o600)
             synced(pending)
             os.replace(pending,target)
-            synced(target.parent)
         except Exception as exc:
             raise CredentialNotStored(doc['cluster_id'], type(exc).__name__) from None
+        # After os.replace the path holds the new credential: a failed sync of its directory leaves only the
+        # durability open, and another provision would revoke the token that is stored now.
+        try:
+            synced(target.parent)
+        except Exception as exc:
+            raise CredentialNotDurable(doc['cluster_id'], type(exc).__name__) from None
     return {'stored': True, 'cluster_id': doc['cluster_id']}
 
 
@@ -181,8 +202,19 @@ def main(argv):
                  'issued or revoked.' % exc)
     except CredentialNotStored as exc:
         sys.exit('K9 provision made a new broker token and revoked the earlier ones, but the encrypted credential '
-                 'was not stored (%s). Fix the cause, then run k9-admin.py provision --expect-cluster-id %s.'
-                 % (exc.args[1], exc.args[0]))
+                 'was not stored (%s); the credential file was not replaced. Fix the cause, then run k9-admin.py '
+                 'provision --expect-cluster-id %s.' % (exc.args[1], exc.args[0]))
+    except CredentialNotDurable as exc:
+        # The new credential is at its path, stdout says so; only its durability is open.
+        try:
+            print(json.dumps({'stored': True, 'durable': False, 'cluster_id': exc.args[0]}, separators=(',', ':')),
+                  flush=True)
+        except Exception:
+            pass
+        sys.exit('K9 provision stored the new encrypted credential, but the sync of its directory failed (%s), so it '
+                 'may not survive a crash of the host. Do not provision again, which would revoke the stored token: '
+                 'check the disk, run sync, then run install-k9.sh. Only if the credential is missing or cannot be '
+                 'loaded after a restart, run k9-admin.py provision --expect-cluster-id %s.' % (exc.args[1], exc.args[0]))
     except k9_vault.ProvisionStopped as exc:
         sys.exit('K9 provision stopped: %s; no credential was issued.' % exc)
     except Exception:

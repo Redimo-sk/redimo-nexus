@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Focused local source-switch and nonsecret CLI contract tests. No production service."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -104,7 +105,7 @@ class Contract(unittest.TestCase):
         return admin, target, issue
 
     def test_failure_after_issue_has_evidence_and_own_error(self):
-        # R7 of 3c86039, finding N2: the second encrypt fails after the vault made the new token.
+        # R7 of b8b6d80, finding N2: the second encrypt fails after the vault made the new token.
         admin, target, issue = self.isolated_admin(2)
         calls=[]
         def encrypt(argv,**kwargs):
@@ -149,6 +150,71 @@ class Contract(unittest.TestCase):
                 message=str(end.exception.code)
                 self.assertIn(first,message);self.assertIn(second,message)
                 self.assertNotIn('synthetic-only',message)
+
+    def test_evidence_line_is_not_a_condition_of_storing(self):
+        # R7 of 1ff6e37, finding N1: a stderr that cannot be written, or none at all, never stops the storing, and
+        # nothing goes to stdout in its place.
+        class Unwritable(io.StringIO):
+            def write(self, text):
+                raise OSError('stderr closed')
+        for stream in (Unwritable(), None):
+            with self.subTest(stderr=type(stream).__name__):
+                admin, target, issue = self.isolated_admin(1)
+                def encrypt(argv,**kwargs):Path(argv[-1]).write_bytes(b'test ciphertext')
+                out=io.StringIO()
+                with patch.object(admin.wire,'methods',return_value={}),patch.object(admin.k9_vault,'provision',side_effect=issue):
+                    with patch.object(admin.subprocess,'run',side_effect=encrypt),patch.object(admin.sys,'stderr',stream),\
+                         redirect_stdout(out):
+                        result=admin.provision('test-owner','1h',None,None)
+                self.assertEqual({'stored':True,'cluster_id':'test'},result)
+                self.assertEqual(target.read_bytes(),b'test ciphertext')
+                self.assertEqual(out.getvalue(),'')
+                target.unlink()
+
+    def test_failure_before_the_replacement_keeps_the_file(self):
+        # R7 of 1ff6e37, finding N1: until os.replace the path keeps what it had, and the outcome is "not stored".
+        admin, target, issue = self.isolated_admin(1)
+        target.parent.mkdir(mode=0o700)
+        target.write_bytes(b'previous ciphertext');target.chmod(0o600)
+        def encrypt(argv,**kwargs):Path(argv[-1]).write_bytes(b'test ciphertext')
+        with patch.object(admin.wire,'methods',return_value={}),patch.object(admin.k9_vault,'provision',side_effect=issue):
+            with patch.object(admin.subprocess,'run',side_effect=encrypt),patch.object(admin.os,'replace',side_effect=OSError('EXDEV')),\
+                 redirect_stderr(io.StringIO()):
+                with self.assertRaises(admin.CredentialNotStored) as stop:admin.provision('test-owner','1h',None,None)
+        self.assertEqual(stop.exception.args,('test','OSError'))
+        self.assertEqual(target.read_bytes(),b'previous ciphertext')
+
+    def test_failed_directory_sync_after_the_replacement_is_its_own_outcome(self):
+        # R7 of 1ff6e37, finding N1: after os.replace the new credential is in place; a failed sync of the directory
+        # is not "not stored" and does not ask for another provision, which would revoke the stored token.
+        admin, target, issue = self.isolated_admin(1)
+        def encrypt(argv,**kwargs):Path(argv[-1]).write_bytes(b'test ciphertext')
+        real=admin.synced
+        def synced(path):
+            if Path(path)==target.parent:raise OSError('EIO')
+            real(path)
+        with patch.object(admin.wire,'methods',return_value={}),patch.object(admin.k9_vault,'provision',side_effect=issue):
+            with patch.object(admin.subprocess,'run',side_effect=encrypt),patch.object(admin,'synced',side_effect=synced),\
+                 redirect_stderr(io.StringIO()):
+                with self.assertRaises(admin.CredentialNotDurable) as stop:admin.provision('test-owner','1h',None,None)
+        self.assertEqual(stop.exception.args,('test','OSError'))
+        self.assertEqual(target.read_bytes(),b'test ciphertext')
+
+    def test_main_after_the_replacement_says_stored_and_not_to_provision_again(self):
+        admin = module('k9-admin')
+        mask=os.umask(0o022);os.umask(mask);self.addCleanup(os.umask,mask)
+        stdin=io.TextIOWrapper(io.BytesIO(b'{"token":"synthetic-only"}'))
+        out=io.StringIO()
+        with patch.object(admin.os,'geteuid',return_value=0),\
+             patch.object(admin,'provision',side_effect=admin.CredentialNotDurable('test','OSError')),\
+             patch.object(admin.sys,'stdin',stdin),patch.object(admin.resource,'setrlimit'),redirect_stdout(out):
+            with self.assertRaises(SystemExit) as end:
+                admin.main(['provision','--expect-cluster-id','3f2b8c1e-9a4d-4e6b-8c2f-1a2b3c4d5e6f'])
+        message=str(end.exception.code)
+        self.assertEqual(json.loads(out.getvalue()),{'stored':True,'durable':False,'cluster_id':'test'})
+        self.assertIn('Do not provision again',message);self.assertIn('--expect-cluster-id test',message)
+        self.assertNotIn('was not stored',message)
+        self.assertNotIn('synthetic-only',message+out.getvalue())
 
     def test_other_destination_refused_before_vault(self):
         admin=module('k9-admin')

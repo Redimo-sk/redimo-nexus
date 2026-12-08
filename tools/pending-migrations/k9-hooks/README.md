@@ -36,7 +36,7 @@ Still outside K9 (also in `foundation/k9-api-key-vault.md`, "Remaining work"):
 * `SHA256SUMS` and `tools/public-foundation-files.txt` must list the new K9 files (Integrator);
 * product installations: the vault owner step runs `k9-admin.py provision --first --store-credential
   /etc/redimo-nexus/credentials/k9-broker-token.cred` with the administrator token on stdin (owner of
-  `vault-admin.py`); the ecosystem installation (VM 119) gets the credential from the .230 vault (Infra, Nasadzovanie).
+  `vault-admin.py`), then `install-k9.sh` runs again; VM 119 takes the same product step.
 
 ## Verify
 
@@ -47,8 +47,9 @@ From the repository root on a clean checkout of the base:
 After applying (a), a signed-in owner's `POST /api-key-account` with `{"action":"list"}` answers 200
 `{"accounts": [...]}`, or 424 `{"error":"vault_unavailable"}` when the broker is not running. The integration test
 `tools/test-k9-integration.sh` drives `k9_console.handle` exactly as the route does (fixture `--console`).
-After applying (b), `bash foundation/setup-ubuntu.sh` installs K9; `systemctl status redimo-nexus-k9.service` shows
-exit 78 until the broker credential exists. After applying (c), `python3 -m py_compile foundation/k9-adapter-mistral_vault_api.py`
+After applying (b), `bash foundation/setup-ubuntu.sh` installs K9; `systemctl status redimo-nexus-k9.service` shows the unit
+inactive with its start skipped (`ConditionFileNotEmpty=`) and no exit status until the broker credential exists; 243
+or 78 point at a damaged or refused credential (`foundation/k9-api-key-vault.md`, Operations). After applying (c), `python3 -m py_compile foundation/k9-adapter-mistral_vault_api.py`
 passes; the adapter runs only under `nxv-mistral` through the worker. `python3 -m py_compile foundation/mistral_native.py` passes;
 `mistral_native.vault_turn(...)` returns the text of `k9_client.work` or raises `ProviderError` with its code
 (checked with a stub `k9_client`); without a running broker it raises `ProviderError("unavailable")`.
