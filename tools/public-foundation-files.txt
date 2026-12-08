@@ -454,3 +454,4 @@ vlakna-pokracovanie-tmave.webp 1c040ed4ae2b434b251dcd6a33f6c3c899373a1315997dde4
 workspace-guide.js
 xai-account-lifecycle.sql
 ziva-hudba.js
+# K9: API-key provider accounts held only in the Nexus vault (window C)
