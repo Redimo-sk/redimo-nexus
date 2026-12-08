@@ -5,6 +5,7 @@
 # K9 (API-key accounts in the Nexus vault): service accounts, units, adapters and the MariaDB login. Idempotent.
 # setup-ubuntu.sh runs it after the owner database (unit 0066 creates the role nexus_k9):
 #   install-k9.sh <mariadb socket> [--ecosystem|--product]
+#   install-k9.sh <mariadb socket> --units     (an upgrade, before nexus_upgrade.py apply: the units only)
 #   install-k9.sh <mariadb socket> --remove    (the return to a release without K9)
 # The broker starts once its credential exists. A product installation creates it in the vault owner step
 # (k9-admin.py provision --store-credential /etc/redimo-nexus/credentials/k9-broker-token.cred); the ecosystem
@@ -19,10 +20,15 @@
 # line in the release's SHA256SUMS, each target must be a regular file or absent, a release name of the template
 # must not be installed under its own name, and systemd-analyze verify checks the installed units before
 # daemon-reload (on a failure the previous units are put back and nothing is reloaded).
+# An upgrade to a release with K9 runs it twice. First --units, before nexus_upgrade.py apply --system-installed,
+# whose plan compares the installed units with the release: the role nexus_k9 exists only after apply has run
+# unit 0066, so this step creates the accounts, installs and verifies the units, reloads systemd and enables
+# nothing; it leaves the mode file, the credential drop-in, the adapters and MariaDB alone. Then, after apply, a run
+# without --units completes the installation (--ecosystem for the first K9 release on VM 119, later without a flag).
 set -euo pipefail
 umask 022
 cd -- "$(dirname -- "$0")"
-usage='usage: install-k9.sh <mariadb socket> [--ecosystem|--product|--remove]'
+usage='usage: install-k9.sh <mariadb socket> [--ecosystem|--product|--units|--remove]'
 socket=${1:?$usage}
 [[ $EUID = 0 ]] || { echo 'K9: root required.' >&2; exit 2; }
 config=/etc/redimo-nexus
@@ -34,6 +40,7 @@ dropin=$units/redimo-nexus-k9.service.d
 case ${2:-} in
     --ecosystem) mode=ecosystem ;;
     --product) mode=product ;;
+    --units) mode=units ;;
     --remove) mode=remove ;;
     '') mode=product; if [[ -f $marker && $(< "$marker") = ecosystem ]]; then mode=ecosystem; fi ;;
     *) echo "$usage" >&2; exit 2 ;;
@@ -101,28 +108,33 @@ for provider in $providers; do
     usermod -aG nexus-k9-workers "$name"
 done
 
-install -d -o root -g root -m 0755 "$config" "$adapters"
-rm -f -- "$marker.new"
-echo "$mode" > "$marker.new"
-chmod 0644 "$marker.new"
-mv -f -T -- "$marker.new" "$marker"
+if [[ $mode != units ]]; then
+    install -d -o root -g root -m 0755 "$config" "$adapters"
+    rm -f -- "$marker.new"
+    echo "$mode" > "$marker.new"
+    chmod 0644 "$marker.new"
+    mv -f -T -- "$marker.new" "$marker"
+fi
 
-# Install the units and the drop-in; keep the previous copies until systemd-analyze verify accepted the new ones.
+# Install the units and (not with --units) the drop-in; keep the previous copies until systemd-analyze verify
+# accepted the new ones.
 previous=$(mktemp -d /run/redimo-nexus-k9-install.XXXXXX)
 trap 'rm -rf -- "$previous"' EXIT
 targets=()
 for file in "${release_units[@]}"; do targets+=("$units/$(installed_as "$file")"); done
-targets+=("$dropin/credential.conf")
+[[ $mode = units ]] || targets+=("$dropin/credential.conf")
 for target in "${targets[@]}"; do
     [[ ! -f $target ]] || cp -p -- "$target" "$previous/$(basename -- "$target")"
 done
-install -d -o root -g root -m 0755 "$dropin"
 for file in "${release_units[@]}"; do
     target=$units/$(installed_as "$file")
     install -o root -g root -m 0644 "$file" "$target"
     cmp -s -- "$file" "$target" || { echo "K9: $target differs from the release." >&2; exit 1; }
 done
-install -o root -g root -m 0644 "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf"
+if [[ $mode != units ]]; then
+    install -d -o root -g root -m 0755 "$dropin"
+    install -o root -g root -m 0644 "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf"
+fi
 verify=()
 for file in "${release_units[@]}"; do
     case $file in redimo-nexus-k9-worker.*) ;; *) verify+=("$units/$file") ;; esac
@@ -140,6 +152,11 @@ if ! systemd-analyze verify --man=no -- "${verify[@]}"; then
     done
     echo 'K9: systemd-analyze verify refused the units; the previous units are back, nothing was reloaded.' >&2
     exit 1
+fi
+if [[ $mode = units ]]; then
+    systemctl daemon-reload
+    echo 'K9: units installed and verified, nothing enabled; after nexus_upgrade.py apply run install-k9.sh once more.'
+    exit 0
 fi
 
 # Adapters (K9 runtime contract W2-W5) run only from this root-owned directory.

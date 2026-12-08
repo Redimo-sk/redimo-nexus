@@ -19,7 +19,7 @@ OpenBao audit (HMAC only), the database outside OpenBao, process arguments, erro
 | `k9_client.py` | `nexus-console` | `work(connection_id, generation, model, prompt)` for the dispatch of provider calls |
 | `k9_vault.py`, `k9-admin.py` | broker / root | policies, per-method reader roles, broker token (`provision`), socket ACL (`grant-socket`) |
 | `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, `k9_consent`, view `k9_work_scope`, role `nexus_k9` |
-| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; `--remove` for a return |
+| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; `--units` (units only) before `apply` of an upgrade; `--remove` for a return |
 
 Every socket server checks the peer UID (console: `nexus-console`; readers: the worker UIDs; workers and the lease
 helper: the broker). A ticket lives 30 s; a lease file is deleted as soon as the worker consumed it or after 10 s.
@@ -146,8 +146,13 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   no target may be a link, a release name of the template must not be installed; `systemd-analyze verify` checks
   the installed units before `daemon-reload`, and a refusal puts the previous units back without a reload.
   `nexus_upgrade.py` never writes or removes system files, it only compares them. An upgrade that adds or changes
-  K9 units (from a release without K9 it is class 3) runs `install-k9.sh` of the new release first and then
-  `apply --fenced --system-installed`; `plan --system-installed` shows the same check. Its return paths leave the K9
+  K9 units (from a release without K9 it is class 3) runs three steps from the new release:
+  `install-k9.sh <mariadb socket> --units` (accounts, the units verified and reloaded, nothing enabled; no mode
+  file, drop-in, adapters or MariaDB, because the role `nexus_k9` exists only after `apply` has run unit 0066), then
+  `apply --fenced --system-installed`, then `install-k9.sh <mariadb socket>` once more (`--ecosystem` for the first
+  K9 release on VM 119, later without a flag, which keeps the mode; it adds the mode file, the drop-in, the adapters,
+  the MariaDB login and the enablement). `plan --system-installed` shows
+  the same check as `apply`. Its return paths leave the K9
   units installed: `rollback` does not look at system files, and a failed `apply` switches the release back without
   touching them. Every return to a release without K9 therefore runs `install-k9.sh <mariadb socket> --remove` of
   the release being left: before `apply` to the older release (otherwise `plan` and `apply` refuse with "dropped by
