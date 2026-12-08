@@ -111,6 +111,7 @@ codex-personal.sh
 codex_adapter.py
 codex_enrollment.py
 codex_personal.py
+codex_selected.py
 compass.svg
 composer.css
 composer.js
