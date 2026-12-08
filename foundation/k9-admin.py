@@ -13,7 +13,9 @@
       {"stored":true,"durable":false,"cluster_id":ID} and the exit status is not 0: the new credential is in place,
       and another provision would revoke its token.
   grant-socket
-      ACL rw on the OpenBao socket for nexus-k9 and every nxv-<provider> account that exists (ExecStartPre).
+      ACL rw on the OpenBao socket for nexus-k9 and every nxv-<provider> account that exists (ExecStartPre), then a
+      wait for the active vault, all within 60 s; fails only when the socket does not appear. stdout
+      {"granted":[...],"vault":"active"|"sealed"|"standby"|"unavailable","waited_s":S}.
   after-restore [--mariadb-socket /run/mysqld/mysqld.sock]
       Step of the restore procedure (Infra) after MariaDB and OpenBao came back together from an older copy, run
       before the vault is unsealed. Nothing in either store tells that keys rotated or removed after the copy are
@@ -40,11 +42,19 @@ SETFACL = '/usr/bin/setfacl'
 SYSTEMD_CREDS = '/usr/bin/systemd-creds'
 PRODUCT_CREDENTIAL = Path('/etc/redimo-nexus/credentials') / (wire.CREDENTIAL+'.cred')
 PERIOD = re.compile(r'[1-9][0-9]{0,5}[smh]')
+# grant-socket in all, below the 90 s TimeoutStartSec of the broker unit (incident 4.1, architect 8. 12. 2026).
+WAIT_SECONDS = 60
 
 
-def grant_socket():
-    # After a vault restart (PartOf) the socket appears a moment after the unit has started.
-    end = time.monotonic() + 30
+def grant_socket(budget=WAIT_SECONDS):
+    """ExecStartPre of the broker (incident 4.1, architect 8. 12. 2026), within budget seconds in all: waits for the
+    OpenBao socket, which appears a moment after the vault unit has started (also after a restart through PartOf),
+    grants it to the broker and every nxv-<provider> account, then waits until OpenBao answers as the active node
+    (k9_vault.health). A vault still sealed, not initialized or a standby when the budget ends is no failure: the
+    broker starts and answers vault_locked or vault_unavailable until housekeeping finds the vault ready. Only a
+    socket that does not appear fails the start. Returns {'granted', 'vault' (the last health word), 'waited_s'}."""
+    start = time.monotonic()
+    end = start + budget
     while not vault.SOCKET.is_socket():
         if time.monotonic() > end:
             raise RuntimeError('vault socket missing')
@@ -58,7 +68,13 @@ def grant_socket():
         subprocess.run([SETFACL, '-m', 'u:%d:rw' % uid, str(vault.SOCKET)], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         granted.append(name)
-    return {'granted': granted}
+    while True:
+        left = end - time.monotonic()
+        word, _ = k9_vault.health(timeout=max(0.5, min(5.0, left)))
+        if word == 'active' or time.monotonic() + 0.5 > end:
+            break
+        time.sleep(0.5)
+    return {'granted': granted, 'vault': word, 'waited_s': round(time.monotonic() - start, 1)}
 
 
 class EncryptionUnavailable(Exception):

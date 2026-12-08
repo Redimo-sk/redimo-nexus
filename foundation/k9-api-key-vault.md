@@ -278,7 +278,8 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 * Restore of MariaDB and OpenBao together from an older copy (Infra, restore procedure). Both stores agree with each
   other, so nothing in them tells that keys rotated or removed after the copy are back. The order (Codex, posudok
   24.6 v2):
-  1. Work stops; MariaDB and OpenBao come back from the same copy.
+  1. Work stops; the K9 sockets and the broker stop before OpenBao (a waiting client would start OpenBao with the
+     broker, `Requires=`, incident 4.1); MariaDB and OpenBao come back from the same copy.
   2. Start MariaDB, start OpenBao (sealed; the K9 units may run, every action answers `vault_locked`), run
      `k9-admin.py after-restore` (root, MariaDB socket). It holds every account that is not removed (`key_saved`,
      `ready`, `verifying`, `failed`) as `failed`/`vault_unavailable` and prints counts only
@@ -303,6 +304,29 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   condition); the vault owner lists `nexus/metadata/` with an administrator token and removes it.
 * An OpenBao restart recreates its socket without the ACL. `PartOf=redimo-nexus-vault.service` restarts the
   broker with it; `ExecStartPre grant-socket` waits for the socket and grants the broker and the workers again.
+* Start order and readiness (incident 4.1, 8. 12. 2026: a controller that started the units one by one in
+  alphabetical order started the broker before the vault, grant-socket waited for a socket that could not appear and
+  the whole start failed). `Requires=` and `After=redimo-nexus-vault.service` make every start of the broker start
+  OpenBao first. `grant-socket` then waits at most 60 s in all: for the socket, and after the grant for the active
+  vault (`sys/health` 200). It fails the start only when the socket does not appear. A vault that is still sealed, not
+  initialized or a standby at the end is no failure: the broker starts and answers `vault_locked` or
+  `vault_unavailable` until housekeeping finds the vault ready. Its stdout line in the journal reads
+  `{"granted":[...],"vault":"active"|"sealed"|"standby"|"unavailable","waited_s":S}`. With a sealed vault a blocking
+  `systemctl start` or `restart` of the broker therefore takes about 60 s (below the default `TimeoutStartSec=` of
+  90 s); a controller that unseals after starting the units starts the broker with `--no-block` or unseals first.
+* The broker counts the vault ready only as the active node of its installation: `sys/health` 200 with
+  `initialized`, not `sealed`, not `standby` and the `cluster_id` of its credential. 503 and 501 are `vault_locked`;
+  429, 472 and 473 (a standby) and anything else are `vault_unavailable`. `sys/seal-status` is not enough: after an
+  unseal OpenBao 2.7 first runs as a standby that serves reads but refuses writes with readonly storage, and the
+  first `renew-self` of the broker failed there until the node took the HA lock (incident 4.1).
+* Renewal of the broker token: hourly (`RENEW_EVERY`, or a third of the lease). After the vault answers ready the
+  first three refused renewals are retried 1 s apart, later ones every 30 s; the count starts again whenever the vault
+  is not ready. Each renewal request writes one journal line, never a value: `k9-broker: vault renew attempt=N ok` or
+  `k9-broker: vault renew attempt=N refused code=<code>`, where N counts the refusals in a row before it plus one.
+* `Requires=` also means that a client waiting on a K9 socket starts OpenBao with the broker. Whoever stops OpenBao
+  for maintenance (the restore below, a change of its data or binary) first stops the K9 sockets and the broker:
+  `systemctl stop redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket redimo-nexus-k9.service`, and starts
+  the sockets again once OpenBao runs.
 * A broker start ends interrupted verifications as `failed`/`provider_unreachable`, deletes stale lease files,
   destroys replaced versions left by a stop and finishes interrupted removals and abandoned stores (older than 1 h).
 * Rotating the broker credential: `k9-admin.py provision --expect-cluster-id ID` and deliver the new credential; the

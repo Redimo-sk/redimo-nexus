@@ -1018,12 +1018,18 @@ class RestoreChecks(unittest.TestCase):
                 k9_vault.Vault(self.TOKEN, cluster)
 
     def test_the_broker_never_adopts_a_vault_identity(self):
+        """Ready only for the active node with the cluster_id of the credential, read from sys/health (incident 4.1:
+        sys/seal-status already says unsealed while the node is a standby that cannot persist a write)."""
         vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
-        for status, want in (({'sealed': False, 'cluster_id': self.OTHER}, 'vault_unavailable'),
-                             ({'sealed': False, 'cluster_id': self.CLUSTER}, 'ready'),
-                             ({'sealed': True, 'cluster_id': self.CLUSTER}, 'vault_locked')):
-            with mock.patch.object(k9_vault.vault, 'call', return_value=status):
-                self.assertEqual(vault.state(), want, status)
+        active = {'initialized': True, 'sealed': False, 'standby': False, 'cluster_id': self.CLUSTER}
+        error = k9_vault.vault.VaultError
+        for answer, want in ((dict(active, cluster_id=self.OTHER), 'vault_unavailable'), (active, 'ready'),
+                             (error(503), 'vault_locked'), (error(501), 'vault_locked'),
+                             (error(429), 'vault_unavailable'), (error(473), 'vault_unavailable'),
+                             (dict(active, standby=True), 'vault_unavailable'), (OSError('down'), 'vault_unavailable')):
+            with mock.patch.object(k9_vault.vault, 'call', side_effect=[answer]) as call:
+                self.assertEqual(vault.state(), want, answer)
+            call.assert_called_once_with('GET', 'sys/health', timeout=5)
         self.assertEqual(vault.cluster_id, self.CLUSTER)
 
     def test_identity_is_checked_before_any_change(self):
@@ -1134,6 +1140,225 @@ class RestoreChecks(unittest.TestCase):
         with self.assertRaises(wire.Refused) as caught:
             broker.admit(Cursor(), 'c', 1)
         self.assertEqual(caught.exception.code, 'vault_unavailable')
+
+
+def load_admin():
+    """foundation/k9-admin.py as a module (its file name is not an identifier)."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / 'foundation' / 'k9-admin.py'
+    spec = importlib.util.spec_from_file_location('k9_admin', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Readiness(unittest.TestCase):
+    """Incident 4.1 (architect, 8. 12. 2026): the vault is ready for the broker only as the active node of its
+    installation (sys/health 200); the first renewals after it answers ready are retried 1 s apart, later ones after
+    30 s, each in the journal without a value; grant-socket (ExecStartPre) waits at most 60 s in all for the socket
+    and the active vault and fails only when the socket does not appear."""
+
+    CLUSTER = RestoreChecks.CLUSTER
+    OTHER = RestoreChecks.OTHER
+    TOKEN = RestoreChecks.TOKEN
+    ACTIVE = {'initialized': True, 'sealed': False, 'standby': False, 'performance_standby': False,
+              'cluster_id': RestoreChecks.CLUSTER, 'version': '2.7.3'}
+
+    def test_health_words(self):
+        error = k9_vault.vault.VaultError
+        bare = {k: v for k, v in self.ACTIVE.items() if k != 'performance_standby'}
+        for answer, want in ((self.ACTIVE, ('active', self.CLUSTER)), (bare, ('active', self.CLUSTER)),
+                             (dict(self.ACTIVE, cluster_id=self.OTHER), ('active', self.OTHER)),
+                             (dict(self.ACTIVE, standby=True), ('unavailable', None)),
+                             (dict(self.ACTIVE, performance_standby=True), ('unavailable', None)),
+                             (dict(self.ACTIVE, initialized=False), ('unavailable', None)),
+                             (dict(self.ACTIVE, sealed=True), ('unavailable', None)),
+                             (dict(self.ACTIVE, sealed=None), ('unavailable', None)),
+                             (dict(self.ACTIVE, cluster_id=''), ('unavailable', None)),
+                             (dict(self.ACTIVE, cluster_id=None), ('unavailable', None)),
+                             ([], ('unavailable', None)), ({}, ('unavailable', None)),
+                             (error(503), ('sealed', None)), (error(501), ('sealed', None)),
+                             (error(429), ('standby', None)), (error(472), ('standby', None)),
+                             (error(473), ('standby', None)), (error(500), ('unavailable', None)),
+                             (error(404), ('unavailable', None)), (error('oversized'), ('unavailable', None)),
+                             (OSError('refused'), ('unavailable', None)), (TimeoutError('slow'), ('unavailable', None)),
+                             (ValueError('not json'), ('unavailable', None))):
+            with mock.patch.object(k9_vault.vault, 'call', side_effect=[answer]) as call:
+                self.assertEqual(k9_vault.health(), want, answer)
+            call.assert_called_once_with('GET', 'sys/health', timeout=5)
+
+    def housekeeping(self, renew_ok_from, health=lambda t: None, until=60):
+        """Run Broker.housekeeping with the real broker client against a simulated OpenBao and clock. health(t)
+        returns an HTTP status for sys/health other than 200 at time t, or None for the active node; renew-self
+        succeeds from renew_ok_from on and fails with 500 before (readonly storage). Returns the times of the
+        renew-self requests, the journal lines and the times of the reconcile passes."""
+        clock, stop, asked, passes = [0.0], threading.Event(), [], []
+
+        def call(method, route, payload=None, token=None, timeout=20):
+            if route == 'sys/health':
+                status = health(clock[0])
+                if status is not None:
+                    raise k9_vault.vault.VaultError(status)
+                return dict(self.ACTIVE)
+            self.assertEqual((method, route, payload, token), ('POST', 'auth/token/renew-self', {}, self.TOKEN))
+            asked.append(clock[0])
+            if clock[0] < renew_ok_from:
+                raise k9_vault.vault.VaultError(500)
+            return {'auth': {'lease_duration': 604800, 'renewable': True}}
+
+        def sleep(seconds):
+            clock[0] += seconds
+            if clock[0] >= until:
+                stop.set()
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
+        broker.guard, broker.tickets, broker.leases, broker.reconciled = threading.Condition(), {}, {}, True
+        broker.sweep = lambda: None
+
+        def reconcile():
+            passes.append(clock[0])
+            return {'held': 0, 'destroyed': 0, 'skipped': 0}
+        broker.reconcile = reconcile
+        fake = mock.Mock(monotonic=lambda: clock[0], sleep=sleep)
+        journal = io.StringIO()
+        with mock.patch.object(k9_vault.vault, 'call', call), mock.patch.object(k9_broker, 'time', fake), \
+                mock.patch.object(k9_vault, 'time', fake), contextlib.redirect_stderr(journal):
+            broker.housekeeping(stop)
+        return asked, journal.getvalue().splitlines(), passes
+
+    @staticmethod
+    def refused(*attempts):
+        return ['k9-broker: vault renew attempt=%d refused code=vault_unavailable' % n for n in attempts]
+
+    def test_first_renewals_are_retried_one_second_apart(self):
+        asked, lines, passes = self.housekeeping(renew_ok_from=3)
+        self.assertEqual(asked, [0, 1, 2, 32])
+        self.assertEqual(lines, self.refused(1, 2, 3) + ['k9-broker: vault renew attempt=4 ok'])
+        self.assertEqual(passes, [])
+        asked, lines, _ = self.housekeeping(renew_ok_from=1)
+        self.assertEqual(asked, [0, 1])
+        self.assertEqual(lines, self.refused(1) + ['k9-broker: vault renew attempt=2 ok'])
+        # Renewed: the next renewal is due an hour later (RENEW_EVERY), none within the minute.
+        asked, lines, _ = self.housekeeping(renew_ok_from=0, until=3700)
+        self.assertEqual(asked, [0, 3600])
+        self.assertEqual(lines, ['k9-broker: vault renew attempt=1 ok'] * 2)
+
+    def test_no_renewal_while_the_node_is_a_standby_or_sealed(self):
+        """A standby after the unseal (429) or a sealed vault (503) is not ready: no renew-self reaches it, and the
+        reconcile runs before the first renewal once the node is active."""
+        for status in (429, 473, 503, 501):
+            asked, lines, passes = self.housekeeping(renew_ok_from=0, health=lambda t, s=status: s if t < 5 else None)
+            self.assertEqual((asked, passes), ([5], [5]), status)
+            self.assertEqual(lines, ['k9-broker: vault renew attempt=1 ok'], status)
+
+    def test_quick_retries_start_again_after_the_vault_was_not_ready(self):
+        sealed = lambda t: 503 if 30 <= t < 40 else None  # noqa: E731
+        asked, lines, passes = self.housekeeping(renew_ok_from=41, health=sealed)
+        self.assertEqual(asked, [0, 1, 2, 40, 41])
+        self.assertEqual(lines, self.refused(1, 2, 3, 1) + ['k9-broker: vault renew attempt=2 ok'])
+        self.assertEqual(passes, [40])
+
+    def test_renewal_answer_without_lease_is_refused(self):
+        vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
+        journal = io.StringIO()
+        for answer in ({}, {'auth': None}, {'auth': {}}):
+            with mock.patch.object(k9_vault.vault, 'call', return_value=answer), contextlib.redirect_stderr(journal):
+                with self.assertRaises(wire.Refused) as caught:
+                    vault.renew()
+            self.assertEqual(caught.exception.code, 'vault_unavailable')
+        self.assertEqual(journal.getvalue().splitlines(), self.refused(1, 2, 3))
+        self.assertEqual((vault.refused, vault.next_renewal), (3, 0.0))
+        self.assertNotIn(self.TOKEN, journal.getvalue())
+
+    def grant(self, socket_at, health, budget=60, methods=None):
+        """grant_socket with a simulated clock: the socket appears at socket_at (None: never), health(t) gives the
+        health word at time t. Returns (result or the exception, setfacl calls, health calls as (t, timeout), end t)."""
+        admin = load_admin()
+        clock, acls, asked = [0.0], [], []
+
+        class Socket:
+            def is_socket(self):
+                return socket_at is not None and clock[0] >= socket_at
+
+            def __str__(self):
+                return '/run/redimo-nexus-vault/bao.sock'
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        def run(argv, **kw):
+            acls.append(argv)
+
+        def word(timeout=5):
+            asked.append((clock[0], timeout))
+            return health(clock[0]), None
+        uids = {wire.BROKER: 991, wire.principal('groq'): 992}
+
+        def uid_of(name):
+            if name not in uids:
+                raise wire.Refused('unavailable')
+            return uids[name]
+        methods = RestoreChecks.METHODS if methods is None else methods
+        fake = mock.Mock(monotonic=lambda: clock[0], sleep=sleep)
+        with mock.patch.object(admin, 'time', fake), mock.patch.object(admin.vault, 'SOCKET', Socket()), \
+                mock.patch.object(admin.subprocess, 'run', run), mock.patch.object(admin.k9_vault, 'health', word), \
+                mock.patch.object(wire, 'methods', lambda: methods), mock.patch.object(wire, 'uid_of', uid_of):
+            try:
+                result = admin.grant_socket(budget)
+            except Exception as exc:
+                result = exc
+        return result, acls, asked, clock[0]
+
+    def test_grant_socket_active_vault_returns_at_once(self):
+        result, acls, asked, end = self.grant(0, lambda t: 'active')
+        self.assertEqual(result, {'granted': [wire.BROKER, wire.principal('groq')], 'vault': 'active', 'waited_s': 0})
+        self.assertEqual(acls, [['/usr/bin/setfacl', '-m', 'u:991:rw', '/run/redimo-nexus-vault/bao.sock'],
+                                ['/usr/bin/setfacl', '-m', 'u:992:rw', '/run/redimo-nexus-vault/bao.sock']])
+        self.assertEqual((asked, end), ([(0, 5.0)], 0))
+
+    def test_grant_socket_waits_for_the_active_node(self):
+        """The socket appears 3 s after the vault started (unit restarted through PartOf), the node is a standby
+        until 7.2 s: the broker starts only with the active vault, checked every 0.5 s."""
+        result, acls, asked, end = self.grant(3, lambda t: 'standby' if t < 7.2 else 'active')
+        self.assertEqual((result['vault'], result['waited_s'], len(acls)), ('active', 7.5, 2))
+        self.assertAlmostEqual(asked[0][0], 3.0)
+        self.assertEqual(len(asked), 10)
+        self.assertAlmostEqual(asked[-1][0], 7.5)
+        self.assertEqual({timeout for _, timeout in asked}, {5.0})
+
+    def test_grant_socket_sealed_is_no_failure_after_the_budget(self):
+        result, acls, asked, end = self.grant(2, lambda t: 'sealed')
+        self.assertEqual((result['vault'], len(acls)), ('sealed', 2))
+        self.assertGreaterEqual(end, 59.4)
+        self.assertLessEqual(end, 60.01)
+        self.assertEqual(result['waited_s'], round(end, 1))
+        # No health request may run past the budget by more than its minimum timeout.
+        self.assertTrue(all(t + timeout <= 60.51 for t, timeout in asked), asked[-3:])
+
+    def test_grant_socket_fails_only_without_the_socket(self):
+        result, acls, asked, end = self.grant(None, lambda t: 'active')
+        self.assertIsInstance(result, RuntimeError)
+        self.assertEqual(str(result), 'vault socket missing')
+        self.assertEqual((acls, asked), ([], []))
+        self.assertLessEqual(end, 60.4)
+        # The socket at the very end of the budget: granted, one health check, no failure.
+        result, acls, asked, end = self.grant(59.8, lambda t: 'unavailable')
+        self.assertEqual((result['vault'], len(acls), len(asked)), ('unavailable', 2, 1))
+        self.assertEqual(asked[0][1], 0.5)
+
+    def test_unit_requires_and_orders_the_vault(self):
+        """The broker unit pulls in and orders the vault (Requires= with After=) and restarts with it (PartOf=)."""
+        text = (Path(__file__).resolve().parents[1] / 'foundation' / 'redimo-nexus-k9.service').read_text()
+        lines = {}
+        for line in text.splitlines():
+            if '=' in line and not line.startswith('#'):
+                key, value = line.split('=', 1)
+                lines.setdefault(key, []).extend(value.split())
+        for key in ('Requires', 'After', 'PartOf'):
+            self.assertIn('redimo-nexus-vault.service', lines[key], key)
+        self.assertEqual(lines['ExecStartPre'][-1], 'grant-socket')
+        self.assertLess(load_admin().WAIT_SECONDS + 5, 90)  # below the default TimeoutStartSec of the unit
+        self.assertNotIn('TimeoutStartSec', lines)
 
 
 if __name__ == '__main__':
