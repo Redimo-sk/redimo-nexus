@@ -1,8 +1,9 @@
 # K9 hooks into files owned by other threads
 
 K9 (API-key accounts in the Nexus vault) touches no existing file except `foundation/schema-migrations.json`
-(registration of unit 0066). Every change K9 needs in a file owned by another thread is a patch here. Each patch
-was checked with `patch -p1 --dry-run` against d8201d3093df52e765bc6a7a3c73b49befdde8a3 from the repository root.
+(registration of unit 0066). Every change K9 needs in a file owned by another thread is a patch here. Patches (a)
+to (c) were checked with `patch -p1 --dry-run` against d8201d3093df52e765bc6a7a3c73b49befdde8a3 from the repository
+root; (d) against window C 0d9eab4b3597b279f9cf4839158efddf307f1425 (`INSTALLED_AS` is not in d8201d30).
 
 | Patch | File | Owner | What | Why |
 |---|---|---|---|---|
@@ -11,9 +12,17 @@ was checked with `patch -p1 --dry-run` against d8201d3093df52e765bc6a7a3c73b49be
 | `c-adapter-sample-mistral.patch` | new `foundation/k9-adapter-mistral_vault_api` | Grok Boti a poskytovatelia | a sample adapter of the K9 runtime contract W2-W5 for `mistral_vault_api` | Shows the contract on a real provider; the real adapters stay with their owner. `install-k9.sh` installs every `k9-adapter-<method>` as `/etc/redimo-nexus/k9-adapters/<method>` (root, 0755) |
 | `c-native-sample-mistral.patch` | `foundation/mistral_native.py` | Grok Boti a poskytovatelia | `vault_turn(connection_id, generation, model, prompt)`: one turn of a `mistral_vault_api` account through `k9_client.work`; `ProviderError(code)` with the K9 code | Shows how a `*_native.py` module calls K9; the other modules follow it. The dispatch passes the selected readiness connection and its generation and never holds a key; on `conflict` or `not_found` it reads the selection again instead of retrying |
 
+| `d-nexus-upgrade-installed-as.patch` | `foundation/nexus_upgrade.py` | composed by the Integrator (variant A, architect 8. 12. 2026) | two lines in `INSTALLED_AS`: `redimo-nexus-k9-worker.service` and `.socket` -> `etc/systemd/system/redimo-nexus-k9-worker@.service` and `.socket`; regexes and parsers unchanged | Release file names allow no `@`, so K9 releases the worker template without it (the pattern of `redimo-nexus-prepare-worker.service`); `install-k9.sh` installs it under the fixed `@` names and `plan --system-installed` then checks those copies. Without (d) the upgrade would look for `etc/systemd/system/redimo-nexus-k9-worker.service` |
+
 (b) runs `install-k9.sh` without a flag. An installation keeps its credential mode in
 `/etc/redimo-nexus/k9-credential-mode`: VM 119 gets `install-k9.sh <socket> --ecosystem` once and stays ecosystem
 through every later setup run; a product installation stays product.
+
+(d) and `install-k9.sh` (variant A): `install-k9.sh` is the one step that installs the K9 units and
+`install-k9.sh <socket> --remove` (from the release being left) the one that removes them on a return to a release
+without K9; no other package or script installs the K9 release files under their own names (Nasadzovanie's unit
+packages leave them out). `tools/public-foundation-files.txt` and `SHA256SUMS` list `redimo-nexus-k9-worker.service`
+and `redimo-nexus-k9-worker.socket` instead of the two `@` names (Integrator).
 
 Not needed: onboarding (`foundation/onboarding.py`). K9 binds a verified account to the provider's readiness
 connection itself (`readiness_personal_transition` through the role `nexus_k9`), so onboarding needs no change.

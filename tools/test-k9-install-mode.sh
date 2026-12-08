@@ -2,38 +2,79 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 #
-# K9: install-k9.sh keeps the credential mode of an installation. setup-ubuntu.sh runs it without a flag on every
-# installation step, and an ecosystem installation (VM 119) must stay ecosystem through it.
+# K9: install-k9.sh keeps the credential mode of an installation and installs the units only as released.
+# setup-ubuntu.sh runs it without a flag on every installation step, and an ecosystem installation (VM 119) must stay
+# ecosystem through it. The worker template is released without "@" (release file names allow none) and installed
+# with it; --remove takes every K9 unit away again for a return to a release without K9.
 #   bash tools/test-k9-install-mode.sh
 # Root in a disposable container only: it creates the K9 accounts and writes /etc/systemd/system and
-# /etc/redimo-nexus. systemctl and mariadb are stubs, nothing starts.
+# /etc/redimo-nexus. systemctl, systemd-analyze and mariadb are stubs that record their calls, nothing starts.
+# install-k9.sh runs from a copy of foundation/ with its own SHA256SUMS, as in a release directory.
 set -euo pipefail
 [[ $EUID = 0 ]] || { echo 'K9 install mode: root required (disposable container).' >&2; exit 2; }
 [[ -f /.dockerenv ]] || { echo 'K9 install mode: only in a disposable container.' >&2; exit 2; }
-src=$(cd -- "$(dirname -- "$0")/../foundation" && pwd)
-stub=$(mktemp -d /var/tmp/k9-install-mode.XXXXXX)
-trap 'rm -rf -- "$stub"' EXIT
-for c in systemctl mariadb; do
-    { echo '#!/bin/sh'; echo 'exit 0'; } > "$stub/$c"
+foundation=$(cd -- "$(dirname -- "$0")/../foundation" && pwd)
+work=$(mktemp -d /var/tmp/k9-install-mode.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+stub=$work/stub
+src=$work/release
+export K9_TEST_CALLS=$work/calls K9_TEST_VERIFY_RC=$work/verify-rc
+mkdir -p "$stub" "$src"
+find "$foundation" -maxdepth 1 -type f -exec cp -p -t "$src" -- {} +
+sums() { (cd "$src" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort \
+          | xargs -d '\n' sha256sum -- > SHA256SUMS); }
+sums
+{ echo '#!/bin/sh'; echo 'echo "systemctl $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/systemctl"
+{ echo '#!/bin/sh'; echo 'echo "systemd-analyze $*" >> "$K9_TEST_CALLS"'
+  echo 'exit "$(cat "$K9_TEST_VERIFY_RC" 2>/dev/null || echo 0)"'; } > "$stub/systemd-analyze"
+{ echo '#!/bin/sh'; echo 'exit 0'; } > "$stub/mariadb"
+for c in systemctl systemd-analyze mariadb; do
     chmod 0755 "$stub/$c"
     [[ $(PATH=$stub:$PATH command -v "$c") = "$stub/$c" ]] || { echo "K9 install mode: the $c stub is not used." >&2; exit 2; }
 done
-install -d -m 0755 /etc/systemd/system
-dropin=/etc/systemd/system/redimo-nexus-k9.service.d/credential.conf
+fail() { echo "FAIL $*" >&2; exit 1; }
+units=/etc/systemd/system
+install -d -m 0755 "$units"
+dropin=$units/redimo-nexus-k9.service.d/credential.conf
 marker=/etc/redimo-nexus/k9-credential-mode
+plain=(redimo-nexus-k9.service redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
+       redimo-nexus-k9-lease-files.socket redimo-nexus-k9-lease-files.service)
 run() { PATH=$stub:$PATH bash "$src/install-k9.sh" /run/mysqld/mysqld.sock "$@" < /dev/null > /dev/null; }
 expect() {
-    cmp -s "$dropin" "$src/redimo-nexus-k9-credential-$1.conf" || { echo "FAIL $2: the drop-in is not $1" >&2; exit 1; }
-    [[ $(< "$marker") = "$1" ]] || { echo "FAIL $2: the recorded mode is not $1" >&2; exit 1; }
+    cmp -s "$dropin" "$src/redimo-nexus-k9-credential-$1.conf" || fail "$2: the drop-in is not $1"
+    [[ $(< "$marker") = "$1" ]] || fail "$2: the recorded mode is not $1"
 }
 refused() {
     local rc=0
     run "${@:2}" || rc=$?
-    [[ $rc = "$1" ]] || { echo "FAIL exit $rc instead of $1 for: ${*:2}" >&2; exit 1; }
+    [[ $rc = "$1" ]] || fail "exit $rc instead of $1 for: ${*:2}"
 }
+installed() {
+    local name
+    for name in "${plain[@]}"; do cmp -s "$src/$name" "$units/$name" || fail "$1: $name is not installed as released"; done
+    cmp -s "$src/redimo-nexus-k9-worker.service" "$units/redimo-nexus-k9-worker@.service" \
+        || fail "$1: the worker service template is not installed as redimo-nexus-k9-worker@.service"
+    cmp -s "$src/redimo-nexus-k9-worker.socket" "$units/redimo-nexus-k9-worker@.socket" \
+        || fail "$1: the worker socket template is not installed as redimo-nexus-k9-worker@.socket"
+    [[ ! -e $units/redimo-nexus-k9-worker.service && ! -e $units/redimo-nexus-k9-worker.socket ]] \
+        || fail "$1: a template is installed under its release name"
+}
+
+# Release names: what build_foundation.py, nexus_upgrade.py and the other release parsers accept.
+for file in "$foundation"/install-k9.sh "$foundation"/k9* "$foundation"/redimo-nexus-k9*; do
+    [[ $(basename -- "$file") =~ ^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$ ]] || fail "release name $(basename -- "$file")"
+done
+
 rm -f -- "$marker" "$dropin"
 run;              expect product 'a fresh installation without a flag'
+installed 'a fresh installation'
+: > "$K9_TEST_CALLS"
 run --ecosystem;  expect ecosystem 'an explicit --ecosystem'
+grep -qxF "systemd-analyze verify --man=no -- ${plain[*]/#/$units/} redimo-nexus-k9-worker@k9.socket redimo-nexus-k9-worker@k9.service" "$K9_TEST_CALLS" \
+    || grep -q '^systemd-analyze verify --man=no -- .*redimo-nexus-k9-worker@[a-z0-9_-]*\.socket' "$K9_TEST_CALLS" \
+    || fail 'systemd-analyze verify did not check the installed units and a worker instance'
+[[ $(grep -n -m1 '^systemd-analyze verify' "$K9_TEST_CALLS" | cut -d: -f1) -lt $(grep -n -m1 '^systemctl daemon-reload' "$K9_TEST_CALLS" | cut -d: -f1) ]] \
+    || fail 'daemon-reload ran before systemd-analyze verify'
 run;              expect ecosystem 'a setup run after --ecosystem'
 run;              expect ecosystem 'a second setup run'
 run --product;    expect product 'an explicit --product'
@@ -48,4 +89,49 @@ refused 1 --product
 rm -f -- "$marker"
 mv -f -T -- "$marker.real" "$marker"
 expect ecosystem 'a linked mode file'
-echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing'
+installed 'the mode runs'
+
+# Nothing unverified is installed, nothing is written through a link or beside the fixed names.
+cp -p -- "$src/redimo-nexus-k9-worker.service" "$work/worker.keep"
+echo '# not released' >> "$src/redimo-nexus-k9-worker.service"
+refused 1
+cmp -s "$work/worker.keep" "$units/redimo-nexus-k9-worker@.service" || fail 'a unit that differs from SHA256SUMS was installed'
+cp -p -- "$work/worker.keep" "$src/redimo-nexus-k9-worker.service"
+cp -p -- "$src/SHA256SUMS" "$work/sums.keep"
+grep -v '  redimo-nexus-k9-readers.socket$' "$work/sums.keep" > "$src/SHA256SUMS"
+refused 1
+cp -p -- "$work/sums.keep" "$src/SHA256SUMS"
+: > "$units/redimo-nexus-k9-worker.socket"
+refused 1
+rm -f -- "$units/redimo-nexus-k9-worker.socket"
+mv -f -T -- "$units/redimo-nexus-k9-worker@.socket" "$work/socket.keep"
+ln -s -- "$work/socket.keep" "$units/redimo-nexus-k9-worker@.socket"
+refused 1
+rm -f -- "$units/redimo-nexus-k9-worker@.socket"
+mv -f -T -- "$work/socket.keep" "$units/redimo-nexus-k9-worker@.socket"
+installed 'the refused runs'
+
+# A unit systemd-analyze verify refuses: the previous units come back and nothing is reloaded.
+echo '# a later release' >> "$src/redimo-nexus-k9-worker.service"
+sums
+echo 1 > "$K9_TEST_VERIFY_RC"
+: > "$K9_TEST_CALLS"
+refused 1
+cmp -s "$work/worker.keep" "$units/redimo-nexus-k9-worker@.service" || fail 'a refused unit stayed installed'
+! grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail 'daemon-reload after a refused verify'
+echo 0 > "$K9_TEST_VERIFY_RC"
+run;              expect ecosystem 'the later release'
+installed 'the later release'
+
+# The return: --remove takes the units and the drop-in away, keeps the accounts and the mode.
+: > "$K9_TEST_CALLS"
+run --remove
+for name in "${plain[@]}" redimo-nexus-k9-worker@.service redimo-nexus-k9-worker@.socket; do
+    [[ ! -e $units/$name ]] || fail "--remove left $name"
+done
+[[ ! -e $dropin && ! -e ${dropin%/*} ]] || fail '--remove left the credential drop-in'
+[[ $(< "$marker") = ecosystem ]] && getent passwd nexus-k9 > /dev/null || fail '--remove changed the mode or the accounts'
+grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail '--remove did not reload'
+run;              expect ecosystem 'an installation after the return'
+installed 'an installation after the return'
+echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode'
