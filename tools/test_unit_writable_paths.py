@@ -12,7 +12,8 @@ Supported cases, nothing else counts (an entry outside them fails the test and n
   3. /run/<X> where X is a RuntimeDirectory of another shipped unit that this unit orders after and depends on
      (After= and Requires= or BindsTo= naming it) and that stays up while it runs (not Type=oneshot unless
      RemainAfterExit=yes): the dependency starts it first and stops this unit with it;
-  4. a literal directory that an active command of setup-ubuntu.sh creates: "install -d <dir>" or a
+  4. a literal directory that an active command of setup-ubuntu.sh creates: "install -d <dir>" (also through a
+     variable assigned exactly one literal path, e.g. config=/etc/redimo-nexus; install -d "$config") or a
      "for directory in <dirs>; do" loop whose body runs install -d "$directory". Comments (whole lines and the
      tail after an unquoted "#") never count.
 Optional entries ("-" prefix) are skipped. No root, no systemd. Negative examples below keep the cases narrow.
@@ -90,13 +91,25 @@ def literal_dirs(words):
     return found
 
 
+def literal_vars(lines):
+    """Top-level NAME=/literal/path assignments (no expansion inside the value)."""
+    out = {}
+    for line in lines:
+        m = re.fullmatch(r"([a-z_][a-z0-9_]*)=(/[\w./-]+)", line)
+        if m:
+            out[m.group(1)] = out.get(m.group(1), m.group(2)) if out.get(m.group(1), m.group(2)) == m.group(2) else None
+    return {k: v for k, v in out.items() if v}
+
+
 def created_by_setup(setup):
     lines = [active(line) for line in setup.splitlines()]
+    names = literal_vars(lines)
     created = set()
     for i, line in enumerate(lines):
         m = re.search(r"(?:^|[;&|]\s*)install\s+-d\s+(.*)$", line)
         if m and "$directory" not in m.group(1):
-            created |= literal_dirs(re.sub(r"(?:^|\s)-[ogm]\s+\S+", " ", m.group(1)))
+            args = re.sub(r'"?\$\{?([a-z_][a-z0-9_]*)\}?"?', lambda v: names.get(v.group(1), v.group(0)), m.group(1))
+            created |= literal_dirs(re.sub(r"(?:^|\s)-[ogm]\s+\S+", " ", args))
         m = re.match(r"for directory in (.*?);\s*do\b(.*)$", line)
         if m:
             body = [m.group(2)]
@@ -148,6 +161,10 @@ def main():
     commented = setup + "\n# install -d /var/lib/redimo-nexus\ntrue  # install -d /var/lib/redimo-nexus\n"
     assert caught(mutate(units, launcher, rw, "ReadWritePaths=/home /var/lib/redimo-nexus"), commented,
                   "/var/lib/redimo-nexus"), "directory created only in a comment accepted"
+    # Negative 4: a variable assigned twice with different paths is not a literal directory.
+    twice = setup + "\nconfig_dup=/var/lib/redimo-nexus\nconfig_dup=/var/lib/other\ninstall -d \"$config_dup\"\n"
+    assert caught(mutate(units, launcher, rw, "ReadWritePaths=/home /var/lib/redimo-nexus"), twice,
+                  "/var/lib/redimo-nexus"), "directory from an ambiguous variable accepted"
     # Negative 3: a dependency's RuntimeDirectory without ordering does not count (pty-control after pty@).
     control = "redimo-nexus-pty-control.service"
     assert caught(mutate(units, control, r"^After=.*\n", ""), setup, "/run/redimo-nexus-pty/%i"), \
@@ -159,7 +176,7 @@ def main():
         print("\n".join(problems))
         sys.exit(1)
     print(f"PASS unit writable paths (static aid): {len(units)} units, every mandatory ReadWritePaths entry matches "
-          "one of the 4 enumerated cases; mutant /var/lib/redimo-nexus and 3 negative examples caught. "
+          "one of the 4 enumerated cases; mutant /var/lib/redimo-nexus and 4 negative examples caught. "
           "Not a proof that a directory exists on a running system (known limitation T3: text, not execution).")
 
 
