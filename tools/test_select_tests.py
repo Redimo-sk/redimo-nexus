@@ -27,7 +27,7 @@ def commit(root, files):
     for p, t in files.items():
         write(root, p, t)
     sh(root, "add", "-A")
-    sh(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x")
+    sh(root, "-c", "user.name=t", "-c", "user.email=test@example.org", "commit", "-qm", "x")
     return subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 
