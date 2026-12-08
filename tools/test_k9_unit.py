@@ -543,10 +543,20 @@ class Reconcile(unittest.TestCase):
         rows = {ids[0]: {'state': 'ready', 'reason': None, 'generation': 1, 'kv_version': 1, 'secret_ref': 'ref-1'},
                 ids[1]: {'state': 'ready', 'reason': None, 'generation': 1, 'kv_version': 1, 'secret_ref': 'ref-2'}}
         broker = self.broker(rows, {}, refuse=('ref-1',))
-        with contextlib.redirect_stderr(io.StringIO()):
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
             self.assertEqual(broker.reconcile(), {'held': 1, 'destroyed': 0, 'skipped': 1})
         self.assertEqual(rows[ids[0]]['state'], 'ready')
         self.assertEqual((rows[ids[1]]['state'], rows[ids[1]]['reason']), ('failed', 'vault_unavailable'))
+        # Codex, posudok 24.6 v2: the skipped account is named (UUID and code, no value) and gets no work until a
+        # later reconcile covers it; the next pass without a refusal clears it.
+        self.assertEqual(journal.getvalue(), 'k9-broker: reconcile skipped account=%s code=vault_unavailable\n'
+                                             'k9-broker: reconcile held=1 destroyed=0 skipped=1\n' % ids[0])
+        self.assertEqual(broker.unreconciled, frozenset({ids[0]}))
+        broker.vault.refuse = ()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(broker.reconcile()['skipped'], 0)
+        self.assertEqual(broker.unreconciled, frozenset())
 
 
 class Leases(unittest.TestCase):
@@ -664,10 +674,146 @@ class Provision(unittest.TestCase):
                 return {'data': {'keys': list(tokens)}}
             info = tokens[data['accessor']]
             if info is None:
+                # Ended between the listing and its lookup (a used reader token): no longer listed afterwards.
+                del tokens[data['accessor']]
                 raise k9_vault.vault.VaultError(400)
             return {'data': info}
         with mock.patch.object(k9_vault.vault, 'call', call):
             self.assertEqual(k9_vault.broker_accessors('admin'), ['marked', 'policy-without-mark', 'identity-policy'])
+
+
+class RestoreChecks(unittest.TestCase):
+    """Codex, posudok 24.6 v2: the vault identity comes only with the credential and is checked before a provision;
+    a provision ends every earlier broker token or issues nothing; an account the reconcile skipped gets no work."""
+
+    CLUSTER = str(uuid.UUID(int=42))
+    OTHER = str(uuid.UUID(int=43))
+    TOKEN = 's.' + 'Ab1' * 8
+    METHODS = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'}}
+    BROKER = {'policies': ['k9-broker'], 'meta': {'k9': 'k9-broker'}}
+    OTHER_ROLE = {'policies': ['default'], 'meta': {'k9': 'other'}}
+
+    class Bao:
+        """The token API as an administrator sees it; every change is recorded in order."""
+
+        def __init__(self, tokens, cluster, sealed=False):
+            self.tokens, self.cluster, self.sealed = dict(tokens), cluster, sealed
+            self.fail, self.vanish, self.keep, self.writes, self.made = set(), set(), set(), [], 0
+
+        def call(self, method, path, data=None, token=None, timeout=None):
+            if path == 'sys/seal-status':
+                return {'sealed': self.sealed, 'cluster_id': self.cluster}
+            if method == 'LIST':
+                return {'data': {'keys': sorted(self.tokens)}}
+            if path == 'auth/token/lookup-accessor':
+                accessor = data['accessor']
+                if accessor in self.vanish:
+                    del self.tokens[accessor]
+                if accessor in self.fail or accessor not in self.tokens:
+                    raise k9_vault.vault.VaultError(400)
+                return {'data': self.tokens[accessor]}
+            if path == 'sys/auth':
+                return {'data': {'token/': {'accessor': 'auth_token_1'}}}
+            self.writes.append(path)
+            if path == 'auth/token/create-orphan':
+                self.made += 1
+                self.tokens['new-%d' % self.made] = {'policies': data['policies'], 'meta': data['meta']}
+                return {'auth': {'client_token': 's.new%d' % self.made, 'accessor': 'new-%d' % self.made}}
+            if path == 'auth/token/revoke-accessor' and data['accessor'] not in self.keep:
+                self.tokens.pop(data['accessor'], None)
+            return {}
+
+    def provision(self, bao, **kw):
+        with mock.patch.object(k9_vault.vault, 'call', bao.call):
+            return k9_vault.provision('s.admin', self.METHODS, **kw)
+
+    def test_credential_needs_the_cluster_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / wire.CREDENTIAL
+            for doc, want in (({'token': self.TOKEN, 'cluster_id': self.CLUSTER}, (self.TOKEN, self.CLUSTER)),
+                              ({'token': self.TOKEN}, None), ({'token': self.TOKEN, 'cluster_id': None}, None),
+                              ({'token': self.TOKEN, 'cluster_id': ''}, None),
+                              ({'token': self.TOKEN, 'cluster_id': 'not-a-cluster'}, None)):
+                path.write_text(json.dumps(doc), encoding='ascii')
+                self.assertEqual(k9_broker.credential(folder), want, doc)
+        for cluster in (None, ''):
+            with self.assertRaises(ValueError):
+                k9_vault.Vault(self.TOKEN, cluster)
+
+    def test_the_broker_never_adopts_a_vault_identity(self):
+        vault = k9_vault.Vault(self.TOKEN, self.CLUSTER)
+        for status, want in (({'sealed': False, 'cluster_id': self.OTHER}, 'vault_unavailable'),
+                             ({'sealed': False, 'cluster_id': self.CLUSTER}, 'ready'),
+                             ({'sealed': True, 'cluster_id': self.CLUSTER}, 'vault_locked')):
+            with mock.patch.object(k9_vault.vault, 'call', return_value=status):
+                self.assertEqual(vault.state(), want, status)
+        self.assertEqual(vault.cluster_id, self.CLUSTER)
+
+    def test_identity_is_checked_before_any_change(self):
+        for sealed, cluster, kw, reason in (
+                (False, self.CLUSTER, {'expect_cluster': self.OTHER}, 'identity differs'),
+                (False, self.CLUSTER, {}, 'broker tokens exist'),
+                (True, self.CLUSTER, {'expect_cluster': self.CLUSTER}, 'sealed'),
+                (False, None, {'expect_cluster': self.CLUSTER}, 'no identity')):
+            bao = self.Bao({'old': self.BROKER, 'other': self.OTHER_ROLE}, cluster, sealed)
+            with self.assertRaises(k9_vault.ProvisionStopped) as caught:
+                self.provision(bao, **kw)
+            self.assertIn(reason, str(caught.exception))
+            self.assertEqual((bao.writes, sorted(bao.tokens)), ([], ['old', 'other']))
+
+    def test_provision_ends_every_earlier_broker_token(self):
+        unmarked = {'policies': ['default'], 'identity_policies': ['k9-broker'], 'meta': None}
+        reader = {'policies': ['k9-reader-groq_vault_api']}
+        bao = self.Bao({'old': self.BROKER, 'unmarked': unmarked, 'other': self.OTHER_ROLE, 'reader': reader,
+                        'used': reader}, self.CLUSTER)
+        bao.vanish = {'used'}  # a reader token used up between the listing and its lookup: gone, not a failure
+        report = {}
+        doc = self.provision(bao, expect_cluster=self.CLUSTER, report=report)
+        self.assertEqual(doc, {'token': 's.new1', 'accessor': 'new-1', 'cluster_id': self.CLUSTER})
+        self.assertEqual(sorted(bao.tokens), ['new-1', 'other', 'reader'])
+        self.assertEqual(report, {'cluster_id': self.CLUSTER, 'revoked': 2, 'broker_tokens': 1})
+        first = self.Bao({'other': self.OTHER_ROLE}, self.CLUSTER)
+        report = {}
+        self.assertEqual(self.provision(first, report=report)['accessor'], 'new-1')
+        self.assertEqual(report, {'cluster_id': self.CLUSTER, 'revoked': 0, 'broker_tokens': 1})
+
+    def test_a_failed_check_or_a_token_left_issues_nothing(self):
+        bao = self.Bao({'old': self.BROKER, 'odd': self.OTHER_ROLE}, self.CLUSTER)
+        bao.fail = {'odd'}
+        with self.assertRaises(k9_vault.ProvisionStopped) as caught:
+            self.provision(bao, expect_cluster=self.CLUSTER)
+        self.assertIn('could not be checked', str(caught.exception))
+        self.assertEqual(bao.writes, [])
+        bao = self.Bao({'old': self.BROKER}, self.CLUSTER)
+        bao.keep = {'old'}
+        with self.assertRaises(k9_vault.ProvisionStopped) as caught:
+            self.provision(bao, expect_cluster=self.CLUSTER)
+        self.assertIn('earlier broker token is left', str(caught.exception))
+
+    def test_an_account_the_reconcile_skipped_gets_no_work(self):
+        account = str(uuid.UUID(int=7))
+        scope = {'account_id': account, 'binding_state': 'active', 'connection_generation': 1, 'is_current': 1,
+                 'is_active': 1, 'access_mode': 'api', 'access_method': 'groq_vault_api', 'provider_key': 'groq',
+                 'account_generation': 1}
+        row = {'account_id': account, 'state': 'ready', 'access_method': 'groq_vault_api', 'provider': 'groq',
+               'generation': 1}
+
+        class Cursor:
+            def __init__(self):
+                self.answers = [scope, row]
+
+            def execute(self, sql, args=()):
+                pass
+
+            def fetchone(self):
+                return self.answers.pop(0)
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.methods = self.METHODS
+        self.assertEqual(broker.admit(Cursor(), 'c', 1)['account_id'], account)
+        broker.unreconciled = frozenset({account})
+        with self.assertRaises(wire.Refused) as caught:
+            broker.admit(Cursor(), 'c', 1)
+        self.assertEqual(caught.exception.code, 'vault_unavailable')
 
 
 if __name__ == '__main__':

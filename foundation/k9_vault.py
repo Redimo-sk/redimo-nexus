@@ -68,40 +68,77 @@ def configure(admin, methods):
         vault.call('POST', 'auth/token/roles/' + reader_policy(method), role(method), admin)
 
 
-def broker_accessors(admin):
-    """Every token that can act as the broker: the K9 mark, or the broker policy among its token or identity
-    policies (Codex R7 24e4ac10, finding 2: a broker-policy token without the mark must not survive a provision).
-    A token that cannot be looked up is skipped; the reader tokens carry only their reader policy."""
+class ProvisionStopped(Exception):
+    """A provision that stopped without issuing a credential; the text names the reason, never a value."""
+
+
+def accessors(admin):
     try:
-        keys = vault.call('LIST', 'auth/token/accessors', token=admin)['data']['keys']
+        return vault.call('LIST', 'auth/token/accessors', token=admin)['data']['keys']
     except vault.VaultError as exc:
         if exc.status == 404:
             return []
         raise
-    found = []
-    for accessor in keys:
+
+
+def broker_accessors(admin):
+    """Every token that can act as the broker: the K9 mark, or the broker policy among its token or identity
+    policies (Codex R7 24e4ac10, finding 2: a broker-policy token without the mark must not survive a provision).
+    Every listed token is looked up (Codex, posudok 24.6 v2): a token that ended between the listing and its lookup
+    (a used reader token) is no longer listed and is gone; any other failed lookup stops the provision. Tokens of
+    other roles are not touched; the reader tokens carry only their reader policy."""
+    found, failed = [], []
+    for accessor in accessors(admin):
         try:
             info = vault.call('POST', 'auth/token/lookup-accessor', {'accessor': accessor}, admin)['data']
         except vault.VaultError:
+            failed.append(accessor)
             continue
         held = set(info.get('policies') or []) | set(info.get('identity_policies') or [])
         if (info.get('meta') or {}).get('k9') == BROKER_MARK or BROKER_POLICY in held:
             found.append(accessor)
+    if failed and set(failed) & set(accessors(admin)):
+        raise ProvisionStopped('an earlier token could not be checked')
     return found
 
 
-def provision(admin, methods, period=PERIOD):
-    """Configure, create a new periodic orphan broker token, then revoke every earlier broker token.
+def identity(expected=None):
+    """cluster_id of the unsealed vault; with expected, exactly that one, else the provision stops."""
+    status = vault.call('GET', 'sys/seal-status')
+    cluster = status.get('cluster_id')
+    if status.get('sealed') is not False or not isinstance(cluster, str) or not cluster:
+        raise ProvisionStopped('the vault is sealed or has no identity')
+    if expected is not None and cluster != expected:
+        raise ProvisionStopped('the vault identity differs from the expected cluster_id')
+    return cluster
 
-    Returns the credential document {'token', 'accessor', 'cluster_id'} (the k9-broker-token credential)."""
-    configure(admin, methods)
+
+def provision(admin, methods, period=PERIOD, expect_cluster=None, report=None):
+    """Check the vault identity, configure, create a new periodic orphan broker token, revoke every earlier broker
+    token and check that the new token is the only broker token left (Codex, posudok 24.6 v2).
+
+    expect_cluster is the cluster_id kept outside the vault and MariaDB being restored (the credential in the .230
+    vault, the owner's record): another identity stops the provision before any change. None is the first provision
+    of an installation and stops while a broker token exists. report (a dict) receives the evidence {'cluster_id',
+    'revoked', 'broker_tokens'}. Returns the credential document {'token', 'accessor', 'cluster_id'} (the
+    k9-broker-token credential). A provision that stops after the new token was made issues no credential; the next
+    provision revokes that token with the other earlier ones."""
+    cluster = identity(expect_cluster)
     earlier = broker_accessors(admin)
+    if expect_cluster is None and earlier:
+        raise ProvisionStopped('broker tokens exist, the expected cluster_id is required')
+    configure(admin, methods)
     auth = vault.call('POST', 'auth/token/create-orphan', {
         'policies': [BROKER_POLICY], 'no_default_policy': True, 'period': period, 'renewable': True,
         'display_name': 'k9-broker', 'meta': {'k9': BROKER_MARK}}, admin)['auth']
     for accessor in earlier:
         vault.call('POST', 'auth/token/revoke-accessor', {'accessor': accessor}, admin)
-    cluster = vault.call('GET', 'sys/seal-status')['cluster_id']
+    left = broker_accessors(admin)
+    identity(cluster)
+    if left != [auth['accessor']]:
+        raise ProvisionStopped('an earlier broker token is left')
+    if report is not None:
+        report.update({'cluster_id': cluster, 'revoked': len(earlier), 'broker_tokens': len(left)})
     return {'token': auth['client_token'], 'accessor': auth['accessor'], 'cluster_id': cluster}
 
 
@@ -112,7 +149,11 @@ def renewal_interval(lease_seconds, every=RENEW_EVERY):
 class Vault:
     """Broker side. Every failure becomes vault_locked, vault_unavailable, conflict or a 404 VaultError."""
 
-    def __init__(self, token, cluster_id=None, renew_every=RENEW_EVERY):
+    def __init__(self, token, cluster_id, renew_every=RENEW_EVERY):
+        # The identity comes only with the credential: the broker never takes the identity of the first vault that
+        # answers ready (Codex, posudok 24.6 v2).
+        if not (isinstance(cluster_id, str) and cluster_id):
+            raise ValueError('cluster_id required')
         self.token = token
         self.cluster_id = cluster_id
         self.renew_every = renew_every
@@ -128,8 +169,6 @@ class Vault:
             return 'vault_locked'
         if status.get('sealed') is not False or not isinstance(status.get('cluster_id'), str):
             return 'vault_unavailable'
-        if self.cluster_id is None:
-            self.cluster_id = status['cluster_id']
         return 'ready' if status['cluster_id'] == self.cluster_id else 'vault_unavailable'
 
     def ready(self):

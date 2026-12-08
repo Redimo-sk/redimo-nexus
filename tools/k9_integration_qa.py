@@ -487,7 +487,16 @@ class Scenario:
                                 input=json.dumps({'token': token}).encode() if token else b'')
         QA.answers.append(result.stderr if args[:1] == ('provision',) else result.stdout + result.stderr)
         assert result.returncode == 0, result.stderr[-300:]
+        self.admin_stderr = result.stderr
         return json.loads(result.stdout)
+
+    def admin_stopped(self, *args, token=None):
+        """k9-admin.py that must stop with exit 1 and nothing on stdout; returns its message (never a value)."""
+        result = subprocess.run([PYTHON, '-IB', str(QA.tree / 'k9-admin.py'), *args], capture_output=True, timeout=120,
+                                input=json.dumps({'token': token}).encode() if token else b'')
+        QA.answers.append(result.stdout + result.stderr)
+        assert result.returncode == 1 and not result.stdout, (result.returncode, result.stdout[-200:])
+        return result.stderr.decode('utf-8', 'replace')
 
     def deliver(self, doc):
         """CREDENTIALS_DIRECTORY as systemd builds it: a fresh directory 0500 and a file 0400 of the unit's user."""
@@ -743,8 +752,14 @@ class Scenario:
         return {int(n): bool(v.get('destroyed')) for n, v in meta['versions'].items()}
 
     def provision(self, *args):
-        """k9-admin.py provision with the administrator token on stdin; the new credential is delivered."""
+        """k9-admin.py provision with the administrator token on stdin; the new credential is delivered. The first
+        provision of the installation passes --first; every later one --expect-cluster-id with the cluster_id the
+        scenario read at its start (its record outside the vault, as the .230 vault is for VM 119)."""
+        if not set(args) & {'--first', '--expect-cluster-id'}:
+            args = (('--expect-cluster-id', self.cluster) if self.doc else ('--first',)) + args
         self.doc = self.admin('provision', *args, token=self.root)
+        assert re.search(rb'k9-admin: provision cluster_id=%s revoked=[0-9]+ broker_tokens=1\n'
+                         % self.cluster.encode(), self.admin_stderr), self.admin_stderr[-300:]
         QA.tokens.append(self.doc['token'])
         self.sampler.add(self.doc['token'])
         self.credential = self.deliver(self.doc)
@@ -1256,10 +1271,12 @@ class Scenario:
         empty.mkdir(mode=0o500)
         os.chown(empty, pwd.getpwnam('nexus-k9').pw_uid, pwd.getpwnam('nexus-k9').pw_gid)
         invalid = self.deliver({'token': 'not a token!', 'cluster_id': self.cluster})
-        for directory in (None, empty, invalid):
+        # Codex, posudok 24.6 v2: a credential without the cluster_id is invalid; the broker never adopts one.
+        bare = self.deliver({'token': self.doc['token'], 'cluster_id': None})
+        for directory in (None, empty, invalid, bare):
             assert self.broker(directory, wait=False).exited() == 78
         text = log.read_bytes()[start:].decode('utf-8', 'replace')
-        assert text.count('credential k9-broker-token is missing or invalid') == 3, text[-400:]
+        assert text.count('credential k9-broker-token is missing or invalid') == 4, text[-400:]
 
         def verify():
             return {'action': 'verify', 'account_id': account_b, 'expected_generation': 2,
@@ -1272,7 +1289,8 @@ class Scenario:
         self.credential = self.deliver(self.doc)
         self.broker(self.credential)
         self.verified(account_b, 2)
-        print('PASS scenario 10 (credential): missing, empty and invalid credential exit 78 with a message without a '
+        print('PASS scenario 10 (credential): missing, empty, invalid and cluster-less credential exit 78 with a '
+              'message without a '
               'value; an unknown token and another installation give 424 vault_unavailable; a new delivery works',
               flush=True)
 
@@ -1466,7 +1484,25 @@ class Scenario:
             assert lookup(auth['accessor'])['policies'] == ['k9-broker'], auth['accessor']
         old = self.doc
         assert lookup(old['accessor'])['policies'] == ['k9-broker']
+        # Codex, posudok 24.6 v2: the vault identity is checked against the record kept outside it before anything is
+        # made, --first is refused while broker tokens exist, a provision without either is refused; none of them
+        # creates or revokes a token.
+        listed = set(call('LIST', 'auth/token/accessors', None, self.root)['data']['keys'])
+        wrong = self.admin_stopped('provision', '--expect-cluster-id', str(uuid.uuid4()), token=self.root)
+        first = self.admin_stopped('provision', '--first', token=self.root)
+        bare = self.admin_stopped('provision', token=self.root)
+        assert 'K9 provision stopped: the vault identity differs from the expected cluster_id' in wrong \
+            and 'K9 provision stopped: broker tokens exist' in first and '--expect-cluster-id' in bare, \
+            (wrong, first, bare)
+        # No token made (reader tokens may end meanwhile, so a subset), none of the broker tokens revoked.
+        assert set(call('LIST', 'auth/token/accessors', None, self.root)['data']['keys']) <= listed
+        for accessor in [old['accessor']] + [auth['accessor'] for auth in unmarked]:
+            assert lookup(accessor)['policies'] == ['k9-broker'], accessor
         self.provision()
+        assert int(re.search(rb'revoked=([0-9]+)', self.admin_stderr).group(1)) >= 3, self.admin_stderr[-200:]
+        print('PASS posudok 24.6 v2: provision with another expected cluster_id, with --first while broker tokens '
+              'exist and without either stopped before any token was made or revoked; the provision then revoked '
+              'every earlier broker token and left only the new one (evidence line on stderr)', flush=True)
         denied(lambda: lookup(old['accessor']), 400, 403, 404)
         denied(lambda: call('GET', leaf_a, None, child), 403)
         for auth in unmarked:

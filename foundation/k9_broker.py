@@ -164,6 +164,10 @@ class Database:
 
 
 class Broker:
+    # Accounts the last reconcile skipped (Codex, posudok 24.6 v2): no work until a later reconcile covers them. A new
+    # frozenset replaces it at each reconcile, so a reader never sees it change under its hands.
+    unreconciled = frozenset()
+
     def __init__(self, db, vault, table=None, run=None):
         self.db = db
         self.vault = vault
@@ -596,6 +600,7 @@ class Broker:
                      and scope['access_method'] == row['access_method'] and scope['provider_key'] == row['provider']
                      and scope['account_generation'] == row['generation'] and row['state'] == 'ready', 'conflict')
         wire.method_for(row['provider'], row['access_method'], self.methods)
+        wire.require(row['account_id'] not in self.unreconciled, 'vault_unavailable')
         return row
 
     def work(self, data):
@@ -767,8 +772,8 @@ class Broker:
         self.reconciled = False
         try:
             if self.vault.state() == 'ready':
-                self.reconcile()
-                self.reconciled = True
+                # Done only with no account skipped (Codex, posudok 24.6 v2); else housekeeping tries again.
+                self.reconciled = self.reconcile()['skipped'] == 0
         except wire.Refused:
             pass
 
@@ -777,12 +782,16 @@ class Broker:
         vault becomes ready: replaced versions a stop left behind are destroyed; an account whose key the vault does
         not hold as recorded (a restore of either side, a write stopped between them) waits as failed/
         vault_unavailable at once; what a restored vault brought back for a removed account is destroyed;
-        unfinished removals and abandoned stores are finished (sweep). Only counts reach the journal."""
+        unfinished removals and abandoned stores are finished (sweep). The journal gets the counts and, for each
+        account the vault refused, its UUID and code (never a value); such an account is not reconciled: it gets no
+        work until a later reconcile covers it, and the pass is not done while one is skipped (Codex, posudok 24.6
+        v2)."""
         with self.db.transaction() as cur:
             cur.execute("""SELECT account_id FROM k9_account WHERE state IN ('key_saved','ready','failed','removed')
                            ORDER BY account_id""")
             accounts = [row['account_id'] for row in cur.fetchall()]
         counts = {'held': 0, 'destroyed': 0, 'skipped': 0}
+        skipped = {}
         for account in accounts:
             try:
                 with self.fence(account), self.db.transaction() as cur:
@@ -802,8 +811,12 @@ class Broker:
                         self.vault.prune(row['secret_ref'], row['kv_version'])
                     if self.vault_differs(row):
                         counts['held'] += self.hold(cur, account, row['generation'])
-            except wire.Refused:
+            except wire.Refused as exc:
                 counts['skipped'] += 1
+                skipped[account] = exc.code
+        self.unreconciled = frozenset(skipped)
+        for account, code in sorted(skipped.items()):
+            print('k9-broker: reconcile skipped account=%s code=%s' % (account, code), file=sys.stderr, flush=True)
         self.sweep()
         print('k9-broker: reconcile held=%(held)d destroyed=%(destroyed)d skipped=%(skipped)d' % counts,
               file=sys.stderr, flush=True)
@@ -856,8 +869,9 @@ class Broker:
                         # The first time the vault answers ready after a start with it sealed, an unseal or a vault
                         # restart, MariaDB and OpenBao are reconciled before anything else (posudok r4, point 6).
                         if not self.reconciled:
-                            self.reconcile()
-                            self.reconciled = True
+                            self.reconciled = self.reconcile()['skipped'] == 0
+                            if not self.reconciled:
+                                retry = now + 30
                         self.vault.renew()
                     else:
                         self.reconciled = False
@@ -867,14 +881,15 @@ class Broker:
 
 
 def credential(directory):
-    """(token, cluster_id) from $CREDENTIALS_DIRECTORY/k9-broker-token, else None. Never echoes the file."""
+    """(token, cluster_id) from $CREDENTIALS_DIRECTORY/k9-broker-token, else None. Never echoes the file. The
+    cluster_id is required: without it the credential is invalid (exit 78); the broker never takes the identity of
+    the first vault that answers (Codex, posudok 24.6 v2)."""
     try:
         doc = json.loads((Path(directory) / wire.CREDENTIAL).read_bytes().decode('ascii'))
-        token, cluster = doc['token'], doc.get('cluster_id')
+        token, cluster = doc['token'], doc['cluster_id']
         if not (isinstance(token, str) and TOKEN_TEXT.fullmatch(token)):
             return None
-        if cluster is not None:
-            wire.identifier(cluster, 'unavailable')
+        wire.identifier(cluster, 'unavailable')
         return token, cluster
     except Exception:
         return None
