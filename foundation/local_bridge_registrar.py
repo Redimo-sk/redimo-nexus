@@ -19,6 +19,9 @@ import time
 import uuid
 
 REGISTRAR = "nexus-bridge-registrar"
+GROK_REGISTRAR = "nexus-grok-bridge-registrar"
+GROK_AUTHORITY = "selected-project-manager"
+DB_SOCKET = "/run/mysqld/mysqld.sock"
 PEER = re.compile(rb"bridge_peer ([1-9][0-9]{0,19}) ([a-f0-9-]{36})\n")
 UID_RE = re.compile(r"Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
 class Unavailable(Exception):
@@ -76,21 +79,41 @@ def handshake(child,deadline):
     if not valid_uuid(inc) or peer>2**64-1: unavailable()
     return peer,inc
 
-def _connect(sock):
+def _connect(sock, user=REGISTRAR):
     import pymysql
-    return pymysql.connect(unix_socket=sock,user=REGISTRAR,database="nexus",autocommit=True,
+    return pymysql.connect(unix_socket=sock,user=user,database="nexus",autocommit=True,
                            connect_timeout=3,read_timeout=4,write_timeout=4)
 
+
+def grok_context(holder, connection, thread):
+    with _connect(DB_SOCKET, GROK_REGISTRAR) as db, db.cursor() as cur:
+        cur.execute("CALL bridge_grok_context(%s,%s,%s)", (holder, connection, thread))
+        rows = cur.fetchmany(2)
+        while cur.nextset():
+            pass
+    if len(rows) != 1:
+        unavailable()
+    generation, owner, project, agent, mode = rows[0]
+    return dict(v=1, session=str(uuid.uuid4()), connection=connection, generation=generation,
+                owner=owner, project=project, thread=thread, agent=agent, mode=mode)
+
+
 @contextmanager
-def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock",discard_worker_stderr=False):
+def registered(start,provider,worker,*,_socket=DB_SOCKET,discard_worker_stderr=False):
     """Keep grant valid only inside the original issuer's lifetime and at most five minutes."""
-    if type(start) is not ApprovedStart or start.provider!="claude" or start.authority!="confirmed-project-lease":
+    if type(start) is not ApprovedStart:
+        unavailable()
+    if start.provider == "claude" and start.authority == "confirmed-project-lease":
+        registrar, procedure = REGISTRAR, "bridge_register_local"
+    elif start.provider == "grok" and start.authority == GROK_AUTHORITY:
+        registrar, procedure = GROK_REGISTRAR, "bridge_register_grok"
+    else:
         unavailable()
     if not all(type(v) is int and v>0 for v in (start.owner,start.generation,start.project,start.thread)):
         unavailable()
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",start.holder) or not valid_uuid(start.connection) or not valid_uuid(start.session) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",start.worker):
         unavailable()
-    if os.getuid()==0 or os.getuid()!=os.geteuid() or pwd.getpwuid(os.getuid()).pw_name!=REGISTRAR:
+    if os.getuid()==0 or os.getuid()!=os.geteuid() or pwd.getpwuid(os.getuid()).pw_name!=registrar:
         unavailable()
     try:
         uid=pwd.getpwnam(start.worker).pw_uid
@@ -104,7 +127,7 @@ def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock",discard
         peer,inc=handshake(worker,time.monotonic()+3)
         closed=threading.Event()
         end=time.monotonic()+300
-        db=_connect(_socket)
+        db=_connect(_socket) if registrar == REGISTRAR else _connect(_socket, registrar)
         # Install deterministic cleanup before any additional fd allocation or thread startup.
         once=threading.Event()
         def close_db():
@@ -114,7 +137,7 @@ def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock",discard
         stack.callback(close_db)
         if select.select(fds,[],[],0)[0]: unavailable()
         with db.cursor() as cur:
-            cur.execute("CALL bridge_register_local(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            cur.execute(f"CALL {procedure}(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (start.session,start.connection,start.generation,start.owner,start.project,start.thread,
                          start.holder,start.worker,peer,inc))
             while cur.nextset(): pass

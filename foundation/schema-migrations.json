@@ -618,6 +618,20 @@
      "reason": "Grant retirement and the corresponding authority write must commit together. A trigger error, deadlock or interrupted write aborts the authority change and the caller can retry the operation."
     }
    ]
+  },
+  {
+   "id": "0075",
+   "file": "bridge-grok-launch.sql",
+   "kind": "expand",
+   "sha256": "9e9bf6035da7c9b2a2b99bc82ce23bbf1aea03d2a37e047d6b7ef90957930a0d",
+   "rerunnable": true,
+   "rollback": "Stop the Grok launcher and withdraw its local account before restoring earlier application code. Preserve Grok delivery receipts and replies. Restore bridge routines through a fenced compensation if removing SQL support; never replay acknowledged messages.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table",
+     "reason": "The optional Grok capture absorbs ordinary statement errors so an addressed owner message is still saved locally. Transaction failures and interruptions are re-raised so the writer cannot report a rolled-back message as saved."
+    }
+   ]
   }
  ]
 }

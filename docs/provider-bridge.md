@@ -8,6 +8,45 @@ The registrar takes the first stderr line and keeps its grant open. After regist
 
 Inside this context the caller may explicitly read one reviewed message, acknowledge it, and record a supplied reply. Each call goes through the worker's SQL authorization checks. For acceptance on the real deployment, compare (1) the exact current session, project, thread and connection, (2) the received message ID and (3) the original owner's `POST /manager-message` with `action=team_targets`: after ACK it must show a receipt for that connection and task, and after reply the saved answer to that same message. Reopen the thread to verify the history. This API does not produce a content approval, start a Claude process, or add Claude to the provider application catalogue.
 
+## Registered Grok manager
+
+Unit 0075 enables text-only owner messages addressed to Grok in a scoped console conversation.
+The selected Grok connection must have an active seat and an owner-approved project assignment
+bound to that connection. The holder needs an active `task_agent_binding` to the Grok agent, and
+the agent needs `task_agent_scope` for the conversation. The owner's current risk consent and the
+console's AI manager message switch must both be active.
+
+After applying 0075, run `bridge-accounts.sh grok-registrar` and `bridge-accounts.sh worker <agent-id>`
+as root. Add a Grok holder object to the existing root-owned `/etc/redimo-nexus/bridge-launcher.json`
+`holders` list. Existing Claude entries use their original string format.
+
+```json
+{
+  "name": "grok-holder",
+  "provider": "grok",
+  "connection": "aaaaaaaa-bbbb-4ccc-8ddd-000000000075",
+  "thread": 4,
+  "account": 1,
+  "owner_state": "/home/grok-holder/.local/state/redimo-nexus"
+}
+```
+
+Set `account` to the ordinal of the holder's existing profile. For `subscription/grok_device`, sign
+in through the provider's device login in `providers/grok/<account>/subscription` under that
+state directory. For `api/xai_api`, have the vault project the key to
+`/run/redimo-nexus-grok-credentials/<connection>.key`. The directory must be root-owned and
+searchable by the holder, with writes restricted to root. The key must be a regular 0600 file
+owned by the holder. The process under the holder reads the vault file and the ACP child receives
+the key in its own environment.
+
+Install `redimo-nexus-grok-bridge-launcher.service` in the system unit directory, reload systemd,
+and enable and start that service. It runs under a separate Unix and database registrar principal
+with only the Grok context and registration procedures. The holder itself needs no database grant.
+The bridge commits its one-time received ACK before calling `ProviderApplication.reply`. If the
+turn or reply becomes uncertain, the message stays received and the bridge never dispatches it
+again. The console displays a committed answer beside the original message. Service logs carry
+status codes and metadata.
+
 ## Separate provider application example
 
 The example below assumes its own registration mechanism. Its `register_peer(bridge.peer)` line is not the authenticated Claude registrar API described above.

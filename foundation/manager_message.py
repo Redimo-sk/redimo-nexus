@@ -90,7 +90,7 @@ def _bridge_prior(cur, thread, message, target):
     if cur.fetchone() is None:
         return None
     cur.execute("SELECT state,task_id,connection_id,digest,reply FROM owner_bridge_history "
-                "WHERE thread=%s AND message=%s AND connection_id=%s", (thread,message,target))
+                "WHERE thread=%s AND message=%s AND connection_id=%s AND provider='codex'", (thread,message,target))
     old = cur.fetchone()
     return dict(old, thread=thread, message=message, provider="codex", transport="manual_work_session") if old else None
 
@@ -358,7 +358,8 @@ def _team_targets(onboarding, payload):
         if cur.fetchone():
             cur.execute("SELECT provider,connection_id,task_id,state,reply FROM owner_bridge_history "
                         "WHERE thread=%s AND message=%s ORDER BY task_id", (thread,message))
-            manual = [dict(row,transport="manual_work_session") for row in cur.fetchall() if row["provider"] in addressed]
+            manual = [dict(row, transport="registered_grok" if row["provider"] == "grok" else "manual_work_session")
+                      for row in cur.fetchall() if row["provider"] in addressed]
             delivered = {(row["provider"],row["connection_id"]) for row in manual}
             targets = [row for row in targets if (row["provider"],row.get("connection_id")) not in delivered] + manual
     # Preserve the old shape for pending/uncertain rows. Only a completed effect has an answer.

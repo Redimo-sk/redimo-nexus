@@ -3,15 +3,15 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Local bridge launcher: the trusted system gateway that owns both original bridge processes.
 
-Runs only as the non-root Unix account nexus-bridge-registrar (systemd unit
-redimo-nexus-bridge-launcher.service) with CAP_SETUID, CAP_SETGID and CAP_SETPCAP (the last only to empty each child's bounding set). Before it reads any input it
+Each provider runs under its own registrar account with CAP_SETUID, CAP_SETGID and CAP_SETPCAP
+(the last only to empty each child's bounding set). Before it reads any input it
 loads bridge_launcher_seccomp: identity changes are possible only to the configured holders and to
 the reserved nxbridge-* range; 0 and every other id end with EPERM.
 
 One cycle for a holder named in /etc/redimo-nexus/bridge-launcher.json (an explicit owner decision
 made at installation, see setup-ubuntu.sh --with-bridge-launcher):
-1. start bridge_provider_start.py under the holder (setpriv: no capabilities, no groups, pdeathsig);
-   it opens the holder's own verified manager scope and reports the attached lease context;
+1. start the configured provider program under the holder (setpriv: no capabilities, no groups,
+   pdeathsig). Claude reports its attached lease. Grok receives a selected manager context from SQL;
 2. start addressed_message_bridge.py under nxbridge-<agent id> the same way;
 3. hand ApprovedStart and both original Popen handles to local_bridge_registrar via
    bridge_link.registered_stdio; the database verifies everything again (bridge_register_local);
@@ -23,6 +23,7 @@ The unix socket only wakes the loop of a configured holder (SO_PEERCRED); it nev
 import json
 import os
 import pwd
+import re
 import select
 import signal
 import socket
@@ -36,10 +37,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import bridge_launcher_seccomp as seccomp  # noqa: E402
+import local_bridge_registrar as reg  # noqa: E402
 
 CONFIG = Path('/etc/redimo-nexus/bridge-launcher.json')
 SOCKET = Path('/run/redimo-nexus-bridge/launch.sock')
-REGISTRAR = 'nexus-bridge-registrar'
+GROK_SOCKET = Path('/run/redimo-nexus-grok-bridge/launch.sock')
+REGISTRAR = reg.REGISTRAR
 SETPRIV = '/usr/bin/setpriv'
 PYTHON = '/usr/bin/python3'
 WORKER_PREFIX = 'nxbridge-'
@@ -55,7 +58,7 @@ def log(event, **fields):
 
 
 class Config:
-    def __init__(self, raw):
+    def __init__(self, raw, provider='claude'):
         if not isinstance(raw, dict) or not isinstance(raw.get('holders'), list):
             raise ValueError('config')
         lo, hi = raw.get('worker_uid_range', [61000, 61999])
@@ -63,20 +66,44 @@ class Config:
             raise ValueError('config_range')
         self.range = (lo, hi)
         self.holders = {}
-        for name in raw['holders']:
+        self.grok = {}
+        self.socket = GROK_SOCKET if provider == 'grok' else SOCKET
+        for item in raw['holders']:
+            if isinstance(item, str):
+                if provider != 'claude':
+                    continue
+                name = item
+            elif isinstance(item, dict) and item.get('provider') == 'grok':
+                if provider != 'grok':
+                    continue
+                name = item.get('name')
+                if (set(item) != {'name', 'provider', 'connection', 'thread', 'account', 'owner_state'}
+                        or not isinstance(name, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', name)
+                        or not reg.valid_uuid(item['connection'])
+                        or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1
+                        or type(item['account']) is not int or item['account'] < 1
+                        or not isinstance(item['owner_state'], str) or not Path(item['owner_state']).is_absolute()
+                        or name in self.grok):
+                    raise ValueError('config_grok_holder')
+                self.grok[name] = item
+            else:
+                raise ValueError('config_holder')
             entry = pwd.getpwnam(name)
             if entry.pw_uid in (0, os.getuid()) or lo <= entry.pw_uid <= hi:
                 raise ValueError('config_holder')
+            if provider == 'grok' and (not entry.pw_gid or name in (reg.REGISTRAR, reg.GROK_REGISTRAR)
+                                       or any(e.pw_uid == entry.pw_uid for e in self.holders.values())):
+                raise ValueError('config_grok_holder')
             self.holders[name] = entry
         if not self.holders:
             raise ValueError('config_empty')
 
     @classmethod
-    def load(cls, path=CONFIG):
+    def load(cls, path=CONFIG, provider='claude'):
         st = path.stat()
         if st.st_uid != 0 or st.st_mode & 0o022:
             raise ValueError('config_owner')
-        return cls(json.loads(path.read_text(encoding='utf-8')))
+        return cls(json.loads(path.read_text(encoding='utf-8')), provider)
 
 
 def spawn(entry, argv, env):
@@ -185,14 +212,20 @@ def read_line(stream, seconds, limit=1 << 20):
 
 
 class Provider:
-    """The holder's application behind bridge_provider_start.py: one question, one final answer."""
-    def __init__(self, child, rest):
+    """The holder's application, with one question and one final answer per turn."""
+    def __init__(self, child, rest, *, grok=False):
         self.child, self.buf = child, rest
+        self.grok = grok
 
     def ask(self, text, seconds=ANSWER_SECONDS):
         msg = {'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
-        os.write(self.child.stdin.fileno(), (json.dumps(msg, ensure_ascii=False) + '\n').encode())
-        deadline = time.monotonic() + seconds
+        payload = (json.dumps(msg, ensure_ascii=False) + '\n').encode()
+        if self.grok:
+            deadline = time.monotonic() + seconds
+            write_all(self.child.stdin, payload, deadline)
+        else:
+            os.write(self.child.stdin.fileno(), payload)
+            deadline = time.monotonic() + seconds
         while True:
             while b'\n' not in self.buf:
                 left = deadline - time.monotonic()
@@ -202,6 +235,8 @@ class Provider:
                 if not piece:
                     raise EOFError
                 self.buf += piece
+                if self.grok and len(self.buf) > (1 << 20):
+                    raise ValueError('provider_answer')
             line, self.buf = self.buf.split(b'\n', 1)
             try:
                 event = json.loads(line)
@@ -210,20 +245,56 @@ class Provider:
             if isinstance(event, dict) and event.get('type') == 'result':
                 answer = event.get('result')
                 if event.get('is_error') or not isinstance(answer, str) or not answer.strip():
+                    if self.grok and event.get('code') in ('provider_failed', 'provider_outcome_unknown'):
+                        raise GrokResultError(event['code'])
                     raise ValueError('provider_answer')
                 return answer
 
 
+class GrokResultError(ValueError):
+    pass
+
+
+def write_all(stream, payload, deadline):
+    fd = stream.fileno()
+    pending = memoryview(payload)
+    while pending:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([], [fd], [], left)[1]:
+            raise TimeoutError
+        # A ready blocking pipe can accept an atomic write from its only writer.
+        pending = pending[os.write(fd, pending[:512]):]
+
+
+def worker_command(grok):
+    command = [PYTHON, '-I', '-B']
+    if grok:
+        # Isolated Python omits the script directory; import siblings from the fixed release path.
+        command.extend(['-c', 'import os,runpy,sys\n'
+                        'script=sys.argv.pop(1)\n'
+                        'sys.path.insert(0,os.path.dirname(script))\n'
+                        'runpy.run_path(script,run_name="__main__")'])
+    return [*command, str(HERE / 'addressed_message_bridge.py')]
+
+
 def cycle(cfg, holder):
     import bridge_link
-    import local_bridge_registrar as reg
     entry = cfg.holders[holder]
+    grok = cfg.grok.get(holder)
     provider = worker = None
     try:
         env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=holder, LOGNAME=holder)
-        provider = spawn(entry, [PYTHON, '-I', '-B', str(HERE / 'bridge_provider_start.py')], env)
+        program = 'bridge_grok_start.py' if grok else 'bridge_provider_start.py'
+        if grok:
+            expected = reg.grok_context(holder, grok['connection'], grok['thread'])
+        provider = spawn(entry, [PYTHON, '-I', '-B', str(HERE / program)], env)
+        if grok:
+            setup = dict(context=expected, account=grok['account'], owner_state=grok['owner_state'])
+            write_all(provider.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + CONTEXT_SECONDS)
         line, rest = read_line(provider.stdout, CONTEXT_SECONDS)
         ctx = json.loads(line)
+        if grok and ctx != expected:
+            raise ValueError('context')
         agent = ctx['agent']
         if type(agent) is not int or agent <= 0:
             raise ValueError('context')
@@ -232,12 +303,12 @@ def cycle(cfg, holder):
         if not lo <= wentry.pw_uid <= hi or not lo <= wentry.pw_gid <= hi:
             raise ValueError('worker_range')
         wenv = dict(ENV_KEEP, HOME='/nonexistent', NEXUS_LEASE_SESSION=ctx['session'])
-        worker = spawn(wentry, [PYTHON, '-I', '-B', str(HERE / 'addressed_message_bridge.py'),
-                                '--connection-id', ctx['connection']], wenv)
-        start = reg.ApprovedStart('claude', 'confirmed-project-lease', ctx['owner'], ctx['connection'],
+        worker = spawn(wentry, [*worker_command(grok), '--connection-id', ctx['connection']], wenv)
+        source = ('grok', reg.GROK_AUTHORITY) if grok else ('claude', 'confirmed-project-lease')
+        start = reg.ApprovedStart(*source, ctx['owner'], ctx['connection'],
                                   ctx['generation'], ctx['project'], ctx['thread'], holder, wentry.pw_name,
                                   ctx['session'])
-        app = Provider(provider, rest)
+        app = Provider(provider, rest, grok=bool(grok))
         log('cycle_registering', holder=holder, connection=ctx['connection'], project=ctx['project'],
             thread=ctx['thread'])
         with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
@@ -257,14 +328,15 @@ def cycle(cfg, holder):
                 try:
                     answer = app.ask(message.get('text') or '')
                 except (TimeoutError, EOFError, ValueError) as problem:
-                    log('provider_no_answer', message_id=mid, code=type(problem).__name__)
+                    code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
+                    log('provider_no_answer', message_id=mid, code=code)
                     return 'provider'
                 result = link.reply(mid, answer)
                 log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
         return 'ok'
     except (KeyError, ValueError, TimeoutError, EOFError, RuntimeError, OSError) as problem:
         log('cycle_unavailable', holder=holder, code=type(problem).__name__,
-            detail=str(problem)[:40] if isinstance(problem, (ValueError, RuntimeError)) else None)
+            detail=str(problem)[:40] if not grok and isinstance(problem, (ValueError, RuntimeError)) else None)
         return 'unavailable'
     except Exception as problem:  # registrar Unavailable, bridge errors: codes only
         log('cycle_refused', holder=holder, code=getattr(problem, 'code', None) or type(problem).__name__)
@@ -279,15 +351,16 @@ def peer_uid(conn):
     return struct.unpack('3i', raw)[1]
 
 
-def listener(cfg, wake):
+def listener(cfg, wake, path=None):
     """Wake a holder's loop. Only a configured holder's own uid is accepted; nothing else is read."""
-    SOCKET.parent.mkdir(mode=0o755, exist_ok=True)
+    path = SOCKET if path is None else path
+    path.parent.mkdir(mode=0o755, exist_ok=True)
     try:
-        SOCKET.unlink()
+        path.unlink()
     except FileNotFoundError:
         pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(str(SOCKET)); os.chmod(SOCKET, 0o666); srv.listen(8)
+    srv.bind(str(path)); os.chmod(path, 0o666); srv.listen(8)
     by_uid = {e.pw_uid: name for name, e in cfg.holders.items()}
     while True:
         conn, _ = srv.accept()
@@ -303,15 +376,18 @@ def listener(cfg, wake):
 
 
 def main():
-    if os.getuid() == 0 or os.getuid() != os.geteuid() or pwd.getpwuid(os.getuid()).pw_name != REGISTRAR:
+    if os.getuid() == 0 or os.getuid() != os.geteuid():
         print('bridge_launcher_identity', file=sys.stderr); return 2
-    cfg = Config.load()
+    login = pwd.getpwuid(os.getuid()).pw_name
+    if login not in (REGISTRAR, reg.GROK_REGISTRAR):
+        print('bridge_launcher_identity', file=sys.stderr); return 2
+    cfg = Config.load(provider='grok' if login == reg.GROK_REGISTRAR else 'claude')
     lo, hi = cfg.range
     seccomp.install([e.pw_uid for e in cfg.holders.values()], sorted({e.pw_gid for e in cfg.holders.values()}),
                     [(lo, hi)], [(lo, hi)])
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     wake = {name: threading.Event() for name in cfg.holders}
-    threading.Thread(target=listener, args=(cfg, wake), daemon=True).start()
+    threading.Thread(target=listener, args=(cfg, wake, cfg.socket), daemon=True).start()
     log('launcher_ready', holders=len(cfg.holders))
 
     def loop(name):

@@ -86,13 +86,16 @@ nexus_most.py
 local_bridge_registrar.py
 bridge-accounts.sh
 bridge-launch-context.sql
+bridge-grok-launch.sql
 bridge-registrar-lifetime.sql
 bridge-owner-capture-resilience.sql
 bridge_launcher_seccomp.py
 bridge_provider_start.py
+bridge_grok_start.py
 nexus_bridge_launcher.py
 bridge_child_guard.py
 redimo-nexus-bridge-launcher.service
+redimo-nexus-grok-bridge-launcher.service
 owner-coordination-flag.sql
 cerebras-sdk-lock.json
 cerebras_sdk.py

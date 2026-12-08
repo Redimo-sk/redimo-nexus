@@ -1,0 +1,35 @@
+[Unit]
+Description=Redimo Nexus registered Grok bridge launcher
+Documentation=file:///opt/redimo-nexus/current/docs/provider-bridge.md
+Requires=mariadb.service
+After=mariadb.service network.target
+ConditionPathExists=/etc/redimo-nexus/bridge-launcher.json
+
+[Service]
+Type=simple
+User=nexus-grok-bridge-registrar
+Group=nexus-grok-bridge-registrar
+ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/nexus_bridge_launcher.py
+Environment=LANG=C.UTF-8
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP XAI_API_KEY
+# CAP_SETPCAP only lets setpriv empty the bounding set of each child (CapBnd 0); it grants no capability.
+AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_SETPCAP
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+SecureBits=noroot noroot-locked
+ProtectSystem=strict
+ReadWritePaths=/home
+PrivateTmp=yes
+RuntimeDirectory=redimo-nexus-grok-bridge
+RuntimeDirectoryMode=0755
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

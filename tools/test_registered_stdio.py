@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -53,7 +54,9 @@ def product_worker(path,trace):
    assert op=="bridge_reply" and self.ack and params[3]=="fixture reply"
    self.answered=True;return [{"state":"answered","message_id":5}]
  mod.Database=DB;os.environ["NEXUS_LEASE_SESSION"]=SESSION
- sys.argv=[str(path),"--connection-id",CONN];return mod.main()
+ sys.argv=[str(path),"--connection-id",CONN]
+ with patch.object(mod.os,"getuid",return_value=13131),patch.object(mod.pwd,"getpwuid",return_value=SimpleNamespace(pw_name="qa-worker")):
+  return mod.main()
 
 WORKER=r"""
 import json,sys
@@ -99,7 +102,7 @@ class Fixture(unittest.TestCase):
   self.proc=self.process([sys.executable,'-I',str(self.fx),str(self.track),mode]);return self.proc
  @contextlib.contextmanager
  def grant(self,ctx,h,w):
-  if ctx!=start or h is not self.provider or w is not self.proc:raise reg.Unavailable('bridge_unavailable')
+  if ctx!=getattr(self,'approved',start) or h is not self.provider or w is not self.proc:raise reg.Unavailable('bridge_unavailable')
   self.seen.append(reg.handshake(w,time.monotonic()+1)) # actual 5848d28a parser on private pipe
   try:yield self.ended
   finally:self.ended.set()
@@ -119,6 +122,14 @@ class Fixture(unittest.TestCase):
    with self.assertRaisesRegex(client.BridgeError,'^bridge_channel$'):b.read('0')
   self.assertIsNone(w.poll());self.assertIsNone(self.provider.poll());self.assertFalse(w.stdin.closed)
   self.assertEqual(self.track.read_text().splitlines(),['initialize','notifications/initialized','tools/call','bridge_read','tools/call','bridge_ack','tools/call','bridge_reply'])
+ def test_registered_grok_uses_original_worker_channel(self):
+  self.approved=dataclasses.replace(start,provider='grok',authority=reg.GROK_AUTHORITY)
+  w=self.worker()
+  with self.guard(),client.registered_stdio(self.approved,self.provider,w,timeout=1) as b:
+   self.assertEqual(b.read('0')[0]['message_id'],'5')
+   self.assertEqual(b.ack('5')['state'],'received')
+   self.assertEqual(b.reply('5','fixture reply')['state'],'answered')
+  self.assertEqual(self.seen,[(4242,PEER)])
  def test_denial_sends_no_mcp_operation(self):
   w=self.worker()
   with self.guard():
