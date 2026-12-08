@@ -149,6 +149,15 @@ if [[ $2 = k4-profile-upgrade ]]; then
     python3 -B tools/test_codex_personal_enrollment.py "$B" "$D/db.sock"
     exit 0
 fi
+if [[ $2 = owner-limits-scope ]]; then
+    # Install the predecessor so the privilege snapshot predates 0081.
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0081");m["units"]=m["units"][:i];json.dump(m,open(p,"w"))' "$D/pkg/schema-migrations.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+    sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
+    chmod 0777 "$D/db.sock"
+    python3 -B tools/test_owner_limits_scope.py "$B" "$D/db.sock"
+    exit 0
+fi
 if [[ $2 = k7-two-bots ]]; then
     cp "$D/pkg/schema-migrations.json" "$D/full.json"
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0076";open(p,"w").write(json.dumps(m))' "$D/pkg/schema-migrations.json"
