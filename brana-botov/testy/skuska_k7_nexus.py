@@ -3,6 +3,7 @@
 """K7 on disposable MariaDB, with the console, the v6 bridge HTTP API and the gateway control socket."""
 import asyncio
 from contextlib import ExitStack, contextmanager, nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 BRANA = ROOT / "brana-botov"
 LEVEL = "K7-skuska"
 PROJECT = "k7-skuska"
+# R324: "history" names the key of a stored message row that keeps its selection.
 FIELDS = dict(agent="agent_id", connection="connection_id", provider="provider", roster="recipients",
-              selected="recipients", history="message", selectable="selectable")
+              selected="recipients", history="recipients", selectable="selectable")
+# Seconds the disposable services get to start; a cold container needs more than ten.
+START_S = float(os.environ.get("K7_START_S", "90"))
 OPEN = build_opener(ProxyHandler({}))
 
 
@@ -61,9 +65,34 @@ def identity(row):
     return {key: row[key] for key in ("agent_id", "connection_id")}
 
 
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def source_commit():
+    commit = os.environ.get("K7_SOURCE_COMMIT", "")
+    if not commit:
+        try:
+            commit = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], timeout=10,
+                                             stderr=subprocess.DEVNULL).decode().strip()
+        except (OSError, subprocess.SubprocessError):
+            commit = ""
+    return commit
+
+
 def check(owner, bridge, work):
     trace = {"fields": FIELDS, "steps": {}}
     steps = trace["steps"]
+    # R324 acceptance record: every console call in real order, plus what the synthetic receivers saw.
+    seq = [0]
+    http = {}
+    worker = {"complete": False, "recorded_by": "test-receivers", "deliveries": []}
+
+    def rec(label, path, method, result, request=None):
+        seq[0] += 1
+        http[label] = {"path": path, "method": method, "seq": seq[0], "status": result["status"],
+                       "request": request, "response": result["body"]}
+        return result
     secret = (work / "bridge/most.token").read_text().strip()
     internal = {"X-Nexus-Most-Token": secret}
     ticket = subprocess.check_output(
@@ -97,13 +126,14 @@ def check(owner, bridge, work):
         assert [p["id"] for p in state["projects"]] == [PROJECT]
         assert api(bridge, "/api/tasks", headers=bot_headers[name], status=403)["body"]["code"] == "nepovolena_operacia"
 
-    def state():
-        return api(owner, "/state", headers=auth)
+    def state(label=None):
+        result = api(owner, "/state", headers=auth)
+        return rec(label, "/state", "GET", result) if label else result
 
     def roster(snapshot):
         return next(row for row in snapshot["body"]["item"] if row.get("bot_gateway"))["recipients"]
 
-    steps["state_before"] = state()
+    steps["state_before"] = state("before")
     items = steps["state_before"]["body"]["item"]
     thread = next(row["id"] for row in items if row.get("bot_gateway"))
     rows = {r["display_name"]:r for r in roster(steps["state_before"])}
@@ -118,11 +148,21 @@ def check(owner, bridge, work):
     def inbox(name, **kwargs):
         return api(bridge, f"/api/agents/{name}/inbox", headers=bot_headers[name], **kwargs)["body"]
 
-    def targets(mid, dest=thread, status=200):
-        return api(owner, "/manager-message", dict(action="team_targets", thread=dest, message=mid), auth, status)
+    def targets(mid, dest=thread, status=200, label=None):
+        request = dict(action="team_targets", thread=dest, message=mid)
+        result = api(owner, "/manager-message", request, auth, status)
+        return rec(label, "/manager-message", "POST", result, request) if label else result
+
+    def delivered(name, message_id, incoming_text, reply_text):
+        # What the synthetic receiver itself got and answered, independent of the console's receipts.
+        who = {"iris": iris, "eunomia": eunomia}[name]
+        worker["deliveries"].append({"thread": thread, "message": message_id, "agent": who["agent_id"],
+                                     "connection": who["connection_id"], "input_sha256": sha(incoming_text),
+                                     "reply_sha256": sha(reply_text)})
 
     steps["send_both"] = {"request":send("Synthetic K7 question", [iris,eunomia])}
     steps["send_both"]["response"] = first = api(owner, "/change", steps["send_both"]["request"], auth)
+    rec("both", "/change", "POST", first, steps["send_both"]["request"])
     mid = first["body"]["message_id"]
     parent = None
     for name in bot_headers:
@@ -144,8 +184,10 @@ def check(owner, bridge, work):
         api(bridge, f"/api/messages/{parent}/ack", {"agentId":name}, hdr)
         assert inbox(name)["messages"] == []
         assert api(bridge, f"/api/messages?thread={PROJECT}&project=other", headers=hdr, status=404)["body"]["code"] == "nenajdene"
+        assert msg["text"] == steps["send_both"]["request"]["body"]
+        delivered(name, mid, msg["text"], answer["text"])
 
-    steps["first_receipts"] = targets(mid)
+    steps["first_receipts"] = targets(mid, label="both_receipts")
     receipts = steps["first_receipts"]["body"]["delivery_receipts"]["grokbot"]
     assert {r["agent_id"]: (r["connection_id"],r["state"],r["reply"]) for r in receipts} == {
         iris["agent_id"]:(iris["connection_id"],"answered","Synthetic reply from iris"),
@@ -159,7 +201,12 @@ def check(owner, bridge, work):
                     "odvolaj","--uroven",LEVEL,"iris","--pripojenie",iris["connection_id"]],
                    stdout=subprocess.DEVNULL, check=True, timeout=12)
     assert inbox("iris", status=403)["code"] == "pripojenie_odvolane"
-    steps["state_after_disconnect"] = state()
+    # The cut receiver is refused and the remaining one still reads: recorded by the receivers.
+    assert inbox("eunomia")["messages"] == []
+    seq[0] += 1
+    worker["disconnect"] = {"seq": seq[0], "agent": iris["agent_id"], "connection": iris["connection_id"],
+                            "remaining_agent": eunomia["agent_id"], "remaining_connection": eunomia["connection_id"]}
+    steps["state_after_disconnect"] = state("after_disconnect")
     after = {r["display_name"]:r for r in roster(steps["state_after_disconnect"])}
     assert after["Iris"]["selectable"] is False and after["Eunomia"] == rows["Eunomia"]
     steps["send_stale"] = {"request":send("Synthetic stale draft",[iris,eunomia])}
@@ -168,20 +215,34 @@ def check(owner, bridge, work):
     assert api(owner,"/change",steps["send_both"]["request"],auth) == first
     steps["send_second"] = {"request":send("Synthetic second question",[eunomia])}
     steps["send_second"]["response"] = second = api(owner,"/change",steps["send_second"]["request"],auth)
+    rec("remaining", "/change", "POST", second, steps["send_second"]["request"])
     next_message, = inbox("eunomia")["messages"]
+    assert next_message["text"] == steps["send_second"]["request"]["body"]
     bot_headers["eunomia"]["Idempotency-Key"] = str(uuid.uuid4())
-    api(bridge, "/api/messages", dict(agentId="eunomia",text="Synthetic follow-up from eunomia",
+    follow_up = "Synthetic follow-up from eunomia"
+    api(bridge, "/api/messages", dict(agentId="eunomia",text=follow_up,
         to=["ceo"],projectId=PROJECT,threadId=PROJECT,replyToMessageId=next_message["id"]),bot_headers["eunomia"])
     second_mid = second["body"]["message_id"]
-    steps["second_receipts"] = targets(second_mid)
+    delivered("eunomia", second_mid, next_message["text"], follow_up)
+    steps["second_receipts"] = targets(second_mid, label="remaining_receipt")
     assert [identity(r) for r in steps["second_receipts"]["body"]["delivery_receipts"]["grokbot"]] == [eunomia]
-    steps["state_reloaded"] = state()
+    steps["state_reloaded"] = state("after_reload")
     assert [identity(r) for r in trace_message(steps["state_reloaded"],second_mid)["recipients"]] == [eunomia]
     assert {r["agent_id"] for r in trace_message(steps["state_reloaded"],mid)["recipients"]} == {iris["agent_id"],eunomia["agent_id"]}
     replies = [r for r in steps["state_reloaded"]["body"]["message"] if r.get("origin",{}).get("reply_to_message_id") == mid]
     assert {r["origin"]["display_name"] for r in replies} == {"Iris","Eunomia"}
-    steps["first_receipts_reloaded"] = targets(mid)
+    steps["first_receipts_reloaded"] = targets(mid, label="old_receipts_after_reload")
     assert steps["first_receipts_reloaded"] == steps["first_receipts"]
+    # Boundaries once more after the whole conversation, so the record keeps the real call order.
+    rec("anonymous_state", "/state", "GET", api(owner, "/state", status=(401,403)))
+    assert "item" not in http["anonymous_state"]["response"]
+    targets(mid, foreign, 409, label="other_thread_receipts")
+    assert http["other_thread_receipts"]["response"] == {"error":"message_unavailable"}
+    worker["complete"] = True
+    trace.update(scope="synthetic-only", source_commit=source_commit(), thread=thread, http=http,
+                 worker_evidence=worker,
+                 actors=[dict(agent=iris["agent_id"], connection=iris["connection_id"], provider="grokbot"),
+                         dict(agent=eunomia["agent_id"], connection=eunomia["connection_id"], provider="grokbot")])
 
     page = f"/api/messages?thread={PROJECT}&project={PROJECT}&limit=1"
     result = api(bridge,page,headers=bot_headers["eunomia"])["body"]
@@ -232,7 +293,7 @@ def run(db_socket):
             stack.enter_context(process(["--bridge"],"redimo-nexus-brana",env)),
             stack.enter_context(process(["--gateway"],"redimo-nexus-brana",env)),
         ]
-        for _ in range(100):
+        for _ in range(int(START_S * 10)):
             assert all(child.poll() is None for child in children)
             if all((work/path).exists() for path in ("owner/owner.sock","bridge/most.token","bridge/control.sock")):
                 try:
