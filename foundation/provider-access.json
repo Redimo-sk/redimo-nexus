@@ -407,7 +407,7 @@
     "kimi": {
       "application": "Kimi Code CLI",
       "app_status": "verified_app",
-      "note_sk": "Členstvo Kimi Code možno overiť kódom v prehliadači alebo jeho členským kľúčom. Kľúč Moonshot Open Platform používa samostatnú fakturáciu API.",
+      "note_sk": "Členstvo Kimi Code sa pripája kódom zariadenia. Moonshot Open Platform má samostatné spotrebné účtovanie.",
       "sources": [
         "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command",
         "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
@@ -424,18 +424,6 @@
           "guide_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command",
           "label_en": "Kimi Code membership",
           "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check the account s členstvom Kimi Code and confirm the displayed code. Return to Nexus. The status updates automatically."
-        },
-        {
-          "id": "kimi_membership_key",
-          "billing": "subscription",
-          "flow": "api_key",
-          "nexus_mode": "subscription",
-          "label_sk": "Kľúč Kimi Code z členskej kvóty",
-          "guide_sk": "V Kimi Code Console over aktívne členstvo a použi kľúč určený pre Kimi Code podľa návodu výrobcu.",
-          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
-          "label_en": "Kimi Code membership key",
-          "guide_en": "Check your membership in Kimi Code Console and use the key issued for Kimi Code as documented.",
-          "console_url": "https://www.kimi.com/code/console"
         },
         {
           "id": "moonshot_api",
@@ -455,14 +443,14 @@
           "flow": "vault_worker_api",
           "nexus_mode": "api",
           "label_sk": "Kľúč API Moonshot (Kimi) v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Moonshot (Kimi) vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
-          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
+          "guide_sk": "Vyber vlastný účet Moonshot Open Platform a model. Kľúč sa uloží do trezoru. Používa ho iba pracovník vybraného pripojenia. Volania podliehajú spotrebnému účtovaniu API.",
+          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/providers.html",
           "label_en": "Moonshot (Kimi) API key in the Nexus vault",
-          "guide_en": "Create an API key with Moonshot (Kimi). In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
-          "console_url": "https://www.kimi.com/code/console"
+          "guide_en": "Choose your Moonshot Open Platform account and model. The vault supplies the key to its selected worker. API calls use usage-based billing.",
+          "console_url": "https://platform.kimi.ai/console/api-keys"
         }
       ],
-      "note_en": "Connect Kimi Code membership by browser code or membership key. A Moonshot Open Platform key uses separate API billing.",
+      "note_en": "Kimi Code membership uses device sign-in. Moonshot Open Platform has separate usage-based API billing.",
       "console_url": "https://platform.kimi.ai/console/api-keys",
       "install_flag": "--with-kimi"
     },

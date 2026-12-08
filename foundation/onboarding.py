@@ -330,7 +330,7 @@ class Onboarding:
                 return mode == qwen_native.cloud_mode(method) and qwen_native.ready(method)
             return mode == 'subscription' and SUBSCRIPTION_APPS[name].ready()
         if name == 'kimi':
-            return kimi_native.ready(method)
+            return method != 'kimi_vault_api' and kimi_native.ready(method)
         if name == 'codex':
             return codex_adapter.ready(mode)
         if mode == 'subscription' and name in SUBSCRIPTION_APPS:
@@ -350,6 +350,11 @@ class Onboarding:
         mode = data.get('mode', self.default_mode(name))
         action = data['action']
         method_requested = data.get('access_method')
+        if name == 'kimi' and method_requested == 'kimi_vault_api':
+            if action == 'status' and mode == 'api':
+                # A provider-only request cannot attest either of the owner's accounts.
+                return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'select_account'}
+            raise ValueError('use_api_key_account')
         if method_requested in VAULT_API_METHODS.values():
             if (vault_api_choice(name, method_requested) and mode == 'api' and action == 'status' and
                     set(data) == {'action', 'provider', 'mode', 'access_method'}):

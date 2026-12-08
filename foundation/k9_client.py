@@ -7,12 +7,14 @@ bound to a verified account (state ready, current generation, flow vault_worker_
 import k9_protocol as wire
 
 
-def work(connection_id, generation, model, prompt, socket_path=None):
+def work(connection_id, generation, model, prompt, socket_path=None, *, expected_method=None):
     """Returns {'text': str} or {'error': code}. Codes: not_found, conflict (stale generation or connection),
     busy, vault_locked, vault_unavailable, unavailable, invalid_request and the adapter codes of
     k9_protocol.ADAPTER_ERRORS."""
     message = {'action': 'work', 'connection_id': connection_id, 'generation': generation, 'model': model or '',
                'prompt': prompt}
+    if expected_method is not None:
+        message['expected_method'] = expected_method
     try:
         answer = wire.rpc(socket_path or wire.RUN / 'console.sock', message, timeout=wire.TIMEOUT,
                           expect_uid=wire.uid_of(wire.BROKER))

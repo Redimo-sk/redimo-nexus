@@ -159,6 +159,17 @@ if [[ $mode = units ]]; then
     exit 0
 fi
 
+# The Kimi worker needs only the validated nonsecret installation UUID. Preserve
+# the original root:nexus-owners permissions and never grant the worker owner-group membership.
+if [[ -f k9-adapter-kimi_vault_api && -f /opt/redimo-nexus-kimi/kimi ]]; then
+    source_id=/opt/redimo-nexus-kimi/device_id
+    target_id=$config/k9-kimi-device-id
+    [[ ! -L $source_id && $(stat -c '%u:%G:%a:%s' "$source_id") = 0:nexus-owners:640:36 ]]
+    LC_ALL=C grep -Exq '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' "$source_id"
+    [[ ! -L $target_id && ( ! -e $target_id || -f $target_id ) ]]
+    install -o root -g nxv-kimi -m 0440 "$source_id" "$target_id"
+fi
+
 # Adapters (K9 runtime contract W2-W5) run only from this root-owned directory.
 for adapter in k9-adapter-*; do
     [[ -f $adapter ]] || continue
