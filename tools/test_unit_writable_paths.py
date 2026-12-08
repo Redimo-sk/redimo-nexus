@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Every mandatory ReadWritePaths entry of a shipped unit exists when the unit starts on a clean Ubuntu installation.
+"""Static aid: every mandatory ReadWritePaths entry of a shipped unit falls under one of the enumerated cases below.
 
 systemd sets up the mount namespace before ExecStart. A listed path that nothing creates stops the unit with
 226/NAMESPACE before Python starts (found 8. 12. 2026 on the bridge launcher: /var/lib/redimo-nexus).
@@ -15,7 +15,16 @@ Supported cases, nothing else counts (an entry outside them fails the test and n
   4. a literal directory that an active command of setup-ubuntu.sh creates: "install -d <dir>" or a
      "for directory in <dirs>; do" loop whose body runs install -d "$directory". Comments (whole lines and the
      tail after an unquoted "#") never count.
-Optional entries ("-" prefix) are skipped. No root, no systemd. Negative examples below keep the cases narrow."""
+Optional entries ("-" prefix) are skipped. No root, no systemd. Negative examples below keep the cases narrow.
+
+What a PASS shows: the unit files and the text of setup-ubuntu.sh match the enumerated cases and the mutant and the
+negative examples are caught. It does not show that a directory exists on a running system.
+Known limitation T3 (review 8426c075, 8. 12. 2026): case 4 reads the installer as text and does not execute it.
+  - a path that appears on the same line after "install -d" only in a message (for example an echo after ";") is
+    counted as created;
+  - a path created only in an optional or conditional branch is counted as created even if the branch does not run.
+Proof that a unit really starts is the first start in a clean template (workshop) and the start on the target
+system, not this test. A new installer form outside the four cases needs such a proof and a new reviewed case."""
 from pathlib import Path
 import re
 import sys
@@ -149,8 +158,9 @@ def main():
     if problems:
         print("\n".join(problems))
         sys.exit(1)
-    print(f"PASS unit writable paths: {len(units)} units, every mandatory ReadWritePaths entry exists before the unit "
-          "starts; mutant /var/lib/redimo-nexus and 3 negative examples caught")
+    print(f"PASS unit writable paths (static aid): {len(units)} units, every mandatory ReadWritePaths entry matches "
+          "one of the 4 enumerated cases; mutant /var/lib/redimo-nexus and 3 negative examples caught. "
+          "Not a proof that a directory exists on a running system (known limitation T3: text, not execution).")
 
 
 if __name__ == "__main__":
