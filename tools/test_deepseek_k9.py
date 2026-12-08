@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Run through test-deepseek-k9.sh only. Real vault, grants, SQL, broker and worker; synthetic TLS peer."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import http.server
 import json
 import os
@@ -64,11 +65,12 @@ def scenario(s, peer):
     s.sql("""CALL owner_change_setup_roster(UUID(),2,'managers','3','["codex","claude","deepseek"]');
              CALL readiness_bind_selected_managers()""")
     s.services_up()
-    if 'consent_sha256' in k.CONSENT:
-        consent = s.expect({'action': 'consent_text'}, 200)
-        # k9-pripojit-3 (architect, 8. 12. 2026): the text above "Pripojiť" is empty, the click itself is the consent.
-        assert set(consent) == {'version', 'lang', 'text', 'sha256'} and k.sha(consent['text']) == consent['sha256']
-        k.CONSENT.update(consent_version=consent['version'], consent_lang=consent['lang'], consent_sha256=consent['sha256'])
+    consent = s.expect({'action': 'consent_text'}, 200)
+    # k9-pripojit-3 (architect, 8. 12. 2026): the text above "Pripojiť" is empty, the click itself is the consent. This
+    # revision requires exactly that consent, with no condition on the fixture (R7 of 1ff6e37 and dca28a6, finding N4).
+    assert consent == {'version': 'k9-pripojit-3', 'lang': 'sk', 'text': '',
+                       'sha256': hashlib.sha256(b'').hexdigest()}, consent
+    k.CONSENT.update(consent_version=consent['version'], consent_lang=consent['lang'], consent_sha256=consent['sha256'])
     def connect(label):
         key = next(x for x, name in peer.labels.items() if name == label)
         _, saved = s.store('deepseek', key, 'QA ' + label, model=MODEL)
