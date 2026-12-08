@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md */
+.nx-bot-connect-entry { min-block-size: 44px; min-inline-size: 44px; }
+.nx-wizard-bot-entry:empty { display: none; }
+.nx-wizard-bot-entry:not(:empty) { margin-block-start: 14px; }
+.nx-bot-connect-form { max-inline-size: 34rem; margin-block-start: 14px; }
+.nx-bot-connect-form > fieldset { display: grid; gap: 8px; }
+.nx-bot-connect-form p { margin: 0; }
+.nx-bot-connect .nx-wizard-status:empty { display: block; margin: 0; }
+.nx-bot-connect-form [role="alert"]:empty { position: absolute; }
+.nx-bot-connect dd { margin-inline-start: 0; }
+.nx-bot-connect pre { margin-block: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.nx-bot-connect .nx-wizard-actions { margin-block-start: 4px; }
+.nx-bot-connect .rd-state-marker { align-self: start; font-size: .75em; }
+.nx-bot-connect-announcement { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -106,8 +106,9 @@ function go(step){
   paint();
 }
 function paint(){
-  const body=dlg.querySelector('.nx-wizard-body');
+  const body=dlg.querySelector('.nx-wizard-step');
   body.replaceChildren();
+  dlg.querySelector('.nx-wizard-bot-entry').hidden=s.step!==0;
   dlg.querySelectorAll('.nx-wizard-steps li').forEach((li,index)=>{
     if(index===s.step)li.setAttribute('aria-current','step');else li.removeAttribute('aria-current');
   });
@@ -401,10 +402,13 @@ function open(options={}){
   btn(leave,'Pokračovať v sprievodcovi',()=>{leave.hidden=true;dlg.querySelector('.nx-wizard-body h3')?.focus();});
   btn(leave,'Zahodiť',close,'discard');
   const body=add(dlg,'div');body.className='nx-wizard-body';
+  add(body,'div').className='nx-wizard-step';
+  const botEntry=add(body,'div');botEntry.className='nx-wizard-bot-entry';
   dlg.addEventListener('cancel',event=>{event.preventDefault();askClose();});
   document.body.append(dlg);
   dlg.showModal();
   paint();
+  if(typeof addBotConnectEntry==='function')void addBotConnectEntry(botEntry);
   const mine=run;
   void loadAccounts(mine).then(()=>{if(live(mine) && s.step===0)paint();});
 }

@@ -113,12 +113,13 @@ export async function renderManagerFacts(container,provider,{add,request}){
   }
 }
 
-export function renderReadiness(container,{add,button,request,calendar,openThread,openCard}) {
+export function renderReadiness(container,{add,button,request,calendar,openThread,openCard,addBotConnectEntry}) {
   container.replaceChildren();
   container.classList.add('nx-agent-readiness');
   const controls=add(container,'div');
   controls.className='nx-readiness-controls';
   const refresh=button(controls,'Obnoviť stav',load);
+  void addBotConnectEntry(controls);
   const feedback=add(controls,'p');
   feedback.setAttribute('role','status');
   const roster=add(container,'div');

@@ -57,8 +57,9 @@ async function ownerAccessError(response) {
   return Object.assign(Error(message),{status:403,code:reason});
 }
 
-async function request(path,data) {
-  const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
+async function request(path,data,{signal}={}) {
+  const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},
+    body:data?JSON.stringify(data):undefined,signal,cache:path==='/bot-connect'?'no-store':'default'});
   if(response.status===502 && response.headers.get('X-Nexus-Reconnect')==='1'
       && location.hostname==='127.0.0.1'){
     if(!document.getElementById('nx-reconnect')){
@@ -76,6 +77,10 @@ async function request(path,data) {
   if(path==='/vector-documents' && response.status===422){
     const why=(await response.json()).error;
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
+  }
+  if(path==='/bot-connect' && !response.ok && response.status!==403){
+    const code=(await response.json().catch(()=>null))?.error;
+    throw Object.assign(Error('Pripojenia botov sa nepodarilo spracovať.'),{status:response.status,code});
   }
   if(response.status===503){
     // A body of JSON null (or any non-object) still ends in the message about the database.
@@ -97,7 +102,7 @@ async function request(path,data) {
     if(denied.code==='risk_consent_required'){
       lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
     }
-    if(path==='/onboarding' || path==='/provider-requests')throw denied;
+    if(path==='/onboarding' || path==='/provider-requests' || path==='/bot-connect')throw denied;
   }
   // A 404 may carry a code (e.g. ai_messages_disabled); any other 404 stays a plain failure.
   const failed=response.status===404?await response.clone().json().catch(()=>null):null;
@@ -606,7 +611,7 @@ async function openCalendar(agent=null){
 async function showAgentReadiness(container) {
   try {
     const {renderReadiness}=await import('/agent-readiness.js');
-    if(container.isConnected) renderReadiness(container,{add,button,request,openThread:async id=>{const open=routeStillOpen();await refreshState();if(container.isConnected && open())openItem(id);},calendar:openCalendar,
+    if(container.isConnected) renderReadiness(container,{add,button,request,addBotConnectEntry,openThread:async id=>{const open=routeStillOpen();await refreshState();if(container.isConnected && open())openItem(id);},calendar:openCalendar,
       openCard:window.NexusAgentCard ? detail=>document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail})) : null});
   } catch {
     if(container.isConnected) {
@@ -615,6 +620,28 @@ async function showAgentReadiness(container) {
       button(container,'Obnoviť stav',()=>showAgentReadiness(container));
     }
   }
+}
+let botConnectProbe;
+async function addBotConnectEntry(parent) {
+  botConnectProbe ??= request('/bot-connect').then(data=>data?.version===1,()=>false)
+    .finally(()=>{botConnectProbe=undefined;});
+  if(!await botConnectProbe || !parent.isConnected)return;
+  const entry=button(parent,'Pripojiť bota',async()=>{
+    entry.disabled=true;
+    try {
+      const {openBotConnect}=await import('/bot-connect.js');
+      entry.disabled=false;
+      if(entry.isConnected)openBotConnect({opener:entry,request});
+    } catch {
+      entry.disabled=false;
+      feedback.textContent='Panel pripojenia botov sa nepodarilo otvoriť.';
+      entry.focus();
+    }
+  });
+  entry.className='nx-bot-connect-entry';
+  entry.setAttribute('aria-haspopup','dialog');
+  const feedback=add(parent,'span');
+  feedback.setAttribute('role','status');
 }
 async function openOverview(){
   const open=routeStillOpen();
