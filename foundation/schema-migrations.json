@@ -609,7 +609,7 @@
    "id": "0073",
    "file": "targeted-testing-rule.sql",
    "kind": "expand",
-   "sha256": "d22d3412c857658bee93839825b9bedf48c9c4831a9e1d239738c884b5099d33",
+   "sha256": "ecf3f1fbe03ebfdd69c29d61c3ed30178a0d1ed66ad2591eee0254bb61bc5545",
    "rerunnable": true,
    "rollback": "Keep the topic row. A later topic revision replaces the guidance; earlier releases show the extra rule and need nothing else."
   }
