@@ -310,7 +310,6 @@ organization-register.sql
 organization-views-collation.sql
 owner-chat.sql
 owner-checklists.sql
-owner-coordination-flag.sql
 owner-limits-scope.sql
 owner-overview.js
 owner-setup.sql
