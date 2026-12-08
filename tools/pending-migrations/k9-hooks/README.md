@@ -34,7 +34,7 @@ Still outside K9 (also in `foundation/k9-api-key-vault.md`, "Remaining work"):
 * the catalogue methods `<provider>_vault_api` (flow `vault_worker_api`) come with 0063 (3f0747f0) and ec750f00;
   until they are in `provider-access.json`, the route answers `unsupported_method` and no worker is installed;
 * `SHA256SUMS` and `tools/public-foundation-files.txt` must list the new K9 files (Integrator);
-* product installations: the vault owner step runs `k9-admin.py provision --store-credential
+* product installations: the vault owner step runs `k9-admin.py provision --first --store-credential
   /etc/redimo-nexus/credentials/k9-broker-token.cred` with the administrator token on stdin (owner of
   `vault-admin.py`); the ecosystem installation (VM 119) gets the credential from the .230 vault (Infra, Nasadzovanie).
 

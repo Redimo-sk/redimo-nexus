@@ -29,7 +29,10 @@ MAX_PROMPT = 600000
 
 
 def parse_output(raw, returncode, key, action):
-    """Strict W3/W5 reading of the adapter's stdout. Returns {'text': str} or {'error': code}."""
+    """Strict W3/W5 reading of the adapter's stdout. Returns {'text': str} or {'error': code}.
+
+    The key is looked for in the raw bytes and again in the decoded text that would be returned, so no JSON
+    spelling of it (\\u escapes of some or all characters, an escaped solidus) reaches the broker or the owner."""
     invalid = {'error': 'provider_invalid_output'}
     if key and key.encode('utf-8') in raw:
         return invalid
@@ -52,9 +55,13 @@ def parse_output(raw, returncode, key, action):
     if not isinstance(value, dict) or len(value) != 1:
         return invalid
     if returncode == 0:
-        return {'text': value['text']} if isinstance(value.get('text'), str) else invalid
+        answer = value.get('text')
+        if not isinstance(answer, str) or (key and key in answer):
+            return invalid
+        return {'text': answer}
     code = value.get('error')
-    return {'error': code} if code in wire.ADAPTER_ERRORS else invalid
+    # Only a string is looked up: a list or object would raise TypeError in the set (Codex R7 07c0c52, F1).
+    return {'error': code} if isinstance(code, str) and code in wire.ADAPTER_ERRORS else invalid
 
 
 class Worker:
@@ -110,6 +117,7 @@ class Worker:
         ref = lease.get('ref')
         fields = ref.split(':') if isinstance(ref, str) else []
         key = None
+        consumed = False
         try:
             wire.require(len(fields) == 6 and fields[2] == self.principal and fields[3] == self.provider
                          and fields[4] in self.methods and fields[5] == account, 'unavailable')
@@ -117,11 +125,16 @@ class Worker:
         except (local_vault.VaultError, OSError, ValueError, KeyError, TypeError):
             key = None
         finally:
+            # The broker answers released only after the lease file is gone (Codex R7 24e4ac10, finding 2). Without
+            # that answer the key is not used: the owner sees vault_unavailable and the broker retries the removal.
             try:
-                wire.rpc(readers, {'action': 'consume', 'ticket': ticket}, timeout=10, expect_uid=self.broker_uid)
+                answer = wire.rpc(readers, {'action': 'consume', 'ticket': ticket}, timeout=10,
+                                  expect_uid=self.broker_uid)
+                consumed = answer.get('released') is True
             except wire.Refused:
-                pass
-        if not isinstance(key, str) or not key:
+                consumed = False
+        if not consumed or not isinstance(key, str) or not key:
+            key = None
             return {'error': 'vault_unavailable'}
         try:
             return self.run(account, fields[4], action, model, prompt, connection, key)

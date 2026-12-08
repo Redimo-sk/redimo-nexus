@@ -129,7 +129,7 @@ class Restore(qa.Scenario):
     @staticmethod
     def reconciles():
         log = QA.logs / 'broker.log'
-        return log.read_bytes().count(b'k9-broker: reconcile ') if log.exists() else 0
+        return log.read_bytes().count(b'k9-broker: reconcile held=') if log.exists() else 0
 
     def machine_start(self, before_unseal=None):
         """Boot order of VM 119: MariaDB, OpenBao (sealed), the units with a fresh credential (the broker starts with
@@ -612,11 +612,71 @@ class Restore(qa.Scenario):
                vzorky_argv=self.sampler.rounds, odpovede=len(QA.answers), vypis_db_b=len(dump.stdout), subory=files,
                mb=size // 1048576, nalezy=len(hits))
 
+    def phase_i(self):
+        """Codex, posudok 24.6 v2: the whole order of the procedure on a joint restore of the older copy T0. Both stores
+        back from the same copy; MariaDB, OpenBao sealed, k9-admin.py after-restore before the unseal (an account
+        caught in a verification is held too: all four states); unseal; the vault identity against the scenario's
+        record outside the restored pair; provision --expect-cluster-id (every earlier broker token ended, also the
+        one the copy brought back); the broker restarted on the new credential and its reconcile with no account
+        skipped; the owner's decision per account recorded (UUID, generation, decision, no value) before anything
+        reaches a provider; then only the decided accounts are opened or removed."""
+        P, Q, R, S = (self.acc[k][1] for k in 'PQRS')
+        caught = []
+
+        def held_in_verification():
+            self.sql("UPDATE k9_account SET state='verifying' WHERE account_id='%s'" % S)
+            caught.append(self.db_row(S)['db_stav'])
+            return self.after_restore()
+        self.restart_from(db=self.copy0, vault=self.copy0, before_unseal=held_in_verification)
+        step, seen = self.step, len(self.provider.seen())
+        held = self.describe('PQRS')
+        record('24.6', 'after-restore pred odpečatením zadržal všetky účty vrátane účtu uprostred overenia '
+                       '(verifying): failed/vault_unavailable', caught == ['verifying']
+               and step == {'held': 4, 'accounts': 4, 'vault': 'sealed'}
+               and all(row.get('konzola_stav') == 'failed' and row.get('konzola_dovod') == 'vault_unavailable'
+                       for row in held.values()), krok=step, S_pred_krokom=caught)
+        restored = self.doc['accessor']
+        same = self.vault.call('GET', 'sys/seal-status')['cluster_id'] == self.cluster
+        # The broker of the restored copy stops first, so the reconcile counted below is the new broker's own.
+        self.services.pop('broker').stop()
+        mark = self.reconciles()
+        self.provision()
+        evidence = self.admin_stderr.decode('ascii', 'replace').strip()
+        self.broker(self.credential)
+        wait_for(lambda: self.reconciles() > mark, 'broker reconcile on the new credential', 60)
+        line = (QA.logs / 'broker.log').read_bytes().rsplit(b'k9-broker: reconcile held=', 1)[1].split(b'\n')[0]
+        try:
+            self.vault.call('POST', 'auth/token/lookup-accessor', {'accessor': restored}, self.root)
+            ended = False
+        except self.vault.VaultError:
+            ended = True
+        record('24.6', 'po odpečatení: identita trezora = údaj mimo obnovenej dvojice; nové poverenie ukončilo skorší '
+                       'token brokera, ktorý vrátila kópia, a ostal len nový; zosúladenie bez vynechaného účtu; '
+                       'poskytovateľ nevolaný', same and ended and line.endswith(b'skipped=0')
+               and 'broker_tokens=1' in evidence and len(self.provider.seen()) == seen,
+               dokaz=evidence, zosuladenie='held=' + line.decode('ascii', 'replace'))
+        decisions = {'S': 'overiť', 'R': 'odobrať', 'P': 'bez rozhodnutia', 'Q': 'bez rozhodnutia'}
+        record('24.6', 'rozhodnutie vlastníka zapísané pri každom zadržanom účte pred akýmkoľvek volaním '
+                       'poskytovateľa (UUID, generácia, rozhodnutie; bez hodnoty)', len(self.provider.seen()) == seen,
+               rozhodnutia={k: {'ucet': self.acc[k][1], 'generacia': self.t0[k]['db_generacia'], 'rozhodnutie': v}
+                            for k, v in decisions.items()})
+        verified_s = self.verify_result(S, 1)
+        s_key = self.last_key() == sha(QA.canaries['s1'])
+        status, answer = self.remove_account('R', 1)
+        rest = self.describe('PQ')
+        record('24.6', 'až po rozhodnutí: S overený (poskytovateľ dostal kľúč S), R odobratý; P a Q bez rozhodnutia '
+                       'ostali zadržané a ich kľúče poskytovateľ nedostal',
+               verified_s == {'http': 200, 'stav': 'ready'} and s_key and status == 200
+               and answer.get('state') == 'removed' and not self.used(seen, 'p1') and not self.used(seen, 'q1')
+               and all(row.get('konzola_stav') == 'failed' and row.get('konzola_dovod') == 'vault_unavailable'
+                       for row in rest.values()), overenie_S=verified_s)
+        self.no_leases()
+
     def run(self):
         self.setup_db()
         self.services_up()
         for phase in (self.phase_a, self.phase_b, self.phase_c, self.phase_d, self.phase_d2, self.phase_e,
-                      self.phase_f, self.phase_g):
+                      self.phase_f, self.phase_g, self.phase_i):
             try:
                 phase()
             except Exception as exc:

@@ -22,6 +22,21 @@ src=$work/release
 export K9_TEST_CALLS=$work/calls K9_TEST_VERIFY_RC=$work/verify-rc
 mkdir -p "$stub" "$src"
 find "$foundation" -maxdepth 1 -type f -exec cp -p -t "$src" -- {} +
+# The release copy has the vault methods of Groq and Claude, as window C brings them with eleven others, so the
+# accounts nxv-<provider> and the worker instances are made and checked even on a base without vault methods.
+python3 -I - "$src/provider-access.json" <<'PY'
+import json
+import sys
+path = sys.argv[1]
+doc = json.load(open(path, encoding='utf-8'))
+for provider, method in (('groq', 'groq_vault_api'), ('claude', 'anthropic_vault_api')):
+    methods = doc['providers'][provider]['methods']
+    if not any(entry.get('id') == method for entry in methods):
+        methods.append({'id': method, 'billing': 'api', 'flow': 'vault_worker_api', 'nexus_mode': 'api',
+                        'label_sk': 'Kľúč API v trezore Nexusu', 'guide_sk': 'Vlož kľúč API a over spojenie.'})
+with open(path, 'w', encoding='utf-8') as handle:
+    json.dump(doc, handle, ensure_ascii=False, indent=1)
+PY
 sums() { (cd "$src" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort \
           | xargs -d '\n' sha256sum -- > SHA256SUMS); }
 sums
@@ -29,7 +44,31 @@ sums
 { echo '#!/bin/sh'; echo 'echo "systemd-analyze $*" >> "$K9_TEST_CALLS"'
   echo 'exit "$(cat "$K9_TEST_VERIFY_RC" 2>/dev/null || echo 0)"'; } > "$stub/systemd-analyze"
 { echo '#!/bin/sh'; echo 'echo "mariadb $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/mariadb"
-for c in systemctl systemd-analyze mariadb; do
+# busctl answers as the manager after a reload: the broker credential of the installed drop-in, or none when
+# $K9_TEST_BUSCTL is not empty (a manager that does not hold the new drop-in).
+export K9_TEST_BUSCTL=$work/busctl-wrong
+cat > "$stub/busctl" <<'STUB'
+#!/bin/sh
+echo "busctl $*" >> "$K9_TEST_CALLS"
+unit=/org/freedesktop/systemd1/unit/redimo_2dnexus_2dk9_2eservice
+conf=/etc/systemd/system/redimo-nexus-k9.service.d/credential.conf
+case "$*" in
+    "call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager LoadUnit s redimo-nexus-k9.service")
+        echo "o \"$unit\"" ;;
+    "get-property org.freedesktop.systemd1 $unit org.freedesktop.systemd1.Service LoadCredential LoadCredentialEncrypted")
+        if [ -s "$K9_TEST_BUSCTL" ]; then
+            printf 'a(ss) 0\na(ss) 0\n'
+        elif grep -qx 'LoadCredential=k9-broker-token:/run/redimo-nexus-k9-cred/k9-broker-token' "$conf" 2>/dev/null; then
+            printf 'a(ss) 1 "k9-broker-token" "/run/redimo-nexus-k9-cred/k9-broker-token"\na(ss) 0\n'
+        elif grep -qx 'LoadCredentialEncrypted=k9-broker-token:/etc/redimo-nexus/credentials/k9-broker-token.cred' "$conf" 2>/dev/null; then
+            printf 'a(ss) 0\na(ss) 1 "k9-broker-token" "/etc/redimo-nexus/credentials/k9-broker-token.cred"\n'
+        else
+            printf 'a(ss) 0\na(ss) 0\n'
+        fi ;;
+    *) exit 1 ;;
+esac
+STUB
+for c in systemctl systemd-analyze mariadb busctl; do
     chmod 0755 "$stub/$c"
     [[ $(PATH=$stub:$PATH command -v "$c") = "$stub/$c" ]] || { echo "K9 install mode: the $c stub is not used." >&2; exit 2; }
 done
@@ -76,10 +115,34 @@ grep -qxF "systemd-analyze verify --man=no -- ${plain[*]/#/$units/} redimo-nexus
     || fail 'systemd-analyze verify did not check the installed units and a worker instance'
 [[ $(grep -n -m1 '^systemd-analyze verify' "$K9_TEST_CALLS" | cut -d: -f1) -lt $(grep -n -m1 '^systemctl daemon-reload' "$K9_TEST_CALLS" | cut -d: -f1) ]] \
     || fail 'daemon-reload ran before systemd-analyze verify'
+# The credential is read back from systemd after the reload and before anything is enabled or started.
+line() { grep -n -m1 "$1" "$K9_TEST_CALLS" | cut -d: -f1; }
+[[ -n $(line '^busctl get-property ') && $(line '^systemctl daemon-reload') -lt $(line '^busctl get-property ') \
+   && $(line '^busctl get-property ') -lt $(line '^systemctl enable') ]] \
+    || fail 'the credential was not read from systemd between the reload and the enable'
+grep -qx 'systemctl stop redimo-nexus-k9.service' "$K9_TEST_CALLS" \
+    || fail 'a running broker kept the previous credential after the drop-in changed'
+: > "$K9_TEST_CALLS"
 run;              expect ecosystem 'a setup run after --ecosystem'
+! grep -q '^systemctl stop' "$K9_TEST_CALLS" || fail 'an unchanged drop-in stopped the broker'
 run;              expect ecosystem 'a second setup run'
 run --product;    expect product 'an explicit --product'
 run;              expect product 'a setup run after --product'
+# With its credential present the broker is restarted after a reset-failed (a 243 stop leaves it failed).
+install -d -m 0700 /run/redimo-nexus-k9-cred
+: > /run/redimo-nexus-k9-cred/k9-broker-token
+: > "$K9_TEST_CALLS"
+run --ecosystem;  expect ecosystem 'an --ecosystem with the credential present'
+[[ -n $(line '^systemctl reset-failed redimo-nexus-k9.service') \
+   && $(line '^systemctl reset-failed redimo-nexus-k9.service') -lt $(line '^systemctl restart redimo-nexus-k9.service') ]] \
+    || fail 'the broker was not reset and restarted with its credential present'
+rm -rf -- /run/redimo-nexus-k9-cred
+# A manager that does not hold the credential of the mode after the reload fails the run.
+echo wrong > "$K9_TEST_BUSCTL"
+refused 1 --product
+: > "$K9_TEST_BUSCTL"
+run --product;    expect product 'the run after a manager without the credential'
+run;              expect product 'a setup run after the failed read'
 refused 2 --bogus
 expect product 'an unknown flag'
 run --ecosystem;  expect ecosystem 'back to ecosystem'
@@ -91,6 +154,120 @@ rm -f -- "$marker"
 mv -f -T -- "$marker.real" "$marker"
 expect ecosystem 'a linked mode file'
 installed 'the mode runs'
+
+# A damaged or incomplete mode file stops every run except --remove before any change (Codex R7 24e4ac10, finding 3):
+# no unit, drop-in, mode file or account file changes and nothing reaches systemctl, systemd-analyze or mariadb.
+state() {
+    { find "$units" /etc/redimo-nexus -path '*redimo-nexus*' \( -type f -o -type l \) -print0 | LC_ALL=C sort -z \
+          | xargs -0 -r sha256sum --; sha256sum -- /etc/passwd /etc/group /etc/shadow /etc/gshadow || true; } | sha256sum
+}
+cp -p -- "$marker" "$work/marker.keep"
+# Each entry is a printf format: the bytes of one damaged mode file (empty, cut, extra line, case, blanks, no
+# newline, two newlines, a leading newline, CRLF, a NUL byte).
+for damaged in '' 'ecosys\n' 'product\nextra\n' 'ECOSYSTEM\n' 'ecosystem \n' 'ecosystem' 'ecosystem\n\n' \
+               '\necosystem\n' 'ecosystem\r\n' 'product\0\n'; do
+    # shellcheck disable=SC2059
+    printf "$damaged" > "$marker"
+    before=$(state)
+    : > "$K9_TEST_CALLS"
+    for flags in '' --ecosystem --product --units; do refused 1 $flags; done
+    [[ $(state) = "$before" ]] || fail "a damaged mode file '$damaged' changed the installation"
+    [[ ! -s $K9_TEST_CALLS ]] || fail "a damaged mode file '$damaged' reached a service tool"
+done
+rm -f -- "$marker"
+mkdir -- "$marker"
+refused 1
+rmdir -- "$marker"
+# A drop-in without a mode file is no new installation: no default, no change.
+before=$(state)
+refused 1
+[[ $(state) = "$before" ]] || fail 'a drop-in without a mode file changed the installation'
+cp -p -- "$work/marker.keep" "$marker"
+run;              expect ecosystem 'the repaired mode file'
+installed 'the damaged mode file runs'
+
+# A drop-in without a mode file, every call (Codex R7 07c0c52, F3): no flag, --units and the other mode stop before
+# any change and reach no service tool; a changed drop-in stops even the explicit run of its mode; only the explicit
+# run of the mode whose release drop-in is installed byte for byte records the mode again.
+for have in ecosystem product; do
+    other=product; [[ $have = product ]] && other=ecosystem
+    run --$have;      expect $have "--$have before the mode file goes"
+    rm -f -- "$marker"
+    before=$(state)
+    : > "$K9_TEST_CALLS"
+    for flags in '' --units --$other; do
+        refused 1 $flags
+        [[ $(state) = "$before" ]] || fail "a $have drop-in without a mode file changed the installation: '$flags'"
+    done
+    cp -p -- "$dropin" "$work/dropin.keep"
+    echo '# changed' >> "$dropin"
+    before=$(state)
+    refused 1 --$have
+    [[ $(state) = "$before" ]] || fail "a changed $have drop-in without a mode file changed the installation"
+    [[ ! -s $K9_TEST_CALLS ]] || fail "a $have drop-in without a mode file reached a service tool"
+    cp -p -- "$work/dropin.keep" "$dropin"
+    run --$have;      expect $have "the explicit --$have over its drop-in without a mode file"
+    run;              expect $have "a setup run after the mode file was recorded again ($have)"
+done
+run --ecosystem;  expect ecosystem 'back to ecosystem after the drop-in checks'
+
+# A refused verification leaves the mode file as it was (Codex R7 07c0c52, F4): byte for byte, or still absent; the
+# drop-in is back and the next run without a flag picks the same mode.
+cp -p -- "$marker" "$work/marker.before"
+cp -p -- "$dropin" "$work/dropin.before"
+echo 1 > "$K9_TEST_VERIFY_RC"
+refused 1 --product
+echo 0 > "$K9_TEST_VERIFY_RC"
+cmp -s "$work/marker.before" "$marker" || fail 'a refused verification changed the mode file'
+cmp -s "$work/dropin.before" "$dropin" || fail 'a refused verification left the new drop-in'
+run;              expect ecosystem 'a setup run after a refused verification'
+rm -f -- "$marker" "$dropin"
+echo 1 > "$K9_TEST_VERIFY_RC"
+refused 1 --ecosystem
+echo 0 > "$K9_TEST_VERIFY_RC"
+[[ ! -e $marker && ! -e $dropin ]] || fail 'a refused first verification left a mode file or a drop-in'
+run --ecosystem;  expect ecosystem 'the explicit --ecosystem after a refused first verification'
+installed 'the refused verifications'
+
+# Accounts: home /nonexistent, shell /usr/sbin/nologin, the own group and no other; nexus-k9-workers comes only from
+# SupplementaryGroups= of the units. A static membership an earlier release added goes, a repeated run changes no
+# account file, and an account with a login shell or another group stops the run before any change.
+mapfile -t names < <(getent passwd | cut -d: -f1 | grep -E '^(nexus-k9|nxv-[a-z0-9_-]+)$' | LC_ALL=C sort)
+((${#names[@]} >= 2)) && [[ ${names[0]} = nexus-k9 ]] || fail 'the K9 accounts are missing'
+accounts() {
+    local name home shell
+    for name in "${names[@]}"; do
+        IFS=: read -r _ _ _ _ _ home shell <<< "$(getent passwd "$name")"
+        [[ $home = /nonexistent && $shell = /usr/sbin/nologin ]] || fail "$1: $name has the home $home and the shell $shell"
+        [[ $(id -Gn -- "$name") = "$name" ]] || fail "$1: $name is in the groups $(id -Gn -- "$name")"
+    done
+    [[ ! -e /nonexistent ]] || fail "$1: /nonexistent exists"
+    grep -q 'SupplementaryGroups=nexus-k9-workers' "$units/redimo-nexus-k9.service" \
+        && grep -q 'SupplementaryGroups=nexus-k9-workers' "$units/redimo-nexus-k9-worker@.service" \
+        || fail "$1: the units do not add nexus-k9-workers"
+}
+accounts 'the installed accounts'
+for name in "${names[@]}"; do usermod -aG nexus-k9-workers "$name"; done
+run;              expect ecosystem 'a run over static memberships'
+accounts 'a run over static memberships'
+files=$(sha256sum -- /etc/passwd /etc/group /etc/shadow /etc/gshadow || true)
+run;              expect ecosystem 'a repeated run'
+[[ $(sha256sum -- /etc/passwd /etc/group /etc/shadow /etc/gshadow || true) = "$files" ]] \
+    || fail 'a repeated run changed an account file'
+usermod -s /bin/bash "${names[1]}"
+before=$(state)
+refused 1
+[[ $(state) = "$before" ]] || fail 'an account with a login shell changed the installation'
+usermod -s /usr/sbin/nologin "${names[1]}"
+groupadd --system k9-test-extra
+usermod -aG k9-test-extra "${names[0]}"
+before=$(state)
+refused 1
+[[ $(state) = "$before" ]] || fail 'an account in another group changed the installation'
+gpasswd -d "${names[0]}" k9-test-extra > /dev/null
+groupdel k9-test-extra
+run;              expect ecosystem 'the repaired accounts'
+accounts 'the repaired accounts'
 
 # Nothing unverified is installed, nothing is written through a link or beside the fixed names.
 cp -p -- "$src/redimo-nexus-k9-worker.service" "$work/worker.keep"
@@ -175,4 +352,4 @@ grep -q '^systemctl enable --now redimo-nexus-k9-lease-files.socket' "$K9_TEST_C
 : > "$K9_TEST_CALLS"
 run --units;      expect ecosystem '--units on a complete installation'
 ! grep -qE '^(mariadb|systemctl (enable|start|restart))' "$K9_TEST_CALLS" || fail '--units on a complete installation enabled, started or called mariadb'
-echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode; --units (the upgrade step before nexus_upgrade.py apply) installs and verifies the units, reloads after the verification, writes no mode file, drop-in or adapter, calls no mariadb and enables nothing, brings the previous units back when the verification refuses, keeps the mode and the drop-in of a complete installation, and a later run completes the installation'
+echo 'PASS K9 install mode: without a flag install-k9.sh keeps ecosystem or product; --ecosystem and --product switch it; an unknown flag or a linked mode file changes nothing; a damaged or incomplete mode file (10 forms, a directory) or a drop-in without a mode file stops every run except --remove before any change and reaches no service tool; after the reload the broker credential is read back from systemd over D-Bus before anything is enabled, and a manager without the credential of the mode fails the run; a running broker stops when its drop-in changed and its credential is not there, and with the credential it is reset and restarted; the accounts have the home /nonexistent, the shell nologin and only their own group, a static nexus-k9-workers membership goes, a repeated run changes no account file, and an account with a login shell or another group stops the run before any change; the worker template is released without @ and installed as redimo-nexus-k9-worker@.service and .socket only when every unit matches SHA256SUMS, no target is a link and no release name is installed; a unit systemd-analyze verify refuses brings the previous units back without a reload; --remove takes every K9 unit away and keeps the accounts and the mode; --units (the upgrade step before nexus_upgrade.py apply) installs and verifies the units, reloads after the verification, writes no mode file, drop-in or adapter, calls no mariadb and enables nothing, brings the previous units back when the verification refuses, keeps the mode and the drop-in of a complete installation, and a later run completes the installation; a drop-in without a mode file stops a run without a flag, --units and the other mode, and only the explicit run of the mode whose release drop-in is installed byte for byte records the mode; a refused verification leaves the mode file byte for byte as it was (or absent) and the next run picks the same mode'

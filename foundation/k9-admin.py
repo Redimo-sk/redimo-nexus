@@ -3,10 +3,16 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """K9 administration. Root only, one operation, JSON on stdin, one JSON line on stdout (style of vault-admin.py).
 
-  provision [--period 168h] [--store-credential PATH]
-      stdin {"token": <OpenBao administrator token>}; part of the initial vault setup. Idempotently writes the
-      K9 policies and one reader role per catalogue method (flow vault_worker_api), creates a new periodic orphan
-      broker token and revokes every earlier broker token. Prints the credential k9-broker-token
+  provision (--first | --expect-cluster-id ID) [--period 168h] [--store-credential PATH]
+      stdin {"token": <OpenBao administrator token>}. First checks the vault: unsealed and, with --expect-cluster-id,
+      exactly that cluster_id, kept outside the vault and MariaDB being restored (the credential in the .230 vault,
+      the owner's record); --first only while no broker token exists (the first provision of an installation).
+      Then idempotently writes the K9 policies and one reader role per catalogue method (flow vault_worker_api),
+      creates a new periodic orphan broker token, revokes every earlier broker token (every token is looked up, a
+      failed lookup stops) and checks that the new one is the only broker token left; stderr gets the evidence line
+      "k9-admin: provision cluster_id=ID revoked=N broker_tokens=1". A provision that stops exits 1 with
+      "K9 provision stopped: <reason>; no credential was issued." (Codex, posudok 24.6 v2). Prints the credential
+      k9-broker-token
       {"token","accessor","cluster_id"} for the ecosystem installation (an Infra step stores it in the .230 vault
       and delivers it into /run after a restart). With --store-credential PATH (product) it encrypts it with
       systemd-creds (TPM2 if present, else the host key) and prints {"stored":true,"accessor":...} instead.
@@ -57,8 +63,11 @@ def grant_socket():
     return {'granted': granted}
 
 
-def provision(admin, period, store):
-    doc = k9_vault.provision(admin, wire.methods(), period)
+def provision(admin, period, store, expect_cluster):
+    report = {}
+    doc = k9_vault.provision(admin, wire.methods(), period, expect_cluster, report)
+    print('k9-admin: provision cluster_id=%(cluster_id)s revoked=%(revoked)d broker_tokens=%(broker_tokens)d'
+          % report, file=sys.stderr, flush=True)
     if store is None:
         return doc
     target = Path(store)
@@ -109,11 +118,16 @@ def main(argv):
     parser.add_argument('--period', default=k9_vault.PERIOD)
     parser.add_argument('--store-credential')
     parser.add_argument('--mariadb-socket', default='/run/mysqld/mysqld.sock')
+    parser.add_argument('--first', action='store_true')
+    parser.add_argument('--expect-cluster-id')
     args = parser.parse_args(argv)
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if os.geteuid() != 0 or not PERIOD.fullmatch(args.period):
         sys.exit('K9 administration requires root and a valid period.')
+    if args.operation == 'provision' and (args.first == (args.expect_cluster_id is not None) or not (
+            args.first or wire.UUID.fullmatch(args.expect_cluster_id))):
+        sys.exit('K9 provision needs either --first or --expect-cluster-id with the cluster_id kept outside the vault.')
     try:
         if args.operation == 'grant-socket':
             result = grant_socket()
@@ -126,8 +140,10 @@ def main(argv):
             admin = json.loads(raw)['token']
             if not isinstance(admin, str) or not admin:
                 raise ValueError('administrator token required')
-            result = provision(admin, args.period, args.store_credential)
+            result = provision(admin, args.period, args.store_credential, args.expect_cluster_id)
         print(json.dumps(result, separators=(',', ':')))
+    except k9_vault.ProvisionStopped as exc:
+        sys.exit('K9 provision stopped: %s; no credential was issued.' % exc)
     except Exception:
         sys.exit('K9 operation failed. Check root authorization, seal state and the administrator token.')
     return 0

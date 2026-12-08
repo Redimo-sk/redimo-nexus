@@ -18,7 +18,10 @@ ExecStartPre=+/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9-admin.py grant
 ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9_broker.py --mariadb-socket /run/mysqld/mysqld.sock
 Restart=on-failure
 RestartSec=5
-RestartPreventExitStatus=78
+# 78: the broker refuses its configuration (an invalid credential, missing sockets). 243: systemd could not load
+# the credential (its source is missing); systemd ends the start with 243/CREDENTIALS before the broker runs, so
+# without it the unit would be restarted every 5 seconds without end (doplnok 24.6, test on systemd 255).
+RestartPreventExitStatus=78 243
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

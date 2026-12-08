@@ -34,6 +34,8 @@ def manage(_, data, table=None):
     path, worker = lease_path(data.get('ref'), table)
     if data.get('action') == 'delete':
         path.unlink(missing_ok=True)
+        # deleted is an answer about the directory, not about the call: the broker releases a lease only on it.
+        wire.require(not os.path.lexists(path), 'unavailable')
         return {'deleted': True}
     token = data.get('token')
     wire.require(data.get('action') == 'put' and isinstance(token, str) and TOKEN.fullmatch(token), 'unavailable')
