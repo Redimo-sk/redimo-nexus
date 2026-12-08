@@ -455,8 +455,9 @@ function teamMessageActions(parent,scope,recipients,latest){
         showLeaseNotice(box,target,false);return;
       }
       const manual=target.transport==='manual_work_session';
-      if((target.provider==='claude' || manual) && target.state==='answered'){
-        if(!Number.isSafeInteger(target.task_id) || target.task_id<=0 || typeof target.connection_id!=='string' ||
+      const registeredGrok=target.provider==='grok' && target.transport==='registered_grok';
+      if((target.provider==='claude' || manual || registeredGrok) && target.state==='answered'){
+        if((!registeredGrok && (!Number.isSafeInteger(target.task_id) || target.task_id<=0)) || typeof target.connection_id!=='string' ||
           !target.connection_id.trim() || typeof target.reply!=='string' || !target.reply.trim()){
           add(box,'p','Náhľad sa nepodarilo overiť.');return;
         }
@@ -480,7 +481,7 @@ function teamMessageActions(parent,scope,recipients,latest){
       }
       const labels={sent:'Doručenie potvrdené',uncertain:'Doručenie je neisté. Správu neposielaj znova.',
         approved_for_pickup:'Lokálne prevzatie podkladu povolené',picked_up:'Podklad prevzatý v Nexuse',
-        ...(manual?{bridge_queued:'Schválené, čaká na prevzatie',bridge_received:'Prevzaté'}:{})};
+        ...(manual || registeredGrok?{bridge_queued:'Schválené, čaká na prevzatie',bridge_received:'Prevzaté'}:{})};
       if(Object.hasOwn(labels,target.state)){
         add(box,'p',labels[target.state]);
         if(target.state==='sent' && typeof target.reply==='string' && target.reply.trim())showReply(target);

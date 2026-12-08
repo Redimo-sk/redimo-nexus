@@ -12,6 +12,7 @@ const root=path.resolve(__dirname,'../foundation');
 const origin='https://owner.invalid';
 const scope={thread:17,message:29};
 const codex='647edb5c-1d2c-4c36-ab08-10200cf2077b';
+const grokLink='5b0f3d1e-8c2a-4f6e-9a71-2d4c6b8e0f13';
 const text='Exact reviewed text for the work session.';
 const token='c'.repeat(64),digest='a'.repeat(64);
 const bridgeLine='Pripojená pracovná relácia si text prevezme sama. Nexus ju nespúšťa.';
@@ -25,7 +26,7 @@ async function check(browser,width,mode){
   const initial={first:17,mode:'owner-mariadb',onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
     item:[{id:17,name:'Team fixture',detail:'',kind:'chat',recipients:slots}],link:[],subscription:[],
     message:[{id:29,thread:17,at:'2026-01-03T08:00:00Z',body:'Local message only.',recipients:['codex','grok']}],l0_providers:slots};
-  let history=null;
+  let history=mode==='grok'?{state:'bridge_queued'}:null;
   page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(()=>sessionStorage.setItem('access','synthetic'));
   await page.route('**/*',async r=>{
@@ -38,6 +39,8 @@ async function check(browser,width,mode){
         assert.deepEqual(q,{...scope,action:'team_targets'});
         // An addressee with nothing to show comes first; the next one still has its line.
         if(mode==='order')return ok({...scope,targets:[{provider:'grok',connection_id:'grok-link',state:'sent'}]});
+        // Unit 0075: Grok over its registered bridge has no task, only the connection and the documented reply.
+        if(mode==='grok')return ok({...scope,targets:[{provider:'grok',transport:'registered_grok',...history}]});
         return ok({...scope,targets:history?[{provider:'codex',connection_id:codex,task_id:91,transport:'manual_work_session',...history}]:
           [{provider:'codex',connection_id:codex,state:'review'}]});
       }
@@ -88,6 +91,28 @@ async function check(browser,width,mode){
     }
     const chip=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="codex"]');
     const mark=async()=>(await chip.locator('.rd-state-label').textContent())+' | '+(await chip.getAttribute('data-rd-state'));
+    if(mode==='grok'){
+      const grok=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="grok"]');
+      const grokMark=async()=>(await grok.locator('.rd-state-label').textContent())+' | '+(await grok.getAttribute('data-rd-state'));
+      // The states arrive from the server after the message is drawn; then the name opens the steps.
+      await team.getByText('Schválené, čaká na prevzatie',{exact:true}).waitFor({state:'attached'});
+      if(!await team.evaluate(d=>d.open))await grok.click();
+      await team.getByText('Schválené, čaká na prevzatie',{exact:true}).waitFor();
+      assert.equal(await grokMark(),'Schválené, čaká na prevzatie | pending');
+      history={state:'bridge_received',connection_id:grokLink};
+      await grok.click();await grok.click();
+      await team.getByText('Prevzaté',{exact:true}).waitFor();
+      history={state:'answered',connection_id:grokLink,reply:'Synthetic Grok reply.'};
+      await grok.click();await grok.click();
+      await page.getByText('Synthetic Grok reply.',{exact:true}).waitFor();
+      assert.equal(await grokMark(),'Agent odpovedal | bridge_reply');
+      // Without the connection the answer is not trusted, even over the registered bridge.
+      history={state:'answered',reply:'Synthetic Grok reply.'};
+      await grok.click();await grok.click();
+      await team.getByText('Náhľad sa nepodarilo overiť.').waitFor();
+      assert.deepEqual(calls.filter(q=>q.action!=='team_targets'),[]);
+      return 'Grok registered bridge: queued, taken, answered without a task, unconnected answer refused';
+    }
     await team.getByRole('button',{name:'Náhľad pre manažéra'}).click();
     if(mode==='native'){
       // Without a connected work session the server refuses the route and the usual review follows.
@@ -145,6 +170,7 @@ async function check(browser,width,mode){
     rows.push('1440 '+await check(browser,1440,'native'));
     rows.push('1440 '+await check(browser,1440,'unnamed'));
     rows.push('1440 '+await check(browser,1440,'order'));
+    rows.push('1440 '+await check(browser,1440,'grok'));
     console.log('PASS addressed message bridge in the conversation: '+rows.join('; '));
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});
