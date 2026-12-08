@@ -76,6 +76,8 @@ canonical-project-thread.sql
 addressed-message-bridge.sql
 addressed_message_bridge.py
 bridge_link.py
+k9-adapter-mistral_vault_api
+mistral_limits.py
 provider_application.py
 provider_bridge.py
 provider_bridge_catalog.py
