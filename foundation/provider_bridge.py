@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Event
 
 import bridge_link
-from provider_application import ProviderApplication, ProviderFailure, private_directory
+from provider_application import ProviderApplication, ProviderFailure, ProviderOutcomeUnknown, private_directory
 
 
 class ProviderLink:
@@ -32,6 +32,8 @@ class ProviderLink:
     def _run(self, text: str) -> str:
         try:
             return self.application.reply(text, self.provider_session_id)
+        except ProviderOutcomeUnknown as failure:
+            raise bridge_link.ProviderOutcomeUnknown(str(failure)) from None
         except ProviderFailure as failure:
             raise bridge_link.ProviderFailure(str(failure)) from None
 
@@ -40,8 +42,8 @@ class ProviderLink:
         return private_directory(state / self.application.connection.id)
 
     def run_once(self, limit: int = 100) -> int:
-        """Answer up to `limit` waiting messages; return how many were settled (answered or found
-        already answered). Bridge errors propagate; the cursor then stays where it was."""
+        """Settle up to `limit` offers, including failures and uncertain effects without an answer.
+        A saved answer can be retried at the bridge without calling the provider again."""
         settled = 0
         with self.application.locked_profile():
             if self._link is None:

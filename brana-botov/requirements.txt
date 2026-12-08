@@ -1,0 +1,6 @@
+# brána (brana_boti.py) a most (most.py); nexus-bot vystačí so štandardnou knižnicou
+mcp==1.30.0
+httpx==0.29.0
+starlette==1.10.0
+uvicorn==0.56.0
+PyMySQL==1.1.2

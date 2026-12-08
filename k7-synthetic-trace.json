@@ -1,0 +1,417 @@
+{
+  "capture": "MariaDB bootstrap SQL run, serialized in console API envelopes",
+  "fields": {
+    "agent": "agent_id",
+    "connection": "connection_id",
+    "provider": "provider",
+    "roster": "recipients",
+    "selected": "recipients",
+    "history": "message",
+    "selectable": "selectable"
+  },
+  "steps": {
+    "state_before": {
+      "status": 200,
+      "body": {
+        "item": [
+          {
+            "id": 2,
+            "bot_gateway": true,
+            "recipients": [
+              {
+                "agent_id": "idt_1817893e20c5617c",
+                "connection_id": "con_bbbbbbbbbbbbbbbb",
+                "provider": "grokbot",
+                "display_name": "Eunomia",
+                "selectable": true
+              },
+              {
+                "agent_id": "idt_dfaea0324b1bf78b",
+                "connection_id": "con_aaaaaaaaaaaaaaaa",
+                "provider": "grokbot",
+                "display_name": "Iris",
+                "selectable": true
+              }
+            ]
+          }
+        ],
+        "message": []
+      }
+    },
+    "send_both": {
+      "request": {
+        "action": "message",
+        "thread": 2,
+        "request_id": "10000000-0000-4000-8000-000000000001",
+        "body": "Synthetic K7 question",
+        "recipients": [
+          {
+            "agent_id": "idt_dfaea0324b1bf78b",
+            "connection_id": "con_aaaaaaaaaaaaaaaa"
+          },
+          {
+            "agent_id": "idt_1817893e20c5617c",
+            "connection_id": "con_bbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": 2,
+          "message_id": 3,
+          "recipients": [
+            {
+              "agent_id": "idt_dfaea0324b1bf78b",
+              "connection_id": "con_aaaaaaaaaaaaaaaa"
+            },
+            {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb"
+            }
+          ],
+          "delivery_state": "local_receipt",
+          "agent_received": false
+        }
+      }
+    },
+    "first_receipts": {
+      "status": 200,
+      "body": {
+        "thread": 2,
+        "message": 3,
+        "targets": [],
+        "delivery_receipts": {
+          "grokbot": [
+            {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb",
+              "provider": "grokbot",
+              "display_name": "Eunomia",
+              "state": "answered",
+              "reply": "Synthetic reply from eunomia"
+            },
+            {
+              "agent_id": "idt_dfaea0324b1bf78b",
+              "connection_id": "con_aaaaaaaaaaaaaaaa",
+              "provider": "grokbot",
+              "display_name": "Iris",
+              "state": "answered",
+              "reply": "Synthetic reply from iris"
+            }
+          ]
+        }
+      }
+    },
+    "state_after_disconnect": {
+      "status": 200,
+      "body": {
+        "item": [
+          {
+            "id": 2,
+            "bot_gateway": true,
+            "recipients": [
+              {
+                "agent_id": "idt_1817893e20c5617c",
+                "connection_id": "con_bbbbbbbbbbbbbbbb",
+                "provider": "grokbot",
+                "display_name": "Eunomia",
+                "selectable": true
+              },
+              {
+                "agent_id": "idt_dfaea0324b1bf78b",
+                "connection_id": "con_aaaaaaaaaaaaaaaa",
+                "provider": "grokbot",
+                "display_name": "Iris",
+                "selectable": false
+              }
+            ]
+          }
+        ],
+        "message": [
+          {
+            "id": 3,
+            "thread": 2,
+            "body": "Synthetic K7 question",
+            "recipients": [
+              {
+                "agent_id": "idt_1817893e20c5617c",
+                "connection_id": "con_bbbbbbbbbbbbbbbb",
+                "provider": "grokbot",
+                "display_name": "Eunomia",
+                "state": "answered"
+              },
+              {
+                "agent_id": "idt_dfaea0324b1bf78b",
+                "connection_id": "con_aaaaaaaaaaaaaaaa",
+                "provider": "grokbot",
+                "display_name": "Iris",
+                "state": "answered"
+              }
+            ]
+          },
+          {
+            "id": 4,
+            "thread": 2,
+            "body": "Synthetic reply from iris",
+            "recipients": [],
+            "origin": {
+              "agent_id": "idt_dfaea0324b1bf78b",
+              "connection_id": "con_aaaaaaaaaaaaaaaa",
+              "provider": "grokbot",
+              "display_name": "Iris",
+              "reply_to_message_id": 3
+            }
+          },
+          {
+            "id": 5,
+            "thread": 2,
+            "body": "Synthetic reply from eunomia",
+            "recipients": [],
+            "origin": {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb",
+              "provider": "grokbot",
+              "display_name": "Eunomia",
+              "reply_to_message_id": 3
+            }
+          }
+        ]
+      }
+    },
+    "send_stale": {
+      "request": {
+        "action": "message",
+        "thread": 2,
+        "request_id": "10000000-0000-4000-8000-000000000003",
+        "body": "Synthetic stale draft",
+        "recipients": [
+          {
+            "agent_id": "idt_dfaea0324b1bf78b",
+            "connection_id": "con_aaaaaaaaaaaaaaaa"
+          },
+          {
+            "agent_id": "idt_1817893e20c5617c",
+            "connection_id": "con_bbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "recipient_unavailable"
+        }
+      }
+    },
+    "send_second": {
+      "request": {
+        "action": "message",
+        "thread": 2,
+        "request_id": "10000000-0000-4000-8000-000000000002",
+        "body": "Synthetic second question",
+        "recipients": [
+          {
+            "agent_id": "idt_1817893e20c5617c",
+            "connection_id": "con_bbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": 2,
+          "message_id": 6,
+          "recipients": [
+            {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb"
+            }
+          ],
+          "delivery_state": "local_receipt",
+          "agent_received": false
+        }
+      }
+    },
+    "second_receipts": {
+      "status": 200,
+      "body": {
+        "thread": 2,
+        "message": 6,
+        "targets": [],
+        "delivery_receipts": {
+          "grokbot": [
+            {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb",
+              "provider": "grokbot",
+              "display_name": "Eunomia",
+              "state": "answered",
+              "reply": "Synthetic follow-up from eunomia"
+            }
+          ]
+        }
+      }
+    },
+    "state_reloaded": {
+      "status": 200,
+      "body": {
+        "item": [
+          {
+            "id": 2,
+            "bot_gateway": true,
+            "recipients": [
+              {
+                "agent_id": "idt_1817893e20c5617c",
+                "connection_id": "con_bbbbbbbbbbbbbbbb",
+                "provider": "grokbot",
+                "display_name": "Eunomia",
+                "selectable": true
+              },
+              {
+                "agent_id": "idt_dfaea0324b1bf78b",
+                "connection_id": "con_aaaaaaaaaaaaaaaa",
+                "provider": "grokbot",
+                "display_name": "Iris",
+                "selectable": false
+              }
+            ]
+          }
+        ],
+        "message": [
+          {
+            "id": 3,
+            "thread": 2,
+            "body": "Synthetic K7 question",
+            "recipients": [
+              {
+                "agent_id": "idt_1817893e20c5617c",
+                "connection_id": "con_bbbbbbbbbbbbbbbb",
+                "provider": "grokbot",
+                "display_name": "Eunomia",
+                "state": "answered"
+              },
+              {
+                "agent_id": "idt_dfaea0324b1bf78b",
+                "connection_id": "con_aaaaaaaaaaaaaaaa",
+                "provider": "grokbot",
+                "display_name": "Iris",
+                "state": "answered"
+              }
+            ]
+          },
+          {
+            "id": 4,
+            "thread": 2,
+            "body": "Synthetic reply from iris",
+            "recipients": [],
+            "origin": {
+              "agent_id": "idt_dfaea0324b1bf78b",
+              "connection_id": "con_aaaaaaaaaaaaaaaa",
+              "provider": "grokbot",
+              "display_name": "Iris",
+              "reply_to_message_id": 3
+            }
+          },
+          {
+            "id": 5,
+            "thread": 2,
+            "body": "Synthetic reply from eunomia",
+            "recipients": [],
+            "origin": {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb",
+              "provider": "grokbot",
+              "display_name": "Eunomia",
+              "reply_to_message_id": 3
+            }
+          },
+          {
+            "id": 6,
+            "thread": 2,
+            "body": "Synthetic second question",
+            "recipients": [
+              {
+                "agent_id": "idt_1817893e20c5617c",
+                "connection_id": "con_bbbbbbbbbbbbbbbb",
+                "provider": "grokbot",
+                "display_name": "Eunomia",
+                "state": "answered"
+              }
+            ]
+          },
+          {
+            "id": 7,
+            "thread": 2,
+            "body": "Synthetic follow-up from eunomia",
+            "recipients": [],
+            "origin": {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb",
+              "provider": "grokbot",
+              "display_name": "Eunomia",
+              "reply_to_message_id": 6
+            }
+          }
+        ]
+      }
+    },
+    "first_receipts_reloaded": {
+      "status": 200,
+      "body": {
+        "thread": 2,
+        "message": 3,
+        "targets": [],
+        "delivery_receipts": {
+          "grokbot": [
+            {
+              "agent_id": "idt_1817893e20c5617c",
+              "connection_id": "con_bbbbbbbbbbbbbbbb",
+              "provider": "grokbot",
+              "display_name": "Eunomia",
+              "state": "answered",
+              "reply": "Synthetic reply from eunomia"
+            },
+            {
+              "agent_id": "idt_dfaea0324b1bf78b",
+              "connection_id": "con_aaaaaaaaaaaaaaaa",
+              "provider": "grokbot",
+              "display_name": "Iris",
+              "state": "answered",
+              "reply": "Synthetic reply from iris"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "legacy_recipient_rows": {
+    "initial": [
+      [
+        1,
+        "codex"
+      ],
+      [
+        2,
+        "claude"
+      ],
+      [
+        3,
+        "grok"
+      ]
+    ],
+    "after": [
+      [
+        1,
+        "codex"
+      ],
+      [
+        2,
+        "claude"
+      ],
+      [
+        3,
+        "grok"
+      ]
+    ]
+  }
+}

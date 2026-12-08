@@ -55,10 +55,19 @@ class Provider:
     # The prompt never goes into argv. It reaches the CLI as {prompt_file} (0600, private turn
     # directory) or, with prompt_stdin, on standard input.
     prompt_stdin: bool = False
+    # A provider with its own conversation protocol (Grok over ACP) runs the turn itself:
+    # run_turn(binary, profile, env, prompt, conversation, timeout, on_started) -> answer. The prompt goes on
+    # the protocol's stdin; the conversation key is the bridge connection, so one manager connection
+    # keeps one provider conversation.
+    run_turn: Callable[..., str] | None = None
 
 
 class ProviderFailure(RuntimeError):
     """A fixed code safe to return to the bridge."""
+
+
+class ProviderOutcomeUnknown(ProviderFailure):
+    """The CLI started, but no validated reply is available."""
 
 
 def private_directory(path: Path) -> Path:
@@ -69,7 +78,7 @@ def private_directory(path: Path) -> Path:
     return path
 
 
-def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None):
+def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_started=None):
     deadline = time.monotonic() + timeout
     output = bytearray()
     source = None
@@ -83,6 +92,8 @@ def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None):
             start_new_session=True, umask=0o077,
         ) as process:
             try:
+                if on_started is not None:
+                    on_started()
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
                     while True:
@@ -175,7 +186,7 @@ class ProviderApplication:
         except Exception:
             raise ProviderFailure("provider_key_unavailable") from None
 
-    def _turn(self, prompt, provider_session_id):
+    def _turn(self, prompt, provider_session_id, on_started):
         env = self._environment()
         command = self.provider.command
         if provider_session_id is not None:
@@ -189,6 +200,18 @@ class ProviderApplication:
         key = None
         if self.method.api_key_env is not None:
             key = self._key()
+        if self.provider.run_turn is not None:
+            if provider_session_id is not None:
+                raise ProviderFailure("provider_resume_unavailable")
+            with tempfile.TemporaryDirectory(prefix="turn-", dir=self.profile) as tmp:
+                env["TMPDIR"] = tmp
+                if key is not None:
+                    env[self.method.api_key_env] = key
+                answer = self.provider.run_turn(self.provider.binary, self.profile, env, prompt, self.connection.id,
+                                                self.provider.turn_timeout, on_started)
+            if not isinstance(answer, str) or not answer.strip() or (key is not None and key in answer):
+                raise ProviderFailure("provider_invalid_output")
+            return answer
         with tempfile.TemporaryDirectory(prefix="turn-", dir=self.profile) as tmp:
             prompt_file = Path(tmp) / "prompt.txt"
             _write_private(prompt_file, prompt.encode("utf-8"))
@@ -202,7 +225,7 @@ class ProviderApplication:
             env["TMPDIR"] = tmp
             work = private_directory(Path(tmp) / "work")
             raw = _execute(argv, env, work, self.provider.turn_timeout,
-                           stdin_path=prompt_file if self.provider.prompt_stdin else None)
+                           stdin_path=prompt_file if self.provider.prompt_stdin else None, on_started=on_started)
         try:
             answer = self.provider.decode_reply(raw)
             if not isinstance(answer, str) or not answer.strip():
@@ -215,12 +238,21 @@ class ProviderApplication:
 
     def reply(self, prompt: str, provider_session_id: str | None = None) -> str:
         """Run one turn while the caller holds locked_profile()."""
+        started = False
+
+        def mark_started():
+            nonlocal started
+            started = True
+
         try:
-            return self._turn(prompt, provider_session_id)
-        except ProviderFailure:
+            return self._turn(prompt, provider_session_id, mark_started)
+        except ProviderFailure as exc:
+            if started:
+                raise ProviderOutcomeUnknown(str(exc)) from None
             raise
         except Exception:
-            raise ProviderFailure("provider_failed") from None
+            failure = ProviderOutcomeUnknown if started else ProviderFailure
+            raise failure("provider_failed") from None
 
     def login(self, on_output: Callable[[bytes], None], *, timeout: float = 600):
         """Pass the CLI device login output to the owner's approved UI and wait for its exit."""

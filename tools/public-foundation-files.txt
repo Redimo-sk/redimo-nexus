@@ -77,9 +77,12 @@ bind-risk-owner.sh
 bootstrap-access.sql
 bootstrap_access.py
 bridge-accounts.sh
+bridge-grok-launch.sql
 bridge-launch-context.sql
+bridge-owner-capture-resilience.sql
 bridge-registrar-lifetime.sql
 bridge_child_guard.py
+bridge_grok_start.py
 bridge_launcher_seccomp.py
 bridge_link.py
 bridge_provider_start.py
@@ -149,6 +152,7 @@ gemini_native.py
 grok-k1-pilot.sql
 grok-readiness-window.sql
 grok_account.py
+grok_acp.py
 grok_billing.py
 grok_native.py
 grokbot_bridge_probe.py
@@ -333,6 +337,7 @@ redimo-nexus-cockpit-prepare.service
 redimo-nexus-cockpit.service
 redimo-nexus-cockpit.socket
 redimo-nexus-connect
+redimo-nexus-grok-bridge-launcher.service
 redimo-nexus-k9-console.socket
 redimo-nexus-k9-credential-ecosystem.conf
 redimo-nexus-k9-credential-product.conf

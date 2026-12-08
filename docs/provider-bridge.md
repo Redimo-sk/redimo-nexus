@@ -8,6 +8,41 @@ The registrar takes the first stderr line and keeps its grant open. After regist
 
 Inside this context the caller may explicitly read one reviewed message, acknowledge it, and record a supplied reply. Each call goes through the worker's SQL authorization checks. For acceptance on the real deployment, compare (1) the exact current session, project, thread and connection, (2) the received message ID and (3) the original owner's `POST /manager-message` with `action=team_targets`: after ACK it must show a receipt for that connection and task, and after reply the saved answer to that same message. Reopen the thread to verify the history. This API does not produce a content approval, start a Claude process, or add Claude to the provider application catalogue.
 
+## Registered Grok manager
+
+Unit 0075 enables text-only owner messages addressed to Grok in a scoped console conversation.
+The selected Grok connection must have an active seat and an owner-approved project assignment
+bound to that connection. The holder needs an active `task_agent_binding` to the Grok agent, and
+the agent needs `task_agent_scope` for the conversation. The owner's current risk consent and the
+console's AI manager message switch must both be active.
+
+After applying 0075, run `bridge-accounts.sh grok-registrar` and `bridge-accounts.sh worker <agent-id>`
+as root. Add a Grok holder object to the existing root-owned `/etc/redimo-nexus/bridge-launcher.json`
+`holders` list. Existing Claude entries use their original string format.
+
+```json
+{
+  "name": "grok-holder",
+  "provider": "grok",
+  "connection": "aaaaaaaa-bbbb-4ccc-8ddd-000000000075",
+  "thread": 4,
+  "account": 1,
+  "owner_state": "/home/grok-holder/.local/state/redimo-nexus"
+}
+```
+
+Set `account` to the ordinal of the holder's existing profile. For `subscription/grok_device`, sign
+in through the provider's device login in `providers/grok/<account>/subscription` under that
+state directory. Grok API mode goes through K9, and bridge 0075 serves only `grok_device` subscriptions.
+
+Install `redimo-nexus-grok-bridge-launcher.service` in the system unit directory, reload systemd,
+and enable and start that service. It runs under a separate Unix and database registrar principal
+with only the Grok context and registration procedures. The holder itself needs no database grant.
+The bridge commits its one-time received ACK before calling `ProviderApplication.reply`. If the
+turn or reply becomes uncertain, the message stays received and the bridge never dispatches it
+again. The console displays a committed answer beside the original message. Service logs carry
+status codes and metadata.
+
 ## Separate provider application example
 
 The example below assumes its own registration mechanism. Its `register_peer(bridge.peer)` line is not the authenticated Claude registrar API described above.
@@ -46,17 +81,16 @@ The core and the launcher supply:
   current call only; the key goes to the application's process environment only, never to
   arguments, logs, state or answers.
 
-One step: `bridge_read` (one message and the cursor `<session>:<ordinal>`) → `bridge_ack` → run the
-application → `bridge_reply` → store the cursor. The cursor is stored only after the reply was
-accepted. The answer is kept in `provider-bridge/<connection_id>/state.json` (0600) before it is
-sent, so a retry after an outage sends the same text and never causes `bridge_reply_conflict`. If
-the bridge already holds a different reply, the link keeps it, logs `reply_conflict` and moves on.
-A new session starts at `"0"` (the bridge does not hand old messages to a new session). An
-application failure is returned as a fixed code (`provider_failed`, `provider_timeout`,
-`provider_output_too_large`, `provider_invalid_output` …), never as its output. Steps of one
-connection run under the profile lock, so two workers never run the application twice for one
-message. On `bridge_channel` (the bridge process ended) `run()` raises and the launcher starts a
-new approved session.
+Under the profile lock, the link acknowledges receipt and persists the session and message ID in
+`provider-bridge/<connection_id>/state.json` (0600) before calling the application. Only a
+confirmed non-empty application reply goes to `bridge_reply`. If its acknowledgement is lost,
+the link retries the saved reply without another application call. A provider failure leaves
+the receipt at “received”. Missing results and ambiguous pending records from older versions
+are held locally across restarts and session changes. Other messages may proceed. The original
+message is never automatically retried while the outcome is unresolved.
+
+Keep the connection's persistent state across upgrades. Stop the link before rollback and retain
+the state if it contains held or pending operations. Older code cannot interpret the new records.
 
 Profiles live in `providers/<provider>/<ordinal>/<method>/` with mode 0700. Owner-approved
 installation uses the existing catalogue (`provider_prepare.request_install("grok")`). Subscription
@@ -66,11 +100,26 @@ application output is never logged. `application.check_login()` checks access wi
 
 | Application | API key | Subscription | Profile under owner state | Message input | Verification still needed |
 |---|---|---|---|---|---|
-| Grok Build 1.0.98 | `api` via `XAI_API_KEY` | `subscription` via `login --device-auth` | `providers/grok/<ordinal>/<method>/.grok` | Private file via `--prompt-file` | The prompt-file check recorded here used 1.0.77. |
+| Grok Build 1.0.98 | `api` via `XAI_API_KEY` | `subscription` via `login --device-auth` | `providers/grok/<ordinal>/<method>/.grok`, conversation state in `.grok-acp` | ACP `session/prompt` on the agent's stdin (`grok_acp`) | Confirm with a signed-in account that the agent profile leaves no tool in the session. |
 | Qwen Code 0.29.2 | `api` via `OPENAI_API_KEY` on QwenCloud International Standard | Plus/Pro uses the CLI's loopback daemon flow, which the bridge does not expose. Token Plan and other regional routes are outside this entry. | `providers/qwen/<ordinal>/api/.qwen` | stdin; `-p` carries a fixed instruction | Confirm `qwen3.8-max` access on this API route and the JSON reply through the bridge. |
 | DeepSeek Harness 0.2.2-rc.5 | `api` via `DEEPSEEK_API_KEY` | API access only | `providers/deepseek/<ordinal>/api/.dsh` | stdin via `-` | Confirm a single completed `deepseek-flash` turn with an empty outbound tool inventory through the bridge. |
 | Kimi Code 2.8.1 (explicit ACP adapter) | Choose Moonshot API or a Kimi membership key separately. | Device login is outside this adapter. | Per-account lock and fresh private tmpfs for each turn | ACP JSON-RPC on stdin/stdout | Verify the deployment’s connection grants and actual owner selection. |
 | Mistral Vibe 3.2.0 (excluded) | The CLI supports `MISTRAL_API_KEY`. | The native `--setup` wizard offers browser sign-in. | No bridge profile | stdin via `-p` without text in the native check | The restricted agent still advertised seven tools and performed a catalogue lookup. Verify an empty outbound tool inventory and a single text-only turn with no tool execution. |
+
+### Grok over ACP (conversation memory)
+
+Grok answers through `grok agent --no-leader --agent-profile <profile> stdio` (ACP v1, module
+`grok_acp`, ported from the Grok Bot client of the ecosystem). One bridge connection keeps one Grok
+session: its id is stored (0600) in `.grok-acp/` before the prompt, and the next message continues it
+with `session/load`. A failed load starts a new session. Every read is bounded by the turn timeout and
+the process group is killed at the end of the turn.
+
+The answer path stays tool-free. The agent profile `nexus-answer.md` allows no tool, removes the
+built-in tools of `grok_native.DENIED`, keeps MCP, skills and memory off and pins the model. The
+client advertises no file system or terminal capability. It refuses every permission request and
+answers other agent requests with -32601. A tool call or a permission request in the turn makes the
+answer invalid (`provider_invalid_output`), so it never reaches the bridge. The headless `command`
+stays the login and description reference; `run_turn` takes over the turn.
 
 Add further descriptions to `PROVIDERS` after verifying the installed application version. The argv
 template never carries the message: it uses `{prompt_file}` (the message in a 0600 file in the private

@@ -620,6 +620,42 @@
    "sha256": "ed5ad265fa36790f9e8f2592dd4fb2f9ed1303f6512ee55da8a61eaa475245bd",
    "rerunnable": true,
    "rollback": "Restore the previous application. Both views can be recreated from organization-register.sql and project-manager-membership.sql; no table, row or grant changes."
+  },
+  {
+   "id": "0071",
+   "file": "bridge-owner-capture-resilience.sql",
+   "kind": "expand",
+   "sha256": "a86262619ce2793b0adbaef3f62a68f8b0a2e405b470c9e49837fd777cb7a3d4",
+   "rerunnable": true,
+   "rollback": "Set capture_enabled=0 on the existing reviewed Codex setting to stop new provenance only. Preserve local history and old delivery receipts. This switch does not remove the migration or replace the release rollback procedure.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table",
+     "reason": "Only the optional capture handles ordinary SQL errors. Deadlocks, lock timeouts, interruptions, killed queries and rolled-back transactions are re-raised so the caller cannot report a lost message as saved."
+    }
+   ]
+  },
+  {
+   "id": "0075",
+   "file": "bridge-grok-launch.sql",
+   "kind": "expand",
+   "sha256": "93609af4b98a3029941b47ff7e4857f223b190f6a1edd89d9837fe6992971750",
+   "rerunnable": true,
+   "rollback": "Stop the Grok launcher and withdraw its local account before restoring earlier application code. Preserve Grok delivery receipts and replies. Restore bridge routines through a fenced compensation if removing SQL support; never replay acknowledged messages.",
+   "allow": [
+    {
+     "rule": "trigger on an existing table",
+     "reason": "The optional Grok capture absorbs ordinary statement errors so an addressed owner message is still saved locally. Transaction failures and interruptions are re-raised so the writer cannot report a rolled-back message as saved."
+    }
+   ]
+  },
+  {
+   "id": "0076",
+   "file": "bot-gateway-k7.sql",
+   "kind": "expand",
+   "sha256": "5bf3dd312e3049cdee642b201aea623efd4878933891ec86deb053be5f649fe0",
+   "rerunnable": true,
+   "rollback": "Stop the K7 gateway and withdraw its local account and owner console grants. Preserve the trial conversation, identities, delivery receipts, revocations and audit history."
   }
  ]
 }

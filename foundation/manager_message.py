@@ -90,7 +90,7 @@ def _bridge_prior(cur, thread, message, target):
     if cur.fetchone() is None:
         return None
     cur.execute("SELECT state,task_id,connection_id,digest,reply FROM owner_bridge_history "
-                "WHERE thread=%s AND message=%s AND connection_id=%s", (thread,message,target))
+                "WHERE thread=%s AND message=%s AND connection_id=%s AND provider='codex'", (thread,message,target))
     old = cur.fetchone()
     return dict(old, thread=thread, message=message, provider="codex", transport="manual_work_session") if old else None
 
@@ -281,6 +281,19 @@ def _team_targets(onboarding, payload):
             raise SetupConflict("message_unavailable")
         cur.execute("SELECT provider_key FROM owner_console_message_recipients WHERE message_id=%s", (message,))
         addressed = {entry["provider_key"] for entry in cur.fetchall()}
+        if not addressed:
+            cur.execute("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
+                        "AND TABLE_NAME='owner_console_bot_receipts'")
+            if cur.fetchone():
+                cur.execute("""SELECT provider,agent_id,connection_id,display_name,state,reply
+                               FROM owner_console_bot_receipts WHERE thread_id=%s AND message_id=%s ORDER BY agent_id""",
+                            (thread,message))
+                bot_receipts = {}
+                for row in cur.fetchall():
+                    provider = row["provider"]
+                    bot_receipts.setdefault(provider,[]).append(row)
+                if bot_receipts:
+                    return {"thread":thread,"message":message,"targets":[],"delivery_receipts":bot_receipts}
         if addressed == {"codex"} and single_codex_effects_available(cur):
             # The single-recipient sender records the approved message and effect, but no
             # connection ID. Never attribute old replies to the currently selected account.
@@ -358,7 +371,8 @@ def _team_targets(onboarding, payload):
         if cur.fetchone():
             cur.execute("SELECT provider,connection_id,task_id,state,reply FROM owner_bridge_history "
                         "WHERE thread=%s AND message=%s ORDER BY task_id", (thread,message))
-            manual = [dict(row,transport="manual_work_session") for row in cur.fetchall() if row["provider"] in addressed]
+            manual = [dict(row, transport="registered_grok" if row["provider"] == "grok" else "manual_work_session")
+                      for row in cur.fetchall() if row["provider"] in addressed]
             delivered = {(row["provider"],row["connection_id"]) for row in manual}
             targets = [row for row in targets if (row["provider"],row.get("connection_id")) not in delivered] + manual
     # Preserve the old shape for pending/uncertain rows. Only a completed effect has an answer.

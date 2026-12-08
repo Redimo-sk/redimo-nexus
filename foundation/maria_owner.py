@@ -14,6 +14,7 @@ import hashlib
 from dataclasses import dataclass
 import os
 import pwd
+import re
 import stat
 import subprocess
 import threading
@@ -43,9 +44,12 @@ class OwnerChatInput:
     source_sha: bytes
 
     @classmethod
-    def from_request(cls, principal, data):
+    def from_request(cls, principal, data, *, grok=False):
+        fields = {"action", "thread", "request_id", "recipients", "body", "attachments"}
+        if grok:
+            fields.add("primary_preference")
         if (not principal or principal != AUDIT_ACTOR.get() or data.get("action") != "message"
-                or set(data) - {"action", "thread", "request_id", "recipients", "body", "attachments"}
+                or set(data) - fields
                 or data.get("attachments", []) != []):
             return None
         thread, rid = data.get("thread"), data.get("request_id")
@@ -53,8 +57,13 @@ class OwnerChatInput:
         if (type(thread) is not int or thread <= 0 or not isinstance(rid, str)
                 or not isinstance(text, str) or not text.strip() or len(text.strip()) > 12000
                 or not isinstance(targets, list) or not 1 <= len(targets) <= 3
-                or any(k not in ("claude", "codex", "grok") for k in targets)
-                or not {"claude", "codex"}.intersection(targets) or len(set(targets)) != len(targets)):
+                or any(not isinstance(k, str) or not re.fullmatch(r"[a-z][a-z0-9]{0,15}", k) for k in targets)
+                or len(set(targets)) != len(targets)):
+            return None
+        if grok:
+            if "grok" not in targets:
+                return None
+        elif set(targets) - {"claude", "codex", "grok"} or not {"claude", "codex"}.intersection(targets):
             return None
         return cls(principal, thread, rid, tuple(targets), hashlib.sha256(text.encode("utf-8")).digest())
 
@@ -398,19 +407,39 @@ class OwnerStore:
                 cur.execute("SELECT thread_id,provider_key,display_name FROM owner_console_thread_members ORDER BY thread_id,provider_key")
                 rows_by_thread = cur.fetchall()
                 eligible = {entry["provider_key"] for entry in rows_by_thread}
+                grok_threads = self.grok_bridge_threads(cur) if "grok" in eligible else set()
                 connected = connected_recipients([slot for slot in slots if slot["provider_key"] in eligible])
                 terminal_id = self.terminal_address(cur, first)[0] if "claude" in eligible else None
                 for entry in rows_by_thread:
                     if entry["thread_id"] == first and entry["provider_key"] == "claude":
                         if terminal_id is None:
                             continue
-                    elif entry["provider_key"] not in connected:
+                    elif (entry["provider_key"] not in connected
+                          and not (entry["provider_key"] == "grok" and entry["thread_id"] in grok_threads)):
                         continue
                     members.setdefault(entry["thread_id"], []).append(
                         {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
+            bot_threads = {r["id"] for r in rows if r["thread_key"] == "k7-skuska"}
+            if participants and bot_threads:
+                cur.execute("SELECT * FROM owner_console_bot_members ORDER BY thread_id, agent_id")
+                for member in cur.fetchall():
+                    thread = member.pop("thread_id")
+                    member["selectable"] = bool(member["selectable"])
+                    members.setdefault(thread, []).append(member)
+                cur.execute("""SELECT message_id,agent_id,connection_id,provider,display_name,state
+                               FROM owner_console_bot_receipts ORDER BY message_id,agent_id""")
+                for row in cur.fetchall():
+                    receipts.setdefault(row.pop("message_id"), []).append(row)
+                cur.execute("SELECT * FROM owner_console_bot_messages")
+                origins = {r.pop("id"): r for r in cur.fetchall()}
+                for msg in messages:
+                    if msg["id"] in origins:
+                        origin = origins[msg["id"]]
+                        msg["body"] = origin.pop("body")
+                        msg["origin"] = origin
             if ["codex"] in receipts.values() and single_codex_effects_available(cur):
                 cur.execute("""SELECT e.message_id,e.reply FROM manager_message_effect e
                                JOIN owner_console_messages visible ON visible.id=e.message_id
@@ -434,6 +463,7 @@ class OwnerStore:
                 "item":[{"id":r["id"],"kind":"chat","is_system_coordination":r["id"] in coordination,"name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",
                          **({"archived":r["id"] not in live_managers} if r["thread_key"].startswith("mgr-") else {}),
                          **({"parent":parents[r["id"]]} if r["id"] in parents else {}),
+                         **({"bot_gateway":True} if participants and r["id"] in bot_threads else {}),
                          "recipients":members.get(r["id"],[]),"project":r["project_name"] is not None} for r in rows],
                 "message":messages,"link":[],"subscription":[]}
 
@@ -493,13 +523,25 @@ class OwnerStore:
             raise ValueError("invalid_connection")
         return provider,str(uuid.UUID(target["connection_id"]))
 
+    def grok_bridge_threads(self, cur):
+        try:
+            cur.execute("SELECT thread_id FROM owner_console_thread_members WHERE provider_key='grok' AND grok_bridge_ready")
+            return {row["thread_id"] for row in cur.fetchall()}
+        except self.driver.OperationalError as err:
+            if err.args[0] != 1054 or "grok_bridge_ready" not in str(err.args[1]):
+                raise
+            return set()  # Pre-0075 schema.
+
     def post_addressed(self, data, *, owner_input=None):
         if set(data)-{"action","request_id","thread","body","attachments","recipients","primary_preference"} or data.get("action")!="message":
             raise ValueError("invalid_message")
         targets = data["recipients"]
         dest = data["thread"]
-        if (type(dest) is not int or not 1<=dest<=4294967295 or not isinstance(targets,list) or len(targets)>3
-                or any(not isinstance(key,str) or not key.isascii() or not key.isalnum() or len(key)>16 for key in targets)
+        if type(dest) is not int or not 1<=dest<=4294967295 or not isinstance(targets,list) or len(targets)>3:
+            raise ValueError("invalid_recipients")
+        if any(isinstance(target,dict) for target in targets):
+            return self.post_bot_message(data, dest, targets)
+        if (any(not isinstance(key,str) or not key.isascii() or not key.isalnum() or len(key)>16 for key in targets)
                 or len(set(targets))!=len(targets)):
             raise ValueError("invalid_recipients")
         if targets and not ai_manager_messages_enabled():
@@ -510,12 +552,19 @@ class OwnerStore:
         with self.cursor() as cur:
             require_active_owner(cur)
             slots = [slot for slot in catalogue(cur) if slot["provider_key"] in targets] if targets else []
-            online = sorted(connected_recipients(slots))
             # This context originates at the personal HTTP boundary and cannot be supplied in JSON.
             # Only a new recipient INSERT on this connection can consume the marker.
             direct = (type(owner_input) is OwnerChatInput
                       and owner_input == OwnerChatInput.from_request(AUDIT_ACTOR.get(), data)
                       and body == data["body"].strip())
+            grok_direct = (type(owner_input) is OwnerChatInput
+                           and owner_input == OwnerChatInput.from_request(AUDIT_ACTOR.get(), data, grok=True)
+                           and body == data["body"].strip())
+            grok_bridge = grok_direct and dest in self.grok_bridge_threads(cur)
+            online = sorted(connected_recipients([slot for slot in slots
+                                                 if not (grok_bridge and slot["provider_key"] == "grok")]))
+            if grok_bridge:
+                online.append("grok")
             cur.execute("SET @p4_direct_request=%s",(rid if direct else None,))
             if direct and "claude" in targets and "claude" not in online and self.terminal_address(cur,dest)[0]:
                 online.append("claude")
@@ -530,14 +579,40 @@ class OwnerStore:
                 # The confirmed terminal account is checked inside the INSERT transaction by thread-primary (0054).
                 if provider=="claude":
                     online=[provider]
+                if grok_bridge:
+                    cur.execute("SET @nexus_grok_request=%s, @nexus_grok_connection=%s", (rid, cid))
                 cur.execute("CALL owner_post_primary(%s,%s,%s,%s,%s,%s,%s,%s)",
                             (dest,rid,body,files,provider,cid,rev,json.dumps(online)))
             else:
+                if grok_bridge:
+                    cur.execute("SET @nexus_grok_request=%s", (rid,))
                 cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
                             (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))
             mid = cur.fetchone()["message_id"]
         return {"id":dest,"message_id":mid,"recipients":sorted(targets),
                 "delivery_state":"local_receipt" if targets else "thread_local","agent_received":False}
+
+    def post_bot_message(self, data, dest, targets):
+        for target in targets:
+            if (not isinstance(target,dict) or set(target)!={"agent_id","connection_id"}
+                    or not isinstance(target["agent_id"],str) or not re.fullmatch(r"idt_[0-9a-f]{16}",target["agent_id"])
+                    or not isinstance(target["connection_id"],str) or not re.fullmatch(r"con_[0-9a-f]{16}",target["connection_id"])):
+                raise ValueError("invalid_recipients")
+        if len({target["agent_id"] for target in targets})!=len(targets) or "primary_preference" in data:
+            raise ValueError("invalid_recipients")
+        if not ai_manager_messages_enabled():
+            raise SetupConflict("ai_messages_disabled")
+        if data.get("attachments",[]) != []:
+            raise SetupConflict("bot_attachments_unavailable")
+        rid = str(uuid.UUID(data["request_id"]))
+        body, _ = message_input(data)
+        targets = sorted(targets,key=lambda target: target["agent_id"])
+        with self.cursor() as cur:
+            require_active_owner(cur)
+            cur.execute("CALL owner_post_bot_message(%s,%s,%s,%s)",(dest,rid,body,json.dumps(targets)))
+            mid = cur.fetchone()["message_id"]
+        return {"id":dest,"message_id":mid,"recipients":targets,
+                "delivery_state":"local_receipt","agent_received":False}
 
     def change(self, data):
         rid = str(uuid.UUID(data["request_id"]))

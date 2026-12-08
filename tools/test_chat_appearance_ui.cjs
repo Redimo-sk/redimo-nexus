@@ -19,6 +19,8 @@ const trioText='Postup je zosúladený.';
 const trioMessage={...teamMessage,id:5,at:'2026-12-04 10:02:00',body:'Zosúlaďte postup.',recipients:['codex','claude','grok']};
 // A later plain message keeps the message for three addressees from being the latest one, which opens by itself.
 const lastMessage={id:6,thread:17,at:'2026-12-04 10:20:00',body:'Ďakujem.',recipients:['codex']};
+// Time of the owner's message in the fixture (stored at 2026-12-04 10:10:00 UTC).
+const OWNER_AT='2026-12-04T10:10:00.000Z';
 const stored=id=>({id,thread:id===1?17:18,at:id===1?'2026-12-04 10:10:00':'2026-12-04T11:10:00+01:00',body:'Porovnaj prosím návrhy.',recipients:['codex'],
   manager_delivery:{state:'sent',reply:'Oba návrhy sú pripravené na porovnanie.'}});
 const fixtures={
@@ -112,7 +114,10 @@ async function check(browser,width,forced){
       return Math.max(...controls.map(mid))-Math.min(...controls.map(mid));
     }))));
     assert.ok(metrics.maxChipOffset<=2);
-    async function sides(group){
+    // Every call names the time the message must show (ISO) or null for a message with no recorded time, so a missing
+    // or empty time, author or text fails instead of skipping the geometry checks.
+    async function sides(group,when){
+      assert.ok(when===null || typeof when==='string','sides() needs the expected time of the message or null');
       const coords=await group.evaluate(el=>{
         const bubble=el.getBoundingClientRect(), track=el.parentElement.getBoundingClientRect();
         const sender=el.querySelector('.nx-chat-sender').getBoundingClientRect(),address=el.querySelector('.nx-message-address').getBoundingClientRect();
@@ -124,17 +129,39 @@ async function check(browser,width,forced){
             (time?address.left>=time.right && time.left>=sender.right:address.left>=sender.right):
             (time?address.right<=time.left && time.right<=sender.left:address.right<=sender.left),
           maxOffset:Math.max(...[sender,address,...(time?[time]:[])].map(r=>Math.abs(mid(r)-mid(sender)))),
-          ownAlign:own?getComputedStyle(own).textAlign:null};
+          ownAlign:own?getComputedStyle(own).textAlign:null,
+          time:(()=>{const t=meta.querySelector('time');if(!t)return null;const r=t.getBoundingClientRect();
+            return {iso:t.getAttribute('datetime'),text:t.textContent.trim(),shown:r.width>=1 && r.height>=1 && t.checkVisibility()};})(),
+          author:(()=>{const a=el.querySelector('.nx-chat-sender'),r=a.getBoundingClientRect();return {text:a.textContent.trim(),shown:r.width>=1 && r.height>=1 && a.checkVisibility()};})(),
+          body:(()=>{const t=own || el.querySelector('.nx-manager-reply, .agent-message');if(!t)return null;
+            const range=document.createRange();range.selectNodeContents(t);const r=range.getBoundingClientRect(),m=meta.getBoundingClientRect();
+            const rtl=getComputedStyle(t).direction==='rtl';
+            return {text:t.textContent.trim(),align:getComputedStyle(t).textAlign,shown:r.width>=1 && r.height>=1 && t.checkVisibility(),
+              // Distance of the drawn text from the edge of its box it is aligned to: the end for the owner, the start for an agent.
+              edge:(()=>{const box=t.getBoundingClientRect(),cs=getComputedStyle(t),px=v=>parseFloat(v)||0;
+                const inLeft=box.left+px(cs.borderLeftWidth)+px(cs.paddingLeft),inRight=box.right-px(cs.borderRightWidth)-px(cs.paddingRight);
+                return (own?!rtl:rtl)?Math.abs(inRight-r.right):Math.abs(r.left-inLeft);})()};})()};
       });
       // One row in reading order, including for agent replies with no recorded timestamp.
       assert.ok(Math.abs(coords.left-coords.right)<=1 && coords.left<=16,JSON.stringify(coords));
       assert.ok(coords.ordered && coords.maxOffset<=1,JSON.stringify(coords));
       assert.deepEqual(coords.cells,coords.cells.includes('when')?['to','when','from']:['to','from']);
-      if(coords.who==='owner' && coords.ownAlign!==null)assert.equal(coords.ownAlign,'right');
+      // A known time shows both the date and the time; a message without one shows no empty time element.
+      if(when){
+        assert.ok(coords.time && coords.time.shown,JSON.stringify(coords));
+        assert.equal(coords.time.iso,when);
+        assert.match(coords.time.text,/\b\d{1,2}\.\s?\d{1,2}\.\s?\d{4}\b/);
+        assert.match(coords.time.text,/\b\d{1,2}:\d{2}\b/);
+      }else assert.equal(coords.time,null,JSON.stringify(coords));
+      assert.ok(coords.author.text && coords.author.shown,JSON.stringify(coords));
+      // The text of the message is there and aligned: the owner's to the right, an agent's to the start.
+      assert.ok(coords.body && coords.body.text && coords.body.shown,JSON.stringify(coords));
+      if(coords.who==='owner')assert.equal(coords.body.align,'right'); else assert.ok(['start','left'].includes(coords.body.align),JSON.stringify(coords));
+      assert.ok(coords.body.edge<=6,JSON.stringify(coords));
       return Object.fromEntries(Object.entries(coords).map(([k,v])=>[k,typeof v==='number'?b(v):v]));
     }
     const teamReply=page.locator('[data-replies-to="3"] .first-entry');
-    await teamReply.waitFor();await sides(teamReply);
+    await teamReply.waitFor();await sides(teamReply,null);
     assert.equal(await teamReply.locator('.nx-manager-reply').textContent(),teamText);
     await page.locator('[data-event-id="m4"] .nx-team-review').getByText('Agent odpovedal').waitFor();
     // Owner's request of 7. 12.: no heading over the addressees; the state of delivery is a mark above the name of
@@ -239,8 +266,8 @@ async function check(browser,width,forced){
     assert.equal(await steps.getByRole('button').count(),0);
     assert.equal(await page.getByText(dualMessage.manager_delivery.reply,{exact:true}).count(),1);
     const saved=page.locator('[data-event-id="reply-1"]');
-    metrics.owner=await sides(page.locator('[data-event-id="m1"]'));metrics.reply=await sides(saved);
-    await sides(page.locator('[data-event-id="fixture-attempt"]'));
+    metrics.owner=await sides(page.locator('[data-event-id="m1"]'),OWNER_AT);metrics.reply=await sides(saved,null);
+    await sides(page.locator('[data-event-id="fixture-attempt"]'),'2026-12-04T10:01:00.000Z');
     assert.equal(await saved.locator('.nx-manager-reply').innerText(),stored(1).manager_delivery.reply);
     assert.equal(await saved.locator('.nx-message-address strong').innerText(),'CEO');
     await page.locator('[data-event-id="m1"]').evaluate(el=>{
@@ -260,7 +287,7 @@ async function check(browser,width,forced){
     await capture('chat');
     if(width===320){
       // Narrow header regression. The composer has a separate responsive suite.
-      await page.reload();await chat();await sides(page.locator('[data-event-id="m1"]'));await sides(saved);
+      await page.reload();await chat();await sides(page.locator('[data-event-id="m1"]'),OWNER_AT);await sides(saved,null);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       return metrics;
     }
@@ -338,12 +365,12 @@ async function check(browser,width,forced){
     assert.ok(await box.isChecked());
     assert.ok(await getChip('codex').locator('button').evaluate(e=>e===document.activeElement && e.matches(':focus-visible')));
     assert.equal(await editor.inputValue(),'Rozpísaná správa');
-    await page.reload();await chat();await sides(saved);await teamReply.waitFor();await sides(teamReply);
+    await page.reload();await chat();await sides(saved,null);await teamReply.waitFor();await sides(teamReply,null);
     assert.equal(await page.locator('[data-event-id="reply-1"]').count(),1);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.goto(origin+'/#/nexus/rozhovory/18');
     const generic=page.locator('#content .first-entry[data-speaker=agent]');
-    await generic.waitFor();await sides(generic);
+    await generic.waitFor();await sides(generic,null);
     assert.equal(await page.locator('#content .first-entry[data-speaker=owner] time').getAttribute('datetime'),'2026-12-04T10:10:00.000Z');
     assert.equal(await generic.locator('.nx-manager-reply').innerText(),stored(2).manager_delivery.reply);
     assert.deepEqual(errors,[]);

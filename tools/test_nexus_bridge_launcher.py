@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,10 +37,25 @@ class ConfigTest(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", delete=False) as f:
             json.dump({"holders": ["nobody"]}, f)
         try:
-            with self.assertRaisesRegex(ValueError, "config_owner"):
+            with (mock.patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=65534)),
+                  self.assertRaisesRegex(ValueError, "config_owner")):
                 L.Config.load(Path(f.name))
         finally:
             os.unlink(f.name)
+
+    def test_only_the_configured_provider_holders_are_admitted(self):
+        claude = pwd.struct_passwd(("claude-holder", "x", 4242, 4242, "", "/home/claude", "/usr/sbin/nologin"))
+        grok = pwd.struct_passwd(("grok-holder", "x", 4243, 4243, "", "/home/grok", "/usr/sbin/nologin"))
+        setup = dict(name=grok.pw_name, provider="grok", connection="aaaaaaaa-bbbb-4ccc-8ddd-000000000075",
+                     thread=4, account=2, owner_state="/home/grok/state")
+        raw = {"holders": [claude.pw_name, setup]}
+        accounts = {entry.pw_name: entry for entry in (claude, grok)}
+        with mock.patch.object(pwd, "getpwnam", side_effect=accounts.__getitem__) as lookup:
+            self.assertEqual(L.Config(raw).holders, {claude.pw_name: claude})
+            lookup.assert_called_once_with(claude.pw_name)
+            lookup.reset_mock()
+            self.assertEqual(L.Config(raw, "grok").holders, {grok.pw_name: grok})
+            lookup.assert_called_once_with(grok.pw_name)
 
 
 class SpawnTest(unittest.TestCase):

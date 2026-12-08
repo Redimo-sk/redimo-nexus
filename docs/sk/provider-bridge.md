@@ -45,16 +45,16 @@ ProviderLink(bridge, application).run(shutdown_event)
   pre aktuálne volanie; kľúč ide len do prostredia procesu aplikácie, nikdy do argumentov, logu,
   stavu ani odpovede.
 
-Poradie jedného kroku: `bridge_read` (jedna správa a kurzor `<relácia>:<poradie>`) → `bridge_ack` →
-spustenie aplikácie → `bridge_reply` → uloženie kurzora. Kurzor sa ukladá až po prijatí odpovede.
-Odpoveď aplikácie sa pred odoslaním uloží do `provider-bridge/<connection_id>/state.json` (0600),
-takže opakovanie po výpadku pošle rovnaký text a nevznikne `bridge_reply_conflict`. Ak most už má
-inú odpoveď, linka ju neprepíše, zapíše `reply_conflict` a ide ďalej. Nová relácia začína od `"0"`
-(most nové relácii staré správy nepreberá). Chyba aplikácie sa vráti ako pevný kód
-(`provider_failed`, `provider_timeout`, `provider_output_too_large`, `provider_invalid_output` …),
-nikdy ako jej výstup. Kroky jedného spojenia bežia pod zámkom profilu, dva pracovníky teda aplikáciu
-pre jednu správu nespustia dvakrát. Pri `bridge_channel` (proces mosta skončil) `run()` skončí
-výnimkou a spúšťač založí novú schválenú reláciu.
+Pod zámkom profilu most potvrdí prevzatie a pred volaním aplikácie uloží reláciu a ID správy do
+`provider-bridge/<connection_id>/state.json` s právami 0600. Cez `bridge_reply` odovzdá iba
+doloženú neprázdnu odpoveď aplikácie. Ak sa stratí potvrdenie o prijatí odpovede, skúsi odovzdať
+uloženú odpoveď bez ďalšieho volania aplikácie. Po chybe poskytovateľa zostáva potvrdené prevzatie.
+Neznámy výsledok aj nejednoznačný rozpracovaný zápis staršej verzie zostávajú v miestnom stave
+aj po reštarte či výmene relácie. Ďalšie správy môžu pokračovať. Pôvodná správa sa pri neurčitom
+výsledku automaticky neodošle znovu.
+
+Pri aktualizácii zachovajte stav spojenia. Pred návratom zastavte most a uchovajte stav, ak
+obsahuje nevyriešené alebo rozpracované pokusy. Staršia verzia nové záznamy nevie rozlíšiť.
 
 Profily sú v `providers/<poskytovateľ>/<poradie>/<spôsob>/` s právami 0700. Inštaláciu schválenú
 vlastníkom rieši existujúci katalóg (`provider_prepare.request_install("grok")`). Prihlásenie
