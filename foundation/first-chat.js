@@ -322,7 +322,7 @@ function renderFirstChat(item, heading, detail) {
       let account=accounts.get(key);
       if(!account){
         const node=add(parent,'div');
-        const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
+        const ui=showOnboarding(node,{snapshot,openTerminal:(source,prepared)=>ownerTerminal?.open(prepared?source:document.activeElement,prepared),
           openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
@@ -745,7 +745,8 @@ function createOwnerTerminal(session){
         window.retry.hidden=false;
         return;
       }
-      if(window.purpose && !state.purposes?.includes(window.purpose)){
+      const personalWorkspace=window.stableId && window.purpose==='codex_account';
+      if(window.purpose && !personalWorkspace && !state.purposes?.includes(window.purpose)){
         status.textContent='Pripojenie zatiaľ nie je dostupné.';window.retry.hidden=false;return;
       }
       const terminal=new URL(state.origin);
@@ -938,7 +939,7 @@ function createOwnerTerminal(session){
     if(!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision<0 ||
        typeof snapshot.visible!=='boolean' || !Array.isArray(snapshot.windows) || snapshot.windows.length>6 ||
        snapshot.windows.some(w=>!w || !/^[0-9a-f]{32}$/.test(w.id) || typeof w.title!=='string' ||
-         (w.purpose!==null && w.purpose!=='claude_manager')) ||
+         ![null,'claude_manager','codex_account'].includes(w.purpose)) ||
        new Set(snapshot.windows.map(w=>w.id)).size!==snapshot.windows.length ||
        (snapshot.active!==null && !snapshot.windows.some(w=>w.id===snapshot.active)))throw Error('terminal workspace');
     workspace=snapshot;
@@ -1035,13 +1036,18 @@ function createOwnerTerminal(session){
     else enterWindow(selected);
     return true;
   }
-  function open(source){
-    if(!initialized || workspace){
+  function open(source,prepared){
+    if(!initialized || workspace || prepared){
       return enqueue(async()=>{
+        if(prepared){
+          if(!chat?.isConnected || routeMissing)return;
+          if(!workspace || prepared.workspace.revision>workspace.revision)applyWorkspace(prepared.workspace);
+        }
         if(!workspace){showPanel(source,true);return;}
         if(!chat?.isConnected || routeMissing)return;
         opener=source;
-        const w=selected || windows[0] || await addWindow(null);
+        const w=prepared?windows.find(window=>window.stableId===prepared.workspace_id):
+          selected || windows[0] || await addWindow(null);
         if(w)await choose(w,true);
       });
     }

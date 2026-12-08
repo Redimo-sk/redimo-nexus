@@ -182,16 +182,17 @@ function showWay(host){
 }
 // The official terminal opens in the right strip, outside this modal dialog: the wizard closes so the terminal can be used.
 let terminalWatch=null;
+// The conversation view can rebuild the strip while the wizard is open, so the panel is looked up again on every change.
 function watchTerminal(){
   terminalWatch?.disconnect();
-  const panel=document.getElementById('nx-terminal');
-  if(!panel)return;
+  if(!document.getElementById('nx-terminal'))return;
   terminalWatch=new MutationObserver(()=>{
     if(!dlg){terminalWatch.disconnect();terminalWatch=null;return;}
-    if(!panel.hidden){terminalWatch.disconnect();terminalWatch=null;opener=null;close();
+    const panel=document.getElementById('nx-terminal');
+    if(panel && !panel.hidden){terminalWatch.disconnect();terminalWatch=null;opener=null;close();
       panel.querySelector('button, [tabindex="0"], textarea')?.focus();}
   });
-  terminalWatch.observe(panel,{attributes:true,attributeFilter:['hidden']});
+  terminalWatch.observe(document.body,{attributes:true,attributeFilter:['hidden'],subtree:true,childList:true});
 }
 
 function keyForm(host){

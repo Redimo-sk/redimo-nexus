@@ -1,5 +1,135 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+async function copyCommand(code,feedback){
+  try{
+    await navigator.clipboard.writeText(code.textContent);
+    feedback.textContent='Príkaz je skopírovaný.';
+  }catch{
+    code.focus();
+    const range=document.createRange();
+    range.selectNodeContents(code);
+    const selection=window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    feedback.textContent='Označený príkaz skopíruj ručne.';
+  }
+}
+
+async function personalProfiles(parent,{endpoint,title,chat}){
+  async function post(data){
+    const response=await fetch(endpoint,{method:'POST',
+      headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    if(response.status===200)return response.json();
+    const body=await response.json().catch(()=>null);
+    throw Object.assign(Error(),{status:response.status,code:body?.error});
+  }
+  async function list(){
+    const result=await post({action:'list'});
+    if(!Array.isArray(result?.accounts))throw Error();
+    return result.accounts;
+  }
+  let accounts;
+  try{accounts=await list();}catch{return;}
+  if(!parent.isConnected)return;
+
+  const section=add(parent,'section');
+  add(section,'h3',title);
+  const feedback=add(section,'p');feedback.setAttribute('role','status');
+  const rows=add(section,'div');
+  const profiles=new Map();
+  let requested=0,rendered=0;
+  function action(box,label,status,run){
+    const trigger=button(box,label,async event=>{
+      if(trigger.disabled)return;
+      trigger.disabled=true;
+      try{await run(trigger,event);}
+      catch(error){
+        status.textContent=error.status===429?'Je otvorených priveľa okien terminálu.':
+          error.code==='personal_profile_withdrawn'?'Účet bol odobratý.':
+          error.status===403?'Nexus tento úkon nepovolil.':
+          'Úkon sa nepodaril. Skús znova.';
+      }finally{trigger.disabled=false;}
+    });
+  }
+  const statusText=state=>state==='signed_in'?'Prihlásené v tomto profile, účet neoverený.':'Prihlásenie zatiaľ nie je overené.';
+  function profile(generation,nativeStatus){
+    const row=add(rows,'div');
+    add(row,'strong','Profil '+generation.slice(-8));
+    const status=add(row,'p',statusText(nativeStatus));status.setAttribute('role','status');
+    const actions=add(row,'div');actions.className='nx-provider-actions';
+    const command=add(row,'div');
+    async function terminal(operation,trigger){
+      command.replaceChildren();
+      if(typeof chat.openTerminal==='function'){
+        let launch;
+        try{
+          launch=await post({action:'launch_'+operation,generation,request_id:crypto.randomUUID(),confirm:true});
+        }catch(error){
+          if(error.status!==503 || !['personal_terminal_unavailable','terminal_service_unavailable'].includes(error.code))throw error;
+        }
+        if(launch){
+          if(row.isConnected && !row.closest('[hidden]'))await chat.openTerminal(trigger,launch);
+          status.textContent=(operation==='login'?'Prihlásenie':'Odhlásenie')+
+            ' pokračuje v súkromnom termináli. Potom zvoľ Overiť prihlásenie.';
+          return;
+        }
+      }
+      const state=await post({action:'open_'+operation,generation,confirm:true});
+      if(typeof state?.terminal_command!=='string' || !state.terminal_command)throw Error();
+      command.replaceChildren();
+      const code=add(command,'code',state.terminal_command);code.tabIndex=-1;
+      button(command,'Skopírovať príkaz',()=>copyCommand(code,status));
+      status.textContent='Spusť príkaz v termináli. Potom zvoľ Overiť prihlásenie.';
+    }
+    action(actions,'Prihlásiť v termináli',status,trigger=>terminal('login',trigger));
+    action(actions,'Overiť prihlásenie',status,async()=>{
+      const state=await post({action:'status',generation});
+      status.textContent=statusText(state.native_status);
+    });
+    action(actions,'Odhlásiť',status,trigger=>terminal('logout',trigger));
+    let confirmed=false;
+    action(actions,'Odobrať účet',status,async(trigger,event)=>{
+      if(event.detail>1)return;
+      if(!confirmed){
+        confirmed=true;
+        trigger.textContent='Naozaj odobrať';
+        return;
+      }
+      confirmed=false;
+      trigger.textContent='Odobrať účet';
+      await post({action:'withdraw',generation,confirm:true});
+      await reload();
+    });
+    return row;
+  }
+  function render(accounts){
+    const enrolled=new Set();
+    for(const account of accounts){
+      if(account?.enrollment!=='enrolled' || typeof account.generation!=='string')continue;
+      const {generation,native_status}=account;
+      enrolled.add(generation);
+      if(!profiles.has(generation))profiles.set(generation,profile(generation,native_status));
+    }
+    for(const [generation,row] of profiles){
+      if(enrolled.has(generation))continue;
+      row.remove();profiles.delete(generation);
+    }
+  }
+  async function reload(){
+    const revision=++requested;
+    const accounts=await list();
+    if(revision<=rendered)return;
+    rendered=revision;
+    render(accounts);
+  }
+  action(section,'Pridať osobný účet',feedback,async()=>{
+    feedback.textContent='';
+    await post({action:'enroll',request_id:crypto.randomUUID(),confirm:true});
+    await reload();
+  });
+  render(accounts);
+}
+
 function showOnboarding(parent,chat,providerKey) {
   const panel = add(parent,'section');
   panel.className='first-provider';
@@ -243,20 +373,7 @@ function showOnboarding(parent,chat,providerKey) {
       code.tabIndex=-1;
       const feedback=add(controls,'p');
       feedback.setAttribute('role','status');
-      button(controls,'Skopírovať príkaz',async()=>{
-        try{
-          await navigator.clipboard.writeText(code.textContent);
-          feedback.textContent='Príkaz je skopírovaný.';
-        }catch{
-          code.focus();
-          const range=document.createRange();
-          range.selectNodeContents(code);
-          const selection=window.getSelection();
-          selection.removeAllRanges();
-          selection.addRange(range);
-          feedback.textContent='Označený príkaz skopíruj ručne.';
-        }
-      });
+      button(controls,'Skopírovať príkaz',()=>copyCommand(code,feedback));
       guideLink(controls,method.personal_app_url,'Otvoriť pripojené relácie Claude Code');
     }else{
       if(!method.nexus_mode && method.personal_app_url)guideLink(controls,method.personal_app_url,'Otvoriť osobnú aplikáciu');
@@ -568,6 +685,7 @@ function showOnboarding(parent,chat,providerKey) {
     if(previous && methods.has(previous))mode.value=previous;
   }catch{}
   refreshMode();
+  if(providerKey==='codex')void personalProfiles(panel,{endpoint:'/codex-profile',title:'Osobný účet ChatGPT',chat});
   return {
     migration(enabled){
       if(!enabled && panel.closest('[hidden]'))loginAfterInstall=null;
