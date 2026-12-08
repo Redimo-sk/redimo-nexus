@@ -2,19 +2,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Focused tests of k9_ziva_skuska_kluca.py without a product: the encodings and the chunked search, the block scan
-of database values, the file walk, and the forked console call as another user. Root in a disposable container."""
+of database values, the file walk, the release directory with its archive read in memory, what the output may hold,
+the excluded providers, and the forked console call as another user. Root in a disposable container, python3 -I."""
 import base64
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import pwd
 import secrets
+import sys
 import tempfile
 import time
 import unittest
 import urllib.parse
 import uuid
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location('k9_ziva', HERE / 'k9_ziva_skuska_kluca.py')
@@ -125,6 +130,69 @@ class Walk(unittest.TestCase):
             seen, failed, counts = live.files({'kluc': live.forms(key.decode())}, [str(root)], since,
                                               [str(root / 'skip')])
         self.assertEqual((seen, failed, counts['kluc']), (2, 0, 2))
+
+
+class Release(unittest.TestCase):
+    def test_directory_and_archive_are_read_in_memory(self):
+        key = value()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current = root / 'releases' / 'r1'
+            current.mkdir(parents=True)
+            (current / 'k9_console.py').write_text("CONSENT = 'k9-pripojit-3'\n", encoding='utf-8')
+            (current / 'SHA256SUMS').write_text('0' * 64 + '  k9_console.py\n', encoding='utf-8')
+            (root / 'current').symlink_to(current, target_is_directory=True)
+            archive = root / 'r1.zip'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.write(current / 'k9_console.py', 'r1/k9_console.py')
+                bundle.write(current / 'SHA256SUMS', 'r1/SHA256SUMS')
+            other = root / 'other.zip'
+            with zipfile.ZipFile(other, 'w') as bundle:
+                bundle.writestr('SHA256SUMS', 'another release\n')
+            listing = sorted(str(p) for p in root.rglob('*'))
+            groups = {'kluc': live.forms(key), 'negativna': live.forms(value()), 'pozitivna': [b'k9-pripojit-3']}
+            saved, live.BASE = live.BASE, root / 'current'
+            try:
+                (seen, failed, counts), (members, same, zcounts) = live.release(groups, archive)
+                _, (_, other_same, _) = live.release(groups, other)
+            finally:
+                live.BASE = saved
+            self.assertEqual(sorted(str(p) for p in root.rglob('*')), listing)
+        self.assertEqual((seen, failed, counts['pozitivna'], counts['kluc'], counts['negativna']), (2, 0, 1, 0, 0))
+        self.assertEqual((members, same, zcounts['pozitivna'], zcounts['kluc'], zcounts['negativna']), (2, True, 1, 0, 0))
+        self.assertFalse(other_same)
+
+
+class Output(unittest.TestCase):
+    def test_numbers_ids_and_state_names_only(self):
+        account = str(uuid.UUID(int=7))
+        self.assertEqual([live.safe(x) for x in (200, None, True, 'key_saved', account, 'Kľúč sk-abc', 'a b', b'x')],
+                         [200, None, True, 'key_saved', account, 'iny', 'iny', 'iny'])
+
+    @unittest.skipUnless(os.geteuid() == 0 and sys.flags.isolated == 1, 'main() runs as root under python3 -I only')
+    def test_codex_and_grok_stop_before_the_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / 'k9-methods.json').write_text(json.dumps({'methods': {
+                'codex_vault_api': {'provider': 'codex'}, 'grok_vault_api': {'provider': 'grok'},
+                'groq_vault_api': {'provider': 'groq'}}}), encoding='utf-8')
+            archive = base / 'r.zip'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                bundle.writestr('SHA256SUMS', '')
+
+            def no_database(*_args, **_kwargs):
+                raise AssertionError('the database was reached')
+            saved = live.BASE, live.database
+            live.BASE, live.database = base, no_database
+            try:
+                for provider in ('codex', 'grok'):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        status = live.main(['--provider', provider, '--zip', str(archive)])
+                    self.assertEqual(status, 2, provider)
+                    self.assertIn('je vylucene', out.getvalue())
+            finally:
+                live.BASE, live.database = saved
 
 
 @unittest.skipUnless(os.geteuid() == 0, 'the forked console call drops to another user: root only')

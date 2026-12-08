@@ -9,11 +9,16 @@ a personal connection (readiness_personal_transition returns bound=0). No verify
 Then four sources are searched for the key in this process: the journal; the service journals with the vault audit
 and /var/log; every database table outside the vault (rows are read into the process, the value never reaches the
 server in an SQL text) with the MariaDB files written during the run; the active release directory with the archive
-of that release, read in memory. Each source also has a positive control (a known non-secret marker, at least 1) and
-a negative control (a fresh value that was never used, 0). A source that cannot be read is unverified.
+of that release, read in memory (nothing is extracted, so no copy of the release is left in /run). Each source also
+has a positive control (a known non-secret marker, at least 1) and a negative control (a fresh value that was never
+used, 0). A source that cannot be read is unverified.
 
 The value exists only in this process and in the child it forks: never in arguments, the environment, a file, a
-pipe, an SQL text or the journal. The output holds IDs, times and counts only.
+pipe, an SQL text or the journal. The output holds IDs, times, counts and state names of fixed enumerations only: no
+row, log line or message is printed, and a failure prints the type of the error only. Nothing is ever repeated.
+
+Providers (condition 1 of the architect, 8. 12. 2026): Codex and Grok are excluded, as they join the owner's first
+thread after the owner's sign-in; any other provider needs an active worker socket and no membership in that thread.
 
   python3 -I k9_ziva_skuska_kluca.py --list                                  # read only
   python3 -I k9_ziva_skuska_kluca.py --provider P --zip RELEASE.zip --sucho   # rehearsal: stores nothing
@@ -25,7 +30,7 @@ fresh value that was never used, and the positive controls are markers that exis
 token renewals in the vault audit, the foundation owner in the database).
 
 Exit status: 0 PASS (or --list), 1 FAIL, 2 STOP before anything was stored, 3 unverified source, 4 the remove did not
-finish (run --finish-remove with the printed IDs; it repeats the same request and is idempotent)."""
+finish (--finish-remove with the printed IDs, only on the architect's decision: it repeats the same request)."""
 import argparse
 import base64
 import datetime
@@ -33,6 +38,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import subprocess
 import sys
@@ -55,6 +61,18 @@ SCRATCH = ('/run', '/tmp', '/var/tmp')
 SKIP_SCRATCH = ('/run/log/journal', '/run/systemd/journal', '/run/user', '/run/credentials')
 CHUNK = 1 << 20
 SEPARATOR = b'\0\xff\0'
+EXCLUDED = ('codex', 'grok')
+STATE_NAME = re.compile(r'[a-z_]{1,32}')
+UUID_TEXT = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def safe(item):
+    """What the output may hold: numbers, None, UUIDs and lower-case state names; any other text prints as 'iny'."""
+    if item is None or isinstance(item, bool) or isinstance(item, int):
+        return item
+    if isinstance(item, str) and (STATE_NAME.fullmatch(item) or UUID_TEXT.fullmatch(item)):
+        return item
+    return 'iny'
 
 # The exact SELECT of readiness_personal_transition (agent-readiness.sql) for a new connection, as a count: 0 means
 # the procedure answers bound=0 and changes no personal binding.
@@ -116,7 +134,7 @@ def snapshot(con):
         for name, sql in SNAPSHOT.items():
             cur.execute(sql)
             rows = cur.fetchall()
-            out[name] = rows[0][0] if len(rows) == 1 and len(rows[0]) == 1 else {r[0]: r[1] for r in rows}
+            out[name] = rows[0][0] if len(rows) == 1 and len(rows[0]) == 1 else {safe(r[0]): r[1] for r in rows}
     return out
 
 
@@ -378,7 +396,7 @@ def release(groups, archive):
             data = bundle.read(info)
             if info.filename.rsplit('/', 1)[-1] == 'SHA256SUMS' and data == manifest:
                 same = True
-            zfinder.bytes(data)
+            zfinder.scan(data)
             members += 1
     return (seen, failed, finder.counts), (members, same, zfinder.counts)
 
@@ -404,16 +422,20 @@ def main(argv=None):
     if args.finish_remove:
         account, request = (str(uuid.UUID(x)) for x in args.finish_remove)
         steps = as_console(finish_remove, account, request)
-        say('akcia', *steps[0])
+        say('akcia', *(safe(x) for x in steps[0]))
         return 0 if steps[0][1] == 200 and steps[0][2] == 'removed' else 4
     table = methods()
+    if args.provider in EXCLUDED:
+        say('STOP poskytovatel', args.provider, 'je vylucene (podmienka 1 architekta), nic sa neulozilo')
+        return 2
     con = database()
     if args.list:
         for provider, method in sorted(table.items()):
             worker, member, bind = eligible(con, provider)
-            say('poskytovatel', provider, 'metoda', method, 'soket_pracovnika=%d' % int(worker),
-                'clen_prveho_vlakna=%d' % member, 'vazba_by_vznikla=%d' % bind,
-                'vhodny=%s' % ('ano' if worker and member == 0 and bind == 0 else 'nie'))
+            excluded = provider in EXCLUDED
+            say('poskytovatel', provider, 'metoda', method, 'vylucene=%d' % int(excluded),
+                'soket_pracovnika=%d' % int(worker), 'clen_prveho_vlakna=%d' % member, 'vazba_by_vznikla=%d' % bind,
+                'vhodny=%s' % ('ano' if worker and member == 0 and bind == 0 and not excluded else 'nie'))
         say('stav', json.dumps(snapshot(con), sort_keys=True))
         return 0
     if not args.provider or args.provider not in table or not args.zip or not args.zip.is_file():
@@ -448,7 +470,7 @@ def main(argv=None):
     else:
         steps = as_console(console_actions, provider, method, key, label)
     for step in steps:
-        say('akcia', *step)
+        say('akcia', *(safe(x) for x in step))
     done = {step[0]: step for step in steps}
     account = done.get('store', [None] * 5)[4]
     stored = done.get('store', [None, None])[1] == 200 and account is not None
@@ -536,4 +558,9 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        status = main()
+    except Exception as exc:  # no traceback: an error text could carry a row or a log line
+        say('VYSLEDOK CHYBA', type(exc).__name__, '(nic sa neopakuje)')
+        status = 1
+    sys.exit(status)
