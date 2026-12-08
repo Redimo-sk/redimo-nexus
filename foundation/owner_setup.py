@@ -8,7 +8,6 @@ import uuid
 from l0_catalog import API_APPS, SUBSCRIPTION_APPS, catalogue
 import kimi_native
 import meta_api_native
-import codex_adapter
 
 
 class SetupSchemaUnavailable(Exception):
@@ -28,14 +27,8 @@ def provider_states(slots, dispatch=None):
             state = "disconnected"
             try:
                 if name == "codex":
-                    login = codex_adapter.login_state()
-                    if login == "ready" and dispatch is not None and not dispatch.confirmed_connection(
-                            name, "subscription", "chatgpt_device"):
-                        login = "unknown"
-                    if login == "ready":
-                        state = "ready"
-                    elif login in ("pending", "failed", "unknown"):
-                        state = "unknown"
+                    # A catalogue slot has no bound Unix owner or personal generation.
+                    state = "unknown"
                 elif name == "kimi":
                     methods = [m["id"] for m in slot["access"]["methods"] if m["nexus_mode"] in slot["modes"]]
                     if any(kimi_native.ready(method) for method in methods):

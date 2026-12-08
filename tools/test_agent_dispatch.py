@@ -7,7 +7,6 @@ from pathlib import Path
 import os
 import subprocess
 import sys
-import tempfile
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -78,7 +77,17 @@ def client(sock):
         def action(step,n,**kw):
             return dict(request_id=str(uuid4()),expected_revision=n,step=step,**kw)
         def auth(action):
-            return ob.invoke(dict(action=action,provider='codex',mode='subscription',access_method='chatgpt_device'))
+            # Synthetic bound session for the dispatch engine. The personal profile route never grants dispatch.
+            if action=='disconnect':
+                removed=ob.invoke(dict(action='disconnect',provider='codex',mode='subscription',access_method='chatgpt_device',
+                                       connection_id=ob.dispatch.sessions['codex'].generation))
+                assert removed['removed']
+                local_ready[0]=False
+            else:
+                with store.provider_lock('codex'):
+                    session=ob.dispatch.transition('codex','subscription','chatgpt_device')
+                    begin()
+                    ob.dispatch.confirm('codex',session,'login')
         ob.dispatch.restart()
         assert ob.roster()=={"agents":[]}
         count=action('manager_count',0,value=1);setup.change(count)
@@ -156,16 +165,12 @@ def client(sock):
         fresh=Onboarding(store);fresh.dispatch.restart()
         assert fresh.roster()['agents'][0]['eligible'] is False
         personal=dict(provider='codex',mode='subscription',access_method='chatgpt_device')
-        assert fresh.invoke(dict(personal,action='status')) == dict(provider='codex',mode='subscription',
-            ready=False,login_state='reconnect_required',account_verified=True)
-        with patch.object(onboarding.codex_adapter,'ready',return_value=False):
-            assert read_states([slot],fresh.dispatch)=={'codex':'unknown'}
+        for operation in ('status','disconnect','login'):
+            response=fresh.invoke(dict(personal,action=operation))
+            assert response['login_state']=='personal_profile_required' and response['native_status']=='unverified' and not response['ready']
+        assert read_states([slot],fresh.dispatch)=={'codex':'unknown'}
         assert setup.snapshot()['manager_providers']==['codex']
-        fresh.invoke(dict(personal,action='disconnect'))
-        assert fresh.invoke(dict(personal,action='status'))['login_state']=='idle'
-        fresh.invoke(dict(personal,action='login'))
-        assert fresh.invoke(dict(personal,action='status'))['ready'] is True
-        assert read_states([slot],fresh.dispatch)=={'codex':'ready'}
+        assert fresh.invoke(dict(personal,action='disconnect',connection_id=generation[-1]))['removed']
         with store.cursor() as cur:
             cur.execute("SELECT id FROM owner_console_threads WHERE thread_key='first'");thread=cur.fetchone()['id']
         store.change(dict(action='message',thread=thread,request_id=str(uuid4()),body='local note'))
@@ -219,28 +224,8 @@ def http_check(sock):
 
 
 def exercise(prefix):
-    env=dict(os.environ,LD_LIBRARY_PATH=str(prefix/'lib/x86_64-linux-gnu'),
-             PYTHONPATH=os.pathsep.join((str(F),str(prefix/'lib/python3/dist-packages'))))
-    with tempfile.TemporaryDirectory() as tmp:
-        base=Path(tmp);base.chmod(0o755)
-        sock=base/'db.sock'
-        flags=['--no-defaults','--basedir='+str(prefix),'--datadir='+str(base/'db')]
-        with (base/'log').open('wb') as log:
-            subprocess.run([prefix/'bin/mariadb-install-db',*flags,'--force','--skip-test-db'],env=env,stdout=log,stderr=log,check=True)
-            server=subprocess.Popen([prefix/'sbin/mariadbd',*flags,'--skip-networking','--user=root','--socket='+str(sock),'--pid-file='+str(base/'pid')],env=env,stdout=log,stderr=log)
-            try:
-                for _ in range(120):
-                    if sock.is_socket():break
-                    time.sleep(.1)
-                def sql(text):subprocess.run([prefix/'bin/mariadb','--no-defaults','--socket='+str(sock),'--user=root'],input=text,text=True,env=env,check=True,stdout=subprocess.DEVNULL)
-                import re
-                import json
-                names=[u['file'] for u in json.loads((F/'schema-migrations.json').read_text())['units'] if u['kind']=='baseline']
-                for name in dict.fromkeys(names+['agent-readiness.sql']): sql((F/name).read_text())
-                sql("CREATE USER nobody@localhost IDENTIFIED VIA unix_socket; GRANT nexus_owner_console TO nobody@localhost; SET DEFAULT ROLE nexus_owner_console FOR nobody@localhost;")
-                sql("USE nexus; INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal) SELECT 1,UUID(),owner_id,'unix:65534:nobody' FROM owner_thread WHERE thread_key='first'")
-                subprocess.run(['runuser','-u','nobody','--','env','LD_LIBRARY_PATH='+env['LD_LIBRARY_PATH'],'PYTHONPATH='+env['PYTHONPATH'],'/usr/bin/python3','-B',__file__,'--client',str(sock)],check=True)
-            finally: server.terminate();server.wait(10)
+    env=dict(os.environ,B=str(prefix.resolve()))
+    subprocess.run(['bash','tools/test-manager-bootstrap.sh','codex-dispatch-regression'],cwd=ROOT,env=env,check=True)
 
 
 if __name__=='__main__':
@@ -248,7 +233,21 @@ if __name__=='__main__':
     args.add_argument('--client');args.add_argument('--mariadb-prefix',type=Path,default=Path('/usr'))
     opts=args.parse_args()
     if opts.client:
-        client(opts.client)
+        # On an unexpected failure, expose only decision codes and timestamp offsets of this disposable fixture.
+        import agent_readiness
+        from collections import deque
+        traces=deque(maxlen=6)
+        decide=agent_readiness._decision
+        def observed(row, records, *args, **kwargs):
+            result=decide(row, records, *args, **kwargs)
+            traces.append((result["reasons"],result["quota"],[w["state"] for w in result["windows"]],
+                           [(r["measured_at"]-row["measured_at"]).total_seconds() for r in records if row["measured_at"]]))
+            return result
+        with patch.object(agent_readiness,"_decision",side_effect=observed):
+            try: client(opts.client)
+            except Exception:
+                print("Synthetic dispatch decisions:",list(traces),flush=True)
+                raise
         http_check(opts.client)
     else:
         exercise(opts.mariadb_prefix)

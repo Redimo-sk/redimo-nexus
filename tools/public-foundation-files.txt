@@ -124,6 +124,7 @@ clean-install-seed.sql
 cockpit_owner_sso.py
 codex-k1-pilot.sql
 codex-personal-enrollment.sql
+codex-personal-readiness.sql
 codex-personal.sh
 codex_adapter.py
 codex_enrollment.py

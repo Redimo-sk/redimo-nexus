@@ -672,6 +672,14 @@
    "sha256": "3368a438df49f5f8f12fd90b6536eabd04722eccad514c87b8c6b8924fc439b0",
    "rollback": "Restore the previous application and stop the personal Antigravity host. Retain the enrollment and history tables. Never reactivate withdrawn generations.",
    "rerunnable": true
+  },
+  {
+   "id": "0080",
+   "file": "codex-personal-readiness.sql",
+   "kind": "expand",
+   "sha256": "ae28f02b6a61363ec8a8aa8ecd161ae5d744b04584f353889c73b62c0bbb0574",
+   "rollback": "Restore the previous application. The procedure owner_codex_readiness stays (No-Delete); no table, row or existing grant changes.",
+   "rerunnable": true
   }
  ]
 }

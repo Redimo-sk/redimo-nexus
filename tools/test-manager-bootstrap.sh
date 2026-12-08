@@ -209,6 +209,21 @@ SQL
 fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
 chmod 0777 "$D/db.sock"
+if [[ $2 = codex-dispatch-regression ]]; then
+    db < foundation/codex-personal-readiness.sql
+    db nexus -e "INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal) SELECT 1,UUID(),owner_id,'unix:65534:nobody' FROM owner_thread WHERE thread_key='first'"
+    ip link set lo up
+    runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B tools/test_agent_dispatch.py --client "$D/db.sock"
+    exit 0
+fi
+if [[ $2 = codex-personal-restart ]]; then
+    db < foundation/codex-personal-readiness.sql
+    # This directory and its root-owned ancestors are visible only in the private mount namespace.
+    mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+    mkdir -m 0711 /run/codex-r352
+    python3 -B tools/test_codex_personal_restart.py "$D/db.sock" /run/codex-r352
+    exit 0
+fi
 ip link set lo up
 db < tools/test_manager_bootstrap.sql
 owner(){ runuser -u nobody -- env PYTHONPATH="$PWD/foundation:$B/lib/python3/dist-packages" python3 -B "$@"; }

@@ -22,7 +22,7 @@ def run(action, generation, profile):
     uid=os.geteuid()
     if not 1000<=uid<2**32-1 or uid!=os.getuid() or action not in ("login","status","logout"):
         raise ValueError("invalid_personal_operation")
-    if any(not isinstance(key,str) or len(key)!=36 or str(UUID(key))!=key for key in (generation,profile)):
+    if any(not isinstance(key,str) or len(key)!=36 or (not UUID(key).int or str(UUID(key))!=key) for key in (generation,profile)):
         raise ValueError("invalid_profile_reference")
     if action!="status" and not all(os.isatty(fd) for fd in (0,1,2)):
         raise ValueError("personal_terminal_required")
@@ -39,6 +39,17 @@ def run(action, generation, profile):
             part.mkdir(mode=0o700,exist_ok=True)
         if not private_dir(part,uid):
             raise ValueError("invalid_profile_scope")
+    def fingerprint():
+        result=[]
+        for path in (*reversed(VOLUME.parents),VOLUME,scope,directory.parent,directory):
+            info=path.lstat()
+            private=path in (scope,directory.parent,directory)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=(uid if private else 0)
+                    or (stat.S_IMODE(info.st_mode)!=0o700 if private else bool(info.st_mode&0o022))):
+                raise ValueError("storage_unverified")
+            result.append((info.st_dev,info.st_ino))
+        return result
+    initial=fingerprint()
     with tempfile.TemporaryDirectory() as work:
         env={"HOME":str(directory),"CODEX_HOME":str(directory),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","TMPDIR":work}
         flags=[f for value in codex_adapter._route_settings("chatgpt") for f in ("-c",value)]
@@ -47,10 +58,11 @@ def run(action, generation, profile):
             reply=subprocess.run(cmd+["login","status"],cwd=work,env=env,stdin=subprocess.DEVNULL,
                                  capture_output=True,timeout=5,umask=0o077)
             # Strict normalized answer. Never send provider stdout/stderr to the web process.
-            return "signed_in" if reply.returncode==0 and b"Logged in using ChatGPT" in (reply.stdout+reply.stderr).splitlines() else "unverified"
+            return "signed_in" if initial==fingerprint() and reply.returncode==0 and [line for line in
+                (reply.stdout.splitlines()+reply.stderr.splitlines()) if line.strip()]==[b"Logged in using ChatGPT"] else "unverified"
         result=subprocess.run(cmd+(["login","--device-auth"] if action=="login" else ["logout"]),
                               cwd=work,env=env,umask=0o077)
-        return "completed" if result.returncode==0 else "unverified"
+        return "completed" if result.returncode==0 and initial==fingerprint() else "unverified"
 
 if __name__=="__main__":
     try:

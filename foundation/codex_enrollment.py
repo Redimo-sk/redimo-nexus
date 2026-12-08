@@ -4,6 +4,16 @@
 from uuid import UUID
 from terminal_workspace import ControllerClient, WorkspaceError
 
+def reference(value):
+    try:
+        return isinstance(value,str) and UUID(value).int != 0 and str(UUID(value)) == value
+    except (ValueError,TypeError):
+        return False
+
+def matching(rows, generation):
+    return (len(rows)==1 and rows[0]["generation"]==generation and reference(generation)
+            and reference(rows[0]["profile_id"]))
+
 def view(row):
     return {"generation":row["generation"],"profile_id":row["profile_id"],
             "enrollment":"withdrawn" if row["withdrawn_at"] else "enrolled",
@@ -12,8 +22,9 @@ def view(row):
 def permitted_launch(store,uid,generation,profile,command):
     with store.cursor() as cur:
         cur.execute("CALL owner_codex_profile('status',%s,%s)",(uid,generation))
-        row=cur.fetchone()
-    return bool(row and row["profile_id"]==profile and (row["withdrawn_at"] is None or command=="logout"))
+        rows=cur.fetchall()
+    return bool(command in ("login","logout") and matching(rows,generation) and rows[0]["profile_id"]==profile
+                and (rows[0]["withdrawn_at"] is None or command=="logout"))
 
 def route(onboarding, uid, payload, workspace=None):
     if type(uid) is not int or not 1000 <= uid < 2**32-1:
@@ -29,14 +40,9 @@ def route(onboarding, uid, payload, workspace=None):
     if "confirm" in payload and payload["confirm"] is not True:
         return 422, {"error":"confirmation_required"}
     ref=payload.get("request_id") if action=="enroll" else payload.get("generation")
-    if action!="list":
-        try:
-            if action.startswith("launch_") and str(UUID(payload["request_id"]))!=payload["request_id"]:
-                raise ValueError
-            if not isinstance(ref,str) or str(UUID(ref))!=ref:
-                raise ValueError
-        except (ValueError,TypeError,AttributeError):
-            return 422,{"error":"invalid_profile_reference"}
+    if ((action!="list" and not reference(ref))
+            or (action.startswith("launch_") and not reference(payload["request_id"]))):
+        return 422,{"error":"invalid_profile_reference"}
     def read(operation):
         with onboarding.store.cursor() as cur:
             cur.execute("CALL owner_codex_profile(%s,%s,%s)",(operation,uid,ref))
@@ -53,6 +59,8 @@ def route(onboarding, uid, payload, workspace=None):
         return 200, {"accounts":[view(row) for row in rows]}
     if not rows:
         return 404, {"error":"personal_profile_unknown"}
+    if not matching(rows,rows[0]["generation"] if action=="enroll" else ref):
+        return 409,{"error":"personal_identity_unverified","native_status":"unverified"}
     state=view(rows[0])
     if action.startswith("launch_"):
         if workspace is None:
@@ -77,9 +85,11 @@ def route(onboarding, uid, payload, workspace=None):
             observation=ControllerClient().request(uid,"codex-profile-status",generation=ref,profile=state["profile_id"])
         except (OSError,WorkspaceError):
             return 200,state
-        if observation.get("state")=="signed_in":
+        if isinstance(observation,dict) and observation=={"ok":True,"state":"signed_in"}:
             current=read("status")
             if current:
+                if not matching(current, ref):
+                    return 409,{"error":"personal_identity_unverified","native_status":"unverified"}
                 state=view(current[0])
                 if state["enrollment"]=="enrolled" and state["profile_id"]==rows[0]["profile_id"]:
                     state["native_status"]="signed_in"

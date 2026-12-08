@@ -123,8 +123,15 @@ class AgentDispatch:
         with self.store.cursor() as cur:
             require_active_owner(cur)
             registered = selected_local_connections(cur)
-        for provider, row in registered.items():
-            self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"], on_restart=True)
+        # Invalidate Codex before a legacy provider can interrupt startup with a handled conflict.
+        for provider in sorted(registered, key=lambda key: key != "codex"):
+            row = registered[provider]
+            try:
+                self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"], on_restart=True)
+            except Exception as exc:
+                if (provider,row["access_mode"],row["access_method"]) == ("codex","subscription","chatgpt_device"):
+                    raise RuntimeError("codex_readiness_invalidation_unavailable") from exc
+                raise
 
     def revoke_local(self, provider, mode, method, generation, *, on_restart=False):
         # The same per-provider lock covers all application login and rotation paths.
@@ -135,7 +142,14 @@ class AgentDispatch:
                 if (current is None or current["connection_id"] != generation or
                         (current["access_mode"], current["access_method"]) != (mode, method)):
                     return False
-                if on_restart and (provider, mode, method) == ("claude", "subscription", "claude_manager_terminal"):
+                if (provider, mode, method) == ("codex", "subscription", "chatgpt_device"):
+                    cur.execute("CALL owner_codex_readiness(%s,%s)", ("suspend" if on_restart else "revoke", generation))
+                    result = cur.fetchone()
+                    if not result or result["changed"] != 1:
+                        if on_restart:
+                            raise RuntimeError("codex_readiness_identity_unverified")
+                        return False
+                elif on_restart and (provider, mode, method) == ("claude", "subscription", "claude_manager_terminal"):
                     try:
                         # The CLI belongs to the Ubuntu user. Revoke its work lease and require a fresh account check.
                         cur.execute("CALL owner_terminal_suspend(%s)", (generation,))

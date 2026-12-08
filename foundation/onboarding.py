@@ -332,7 +332,7 @@ class Onboarding:
         if name == 'kimi':
             return kimi_native.ready(method)
         if name == 'codex':
-            return codex_adapter.ready(mode)
+            return mode != "subscription" and codex_adapter.ready(mode)
         if mode == 'subscription' and name in SUBSCRIPTION_APPS:
             return SUBSCRIPTION_APPS[name].ready()
         if name == 'meta':
@@ -417,14 +417,23 @@ class Onboarding:
             if action == 'status':
                 return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'unavailable'}
             raise ValueError('official_application_unavailable')
+        if (name, mode, method) == ('codex', 'subscription', 'chatgpt_device'):
+            # No Unix owner or personal generation is bound to this legacy endpoint.
+            # Only an explicitly addressed withdrawal of a *readiness* connection is meaningful here.
+            if action == 'disconnect' and set(data) == {'action','provider','mode','access_method','connection_id'}:
+                cid = data['connection_id']
+                if not isinstance(cid, str) or str(uuid.UUID(cid)) != cid:
+                    raise ValueError('invalid_connection_id')
+                removed = self.dispatch.revoke_local(name, mode, method, cid)
+                return {'provider': name, 'ready': False, 'removed': removed}
+            if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
+                return {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
+                        'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+            if action != 'assign':
+                raise ValueError('personal_profile_required')
         if action == 'status':
             if name == 'kimi':
                 return {'provider': name, 'mode': mode, **kimi_native.status(method)}
-            if name == 'codex' and mode == 'subscription':
-                lifecycle = codex_adapter.login_state()
-                if lifecycle == 'ready' and not self.dispatch.confirmed_connection(name, mode, method):
-                    return {'provider': name, 'mode': mode, 'ready': False, 'login_state': 'reconnect_required', 'account_verified': True}
-                return {'provider': name, 'mode': mode, 'ready': lifecycle == 'ready', 'login_state': lifecycle}
             if mode == 'subscription' and selected['flow'] != 'api_key' and name in SUBSCRIPTION_APPS:
                 if (name,method) == ('grok','grok_device'):
                     with self.lock:
@@ -478,8 +487,6 @@ class Onboarding:
                     API_APPS[name].disconnect()
             elif action == 'login' and name == 'kimi' and method == 'kimi_device':
                 result = kimi_native.begin()
-            elif action == 'login' and name == 'codex' and mode == 'subscription':
-                result = codex_adapter.begin()
             elif action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
                 result = dict(SUBSCRIPTION_APPS[name].begin(session.generation), connection_id=session.generation)
             elif action == 'login' and mode == 'subscription' and name in SUBSCRIPTION_APPS:
