@@ -5,6 +5,7 @@
 The broker token may write (CAS) a K9 value, read its version metadata, destroy it, renew itself and mint a
 reader token through the fixed role of one method. It can never read a value, revoke any token, write a policy
 or role, or mint a token outside those roles. A reader token reads one account leaf, once, for at most 15 min."""
+import sys
 import threading
 import time
 
@@ -13,6 +14,10 @@ import local_vault as vault
 
 PERIOD = '168h'
 RENEW_EVERY = 3600
+# sys/health statuses of OpenBao that are not a failure of the vault: sealed (503) or not initialized (501), and a
+# standby (429), a DR secondary (472) or a performance standby (473), none of which persists a write.
+HEALTH_SEALED = (501, 503)
+HEALTH_STANDBY = (429, 472, 473)
 READER_MAX_TTL = 900
 # Role guard on entity aliases (glob): a K9 account UUID has four hyphens. The broker also requires the exact
 # UUID form, and the templated path ends in the alias, so '*', '+', '..' or a template can never widen it.
@@ -164,6 +169,32 @@ def renewal_interval(lease_seconds, every=RENEW_EVERY):
     return min(every, max(1.0, lease_seconds / 3))
 
 
+def health(timeout=5):
+    """The local OpenBao as the broker needs it, (word, cluster_id): ('active', cluster_id) only when sys/health
+    answers 200 for an initialized, unsealed node that is no standby; ('sealed', None) for 503, or 501 before the
+    initialization; ('standby', None) for 429, 472 or 473; ('unavailable', None) for no answer, any other status or
+    another body. Incident 4.1 (8. 12. 2026): after an unseal OpenBao 2.7 first runs as a standby that serves reads,
+    while sys/seal-status already says unsealed, and refuses writes with readonly storage, so the renew-self of the
+    broker failed until the node took the HA lock and became active."""
+    try:
+        status = vault.call('GET', 'sys/health', timeout=timeout)
+    except vault.VaultError as exc:
+        if exc.status in HEALTH_SEALED:
+            return 'sealed', None
+        if exc.status in HEALTH_STANDBY:
+            return 'standby', None
+        return 'unavailable', None
+    except Exception:
+        return 'unavailable', None
+    if not isinstance(status, dict):
+        return 'unavailable', None
+    cluster = status.get('cluster_id')
+    if (status.get('initialized') is True and status.get('sealed') is False and status.get('standby') is False
+            and status.get('performance_standby', False) is False and isinstance(cluster, str) and cluster):
+        return 'active', cluster
+    return 'unavailable', None
+
+
 class Vault:
     """Broker side. Every failure becomes vault_locked, vault_unavailable, conflict or a 404 VaultError."""
 
@@ -176,18 +207,18 @@ class Vault:
         self.cluster_id = cluster_id
         self.renew_every = renew_every
         self.next_renewal = 0.0
+        # Renewals refused in a row since the last one OpenBao accepted (housekeeping retries the first of them 1 s
+        # apart; it sets 0 again whenever the vault is not ready).
+        self.refused = 0
         self.lock = threading.Lock()
 
     def state(self):
-        try:
-            status = vault.call('GET', 'sys/seal-status', timeout=5)
-        except Exception:
-            return 'vault_unavailable'
-        if status.get('sealed') is True:
+        """ready only for the active node of this installation (health); sealed or not initialized is
+        vault_locked; a standby, another cluster_id or no answer is vault_unavailable."""
+        word, cluster = health()
+        if word == 'sealed':
             return 'vault_locked'
-        if status.get('sealed') is not False or not isinstance(status.get('cluster_id'), str):
-            return 'vault_unavailable'
-        return 'ready' if status['cluster_id'] == self.cluster_id else 'vault_unavailable'
+        return 'ready' if word == 'active' and cluster == self.cluster_id else 'vault_unavailable'
 
     def ready(self):
         state = self.state()
@@ -196,11 +227,30 @@ class Vault:
         self.renew()
 
     def renew(self, force=False):
+        """Renew the broker token when it is due or forced. True when OpenBao renewed it, False when it was not due;
+        a refusal raises wire.Refused. Every request goes to the journal with its attempt (refusals in a row before
+        it, plus one) and its result or code, never a value (incident 4.1, architect 8. 12. 2026)."""
         with self.lock:
             if not force and time.monotonic() < self.next_renewal:
-                return
-            auth = self.call('POST', 'auth/token/renew-self', {})['auth']
-            self.next_renewal = time.monotonic() + renewal_interval(auth['lease_duration'], self.renew_every)
+                return False
+            try:
+                auth = self.call('POST', 'auth/token/renew-self', {})['auth']
+                every = renewal_interval(auth['lease_duration'], self.renew_every)
+            except (KeyError, TypeError):
+                refusal = wire.Refused('vault_unavailable')
+            except wire.Refused as exc:
+                refusal = exc
+            else:
+                refusal = None
+            if refusal is not None:
+                self.refused += 1
+                print('k9-broker: vault renew attempt=%d refused code=%s' % (self.refused, refusal.code),
+                      file=sys.stderr, flush=True)
+                raise refusal
+            self.next_renewal = time.monotonic() + every
+            print('k9-broker: vault renew attempt=%d ok' % (self.refused + 1), file=sys.stderr, flush=True)
+            self.refused = 0
+            return True
 
     def call(self, method, route, payload=None, passthrough=()):
         try:

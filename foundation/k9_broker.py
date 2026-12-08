@@ -27,6 +27,8 @@ import local_vault
 
 TICKET_SECONDS = 30
 LEASE_SECONDS = 10
+# Renewals of the broker token tried 1 s apart after the vault answers ready, before the 30 s retry (incident 4.1).
+RENEW_QUICK = 3
 PROBE_TIMEOUT = 90
 WORK_TIMEOUT = 330
 MAX_PROMPT = 600000
@@ -914,18 +916,26 @@ class Broker:
                 self.release(account=account)
             if now >= retry:
                 try:
-                    if self.vault.state() == 'ready':
-                        # The first time the vault answers ready after a start with it sealed, an unseal or a vault
-                        # restart, MariaDB and OpenBao are reconciled before anything else (posudok r4, point 6).
+                    ready = self.vault.state() == 'ready'
+                    # The first time the vault answers ready after a start with it sealed, an unseal or a vault
+                    # restart, MariaDB and OpenBao are reconciled before anything else (posudok r4, point 6).
+                    if ready and not self.reconciled:
+                        self.reconciled = self.reconcile()['skipped'] == 0
                         if not self.reconciled:
-                            self.reconciled = self.reconcile()['skipped'] == 0
-                            if not self.reconciled:
-                                retry = now + 30
-                        self.vault.renew()
-                    else:
-                        self.reconciled = False
+                            retry = now + 30
                 except wire.Refused:
+                    ready = False
                     retry = now + 30
+                if not ready:
+                    self.reconciled = False
+                    self.vault.refused = 0
+                else:
+                    try:
+                        self.vault.renew()
+                    except wire.Refused:
+                        # The first RENEW_QUICK refusals after the vault answered ready are retried 1 s apart,
+                        # later ones after 30 s (incident 4.1, architect 8. 12. 2026); the vault logs each.
+                        retry = max(retry, now + (1 if self.vault.refused < RENEW_QUICK else 30))
             time.sleep(1)
 
 

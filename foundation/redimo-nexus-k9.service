@@ -1,7 +1,11 @@
 [Unit]
 Description=REDIMO Nexus K9 broker (API-key accounts in the Nexus vault)
 Documentation=file:///opt/redimo-nexus/current/k9-api-key-vault.md
-Requires=redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket mariadb.service
+# Incident 4.1 (8. 12. 2026): a controller that started the units one by one in alphabetical order started the broker
+# before the vault, so grant-socket waited for a socket that could not appear and the whole start failed. Requires=
+# with After= makes every start of the broker start the vault first; grant-socket then waits at most 60 s in all for
+# the socket and the active vault, and only a socket that does not appear fails the start (k9-admin.py).
+Requires=redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket mariadb.service redimo-nexus-vault.service
 Wants=redimo-nexus-k9-lease-files.socket
 After=redimo-nexus-vault.service mariadb.service redimo-nexus-k9-lease-files.socket
 # An OpenBao restart recreates its socket without the ACL: the broker restarts with it (grant-socket).
