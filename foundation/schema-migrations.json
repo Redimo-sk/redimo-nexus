@@ -604,6 +604,14 @@
      "reason": "Grant retirement and the corresponding authority write must commit together. A trigger error, deadlock or interrupted write aborts the authority change and the caller can retry the operation."
     }
    ]
+  },
+  {
+   "id": "0073",
+   "file": "targeted-testing-rule.sql",
+   "kind": "expand",
+   "sha256": "d22d3412c857658bee93839825b9bedf48c9c4831a9e1d239738c884b5099d33",
+   "rerunnable": true,
+   "rollback": "Keep the topic row. A later topic revision replaces the guidance; earlier releases show the extra rule and need nothing else."
   }
  ]
 }

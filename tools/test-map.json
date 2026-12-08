@@ -1,0 +1,24 @@
+{
+ "note": "Targeted test selection (tools/select_tests.py). core: touching one of these requires the full run. no_test: needs no test when no test names it. only: derived files and the only tests they need. extra: edges the text does not show.",
+ "core": [
+  "foundation/foundation-mariadb.sql",
+  "foundation/nexus_migrate.py",
+  "foundation/setup-ubuntu.sh",
+  "tools/build_foundation.py"
+ ],
+ "no_test": [
+  "docs/*",
+  "*.md",
+  "LICENSES/*",
+  "LICENSE",
+  "NOTICE",
+  "REUSE.toml"
+ ],
+ "only": {
+  "foundation/SHA256SUMS": ["tools/check_distribution.py"]
+ },
+ "extra": {
+  "foundation/*.sql": ["tools/test-schema-migrations.sh"],
+  "foundation/schema-migrations.json": ["tools/test-schema-migrations.sh"]
+ }
+}

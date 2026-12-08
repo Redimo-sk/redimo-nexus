@@ -14,6 +14,11 @@ Thank you for helping. A few rules keep the project safe to publish and easy to 
 
 1. Run `tools/run_tests.sh`. It runs the unit tests, the catalogue and accessibility checks
    and `tools/check_public.py`.
+   After a partial change, run only the tests of the touched parts and their direct dependencies:
+   `tools/select_tests.py --base <last revision with approved tests> --record <file>` lists them and
+   records the reason. Approved parts the change does not touch keep their evidence. The full run is
+   needed only when the shared core in `tools/test-map.json` changes, or with `--full --reason`.
+   A file no test covers stops the selection (exit 3): extend the map or give the reason.
 2. Use only synthetic data in tests: addresses from 192.0.2.0/24, 198.51.100.0/24,
    203.0.113.0/24 or 2001:db8::/32, domains example.org, example.com, example.net or `*.test`,
    invented names.
