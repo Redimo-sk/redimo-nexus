@@ -27,7 +27,13 @@ rd-header-search[data-rd-search-ready] [data-rd-search-panel] {
 rd-header-search input[type="search"] {
   box-sizing: border-box;
   inline-size: min(100%, 22rem);
-  min-inline-size: 0;
+  min-inline-size: min(44px, 100%);
+  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
+  padding-inline: var(--rd-space-sm, 8px);
+  border: 1px solid var(--rd-border-strong, var(--edge, currentColor));
+  border-radius: var(--rd-radius-md, 12px);
+  background-color: var(--rd-surface, var(--sheet, Field));
+  color: var(--rd-text, var(--ink, FieldText));
   font: inherit;
 }
 rd-header-search button[aria-controls] {
@@ -49,5 +55,6 @@ rd-header-search :is(button,input):focus-visible {
 rd-header-search [hidden] { display: none; }
 @media (forced-colors: active) {
   rd-header-search button[aria-controls] { background: ButtonFace; color: ButtonText; }
+  rd-header-search input[type="search"] { background-color: Field; color: FieldText; border-color: FieldText; }
   rd-header-search :is(button,input):focus-visible { outline-color: Highlight; }
 }

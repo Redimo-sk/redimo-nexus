@@ -403,5 +403,6 @@ workspace-guide.js
 ziva-hudba.js
 compass.svg
 agenda-controls.css
+recipient-list.js
 header-search.css
 header-search.js

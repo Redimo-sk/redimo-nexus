@@ -132,7 +132,8 @@ input[type="search"].rd-agenda-search:focus {
 .rd-recipient-state[data-rd-state="blocked"] > .rd-state-marker::before { content: "⊘"; }
 .rd-recipient-state[data-rd-state="stored"] > .rd-state-marker::before { content: "▣"; }
 .rd-recipient-state[data-rd-state="bridge_read"] > .rd-state-marker::before { content: "◉"; }
-.rd-recipient-state:is([data-rd-state="bridge_ack"],[data-rd-state="received"]) > .rd-state-marker::before { content: "✓"; }
+.rd-recipient-state[data-rd-state="bridge_ack"] > .rd-state-marker::before { content: "✓"; }
+.rd-recipient-state[data-rd-state="received"] > .rd-state-marker::before { content: "↓"; }
 .rd-recipient-state[data-rd-state="bridge_reply"] > .rd-state-marker::before { content: "↩"; }
 .rd-recipient-state[data-rd-state="complete"] > .rd-state-marker::before { content: "✓✓"; }
 .rd-recipient-state[data-rd-state="working"] > .rd-state-marker::before { content: "•••"; }
@@ -165,6 +166,99 @@ input[type="search"].rd-agenda-search:focus {
   button.rd-agenda-collapse { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
   input[type="search"].rd-agenda-search { border-color: FieldText; background: Field; color: FieldText; }
   button.rd-agenda-collapse:focus-visible, input[type="search"].rd-agenda-search:focus { outline-color: Highlight; }
+}
+
+/* Preserve the address, date and sender grid of the host. Only this strip
+   scrolls inline. The choice of compact labels follows its available width. */
+rd-recipient-list {
+  display: block;
+  box-sizing: border-box;
+  container: rd-recipients / inline-size;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+rd-recipient-list > [data-rd-recipient-strip] {
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  gap: var(--rd-space-xs, 4px);
+  overflow: auto hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+}
+rd-recipient-list [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: minmax(0, auto) max-content max-content;
+  align-items: center;
+  justify-content: start;
+  flex: 0 0 auto;
+  gap: .2em;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: max(2em, 44px);
+  margin: 0;
+  padding: .12em .2em;
+  border: 1px solid currentColor;
+  border-radius: var(--rd-radius-xs, 6px);
+  font: inherit;
+  line-height: 1.25;
+  text-align: start;
+  white-space: nowrap;
+  color: var(--rd-text, var(--ink, CanvasText));
+  background-color: var(--rd-surface, var(--sheet, Canvas));
+}
+rd-recipient-list .rd-recipient-compact > .rd-recipient-name {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+rd-recipient-list .rd-recipient-compact > .rd-state-marker { min-inline-size: 1.2em; }
+rd-recipient-list .rd-recipient-compact > .rd-state-label { white-space: nowrap; }
+rd-recipient-list .rd-recipient-compact:focus-visible {
+  outline: 2px solid var(--rd-control-focus, Highlight);
+  outline-offset: -2px;
+}
+@container rd-recipients (max-width: 15rem) {
+  rd-recipient-list [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact {
+    grid-template-columns: minmax(0, auto) max-content;
+  }
+  rd-recipient-list .rd-recipient-compact > .rd-state-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+rd-recipient-list > [data-rd-recipient-detail] {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  max-inline-size: min(32rem, calc(100vw - 8px));
+  max-block-size: calc(100dvh - 8px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  margin: 0;
+  padding: .35rem .55rem;
+  border: 1px solid currentColor;
+  border-radius: var(--rd-radius-sm, 8px);
+  color: var(--rd-text, var(--ink, CanvasText));
+  background: var(--rd-surface, var(--sheet, Canvas));
+  font: inherit;
+  text-align: start;
+}
+@media (forced-colors: active) {
+  rd-recipient-list .rd-recipient-compact:focus-visible { outline-color: Highlight; }
+  rd-recipient-list > [data-rd-recipient-detail] { background: Canvas; color: CanvasText; }
 }
 
 /* SPDX-License-Identifier: AGPL-3.0-only
@@ -1265,14 +1359,20 @@ html[data-theme=hc] body.redimo-studio.nexus-console main #content .nx-compose-a
 .nx-team-review li {margin-block:.5rem;overflow-wrap:anywhere;}
 /* Owner's request of 7. 12.: the state of delivery stands at the name of each addressee (catalogue element
    recipient-state); the name with its mark opens the steps for that message, so the list needs no heading. */
-/* Where the cell is too narrow for both, the name goes under its marker, so both are seen at the first place. */
-.nx-message-address .rd-recipient-state {flex-wrap:wrap;justify-content:center;}
+/* The addressees stand in the catalogue strip rd-recipient-list beside the word Adresát, in the one line of the
+   heading; only the strip scrolls, and a long name ends with an ellipsis while its marker stays whole. */
+.first-entry-meta .nx-message-address:has(> rd-recipient-list) {display:flex;align-items:center;gap:.25em;overflow:visible;}
+.nx-message-address > rd-recipient-list {flex:1 1 auto;inline-size:auto;min-inline-size:0;}
+/* On a wide screen the strip of addressees takes the room the short sender does not need, as in the acceptance
+   of the catalogue (Studio rc.16); a narrow screen keeps the columns of the heading. */
+@media (min-width:701px) {
+  .first-entry-meta:has(> .nx-message-address > rd-recipient-list) {grid-template-columns:minmax(0,1fr) max-content minmax(3rem,.15fr);}
+}
 main .nx-message-address button.nx-recipient {
   font:inherit;color:inherit;background:none;border:0;box-shadow:none;border-radius:.4rem;
   min-height:0;padding:.1rem .2rem;margin:0;cursor:pointer;text-align:start;
 }
 main .nx-message-address button.nx-recipient:hover:enabled {box-shadow:none;background:color-mix(in srgb,currentColor 12%,transparent);}
-main .nx-message-address button.nx-recipient strong {text-decoration:underline;text-underline-offset:3px;}
 main .nx-message-address button.nx-recipient:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
 .nx-team-review[data-marks] > summary {display:none;}
 .nx-manager-notice {margin:0 0 .4rem;padding:.2rem .6rem;border-inline-start:3px solid var(--edge);font-size:.86em;line-height:1.45;color:var(--ink);}
@@ -1753,7 +1853,13 @@ rd-header-search[data-rd-search-ready] [data-rd-search-panel] {
 rd-header-search input[type="search"] {
   box-sizing: border-box;
   inline-size: min(100%, 22rem);
-  min-inline-size: 0;
+  min-inline-size: min(44px, 100%);
+  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
+  padding-inline: var(--rd-space-sm, 8px);
+  border: 1px solid var(--rd-border-strong, var(--edge, currentColor));
+  border-radius: var(--rd-radius-md, 12px);
+  background-color: var(--rd-surface, var(--sheet, Field));
+  color: var(--rd-text, var(--ink, FieldText));
   font: inherit;
 }
 rd-header-search button[aria-controls] {
@@ -1775,6 +1881,7 @@ rd-header-search :is(button,input):focus-visible {
 rd-header-search [hidden] { display: none; }
 @media (forced-colors: active) {
   rd-header-search button[aria-controls] { background: ButtonFace; color: ButtonText; }
+  rd-header-search input[type="search"] { background-color: Field; color: FieldText; border-color: FieldText; }
   rd-header-search :is(button,input):focus-visible { outline-color: Highlight; }
 }
 

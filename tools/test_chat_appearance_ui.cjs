@@ -145,16 +145,18 @@ async function check(browser,width,forced){
     assert.equal(await page.getByText('Adresáti zadania').count(),0);
     assert.equal(await page.locator('.first-transcript .nx-team-review > summary:visible').count(),0);
     const marks=await page.locator('.first-transcript .first-entry[data-speaker=owner] .nx-recipient').evaluateAll(chips=>chips.map(chip=>{
-      // The mark is the catalogue element recipient-state: its marker stands before the name, or above it in a narrow cell.
-      const mark=chip.querySelector(':scope > .rd-state-marker'),m=mark.getBoundingClientRect(),n=chip.querySelector('strong').getBoundingClientRect();
+      // Catalogue element recipient-list (Studio rc.16): name, marker and words of the state in one compact control.
+      const mark=chip.querySelector(':scope > .rd-state-marker'),words=chip.querySelector(':scope > .rd-state-label'),name=chip.querySelector(':scope > .rd-recipient-name');
+      const m=mark.getBoundingClientRect(),c=chip.getBoundingClientRect();
       const glyph=getComputedStyle(mark,'::before').content;
-      return {id:chip.closest('[data-event-id]').dataset.eventId,who:chip.dataset.provider,state:chip.dataset.state,label:mark.getAttribute('aria-label'),
-        catalog:chip.classList.contains('rd-recipient-state'),rd:chip.dataset.rdState ?? null,glyph,own:chip.querySelectorAll('svg').length,
-        role:mark.getAttribute('role'),control:chip.tagName,
-        // Before the name on its line, or above it where the cell is too narrow for both.
-        beside:m.width>=12 && m.height>=12 && ((m.right<=n.left+1 && m.top<n.bottom && m.bottom>n.top) || (m.bottom<=n.top+1 && m.left<n.right && m.right>n.left))};
+      return {id:chip.closest('[data-event-id]').dataset.eventId,who:chip.dataset.provider,state:chip.dataset.state,label:words?.textContent,
+        catalog:chip.matches('rd-recipient-list > [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact'),rd:chip.dataset.rdState ?? null,glyph,own:chip.querySelectorAll('svg').length,
+        hidden:mark.getAttribute('aria-hidden'),control:chip.tagName,
+        order:Boolean(name && words && name.compareDocumentPosition(mark)&4 && mark.compareDocumentPosition(words)&4),
+        whole:m.width>=10 && m.height>=10 && m.left>=c.left-0.5 && m.right<=c.right+0.5,
+        named:chip.tagName==='BUTTON' || (chip.getAttribute('role')==='group' && chip.tabIndex===0 && chip.getAttribute('aria-label')===name.textContent+' · '+words.textContent)};
     }));
-    for(const mark of marks)assert.ok(mark.catalog && mark.beside && mark.own===0 && mark.label && mark.role==='img' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
+    for(const mark of marks)assert.ok(mark.catalog && mark.order && mark.whole && mark.named && mark.own===0 && mark.label && mark.hidden==='true' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
     const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.rd,mark.label,mark.control];};
     assert.deepEqual(markOf('m1','codex'),['answered','bridge_reply','Agent odpovedal','SPAN']);
     assert.deepEqual(markOf('m3','claude'),['answered','bridge_reply','Agent odpovedal','BUTTON']);
@@ -165,8 +167,8 @@ async function check(browser,width,forced){
     // Different states keep different glyphs, so they are told apart without colour.
     const glyphOf=rd=>marks.find(row=>row.rd===rd)?.glyph;
     assert.equal(new Set(['bridge_reply','pending','stored'].map(glyphOf)).size,3,JSON.stringify(marks));
-    // WCAG 1.4.1: without colour (forced colours) every state used here keeps its own glyph; only received and
-    // taken share the tick of the catalogue, and their words tell them apart.
+    // WCAG 1.4.1: without colour (forced colours) every state keeps its own glyph; since Studio rc.16 the delivery
+    // (received) and the taking over (bridge_ack) differ in shape as well.
     await page.emulateMedia({forcedColors:'active'});
     const plain=await page.evaluate(()=>{
       const box=document.createElement('div');document.body.append(box);
@@ -180,10 +182,19 @@ async function check(browser,width,forced){
     });
     await page.emulateMedia({forcedColors:'none'});
     assert.ok(Object.values(plain).every(row=>row.forced && row.glyph && row.glyph!=='none'),JSON.stringify(plain));
-    assert.equal(plain.received.glyph,plain.bridge_ack.glyph,JSON.stringify(plain));
-    assert.equal(new Set(['stored','pending','received','bridge_reply','none'].map(rd=>plain[rd].glyph)).size,5,JSON.stringify(plain));
+    assert.equal(new Set(Object.values(plain).map(row=>row.glyph)).size,6,JSON.stringify(plain));
     metrics.glyphs=Object.fromEntries(Object.entries(plain).map(([rd,row])=>[rd,row.glyph]));
     metrics.marks=marks.length;
+    // The whole name and state are shown on focus in the catalogue detail; Escape hides it and keeps the focus.
+    const single=page.locator('[data-event-id="m1"] .nx-recipient[data-provider=codex]'),detail=page.locator('[data-event-id="m1"] rd-recipient-list > [data-rd-recipient-detail]');
+    await single.focus();
+    await page.waitForFunction(()=>document.querySelector('[data-event-id="m1"] rd-recipient-list > [data-rd-recipient-detail]')?.matches(':popover-open'));
+    const whole=await single.evaluate(chip=>chip.querySelector('.rd-recipient-name').textContent+' · '+chip.querySelector('.rd-state-label').textContent);
+    assert.equal(await detail.textContent(),whole);
+    assert.ok(await detail.evaluate(tip=>{const r=tip.getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;}));
+    await page.keyboard.press('Escape');
+    assert.ok(!(await detail.evaluate(tip=>tip.matches(':popover-open'))));
+    assert.ok(await single.evaluate(chip=>chip===document.activeElement));
     // Notice PA-21 v3 of 7. 12., word for word, above the composer. Architect's decision of 7. 12. night: both points
     // stand in the summary and are seen at every width; the rest opens with it.
     const notice=page.locator('.first-composer .nx-manager-notice');
@@ -241,11 +252,12 @@ async function check(browser,width,forced){
     if(width<=390){
       const first=page.locator('[data-event-id="m1"] .nx-message-address');
       assert.ok(await first.evaluate(cell=>{
-        const [chip]=cell.querySelectorAll('.nx-recipient'),frame=cell.getBoundingClientRect();
-        const text=document.createRange();text.selectNodeContents(chip.querySelector('strong'));
+        // Studio rc.16: a name too long for the cell ends with an ellipsis; the control and its marker stay whole.
+        const [chip]=cell.querySelectorAll('.nx-recipient'),frame=cell.getBoundingClientRect(),name=chip.querySelector('.rd-recipient-name');
         const visible=r=>r.width>0 && r.left>=frame.left-1 && r.right<=frame.right+1;
-        return cell.querySelector('.nx-to-prefix')?.textContent.includes('Adresát') &&
-          visible(text.getBoundingClientRect()) && visible(chip.querySelector(':scope > .rd-state-marker').getBoundingClientRect());
+        const fits=name.scrollWidth<=name.clientWidth || getComputedStyle(name).textOverflow==='ellipsis';
+        return cell.querySelector('.nx-to-prefix')?.textContent.includes('Adresát') && fits && name.clientWidth>0 &&
+          visible(chip.getBoundingClientRect()) && visible(chip.querySelector(':scope > .rd-state-marker').getBoundingClientRect());
       }),'first recipient name and status are visible together at initial position');
     }
     await capture('chat');

@@ -78,7 +78,7 @@ async function check(browser,width,mode){
     await page.goto(origin);
     const team=page.locator('.first-transcript .nx-team-review');
     const chip=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="codex"]');
-    const mark=async()=>(await chip.locator('.rd-state-marker').getAttribute('aria-label'))+' | '+(await chip.getAttribute('data-rd-state'));
+    const mark=async()=>(await chip.locator('.rd-state-label').textContent())+' | '+(await chip.getAttribute('data-rd-state'));
     await team.getByRole('button',{name:'Náhľad pre manažéra'}).click();
     if(mode==='native'){
       // Without a connected work session the server refuses the route and the usual review follows.
