@@ -219,7 +219,7 @@ function keyForm(host){
   // Its text, version and language come from the K9 catalogue once the methods are known (see consentText).
   const consent=add(fields,'p');
   consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-consent';
-  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='store';
+  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.className='rd-btn';submit.dataset.act='store';
   submit.setAttribute('aria-describedby',consent.id);
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');
   if(s.k9===false){why.textContent='Pripojenie kľúčom API bude dostupné po aktualizácii trezoru Nexusu.';return;}
@@ -236,7 +236,7 @@ function keyForm(host){
       const hidden=add(methodsHost,'input');hidden.type='hidden';hidden.name='access_method';hidden.value=methods[0].id;
     }else{
       const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
-      const select=add(wrap,'select');select.name='access_method';
+      const select=add(wrap,'select');select.name='access_method';select.className='rd-form-input';
       for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
     }
     const ct=await consentText();
@@ -292,7 +292,8 @@ function keyForm(host){
 }
 function input(form,label,name,type){
   const wrap=add(form,'label');add(wrap,'span',label);
-  const node=add(wrap,'input');node.type=type;node.name=name;return node;
+  // Catalogue element of the Studio form dialog (rd-form-input, Codex r290).
+  const node=add(wrap,'input');node.type=type;node.name=name;node.className='rd-form-input';return node;
 }
 async function result(requestId,host){
   const mine=run;
@@ -376,7 +377,7 @@ function rotateForm(line,item){
   const fields=add(form,'fieldset');fields.disabled=true;
   const key=input(fields,'Nový kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   const consent=add(fields,'p');consent.className='nx-wizard-consent';consent.id='nx-wizard-k9-rotate-consent';
-  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.dataset.act='rotate';
+  const submit=add(fields,'button','Pripojiť');submit.type='submit';submit.className='rd-btn';submit.dataset.act='rotate';
   submit.setAttribute('aria-describedby',consent.id);
   btn(fields,'Zrušiť',()=>{form.remove();line.querySelector('[data-act=rotate-open]')?.focus();},'rotate-cancel');
   const note=add(form,'p');note.className='nx-wizard-status';note.setAttribute('role','status');note.textContent='Načítavam text súhlasu…';
@@ -454,7 +455,8 @@ function open(options={}){
   // way 'key': the entry "Pripojiť kľúčom API" goes straight to the key form after the provider is chosen.
   s={step:0,provider:preset,way:options.way==='key' ? 'key' : null,accounts:[],k9:null,pending:null,notice:'',connected:false};
   if(preset && s.way)s.step=1;
-  dlg=document.createElement('dialog');dlg.className='nx-wizard';
+  // The native dialog takes part in the Studio form materials (data-rd-studio-form, dialog-form.css).
+  dlg=document.createElement('dialog');dlg.className='nx-wizard';dlg.dataset.rdStudioForm='';
   dlg.setAttribute('aria-labelledby','nx-wizard-title');
   const head=add(dlg,'header');head.className='nx-wizard-head';
   const title=add(head,'h2','Pridať agenta alebo účet');title.id='nx-wizard-title';
