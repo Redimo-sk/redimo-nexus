@@ -37,7 +37,8 @@ def exchange(method, path, key, payload):
         conn.close()
 
 
-def run(action, model, key, req, send=exchange):
+def run_with_usage(action, model, key, req, send=exchange):
+    """Return one response and its optional request-local counters. Never persist them here."""
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,2048}", key):
         raise Failure("provider_rejected_key")
     if not isinstance(req, dict) or req.get("model") != model or (model and not MODEL.fullmatch(model)):
@@ -56,7 +57,7 @@ def run(action, model, key, req, send=exchange):
             models = result.get("models")
             if not isinstance(models, list) or not models or not isinstance(models[0], dict) or not str(models[0].get("name", "")).startswith("models/"):
                 raise Failure("model_unavailable")
-        return ""
+        return "", None
     if action != "work" or not model:
         raise Failure("model_unavailable")
     cid, prompt = req.get("connection_id"), req.get("prompt")
@@ -71,7 +72,21 @@ def run(action, model, key, req, send=exchange):
     text = "".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str) and not p.get("thought"))
     if not text.strip() or key in text:
         raise Failure("provider_invalid_output")
-    return text
+    metadata = result.get("usageMetadata")
+    # Google defines integer token counters. Missing fields are not measured zeroes.
+    # cachedContentTokenCount is part of promptTokenCount. Never sum these fields.
+    fields = ("promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
+              "toolUsePromptTokenCount", "thoughtsTokenCount", "totalTokenCount")
+    counts = {k: metadata[k] for k in fields if k in metadata and
+              type(metadata[k]) is int and 0 <= metadata[k] <= 2147483647} if isinstance(metadata, dict) else {}
+    return text, ({"connection_id": cid, "requested_model": model, "unit": "tokens",
+                   "scope": "single_response", "counts": counts} if counts else None)
+
+
+def run(action, model, key, req, send=exchange):
+    # Released K9 accepts only {"text": ...}. The broker owns the account/generation
+    # lease and must attest it before any future usage publication for a viewer.
+    return run_with_usage(action, model, key, req, send)[0]
 
 
 def main():

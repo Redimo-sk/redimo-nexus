@@ -26,6 +26,37 @@ def row(aid, cid, **kw):
 
 
 class Gemini(unittest.TestCase):
+    def test_scoped_single_response_tokens(self):
+        def observe(pair):
+            cid, value = pair
+            model = "gemini-test"
+            req = {"connection_id":cid, "prompt":"synthetic", "model":model}
+            response = {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}],
+                        "usageMetadata":{"totalTokenCount":value, "cachedContentTokenCount":0,
+                                         "thoughtsTokenCount":True, "promptTokenCount":-1,
+                                         "toolUsePromptTokenCount":2147483648, "extra":"private"}}
+            send = Mock(return_value=response)
+            answer, use = api["run_with_usage"]("work",model,"synthetic-key",req,send)
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(answer,"ok")
+            return use
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(observe, [(C, 0), (D, 13)]))
+        for use, cid, value in zip(results,[C,D],[0,13]):
+            self.assertEqual(use,{"connection_id":cid,"requested_model":"gemini-test","scope":"single_response",
+                                  "unit":"tokens","counts":{"totalTokenCount":value,"cachedContentTokenCount":0}})
+
+    def test_usage_absent_without_measurement(self):
+        m = "gemini-test"
+        r = {"connection_id":C, "prompt":"synthetic","model":m}
+        good = {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}
+        for metadata in [None, [], {}, {"totalTokenCount":"0"}, {"totalTokenCount":1.5}]:
+            send = Mock(return_value={**good,"usageMetadata":metadata})
+            self.assertEqual(api["run_with_usage"]("work",m,"synthetic-key",r,send),("ok",None))
+        probe = Mock(return_value={"name":"models/"+m,"supportedGenerationMethods":["generateContent"],
+                                  "usageMetadata":{"totalTokenCount":7}})
+        self.assertEqual(api["run_with_usage"]("probe",m,"synthetic-key",{"model":m,"connection_id":""},probe),("",None))
+
     def test_scoped_list_protocol(self):
         rows = [row(A,C), row(B,D)]
         def rpc(*args, **kwargs):
