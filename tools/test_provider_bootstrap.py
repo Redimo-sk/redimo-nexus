@@ -27,7 +27,7 @@ def fixture(d):
     packages.mkdir()
     write = []
     target_map = {}
-    for key in sorted(bootstrap.COMPONENTS - {"antigravity"}):
+    for key in sorted(bootstrap.COMPONENTS - {"antigravity", bootstrap.LOCAL_BRIDGE}):
         dest = packages / key
         script = "install-" + key + ".sh"
         probe = "ok_" + key.replace("-", "_")

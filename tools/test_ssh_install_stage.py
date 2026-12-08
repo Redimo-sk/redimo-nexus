@@ -16,7 +16,7 @@ sys.path.insert(0,str(CODE))
 from ssh_install_stage import install, verified_unpack
 
 
-def package(wrong=False, extra=False, options=()):
+def package(wrong=False, extra=False, options=(), partial=False):
     files={
         "setup-ubuntu.sh": b"""set -eu
 test "$(id -u)" = 0 && test "$1" = --owner && test "$2" = nobody
@@ -32,6 +32,11 @@ ln -s "$target" /opt/redimo-nexus/current
         "ssh_install_stage.py":(CODE/"ssh_install_stage.py").read_bytes(),
     }
     files["setup-ubuntu.sh"] += ('shift 2\ntest "$*" = "' + " ".join(options) + '"\n').encode()
+    if partial:
+        files["setup-ubuntu.sh"] += b'''mkdir -p /etc/redimo-nexus
+printf '{"release":"%s","coverage":{"outcome":"incomplete","total":13,"incomplete":["grokbot"]}}' "${pin%% *}" > /etc/redimo-nexus/provider-preparation.json
+exit 4
+'''
     manifest="".join(hashlib.sha256(body).hexdigest()+"  "+name+"\n" for name,body in files.items()).encode()
     files["SHA256SUMS"]=manifest
     if wrong:files["setup-ubuntu.sh"]+=b"\n"
@@ -47,6 +52,8 @@ def inside():
     assert os.stat('/proc/self/ns/mnt').st_ino!=os.stat('/proc/1/ns/mnt').st_ino
     subprocess.run(["mount","--make-rprivate","/"],check=True)
     subprocess.run(["mount","-t","tmpfs","none","/opt"],check=True)
+    for sub in ("upper","work"): Path("/opt",sub).mkdir()
+    subprocess.run(["mount","-t","overlay","-o","lowerdir=/etc,upperdir=/opt/upper,workdir=/opt/work","overlay","/etc"],check=True)
     with tempfile.TemporaryDirectory() as work:
         for data,expected in [(package(), "0"*64),(package(wrong=True), None),(package(extra=True),None)]:
             try:verified_unpack(io.BytesIO(data),expected or hashlib.sha256(data).hexdigest(),Path(work))
@@ -64,6 +71,11 @@ def inside():
             (stage/"bundle.zip").write_bytes(raw)
             digest=hashlib.sha256(raw).hexdigest()
             assert install(str(stage),digest,"nobody",*options)==profile
+        Path("/opt/redimo-nexus/current").unlink()
+        raw=package(partial=True)
+        (stage/"bundle.zip").write_bytes(raw)
+        digest=hashlib.sha256(raw).hexdigest()
+        assert install(str(stage),digest,"nobody")==profile
         for invalid in [("--unrecognized",), ("--with-terminal","--with-terminal"), ("--with-terminal","--without-claude")]:
             try:
                 install(str(stage),digest,"nobody",*invalid)
@@ -71,7 +83,7 @@ def inside():
                 assert str(exc)=="invalid component option"
             else:
                 raise AssertionError("unapproved setup option accepted")
-        print("PASS default and explicit component omission; isolated Linux: invalid ZIP SHA, member SHA and extra paths refused; valid ZIP, explicit owner, ordinary setup invocation, current-release and status handoff")
+        print("PASS default, explicit component omission and verified partial setup retain the portal handoff; invalid ZIP SHA, member SHA, extra paths and invalid options refused")
     finally:
         (stage/"bundle.zip").unlink();stage.rmdir()
 

@@ -153,6 +153,7 @@ grok-readiness-window.sql
 grok_account.py
 grok_billing.py
 grok_native.py
+grokbot_bridge_probe.py
 groq-chat-lock.json
 groq_chat.py
 groq_native.py
