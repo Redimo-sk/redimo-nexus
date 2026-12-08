@@ -60,9 +60,13 @@ STUB
   echo 'exit "$(cat "$K9_TEST_VERIFY_RC" 2>/dev/null || echo 0)"'; } > "$stub/systemd-analyze"
 { echo '#!/bin/sh'; echo 'echo "mariadb $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/mariadb"
 # install and mv pass through to the real tools (R7 of 845edb7, finding N3). A copy of the release file named in
-# $K9_TEST_TAMPER gets one more line, as if that file changed between its check and its copy; with
-# $K9_TEST_RESTORE_FAIL a copy back from the previous units fails; a rename onto the path in $K9_TEST_MV_FAIL fails.
+# $K9_TEST_TAMPER gets one more line, as if that file changed between its check and its copy; a copy of the one named
+# in $K9_TEST_MODE becomes group-writable and a copy of the one named in $K9_TEST_OWNER gets another owner (R365 of
+# Codex); with $K9_TEST_RESTORE_FAIL a copy back from the previous units fails. A rename onto the path in
+# $K9_TEST_MV_FAIL fails; before a rename onto the path in $K9_TEST_MV_CRASH the run dies without its EXIT trap, as in
+# a crash of the host (SIGKILL); right after a rename onto the path in $K9_TEST_MV_TERM the run gets SIGTERM (once).
 export K9_TEST_TAMPER=$work/tamper K9_TEST_RESTORE_FAIL=$work/restore-fail K9_TEST_MV_FAIL=$work/mv-fail \
+       K9_TEST_MODE=$work/mode K9_TEST_OWNER=$work/owner K9_TEST_MV_CRASH=$work/mv-crash K9_TEST_MV_TERM=$work/mv-term \
        K9_TEST_REAL_INSTALL=$(command -v install) K9_TEST_REAL_MV=$(command -v mv)
 cat > "$stub/install" <<'STUB'
 #!/bin/sh
@@ -74,13 +78,25 @@ fi
 if [ -s "$K9_TEST_TAMPER" ]; then
     for arg; do [ "$arg" != "$(cat "$K9_TEST_TAMPER")" ] || echo '# changed after its check' >> "$last"; done
 fi
+if [ -s "$K9_TEST_MODE" ]; then
+    for arg; do [ "$arg" != "$(cat "$K9_TEST_MODE")" ] || chmod g+w -- "$last"; done
+fi
+if [ -s "$K9_TEST_OWNER" ]; then
+    for arg; do [ "$arg" != "$(cat "$K9_TEST_OWNER")" ] || chown 65534:65534 -- "$last"; done
+fi
 exit 0
 STUB
 cat > "$stub/mv" <<'STUB'
 #!/bin/sh
 for last; do :; done
 if [ -s "$K9_TEST_MV_FAIL" ] && [ "$last" = "$(cat "$K9_TEST_MV_FAIL")" ]; then exit 1; fi
-exec "$K9_TEST_REAL_MV" "$@"
+if [ -s "$K9_TEST_MV_CRASH" ] && [ "$last" = "$(cat "$K9_TEST_MV_CRASH")" ]; then kill -KILL "$PPID"; exit 1; fi
+"$K9_TEST_REAL_MV" "$@" || exit $?
+if [ -s "$K9_TEST_MV_TERM" ] && [ "$last" = "$(cat "$K9_TEST_MV_TERM")" ]; then
+    : > "$K9_TEST_MV_TERM"
+    kill -TERM "$PPID"
+fi
+exit 0
 STUB
 # busctl answers as the manager after a reload: the broker credential of the installed drop-in, or none when
 # $K9_TEST_BUSCTL is not empty (a manager that does not hold the new drop-in).
@@ -121,8 +137,11 @@ run() { PATH=$stub:$PATH bash "$src/install-k9.sh" /run/mysqld/mysqld.sock "$@" 
 # The same run with what it says (stdout and stderr) as the result.
 said() { PATH=$stub:$PATH bash "$src/install-k9.sh" /run/mysqld/mysqld.sock "$@" < /dev/null 2>&1; }
 leftovers() {
-    [[ -z $(find "$units" -maxdepth 2 -name '.k9-*' -print -quit) ]] || fail "$1: a temporary copy stayed beside the live units"
+    [[ -z $(find "$units" /etc/redimo-nexus/k9-adapters -maxdepth 2 -name '.k9-*' -print -quit 2> /dev/null) ]] \
+        || fail "$1: a temporary copy stayed beside the live units or adapters"
 }
+# The directories of previous copies a run keeps in /run (a new start of the host empties /run).
+kept_runs() { find /run -maxdepth 1 -name 'redimo-nexus-k9-install.*' -print | LC_ALL=C sort; }
 expect() {
     cmp -s "$dropin" "$src/redimo-nexus-k9-credential-$1.conf" || fail "$2: the drop-in is not $1"
     [[ $(< "$marker") = "$1" ]] || fail "$2: the recorded mode is not $1"
@@ -410,6 +429,117 @@ sums
 run;              expect product 'the release after a failed rename'
 installed 'the release after a failed rename'
 
+# R365 of Codex on finding N3: a copy that is not a root:root file with the mode it was installed with never reaches
+# its live name (a unit, the drop-in, an adapter); nothing is reloaded and no temporary copy stays behind.
+printf '#!/usr/bin/python3 -IB\n# K9 QA: stands for an adapter of the release\n' > "$src/k9-adapter-k9_qa_probe.py"
+sums
+run;              expect product 'a release with an adapter'
+probe=/etc/redimo-nexus/k9-adapters/k9_qa_probe
+cmp -s "$src/k9-adapter-k9_qa_probe.py" "$probe" && [[ $(stat -c '%u:%g:%a' -- "$probe") = 0:0:755 ]] \
+    || fail 'the adapter is not installed as a root:root file with the mode 0755'
+for changed in redimo-nexus-k9-readers.socket redimo-nexus-k9-credential-product.conf k9-adapter-k9_qa_probe.py; do
+    case $changed in
+        redimo-nexus-k9-readers.socket) live=$units/$changed ;;
+        k9-adapter-*) live=$probe ;;
+        *) live=$dropin ;;
+    esac
+    for flag in "$K9_TEST_MODE" "$K9_TEST_OWNER"; do
+        inode=$(stat -c %i -- "$live")
+        before=$(state)
+        echo "$changed" > "$flag"
+        : > "$K9_TEST_CALLS"
+        out=$(said) && fail "a copy of $changed with another owner or mode passed"
+        : > "$flag"
+        grep -qF "K9: the copy of $changed is not a root:root file with the mode" <<< "$out" \
+            || fail "a copy of $changed with another owner or mode was not named"
+        [[ $(stat -c %i -- "$live") = "$inode" && $(state) = "$before" ]] \
+            || fail "a copy of $changed with another owner or mode reached its live name"
+        ! grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail "daemon-reload after a copy of $changed with another owner or mode"
+        leftovers "a copy of $changed with another owner or mode"
+    done
+done
+rm -f -- "$src/k9-adapter-k9_qa_probe.py" "$probe"
+sums
+
+# R365 of Codex on finding N3: the renames are one per file. A signal that stops the run between two of them puts the
+# previous units back without a reload. After a crash of the host between two of them (SIGKILL, no EXIT trap; a new
+# start empties /run) each live unit is a complete file of one release; a new run of the intended release, forward or
+# back, makes the set whole and removes the temporary copies, and --remove takes back a first installation.
+mkdir -- "$work/earlier" "$work/later"
+released=("${plain[@]}" redimo-nexus-k9-worker.service redimo-nexus-k9-worker.socket)
+for name in "${released[@]}"; do cp -p -- "$src/$name" "$work/earlier/$name"; done
+echo '# a later release' >> "$src/redimo-nexus-k9.service"
+echo '# a later release' >> "$src/redimo-nexus-k9-worker.service"
+for name in "${released[@]}"; do cp -p -- "$src/$name" "$work/later/$name"; done
+sums
+complete() {
+    local name live
+    for name in "${released[@]}"; do
+        live=$units/$(sed 's/^redimo-nexus-k9-worker\./redimo-nexus-k9-worker@./' <<< "$name")
+        cmp -s "$work/earlier/$name" "$live" || cmp -s "$work/later/$name" "$live" \
+            || fail "$1: $live is not a complete file of one release"
+    done
+}
+runs=$(kept_runs)
+before=$(state)
+echo "$units/redimo-nexus-k9.service" > "$K9_TEST_MV_TERM"
+: > "$K9_TEST_CALLS"
+out=$(said) && fail 'a run stopped by a signal passed'
+: > "$K9_TEST_MV_TERM"
+[[ $(state) = "$before" ]] || fail 'a run stopped by a signal did not put the previous units back'
+grep -qF 'the run was stopped while the units were replaced; the previous units are back' <<< "$out" \
+    || fail 'a run stopped by a signal was not named'
+! grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail 'daemon-reload after a run stopped by a signal'
+leftovers 'a run stopped by a signal'
+[[ $(kept_runs) = "$runs" ]] || fail 'a run stopped by a signal kept its previous copies'
+for direction in forward back; do
+    if [[ $direction = back ]]; then
+        cp -p -- "$work/earlier/redimo-nexus-k9.service" "$work/earlier/redimo-nexus-k9-worker.service" "$src/"
+        sums
+    fi
+    # The crash comes before the fifth rename: the first unit is renamed, the worker template is not.
+    echo "$units/redimo-nexus-k9-lease-files.service" > "$K9_TEST_MV_CRASH"
+    refused 137
+    : > "$K9_TEST_MV_CRASH"
+    complete "a crash on the way $direction"
+    cmp -s "$src/redimo-nexus-k9.service" "$units/redimo-nexus-k9.service" \
+        && ! cmp -s "$src/redimo-nexus-k9-worker.service" "$units/redimo-nexus-k9-worker@.service" \
+        || fail "a crash on the way $direction did not leave a set of two releases"
+    [[ -n $(find "$units" -maxdepth 2 -name '.k9-*' -print -quit) ]] \
+        || fail "a crash on the way $direction left no temporary copy"
+    rm -rf -- /run/redimo-nexus-k9-install.*
+    : > "$K9_TEST_CALLS"
+    run;          expect product "a new run after a crash on the way $direction"
+    installed "a new run after a crash on the way $direction"
+    leftovers "a new run after a crash on the way $direction"
+    [[ -z $(kept_runs) ]] || fail "a new run after a crash on the way $direction kept its previous copies"
+done
+# A first installation that crashes: the units renamed until then are in place, the others and the drop-in are
+# absent as before the run, no mode is recorded; --remove after a new start returns to no K9.
+run --remove
+rm -f -- "$marker"
+echo "$units/redimo-nexus-k9-lease-files.service" > "$K9_TEST_MV_CRASH"
+refused 137 --product
+: > "$K9_TEST_MV_CRASH"
+for name in redimo-nexus-k9.service redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket \
+            redimo-nexus-k9-lease-files.socket; do
+    cmp -s "$src/$name" "$units/$name" || fail "a crashed first installation left $name incomplete"
+done
+for name in redimo-nexus-k9-lease-files.service redimo-nexus-k9-worker@.socket redimo-nexus-k9-worker@.service; do
+    [[ ! -e $units/$name ]] || fail "a crashed first installation put $name in place after the crash"
+done
+[[ ! -e $dropin && ! -e $marker ]] || fail 'a crashed first installation left a drop-in or a mode'
+[[ -n $(find "$units" -maxdepth 2 -name '.k9-*' -print -quit) ]] || fail 'a crashed first installation left no temporary copy'
+rm -rf -- /run/redimo-nexus-k9-install.*
+run --remove
+for name in "${plain[@]}" redimo-nexus-k9-worker@.service redimo-nexus-k9-worker@.socket; do
+    [[ ! -e $units/$name ]] || fail "--remove after a crashed first installation left $name"
+done
+[[ ! -e ${dropin%/*} ]] || fail '--remove after a crashed first installation left the drop-in directory'
+leftovers '--remove after a crashed first installation'
+run --product;    expect product 'a first installation after a crash'
+installed 'a first installation after a crash'
+
 # A unit systemd-analyze verify refuses: the previous units come back and nothing is reloaded.
 echo '# a later release' >> "$src/redimo-nexus-k9-worker.service"
 sums
@@ -481,4 +611,4 @@ done
 : > "$K9_TEST_CALLS"
 run --units;      expect product '--units on a complete installation'
 ! grep -qE '^(mariadb|systemctl (enable|start|restart))' "$K9_TEST_CALLS" || fail '--units on a complete installation enabled, started or called mariadb'
-echo 'PASS K9 local install, external mode refused, damaged state preserved, unit verification, checked copies, restart outcome, users, explicit removal, and reruns.'
+echo 'PASS K9 local install, external mode refused, damaged state preserved, unit verification, checked copies (content, owner, mode), signal and crash recovery, restart outcome, users, explicit removal, and reruns.'
