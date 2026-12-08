@@ -226,16 +226,25 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   adapters, the mode file and the MariaDB login stay). Release file names allow no `@`, so the worker template is
   released as `redimo-nexus-k9-worker.service` and `.socket` and installed under the fixed names
   `redimo-nexus-k9-worker@.service` and `.socket` (`INSTALLED_AS` in `nexus_upgrade.py`, hook d, so `plan
-  --system-installed` checks the installed copies). Every unit and the credential drop-in must match its line in the
-  release's `SHA256SUMS`, no target may be a link, a release name of the template must not be installed; each file is
-  copied under a temporary name beside its live name and checked again (content, owner `root:root` and mode), the
-  checked copies are written to the disk, and only then are they renamed into place. `systemd-analyze verify` checks
-  the installed units before `daemon-reload`, and a refusal, a failed rename or a signal that stops the run puts the
-  previous units back the same way, as checked copies renamed into place, without a reload; if one cannot be put
-  back, the previous copies are kept and the installer names their directory. The renames are one per file, not one
-  transaction: after a crash of the host during them each live unit is a complete file of the previous or of the new
-  release. Running `install-k9.sh` of the intended release again makes the set whole (the previous release for a
-  return, `--remove` when there was no K9 before), and it removes the temporary copies the crash left.
+  --system-installed` checks the installed copies). Every unit, the credential drop-in and every adapter must match its
+  line in the release's `SHA256SUMS`, and a release name of the template must not be installed. Local state is not
+  overwritten: each target must be absent or a regular `root:root` file with the mode it is installed with (0644,
+  adapters 0755), and each directory of K9 absent or root's and writable by root only; a directory that exists is used
+  as it is. Anything else stops the run before any change. Each file is copied under a temporary name beside its live
+  name and checked again (content, owner `root:root` and mode), the checked copies are written to the disk, and only
+  then are they renamed into place. `systemd-analyze verify` checks the installed units before `daemon-reload`. Until
+  systemd holds the credential of the mode after the reload, any failure (a refusal, a failed rename, an adapter, the
+  MariaDB login, the reload, the credential read over D-Bus) or a signal puts back every file the run replaced the
+  same way, as checked copies renamed into place with the bytes, owner, group and mode each file had (bytes and
+  metadata are compared, also where the bytes did not change). A file that was absent goes again only while it is the
+  copy the run published, a directory the run made goes when it is empty, and systemd is reloaded once more when it
+  had read the new units. If one cannot be put back, the previous copies are kept and the installer names their
+  directory. The renames are one per file, not one transaction: after a crash of the host during them each live unit
+  is a complete file of the previous or of the new release. Running `install-k9.sh` of the intended release again
+  makes the set whole (the previous release for a return, `--remove` when there was no K9 before). Temporary files
+  carry the identifier of their run, which the run records in `/var/lib/redimo-nexus-k9-runs` and takes away when none
+  of its files is left; a later run removes only the files of recorded runs (the ones a crash left), and a file with a
+  K9 prefix that no run recorded stays, with a note of how many there are (No-Delete).
   `nexus_upgrade.py` never writes or removes system files, it only compares them. An upgrade that adds or changes
   K9 units (from a release without K9 it is class 3) runs three steps from the new release:
   `install-k9.sh <mariadb socket> --units` (accounts, the units verified and reloaded, nothing enabled; no mode
