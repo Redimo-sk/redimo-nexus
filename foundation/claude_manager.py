@@ -34,7 +34,7 @@ STATUS_TIMEOUT = 15
 THREAD_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}')
 INSTANT = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z')
 LOGIN_STATES = ('idle', 'ready', 'expired', 'unverified', 'unknown', 'unavailable')
-ACTIONS = ('open', 'new', 'status', 'confirm-account')
+ACTIONS = ('sign-in', 'open', 'new', 'status', 'confirm-account')
 NO_THREAD = {'exists': False, 'started': False, 'resets': 0}
 
 
@@ -161,7 +161,7 @@ def _stop(process):
 
 
 def _sign_in(profile, *, binding=False):
-    """Ask the unmodified application. Only three fields of its answer are ever used."""
+    """Ask the unmodified application. The sign-in notice uses only the login flag and expiry."""
     if not profile.usable():
         return 'idle', None
     try:
@@ -182,8 +182,6 @@ def _sign_in(profile, *, binding=False):
         return 'unknown', None
     if not report['loggedIn']:
         return 'idle', None
-    if report.get('authMethod') != 'claude.ai':
-        return 'unverified', None
     if binding:
         import claude_manager_scope
         return (claude_manager_scope.account_pin(report) if process.returncode == 0 else None), None
@@ -638,8 +636,8 @@ def _launch_args(profile, scope, key, renew):
 def main(arguments):
     action = arguments[0] if arguments else 'open'
     key = arguments[1] if len(arguments) == 2 else None
-    if action not in ACTIONS or len(arguments) > 2 or (action == 'status' and key is not None):
-        print('Usage: claude-manager.sh [open|new|status|confirm-account] [THREAD_OR_GENERATION]', file=sys.stderr)
+    if action not in ACTIONS or len(arguments) > 2 or (action in ('status', 'sign-in') and key is not None):
+        print('Usage: claude-manager.sh [sign-in|open|new|status|confirm-account] [THREAD_OR_GENERATION]', file=sys.stderr)
         return 2
     if os.geteuid() == 0:
         print('Open this command in your personal, non-root Ubuntu terminal.', file=sys.stderr)
@@ -686,6 +684,11 @@ def main(arguments):
         if lock is None:
             print('Claude Code is already open with this manager profile in another terminal.', file=sys.stderr)
             return 1
+        if action == 'sign-in':
+            shared = reporting()
+            if not shared:
+                print('Sign-in status is unavailable in Nexus.', flush=True)
+            return _foreground(([str(claude_native.BINARY)], {}), profile, shared)
         pin = _sign_in(profile, binding=True)[0] if key is None else None
         signed_out_at_open = key is None and (not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin))
         scope = _authorized_scope(profile,pin) if key is None and not signed_out_at_open else None
@@ -701,7 +704,7 @@ def main(arguments):
     shared = reporting()
     # The unmodified app owns this terminal, its sign-in choices and its credentials.
     print('Claude Code opens with the private manager profile of this Ubuntu account.\n'
-          'Sign in inside the application (/login) with your personal or work account.\n'
+          'Sign in inside the application (/login).\n'
           'The application keeps the sign-in in this private profile of your Ubuntu account, also\n'
           'after a restart. Nexus never reads it. After a restart the manager binding continues by\n'
           'itself when the same account and generation are confirmed; otherwise Nexus asks you.'

@@ -179,12 +179,13 @@ def retire_personal(pam):
 
 # Both files are read-only members of the same installed release. The service
 # never executes the application; the authenticated Cockpit user starts it.
+CLAUDE_PURPOSES = ("claude_manager", "claude_subscription")
 MANAGER_FILES={
     "nexus_mcp.py":"c0beadabeb9015b263a417c876e801a1382a699327f1dedd6998ab22643a3840",
     "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
     "claude_manager_scope.py":"26a586ada15023623296e27793962bc66ef73bbfde75206479698c6945017dd8",
     "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
-    "claude_manager.py":"6e2b2cf2617e5b7b0a6a8aa38eb497562ae404c3e14019c7a4dff1c08d15a50e",
+    "claude_manager.py":"c7bf4445f20cd14cac2dcacd58206d87eeff17541bcde7af7ab520b1ec6bcb80",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")
@@ -456,7 +457,7 @@ class Terminal:
                 if type(uid) is int and uid>=1000 and self.workspace.available(uid):
                     value["workspace"]=self.workspace.read(uid)
                 launcher=manager_launcher()
-                value["purposes"]=["claude_manager"] if launcher else []
+                value["purposes"]=list(CLAUDE_PURPOSES) if launcher else []
                 if launcher:
                     import claude_manager
                     if type(uid) is int and uid>0:
@@ -494,7 +495,7 @@ class Terminal:
         if path=="/terminal/workspace":
             if not self.workspace.available(uid):
                 return h.respond(503,b'{"error":"terminal_service_unavailable"}')
-            if data.get("action")=="create" and data.get("purpose")=="claude_manager" and not manager_launcher():
+            if data.get("action")=="create" and data.get("purpose") in CLAUDE_PURPOSES and not manager_launcher():
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
             state=self.workspace.change(uid,data)
             if data["action"]=="close":
@@ -511,14 +512,14 @@ class Terminal:
             if not self.workspace.available(uid):
                 return h.respond(503,b'{"error":"terminal_service_unavailable"}')
             purpose=self.workspace.purpose(uid,workspace_id)
-        elif data=={"purpose":"claude_manager"}:
-            purpose="claude_manager"
+        elif set(data)=={"purpose"} and data["purpose"] in CLAUDE_PURPOSES:
+            purpose=data["purpose"]
         elif not data:
             purpose=None
         else:
             return h.respond(400,b"{}")
         try:
-            if purpose=="claude_manager" and not manager_launcher():
+            if purpose in CLAUDE_PURPOSES and not manager_launcher():
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
             proof,ident=self.open(owner,purpose,uid if type(uid) is int and uid>=0 else None,
                                   h.client_address[0],workspace_id)
@@ -929,10 +930,11 @@ class LocalControls:
                 if self.window.attach_personal:
                     argv=self.window.attach_personal()
                 else:
-                    program=manager_launcher() if self.window.purpose=="claude_manager" else None
+                    program=manager_launcher() if self.window.purpose in CLAUDE_PURPOSES else None
                     if not program:
                         raise ValueError("Unsupported application terminal")
-                    argv=["/usr/bin/bash",program,"open"]
+                    action = "sign-in" if self.window.purpose=="claude_subscription" else "open"
+                    argv=["/usr/bin/bash",program,action]
                 if not self.window.program_claim.acquire(blocking=False):
                     raise ValueError("Application already launched in this window")
                 geometry=op.get("window")

@@ -40,7 +40,7 @@
       "application": "Claude Code",
       "app_status": "verified_app",
       "install_flag": "--with-claude",
-      "note_sk": "Otvor terminál manažéra a prihlás sa osobným alebo pracovným účtom s prístupom ku Claude Code. Stav prihlásenia ukáže oficiálna aplikácia.",
+      "note_sk": "Otvor Claude Code vo svojom termináli Nexusu. Stav prihlásenia poskytuje oficiálna aplikácia.",
       "sources": [
         "https://code.claude.com/docs/en/authentication",
         "https://code.claude.com/docs/en/headless",
@@ -51,6 +51,17 @@
         "https://code.claude.com/docs/en/remote-control"
       ],
       "methods": [
+        {
+          "id": "claude_subscription",
+          "billing": "subscription",
+          "flow": "official_terminal",
+          "nexus_mode": "subscription",
+          "label_sk": "Predplatné Claude",
+          "label_en": "Claude subscription",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "guide_sk": "Otvor Claude Code vo svojom termináli Nexusu a prihlás sa v aplikácii.",
+          "guide_en": "Open Claude Code in your own Nexus terminal and sign in inside the application."
+        },
         {
           "id": "claude_personal",
           "billing": "subscription",
@@ -87,7 +98,7 @@
           "guide_en": "The service that connects an account through the vault is currently unavailable. Choosing this option sends nothing and incurs no charge. API usage is billed separately to your Anthropic account."
         }
       ],
-      "note_en": "Open the manager terminal and sign in with a personal or work account that includes Claude Code access. The official application shows your sign-in status."
+      "note_en": "Open Claude Code in your own Nexus terminal. The official application provides the sign-in status."
     },
     "qwen": {
       "application": "Qwen Code",

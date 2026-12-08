@@ -276,7 +276,9 @@ function showOnboarding(parent,chat,providerKey) {
     add(controls,'p',binaryState);
     const notice=add(controls,'p','Osobné prihlásenie v Claude Code zatiaľ nie je overené.');
     notice.setAttribute('role','status');
-    add(controls,'p','Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.');
+    const purpose=method.id;
+    if(purpose==='claude_subscription')add(controls,'p','Limity v Nexuse: nedostupné. Limity zobrazené aplikáciou nájdeš priamo v Claude Code.');
+    else add(controls,'p','Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.');
     if(installed!==true){
       if(method.prepare_allowed!==false)showPreparation(add(controls,'div'),method);
       return;
@@ -289,7 +291,7 @@ function showOnboarding(parent,chat,providerKey) {
     const offer=usable=>{
       if(usable && !open){
         open=button(place,'Otvoriť Claude Code',()=>{
-          if(!chat.openClaudeManagerTerminal(open))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
+          if(!chat.openClaudeManagerTerminal(open,purpose))accountStatus.textContent='Pripojenie zatiaľ nie je dostupné.';
         });
       }else if(!usable && open){
         open.remove();open=null;
@@ -306,13 +308,14 @@ function showOnboarding(parent,chat,providerKey) {
         if(!active())return;
         // The drawer shares this answer, so a restored route also lets the terminal open.
         chat.noteTerminalStatus?.(state);
-        const usable=state.available===true && state.purposes?.includes('claude_manager')===true &&
+        const usable=state.available===true && state.purposes?.includes(purpose)===true &&
           chat.terminalRoute?.()!=='missing';
         offer(usable);
         const report=state.claude_personal;
         notice.textContent=report?.reported_at && report.login_state==='ready'?
           'Osobný profil Ubuntu hlási prihlásenie v Claude Code.':
           report?.reported_at && report.login_state==='expired'?'Platnosť prihlásenia vypršala. Môžeš ho začať znova.':
+          report?.reported_at && report.login_state==='idle'?'Claude Code hlási odhlásený profil.':
           'Osobné prihlásenie v Claude Code zatiaľ nie je overené.';
         accountStatus.textContent=state.available!==true?terminalUnavailableText(state.reason):
           !usable?'Príprava Claude Code zatiaľ nie je overená.':'';

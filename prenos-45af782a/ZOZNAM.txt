@@ -1,9 +1,0 @@
-docs/claude-manager.md
-docs/sk/claude-manazer.md
-foundation/SHA256SUMS
-foundation/claude-manager.sh
-foundation/claude_manager.py
-foundation/guide-controls.js
-foundation/guide-source.html
-tools/public-foundation-files.txt
-tools/test_claude_manager.py

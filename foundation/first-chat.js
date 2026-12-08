@@ -323,7 +323,7 @@ function renderFirstChat(item, heading, detail) {
       if(!account){
         const node=add(parent,'div');
         const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
-          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
+          openClaudeManagerTerminal:(source,purpose)=>ownerTerminal?.openManager(source,purpose),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
@@ -938,7 +938,7 @@ function createOwnerTerminal(session){
     if(!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision<0 ||
        typeof snapshot.visible!=='boolean' || !Array.isArray(snapshot.windows) || snapshot.windows.length>6 ||
        snapshot.windows.some(w=>!w || !/^[0-9a-f]{32}$/.test(w.id) || typeof w.title!=='string' ||
-         (w.purpose!==null && w.purpose!=='claude_manager')) ||
+         (w.purpose!==null && !['claude_manager','claude_subscription'].includes(w.purpose))) ||
        new Set(snapshot.windows.map(w=>w.id)).size!==snapshot.windows.length ||
        (snapshot.active!==null && !snapshot.windows.some(w=>w.id===snapshot.active)))throw Error('terminal workspace');
     workspace=snapshot;
@@ -1017,20 +1017,20 @@ function createOwnerTerminal(session){
     });
     hide(true);
   }
-  function openManager(source){
+  function openManager(source,purpose='claude_manager'){
     if(!initialized || workspace){
       enqueue(async()=>{
-        if(!workspace){openManager(source);return;}
+        if(!workspace){openManager(source,purpose);return;}
         if(!chat?.isConnected || routeMissing)return;
-        const w=windows.find(w=>w.purpose==='claude_manager') || await addWindow('claude_manager');
+        const w=windows.find(w=>w.purpose===purpose) || await addWindow(purpose);
         if(w){opener=source;await choose(w,true);}
       });
       return true;
     }
     if(!chat?.isConnected || !unlocked() || routeMissing)return false;
-    const existing=windows.find(window=>window.purpose==='claude_manager');
+    const existing=windows.find(window=>window.purpose===purpose);
     if(!existing && windows.length>=6)return false;
-    if(existing)selectWindow(existing,true);else createWindow(true,'claude_manager');
+    if(existing)selectWindow(existing,true);else createWindow(true,purpose);
     if(panel.hidden)open(source);
     else enterWindow(selected);
     return true;

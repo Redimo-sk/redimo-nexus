@@ -17,9 +17,7 @@ into the application.
 | connected L0+ manager | the foundation only | a live connection with Nexus and a confirmed task in the right thread |
 
 This module never sets the third mark and has no field for it. `automatic_calls` is always
-`false`: unattended calls need a separate, explicit decision of the owner. `claude` is not part
-of `SUBSCRIPTION_APPS` and no access method gets `nexus_mode: "subscription"`. Nothing here
-reads or changes the saved manager roster or the database.
+`false`: unattended calls need a separate, explicit decision of the owner. Claude subscription opens the application in the owner’s own terminal.
 
 ## What the launcher does
 
@@ -57,10 +55,7 @@ The web never shows a sign-in link or a code. It shows one step, "open the offic
 and sign in there", and the state from the notice. Observed with Claude Code 2.1.331 in a fresh
 profile:
 
-- On the first start the application asks for the text style and then shows `Select login
-  method`. The owner chooses the Claude account with a subscription (individual, Team or
-  Enterprise). This is the only sign-in Nexus supports for Claude. In a profile that is already set
-  up the owner types `/login`.
+- On the first start, follow the application prompts. In an existing profile, enter `/login`.
 - The sign-in itself prints `Opening browser to sign in…`, a link on `claude.ai` to open in a
   browser on any device, and the prompt `Paste code here if prompted >`. The code goes into
   that prompt of the application, never into Nexus.
@@ -156,8 +151,12 @@ application keeps it in the owner's private persistent profile:
 
 ## Where the foundation connects it
 
-- `provider-access.json`: method `claude_manager_terminal` with flow `official_terminal`,
-  billing `subscription` and `nexus_mode` `null`. Automatic calls stay a separate decision.
+- `provider-access.json`: `claude_subscription` uses `official_terminal` and
+  `nexus_mode: "subscription"`. “Open Claude Code” runs `claude-manager.sh sign-in` in the
+  owner’s terminal with their persistent profile. `claude_manager_terminal` opens the manager
+  terminal with project binding.
+- The sign-in notice uses the login flag and optional expiry from `claude auth status`.
+  Claude Code displays limits when it provides them. Nexus displays “unavailable”.
 - `terminal_access.py`: the purpose `claude_manager` is offered only when the active release is
   `/opt/redimo-nexus/releases/<sha256>`, every directory above it is root owned and not group or
   world writable, `claude-manager.sh` and `claude_manager.py` carry the SHA-256 pinned in
@@ -165,7 +164,7 @@ application keeps it in the owner's private persistent profile:
   `/usr/bin/bash claude-manager.sh open` under the owner's own PAM session; release files are
   `0644` and are never executed directly. `/terminal/status` adds the owner's `login_state`
   and `reported_at` from `claude_manager.status(uid)`.
-- `onboarding.js`: the method shows "Open Ubuntu terminal" and polls `/terminal/status` every
+- `onboarding.js`: the method shows "Open Claude Code" and polls `/terminal/status` every
   15 seconds.
 - `nexus.py`: `prepare_manager_reports` creates the shared directory above at service start;
   `redimo-nexus.service` only provides its `RuntimeDirectory`.

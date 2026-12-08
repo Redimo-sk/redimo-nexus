@@ -202,11 +202,11 @@ class TerminalTests(unittest.TestCase):
     def test_purpose_must_be_enabled_at_control_route(self):
         import io
         from types import SimpleNamespace
-        def request(data=None):
+        def request(data=None, uid=None):
             h=SimpleNamespace(path="/terminal/status" if data is None else "/terminal/open",
                               command="GET" if data is None else "POST",
                               server=SimpleNamespace(terminal_origin="https://terminal.fixture.test"),
-                              headers=Message(),owner_uid=lambda:None,respond=lambda code,result:(code,json.loads(result)),
+                              headers=Message(),owner_uid=lambda:uid,respond=lambda code,result:(code,json.loads(result)),
                               client_address=("127.0.0.1",40000))  # a real handler always has the peer address
             h.headers["Host"]="main.fixture.test"
             h.headers["Origin"]="https://main.fixture.test"
@@ -224,8 +224,15 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(request({"program":"anything"})[0],400)
             self.assertEqual(request({})[0],200)
             with patch.object(term,"manager_launcher",return_value="/fixture/fixed-app"):
-                self.assertEqual(request()[1]["purposes"],["claude_manager"])
+                self.assertEqual(request()[1]["purposes"],["claude_manager","claude_subscription"])
                 self.assertEqual(request({"purpose":"claude_manager"})[0],200)
+                self.assertEqual(request({"purpose":"claude_subscription"})[0],200)
+                with patch("claude_manager.status", return_value={"login_state":"ready", "reported_at":"2026-01-01T10:00:00Z"}) as status:
+                    code, response = request(uid=1234)
+                    self.assertEqual(code, 200)
+                    self.assertEqual(response["claude_personal"], {"login_state":"ready",
+                        "reported_at":"2026-01-01T10:00:00Z", "automatic_calls":False})
+                    status.assert_called_once_with(1234)
 
     def test_fixed_purpose_belongs_to_single_window(self):
         from wsproto.events import TextMessage
