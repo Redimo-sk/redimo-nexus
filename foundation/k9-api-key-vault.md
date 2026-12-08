@@ -19,10 +19,18 @@ OpenBao audit (HMAC only), the database outside OpenBao, process arguments, erro
 | `k9_client.py` | `nexus-console` | `work(connection_id, generation, model, prompt)` for the dispatch of provider calls |
 | `k9_vault.py`, `k9-admin.py` | broker / root | policies, per-method reader roles, broker token (`provision`), socket ACL (`grant-socket`) |
 | `k9-api-key-binding.sql` (unit 0066) | MariaDB | `k9_account`, `k9_connection`, `k9_request`, `k9_consent`, view `k9_work_scope`, role `nexus_k9` |
-| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; `--units` (units only) before `apply` of an upgrade; `--remove` for a return |
+| `k9-consent-text-sha.sql` (unit 0070) | MariaDB | `k9_consent.consent_sha256`: the SHA-256 of the consent sentence shown at the click |
+| `install-k9.sh` | root | accounts, units (released without `@`, verified against `SHA256SUMS`), credential drop-in, adapters, MariaDB login `'nexus-k9'@localhost`; checks the mode file and the accounts before any change and reads the broker's credential back from systemd after the reload; `--units` (units only) before `apply` of an upgrade; `--remove` for a return |
 
 Every socket server checks the peer UID (console: `nexus-console`; readers: the worker UIDs; workers and the lease
 helper: the broker). A ticket lives 30 s; a lease file is deleted as soon as the worker consumed it or after 10 s.
+Only the worker UID that holds a ticket's lease can consume it (another UID or an unknown ticket: `not_found`, nothing
+deleted), and the broker answers `released` only after the lease helper confirmed that the file is gone (the helper
+checks the directory after the unlink). Until then the lease stays: the worker does not use the key
+(`vault_unavailable`), the account gets no new lease (`busy`), housekeeping retries the removal every second and the
+journal shows `k9-broker: lease files not removed=<n>` (at most once a minute; counts only, no reference or path). A
+broker start removes the lease files of an earlier process and logs `k9-broker: start lease files cleared=<n> not
+removed=<m>`; a file it could not remove stays a lease of its account until housekeeping removed it.
 
 ## Route `POST /api-key-account`
 
@@ -30,10 +38,11 @@ Body JSON, at most 32000 bytes. Answers are JSON without key, reference or path.
 
 | action | required | optional | answer |
 |---|---|---|---|
+| `consent_text` | | | `{"version","lang","text","sha256"}` (answers also while the vault is sealed) |
 | `list` | | `provider` | `{"accounts": [view, ...]}` |
 | `status` | `account_id` | | view |
-| `store` | `provider`, `access_method`, `label`, `credential`, `request_id`, `api_consent`, `consent_version`, `consent_lang` | `model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
-| `rotate` | `account_id`, `credential`, `expected_generation`, `request_id`, `api_consent`, `consent_version`, `consent_lang` | `model` | same with `generation+1` |
+| `store` | `provider`, `access_method`, `label`, `credential`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model` | `{"account_id","state":"key_saved","key_saved_at","generation":1}` |
+| `rotate` | `account_id`, `credential`, `expected_generation`, `request_id`, `api_consent`, `consent_version`, `consent_lang`, `consent_sha256` | `model` | same with `generation+1` |
 | `verify` | `account_id`, `expected_generation`, `request_id` | `model` | `{"account_id","state":"verifying"}` |
 | `result` | `request_id` | | final answer of that request or `{"state":"unknown"}` |
 | `remove` | `account_id`, `expected_generation`, `request_id` | `confirm` | `{"account_id","state":"removed"}` |
@@ -41,23 +50,30 @@ Body JSON, at most 32000 bytes. Answers are JSON without key, reference or path.
 A view has `account_id, provider, access_method, label, state, state_changed_at, key_saved_at, generation` and,
 when known, `reason, access_granted_at, verified_at`. States: `key_saved, verifying, ready, failed, removed`;
 while the vault is sealed or unreachable `list` and `status` show `vault_locked` or `vault_unavailable`.
-Errors: 400 `invalid_request`, `unsupported_method`, `consent_required` (`api_consent` true, `consent_version` and `consent_lang` present),
-`label_invalid` (the label must not contain the key); 404 `not_found`; 409 `conflict` (stale generation),
-`busy`; 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with the same fields (the key is not
+Errors: 400 `invalid_request`, `unsupported_method`, `consent_required` (`api_consent` true, `consent_version`,
+`consent_lang` and `consent_sha256` present), `label_invalid` (the label must not contain the key); 404 `not_found`;
+409 `conflict` (stale generation), `busy`, `consent_stale` (the consent names another sentence than the current
+one); 423 `vault_locked`; 424 `vault_unavailable`. A repeated `request_id` with the same fields (the key is not
 part of the comparison) returns the recorded answer and never stores, rotates or verifies twice.
 
-Consent (route contract with Konzola, RSaK): the click on "Pripojiť" under the consent sentence sends `api_consent:
-true`, `consent_version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, the version of the sentence shown, e.g. `k9-pripojit-2`) and
-`consent_lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, e.g. `sk`) with `store` and `rotate`; a missing part is 400
-`consent_required`, a malformed one 400 `invalid_request`. The browser never names the user or the time: nexus.py
-passes the owner principal of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body,
-actor=...)`, which refuses a body with its own `actor` (400 `invalid_request`) and a request without a principal (403).
-The broker writes one `k9_consent` row per accepted request in the transaction of the request record:
-`request_id, account_id, action, generation, provider, access_method, actor, consent_version, consent_lang,
-consented_at` (UTC). Never a key or any part of it; a repeated `request_id` adds nothing; a refused request
-(conflict, busy, sealed vault) leaves no row. The broker may insert and read the table, never change or delete it.
-Retention (data_class profile `audit_chain` until then) and the sentence are confirmed by the lawyer before the
-public release.
+Consent (route contract with Konzola, RSaK; Codex R7 24e4ac10, finding 5): the broker serves the sentence the wizard
+shows right above "Pripojiť": `consent_text` answers `version` (`^[a-z0-9][a-z0-9.-]{0,39}$`, now `k9-pripojit-2`),
+`lang` (`^[a-z]{2,3}(-[A-Z]{2})?$`, now `sk`), `text` and `sha256` (lowercase hex SHA-256 of the UTF-8 bytes of
+`text`). The wizard shows exactly that text, and the click sends `api_consent: true`, `consent_version`,
+`consent_lang` and `consent_sha256` back with `store` and `rotate`. A missing part is 400 `consent_required`, a
+malformed one 400 `invalid_request`, and a well-formed one that is not the current sentence 409 `consent_stale`
+(nothing stored, no consent recorded; the wizard fetches the sentence again and the owner clicks again). A version
+names one wording for good: a new wording is a new version in `CONSENT_TEXTS` of `k9_broker.py`, and the unit test
+pins the SHA-256 of every version. The browser never names the user or the time: nexus.py passes the owner principal
+of the session (`AUDIT_ACTOR`, `unix:<uid>:<name>`) to `k9_console.handle(body, actor=...)`, which refuses a body
+with its own `actor` (400 `invalid_request`) and a request without a principal (403). The broker writes one
+`k9_consent` row per accepted request in the transaction of the request record: `request_id, account_id, action,
+generation, provider, access_method, actor, consent_version, consent_lang, consent_sha256, consented_at` (UTC).
+`consent_sha256` comes with unit 0070 and is nullable there (expand: a broker of the previous release, which never
+stored a key, writes no value); this broker always writes it. Never a key or any part of it; a repeated `request_id`
+adds nothing; a refused request (conflict, busy, sealed vault, consent_stale) leaves no row. The broker may insert and
+read the table, never change or delete it. Retention (data_class profile `audit_chain` until then) and the sentence
+are confirmed by the lawyer before the public release.
 
 `verify` failure reasons: `provider_rejected_key`, `model_unavailable`, `vault_locked`, `vault_unavailable`, and
 `provider_unreachable` for every other outcome (timeout, invalid output, a failing or missing adapter, a worker that
@@ -78,7 +94,9 @@ provider_invalid_output, provider_failed`.
 plus `NEXUS_K9_REQUEST_FILE` (0600 JSON `{"prompt","model","connection_id"}`) and the key in the variable of
 `k9-methods.json` (or one stdin line when it is null). Exactly one JSON line on stdout: `{"text": ...}` or
 `{"error": code}` with a code above. stderr is discarded; an output that contains the key is replaced by
-`provider_invalid_output`. Never print the key, the request or a provider error body (providers echo keys).
+`provider_invalid_output`: the worker looks for the key in the raw bytes and again in the decoded text it would return,
+so no JSON spelling of it (`\u` escapes of some or all characters, an escaped solidus) passes (Codex R7 24e4ac10,
+finding 1). Never print the key, the request or a provider error body (providers echo keys).
 
 ## OpenBao layout
 
@@ -92,7 +110,10 @@ plus `NEXUS_K9_REQUEST_FILE` (0600 JSON `{"prompt","model","connection_id"}`) an
   `auth/token/renew-self`. No read of a value, no revoke, no lookup, no `sys/`.
 * Broker token: periodic orphan, period 168 h, renewed every hour (at most a third of its remaining time).
   `k9-admin.py provision` (root, administrator token on stdin) writes the policies and roles, creates a new broker
-  token and revokes only earlier K9 broker tokens.
+  token and then revokes every earlier broker token and no other token. A token counts as a broker token when it
+  carries the K9 mark (`meta` `k9` = `k9-broker`) or holds the policy `k9-broker` among its token or identity
+  policies, so a broker-policy token without the mark (made by hand or by an earlier step) does not survive a
+  provision either (Codex R7 24e4ac10, finding 2).
 
 The integration test proves the conditions of unit 0066: (a) no reader of another account, method, mount or token
 API, no widening policy, parameter or alias (aliases with glob characters are refused by OpenBao with 400);
@@ -131,12 +152,30 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 ## Operations
 
 * Installation: `install-k9.sh <mariadb socket> --product` or `--ecosystem` (VM 119). Without a flag, as
-  setup-ubuntu.sh runs it on every installation step, it keeps the mode in `/etc/redimo-nexus/k9-credential-mode`
-  (product when there is none), so a later setup run never switches VM 119 back. The broker starts when its
-  credential exists: product `/etc/redimo-nexus/credentials/k9-broker-token.cred` (systemd-creds, TPM2 if present)
-  from the vault owner step; ecosystem `/run/redimo-nexus-k9-cred/k9-broker-token`, delivered from the .230 vault
-  after every restart (Infra step together with the TLS key). Without a credential the broker exits 78 with
-  `credential k9-broker-token is missing or invalid` and no value.
+  setup-ubuntu.sh runs it on every installation step, it keeps the mode in `/etc/redimo-nexus/k9-credential-mode`,
+  so a later setup run never switches VM 119 back. The mode file holds exactly `ecosystem` or `product` and a
+  newline; any other content (empty, another word or case, a space, a carriage return, a second line, a directory)
+  and a credential drop-in without a mode file stop every run except `--remove` before any change, with one line
+  that names the file and no service tool called (Codex R7 24e4ac10, finding 3). Product is the default only for a
+  new installation (no mode file and no drop-in). After `daemon-reload` the script reads back over D-Bus which
+  credential systemd itself holds for the broker (`busctl get-property org.freedesktop.systemd1 <unit>
+  org.freedesktop.systemd1.Service LoadCredential LoadCredentialEncrypted`; `systemctl show` prints them as
+  unprintable) and fails, before anything is enabled, unless it is exactly the credential of the mode; on success it
+  prints `K9: systemd holds the <mode> credential of the broker.` (finding 4). Runbook C repeats the same read as an
+  independent check after the step. The broker starts when its credential exists: product
+  `/etc/redimo-nexus/credentials/k9-broker-token.cred` (systemd-creds, TPM2 if present) from the vault owner step;
+  ecosystem `/run/redimo-nexus-k9-cred/k9-broker-token`, delivered from the .230 vault after every restart (Infra
+  step together with the TLS key). When the credential exists, the script resets and restarts the broker; when the
+  drop-in changed and the credential is not there yet, it stops a broker that still runs with the previous one. A
+  start without the credential file ends before the broker runs with 243/CREDENTIALS (systemd 255 cannot load the
+  source); an invalid credential makes the broker exit 78 with `credential k9-broker-token is missing or invalid`
+  and no value. `RestartPreventExitStatus=78 243` keeps both from restarting in a loop; the delivery step starts the
+  broker.
+* Accounts: `nexus-k9` and `nxv-<provider>` are system accounts with the home `/nonexistent` (none is created), the
+  shell `/usr/sbin/nologin`, their own primary group and no other group, no password and no sudo. The group
+  `nexus-k9-workers` (of `readers.sock`) comes only from `SupplementaryGroups=` of the broker and worker units; a
+  static membership left by an earlier release is taken away. An existing account with another home, shell or primary
+  group, or in another group, stops the run before any change; a repeated run changes no account file.
 * Units: `install-k9.sh` is the one step that installs the K9 units, and `install-k9.sh <mariadb socket> --remove`
   the one that removes them on a return to a release without K9 (units, enablement and drop-in go; accounts,
   adapters, the mode file and the MariaDB login stay). Release file names allow no `@`, so the worker template is
@@ -194,6 +233,14 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 * `bash tools/test-k9-restore.sh /usr/local/bin/bao` in the same kind of container: cold copies of MariaDB and
   OpenBao restored separately and together, the boot order of VM 119 with the broker started sealed, reconcile,
   `after-restore`, a rotation cut after the vault write, and the same canary scans. Output is metadata only.
+* `bash tools/test-k9-install-mode.sh` as root in the same kind of container: `install-k9.sh` with stand-ins for
+  systemctl, busctl and mariadb (modes, damaged mode files, the systemd read-back, accounts, units, `--units`,
+  `--remove`).
+* Scope: the integration test runs two of the 11 methods of `k9-methods.json` (`groq_vault_api`,
+  `anthropic_vault_api`) with a mock provider and the example adapter, and proves the K9 path (vault, broker, lease,
+  worker, binding, consent, restore) with synthetic keys. It does not prove the adapter of any real provider: each
+  method gets its adapter (vlákno Grok Boti a poskytovatelia) and its own test before it is offered (Codex R7
+  24e4ac10, finding 5).
 
 ## Clicks for the user
 

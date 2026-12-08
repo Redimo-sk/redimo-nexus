@@ -5,6 +5,7 @@
 
   python3 -m unittest tools/test_k9_unit.py      (also runs under pytest)"""
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'foundation'))
@@ -114,6 +116,38 @@ class Output(unittest.TestCase):
                         (b'{"text": "' + b'a' * (k9_runtime.MAX_OUTPUT + 1) + b'"}', 0)):
             self.assertEqual(parse(raw, rc, KEY, 'work'), invalid, raw[:40])
         self.assertEqual(parse(('{"text": "%s"}' % KEY).encode(), 0, KEY, 'work'), invalid)
+
+    @staticmethod
+    def spellings(word):
+        """The same synthetic answer 'echo <word>' in valid JSON spellings that decode to the same text."""
+        def escape(text, which):
+            return ''.join('\\u%04x' % ord(c) if which(i, c) else c for i, c in enumerate(text))
+        return {
+            'plain': '{"text": "echo %s"}' % word,
+            'first character escaped': '{"text": "echo %s"}' % escape(word, lambda i, c: i == 0),
+            'every other character escaped': '{"text": "echo %s"}' % escape(word, lambda i, c: i % 2 == 1),
+            'all characters escaped': '{"text": "echo %s"}' % escape(word, lambda i, c: True),
+            'upper-case hex escapes': '{"text": "echo %s"}' % ''.join('\\u%04X' % ord(c) for c in word),
+            'escaped solidus': '{"text": "echo %s"}' % word.replace('/', '\\/'),
+            'whole text escaped': '{"text": "%s"}' % escape('echo ' + word, lambda i, c: True),
+            'json.dumps': json.dumps({'text': 'echo ' + word}),
+            'a later duplicate key': '{"text": "ok", "text": "echo %s"}' % escape(word, lambda i, c: True),
+        }
+
+    def test_key_in_any_json_spelling_is_refused(self):
+        """Codex R7 24e4ac10, finding 1: a harmless marker stands for the key; the same synthetic output spelled in
+        several valid JSON forms is refused in every form and the answer never holds the marker, while the same
+        forms of another word pass unchanged (the check is about the key, not about escapes)."""
+        parse = k9_runtime.parse_output
+        marker = 'k9/marker-' + os.urandom(6).hex()
+        for name, text in self.spellings(marker).items():
+            self.assertEqual(json.loads(text)['text'], 'echo ' + marker, name)
+            answer = parse((text + '\n').encode('ascii'), 0, marker, 'work')
+            self.assertEqual(answer, {'error': 'provider_invalid_output'}, name)
+            self.assertNotIn(marker, json.dumps(answer))
+        for name, text in self.spellings('hello/world-7').items():
+            self.assertEqual(parse((text + '\n').encode('ascii'), 0, marker, 'work'), {'text': 'echo hello/world-7'},
+                             name)
 
 
 ADAPTER = """#!/usr/bin/python3 -I
@@ -281,24 +315,53 @@ class Validation(unittest.TestCase):
                     broker.reader(0, dict({'action': action, 'ticket': 't'}, **extra))
                 self.assertEqual(caught.exception.code, 'invalid_request')
 
-    def test_consent_needs_version_language_and_actor(self):
-        good = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk',
-                'actor': 'unix:1000:owner'}
-        self.assertEqual(k9_broker.consent_of(dict(good), KEY), ('unix:1000:owner', 'k9-pripojit-2', 'sk'))
-        self.assertEqual(k9_broker.consent_of(dict(good, consent_lang='en-GB'), KEY)[2], 'en-GB')
-        for missing in ('api_consent', 'consent_version', 'consent_lang'):
+    def test_consent_needs_version_language_digest_and_actor(self):
+        current = k9_broker.consent_text()
+        good = {'api_consent': True, 'consent_version': current['version'], 'consent_lang': current['lang'],
+                'consent_sha256': current['sha256'], 'actor': 'unix:1000:owner'}
+        self.assertEqual(k9_broker.consent_of(dict(good), KEY),
+                         ('unix:1000:owner', 'k9-pripojit-2', 'sk', current['sha256']))
+        for missing in ('api_consent', 'consent_version', 'consent_lang', 'consent_sha256'):
             with self.assertRaises(wire.Refused) as caught:
                 k9_broker.consent_of({k: v for k, v in good.items() if k != missing}, KEY)
             self.assertEqual(caught.exception.code, 'consent_required')
         for field, value in (('api_consent', 'true'), ('consent_version', 'K9 x'), ('consent_version', 'k' * 41),
                              ('consent_lang', 'SK'), ('consent_lang', 'sk-sk'), ('actor', 'root'),
-                             ('actor', 'unix:1:' + KEY), ('consent_version', KEY.lower())):
+                             ('actor', 'unix:1:' + KEY), ('consent_version', KEY.lower()),
+                             ('consent_sha256', current['sha256'].upper()), ('consent_sha256', current['sha256'][:63]),
+                             ('consent_sha256', 7), ('consent_sha256', None)):
             with self.assertRaises(wire.Refused) as caught:
                 k9_broker.consent_of(dict(good, **{field: value}), KEY)
             want = 'consent_required' if field == 'api_consent' else 'invalid_request'
             self.assertEqual(caught.exception.code, want, (field, value))
+        # Well formed, but not the sentence the broker serves now: the owner saw another wording.
+        for field, value in (('consent_version', 'k9-pripojit-1'), ('consent_lang', 'en'), ('consent_lang', 'en-GB'),
+                             ('consent_sha256', hashlib.sha256(b'another sentence').hexdigest())):
+            with self.assertRaises(wire.Refused) as caught:
+                k9_broker.consent_of(dict(good, **{field: value}), KEY)
+            self.assertEqual(caught.exception.code, 'consent_stale', (field, value))
         self.assertEqual(k9_console.handle({'action': 'work'}), (400, {'error': 'invalid_request'}))
         self.assertEqual(k9_console.handle(['x']), (400, {'error': 'invalid_request'}))
+
+    def test_consent_sentence_is_served_and_pinned(self):
+        """The wizard shows the sentence consent_text serves; a version names one wording for good (the record names
+        it by version, language and SHA-256), so the text of k9-pripojit-2 is pinned here byte for byte."""
+        pins = {'k9-pripojit-2': 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06'}
+        self.assertEqual(set(k9_broker.CONSENT_TEXTS), set(pins))
+        for version, (lang, text) in k9_broker.CONSENT_TEXTS.items():
+            self.assertEqual(hashlib.sha256(text.encode('utf-8')).hexdigest(), pins[version], version)
+        served = k9_broker.Broker.__new__(k9_broker.Broker).console(0, {'action': 'consent_text'})
+        self.assertEqual(served, {'version': 'k9-pripojit-2', 'lang': 'sk', 'sha256': pins['k9-pripojit-2'],
+                                  'text': k9_broker.CONSENT_TEXTS['k9-pripojit-2'][1]})
+        self.assertTrue(served['text'].startswith('Kliknutím na Pripojiť súhlasíš') and served['text'].endswith('overí.'))
+        with self.assertRaises(wire.Refused) as caught:
+            k9_broker.Broker.__new__(k9_broker.Broker).console(0, {'action': 'consent_text', 'lang': 'en'})
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertIn('consent_text', k9_console.ACTIONS)
+        self.assertEqual(k9_console.STATUS['consent_stale'], 409)
+        self.assertEqual(wire.Refused('consent_stale').code, 'consent_stale')
+        self.assertEqual(k9_console.handle({'action': 'consent_text'}, socket_path='/nonexistent/k9.sock'),
+                         (424, {'error': 'vault_unavailable'}))
 
 
 
@@ -481,6 +544,127 @@ class Reconcile(unittest.TestCase):
             self.assertEqual(broker.reconcile(), {'held': 1, 'destroyed': 0, 'skipped': 1})
         self.assertEqual(rows[ids[0]]['state'], 'ready')
         self.assertEqual((rows[ids[1]]['state'], rows[ids[1]]['reason']), ('failed', 'vault_unavailable'))
+
+
+class Leases(unittest.TestCase):
+    """Codex R7 24e4ac10, finding 2: only the worker UID that holds a ticket's lease ends it; released means the lease
+    file is gone; a file the lease-files service does not confirm keeps the lease, blocks a new lease for the account
+    and is retried; the journal shows counts only, never a reference."""
+
+    @staticmethod
+    def broker(deleted):
+        broker = k9_broker.Broker.__new__(k9_broker.Broker)
+        broker.guard = threading.Condition()
+        broker.leases = {}
+        broker.reported = float('-inf')
+        broker.deletes = []
+
+        def delete(ref):
+            broker.deletes.append(ref)
+            return deleted[0]
+        broker.delete_lease_file = delete
+        return broker
+
+    def test_consume_needs_the_holder_and_a_removed_file(self):
+        deleted = [True]
+        broker = self.broker(deleted)
+        account = str(uuid.UUID(int=1))
+        broker.acquire(account, 'ticket-1', 'ref-1', 1001)
+        for uid, ticket in ((1002, 'ticket-1'), (1001, 'ticket-2'), (0, 'ticket-1')):
+            with self.assertRaises(wire.Refused) as caught:
+                broker.reader(uid, {'action': 'consume', 'ticket': ticket})
+            self.assertEqual(caught.exception.code, 'not_found', (uid, ticket))
+        self.assertEqual(broker.deletes, [])
+        deleted[0] = False
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            with self.assertRaises(wire.Refused) as caught:
+                broker.reader(1001, {'action': 'consume', 'ticket': 'ticket-1'})
+            self.assertEqual(caught.exception.code, 'unavailable')
+            self.assertIn(account, broker.leases)
+            with mock.patch.object(k9_broker, 'LEASE_SECONDS', 0.2), self.assertRaises(wire.Refused) as caught:
+                broker.acquire(account, 'ticket-2', 'ref-1', 1001)
+            self.assertEqual(caught.exception.code, 'busy')
+        self.assertEqual(journal.getvalue(), 'k9-broker: lease files not removed=1, retried every second\n')
+        self.assertLessEqual(broker.leases[account]['deadline'], time.monotonic())
+        deleted[0] = True
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            self.assertEqual(broker.reader(1001, {'action': 'consume', 'ticket': 'ticket-1'}), {'released': True})
+        self.assertEqual(broker.leases, {})
+        self.assertEqual(journal.getvalue(), 'k9-broker: lease file removed after a retry\n')
+        self.assertEqual(broker.deletes, ['ref-1', 'ref-1'])
+
+    def test_housekeeping_retries_until_the_file_is_gone(self):
+        deleted = [False]
+        broker = self.broker(deleted)
+        account = str(uuid.UUID(int=2))
+        broker.acquire(account, 'ticket-1', 'ref-2', 1001)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(broker.release(account=account))
+            self.assertFalse(broker.release(account=account))
+        self.assertIn(account, broker.leases)
+        deleted[0] = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(broker.release(account=account))
+        self.assertEqual(broker.leases, {})
+        self.assertTrue(broker.release(account=account))
+
+    def test_start_keeps_a_lease_file_it_cannot_remove(self):
+        ids = [str(uuid.UUID(int=n)) for n in (3, 4)]
+
+        class Cursor:
+            def __init__(self):
+                self.result = []
+
+            def execute(self, sql, args=()):
+                text = ' '.join(sql.split())
+                self.result = ([{'account_id': a, 'secret_ref': 'ref-' + a} for a in ids]
+                               if text.startswith('SELECT account_id,secret_ref FROM k9_account') else [])
+
+            def fetchall(self):
+                return self.result
+
+        class Database:
+            @contextlib.contextmanager
+            def transaction(self):
+                yield Cursor()
+
+        broker = self.broker([True])
+        broker.db = Database()
+        broker.vault = mock.Mock(state=mock.Mock(return_value='sealed'))
+        broker.delete_lease_file = lambda ref: ref != 'ref-' + ids[1]
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            broker.recover()
+        self.assertEqual(journal.getvalue(), 'k9-broker: start lease files cleared=1 not removed=1\n')
+        self.assertEqual(list(broker.leases), [ids[1]])
+        self.assertIsNone(broker.leases[ids[1]]['ticket'])
+        with self.assertRaises(wire.Refused) as caught:
+            broker.reader(0, {'action': 'consume', 'ticket': 'None'})
+        self.assertEqual(caught.exception.code, 'not_found')
+
+
+class Provision(unittest.TestCase):
+    def test_earlier_broker_tokens_by_mark_or_policy(self):
+        """Codex R7 24e4ac10, finding 2: the provision revokes every earlier token that can act as the broker, the
+        K9 mark or the broker policy (token or identity policies); an unrelated token and a reader token stay."""
+        tokens = {'marked': {'meta': {'k9': 'k9-broker'}, 'policies': ['k9-broker']},
+                  'policy-without-mark': {'meta': None, 'policies': ['k9-broker']},
+                  'identity-policy': {'meta': {}, 'policies': ['default'], 'identity_policies': ['k9-broker']},
+                  'unrelated': {'meta': {'k9': 'other'}, 'policies': ['default']},
+                  'reader': {'policies': ['k9-reader-groq_vault_api']},
+                  'gone': None}
+
+        def call(method, path, data=None, token=None):
+            if method == 'LIST':
+                return {'data': {'keys': list(tokens)}}
+            info = tokens[data['accessor']]
+            if info is None:
+                raise k9_vault.vault.VaultError(400)
+            return {'data': info}
+        with mock.patch.object(k9_vault.vault, 'call', call):
+            self.assertEqual(k9_vault.broker_accessors('admin'), ['marked', 'policy-without-mark', 'identity-policy'])
 
 
 if __name__ == '__main__':

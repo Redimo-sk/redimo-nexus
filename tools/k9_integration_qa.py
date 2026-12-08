@@ -43,7 +43,9 @@ PROVIDER_PORT, CONSOLE_PORT = 18931, 18932
 OVERLAY = {'groq': ('groq_vault_api', 'GROQ_API_KEY'), 'claude': ('anthropic_vault_api', 'ANTHROPIC_API_KEY')}
 # The consent of the click on "Pripojiť" (route contract with Konzola) and the owner principal that nexus.py
 # guard_owner puts in AUDIT_ACTOR for the owner's session; the console fixture passes it like the hook does.
+# consent_sha256 is taken from the route's consent_text answer in scenario 9, as the wizard takes it.
 CONSENT = {'api_consent': True, 'consent_version': 'k9-pripojit-2', 'consent_lang': 'sk'}
+CONSENT_SHA = 'e3b78b48cb77249cfe55c02156b44a911c602992fec45dda0fe2653d6fbbfe06'
 OWNER_ACTOR = 'unix:4242:k9-qa-owner'
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 
@@ -234,6 +236,12 @@ def fail(code):
     print(json.dumps({'error': code}))
     sys.exit(3)
 
+
+# Codex R7 24e4ac10, finding 1: an adapter that answers with its key spelled in JSON escapes, so the raw bytes never
+# hold the key; the worker must refuse the decoded text (provider_invalid_output).
+if request['prompt'] == 'K9-QA-ESCAPED-ECHO':
+    print('{"text": "echo ' + ''.join('\\u%04x' % ord(c) for c in key) + '"}')
+    sys.exit(0)
 
 try:
     connection = http.client.HTTPConnection('127.0.0.1', @PORT@, timeout=30)
@@ -545,14 +553,20 @@ class Scenario:
             assert answer == {'error': error}, answer
         return answer
 
-    def consented(self, rid, account, action, generation, provider):
+    def consented(self, rid, account, action, generation, provider, show=False):
         """The consent record of one accepted request: the row with the session's owner principal, the sentence
-        version and language and a fresh UTC time; the primary key keeps it to one row per request_id."""
+        version, language and SHA-256 of the text consent_text served and a fresh UTC time; the primary key keeps it
+        to one row per request_id. show prints the whole row (synthetic UUIDs and principal, no key) as evidence."""
         row = self.sql("SELECT account_id, action, generation, provider, access_method, actor, consent_version, "
-                       "consent_lang, TIMESTAMPDIFF(SECOND, consented_at, UTC_TIMESTAMP(3)) BETWEEN 0 AND 900 "
-                       "FROM k9_consent WHERE request_id='%s'" % rid).split('\t')
+                       "consent_lang, consent_sha256, TIMESTAMPDIFF(SECOND, consented_at, UTC_TIMESTAMP(3)) "
+                       "BETWEEN 0 AND 900 FROM k9_consent WHERE request_id='%s'" % rid).split('\t')
         assert row == [account, action, str(generation), provider, OVERLAY[provider][0], OWNER_ACTOR,
-                       CONSENT['consent_version'], CONSENT['consent_lang'], '1'], row
+                       CONSENT['consent_version'], CONSENT['consent_lang'], CONSENT_SHA, '1'], row
+        if show:
+            names = ('request_id', 'account_id', 'action', 'generation', 'provider', 'access_method', 'actor',
+                     'consent_version', 'consent_lang', 'consent_sha256', 'consented_at')
+            full = self.sql("SELECT %s FROM k9_consent WHERE request_id='%s'" % (', '.join(names), rid)).split('\t')
+            print('DOKLAD k9_consent ' + json.dumps(dict(zip(names, full)), ensure_ascii=False), flush=True)
 
     def readers_minted(self, method):
         """{alias HMAC: number} of the reader tokens OpenBao issued for the method (file audit device, HMAC only)."""
@@ -774,6 +788,16 @@ class Scenario:
 
     def route_basics(self):
         """Scenario 9: the route contract and every code a request alone can cause; nothing is stored."""
+        # The sentence the wizard shows comes from the broker (Codex R7 24e4ac10, finding 5): version, language,
+        # text and the SHA-256 of its UTF-8 bytes; store and rotate send the three back.
+        sentence = self.expect({'action': 'consent_text'}, 200)
+        assert set(sentence) == {'version', 'lang', 'text', 'sha256'} and sentence['version'] == 'k9-pripojit-2' \
+            and sentence['lang'] == 'sk' and sentence['sha256'] == CONSENT_SHA \
+            and hashlib.sha256(sentence['text'].encode('utf-8')).hexdigest() == CONSENT_SHA, sentence
+        CONSENT['consent_sha256'] = sentence['sha256']
+        # Evidence for Konzola (route contract): the answer exactly as the wizard receives it.
+        print('DOKLAD consent_text HTTP 200 ' + json.dumps(sentence, ensure_ascii=False, sort_keys=True), flush=True)
+        self.expect({'action': 'consent_text', 'lang': 'en'}, 400, 'invalid_request')
         assert self.expect({'action': 'list'}, 200) == {'accounts': []}
         for raw in (b'', b'not json', b'[1]', b'"list"'):
             assert self.api(raw=raw) == (400, {'error': 'invalid_request'}), raw
@@ -802,9 +826,21 @@ class Scenario:
                  (dict(base, consent_version='k' * 41), 'invalid_request'),
                  (dict(base, consent_version=2), 'invalid_request'), (dict(base, consent_lang='SK'), 'invalid_request'),
                  (dict(base, consent_lang='sk-sk'), 'invalid_request'), (dict(base, consent_lang=''), 'invalid_request'),
+                 ({k: v for k, v in base.items() if k != 'consent_sha256'}, 'consent_required'),
+                 (dict(base, consent_sha256=CONSENT_SHA.upper()), 'invalid_request'),
+                 (dict(base, consent_sha256=CONSENT_SHA[:63]), 'invalid_request'),
+                 (dict(base, consent_sha256=None), 'invalid_request'),
                  (dict(base, actor=OWNER_ACTOR), 'invalid_request')]
         for body, code in cases:
             self.expect(body, 400, code)
+        # Well formed, but not the sentence the broker serves now: 409 consent_stale, nothing stored.
+        for body in (dict(base, consent_version='k9-pripojit-1'), dict(base, consent_lang='en'),
+                     dict(base, consent_sha256=hashlib.sha256(b'another sentence').hexdigest())):
+            stale = self.expect(dict(body, credential=QA.canaries['tmp']), 409, 'consent_stale')
+        print('DOKLAD consent_stale HTTP 409 %s for consent_version k9-pripojit-1, for consent_lang en and for the '
+              'SHA-256 of another sentence; k9_consent rows %s, k9_account rows %s'
+              % (json.dumps(stale), self.sql('SELECT COUNT(*) FROM k9_consent'),
+                 self.sql('SELECT COUNT(*) FROM k9_account')), flush=True)
         missing = str(uuid.uuid4())
         self.expect({'action': 'status', 'account_id': missing}, 404, 'not_found')
         common = {'account_id': missing, 'expected_generation': 1}
@@ -825,9 +861,11 @@ class Scenario:
         assert self.sql('SELECT COUNT(*) FROM k9_account') == '0' and self.sql('SELECT COUNT(*) FROM k9_request') == '0'
         assert self.sql('SELECT COUNT(*) FROM k9_consent') == '0'
         denied(lambda: self.vault.call('LIST', 'nexus/metadata/nxv-groq', None, self.root), 404)
-        print('PASS scenario 9 (route): shapes, invalid_request, unsupported_method, consent_required (api_consent, '
-              'consent_version, consent_lang), a browser-named actor refused, label_invalid, '
-              'not_found, result unknown; nothing stored in OpenBao or MariaDB', flush=True)
+        print('PASS scenario 9 (route): consent_text serves version, language, text and SHA-256 of the sentence; '
+              'shapes, invalid_request, unsupported_method, consent_required (api_consent, consent_version, '
+              'consent_lang, consent_sha256), consent_stale 409 for another version, language or text, a '
+              'browser-named actor refused, label_invalid, not_found, result unknown; nothing stored in OpenBao or '
+              'MariaDB', flush=True)
 
     def first_account(self):
         """Scenarios 1 and 8: stored through the HTTP route, the value only in OpenBao, reference and version in the
@@ -854,7 +892,7 @@ class Scenario:
         assert self.api(body) == (200, answer)
         assert self.api(dict(body, credential=QA.canaries['tmp'])) == (200, answer)
         assert self.stored('claude', account) == (1, a1)
-        self.consented(body['request_id'], account, 'store', 1, 'claude')
+        self.consented(body['request_id'], account, 'store', 1, 'claude', show=True)
         self.expect(dict(body, label='Iný názov'), 409, 'conflict')
         assert self.expect({'action': 'result', 'request_id': body['request_id']}, 200) == answer
         assert self.sql('SELECT COUNT(*) FROM k9_account') == '1' and self.provider.seen() == []
@@ -1008,10 +1046,17 @@ class Scenario:
         assert self.work(other, other_generation, 'Podvrhnutá väzba') == {'error': 'conflict'}
         self.sql("UPDATE k9_connection SET state='removed',ended_at=UTC_TIMESTAMP(3) WHERE connection_id='%s'" % other)
         assert self.work(other, other_generation, 'Podvrhnutá väzba') == {'error': 'not_found'}
+        # Codex R7 24e4ac10, finding 1: the adapter answers with its key spelled in JSON escapes (no raw key bytes);
+        # the worker refuses the decoded text and the caller never gets it.
+        seen = len(self.provider.seen())
+        assert self.work(connection, generation, 'K9-QA-ESCAPED-ECHO') == {'error': 'provider_invalid_output'}
+        assert len(self.provider.seen()) == seen
+        assert self.work(connection, generation, 'Po odmietnutej odpovedi')['text'].startswith('ok:')
         self.no_leases()
         print('PASS scenario 6 (connections): foreign and unknown connections not_found, unassigned and old '
               'generations conflict, invalid generations and inputs invalid_request, a forged binding to another '
-              'provider\'s connection conflict', flush=True)
+              'provider\'s connection conflict; an adapter answer with the key in JSON escapes is '
+              'provider_invalid_output and the next work answers', flush=True)
 
     def impostor_check(self, account_b, connection, generation):
         """Scenario 6 (wrong worker UID): a process under nxv-groq holds the Claude worker socket. The broker's
@@ -1406,14 +1451,25 @@ class Scenario:
         assert call('GET', 'nexus/metadata/' + self.entry('claude', account_a), None, broker)['data']['current_version'] == 2
         assert call('GET', 'auth/token/lookup-self', None, unrelated['client_token'])['data']['accessor'] == unrelated['accessor']
         child = mint(OVERLAY['claude'][0], account_a)['client_token']
+        # Codex R7 24e4ac10, finding 2: tokens that can act as the broker without the K9 mark (no meta, another
+        # mark) are earlier broker tokens too.
+        unmarked = [call('POST', 'auth/token/create-orphan', dict({'policies': ['k9-broker'], 'no_default_policy': True,
+                                                                   'ttl': '1h'}, **extra), self.root)['auth']
+                    for extra in ({}, {'meta': {'k9': 'other'}})]
+        QA.tokens.extend(auth['client_token'] for auth in unmarked)
+        for auth in unmarked:
+            assert call('GET', 'auth/token/lookup-self', None, auth['client_token'])['data']['policies'] == ['k9-broker']
         old = self.doc
         self.provision()
         denied(lambda: call('GET', 'auth/token/lookup-self', None, old['token']), 403)
         denied(lambda: call('GET', leaf_a, None, child), 403)
+        for auth in unmarked:
+            denied(lambda: call('GET', 'auth/token/lookup-self', None, auth['client_token']), 403)
         assert call('GET', 'auth/token/lookup-self', None, unrelated['client_token'])['data']['accessor'] == unrelated['accessor']
         self.broker(self.credential)
         print('PASS Codex condition (b): the broker revokes, looks up and administers nothing; provisioning revoked '
-              'only the earlier broker token and its unused reader child; an unrelated token survived', flush=True)
+              'the earlier broker token, its unused reader child and two broker-policy tokens without the K9 mark; '
+              'an unrelated token survived', flush=True)
         info = lookup(self.doc['accessor'])
         assert info['period'] == 604800 and info['renewable'] is True and info['orphan'] is True \
             and info['policies'] == ['k9-broker'] and info['meta'] == {'k9': 'k9-broker'} \

@@ -36,14 +36,26 @@ TOKEN_TEXT = re.compile(r'[A-Za-z0-9._-]{1,4096}')
 # and the owner principal that the console takes from the session (nexus.py guard_owner, AUDIT_ACTOR).
 CONSENT_VERSION = re.compile(r'[a-z0-9][a-z0-9.-]{0,39}')
 CONSENT_LANG = re.compile(r'[a-z]{2,3}(?:-[A-Z]{2})?')
+CONSENT_SHA = re.compile(r'[0-9a-f]{64}')
 ACTOR_TEXT = re.compile(r'(?:unix:[0-9]{1,10}:|windows:S-1-)[!-~]{1,160}')
+# The consent sentence the wizard shows right above "Pripojiť" (wording agreed by quality management on 8. 12.).
+# The console takes it from consent_text and shows exactly this text; store and rotate send back its version,
+# language and SHA-256 of the UTF-8 text. Anything other than the current entry is consent_stale (409): the owner
+# saw another wording, so the broker records no consent and stores no key. A new wording is a new version here.
+CONSENT_TEXTS = {
+    'k9-pripojit-2': ('sk', 'Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania '
+                            'vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a '
+                            'spojenie sa hneď overí.'),
+}
+CONSENT_CURRENT = 'k9-pripojit-2'
 FIELDS = {
+    'consent_text': ({'action'}, set()),
     'list': ({'action'}, {'provider'}),
     'status': ({'action', 'account_id'}, set()),
     'store': ({'action', 'provider', 'access_method', 'label', 'credential', 'request_id', 'actor'},
-              {'api_consent', 'consent_version', 'consent_lang', 'model'}),
+              {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model'}),
     'rotate': ({'action', 'account_id', 'credential', 'expected_generation', 'request_id', 'actor'},
-               {'api_consent', 'consent_version', 'consent_lang', 'model'}),
+               {'api_consent', 'consent_version', 'consent_lang', 'consent_sha256', 'model'}),
     'verify': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'model'}),
     'remove': ({'action', 'account_id', 'expected_generation', 'request_id'}, {'confirm'}),
     'result': ({'action', 'request_id'}, set()),
@@ -84,17 +96,31 @@ def model_of(value, key=None):
     return value
 
 
+def consent_text():
+    """The current consent sentence: {version, lang, text, sha256}; sha256 is the lowercase hex SHA-256 of the
+    UTF-8 bytes of text."""
+    lang, text = CONSENT_TEXTS[CONSENT_CURRENT]
+    return {'version': CONSENT_CURRENT, 'lang': lang, 'text': text,
+            'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
+
+
 def consent_of(data, key):
-    """The owner's consent to provider calls with this key: api_consent true plus the version and language of the
-    sentence shown at the click. A missing part is consent_required, a malformed one invalid_request. The actor is
-    the session's owner principal added by the console; no part of the key may appear in a recorded value."""
-    wire.require(data.get('api_consent') is True and 'consent_version' in data and 'consent_lang' in data,
-                 'consent_required')
-    version, lang, actor = data['consent_version'], data['consent_lang'], data['actor']
+    """The owner's consent to provider calls with this key: api_consent true plus the version, language and SHA-256
+    of the sentence shown at the click. A missing part is consent_required, a malformed one invalid_request, and a
+    well-formed one that is not the current sentence consent_stale. The actor is the session's owner principal added
+    by the console; no part of the key may appear in a recorded value."""
+    wire.require(data.get('api_consent') is True and 'consent_version' in data and 'consent_lang' in data
+                 and 'consent_sha256' in data, 'consent_required')
+    version, lang, digest = data['consent_version'], data['consent_lang'], data['consent_sha256']
+    actor = data['actor']
     wire.require(isinstance(version, str) and CONSENT_VERSION.fullmatch(version) is not None and key not in version)
     wire.require(isinstance(lang, str) and CONSENT_LANG.fullmatch(lang) is not None)
+    wire.require(isinstance(digest, str) and CONSENT_SHA.fullmatch(digest) is not None)
     wire.require(isinstance(actor, str) and ACTOR_TEXT.fullmatch(actor) is not None and key not in actor)
-    return actor, version, lang
+    current = consent_text()
+    wire.require((version, lang, digest) == (current['version'], current['lang'], current['sha256']),
+                 'consent_stale')
+    return actor, version, lang, digest
 
 
 def generation_of(value):
@@ -152,6 +178,8 @@ class Broker:
         self.tickets = {}
         self.redeemed = set()
         self.leases = {}
+        # Last journal line about lease files not removed (at most one a minute while the retries go on).
+        self.reported = float('-inf')
         # Whether MariaDB and OpenBao were reconciled since the vault last answered ready (recover, housekeeping).
         self.reconciled = False
 
@@ -203,12 +231,14 @@ class Broker:
     @staticmethod
     def consent(cur, rid, account, action, generation, provider, method, consent):
         """The consent record (RSaK): who agreed, to which account, key generation, provider and method, with which
-        wording version and language, at what UTC time; written with the request record, once per request_id.
-        Never the key or any part of it. The broker may insert and read the table, never change or delete it."""
-        actor, version, lang = consent
+        wording version, language and SHA-256 of the shown text, at what UTC time; written with the request record,
+        once per request_id. Never the key or any part of it. The broker may insert and read the table, never change
+        or delete it."""
+        actor, version, lang, digest = consent
         cur.execute("""INSERT INTO k9_consent(request_id,account_id,action,generation,provider,access_method,actor,
-                       consent_version,consent_lang,consented_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(3))""",
-                    (rid, account, action, generation, provider, method, actor, version, lang))
+                       consent_version,consent_lang,consent_sha256,consented_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(3))""",
+                    (rid, account, action, generation, provider, method, actor, version, lang, digest))
 
     @staticmethod
     def drain(cur):
@@ -284,11 +314,18 @@ class Broker:
 
     # ---- console actions (route /api-key-account) ----------------------------------------------------------
     def console(self, uid, data):
-        handler = {'list': self.list, 'status': self.status, 'store': self.store, 'rotate': self.rotate,
-                   'verify': self.verify, 'remove': self.remove, 'result': self.result,
+        handler = {'consent_text': self.consent_text, 'list': self.list, 'status': self.status, 'store': self.store,
+                   'rotate': self.rotate, 'verify': self.verify, 'remove': self.remove, 'result': self.result,
                    'work': self.work}.get(data.get('action'))
         wire.require(handler is not None)
         return handler(data)
+
+    @staticmethod
+    def consent_text(data):
+        """The sentence the wizard shows above "Pripojiť"; no database or vault is read, so it answers even while
+        the vault is sealed."""
+        shape(data)
+        return consent_text()
 
     def list(self, data):
         shape(data)
@@ -602,28 +639,50 @@ class Broker:
         self.release(ticket=ticket)
         return redeemed
 
-    def acquire(self, account, ticket, ref):
+    def acquire(self, account, ticket, ref, uid):
         deadline = time.monotonic() + LEASE_SECONDS
         with self.guard:
             while account in self.leases:
                 left = deadline - time.monotonic()
                 wire.require(left > 0, 'busy')
                 self.guard.wait(left)
-            self.leases[account] = {'ticket': ticket, 'ref': ref, 'deadline': time.monotonic() + LEASE_SECONDS}
+            self.leases[account] = {'ticket': ticket, 'ref': ref, 'uid': uid,
+                                    'deadline': time.monotonic() + LEASE_SECONDS}
+
+    def delete_lease_file(self, ref):
+        """True only when the lease-files service answers that the file is gone."""
+        try:
+            answer = wire.rpc(self.run_dir / 'lease-files.sock', {'action': 'delete', 'ref': ref}, timeout=10,
+                              expect_uid=0)
+        except wire.Refused:
+            return False
+        return answer.get('deleted') is True
 
     def release(self, ticket=None, account=None):
+        """Delete the lease files of the matching leases (Codex R7 24e4ac10, finding 2). A lease is forgotten only
+        after the lease-files service confirms its file is gone. Otherwise it stays: its account gets no new lease
+        (acquire waits, then busy), housekeeping retries every second and the journal shows the count of files not
+        removed (no reference, no path). Returns True when no matching lease is left."""
         with self.guard:
             found = [(a, e) for a, e in self.leases.items() if a == account or (ticket and e['ticket'] == ticket)]
+        left = 0
         for name, entry in found:
-            try:
-                wire.rpc(self.run_dir / 'lease-files.sock', {'action': 'delete', 'ref': entry['ref']}, timeout=10,
-                         expect_uid=0)
-            except wire.Refused:
-                pass
+            deleted = self.delete_lease_file(entry['ref'])
             with self.guard:
-                if self.leases.get(name) is entry:
-                    del self.leases[name]
+                if deleted:
+                    if self.leases.get(name) is entry:
+                        del self.leases[name]
+                else:
+                    entry['deadline'] = min(entry['deadline'], time.monotonic())
+                    entry['failed'] = True
+                    left += 1
                 self.guard.notify_all()
+            if deleted and entry.get('failed'):
+                print('k9-broker: lease file removed after a retry', file=sys.stderr, flush=True)
+        if left and time.monotonic() >= self.reported + 60:
+            self.reported = time.monotonic()
+            print('k9-broker: lease files not removed=%d, retried every second' % left, file=sys.stderr, flush=True)
+        return left == 0
 
     def reader(self, uid, data):
         action, ticket = data.get('action'), data.get('ticket')
@@ -631,7 +690,12 @@ class Broker:
         # is refused (Codex condition 1), so no changed UUID can point a lease at another account.
         wire.require(set(data) == {'action', 'ticket'} and action in ('lease', 'consume') and isinstance(ticket, str))
         if action == 'consume':
-            self.release(ticket=ticket)
+            # Only the worker UID that holds this ticket's lease may end it, and released means the file is gone
+            # (Codex R7 24e4ac10, finding 2). A foreign or unknown ticket is not_found and deletes nothing.
+            with self.guard:
+                held = [e for e in self.leases.values() if e['ticket'] == ticket]
+            wire.require(len(held) == 1 and held[0]['uid'] == uid, 'not_found')
+            wire.require(self.release(ticket=ticket), 'unavailable')
             return {'released': True}
         with self.guard:
             entry = self.tickets.pop(ticket, None)
@@ -640,7 +704,7 @@ class Broker:
         wire.require(self.workers.get(uid) == row['worker'], 'not_found')
         self.vault.ready()
         account = row['account_id']
-        self.acquire(account, ticket, row['secret_ref'])
+        self.acquire(account, ticket, row['secret_ref'], uid)
         try:
             with self.db.transaction() as cur:
                 current = self.account(cur, account)
@@ -681,16 +745,22 @@ class Broker:
                                                      'reason': 'provider_unreachable'})
             cur.execute("""UPDATE k9_account SET state='failed',reason='provider_unreachable',
                            state_changed_at=UTC_TIMESTAMP(3) WHERE state='verifying'""")
-            cur.execute("""SELECT secret_ref FROM k9_account
+            cur.execute("""SELECT account_id,secret_ref FROM k9_account
                            WHERE state<>'removed' OR removed_at > UTC_TIMESTAMP(3) - INTERVAL 1 DAY""")
             accounts = cur.fetchall()
-        # Lease files of an earlier broker process are deleted before any new lease is issued.
+        # Lease files of an earlier broker process are deleted before any new lease is issued. A file that is not
+        # confirmed gone stays a lease without a ticket: its account gets no lease until housekeeping removes it.
+        cleared = failed = 0
         for row in accounts:
-            try:
-                wire.rpc(self.run_dir / 'lease-files.sock', {'action': 'delete', 'ref': row['secret_ref']},
-                         timeout=10, expect_uid=0)
-            except wire.Refused:
-                pass
+            if self.delete_lease_file(row['secret_ref']):
+                cleared += 1
+                continue
+            failed += 1
+            with self.guard:
+                self.leases[row['account_id']] = {'ticket': None, 'ref': row['secret_ref'], 'uid': None,
+                                                  'deadline': 0.0, 'failed': True}
+        print('k9-broker: start lease files cleared=%d not removed=%d' % (cleared, failed), file=sys.stderr,
+              flush=True)
         self.reconciled = False
         try:
             if self.vault.state() == 'ready':

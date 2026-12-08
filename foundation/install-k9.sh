@@ -10,8 +10,11 @@
 # The broker starts once its credential exists. A product installation creates it in the vault owner step
 # (k9-admin.py provision --store-credential /etc/redimo-nexus/credentials/k9-broker-token.cred); the ecosystem
 # installation (VM 119) receives it from the .230 vault into /run/redimo-nexus-k9-cred after every restart.
-# The mode is kept in /etc/redimo-nexus/k9-credential-mode: a run without a flag (setup-ubuntu.sh on every
-# installation step) keeps the mode the installation has, product when it has none.
+# The mode is kept in /etc/redimo-nexus/k9-credential-mode, exactly "ecosystem" or "product" and a newline: a run
+# without a flag (setup-ubuntu.sh on every installation step) keeps the mode the installation has; product only for a
+# new installation (no mode file and no credential drop-in). Any other content of the mode file, or a drop-in
+# without it, stops every run except --remove before any change. After the reload the broker's credential is read
+# back from systemd itself (D-Bus), not from a file: the run fails unless systemd holds the credential of the mode.
 #
 # Units: this script is the one step that installs the K9 units and the one that removes them (--remove). Release
 # file names carry no "@", so the worker template is released as redimo-nexus-k9-worker.service and .socket and
@@ -42,9 +45,32 @@ case ${2:-} in
     --product) mode=product ;;
     --units) mode=units ;;
     --remove) mode=remove ;;
-    '') mode=product; if [[ -f $marker && $(< "$marker") = ecosystem ]]; then mode=ecosystem; fi ;;
+    '') mode= ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac
+# The recorded mode (Codex R7 24e4ac10, finding 3): a damaged or incomplete mode file never turns an ecosystem
+# installation into a product one or the reverse; the run stops before any change and says so.
+recorded=
+if [[ $mode != remove && -e $marker ]]; then
+    if printf 'ecosystem\n' | cmp -s - "$marker"; then
+        recorded=ecosystem
+    elif printf 'product\n' | cmp -s - "$marker"; then
+        recorded=product
+    else
+        echo "K9: $marker is not \"ecosystem\" or \"product\" and a newline; nothing was changed." >&2
+        exit 1
+    fi
+fi
+if [[ -z $mode ]]; then
+    if [[ -n $recorded ]]; then
+        mode=$recorded
+    elif [[ -e $dropin/credential.conf || -L $dropin/credential.conf ]]; then
+        echo "K9: the credential drop-in exists without $marker; nothing was changed (run with --ecosystem or --product)." >&2
+        exit 1
+    else
+        mode=product
+    fi
+fi
 
 # Release file -> installed unit, fixed.
 release_units=(redimo-nexus-k9.service redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
@@ -96,16 +122,31 @@ sys.path.insert(0, ".")
 import k9_protocol as wire
 print(" ".join(sorted({spec["provider"] for spec in wire.methods().values()})))')
 
-getent group nexus-k9 >/dev/null || groupadd --system nexus-k9
-getent passwd nexus-k9 >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-k9 nexus-k9
+# Service accounts nexus-k9 and nxv-<provider>: system accounts with the home /nonexistent (none is created), the
+# shell /usr/sbin/nologin and their own primary group, in no other group. nexus-k9-workers (the group of readers.sock)
+# comes only from SupplementaryGroups= of the broker and worker units: an earlier release made the accounts static
+# members of it, and this run takes that membership away. An existing account that differs in anything else stops
+# the run before any change; a repeated run changes no account file.
+names=(nexus-k9)
+for provider in $providers; do names+=("nxv-$provider"); done
+for name in "${names[@]}"; do
+    entry=$(getent passwd "$name") || continue
+    IFS=: read -r _ _ _ gid _ home shell <<< "$entry"
+    own=$(getent group "$name" | cut -d: -f3) || own=
+    [[ $home = /nonexistent && $shell = /usr/sbin/nologin && -n $own && $gid = "$own" ]] \
+        || { echo "K9: the account $name needs the home /nonexistent, the shell /usr/sbin/nologin and the group $name; nothing was changed." >&2; exit 1; }
+    for group in $(id -Gn -- "$name"); do
+        [[ $group = "$name" || $group = nexus-k9-workers ]] \
+            || { echo "K9: the account $name is a member of $group; nothing was changed." >&2; exit 1; }
+    done
+done
 getent group nexus-k9-workers >/dev/null || groupadd --system nexus-k9-workers
-usermod -aG nexus-k9-workers nexus-k9
-for provider in $providers; do
-    name=nxv-$provider
+for name in "${names[@]}"; do
     getent group "$name" >/dev/null || groupadd --system "$name"
     getent passwd "$name" >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid "$name" "$name"
-    [[ $(getent passwd "$name" | cut -d: -f7) = /usr/sbin/nologin ]] || { echo "K9: $name must use /usr/sbin/nologin." >&2; exit 1; }
-    usermod -aG nexus-k9-workers "$name"
+    members=$(getent group nexus-k9-workers | cut -d: -f4)
+    [[ ,$members, != *,"$name",* ]] || gpasswd -d "$name" nexus-k9-workers > /dev/null
+    [[ $(id -Gn -- "$name") = "$name" ]] || { echo "K9: the account $name is in another group than $name." >&2; exit 1; }
 done
 
 if [[ $mode != units ]]; then
@@ -120,6 +161,8 @@ fi
 # accepted the new ones.
 previous=$(mktemp -d /run/redimo-nexus-k9-install.XXXXXX)
 trap 'rm -rf -- "$previous"' EXIT
+dropin_changed=no
+[[ $mode = units ]] || cmp -s -- "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf" || dropin_changed=yes
 targets=()
 for file in "${release_units[@]}"; do targets+=("$units/$(installed_as "$file")"); done
 [[ $mode = units ]] || targets+=("$dropin/credential.conf")
@@ -172,11 +215,32 @@ SET DEFAULT ROLE nexus_k9 FOR 'nexus-k9'@'localhost';
 SQL
 
 systemctl daemon-reload
+# The mode as systemd holds it (Codex R7 24e4ac10, finding 4): after the reload the manager's own configuration of
+# the broker must name the credential of this mode and no other. systemctl show prints these properties as
+# [unprintable], so they are read over D-Bus.
+case $mode in
+    ecosystem) credential=/run/redimo-nexus-k9-cred/k9-broker-token
+               want=$'a(ss) 1 "k9-broker-token" "'$credential$'"\na(ss) 0' ;;
+    product) credential=/etc/redimo-nexus/credentials/k9-broker-token.cred
+             want=$'a(ss) 0\na(ss) 1 "k9-broker-token" "'$credential'"' ;;
+esac
+unit=$(busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager LoadUnit s \
+       redimo-nexus-k9.service | awk '$1 == "o" {print $2}' | tr -d '"')
+held=$(busctl get-property org.freedesktop.systemd1 "$unit" org.freedesktop.systemd1.Service LoadCredential \
+       LoadCredentialEncrypted)
+[[ $held = "$want" ]] || { echo "K9: after the reload systemd does not hold the $mode credential of the broker." >&2; exit 1; }
+echo "K9: systemd holds the $mode credential of the broker."
+
 systemctl enable --now redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
 for provider in $providers; do systemctl enable --now "redimo-nexus-k9-worker@$provider.socket"; done
 systemctl enable redimo-nexus-k9.service
-if [[ $mode = product && -f /etc/redimo-nexus/credentials/k9-broker-token.cred ]] || [[ $mode = ecosystem && -f /run/redimo-nexus-k9-cred/k9-broker-token ]]; then
+if [[ -f $credential ]]; then
+    systemctl reset-failed redimo-nexus-k9.service 2>/dev/null || true
     systemctl restart redimo-nexus-k9.service
     systemctl is-active --quiet redimo-nexus-k9.service
+elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet redimo-nexus-k9.service; then
+    # A broker still running with the credential of the previous mode stops; it starts once its credential exists.
+    systemctl stop redimo-nexus-k9.service
+    echo "K9: the broker was stopped: the credential drop-in changed to $mode and its credential is not there yet."
 fi
 echo "K9: installed (providers: ${providers:-none}; broker credential: $mode)."

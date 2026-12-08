@@ -69,6 +69,9 @@ def configure(admin, methods):
 
 
 def broker_accessors(admin):
+    """Every token that can act as the broker: the K9 mark, or the broker policy among its token or identity
+    policies (Codex R7 24e4ac10, finding 2: a broker-policy token without the mark must not survive a provision).
+    A token that cannot be looked up is skipped; the reader tokens carry only their reader policy."""
     try:
         keys = vault.call('LIST', 'auth/token/accessors', token=admin)['data']['keys']
     except vault.VaultError as exc:
@@ -81,7 +84,8 @@ def broker_accessors(admin):
             info = vault.call('POST', 'auth/token/lookup-accessor', {'accessor': accessor}, admin)['data']
         except vault.VaultError:
             continue
-        if (info.get('meta') or {}).get('k9') == BROKER_MARK:
+        held = set(info.get('policies') or []) | set(info.get('identity_policies') or [])
+        if (info.get('meta') or {}).get('k9') == BROKER_MARK or BROKER_POLICY in held:
             found.append(accessor)
     return found
 

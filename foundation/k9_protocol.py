@@ -30,8 +30,8 @@ CONSOLE = 'nexus-console'
 FLOW = 'vault_worker_api'
 MAX_MESSAGE = 900000
 TIMEOUT = 330
-ERRORS = frozenset(('invalid_request', 'unsupported_method', 'consent_required', 'label_invalid', 'not_found',
-                    'conflict', 'busy', 'vault_locked', 'vault_unavailable', 'unavailable'))
+ERRORS = frozenset(('invalid_request', 'unsupported_method', 'consent_required', 'consent_stale', 'label_invalid',
+                    'not_found', 'conflict', 'busy', 'vault_locked', 'vault_unavailable', 'unavailable'))
 ADAPTER_ERRORS = frozenset(('provider_rejected_key', 'provider_unreachable', 'model_unavailable',
                             'provider_timeout', 'provider_invalid_output', 'provider_failed'))
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
