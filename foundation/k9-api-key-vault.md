@@ -144,9 +144,16 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   `redimo-nexus-k9-worker@.service` and `.socket` (`INSTALLED_AS` in `nexus_upgrade.py`, hook d, so `plan
   --system-installed` checks the installed copies). Every unit must match its line in the release's `SHA256SUMS`,
   no target may be a link, a release name of the template must not be installed; `systemd-analyze verify` checks
-  the installed units before `daemon-reload`, and a refusal puts the previous units back without a reload. Later
-  releases go through `nexus_upgrade.py` (journal, `SHA256SUMS`, return) after `install-k9.sh` installed their
-  units.
+  the installed units before `daemon-reload`, and a refusal puts the previous units back without a reload.
+  `nexus_upgrade.py` never writes or removes system files, it only compares them. An upgrade that adds or changes
+  K9 units (from a release without K9 it is class 3) runs `install-k9.sh` of the new release first and then
+  `apply --fenced --system-installed`; `plan --system-installed` shows the same check. Its return paths leave the K9
+  units installed: `rollback` does not look at system files, and a failed `apply` switches the release back without
+  touching them. Every return to a release without K9 therefore runs `install-k9.sh <mariadb socket> --remove` of
+  the release being left: before `apply` to the older release (otherwise `plan` and `apply` refuse with "dropped by
+  the release, still installed"), and after a `rollback` or a failed `apply`. `--remove` stops the loaded K9 units
+  and fails while any of them is still loaded after `daemon-reload`. A new installation (setup-ubuntu.sh, hook b)
+  installs the same units with the same SHA-256.
 * After a reboot OpenBao starts sealed: every action answers `vault_locked` until the vault is unsealed; then
   everything works without entering a key again.
 * Reconcile: when the vault is ready at the broker start, and again each time it becomes ready after a sealed or
