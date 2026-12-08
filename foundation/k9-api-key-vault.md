@@ -61,7 +61,10 @@ public release.
 
 `verify` failure reasons: `provider_rejected_key`, `model_unavailable`, `vault_locked`, `vault_unavailable`, and
 `provider_unreachable` for every other outcome (timeout, invalid output, a failing or missing adapter, a worker that
-did not redeem the ticket, an interrupted verification). `work` (`k9_client.work`) answers `{"text": ...}` or
+did not redeem the ticket, an interrupted verification). `vault_unavailable` is also the reason after OpenBao was
+restored from a snapshot older than the account's last store or rotation: the older restored key is never leased and
+the owner enters the key again (`rotate`, written over the restored version) or removes the account. `work`
+(`k9_client.work`) answers `{"text": ...}` or
 `{"error": code}` with `not_found, conflict, busy, invalid_request, vault_locked, vault_unavailable, unavailable` or
 an adapter code `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
 provider_invalid_output, provider_failed`.
@@ -113,7 +116,14 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
    which is not a recovery right.
 3. Recovery after an outage: restarts of the broker, the workers, the lease helper and OpenBao, a sealed start
    and a reboot with an empty /run are proven by the integration test (scenarios 5 and 10); the vault itself is
-   restored from a raft snapshot across instances in test-local-vault.
+   restored from a raft snapshot across instances in test-local-vault. The integration test also restores the
+   running OpenBao from a raft snapshot taken before a rotation and before a new account: the unchanged accounts
+   verify and work with their stored keys, no key entered again; the rotated and the new account fail with
+   `vault_unavailable`, the older restored key is never leased and no provider is called; the key entered again is
+   written over the restored version with CAS and the older version is destroyed; an account whose leaf the
+   restore lost is removed through the route. A restore loses only what owners changed after the snapshot, so the
+   snapshot schedule of the ceremony (Infra) sets that window; the owner sees `failed` with `vault_unavailable`
+   while the vault itself answers, verifies again once and then enters the key again.
 
 ## Operations
 

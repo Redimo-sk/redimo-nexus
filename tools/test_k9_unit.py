@@ -328,11 +328,21 @@ class Versions(unittest.TestCase):
         self.assertEqual(vault.writes, [])
         self.assertEqual(self.broker(vault).put('ref', KEY, 3, False), 5)
         self.assertEqual(vault.writes, [4])
-        for current, doc in ((4, {'4': {'destroyed': True}}), (4, {'4': {'deletion_time': 'x'}}), (5, {'5': {}}),
-                             (2, {'2': {}})):
+        for current, doc in ((4, {'4': {'destroyed': True}}), (4, {'4': {'deletion_time': 'x'}}), (5, {'5': {}})):
             with self.assertRaises(wire.Refused) as caught:
                 self.broker(FakeVersions(current, doc)).put('ref', KEY, 3, True)
             self.assertEqual(caught.exception.code, 'conflict')
+
+    def test_put_after_a_restore_writes_over_the_restored_version(self):
+        """Codex condition 3: a vault restored from an older snapshot holds a version below the database (or no
+        leaf); the owner's new key goes over it with CAS, retried or not, and a rotation prunes the older ones."""
+        for retry in (False, True):
+            vault = FakeVersions(2, {'2': {}})
+            self.assertEqual(self.broker(vault).put('ref', KEY, 3, retry), 3)
+            self.assertEqual(vault.writes, [2])
+            vault = FakeVersions(0, {})
+            self.assertEqual(self.broker(vault).put('ref', KEY, 1, retry), 1)
+            self.assertEqual(vault.writes, [0])
 
     def test_prune_destroys_only_older_live_versions(self):
         vault = k9_vault.Vault.__new__(k9_vault.Vault)

@@ -1201,6 +1201,75 @@ class Scenario:
               'value; an unknown token and another installation give 424 vault_unavailable; a new delivery works',
               flush=True)
 
+    def snapshot(self, image=None):
+        """Raft snapshot save (no image) or restore of the running OpenBao through the API, the administrator token
+        only in a request header (no CLI, nothing in argv or a process environment); the image stays in memory."""
+        connection = self.vault.LocalHTTP('localhost', timeout=120)
+        try:
+            connection.request('GET' if image is None else 'POST', '/v1/sys/storage/raft/snapshot', body=image,
+                               headers={'X-Vault-Token': self.root})
+            response = connection.getresponse()
+            body = response.read()
+        finally:
+            connection.close()
+        assert response.status in (200, 204), response.status
+        return body
+
+    def restore_check(self, account_a, account_b, connection, generation, account_c):
+        """Codex condition 3: OpenBao restored from a raft snapshot older than a rotation and a new account. Unchanged
+        accounts keep working without a new key; the rotated and the new account fail with vault_unavailable and
+        never get the older restored key; the key entered again goes over the restored version with CAS and the
+        older one is destroyed; an account whose leaf the restore lost is removed through the route."""
+        c1, c2, c3, g1 = (QA.canaries[name] for name in ('c1', 'c2', 'c3', 'g1'))
+        image = self.snapshot()
+        assert image, 'empty snapshot'
+        body = {'action': 'rotate', 'account_id': account_c, 'credential': c2, **CONSENT, 'expected_generation': 1,
+                'request_id': str(uuid.uuid4())}
+        assert self.expect(dict(body), 200)['generation'] == 2
+        self.verified(account_c, 2)
+        assert self.last_key() == sha(c2) and self.stored('groq', account_c) == (2, c2)
+        account_g = self.store('groq', g1, 'Po snímke')[1]['account_id']
+        self.verified(account_g, 1)
+        assert self.last_key() == sha(g1)
+        # The outage: the running vault comes back from the older snapshot.
+        self.snapshot(image)
+        del image
+        wait_for(lambda: self.vault.call('GET', 'sys/leader')['is_self'], 'restored vault')
+        assert self.vault.call('GET', 'sys/seal-status')['sealed'] is False
+        wait_for(lambda: self.status(account_a)['state'] not in ('vault_locked', 'vault_unavailable'), 'broker')
+        assert self.stored('groq', account_c) == (1, c1) and self.stored('groq', account_g) == (0, None)
+        before = len(self.provider.seen())
+        self.verified(account_a, 2)
+        assert self.last_key() == sha(QA.canaries['a2'])
+        prompt = 'Po obnove trezoru'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(QA.canaries['b2'])
+        seen = len(self.provider.seen())
+        for account, expected in ((account_c, 2), (account_g, 1)):
+            _, final = self.verified(account, expected, want='failed')
+            assert final == {'account_id': account, 'state': 'failed', 'reason': 'vault_unavailable'}, final
+            assert self.status(account)['reason'] == 'vault_unavailable'
+        assert len(self.provider.seen()) == seen, 'a provider was called without the owner key'
+        assert sha(c1) not in [call[0] for call in self.provider.seen()[before:]]
+        # The owner enters the key again: written over the restored version with CAS, the older key destroyed.
+        body = {'action': 'rotate', 'account_id': account_c, 'credential': c3, **CONSENT, 'expected_generation': 2,
+                'request_id': str(uuid.uuid4())}
+        answer = self.expect(dict(body), 200)
+        assert answer['generation'] == 3 and answer['state'] == 'key_saved', answer
+        self.consented(body['request_id'], account_c, 'rotate', 3, 'groq')
+        assert self.stored('groq', account_c) == (2, c3) and self.versions('groq', account_c) == {1: True, 2: False}
+        self.verified(account_c, 3)
+        assert self.last_key() == sha(c3)
+        assert self.expect({'action': 'remove', 'account_id': account_g, 'expected_generation': 1, 'confirm': True,
+                            'request_id': str(uuid.uuid4())}, 200)['state'] == 'removed'
+        assert self.stored('groq', account_g) == (0, None)
+        self.no_leases()
+        print('PASS Codex condition 3 (recovery): OpenBao restored from a raft snapshot taken before a rotation and a '
+              'new account; unchanged accounts verify and work with their stored keys; the rotated and the new '
+              'account fail with vault_unavailable, the older restored key is never leased and no provider is called; '
+              'the key entered again goes over the restored version with CAS and the older one is destroyed; the '
+              'lost account is removed through the route', flush=True)
+
     def tokens(self, account_a, account_b, account_c):
         """Codex conditions on the real OpenBao with the broker credential itself: (d) one reader role per method;
         (a) a reader reads its one leaf once and nothing else; no alias, policy or parameter reaches another
@@ -1497,6 +1566,7 @@ class Scenario:
         self.vault_restart(account_b, connection, generation)
         self.full_restart(account_b, connection, generation)
         self.credentials(account_b)
+        self.restore_check(account_a, account_b, connection, generation, account_c)
         self.tokens(account_a, account_b, account_c)
         self.recovery_rights()
         self.sweep_check()
@@ -1587,7 +1657,7 @@ def integration(argv):
     shutil.copyfile(__file__, QA.qa)
     QA.qa.chmod(0o644)
     QA.canaries = {name: 'sk-k9qa-%s-%s' % (name, secrets.token_hex(20))
-                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'e1', 'f1', 'bad', 'tmp')}
+                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1', 'bad', 'tmp')}
     prepare_tree()
     sampler = Sampler(QA.canaries.values())
     sampler.start()
@@ -1604,7 +1674,8 @@ def integration(argv):
     bao.unseal(key)
     vault.provision(root_token)
     provider = Provider()
-    provider.valid = {sha(QA.canaries[name]) for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'e1', 'f1')}
+    provider.valid = {sha(QA.canaries[name])
+                      for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1')}
     threading.Thread(target=provider.serve_forever, daemon=True).start()
     os.environ['NEXUS_QA_SWITCH_SHARED'] = '1'
     os.environ['NEXUS_QA_REGISTERED'] = '1'
