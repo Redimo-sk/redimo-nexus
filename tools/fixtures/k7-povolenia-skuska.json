@@ -1,0 +1,32 @@
+{
+ "_poznamka": "Výlučne syntetická skúška na jednorazovej databáze. Údaje vlastníka sa týmto súborom nepripravujú.",
+ "roly": {
+  "skusobny-bot": [
+   "spravy.citat",
+   "spravy.pisat",
+   "spravy.potvrdit",
+   "pripojenie.connect",
+   "pripojenie.renew"
+  ]
+ },
+ "povolenia": [
+  {
+   "identita": "iris",
+   "uroven": "K7-skuska",
+   "rola": "skusobny-bot",
+   "projekty": [
+    "k7-skuska"
+   ],
+   "zdroj": "migracia-0076"
+  },
+  {
+   "identita": "eunomia",
+   "uroven": "K7-skuska",
+   "rola": "skusobny-bot",
+   "projekty": [
+    "k7-skuska"
+   ],
+   "zdroj": "migracia-0076"
+  }
+ ]
+}

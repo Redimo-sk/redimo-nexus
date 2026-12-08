@@ -1,15 +1,5 @@
 {
- "_poznamka": "NAVRH 8. 12. 2026 na schvalenie architektom (nezapisany). Uroven L0+ sa zaklada osobitne: most.py uroven --meno L0+ --projekty 1 --uid <uid nexus-owner na VM 119>. Mena identit zladit s agent_key v owner_manager_identity jadra. Vlakno 4 brana neobmedzuje; vazbu na vlakno drzi most 0064 (bridge_manual_delivery). Najprv nacitaj-povolenia --suchy, az potom zapis.",
- "roly": {
-  "manazer-l0p": ["spravy.citat", "spravy.pisat", "spravy.potvrdit", "ulohy.citat", "ulohy.zalozit",
-                  "ulohy.accept", "ulohy.start", "ulohy.report", "ulohy.note", "ulohy.submit",
-                  "ulohy.return", "ulohy.approve", "ulohy.cancel", "pripojenie.connect", "pripojenie.renew"],
-  "dispecer": ["spravy.citat", "spravy.pisat", "spravy.potvrdit", "ulohy.citat", "ulohy.zalozit",
-               "ulohy.accept", "ulohy.start", "ulohy.report", "ulohy.note", "ulohy.submit",
-               "pripojenie.connect", "pripojenie.renew"]
- },
- "povolenia": [
-  {"identita": "claude-code-vlastnik", "uroven": "L0+", "rola": "manazer-l0p", "projekty": ["1"], "zdroj": "navrh-20261208-prvy-manazer"},
-  {"identita": "calliope", "uroven": "L0+", "rola": "dispecer", "projekty": ["1"], "zdroj": "navrh-20261208-dispecer"}
- ]
+  "_poznamka": "Prázdna šablóna pre novú inštanciu Nexusu. Vlastník si pripojí svoj účet. Identitu, úroveň, rolu a projekt určí táto inštancia po jeho súhlase.",
+  "roly": {},
+  "povolenia": []
 }
