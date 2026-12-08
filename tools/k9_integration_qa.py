@@ -527,6 +527,121 @@ class Scenario:
         assert row == [account, action, str(generation), provider, OVERLAY[provider][0], OWNER_ACTOR,
                        CONSENT['consent_version'], CONSENT['consent_lang'], '1'], row
 
+    def readers_minted(self, method):
+        """{alias HMAC: number} of the reader tokens OpenBao issued for the method (file audit device, HMAC only)."""
+        found = {}
+        for line in (VAULT_DATA / 'requests.audit').read_text(encoding='utf-8', errors='replace').splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            request = entry.get('request') or {}
+            if entry.get('type') == 'response' and not entry.get('error') \
+                    and request.get('path') == 'auth/token/create/k9-reader-' + method:
+                alias = (request.get('data') or {}).get('entity_alias')
+                found[alias] = found.get(alias, 0) + 1
+        return found
+
+    def binding(self, account_a, connection_a, generation_a, account_b, connection_b, generation_b):
+        """Codex condition 1 (before K9 is switched on): with two accounts of one method the server issues a lease
+        only for the account bound to the admitted call, and no changed UUID gets another account's key. The
+        server-side evidence is the OpenBao audit: each admitted work or verification mints exactly one reader token,
+        for the alias of the bound account only. The ACL template alone would not prove it, because the reader role
+        accepts any account alias of its method; the broker decides from the database (k9_work_scope, the ticket and
+        the worker UID) before any token exists."""
+        method = OVERLAY['claude'][0]
+        a1, b1 = QA.canaries['a1'], QA.canaries['b1']
+        hashed = {}
+        for account in (account_a, account_b):
+            answer = self.vault.call('POST', 'sys/audit-hash/nexus', {'input': account}, self.root)
+            hashed[account] = answer.get('hash') or answer['data']['hash']
+        assert hashed[account_a] != hashed[account_b]
+
+        def minted():
+            counts = self.readers_minted(method)
+            return counts.get(hashed[account_a], 0), counts.get(hashed[account_b], 0), sum(counts.values())
+
+        start = minted()
+        assert self.work(connection_b, generation_b, 'Väzba B') == {'text': 'ok:' + sha('Väzba B')[:16]}
+        assert self.last_key() == sha(b1)
+        after_b = minted()
+        assert after_b == (start[0], start[1] + 1, start[2] + 1), (start, after_b)
+        self.verified(account_a, 1)
+        assert self.last_key() == sha(a1)
+        after_a = minted()
+        assert after_a == (after_b[0] + 1, after_b[1], after_b[2] + 1), (after_b, after_a)
+        calls = len(self.provider.seen())
+        tries = [(connection_a, generation_a, 'conflict'), (connection_b, generation_b + 1, 'conflict'),
+                 (connection_b.upper(), generation_b, 'invalid_request'), (account_a, generation_b, 'not_found'),
+                 (account_b, generation_b, 'not_found'), (str(uuid.uuid4()), generation_b, 'not_found')]
+        if generation_b > 1:
+            tries.append((connection_b, generation_b - 1, 'conflict'))
+        for target, generation, want in tries:
+            assert self.work(target, generation, 'Cudzí účet') == {'error': want}, (target, generation, want)
+        readers = RUN / 'readers.sock'
+        forged = {'action': 'lease', 'ticket': secrets.token_hex(32)}
+        assert self.rpc_as('nxv-claude', readers, forged) == {'error': 'not_found'}
+        ref_a = self.sql("SELECT secret_ref FROM k9_account WHERE account_id='%s'" % account_a)
+        extras = ({'account_id': account_a}, {'ref': ref_a}, {'connection_id': connection_b},
+                  {'action': 'consume', 'account_id': account_a})
+        for extra in extras:
+            assert self.rpc_as('nxv-claude', readers, dict(forged, **extra)) == {'error': 'invalid_request'}, extra
+        # A reference cannot point at another account's leaf (CHECK and UNIQUE); a worker or the console cannot
+        # change a binding (no database access at all); the binding of B is unchanged.
+        assert self.refused_sql('root', "UPDATE k9_account SET secret_ref='%s' WHERE account_id='%s'"
+                                % (ref_a.replace(account_a, account_b), account_a))
+        for user in ('nxv-claude', 'nexus-console'):
+            assert self.refused_sql(user, "UPDATE k9_connection SET account_id='%s' WHERE connection_id='%s'"
+                                    % (account_a, connection_b)), user
+        assert self.sql("SELECT account_id FROM k9_connection WHERE connection_id='%s'" % connection_b) == account_b
+        assert self.sql("SELECT secret_ref FROM k9_account WHERE account_id='%s'" % account_a) == ref_a
+        assert minted() == after_a and len(self.provider.seen()) == calls, (minted(), after_a)
+        assert self.work(connection_b, generation_b, 'Väzba B znova') == {'text': 'ok:' + sha('Väzba B znova')[:16]}
+        assert self.last_key() == sha(b1) and minted() == (after_a[0], after_a[1] + 1, after_a[2] + 1)
+        self.no_leases()
+        print('PASS Codex condition 1 (binding): two accounts of one method; every admitted call minted exactly one '
+              'reader token, for the bound account (OpenBao audit), and the provider got that key; %d changed UUIDs '
+              '(superseded or another connection, generation, case, an account id as connection, a lease naming an '
+              'account, reference or connection, a swapped reference, a rebinding by a worker or the console) minted '
+              'nothing and called no provider' % (len(tries) + 1 + len(extras) + 3), flush=True)
+
+    def recovery_rights(self):
+        """Codex condition 2 (the K9 side of the first initialisation): the holder of the vault recovery is not K9.
+        The delivered credential holds only the broker token, its accessor and the cluster id, never key shares or a
+        root or recovery token; the broker and reader policies have no sys/ path and no sudo; the broker token and a
+        reader token are refused every seal, step-down, key rotation, raft snapshot or peer change, policy, audit,
+        mount, auth, orphan token, role and identity operation. Unsealing stays with the owner (PGP handoff of the
+        initialisation, test-local-vault) and needs neither K9 nor a delivery from .230."""
+        call, broker = self.vault.call, self.doc['token']
+        assert set(self.doc) <= {'token', 'accessor', 'cluster_id'}, sorted(self.doc)
+        names = ['k9-broker'] + ['k9-reader-' + method for method, _ in OVERLAY.values()]
+        for name in names:
+            policy = call('GET', 'sys/policies/acl/' + name, None, self.root)['data']['policy']
+            assert 'sudo' not in policy and '"sys/' not in policy and 'root' not in policy, (name, policy)
+        if 'accessor' in self.doc:
+            info = call('POST', 'auth/token/lookup-accessor', {'accessor': self.doc['accessor']}, self.root)['data']
+            assert info['policies'] == ['k9-broker'] and info['orphan'] is True, info
+        attempts = [('PUT', 'sys/seal', {}), ('PUT', 'sys/step-down', {}), ('PUT', 'sys/rotate', {}),
+                    ('GET', 'sys/key-status', None), ('GET', 'sys/storage/raft/snapshot', None),
+                    ('POST', 'sys/storage/raft/snapshot-force', {}), ('GET', 'sys/storage/raft/configuration', None),
+                    ('POST', 'sys/storage/raft/remove-peer', {'server_id': 'qa'}),
+                    ('PUT', 'sys/policies/acl/k9-broker', {'policy': 'path "sys/*" { capabilities = ["sudo"] }'}),
+                    ('PUT', 'sys/audit/qa', {'type': 'file', 'options': {'file_path': '/tmp/qa.audit'}}),
+                    ('POST', 'sys/mounts/qa', {'type': 'kv'}), ('POST', 'sys/auth/qa', {'type': 'userpass'}),
+                    ('POST', 'auth/token/create-orphan', {}), ('POST', 'auth/token/roles/k9-reader-qa', {}),
+                    ('POST', 'identity/entity', {'name': 'qa'}), ('GET', 'sys/raw/core/keyring', None)]
+        for method, route, payload in attempts:
+            denied(lambda: call(method, route, payload, broker), 403, 404)
+            reader = call('POST', 'auth/token/create/k9-reader-' + OVERLAY['claude'][0],
+                          {'entity_alias': str(uuid.uuid4())}, broker)['auth']['client_token']
+            QA.tokens.append(reader)
+            denied(lambda: call(method, route, payload, reader), 403, 404)
+        assert call('GET', 'sys/seal-status', None, self.root)['sealed'] is False
+        print('PASS Codex condition 2 (K9 side): the credential holds only token, accessor and cluster id; broker and '
+              'reader policies have no sys/ path and no sudo; %d seal, step-down, rotation, raft, policy, audit, '
+              'mount, auth, token, role and identity operations refused to the broker and to a reader; unsealing '
+              'stays with the owner' % len(attempts), flush=True)
+
     def store(self, provider, key, label, model=None):
         body = {'action': 'store', 'provider': provider, 'access_method': OVERLAY[provider][0], 'label': label,
                 'credential': key, **CONSENT, 'request_id': str(uuid.uuid4())}
@@ -1086,6 +1201,75 @@ class Scenario:
               'value; an unknown token and another installation give 424 vault_unavailable; a new delivery works',
               flush=True)
 
+    def snapshot(self, image=None):
+        """Raft snapshot save (no image) or restore of the running OpenBao through the API, the administrator token
+        only in a request header (no CLI, nothing in argv or a process environment); the image stays in memory."""
+        connection = self.vault.LocalHTTP('localhost', timeout=120)
+        try:
+            connection.request('GET' if image is None else 'POST', '/v1/sys/storage/raft/snapshot', body=image,
+                               headers={'X-Vault-Token': self.root})
+            response = connection.getresponse()
+            body = response.read()
+        finally:
+            connection.close()
+        assert response.status in (200, 204), response.status
+        return body
+
+    def restore_check(self, account_a, account_b, connection, generation, account_c):
+        """Codex condition 3: OpenBao restored from a raft snapshot older than a rotation and a new account. Unchanged
+        accounts keep working without a new key; the rotated and the new account fail with vault_unavailable and
+        never get the older restored key; the key entered again goes over the restored version with CAS and the
+        older one is destroyed; an account whose leaf the restore lost is removed through the route."""
+        c1, c2, c3, g1 = (QA.canaries[name] for name in ('c1', 'c2', 'c3', 'g1'))
+        image = self.snapshot()
+        assert image, 'empty snapshot'
+        body = {'action': 'rotate', 'account_id': account_c, 'credential': c2, **CONSENT, 'expected_generation': 1,
+                'request_id': str(uuid.uuid4())}
+        assert self.expect(dict(body), 200)['generation'] == 2
+        self.verified(account_c, 2)
+        assert self.last_key() == sha(c2) and self.stored('groq', account_c) == (2, c2)
+        account_g = self.store('groq', g1, 'Po snímke')[1]['account_id']
+        self.verified(account_g, 1)
+        assert self.last_key() == sha(g1)
+        # The outage: the running vault comes back from the older snapshot.
+        self.snapshot(image)
+        del image
+        wait_for(lambda: self.vault.call('GET', 'sys/leader')['is_self'], 'restored vault')
+        assert self.vault.call('GET', 'sys/seal-status')['sealed'] is False
+        wait_for(lambda: self.status(account_a)['state'] not in ('vault_locked', 'vault_unavailable'), 'broker')
+        assert self.stored('groq', account_c) == (1, c1) and self.stored('groq', account_g) == (0, None)
+        before = len(self.provider.seen())
+        self.verified(account_a, 2)
+        assert self.last_key() == sha(QA.canaries['a2'])
+        prompt = 'Po obnove trezoru'
+        assert self.work(connection, generation, prompt) == {'text': 'ok:' + sha(prompt)[:16]}
+        assert self.last_key() == sha(QA.canaries['b2'])
+        seen = len(self.provider.seen())
+        for account, expected in ((account_c, 2), (account_g, 1)):
+            _, final = self.verified(account, expected, want='failed')
+            assert final == {'account_id': account, 'state': 'failed', 'reason': 'vault_unavailable'}, final
+            assert self.status(account)['reason'] == 'vault_unavailable'
+        assert len(self.provider.seen()) == seen, 'a provider was called without the owner key'
+        assert sha(c1) not in [call[0] for call in self.provider.seen()[before:]]
+        # The owner enters the key again: written over the restored version with CAS, the older key destroyed.
+        body = {'action': 'rotate', 'account_id': account_c, 'credential': c3, **CONSENT, 'expected_generation': 2,
+                'request_id': str(uuid.uuid4())}
+        answer = self.expect(dict(body), 200)
+        assert answer['generation'] == 3 and answer['state'] == 'key_saved', answer
+        self.consented(body['request_id'], account_c, 'rotate', 3, 'groq')
+        assert self.stored('groq', account_c) == (2, c3) and self.versions('groq', account_c) == {1: True, 2: False}
+        self.verified(account_c, 3)
+        assert self.last_key() == sha(c3)
+        assert self.expect({'action': 'remove', 'account_id': account_g, 'expected_generation': 1, 'confirm': True,
+                            'request_id': str(uuid.uuid4())}, 200)['state'] == 'removed'
+        assert self.stored('groq', account_g) == (0, None)
+        self.no_leases()
+        print('PASS Codex condition 3 (recovery): OpenBao restored from a raft snapshot taken before a rotation and a '
+              'new account; unchanged accounts verify and work with their stored keys; the rotated and the new '
+              'account fail with vault_unavailable, the older restored key is never leased and no provider is called; '
+              'the key entered again goes over the restored version with CAS and the older one is destroyed; the '
+              'lost account is removed through the route', flush=True)
+
     def tokens(self, account_a, account_b, account_c):
         """Codex conditions on the real OpenBao with the broker credential itself: (d) one reader role per method;
         (a) a reader reads its one leaf once and nothing else; no alias, policy or parameter reaches another
@@ -1371,6 +1555,7 @@ class Scenario:
         self.route_basics()
         account_a, connection_a, generation_a = self.first_account()
         account_b, connection_b, generation_b = self.second_account(account_a, connection_a, generation_a)
+        self.binding(account_a, connection_a, generation_a, account_b, connection_b, generation_b)
         account_c, account_d = self.other_provider()
         connection, generation = self.rotation(account_a, account_b, connection_b, generation_b)
         self.refusals(account_a, connection, generation)
@@ -1381,7 +1566,9 @@ class Scenario:
         self.vault_restart(account_b, connection, generation)
         self.full_restart(account_b, connection, generation)
         self.credentials(account_b)
+        self.restore_check(account_a, account_b, connection, generation, account_c)
         self.tokens(account_a, account_b, account_c)
+        self.recovery_rights()
         self.sweep_check()
         self.removal(account_b, connection, generation)
         self.final([(account_a, 'claude'), (account_c, 'groq'), (account_d, 'groq')])
@@ -1470,7 +1657,7 @@ def integration(argv):
     shutil.copyfile(__file__, QA.qa)
     QA.qa.chmod(0o644)
     QA.canaries = {name: 'sk-k9qa-%s-%s' % (name, secrets.token_hex(20))
-                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'e1', 'f1', 'bad', 'tmp')}
+                   for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1', 'bad', 'tmp')}
     prepare_tree()
     sampler = Sampler(QA.canaries.values())
     sampler.start()
@@ -1487,7 +1674,8 @@ def integration(argv):
     bao.unseal(key)
     vault.provision(root_token)
     provider = Provider()
-    provider.valid = {sha(QA.canaries[name]) for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'e1', 'f1')}
+    provider.valid = {sha(QA.canaries[name])
+                      for name in ('a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'c3', 'e1', 'f1', 'g1')}
     threading.Thread(target=provider.serve_forever, daemon=True).start()
     os.environ['NEXUS_QA_SWITCH_SHARED'] = '1'
     os.environ['NEXUS_QA_REGISTERED'] = '1'

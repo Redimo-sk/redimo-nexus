@@ -237,6 +237,10 @@ class Broker:
         current, versions = self.vault.versions(ref)
         if current == expected:
             return self.vault.write(ref, key, expected)
+        # A vault restored from a snapshot older than the last store or rotation holds a lower version (Codex
+        # condition 3): the owner's new key goes over it with CAS and a rotation prunes the older versions after.
+        if current < expected:
+            return self.vault.write(ref, key, current)
         # A stop between the vault write and the database update left the next version behind. The same request
         # (retry) owns it; a new request writes its own key over it and the abandoned version is pruned.
         entry = versions.get(str(current)) or {}
@@ -585,7 +589,9 @@ class Broker:
 
     def reader(self, uid, data):
         action, ticket = data.get('action'), data.get('ticket')
-        wire.require(action in ('lease', 'consume') and isinstance(ticket, str))
+        # Only the ticket names what is leased: a request that also names an account, a reference or a connection
+        # is refused (Codex condition 1), so no changed UUID can point a lease at another account.
+        wire.require(set(data) == {'action', 'ticket'} and action in ('lease', 'consume') and isinstance(ticket, str))
         if action == 'consume':
             self.release(ticket=ticket)
             return {'released': True}
@@ -608,6 +614,9 @@ class Broker:
                     self.admit(cur, entry['connection'], entry['generation'])
             version, versions = self.vault.versions(row['secret_ref'])
             meta = versions.get(str(version)) or {}
+            # Below the database the vault lost the owner's key in a restore (Codex condition 3): the older restored
+            # key is never leased; the account fails with vault_unavailable until the owner enters the key again.
+            wire.require(version >= row['kv_version'], 'vault_unavailable')
             wire.require(version == row['kv_version'] and not meta.get('destroyed') and not meta.get('deletion_time'),
                          'conflict')
             token = self.vault.issue(row['access_method'], account)

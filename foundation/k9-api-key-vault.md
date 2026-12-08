@@ -61,7 +61,10 @@ public release.
 
 `verify` failure reasons: `provider_rejected_key`, `model_unavailable`, `vault_locked`, `vault_unavailable`, and
 `provider_unreachable` for every other outcome (timeout, invalid output, a failing or missing adapter, a worker that
-did not redeem the ticket, an interrupted verification). `work` (`k9_client.work`) answers `{"text": ...}` or
+did not redeem the ticket, an interrupted verification). `vault_unavailable` is also the reason after OpenBao was
+restored from a snapshot older than the account's last store or rotation: the older restored key is never leased and
+the owner enters the key again (`rotate`, written over the restored version) or removes the account. `work`
+(`k9_client.work`) answers `{"text": ...}` or
 `{"error": code}` with `not_found, conflict, busy, invalid_request, vault_locked, vault_unavailable, unavailable` or
 an adapter code `provider_rejected_key, provider_unreachable, model_unavailable, provider_timeout,
 provider_invalid_output, provider_failed`.
@@ -94,6 +97,34 @@ API, no widening policy, parameter or alias (aliases with glob characters are re
 (b) the broker revokes nothing, provisioning revokes only the earlier broker token and its children; (c) the 168 h
 period, renewal and expiry; (d) one role per method.
 
+Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
+
+1. Binding: with two accounts of one method the server issues a lease only for the account bound to the admitted
+   call. The reader role accepts any account alias of its method, so the ACL template alone does not prove it; the
+   broker decides from the database (`k9_work_scope`, the ticket, the worker UID) before any token exists, and a
+   lease request names only its ticket (a request that also names an account, a reference or a connection is
+   refused). The integration test counts the reader tokens in the OpenBao audit by alias HMAC: every admitted work
+   or verification mints exactly one, for the bound account; changed UUIDs (superseded or another connection,
+   generation, case, an account id used as connection, a forged ticket, a lease naming an account, a reference
+   swapped to another account's leaf, a rebinding by a worker or the console) mint nothing and call no provider.
+2. Recovery holder: K9 holds no recovery right. The delivered credential has only the broker token, its accessor
+   and the cluster id; the broker and reader policies have no `sys/` path and no `sudo`; their tokens are refused
+   seal, step-down, rotation, raft snapshot and peers, policies, audit, mounts, auth, orphan tokens, roles and
+   identity; no K9 file calls unseal, rekey, root or recovery generation or snapshot endpoints. The ceremony of
+   the first initialisation (Infra, VM 119) gives the unseal and recovery shares to the owner (PGP handoff) and
+   keeps a copy that does not depend on .230 being up; the .230 vault may hold only the K9 broker credential,
+   which is not a recovery right.
+3. Recovery after an outage: restarts of the broker, the workers, the lease helper and OpenBao, a sealed start
+   and a reboot with an empty /run are proven by the integration test (scenarios 5 and 10); the vault itself is
+   restored from a raft snapshot across instances in test-local-vault. The integration test also restores the
+   running OpenBao from a raft snapshot taken before a rotation and before a new account: the unchanged accounts
+   verify and work with their stored keys, no key entered again; the rotated and the new account fail with
+   `vault_unavailable`, the older restored key is never leased and no provider is called; the key entered again is
+   written over the restored version with CAS and the older version is destroyed; an account whose leaf the
+   restore lost is removed through the route. A restore loses only what owners changed after the snapshot, so the
+   snapshot schedule of the ceremony (Infra) sets that window; the owner sees `failed` with `vault_unavailable`
+   while the vault itself answers, verifies again once and then enters the key again.
+
 ## Operations
 
 * Installation: `install-k9.sh <mariadb socket>` (product) or `--ecosystem` (VM 119). The broker starts when its
@@ -120,8 +151,9 @@ period, renewal and expiry; (d) one role per method.
 
 ## Clicks for the user
 
-Connecting a key: open the provider in the wizard, paste the key, one click "Uložiť a overiť" (store and verify in
-one step) - 2 clicks and a paste. Rotation: the same in the account row; removal: 2 clicks (remove, confirm).
+Connecting a key: open the provider in the wizard, paste the key, one click "Pripojiť" under the consent sentence
+(store and verify in one step; the label is prefilled and editable, a single method is selected automatically) -
+2 clicks and a paste. Rotation: the same in the account row; removal: 2 clicks (remove, confirm).
 What prevents fewer clicks: the provider cannot be derived safely from the key alone (formats overlap), so the
 user picks it; after a VM restart the vault must be unsealed (the ceremony of the vault owner, not of the user);
 a manager uses the account only when its provider has the personal slot in the owner's first thread.
