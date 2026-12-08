@@ -15,6 +15,8 @@ the change comes from the two manifests (release_class, a pure function the oper
      files (.service, .timer, .socket and the files setup-ubuntu.sh installs) need the installation step: they are
      refused unless --system-installed is given and every changed one is already installed, byte for byte equal
      to the new release, at the path setup-ubuntu.sh installs it to (plan shows the same refusal).
+     For Git panel unit changes, supply --project-repository-proof to let this controller capture their old state
+     before preparation, activate only on the new current, and restore the prior units and socket during rollback.
 Classes 2 and 3 use nexus_backup.py and nexus_migrate.py of the new release. Every step of them is written to
 STATE/upgrade-pending.json before it runs, so recover knows whether the database changed and restores the backup
 only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
@@ -150,6 +152,7 @@ def system_changes(old_sums, new_sums):
 # Where setup-ubuntu.sh (and the install-*.sh it calls) puts a release file; any other unit goes to
 # etc/systemd/system under its own name. Paths are relative to the system root (/ outside tests).
 INSTALLED_AS = {
+    "redimo-nexus-github-worker.service": "etc/systemd/system/redimo-nexus-github@.service",
     "redimo-nexus-prepare-worker.service": "etc/systemd/system/redimo-nexus-prepare@.service",
     "redimo-nexus-owner-password-worker.service": "etc/systemd/system/redimo-nexus-owner-password@.service",
     "redimo-nexus-k9-worker.service": "etc/systemd/system/redimo-nexus-k9-worker@.service",
@@ -293,6 +296,8 @@ class Node:
     def __init__(self, args):
         self.base = Path(args.base)
         self.state = Path(args.state)
+        self.system_root = getattr(args, "system_root", "/")
+        self.git_proof = getattr(args, "project_repository_proof", None)
         self.ctl = args.systemctl
         self.port = args.port
         self.lock = args.lock
@@ -542,6 +547,148 @@ def apply_class1(node, report, prev, new, files):
     return "ok"
 
 
+# Git panel external units. A verified previous release supplies the backup bytes;
+# the journal records the actual presence, permissions and socket state before preparation.
+GIT_SOCKET = "redimo-nexus-github.socket"
+GIT_UNITS = (MAIN, GIT_SOCKET, "redimo-nexus-github-worker.service")
+
+
+def git_unit_change(old, new):
+    return (GIT_SOCKET in old or GIT_SOCKET in new) and bool(set(system_changes(old, new)).intersection(GIT_UNITS))
+
+
+def git_unit_info(path):
+    if not os.path.lexists(path):
+        return None
+    secure(path, stat.S_ISREG)
+    st = path.lstat()
+    require(st.st_gid == 0 and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o644,
+            "nonstandard Git panel unit at " + str(path))
+    return digest(path.read_bytes())
+
+
+def git_socket_link(node):
+    d = installed_path(node.system_root, GIT_SOCKET).parent
+    secure(d, stat.S_ISDIR)
+    want = d / "sockets.target.wants"
+    if os.path.lexists(want):
+        secure(want, stat.S_ISDIR)
+    p = want / GIT_SOCKET
+    if not os.path.lexists(p):
+        return p, None
+    require(p.is_symlink() and p.lstat().st_uid == os.geteuid()
+            and p.resolve() == d / GIT_SOCKET, "unmanaged Git socket link")
+    return p, os.readlink(p)
+
+
+def git_socket_state(node):
+    rc, out = node.systemctl("show", "--all", "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState", "-p", "FragmentPath",
+                             GIT_SOCKET, check=False)
+    state = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    require(rc in (0, 4) and state.get("LoadState") in ("loaded", "not-found")
+            and state.get("ActiveState") in ("active", "inactive", "failed")
+            and state.get("UnitFileState") in ("", "not-found", "disabled", "enabled"),
+            "cannot identify normal persistent Git socket state", Failed)
+    fragment = state.get("FragmentPath", "")
+    require((state["LoadState"] == "not-found" and not fragment) or
+            (state["LoadState"] == "loaded" and fragment == str(installed_path(node.system_root, GIT_SOCKET))),
+            "Git socket loaded from a different unit file", Failed)
+    return state
+
+
+def git_idle(node):
+    _, out = node.systemctl("list-units", "--type=service", "--state=activating,active,deactivating",
+                            "--plain", "--no-legend", "--no-pager", "redimo-nexus-github@*.service")
+    require(not out.strip(), "a GitHub worker is still running", Failed)
+
+
+def git_quiesce(node):
+    state = git_socket_state(node)
+    if state["LoadState"] == "loaded" and state["ActiveState"] != "inactive":
+        node.systemctl("stop", GIT_SOCKET)
+    require(git_socket_state(node)["ActiveState"] == "inactive", "Git socket still active", Failed)
+    git_idle(node)
+
+
+def git_snapshot(node, prev, old):
+    state = git_socket_state(node)
+    git_idle(node)
+    _, link = git_socket_link(node)
+    active = state["ActiveState"] == "active"
+    require(state["ActiveState"] != "failed" and (state["UnitFileState"] == "enabled") == (link is not None),
+            "Git socket is failed or enabled outside its managed link")
+    units = {n: git_unit_info(installed_path(node.system_root, n)) for n in GIT_UNITS}
+    require((state["LoadState"] == "loaded") == (units[GIT_SOCKET] is not None),
+            "Git unit on disk and systemd disagree before preparation")
+    require(units[MAIN] is not None, "running portal has no managed unit")
+    require(all(v is None or old.get(n) == v for n, v in units.items()), "installed Git units differ from prior release")
+    require(not (active or link) or (units[GIT_SOCKET] and units[GIT_UNITS[2]] and
+            (node.base / "releases" / prev / "github_worker.py").is_file()), "existing socket without prior worker")
+    return {"units": units, "link": link, "active": active}
+
+
+def git_install(node, rev, mode, proof=None):
+    require(node.base == Path("/opt/redimo-nexus") and Path(node.system_root) == Path("/"),
+            "the project installer requires the standard installation paths", Failed)
+    release = node.base / "releases" / rev
+    check_release(release, rev)
+    cmd = ["/bin/bash", str(release / "install-project-repository.sh"), "--" + mode]
+    if proof is not None:
+        cmd.append(str(proof))
+    done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=180, check=False)
+    require(done.returncode == 0, "project repository " + mode + " failed", Failed)
+
+
+def git_restore_units(node, pending):
+    snap = pending["git_units"]
+    olddir = node.base / "releases" / pending["prev"]
+    old = check_release(olddir, pending["prev"])
+    new = check_release(node.base / "releases" / pending["new"], pending["new"])
+    require(set(snap["units"]) == set(GIT_UNITS) and type(snap["active"]) is bool, "invalid saved Git unit state", Failed)
+    changed = []
+    for n in GIT_UNITS:
+        want = snap["units"][n]
+        path = installed_path(node.system_root, n)
+        require(want is None or old.get(n) == want, "invalid saved Git unit digest", Failed)
+        got = git_unit_info(path)
+        # A previous interrupted restore can already have restored any subset.
+        require(got in (want, new.get(n)), "Git unit changed independently: " + n, Failed)
+        if got != want:
+            changed.append((path, (olddir / n).read_bytes() if want is not None else None))
+    link, current = git_socket_link(node)
+    prior = snap["link"]
+    if prior is not None:
+        require(isinstance(prior, str) and (link.parent / prior).resolve() == link.parent.parent / GIT_SOCKET,
+                "invalid saved Git socket link", Failed)
+    if current != prior:
+        if current is not None:
+            link.unlink()
+            sync_dir(link.parent)
+        if prior is not None:
+            secure(link.parent, stat.S_ISDIR)
+            link.symlink_to(prior)
+            sync_dir(link.parent)
+    for path, data in changed:
+        if data is None:
+            path.unlink()
+            sync_dir(path.parent)
+        else:
+            atomic(path, data)
+    node.systemctl("daemon-reload")
+    require(all(git_unit_info(installed_path(node.system_root, n)) == snap["units"][n] for n in GIT_UNITS)
+            and git_socket_link(node)[1] == prior, "Git unit restoration not verified", Failed)
+
+
+def git_restore_socket(node, snap):
+    if snap["active"]:
+        node.systemctl("start", GIT_SOCKET)
+    state = git_socket_state(node)
+    require(state["ActiveState"] == ("active" if snap["active"] else "inactive")
+            and (state["UnitFileState"] == "enabled") == (snap["link"] is not None),
+            "restored Git socket state differs", Failed)
+
+
 def write_journal(node, pending):
     atomic(node.state / "upgrade-pending.json", json.dumps(pending, sort_keys=True).encode("ascii"))
 
@@ -556,10 +703,21 @@ def apply_db(node, report, prev, new, files, cls, fenced):
     services = node.services()
     pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
                "backup_id": None, "fenced": fenced, "fence": False, "fence_accounts": []}
+    if getattr(node, "git_proof", None):
+        old = check_release(node.base / "releases" / prev, prev)
+        snap = git_snapshot(node, prev, old)
+        pending["git_units"] = report.doc["git_units"] = snap
     write_journal(node, pending)
     try:
+        if "git_units" in pending:
+            git_quiesce(node)
         node.stop(services)
         report.step("stop", services)
+        if "git_units" in pending:
+            git_install(node, new, "prepare", node.git_proof)
+            require(all(git_unit_info(installed_path(node.system_root, n)) == digest(files[n]) for n in GIT_UNITS),
+                    "prepared Git units differ", Failed)
+            report.step("git_prepare")
         state = node.db_state(new)
         report.step("database", state)
         require(state in ("ok", "upgrade_pending", "unregistered"), "database state %s: nothing is applied" % state,
@@ -598,6 +756,9 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         report.step("unfence", node.runner(new, "unfence", "--accounts", json.dumps(locked_now)))
         node.point(new)
         report.step("switch", new)
+        if "git_units" in pending:
+            git_install(node, new, "activate")
+            report.step("git_activate")
         node.start(services)
         report.step("start", services)
         report.doc["health"] = node.health(new, services)
@@ -623,20 +784,28 @@ def return_to(node, report, pending):
     restored when the journal says the database may have changed, the fence is lifted, prev starts and is verified.
     The tools come from pending["new"], the release the journal was written for. True when prev passed health."""
     try:
+        if "git_units" in pending:
+            git_quiesce(node)
         node.stop(pending["services"])
+        if "git_units" in pending:
+            git_restore_units(node, pending)
+            report.step("git_restore_units")
         if pending["phase"] in CHANGED_DB:
             require(pending.get("backup_id"), "no backup recorded for a changed database", Failed)
             out = node.backup_tool(pending["new"], "restore", "--id", pending["backup_id"], "--server", "systemd")
             require(out.get("check", {}).get("result") == "ok", "the restored database differs from backup %s"
                     % pending["backup_id"], Failed)
             report.step("restore", {"id": pending["backup_id"], "kept_aside": out.get("kept_aside")})
-        if pending.get("fence") or pending.get("fenced"):
+        if pending.get("fence") or (pending.get("fenced") and "git_units" not in pending):
             # the backup was taken under the fence: the restored accounts are locked even when the fence record is
             # gone; the journal (and the receipt) lists them
             report.step("unfence", node.runner(pending["new"], "unfence", "--accounts",
                                                json.dumps(pending.get("fence_accounts") or [])))
         node.point(pending["prev"])
         report.step("switch", pending["prev"])
+        if "git_units" in pending:
+            git_restore_socket(node, pending["git_units"])
+            report.step("git_restore_socket")
         node.start(pending["services"])
         report.step("start", pending["services"])
         report.doc["health"] = node.health(pending["prev"], pending["services"])
@@ -687,11 +856,22 @@ def run(args, report):
                 if missing:
                     verdict["refused"].append(missing)
             installed = getattr(args, "system_installed", False)
-            refusal = system_refusal(getattr(args, "system_root", "/"), old_entries, new_entries, installed)
+            managed = git_unit_change(old_entries, new_entries)
+            old_other, new_other = old_entries, new_entries
+            if managed:
+                if not node.git_proof or "install-project-repository.sh" not in files or not all(n in files for n in GIT_UNITS):
+                    verdict["refused"].append("Git panel system files require --project-repository-proof and the complete installer")
+                else:
+                    old_other = {n: v for n, v in old_entries.items() if n not in GIT_UNITS}
+                    new_other = {n: v for n, v in new_entries.items() if n not in GIT_UNITS}
+                    report.doc["project_repository_managed"] = True
+            elif node.git_proof:
+                verdict["refused"].append("no Git panel unit transition in this release")
+            refusal = system_refusal(getattr(args, "system_root", "/"), old_other, new_other, installed)
             if refusal:
                 verdict["refused"].append(refusal)
             elif installed:
-                report.doc["system_installed"] = system_changes(old_entries, new_entries)
+                report.doc["system_installed"] = system_changes(old_other, new_other)
             report.doc.update({"class": verdict["class"], "reasons": verdict["reasons"], "refused": verdict["refused"]})
             report.step("classify", verdict["class"])
             if args.mode == "plan":
@@ -715,15 +895,20 @@ def run(args, report):
             require(args.approve_manifest == pending["prev"], "recover returns to %s: approve that release"
                     % pending["prev"][:12])
             require(prev in (pending["prev"], pending["new"]), "current release is neither side of the pending upgrade")
+            check_release(node.base / "releases" / pending["prev"], pending["prev"])
+            if pending["class"] != 1 and "git_units" not in pending:
+                incoming = check_release(node.base / "releases" / pending["new"], pending["new"])
+                previous = check_release(node.base / "releases" / pending["prev"], pending["prev"])
+                require(not git_unit_change(previous, incoming), "no recorded pre-prepare Git units; use the verified separate restore")
             done = last_receipt(node)
-            if (done is not None and prev == pending["new"] and done.get("new") == pending["new"]
-                    and done.get("prev") == pending["prev"] and done.get("backup_id") == pending.get("backup_id")):
+            if (pending.get("direction") != "return" and done is not None and prev == pending["new"] and done.get("new") == pending["new"]
+                    and done.get("prev") == pending["prev"] and done.get("backup_id") == pending.get("backup_id")
+                    and done.get("git_units") == pending.get("git_units")):
                 # interrupted after the durable receipt, before the journal was removed: the upgrade is complete
                 report.step("journal", "completed upgrade, receipt %s" % done.get("finished_at"))
                 journal.unlink()
                 sync_dir(node.state)
                 return "ok"
-            check_release(node.base / "releases" / pending["prev"], pending["prev"])
             report.doc["prev"] = pending["new"]
             if pending["class"] == 1:
                 ok = back_to(node, report, pending["prev"], pending["services"])
@@ -744,7 +929,9 @@ def run(args, report):
         require(receipt is not None and receipt["new"] == prev, "the running release was not installed by this tool")
         require(args.approve_manifest == receipt["prev"], "rollback returns to %s: approve that release"
                 % receipt["prev"][:12])
-        check_release(node.base / "releases" / receipt["prev"], receipt["prev"])
+        previous = check_release(node.base / "releases" / receipt["prev"], receipt["prev"])
+        if git_unit_change(previous, old_entries):
+            require(receipt.get("git_units"), "no recorded pre-prepare Git units; use the verified separate restore")
         if receipt["class"] != 1:
             require(args.restore_backup, "class %d rollback restores backup %s taken before that upgrade: writes made "
                     "since leave the running database (kept aside); confirm with --restore-backup"
@@ -755,6 +942,9 @@ def run(args, report):
             pending = {"prev": receipt["prev"], "new": prev, "class": receipt["class"], "services": node.services(),
                        "phase": "migrating", "backup_id": receipt["backup_id"], "fenced": receipt["class"] == 3,
                        "fence": bool(receipt.get("fence_accounts")), "fence_accounts": receipt.get("fence_accounts") or []}
+            pending["direction"] = "return"
+            if "git_units" in receipt:
+                pending["git_units"] = receipt["git_units"]
             write_journal(node, pending)
             if not return_to(node, report, pending):
                 return "failed"
@@ -793,6 +983,8 @@ def main(argv=None):
                         help="public installations: require the original installation owner through sudo")
     parser.add_argument("--system-installed", action="store_true",
                         help="changed system files are already installed (checked byte for byte against the release)")
+    parser.add_argument("--project-repository-proof", type=Path,
+                        help="verified project Git provenance. Let the upgrade controller prepare, activate and restore the panel units")
     parser.add_argument("--system-root", default="/", help=argparse.SUPPRESS)
     parser.add_argument("--base", default="/opt/redimo-nexus")
     parser.add_argument("--state", default="/var/lib/redimo-nexus-setup")

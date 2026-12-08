@@ -84,6 +84,13 @@ exec 9>/run/lock/redimo-nexus-setup.lock
 flock -x 9
 revision=$(sha256sum SHA256SUMS); revision=${revision%% *}
 if [[ ! -f $state/owner ]]; then
+    # A new installation must not partially configure this machine before discovering a GitHub unit collision.
+    for target in /etc/systemd/system/redimo-nexus-github{.socket,@.service} /run/redimo-nexus-github.sock; do
+        [[ ! -e $target && ! -L $target ]] || { echo "Existujúca jednotka GitHub vyžaduje kontrolu."; exit 1; }
+    done
+    if getent passwd nxv-github >/dev/null || getent group nxv-github >/dev/null; then
+        echo "Názov účtu alebo skupiny pre GitHub je už obsadený."; exit 1
+    fi
     for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-provider-check.{timer,service} /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
         [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
     done
@@ -103,7 +110,7 @@ chat_packages=()
 if [[ $lan_mode != off ]]; then chat_packages+=(pamtester); fi
 if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends mariadb-server mariadb-backup mariadb-client python3-pymysql python3-cryptography python3-venv libseccomp2 openssh-server ca-certificates openssl iproute2 curl gnupg sudo acl util-linux bubblewrap gnome-keyring dbus-daemon libglib2.0-bin "${chat_packages[@]}"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends git mariadb-server mariadb-backup mariadb-client python3-pymysql python3-cryptography python3-venv libseccomp2 openssh-server ca-certificates openssl iproute2 curl gnupg sudo acl util-linux bubblewrap gnome-keyring dbus-daemon libglib2.0-bin "${chat_packages[@]}"
 systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
@@ -158,7 +165,7 @@ echo "4/4  Vektorové vyhľadávanie a prvý vstup"
 bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
-install -m 0644 "$target/redimo-nexus.service" "$unit"
+# install-project-repository.sh validates the main and GitHub units together before installing them.
 install -m 0644 "$target/redimo-nexus-prepare.socket" /etc/systemd/system/redimo-nexus-prepare.socket
 install -m 0644 "$target/redimo-nexus-prepare-worker.service" /etc/systemd/system/redimo-nexus-prepare@.service
 for name in service timer; do
@@ -169,6 +176,7 @@ config=/etc/redimo-nexus
 [[ ! -L $config ]] || exit 1
 [[ -d $config ]] || install -d -o root -g root -m 0755 "$config"
 [[ $(stat -c %u "$config") = 0 && $(( 8#$(stat -c %a "$config") & 022 )) = 0 ]] || exit 1
+bash "$target/install-project-repository.sh"
 # Optional (B1): the local bridge launcher starts a manager's Claude Code under the owner's own account
 # and its addressed-message worker under nxbridge-<id>; only the registrar account may change identity.
 if [[ $with_bridge_launcher = 1 ]]; then

@@ -2,6 +2,8 @@
 
 **Začni otvorením [START.html](START.html) v rozbalenom priečinku.** Vyber si inštaláciu na vlastný počítač alebo na virtuálny server. Návod ťa prevedie prípravou Ubuntu, otvorením Nexusu na notebooku a pripojením prvého manažéra. V rovnakom návode nájde postup aj poverený správca alebo agent.
 
+[Git a GitHub v projektovom paneli](git-github.sk.md) vysvetľuje prvý commit, prácu s vetvami aj nastavenie prístupu cez GitHub App pre správcu.
+
 ## Príprava klientov pri inštalácii Ubuntu
 
 Bežný `setup-ubuntu.sh` po kontrole portálu postupne požiada miestnu inštalačnú službu o aplikácie z manifesta `provider-bootstrap.json`. Overený už nainštalovaný komponent použije znova. Balíky pripravujú pôvodné pripnuté inštalátory z daného vydania, prípadne z podporovanej miestnej kópie. V distribúcii Nexusu tým nepribúdajú binárky výrobcov. Tento krok nevytvára účty, nevyberá spôsob účtovania, nežiada token ani nevolá model. Pri prvom pripojení si používateľ naďalej vyberá účet a spôsob prihlásenia.

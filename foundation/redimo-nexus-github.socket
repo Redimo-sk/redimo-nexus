@@ -1,0 +1,13 @@
+[Unit]
+Description=Redimo Nexus project GitHub operations
+
+[Socket]
+ListenStream=/run/redimo-nexus-github.sock
+SocketUser=nexus-console
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

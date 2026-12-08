@@ -80,10 +80,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--revision", default="HEAD")
+    parser.add_argument("--provenance-out", type=Path,
+                        help="Also write a manifest-to-commit record for the release manager outside the ZIP")
     parser.add_argument("--deny-file", type=Path, action="append", default=[],
                         help="Private term list used for release review, kept outside the ZIP")
     args = parser.parse_args()
     commit, data = build(args.revision, load_deny(args.deny_file))
     with args.output.open("xb") as target:
         target.write(data)
+    if args.provenance_out:
+        manifest = hashlib.sha256(git("show", commit + ":foundation/SHA256SUMS")).hexdigest()
+        with args.provenance_out.open("x", encoding="ascii") as target:
+            target.write(json.dumps({"manifest":manifest, "commit":commit}, sort_keys=True) + "\n")
     print(f"{commit}  {hashlib.sha256(data).hexdigest()}  {args.output}")

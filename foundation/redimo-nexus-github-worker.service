@@ -1,0 +1,30 @@
+[Unit]
+Description=Redimo Nexus project GitHub worker
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /opt/redimo-nexus/current/github_worker.py
+User=nxv-github
+Group=nxv-github
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeDirectory=redimo-nexus-github-work
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=-/var/lib/redimo-nexus-repositories -/run/redimo-nexus -/var/lib/mysql -/run/mysqld
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=24
+MemoryMax=384M
+LimitFSIZE=96M
+RuntimeMaxSec=95s

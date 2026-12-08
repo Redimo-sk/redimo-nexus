@@ -73,6 +73,11 @@ async function request(path,data) {
     }
     throw Error('Spojenie sa prerušilo. Skontroluj pripojenie a skús znova.');
   }
+  const repositoryRequest=path.split('?')[0]==='/project-repository';
+  if(repositoryRequest && !response.ok && response.status!==403){
+    const body=await response.json().catch(()=>({}));
+    throw Object.assign(Error('Operácia s repozitárom sa nedokončila.'),{status:response.status,code:body?.error});
+  }
   if(path==='/vector-documents' && response.status===422){
     const why=(await response.json()).error;
     throw Error(why==='section_too_long'?'Text prekračuje 128 tokenov. Prilož kratší úsek.':'Skontroluj projekt, dokument a kódovanie UTF-8.');
@@ -97,7 +102,7 @@ async function request(path,data) {
     if(denied.code==='risk_consent_required'){
       lockScreen('Upozornenie vyžaduje tvoje rozhodnutie.'); queueMicrotask(verifyRisk);
     }
-    if(path==='/onboarding' || path==='/provider-requests')throw denied;
+    if(path==='/onboarding' || path==='/provider-requests' || repositoryRequest)throw denied;
   }
   // A 404 may carry a code (e.g. ai_messages_disabled); any other 404 stays a plain failure.
   const failed=response.status===404?await response.clone().json().catch(()=>null):null;

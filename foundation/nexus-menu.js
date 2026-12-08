@@ -30,6 +30,8 @@
     document: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6M8 13h8m-8 4h8"/>',
     gear: '<path d="M10 3h4l.6 2.5 1.8 1 2.5-.8 2 3.5-1.9 1.7v2.2l1.9 1.7-2 3.5-2.5-.8-1.8 1L14 21h-4l-.6-2.5-1.8-1-2.5.8-2-3.5L5 13.1v-2.2L3.1 9.2l2-3.5 2.5.8 1.8-1z"/><circle cx="12" cy="12" r="3"/>',
     sunmoon: '<path d="M10 3a7 7 0 1 0 3 13 8 8 0 0 1-3-13Zm7 1v2m0 6v2m-5-5h2m6 0h2m-2-4 1-1m-1 9 1 1"/>',
+    // Local branches and remote-hosted repositories use different symbols in the project panel.
+    globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
     branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10c0 7-12 4-12 10"/>',
     apps: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
     // G.22 items added in A2d, drawn in the same 24 px stroke style as the icons above.

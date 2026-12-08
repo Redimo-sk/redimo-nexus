@@ -476,3 +476,15 @@ antigravity_sandbox.py
 antigravity_vault_admin.py
 redimo-nexus-agy.service
 redimo-nexus-agy.socket
+git-github.sk.md
+github_project_broker.py
+github_worker.py
+install-project-repository.sh
+project_git.py
+project_github.py
+project_repository.py
+redimo-nexus-github-worker.service
+redimo-nexus-github.socket
+release_source.py
+repository-panel.css
+repository-panel.js

@@ -5,8 +5,8 @@
 // element (lensIcon/panelToggle, class nx-terminal-icon, 44 px, same right edge, no overlap) and open the same
 // panel type as the terminal (div.nx-terminal-panel, role region, no dialog); one panel at a time; click and
 // Enter open, Escape closes and returns focus. The handbook and the guide moved out of the CEO conversation.
-// The repository shows no placeholder: without a commit or release in /state it has only the /source link and
-// the plan note. Checks the accessibility tree, 1440/375 px, RTL (ar) 320 px, forced colours and a browser
+// Without a project the repository offers project selection and the release source. Checks the
+// accessibility tree, 1440/375 px, RTL (ar) 320 px, forced colours and a browser
 // without Element.checkVisibility (Safari before 17.4). Mutants of first-chat.js (another class, an own dialog,
 // a copy instead of a move) must fail the same checks.
 // Run with the same Playwright and installed Chrome as check_layout_b1.cjs.
@@ -31,6 +31,7 @@ const recipients=[{provider_key:'synthetic-1',display_name:'Syntetický adresát
 // The fixture's only real source of this version: /state carries no commit or release, /source is the archive.
 const bookTitle='Príručka prvého manažéra L0+ · revízia 1';
 const data={
+ '/project-repository':{projects:[],release:{source:'/source'}},
  '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
  '/state':{mode:'owner-mariadb',first:37,onboarding:true,kind:[{code:'chat',label:'Rozhovory'}],
    item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis rozhovoru.',recipients}],l0_providers:[],message,link:[],subscription:[]},
@@ -65,6 +66,16 @@ async function settle(page){
   await page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})))
     .then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
 }
+async function waitForObserved(page, check, argument, options={}) {
+  // Poll from the test process. Some Playwright versions compile waitForFunction's
+  // predicate with eval inside the document, which the production CSP rejects.
+  const limit=Date.now()+(options.timeout || 30000);
+  while (Date.now()<limit) {
+    if(await page.evaluate(check,argument))return;
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  throw Error('Timed out waiting for the observable panel state.');
+}
 async function open(browser,width,lang,mutant,options={}){
   const terminal=options.terminal||null;
   const policy=consoleCsp(terminal?.origin);
@@ -89,7 +100,7 @@ async function open(browser,width,lang,mutant,options={}){
       try{
         let body=await fs.readFile(path.join(assets,name));
         if(mutant && name==='first-chat.js'){
-          let text=body.toString('utf8');
+          let text=body.toString('utf8').replace(/\r\n/g,'\n');
           for(const [from,to] of mutants[mutant]){
             if(!text.includes(from))throw Error(`mutant ${mutant}: "${from}" not found`);
             text=text.replace(from,to);
@@ -115,11 +126,11 @@ async function open(browser,width,lang,mutant,options={}){
   const errors=[];page.on('pageerror',err=>errors.push(err.stack ? err.stack.split('\n').slice(0,4).join(' | ') : err.message));
   page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin && u.origin!==terminal?.origin)foreign.push(u.origin+u.pathname);}catch{}});
   await page.goto(origin);
-  await page.waitForFunction(()=>document.querySelector('.first-conversation .first-composer') &&
+  await waitForObserved(page,()=>document.querySelector('.first-conversation .first-composer') &&
     document.querySelector('main[data-nx-box]') && document.fonts.status==='loaded');
   if(width<900)await page.locator('.nx-box-switch button[data-nx-box=chat]').click();
-  await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab:not([hidden])'));
-  if(lang!=='sk')await page.waitForFunction(l=>document.documentElement.lang===l,lang);
+  await waitForObserved(page,()=>document.querySelector('body > .nx-terminal-tab:not([hidden])'));
+  if(lang!=='sk')await waitForObserved(page,l=>document.documentElement.lang===l,lang);
   await settle(page);
   return {ctx,page,errors};
 }
@@ -202,7 +213,7 @@ async function runHits(browser,width,h,forced,mutant=null){
   const label=`hits ${width}x${h}${forced?'-fc':''}${mutant?'-mutant':''}`;const failures=[];const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
   const {ctx,page,errors}=await open(browser,width,'sk',mutant,{height:h,forced});
   try{
-    await page.waitForFunction(()=>document.querySelector('#nx-checklist-trigger:not([hidden])'),null,{timeout:5000})
+    await waitForObserved(page,()=>document.querySelector('#nx-checklist-trigger:not([hidden])'),null,{timeout:5000})
       .catch(()=>check(false,'the Checklist button is not shown in the conversation'));
     await settle(page);
     // The Checklist may show only after the column was placed (a conversation opens later): hide it, let the
@@ -339,8 +350,9 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
           // No commit or release in /state: no placeholder, no fact list, nothing hash-like.
           check(p.dd===0 && !/pripravuje sa/i.test(p.text) && !p.text.split('\n').some(line=>line.trim()===t('pripravuje sa')) && !/\b[0-9a-f]{7,40}\b/.test(p.text),
             `repository placeholder ${JSON.stringify(p.text)}`);
-          check(p.links.length===1 && p.links[0].href==='/source' && p.links[0].text===t('Otvoriť zdroj tejto verzie'),`repository links ${JSON.stringify(p.links)}`);
-          check(p.text.includes(t('Repozitár na zariadení a GitHub sa pripravujú.')),'repository plan note missing');
+          check(p.links.length===2 && p.links[0].href==='/source' && p.links[0].text===t('Otvoriť zdroj tejto verzie') &&
+            p.links[1].href==='https://github.com/Redimo-sk/redimo-nexus/commits' && p.links[1].text===t('História Nexusu na GitHube'),`repository links ${JSON.stringify(p.links)}`);
+          check(await page.locator('#nx-repo select').count()===1,'repository project selector missing');
         }
         if(id==='nx-book' && p){
           check(p.text.includes(bookTitle) && p.text.includes('Syntetický odsek príručky.') && p.text.includes(probe) && p.label===bookTitle,`handbook panel ${JSON.stringify([p.label,p.text])}`);
@@ -353,7 +365,7 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
           check(literal.text && !literal.tag && literal.href==='/source' && !literal.linkTag,`handbook text or source link ${JSON.stringify(literal)}`);
         }
         if(id==='nx-guide' && p){
-          await page.waitForFunction(()=>document.querySelector('#nx-guide details > summary'),null,{timeout:5000}).catch(()=>{});
+          await waitForObserved(page,()=>document.querySelector('#nx-guide details > summary'),null,{timeout:5000}).catch(()=>{});
           m=await get();
           check(m.panels[id].chapters===1 && m.panels[id].text.includes('Syntetická kapitola'),`guide topics ${JSON.stringify(m.panels[id].text)}`);
         }
@@ -386,7 +398,7 @@ async function runCeo(browser,theme,mutant=null){
   const {ctx,page,errors}=await open(browser,1440,'sk',mutant);
   try{
     await page.evaluate(t=>localStorage.setItem('redimo-theme',t),theme);await page.reload();
-    await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab:not([hidden])') && document.fonts.status==='loaded');
+    await waitForObserved(page,()=>document.querySelector('body > .nx-terminal-tab:not([hidden])') && document.fonts.status==='loaded');
     await settle(page);
     const where=()=>page.evaluate(()=>Object.fromEntries([...document.querySelectorAll('body > [aria-controls]:not([hidden])')]
       .map(b=>{const r=b.getBoundingClientRect();return [b.getAttribute('aria-controls'),{x:Math.round(r.left),right:Math.round(r.right),y:Math.round(r.top),
@@ -395,7 +407,7 @@ async function runCeo(browser,theme,mutant=null){
     // folded, then until the move has ended, so the move is not measured before it has started.
     const toggle=async(id,state)=>{
       await page.locator(`body > [aria-controls="${id}"]`).click();
-      await page.waitForFunction(([i,v])=>document.querySelector(`body > [aria-controls="${i}"]`)?.getAttribute('aria-expanded')===v,[id,state],{timeout:10000});
+      await waitForObserved(page,([i,v])=>document.querySelector(`body > [aria-controls="${i}"]`)?.getAttribute('aria-expanded')===v,[id,state],{timeout:10000});
       await settle(page);
     };
     // The column may still move once after loading (the scene rail settles): measure only a position that holds.
@@ -445,7 +457,7 @@ async function runTerminal(browser,failures){
     const trigger=page.locator('body > [aria-controls=nx-terminal]');
     await trigger.focus();
     await page.keyboard.press('Enter');
-    await page.waitForFunction(()=>{
+    await waitForObserved(page,()=>{
       const panel=document.getElementById('nx-terminal');
       return !!(panel && !panel.hidden && panel.querySelector('[role=tab]'));
     },null,{timeout:5000});
@@ -471,7 +483,7 @@ async function runTerminal(browser,failures){
     check(switched.samePanel && switched.sameTab && switched.closed && switched.repo && switched.tabId===opened.tabId,
       `window lost after switching panels ${JSON.stringify(switched)}`);
     await page.evaluate(()=>{location.hash='#/nexus/prehlad';});
-    await page.waitForFunction(()=>location.hash.startsWith('#/nexus/prehlad') && !!document.querySelector('#content h1')?.textContent.trim(),null,{timeout:5000});
+    await waitForObserved(page,()=>location.hash.startsWith('#/nexus/prehlad') && !!document.querySelector('#content h1')?.textContent.trim(),null,{timeout:5000});
     await settle(page);
     const moved=await page.evaluate(()=>{
       const panel=document.getElementById('nx-terminal');

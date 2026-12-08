@@ -384,6 +384,8 @@ def main():
         def do_GET(self):
             if self.guard_owner("GET"):
                 return
+            if self.path.partition("?")[0] == "/project-repository":
+                return self.repository_request("GET")
             if self.path.startswith("/terminal/"):
                 return self.terminal_control()
             if self.path == "/bootstrap-access" and bootstrap:
@@ -562,9 +564,17 @@ def main():
                 return self.respond(403,b"{}")
             return terminal.control(self)
 
+        def repository_request(self, method):
+            if not access or not store or not self.permitted():
+                return self.respond(403,b'{"error":"personal_owner_required"}')
+            import project_repository
+            return project_repository.handle(self, method, store, SOURCE)
+
         def do_POST(self):
             if self.guard_owner('POST'):
                 return
+            if self.path.partition("?")[0] == "/project-repository":
+                return self.repository_request("POST")
             if self.path.startswith("/terminal/"):
                 return self.terminal_control()
             if self.path == "/bootstrap-access" and bootstrap:

@@ -444,24 +444,47 @@ function createOwnerTerminal(session){
     s.panel.setAttribute('role','region');s.panel.setAttribute('aria-label',label);
     sides.push(s);return s;
   }
-  const repo=side('nx-repo','Repozitár','Repozitár (Git)',window.NexusMenu?.icon('branch') || '⑂','Skryť repozitár');
-  const repoTrigger=repo.trigger,repoPanel=repo.panel;
-  // Only what /state really sends: commit and release appear when present, otherwise nothing stands in for them.
-  stripHeading(repoPanel,'h2','Zdroj tejto verzie');
-  const facts=add(repoPanel,'dl');facts.hidden=true;
-  const sourceLink=add(add(repoPanel,'p'),'a','Otvoriť zdroj tejto verzie');sourceLink.href='/source';
-  add(repoPanel,'p','Repozitár na zariadení a GitHub sa pripravujú.');
-  repo.focus=sourceLink;
-  let releaseKey='';
-  function paintRelease(){
-    const known=[['Commit',db?.release?.commit],['Vydanie',db?.release?.version]]
-      .filter(([,value])=>typeof value==='string' && value.trim());
-    const key=JSON.stringify(known);
-    if(key===releaseKey)return;
-    releaseKey=key;facts.replaceChildren();
-    for(const [name,value] of known){add(facts,'dt',name);add(facts,'dd',value.trim()).dataset.userContent='';}
-    facts.hidden=!known.length;
+  const repo=side('nx-repo','Repozitár','Repozitár · lokálny Git a GitHub',window.NexusMenu?.icon('branch') || '⑂','Skryť repozitár');
+  const repoPanel=repo.panel;
+  const repoTitle=stripHeading(repoPanel,'h2','Repozitár projektu');
+  repoTitle.tabIndex=-1;
+  repo.focus=repoTitle;
+  const repoContent=add(repoPanel,'div');
+  const releaseInfo=add(repoPanel,'footer');releaseInfo.className='repo-release';
+  add(releaseInfo,'strong','Vydanie Nexusu');
+  const releaseFacts=add(releaseInfo,'span');releaseFacts.dataset.userContent='';
+  const sourceLink=add(releaseInfo,'a','Otvoriť zdroj tejto verzie');sourceLink.href='/source';
+  const publicHistory=add(releaseInfo,'a','História Nexusu na GitHube');
+  publicHistory.href='https://github.com/Redimo-sk/redimo-nexus/commits';
+  publicHistory.target='_blank';publicHistory.rel='noopener noreferrer';
+  const releaseGit=document.createElement('a');releaseGit.textContent='Commit vydania na GitHube';
+  releaseGit.target='_blank';releaseGit.rel='noopener noreferrer';
+  let repositoryView=null;
+  function paintRelease(release){
+    const data=release || db?.release || {};
+    const commit=typeof data.commit==='string' && /^[a-f0-9]{7,64}$/i.test(data.commit)?data.commit:'';
+    const manifest=typeof data.manifest==='string' && /^[a-f0-9]{64}$/i.test(data.manifest)?data.manifest:'';
+    releaseFacts.textContent=[data.version,commit && 'Git '+commit.slice(0,12),manifest && 'Manifest '+manifest.slice(0,12)]
+      .filter(value=>typeof value==='string' && value.trim()).join(' · ');
+    releaseFacts.title=[commit,manifest].filter(Boolean).join(' · ');
+    releaseFacts.hidden=!releaseFacts.textContent;
+    releaseGit.remove();releaseGit.removeAttribute('href');
+    if(commit && typeof data.github_url==='string'){
+      try{
+        const url=new URL(data.github_url);
+        if(url.origin==='https://github.com' && !url.username && !url.password && url.pathname.endsWith('/commit/'+commit)){
+          releaseGit.href=url.href;releaseInfo.append(releaseGit);
+        }
+      }catch{}
+    }
   }
+  repo.load=()=>{
+    if(typeof window.createRepositoryPanel!=='function'){
+      repoContent.textContent='Správu verzií sa nepodarilo načítať.';return;
+    }
+    repositoryView??=window.createRepositoryPanel(repoContent,request,()=>!repoPanel.hidden && unlocked(),paintRelease);
+    repositoryView.open(threadId);
+  };
   const book=side('nx-book','Príručka prvého manažéra L0+','Príručka prvého manažéra L0+',window.NexusMenu?.icon('book') || '▤');
   book.when=()=>!!guideBook;
   const bookTitle=stripHeading(book.panel,'h2','');bookTitle.tabIndex=-1;
@@ -862,7 +885,7 @@ function createOwnerTerminal(session){
         Object.assign(node.style,{left:left+'px',right:'auto',top:(middle+i*step)+'px'});
       return;
     }
-    if(trigger.hidden)return;
+    if(trigger.hidden && !below.length)return;
     // The column's own place (right:0, top:50 %) from the viewport, not from a rect that may still be moving
     // back from a lane or a shift.
     const viewWidth=document.documentElement.clientWidth || innerWidth;
@@ -889,11 +912,12 @@ function createOwnerTerminal(session){
     if(open && !mobile)open.style.setProperty('--nx-shift',(left-open.offsetLeft)+'px');
   }
   function showSides(){
-    for(const s of sides)s.trigger.hidden=trigger.hidden || (s.when?!s.when():false);
+    for(const s of sides)s.trigger.hidden=(s===repo?!chat?.isConnected || !unlocked():trigger.hidden) || (s.when?!s.when():false);
     for(const s of sides)if(s.trigger.hidden && !s.panel.hidden)hideSide(s,false);
   }
   function hideSide(s,restore){
     if(!s.panel.hidden){
+      if(s===repo)repositoryView?.close();
       s.panel.hidden=true;s.panel.inert=true;
       if(chat && panel.hidden && sides.every(o=>o.panel.hidden))chat.inert=false;
       if(restore && chat?.isConnected){
@@ -906,7 +930,7 @@ function createOwnerTerminal(session){
     position();
   }
   function openSide(s){
-    if(!chat?.isConnected || !unlocked() || trigger.hidden || s.trigger.hidden)return;
+    if(!chat?.isConnected || !unlocked() || s.trigger.hidden)return;
     if(!s.panel.hidden){s.trigger.focus();return;}
     announceRailPanel(s.panel.id);
     scrollBefore=chat.closest('.nx-scroll').scrollTop;
@@ -1096,7 +1120,7 @@ function createOwnerTerminal(session){
         if(workspace?.visible && panel.hidden && !routeMissing)showPanel(null,false);}
     }
     trigger.hidden=!chat || routeMissing;
-    paintRelease();paintBook();showSides();
+    if(!repositoryView)paintRelease();paintBook();showSides();
     position();
   }
   trigger.addEventListener('keydown',event=>{if(event.key==='Escape' && !panel.hidden)dismiss();});
