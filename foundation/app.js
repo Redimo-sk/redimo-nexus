@@ -57,8 +57,19 @@ async function ownerAccessError(response) {
   return Object.assign(Error(message),{status:403,code:reason});
 }
 
-async function request(path,data) {
-  const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
+async function request(path,data,signal) {
+  const response=await fetch(path,{method:data?'POST':'GET',headers:{'X-Nexus-Key':token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,signal}).catch(error=>{
+    if(signal && error instanceof TypeError && !signal.aborted)error.teamReadNetworkFailure=true;
+    throw error;
+  });
+  // Only an explicitly cancellable status read consumes the server's admission pause.
+  const retryAfter=()=>{
+    const raw=response.headers.get('Retry-After');
+    if(!raw)return 0;
+    if(/^\d+$/.test(raw))return Number(raw)*1000;
+    const date=Date.parse(raw);
+    return Number.isFinite(date)?Math.max(0,date-Date.now()):0;
+  };
   if(response.status===502 && response.headers.get('X-Nexus-Reconnect')==='1'
       && location.hostname==='127.0.0.1'){
     if(!document.getElementById('nx-reconnect')){
@@ -83,7 +94,7 @@ async function request(path,data) {
     const closed=body && typeof body==='object'?body:{};
     if(closed.error==='schema_unverified' && closed.state!=='unavailable')
       throw Error('Databáza nie je overená pre toto vydanie Nexusu. Čítanie aj zápis sú zastavené, kým správca nedokončí aktualizáciu.');
-    throw Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.');
+    throw Object.assign(Error('Databáza je dočasne nedostupná. Skús požiadavku neskôr.'),{status:503,retryAfterMs:signal?retryAfter():0});
   }
   if(response.status===409){
     const code=(await response.json().catch(()=>({}))).error;
@@ -102,7 +113,7 @@ async function request(path,data) {
   // A 404 may carry a code (e.g. ai_messages_disabled); any other 404 stays a plain failure.
   const failed=response.status===404?await response.clone().json().catch(()=>null):null;
   const code=failed && typeof failed==='object' && typeof failed.error==='string'?failed.error:undefined;
-  if(!response.ok) throw Object.assign(Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.'),{status:response.status,code});
+  if(!response.ok) throw Object.assign(Error(response.status===403?'Otvor odkaz z aktuálneho spustenia.':'Zápis zlyhal. Skontroluj názov, hodnoty a väzby.'),{status:response.status,code,retryAfterMs:signal?retryAfter():0});
   return response.json();
 }
 function formFor(action,extra,label) {
