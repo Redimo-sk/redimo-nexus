@@ -334,6 +334,14 @@ async function runKeyEntry(browser,failures,mutate=null){
     let clicks=0;
     await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();clicks++;
     formChecks(check,await keyFormFacts(page));
+    // Codex r290 (Studio rc.17): the fields and "Pripojiť" are the catalogue elements of the Studio form dialog.
+    const look=await page.evaluate(()=>{const d=document.querySelector('dialog.nx-wizard');const s=n=>getComputedStyle(n);
+      const fields=[...d.querySelectorAll('.nx-wizard-k9 input:not([type=hidden]):not([type=checkbox]), .nx-wizard-k9 select')];
+      const go=d.querySelector('.nx-wizard-k9 button[data-act=store]');
+      return {form:d.hasAttribute('data-rd-studio-form'),fields:fields.map(n=>[n.name,n.classList.contains('rd-form-input'),s(n).borderTopStyle,parseFloat(s(n).borderTopWidth)]),
+        go:go && [go.classList.contains('rd-btn'),s(go).borderTopStyle,parseFloat(s(go).minHeight)]};});
+    check(look.form && look.fields.length>=3 && look.fields.every(([,c,st,w])=>c && st==='solid' && w>=1) && look.go?.[0] && look.go[1]==='solid' && look.go[2]>=44,
+      'fields or Pripojiť are not the catalogue elements '+JSON.stringify(look));
     const shownText=await page.evaluate(()=>document.getElementById('nx-wizard-k9-consent')?.textContent || '');
     await page.keyboard.insertText(KEY);
     await page.locator('.nx-wizard-k9 button[data-act=store]').click();clicks++;
