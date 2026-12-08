@@ -28,33 +28,27 @@ CONNECTION = conn_id(75)
 HOLDER = pwd.struct_passwd(("grok-holder", "x", 48127, 48127, "", "/home/grok-holder", "/usr/sbin/nologin"))
 WORKER = pwd.struct_passwd(("nxbridge-7", "x", 61007, 61007, "", "/nonexistent", "/usr/sbin/nologin"))
 MESSAGE = "synthetic owner text"
-KEY = "synthetic-vault-key"
 
-# The driver substitutes only the ACP executable and the test's private equivalent of /run.
+# The driver substitutes the ACP executable and observes runtime file access.
 DRIVER = '''
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
-import os, stat, sys
-from types import SimpleNamespace
+import os
+import sys
+
+def guard_runtime(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes)):
+        path = os.path.abspath(os.fsdecode(args[0]))
+        if path == "/run" or path.startswith("/run/"):
+            print("unexpected_runtime_access", file=sys.stderr)
+            raise PermissionError("unexpected_runtime_access")
+
+sys.addaudithook(guard_runtime)
 sys.path.insert(0, sys.argv[1])
 import bridge_grok_start as start
-start.RUNTIME = Path(sys.argv[2])
 provider = start.PROVIDERS["grok"]
-start.PROVIDERS["grok"] = replace(provider, binary=Path(sys.argv[3]), available=lambda: True, turn_timeout=1.5,
-    environment=lambda profile: {**provider.environment(profile), "FAKE_MODE": sys.argv[4], "FAKE_LOG": sys.argv[5]})
-fstat = os.fstat
-def fixture_stat(fd):
-    info = fstat(fd)
-    if stat.S_ISDIR(info.st_mode):
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
-    return info
-# Root ownership for fixture directory handles also when the tests run unprivileged.
-read_api_key = start.read_api_key
-def fixture_key(connection):
-    with patch.object(start.os, "fstat", fixture_stat):
-        return read_api_key(connection)
-start.read_api_key = fixture_key
+start.PROVIDERS["grok"] = replace(provider, binary=Path(sys.argv[2]), available=lambda: True, turn_timeout=1.5,
+    environment=lambda profile: {**provider.environment(profile), "FAKE_MODE": sys.argv[3], "FAKE_LOG": sys.argv[4]})
 try:
     sys.exit(start.serve(sys.stdin.buffer, sys.stdout.buffer))
 except Exception:
@@ -118,15 +112,9 @@ class RegisteredGrokTest(unittest.TestCase):
         base = Path(directory.name)
         self.state = base / "state"
         self.state.mkdir(mode=0o700)
-        self.runtime = base / "run"
-        self.keys = self.runtime / bridge_grok_start.KEY_DIRECTORY
-        self.keys.mkdir(parents=True, mode=0o755)
-        self.key = self.keys / (CONNECTION + ".key")
         self.log = base / "agent.log"
         self.binary = base / "fake-grok"
-        key_observation = f'''note("vault_key", os.environ.get("XAI_API_KEY") == {KEY!r})
-note("key_absent", "XAI_API_KEY" not in os.environ)
-'''
+        key_observation = 'note("key_absent", "XAI_API_KEY" not in os.environ)'
         agent = AGENT.replace('note("pid", os.getpid())', 'note("pid", os.getpid())\n' + key_observation)
         self.binary.write_text(f"#!{sys.executable}\n" + agent, encoding="utf-8")
         self.binary.chmod(0o700)
@@ -137,21 +125,23 @@ note("key_absent", "XAI_API_KEY" not in os.environ)
         self.link = DurableReceipts(SESSION, CONNECTION)
         self.link.deliver(10, MESSAGE)
 
+    def driver_command(self, behavior):
+        return [sys.executable, "-I", "-B", "-c", DRIVER, str(FOUNDATION),
+                str(self.binary), behavior, str(self.log)]
+
     def cycle(self, behavior="ok", login="subscription"):
         captured = StringIO()
         context = dict(v=1, session=str(uuid.uuid4()), connection=CONNECTION, generation=3,
                        owner=1, project=1, thread=4, agent=7, mode=login)
 
         def spawn(entry, argv, env):
-            self.assertNotIn(KEY, repr(argv))
             self.assertNotIn("XAI_API_KEY", env)
             if entry == WORKER:
                 self.assertEqual(Path(argv[-3]).name, "addressed_message_bridge.py")
                 return None
             self.assertEqual(entry, HOLDER)
             self.assertEqual(Path(argv[-1]).name, "bridge_grok_start.py")
-            child = subprocess.Popen([sys.executable, "-I", "-B", "-c", DRIVER, str(FOUNDATION),
-                                      str(self.runtime), str(self.binary), behavior, str(self.log)],
+            child = subprocess.Popen(self.driver_command(behavior),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env={**env, "XAI_API_KEY": "ignored-inherited-key"}, bufsize=0)
             child.nexus_pidfd = os.pidfd_open(child.pid)
@@ -175,7 +165,6 @@ note("key_absent", "XAI_API_KEY" not in os.environ)
         logs = captured.getvalue()
         self.assertNotIn(MESSAGE, logs)
         self.assertNotIn("Hello world", logs)
-        self.assertNotIn(KEY, logs)
         return outcome, [json.loads(line) for line in logs.splitlines()]
 
     def entries(self, kind):
@@ -227,25 +216,20 @@ note("key_absent", "XAI_API_KEY" not in os.environ)
         self.assertEqual(self.link.replies, {})
         self.assertEqual(len(self.prompts()), 1)
 
-    def test_api_uses_only_the_protected_runtime_file(self):
-        self.assertEqual(str(bridge_grok_start.RUNTIME), "/run")
-        self.assertEqual(self.cycle(login="api")[0], "unavailable")
+    def test_api_is_rejected_before_launch_context_and_ack(self):
+        setup = dict(context=dict(connection=CONNECTION, mode="api"),
+                     account=2, owner_state=str(self.state))
+        child = subprocess.run(self.driver_command("ok"), input=json.dumps(setup) + "\n",
+                               capture_output=True, text=True, timeout=5)
+        self.assertEqual(child.returncode, 75)
+        self.assertEqual(child.stdout, "")
+        self.assertEqual(child.stderr, "provider_api_via_k9\n")
+
+        outcome, _ = self.cycle(login="api")
+        self.assertEqual(outcome, "unavailable")
         self.assertEqual(self.link.acked, {})
-        self.key.write_text(KEY + "\n", encoding="ascii")
-        self.key.chmod(0o644)
-        self.assertEqual(self.cycle(login="api")[0], "unavailable")
-        self.assertEqual(self.link.acked, {})
-        self.key.chmod(0o600)
-        target = self.key.with_suffix(".elsewhere")
-        self.key.rename(target)
-        self.key.symlink_to(target)
-        self.assertEqual(self.cycle(login="api")[0], "unavailable")
-        self.key.unlink()
-        target.rename(self.key)
-        self.cycle(login="api")
-        self.assertEqual(self.entries("vault_key"), [True])
-        self.assertTrue(all(KEY not in repr(argv) for argv in self.entries("argv")))
-        self.assertEqual(self.link.replies, {"10": "Hello world"})
+        self.assertEqual(self.link.replies, {})
+        self.assertFalse(self.log.exists())
 
 
 if __name__ == "__main__":

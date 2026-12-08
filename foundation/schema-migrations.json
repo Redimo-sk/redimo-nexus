@@ -623,7 +623,7 @@
    "id": "0075",
    "file": "bridge-grok-launch.sql",
    "kind": "expand",
-   "sha256": "9e9bf6035da7c9b2a2b99bc82ce23bbf1aea03d2a37e047d6b7ef90957930a0d",
+   "sha256": "93609af4b98a3029941b47ff7e4857f223b190f6a1edd89d9837fe6992971750",
    "rerunnable": true,
    "rollback": "Stop the Grok launcher and withdraw its local account before restoring earlier application code. Preserve Grok delivery receipts and replies. Restore bridge routines through a fenced compensation if removing SQL support; never replay acknowledged messages.",
    "allow": [

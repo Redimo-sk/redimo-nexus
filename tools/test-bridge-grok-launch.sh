@@ -187,5 +187,9 @@ db nexus -e "CALL readiness_personal_transition('grok','api','xai_api','$api');
     SELECT t.project_id,$aid,'reviewer','owner-manager-assignment','$api',t.owner_id,'owner-console'
     FROM owner_thread t WHERE t.id=$thread" >/dev/null
 [[ $(route_count) = 0 ]]
-[[ $(db nexus -e "SELECT access_mode FROM bridge_grok_launch WHERE connection_id='$api'") = api ]]
-echo 'PASS API mode uses the new selected generation.'
+[[ $(db nexus -e "SELECT c.access_mode,c.access_method FROM readiness_connection c
+    JOIN readiness_selected sel ON sel.connection_id=c.connection_id AND sel.agent_id=c.agent_id
+    WHERE c.connection_id='$api'") = $'api\txai_api' ]]
+[[ $(db nexus -e "SELECT COUNT(*) FROM bridge_grok_launch WHERE connection_id='$api'") = 0 ]]
+[[ $(db nexus -e "SELECT COUNT(*) FROM bridge_launch_source WHERE connection_id='$api'") = 0 ]]
+echo 'PASS the selected API connection has no Grok launch row.'

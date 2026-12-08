@@ -33,11 +33,7 @@ as root. Add a Grok holder object to the existing root-owned `/etc/redimo-nexus/
 
 Set `account` to the ordinal of the holder's existing profile. For `subscription/grok_device`, sign
 in through the provider's device login in `providers/grok/<account>/subscription` under that
-state directory. For `api/xai_api`, have the vault project the key to
-`/run/redimo-nexus-grok-credentials/<connection>.key`. The directory must be root-owned and
-searchable by the holder, with writes restricted to root. The key must be a regular 0600 file
-owned by the holder. The process under the holder reads the vault file and the ACP child receives
-the key in its own environment.
+state directory. Grok API mode goes through K9, and bridge 0075 serves only `grok_device` subscriptions.
 
 Install `redimo-nexus-grok-bridge-launcher.service` in the system unit directory, reload systemd,
 and enable and start that service. It runs under a separate Unix and database registrar principal

@@ -50,8 +50,7 @@ JOIN owner_thread t ON t.id=sc.thread_id AND t.owner_id=p.owner_person_id
 LEFT JOIN owner_canonical_project_thread v ON t.project_id IS NULL AND v.thread_id=t.id AND v.project_id=p.id AND v.owner_id=p.owner_person_id
 JOIN risk_console_binding own ON own.owner_id=p.owner_person_id
 JOIN risk_console_latest terms ON BINARY terms.principal=BINARY own.principal AND terms.accepted=1
-WHERE ((c.access_mode='subscription' AND BINARY c.access_method='grok_device')
-    OR (c.access_mode='api' AND BINARY c.access_method='xai_api'))
+WHERE c.access_mode='subscription' AND BINARY c.access_method='grok_device'
   AND (t.project_id=p.id OR v.generation IS NOT NULL)
   AND b.valid_from<=task_now() AND (b.valid_to IS NULL OR b.valid_to>task_now())
   AND m.valid_from<=task_now() AND (m.valid_to IS NULL OR m.valid_to>task_now())
