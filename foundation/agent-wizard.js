@@ -163,6 +163,7 @@ function account(body){
   const ways=[['login','Prihlásenie u poskytovateľa','Predplatné (osobné alebo firemné) alebo spôsoby, ktoré ponúka poskytovateľ.'],
     ['key','Nový účet s kľúčom API','Kľúč sa uloží len do trezoru Nexusu.']];
   const eligibility=inventory() ? offered(s.provider) : null;
+  if(s.provider==='gemini')add(set,'p','Gemini Developer API používa bezplatnú alebo platenú úroveň zvoleného projektu Google. Predplatné Google AI Pro/Ultra tieto volania nekryje. Oprávnená firemná licencia má samostatné prihlásenie v Gemini CLI.');
   for(const [value,title,hint] of ways){
     if(eligibility && !(value==='login' ? eligibility.login : eligibility.vault))continue;
     const line=add(set,'label');

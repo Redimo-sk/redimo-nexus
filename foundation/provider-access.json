@@ -585,13 +585,16 @@
     "gemini": {
       "application": "Gemini CLI",
       "app_status": "official_app",
-      "note_sk": "Účet Google aj API kľúč sa nastavujú priamo v Gemini CLI v osobnom termináli. Pre každý účet použi vlastný profil.",
-      "note_en": "Set up a Google account or an API key directly in Gemini CLI in your personal terminal. Use a separate profile for each account.",
+      "note_sk": "Gemini Developer API používa projekt vlastníka. Priame prihlásenie v CLI vyžaduje oprávnenú firemnú licenciu. Bežný chat je samostatná služba.",
+      "note_en": "Gemini Developer API uses the owner's project. Direct CLI sign-in requires an eligible organizational license. The Gemini web app is separate.",
       "console_url": "https://aistudio.google.com/apikey",
       "install_flag": "--with-gemini",
       "sources": [
         "https://github.com/google-gemini/gemini-cli",
-        "https://geminicli.com/docs/get-started/authentication/"
+        "https://geminicli.com/docs/get-started/authentication/",
+        "https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals",
+        "https://docs.cloud.google.com/gemini/docs/codeassist/sunset",
+        "https://ai.google.dev/gemini-api/docs/billing"
       ],
       "methods": [
         {
@@ -599,11 +602,11 @@
           "billing": "subscription",
           "flow": "browser",
           "nexus_mode": null,
-          "label_sk": "Účet Google v Gemini CLI",
-          "label_en": "Google account in Gemini CLI",
-          "guide_sk": "Spusť Gemini CLI v osobnom termináli a vyber prihlásenie cez Google. Pri viacerých účtoch nastav GEMINI_CLI_HOME na iný súkromný priečinok pre každý profil.",
-          "guide_en": "Start Gemini CLI in your personal terminal and choose Google sign-in. For multiple accounts, set GEMINI_CLI_HOME to a different private directory for each profile.",
-          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
+          "label_sk": "Firemná licencia Gemini Code Assist v samostatnom CLI",
+          "label_en": "Organizational Gemini Code Assist license in the standalone CLI",
+          "guide_sk": "Pre pridelenú platnú licenciu Standard alebo Enterprise spusti CLI v samostatnom súkromnom profile účtu. Zvoľ /auth signin a Login with Google. Použi projekt určený správcom. Aktuálny profil odhlásiš cez /auth signout. Prístup Free, Google AI Pro a Ultra týmto spôsobom sa skončil 18. júna 2026. Tento postup nepripojí manažéra Nexusu.",
+          "guide_en": "For an assigned and eligible Standard or Enterprise license, start the CLI in a separate private account profile. Use /auth signin and choose Login with Google. Use the project specified by your administrator. Use /auth signout in that profile to sign out. Consumer Free, Google AI Pro and Ultra access through this option ended on June 18, 2026. This does not connect a Nexus manager.",
+          "guide_url": "https://docs.cloud.google.com/gemini/docs/codeassist/sunset",
           "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
         },
         {
@@ -613,8 +616,8 @@
           "nexus_mode": null,
           "label_sk": "API kľúč v Gemini CLI",
           "label_en": "API key in Gemini CLI",
-          "guide_sk": "V osobnom termináli nastav GEMINI_API_KEY podľa návodu a v Gemini CLI vyber prístup cez API kľúč. Pre každý účet použi vlastný profil GEMINI_CLI_HOME a jeho kľúč.",
-          "guide_en": "Set GEMINI_API_KEY in your personal terminal as described in the guide, then select API key access in Gemini CLI. Use a separate GEMINI_CLI_HOME profile and its own key for each account.",
+          "guide_sk": "V samostatnom profile CLI zvoľ Gemini API key pre svoj projekt. Bezplatná úroveň a platby podľa spotreby závisia od projektu a modelu v Google AI Studio. Osobné predplatné Google AI tieto volania nekryje.",
+          "guide_en": "In a separate CLI profile select Gemini API key for your project. Free-tier availability and usage charges depend on the project and model in Google AI Studio. Google AI consumer subscriptions do not cover these calls.",
           "guide_url": "https://geminicli.com/docs/get-started/authentication/",
           "console_url": "https://aistudio.google.com/apikey",
           "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
@@ -624,11 +627,11 @@
           "billing": "api",
           "flow": "vault_worker_api",
           "nexus_mode": "api",
-          "label_sk": "Kľúč API Google Gemini v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Google Gemini vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
-          "guide_url": "https://geminicli.com/docs/get-started/authentication/",
-          "label_en": "Google Gemini API key in the Nexus vault",
-          "guide_en": "Create an API key with Google Gemini. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "label_sk": "Gemini Developer API cez vlastný projekt Google",
+          "guide_sk": "Zvoľ kľúč konkrétneho projektu v Google AI Studio. Nexus ho uloží do trezoru tejto inštancie. Platia limity a účtovanie projektu a modelu. Použitie API sa nezapočítava do predplatného Google AI.",
+          "guide_url": "https://ai.google.dev/gemini-api/docs/billing",
+          "label_en": "Gemini Developer API with your own Google project",
+          "guide_en": "Choose the key for a specific Google AI Studio project. Nexus stores it in this instance's vault. Quotas and usage charges follow the project and model. This API usage is separate from your Google AI subscription.",
           "console_url": "https://aistudio.google.com/apikey"
         }
       ]

@@ -37,4 +37,7 @@ def handle(body, socket_path=None, actor=None):
     if code is not None:
         code = code if code in STATUS else 'vault_unavailable'
         return STATUS[code], {'error': code}
+    if body.get('action') == 'list' and body.get('provider') == 'gemini':
+        from gemini_limits import from_owner_list
+        answer = dict(answer, provider_limits=from_owner_list(answer.get('accounts')))
     return 200, answer
