@@ -24,9 +24,8 @@ db() { "$B/bin/mariadb" --no-defaults -uroot --socket="$q/s" -NB "$@"; }
 for i in {1..80}; do if db -e 'SELECT 1' >/dev/null 2>&1; then break; fi; sleep .2; done
 db -e 'SELECT VERSION(),@@skip_networking'
 python3 -IB foundation/nexus_migrate.py apply --clean --socket "$q/s" --client "$B/bin/mariadb" >"$q/migrate" 2>&1 || { tail -15 "$q/migrate"; exit 1; }
-# 0000 is used only for the test classification record. No release unit is reserved.
-sed 's/@UNIT_ID@/0000/g' tools/pending-migrations/xai-account-lifecycle.sql | db nexus
-sed 's/@UNIT_ID@/0000/g' tools/pending-migrations/xai-account-lifecycle.sql | db nexus
+# nexus_migrate verified and applied the registered 0077 from this exact tree.
+# The historical pending template must never run over a registered installation.
 db nexus <<'SQL' >/dev/null
 SET @terms=SHA2('fixture terms',256);
 INSERT INTO risk_owner_install SELECT 1,UUID(),owner_id,'unix:1000:fixture' FROM owner_thread WHERE thread_key='first';
@@ -36,4 +35,4 @@ INSERT INTO risk_owner_decision(instance_id,owner_id,digest,accepted)
 CALL owner_change_setup_roster(UUID(),0,'managers','2','["claude","grok"]');
 CALL readiness_bind_selected_managers();
 SQL
-"$PY" -B tools/test_xai_lifecycle_db.py "$q/s"
+"$PY" -B tools/test_xai_lifecycle_db.py "$q/s" "$@"
