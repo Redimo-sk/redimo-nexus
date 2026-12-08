@@ -30,8 +30,10 @@ attestation of the last restore, the verified backup and the running release wit
 original journal byte for byte in STATE/journals. Any doubt refuses without a change; a repeat changes nothing.
 The vault (OpenBao: program and storage outside the release) is never stopped or restarted: a restarted vault is
 sealed until its owner unseals it, and the K9 broker cannot start without it. apply and rollback are refused unless
-the vault unit is absent or the vault is ready (initialized, unsealed, KV v2 mount "nexus/", as vault_health.py
-measures it, without a token); before the services start the vault must be ready within 60 seconds. The services
+the vault unit is absent or the vault is ready: sys/health answers 200 (initialized, unsealed, the active node, not
+a standby whose storage is still read only) and the KV v2 mount "nexus/" exists, read without a token. A standby
+(429, 473) is waited for up to 60 seconds; sealed or not initialized (503, 501) refuses at once. Before the services
+start the vault must be ready within the same 60 seconds. The services
 start in one systemctl call, so systemd keeps their After= order, and the main service starts last; they stop the
 other way round.
 The tool runs as root from an installed release or straight from the unpacked archive of the new release: it uses
@@ -418,7 +420,8 @@ class Node:
         for group in groups:
             self.call("start", group)
 
-    def vault_call(self, route):
+    def vault_request(self, route):
+        """(HTTP status, JSON object) of one unauthenticated GET on the vault socket."""
         conn = http.client.HTTPConnection("localhost", timeout=2)
         try:
             conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -427,18 +430,25 @@ class Node:
             conn.request("GET", "/v1/" + route)
             resp = conn.getresponse()
             body = resp.read(1024 * 1024 + 1)
-            if resp.status != 200 or len(body) > 1024 * 1024:
-                raise ValueError("vault answered %d" % resp.status)
-            out = json.loads(body)
+            if len(body) > 1024 * 1024:
+                raise ValueError("vault answer too long")
+            out = json.loads(body or b"{}")
             if not isinstance(out, dict):
                 raise ValueError("vault answer")
-            return out
+            return resp.status, out
         finally:
             conn.close()
 
+    def vault_call(self, route):
+        status, out = self.vault_request(route)
+        if status != 200:
+            raise ValueError("vault answered %d" % status)
+        return out
+
     def vault_state(self):
-        """absent (no vault unit), inactive, or as vault_health.measure() without a token: awaiting_owner, sealed,
-        configure, ready or unavailable."""
+        """absent (no vault unit), inactive, or by sys/health without a token: awaiting_owner (501), sealed (503),
+        standby (429, 473: unsealed, storage still read only), configure (active, no KV v2 mount "nexus/"), ready
+        (200 and the mount) or unavailable."""
         _, out = self.systemctl("show", "-p", "LoadState", "-p", "ActiveState", VAULT, check=False)
         props = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         if props.get("LoadState") != "loaded":
@@ -446,14 +456,15 @@ class Node:
         if props.get("ActiveState") != "active":
             return "inactive"
         try:
-            state = self.vault_call("sys/seal-status")
-            if state.get("initialized") is False and state.get("sealed") is True:
+            code, health = self.vault_request("sys/health")
+            if code == 501:
                 return "awaiting_owner"
-            if state.get("initialized") is not True:
-                return "unavailable"
-            if state.get("sealed") is True:
+            if code == 503:
                 return "sealed"
-            if state.get("sealed") is not False:
+            if code in (429, 473):
+                return "standby"
+            if code != 200 or health.get("initialized") is not True or health.get("sealed") is not False \
+                    or health.get("standby") is not False:
                 return "unavailable"
             mount = self.vault_call("sys/internal/ui/mounts")["data"]["secret"].get("nexus/")
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
@@ -464,17 +475,22 @@ class Node:
         return "ready" if mount.get("type") == "kv" and isinstance(options, dict) and options.get("version") == "2" \
             else "unavailable"
 
-    def vault_gate(self):
-        """Before the services start: the vault unit is absent or the vault is ready within vault_wait seconds."""
+    def vault_settle(self):
+        """The vault state once it is no longer a standby, waiting at most vault_wait seconds for that."""
         deadline = time.monotonic() + self.vault_wait
         while True:
             state = self.vault_state()
-            if state in ("absent", "ready"):
+            if state != "standby" or time.monotonic() >= deadline:
                 return state
-            if time.monotonic() >= deadline:
-                raise Failed("the vault is %s after %d s: its owner unseals it; this tool never restarts the vault"
-                             % (state, self.vault_wait))
             time.sleep(1)
+
+    def vault_gate(self):
+        """Before the services start: the vault unit is absent or the vault is ready (a standby waited for)."""
+        state = self.vault_settle()
+        if state not in ("absent", "ready"):
+            raise Failed("the vault is %s (waited up to %d s for a standby): its owner unseals it; this tool never "
+                         "restarts the vault" % (state, self.vault_wait))
+        return state
 
     def identity(self):
         root = Path(self.system_root)
@@ -1205,7 +1221,7 @@ def legacy_repeat(node, report, args):
 
 def vault_ready(node, report):
     """Refuses (nothing changed) unless the vault is absent or runs unsealed."""
-    state = report.doc["vault"] = node.vault_state()
+    state = report.doc["vault"] = node.vault_settle()
     require(state in ("absent", "ready"), "the vault is %s: its owner starts and unseals it first; this tool "
             "never restarts the vault" % state)
 
@@ -1261,7 +1277,7 @@ def run(args, report):
             elif node.git_proof:
                 verdict["refused"].append("no Git panel unit transition in this release")
             if new != prev:
-                vault = report.doc["vault"] = node.vault_state()
+                vault = report.doc["vault"] = node.vault_settle()
                 if vault not in ("absent", "ready"):
                     verdict["refused"].append("the vault is %s: its owner starts and unseals it first; this tool "
                                               "never restarts the vault" % vault)

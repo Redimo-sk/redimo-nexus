@@ -115,6 +115,17 @@ up "$W/unpacked" apply --archive "$W/A.zip" --approve-manifest "$RA"
    && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") != "$kpid" && $("$W/ctl" is-active redimo-nexus-k9.service; echo $?) = 0 \
    && $(j '[s["detail"] for s in steps if s["step"] == "restart"][0]') != *vault* ]] \
     && ok "class 1 B->A: the vault keeps running unsealed, the K9 broker restarts, A serves" || bad "apply with vault: $out"
+# OpenBao after an unseal: a standby (sealed=false, sys/health 429, storage read only) is waited for, never taken as ready
+touch "$W/ctl.d/vault.standby"
+up "$W/unpacked" plan --archive "$W/B.zip" --approve-manifest "$RB" --vault-wait 2
+[[ $RC_UP = 0 && $(j 'vault') = standby && $(j 'str(refused)') = *"unseals it first"* ]] && ok "plan: a standby that stays one is a refusal" || bad "plan standby: $out"
+kpid=$(cat "$W/ctl.d/redimo-nexus-k9.service.pid")
+up "$W/unpacked" apply --archive "$W/B.zip" --approve-manifest "$RB" --vault-wait 2
+[[ $RC_UP = 1 && $(j 'vault') = standby && $(cur) = "$RA" && $(cat "$W/ctl.d/redimo-nexus-k9.service.pid") = "$kpid" ]] && ok "apply: a standby that stays one refuses before any change" || bad "apply standby: $out"
+(sleep 3; rm -f "$W/ctl.d/vault.standby") & t0=$SECONDS
+up "$W/unpacked" plan --archive "$W/B.zip" --approve-manifest "$RB" --vault-wait 20
+wait
+[[ $RC_UP = 0 && $(j 'vault') = ready && $(j 'str(refused)') != *vault* && $((SECONDS - t0)) -ge 2 ]] && ok "plan waits for the standby to become active, then the vault is ready" || bad "plan standby wait: $out"
 "$W/ctl" stop redimo-nexus-vault.service
 up "$W/unpacked" apply --archive "$W/B.zip" --approve-manifest "$RB"
 [[ $RC_UP = 1 && $(j 'vault') = inactive && $(cur) = "$RA" ]] && ok "a stopped vault refuses before any change" || bad "apply vault stopped: $out"

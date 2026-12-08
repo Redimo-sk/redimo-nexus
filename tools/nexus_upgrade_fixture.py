@@ -12,7 +12,8 @@ for the Nexus service and for the database service.
       (list-units, show, is-active, start, stop, restart, several units per call); mariadb.service runs mariadbd
       with DIR/db.json; with DIR/vault.unit the vault unit is loaded: it starts sealed (DIR/vault.sealed, removed by
       the test as its owner would unseal it) and answers GET /v1/sys/seal-status and, unsealed, the KV v2 mount
-      "nexus/" on /v1/sys/internal/ui/mounts on DIR/bao.sock; show -p InvocationID names the running process; the K9 broker
+      "nexus/" on /v1/sys/internal/ui/mounts on DIR/bao.sock; /v1/sys/health answers 503 sealed, 429 while
+      DIR/vault.standby exists, else 200; show -p InvocationID names the running process; the K9 broker
       (redimo-nexus-k9.service) does not start without a running unsealed vault or while DIR/k9.fail exists (its
       ExecStartPre needs the vault socket); any other unit is a process that only waits
 """
@@ -89,8 +90,12 @@ def vault(directory):
 
         def do_GET(self):
             sealed = (directory / "vault.sealed").exists()
+            standby = (directory / "vault.standby").exists()  # unsealed, storage still read only
             if self.path == "/v1/sys/seal-status":
                 status, doc = 200, {"initialized": True, "sealed": sealed}
+            elif self.path == "/v1/sys/health":
+                status = 503 if sealed else 429 if standby else 200
+                doc = {"initialized": True, "sealed": sealed, "standby": standby}
             elif self.path == "/v1/sys/internal/ui/mounts" and not sealed:
                 status, doc = 200, {"data": {"secret": {"nexus/": {"type": "kv", "options": {"version": "2"}}}}}
             else:
