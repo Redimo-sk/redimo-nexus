@@ -460,13 +460,23 @@ async function runCleanInventory(browser,width){
     eq.deepEqual(await accounts.locator('bdi').allTextContents(),['QA A','QA B']);
     await accounts.nth(1).getByRole('button',{name:'Overiť spojenie'}).click();
     await page.waitForFunction(()=>document.querySelector('dialog .nx-wizard-accounts li:nth-child(2) .nx-wizard-state')?.textContent==='Pripojený');
+    // K9 supplies an account UUID and a provider key. Neither identifies a K7 agent.
+    await page.evaluate(()=>{window.__openedAgents=[];document.addEventListener('nexus-agent-card-open',e=>window.__openedAgents.push(e.detail));});
+    await page.locator('dialog [data-act=next]').click();
+    const wrong=page.getByRole('button',{name:'Otvoriť kartu agenta'});
+    if(await wrong.count())await wrong.click();
+    eq.deepEqual(await page.evaluate(()=>window.__openedAgents),[],'a provider key was used as agent_id');
+    await page.locator('dialog [data-act=accounts]').click();
+    eq.deepEqual(await accounts.locator('bdi').allTextContents(),['QA A','QA B']);
+    eq.equal(await accounts.nth(1).locator('.nx-wizard-state').textContent(),'Pripojený');
+    eq.equal(await accounts.nth(0).locator('.nx-wizard-state').textContent(),'Kľúč je uložený v trezore');
     const actions=posts.map(p=>({path:p.path,...JSON.parse(p.body)}));
     eq.deepEqual(actions.filter(x=>x.action==='verify').map(x=>[x.account_id,x.expected_generation]),[['fixture-B',2]]);
     eq.equal(actions.some(x=>['prepare','install','login','store','send'].includes(x.action)),false);
     eq.equal(errors.length,0);
     if(shots)await shot(page,'cisty-instalator-'+width+'.png');
     console.log(JSON.stringify({width,catalogRows:13,realCatalogSpecs:native.length,missingSlotsDisabled:2,localMethodCount:1,
-      separateAccounts:2,verifiedExactlySecond:1,installOrLoginCalls:0,jsErrors:errors.length}));
+      separateAccounts:2,verifiedExactlySecond:1,accountReturn:2,inventedAgentEvents:0,installOrLoginCalls:0,jsErrors:errors.length}));
   }finally{await ctx.close();}
   if(process.env.NEXUS_BOOTSTRAP_EMPTY){
     const receipt=JSON.parse(await fs.readFile(process.env.NEXUS_BOOTSTRAP_EMPTY,'utf8'));

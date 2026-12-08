@@ -364,7 +364,7 @@ function done(body){
   const ready=(s.accounts || []).filter(item=>item.provider===s.provider && item.state==='ready');
   const p=add(body,'p');
   if(ready.length){p.append('Pripojené účty s kľúčom API pre ');add(p,'bdi',label).dataset.userContent='';p.append(': '+ready.length+'.');}
-  else{p.append('Stav prihlásenia ');add(p,'bdi',label).dataset.userContent='';p.append(' nájdeš v karte agenta.');}
+  else{p.append('Poskytovateľ', ' · ');add(p,'bdi',label).dataset.userContent='';}
   add(body,'p','Do projektu a vlákna agenta zaradíš v Správe manažérov L0+ a v projekte.');
   if(!inventory()){
     if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
@@ -373,8 +373,8 @@ function done(body){
   const row=add(body,'div');row.className='nx-wizard-actions';
   btn(row,'Pridať ďalší účet',()=>{s.provider=null;s.connected=false;go(0);});
   const key=s.provider;
-  btn(row,'Otvoriť kartu agenta',()=>{opener=null;close();
-    document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key}}));});
+  // The account response has no authoritative agent_id. Keep the owner in the selected provider.
+  btn(row,s.way==='key' ? 'Účty s kľúčom API' : 'Spôsob pripojenia',()=>go(1),'accounts');
   if(typeof hooks.openManager==='function')btn(row,'Správa manažérov L0+',()=>{opener=null;close();hooks.openManager(key);});
   btn(row,'Zavrieť',close,'close');
   return heading;
