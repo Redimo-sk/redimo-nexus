@@ -11,7 +11,7 @@ import secrets
 import unittest
 from unittest.mock import patch
 
-ADAPTER = Path(__file__).resolve().parents[1] / 'foundation/k9-adapter-qwen_vault_api'
+ADAPTER = Path(__file__).resolve().parents[1] / 'foundation/k9-adapter-qwen_vault_api.py'
 fn = runpy.run_path(str(ADAPTER))
 MODEL = 'qwen-plus'
 

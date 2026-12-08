@@ -193,7 +193,7 @@ def run(bao):
     q.qa = q.root / 'k9_integration_qa.py'
     shutil.copyfile(qa.__file__, q.qa)
     qa.OVERLAY = {'qwen': (METHOD, 'OPENAI_API_KEY')}
-    source = qa.SOURCE / ('k9-adapter-' + METHOD)
+    source = qa.SOURCE / ('k9-adapter-' + METHOD + '.py')
     expected = [line.split()[0] for line in (qa.SOURCE/'SHA256SUMS').read_text().splitlines()
                 if line.split()[-1] == source.name]
     assert expected == [hashlib.sha256(source.read_bytes()).hexdigest()]
