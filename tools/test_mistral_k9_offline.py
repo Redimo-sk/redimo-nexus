@@ -45,7 +45,7 @@ def main():
     server.socket=ctx.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     adapters=tmp/"adapters"; adapters.mkdir(mode=0o700)
-    path=adapters/method;shutil.copyfile(foundation/("k9-adapter-"+method),path);path.chmod(0o755)
+    path=adapters/method;shutil.copyfile(foundation/("k9-adapter-"+method+".py"),path);path.chmod(0o755)
     worker=runtime.Worker("mistral",table={method:{"provider":"mistral","env":"MISTRAL_API_KEY"}},
                           adapters=adapters, trusted_uid=os.getuid(), broker_uid=os.getuid(), run=tmp)
     worker.workdir.mkdir(mode=0o700)
