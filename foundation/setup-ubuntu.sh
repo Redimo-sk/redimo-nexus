@@ -162,6 +162,7 @@ fi
 sh "$target/bind-risk-owner.sh" "$socket"
 runuser -u nexus-console -- /usr/bin/python3 -B -c 'import sys;sys.path.insert(0,sys.argv[1]);from maria_owner import OwnerStore;OwnerStore(sys.argv[2]).state()' "$target" "$socket"
 bash "$target/install-task-core.sh" "$socket"
+bash "$target/install-k9.sh" "$socket"
 # The project "REDIMO Nexus", its system thread and their permanent binding exist from installation.
 sh "$target/install-canonical-thread.sh" "$socket" "$state"
 echo "4/4  Vektorové vyhľadávanie a prvý vstup"
