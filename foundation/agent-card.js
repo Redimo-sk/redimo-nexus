@@ -381,7 +381,14 @@ async function open(detail){
     const card=add(layer,'section');card.className='nx-agent-card';
     layer.addEventListener('keydown',trapFocus);
     layer.addEventListener('click',event=>{if(event.target===layer)close();});
-    escape=event=>{if(event.key==='Escape' && layer){event.preventDefault();event.stopPropagation();close();}};
+    // A description, menu or disclosure open inside the card takes the first Escape itself, as in the header; the card
+    // closes on the next one. The dialog's own close on Escape stays off in both cases, so it never closes twice.
+    escape=event=>{
+      if(event.key!=='Escape' || !layer || event.isComposing)return;
+      event.preventDefault();
+      if(layer.querySelector(':popover-open, [aria-expanded="true"], details[open]'))return;
+      event.stopPropagation();close();
+    };
     document.addEventListener('keydown',escape,true);
     document.body.append(layer);
     layer.showModal();
