@@ -11,7 +11,7 @@ const credential=menuFragment ? '' : fragment;
 let token=sessionStorage.getItem('access') || '';
 const resumeThread=credential ? null : history.state?.managerThread;
 history.replaceState(null, '', '/'+(menuFragment ? '#'+menuFragment : ''));
-let db;
+let db,agentProjection=null;
 // Element.checkVisibility() is missing in older browsers (Safari before 17.4); a rendered element has client rects.
 function rendered(node){return node.getClientRects().length>0;}
 // For an action that must not run from a control the user cannot see (sign out): the native check where it
@@ -23,12 +23,23 @@ function shownToUser(node){
   for(let up=node.parentElement;up;up=up.parentElement)if(getComputedStyle(up).contentVisibility==='hidden')return false;
   return true;
 }
-// One way to refresh the shared state: an answer older than one already taken never replaces it.
-let stateAsked=0,stateTaken=0;
+// Keep the newest answer for each source, including a failed readiness read.
+let stateAsked=0,stateTaken=0,projectionTaken=0;
 async function refreshState(){
-  const turn=++stateAsked,next=await request('/state');
-  if(turn<stateTaken)return false;
-  stateTaken=turn;db=next;return true;
+  const turn=++stateAsked;
+  const [next,readiness]=await Promise.allSettled([
+    request('/state'),request('/agent-readiness')
+  ]);
+  if(turn>projectionTaken){
+    projectionTaken=turn;
+    const agents=readiness.value?.agents;
+    agentProjection=Array.isArray(agents) ?
+      agents.filter(agent=>typeof agent?.id==='string' && agent.id.trim() && typeof agent.name==='string') : null;
+  }
+  if(next.status==='fulfilled' && turn>stateTaken){stateTaken=turn;db=next.value;}
+  if(route?.l2==='organizacia')paintMenu();
+  if(next.status==='rejected')throw next.reason;
+  return turn===stateTaken;
 }
 function add(parent, tag, value='') {
   const node=document.createElement(tag); node.textContent=value; parent.append(node); return node;
@@ -281,12 +292,15 @@ function workspaceBoxes(){
   workspaceMain.querySelector(':scope > .sidebar').before(boxSwitch);
   sidebarCollapse();
   document.querySelector('#nav').addEventListener('click',event=>{
+    // A card overlays the menu. Leave its originating result visible when the card closes.
+    if(event.target.closest('button.nx-agent-card-open'))return;
     if(event.target.closest('a,button')){preferredBox='context';showBox();}
   });
   // Enter in the record search opens the first record it left in the menu (level 3).
   document.querySelector('#search').addEventListener('keydown',event=>{
-    const first=event.key==='Enter' && document.querySelector('#nav a[data-nx-record]');
-    if(first){event.preventDefault();searchJump=true;first.click();}
+    if(event.key!=='Enter' || event.isComposing || event.defaultPrevented)return;
+    const first=document.querySelector('#nav :is(a[href],button.nx-agent-card-open:enabled)[data-nx-record]');
+    if(first){event.preventDefault();if(first.tagName==='A')searchJump=true;first.click();}
   });
   // The conversation shortcut inside the context box opens the conversation box first.
   document.addEventListener('click',event=>{
@@ -680,6 +694,7 @@ const kindPlace={chat:['rozhovory','rozhovory','message'],task:['rozhovory','ulo
   quality:['kvalita','kvalita','clipcheck'],security:['bezpecnost','bezpecnost','lock'],ops:['prevadzka','prevadzka','gear']};
 const menuLevel2=window.NexusMenu?.level2 || [];
 let menuGroups=null,route=null,pushRoute=true,paintedKey=null,paintedDb=null,menuQuery='',routing=false;
+let paintedAgents=null;
 function buildMenuGroups(){
   const owner=db.mode==='owner-mariadb';
   const groups=Object.fromEntries(menuLevel2.map(item=>[item.slug,[]]));
@@ -812,6 +827,86 @@ function menuLink(list,href,slug,icon,label){
   return link;
 }
 function newList(parent){const list=document.createElement('ul');list.setAttribute('role','list');parent?.append(list);return list;}
+function menuGroup(entry){
+  const group=document.createElement('section');group.className='nx-level3-group';
+  const open=add(add(group,'h2'),'a',entry.label);
+  // In the folded strip a group without an icon shows its first letter in a circle.
+  open.dataset.nxInitial=[...entry.label.trim()][0]?.toLocaleUpperCase() || '';
+  open.href=routeHash({l2:route.l2,l3:entry.slug});open.dataset.nxLevel3=entry.slug;
+  return group;
+}
+// The moveBefore function below is licensed under 0BSD.
+// moveBefore is from Idiomorph v0.8.0, src/idiomorph.js, revision 02908a2a.
+// https://github.com/bigskysoftware/idiomorph/blob/02908a2a2addaaf1cba7688f391c3b7bcb2af9ae/src/idiomorph.js#L609-L622
+// See NOTICE for attribution.
+function placeExistingResult(parent, row, before) {
+  if (row.parentNode !== parent || (before != null && before.parentNode !== parent))
+    throw new TypeError("Expected existing siblings");
+  if (row === before || row.nextSibling === before) return;
+  const doc = parent.ownerDocument, previous = doc.activeElement;
+  const wasFocused = previous && row.contains(previous);
+  moveBefore(parent, row, before);
+  if (wasFocused && previous.isConnected && row.contains(previous) && doc.activeElement === doc.body)
+    previous.focus({preventScroll:true});
+}
+
+    function moveBefore(parentNode, element, after) {
+      // @ts-ignore - use proposed moveBefore feature
+      if (parentNode.moveBefore) {
+        try {
+          // @ts-ignore - use proposed moveBefore feature
+          parentNode.moveBefore(element, after);
+        } catch (e) {
+          // moveBefore throws unless both nodes share a root, e.g. when morphing a detached subtree
+          parentNode.insertBefore(element, after);
+        }
+      } else {
+        parentNode.insertBefore(element, after);
+      }
+    }
+
+const agentResultDetails=new WeakMap();
+function paintAgentResults(entry,group){
+  if(!group){
+    group=menuGroup(entry);group.dataset.nxAgentResults='';
+    newList(group);
+  }
+  const list=group.lastElementChild,rows=new Map();
+  for(const row of [...list.children]){
+    const result=row.firstElementChild;
+    if(agentResultDetails.has(result))rows.set(result.dataset.nxRecord,row);
+    else row.remove();
+  }
+  const shown=menuQuery ? agentProjection.filter(agent=>
+    (agent.name+' '+(agent.device||'')).toLocaleLowerCase().includes(menuQuery)) : agentProjection;
+  const ordered=[];
+  for(const agent of shown){
+    const detail={agent_id:agent.id,provider:agent.provider,name:agent.name};
+    const name=agent.id.startsWith('manager-slot:') ? agent.name+' (miesto L0+)' : agent.name;
+    let row=rows.get(agent.id);
+    if(row){
+      rows.delete(agent.id);
+      const result=row.firstElementChild;
+      Object.assign(agentResultDetails.get(result),detail);
+      if(result.textContent!==name)result.textContent=name;
+    }else{
+      row=document.createElement('li');
+      const result=NexusAgentCard.link(row,name,detail);
+      result.dataset.nxRecord=agent.id;result.dataset.nxLevel3=entry.slug;result.dataset.userContent='';
+      agentResultDetails.set(result,detail);
+    }
+    ordered.push(row);
+  }
+  for(const row of rows.values())row.remove();
+  let before=null;
+  for(const row of ordered.reverse()){
+    if(row.parentNode===list)placeExistingResult(list,row,before);
+    else list.insertBefore(row,before);
+    before=row;
+  }
+  if(!shown.length)add(add(list,'li'),'p',agentProjection.length ? 'Hľadaniu nezodpovedá žiadny záznam.' : 'Zatiaľ bez záznamov.');
+  return group;
+}
 // Level 3 in the left box. It is rebuilt only when the level-2 item, the search or the data change,
 // so a link that has focus keeps it; a rebuilt list returns focus to the same entry or record.
 function paintMenu(){
@@ -821,11 +916,16 @@ function paintMenu(){
   window.NexusMenu?.paintLevel2(route.home ? null : route.l2);
   const nav=document.querySelector('#nav');
   const key=route.l2+'\n'+menuQuery;
-  if(paintedKey!==key || paintedDb!==db){
+  const agents=route.l2==='organizacia' ? agentProjection : null;
+  if(paintedKey!==key || paintedDb!==db || paintedAgents!==agents){
     const active=nav.contains(document.activeElement) ? document.activeElement : null;
-    paintedKey=key;paintedDb=db;
+    paintedKey=key;paintedDb=db;paintedAgents=agents;
     nav.setAttribute('aria-label',menuLevel2.find(l=>l.slug===route.l2).label);
-    const entries=menuGroups[route.l2],kinds=entries.filter(e=>e.kind),plain=entries.filter(e=>!e.kind);
+    const entries=menuGroups[route.l2];
+    const agentEntry=agents && window.NexusAgentCard && entries.find(entry=>entry.open===openAgents);
+    // Legacy agent items remain browsable in their registry outside record search.
+    const kinds=entries.filter(entry=>entry.kind && (entry.kind!=='agent' || (!agentEntry && !menuQuery)));
+    const plain=entries.filter(entry=>!entry.kind && entry!==agentEntry);
     const parts=[];
     if(plain.length){
       const list=newList();
@@ -833,13 +933,7 @@ function paintMenu(){
       parts.push(list);
     }
     for(const entry of kinds){
-      const group=document.createElement('section');group.className='nx-level3-group';
-      // The heading names the group and opens its import and form; the records follow it.
-      const heading=add(group,'h2');
-      const open=add(heading,'a',entry.label);
-      // In the folded strip a group without an icon shows its first letter in a circle.
-      open.dataset.nxInitial=[...entry.label.trim()][0]?.toLocaleUpperCase() || '';
-      open.href=routeHash({l2:route.l2,l3:entry.slug});open.dataset.nxLevel3=entry.slug;
+      const group=menuGroup(entry);
       const all=kindItems(entry.kind);
       const shown=menuQuery ? all.filter(i=>(i.name+' '+(i.detail||'')).toLocaleLowerCase().includes(menuQuery)) : all;
       const list=newList(group);
@@ -851,10 +945,19 @@ function paintMenu(){
       if(!shown.length)add(add(list,'li'),'p',all.length ? 'Hľadaniu nezodpovedá žiadny záznam.' : 'Zatiaľ bez záznamov.');
       parts.push(group);
     }
-    if(!parts.length){const list=newList();add(add(list,'li'),'p','Zatiaľ bez obsahu.');parts.push(list);}
-    nav.replaceChildren(...parts);
+    const previousGroup=nav.querySelector(':scope > [data-nx-agent-results]');
+    const agentGroup=agentEntry ? paintAgentResults(agentEntry,previousGroup) : null;
+    if(agentGroup && agentGroup===previousGroup){
+      // Keep the result list connected while replacing the surrounding menu groups.
+      for(const part of [...nav.children])if(part!==agentGroup)part.remove();
+      agentGroup.before(...parts);
+    }else{
+      if(agentGroup)parts.push(agentGroup);
+      if(!parts.length){const list=newList();add(add(list,'li'),'p','Zatiaľ bez obsahu.');parts.push(list);}
+      nav.replaceChildren(...parts);
+    }
     if(active && !active.isConnected){
-      const same=[...nav.querySelectorAll('a[data-nx-level3]')].find(a=>a.dataset.nxLevel3===active.dataset.nxLevel3 && a.dataset.nxRecord===active.dataset.nxRecord);
+      const same=[...nav.querySelectorAll(':is(a,button.nx-agent-card-open:enabled)[data-nx-level3]')].find(a=>a.dataset.nxLevel3===active.dataset.nxLevel3 && a.dataset.nxRecord===active.dataset.nxRecord);
       // The record search lives under the header lens; a list left empty hands focus to a shown control.
       (same || nav.querySelector('a') || (rendered(sidebarToggle) ? sidebarToggle : document.querySelector('#nx-search-trigger'))).focus();
     }
