@@ -317,7 +317,7 @@ function renderFirstChat(item, heading, detail) {
   }
   const wizard=showSetupFlow(setupPanel,{
     park,snapshot,messagePrepared:sync,nominations:keys=>messageComposer.nominations(keys),
-    mount(parent,key,migration=false){
+    mount(parent,key,migration=false,methods=null){
       park();
       let account=accounts.get(key);
       if(!account){
@@ -328,7 +328,7 @@ function renderFirstChat(item, heading, detail) {
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
       }else parent.append(account.node);
-      active=account;active.ui.migration(migration);return active.ui;
+      active=account;active.ui.migration(migration,methods);return active.ui;
     },
     completed:readState,
     project(){list('project');pane.querySelector('input[name=name]')?.focus();}

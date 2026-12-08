@@ -23,12 +23,13 @@ function showOnboarding(parent,chat,providerKey) {
   const officialTerminal=method=>method?.flow==='official_terminal';
   const deviceMethod=method=>method?.nexus_mode==='subscription' && method.flow!=='api_key' && !officialTerminal(method);
   const loginLabel=()=>providerKey==='codex'?'Prihlásiť cez ChatGPT':'Prihlásiť sa u poskytovateľa';
-  let methods;
+  let methods,allowedMethod=null;
   function setModes(previous) {
     // Older servers only advertise methods they can execute.
-    const offered=slot.access?.methods || (slot.modes || []).map(key=>({
+    const all=slot.access?.methods || (slot.modes || []).map(key=>({
       id:key,nexus_mode:key,label_sk:key==='subscription'?'Predplatné ChatGPT':'API s vlastnou fakturáciou'
     }));
+    const offered=allowedMethod ? all.filter(method=>allowedMethod(method,slot)) : all;
     methods=new Map(offered.map(method=>{
       const unique=method.nexus_mode && offered.filter(other=>other.nexus_mode===method.nexus_mode).length===1;
       // Previously these two Qwen routes were the sole options in their billing mode.
@@ -162,6 +163,7 @@ function showOnboarding(parent,chat,providerKey) {
     }
   }
   function showPreparation(box,method){
+    if(allowedMethod){add(box,'p','Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.');return;}
     const status=method.prepare_state ?? slot.prepare_state;
     const installFlag=method.install_flag ?? slot.access?.install_flag;
     if(status==='failed' || status==='unavailable')loginAfterInstall=null;
@@ -569,7 +571,13 @@ function showOnboarding(parent,chat,providerKey) {
   }catch{}
   refreshMode();
   return {
-    migration(enabled){
+    migration(enabled,filter=null){
+      if(allowedMethod!==filter){
+        allowedMethod=filter;
+        setModes(mode.value);
+        if(allowedMethod && !mode.value && methods.size===1)mode.value=methods.keys().next().value;
+        refreshMode();
+      }
       if(!enabled && panel.closest('[hidden]'))loginAfterInstall=null;
       if(migration===enabled)return;
       migration=enabled;taskView=false;present();

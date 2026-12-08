@@ -764,5 +764,12 @@
   "Vydanie": "Release",
   "pripravuje sa": "in preparation",
   "Repozitár na zariadení a GitHub sa pripravujú.": "The repository on the device and GitHub are in preparation.",
-  "Ako spravovať ekosystém": "How to manage the ecosystem"
+  "Ako spravovať ekosystém": "How to manage the ecosystem",
+  "Pripojiť": "Połącz",
+  "Prehľad pripojenia": "Przegląd połączenia",
+  "Pripojenie vyžaduje pripravenú externú bránu.": "Połączenie wymaga skonfigurowanej bramy zewnętrznej.",
+  "Pripojenie zatiaľ nemá zverejnenú metódu.": "Nie opublikowano jeszcze metody połączenia.",
+  "Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.": "Instalator nie potwierdził jeszcze gotowości połączenia.",
+  "Spôsob pripojenia zatiaľ nie je dostupný.": "Metoda połączenia nie jest jeszcze dostępna.",
+  "Pripojenie kľúčom API nie je dostupné.": "Połączenie za pomocą klucza API jest niedostępne."
 }
