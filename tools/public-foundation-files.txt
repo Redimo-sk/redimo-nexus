@@ -87,6 +87,7 @@ local_bridge_registrar.py
 bridge-accounts.sh
 bridge-launch-context.sql
 bridge-registrar-lifetime.sql
+bridge-owner-capture-resilience.sql
 bridge_launcher_seccomp.py
 bridge_provider_start.py
 nexus_bridge_launcher.py

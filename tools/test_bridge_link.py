@@ -11,6 +11,7 @@ import textwrap
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "foundation"))
@@ -138,16 +139,111 @@ class MemoryLinkTest(unittest.TestCase):
         self.assertIn(("reply_conflict", {"message_id": "101"}), rec.events)
         self.assertEqual(self.link(lambda t: "nová").step(), "answered")   # cursor moved to 102
 
-    def test_provider_failure_answers_with_code_and_continues(self):
+    def test_provider_failure_is_not_an_answer_even_when_another_reply_has_the_same_text(self):
         def run(text):
             if text == "otázka A":
-                raise bl.ProviderFailure("exit_1")
-            return "ok"
+                raise bl.ProviderFailure("provider_failed")
+            return "provider_failed"
         link = self.link(run)
+        self.assertEqual(link.step(), "no_reply")
         self.assertEqual(link.step(), "answered")
+        self.assertEqual(self.bridge.replies, {"102": "provider_failed"})
+        self.assertEqual(set(self.bridge.acked), {"101", "102"})
+
+    def test_no_answer_for_blank_success(self):
+        self.assertEqual(self.link(lambda _: "  ").step(), "unknown")
+        self.assertEqual(self.bridge.replies, {})
+
+    def test_loss_before_saving_answer_uses_same_message_guard_and_leaves_other_work_untouched(self):
+        calls = []
+        def run(text):
+            calls.append(text)
+            return "legitimate answer"
+        link = self.link(run)
+        original = link.store.pending
+        def drop(mid, kind, **fields):
+            if kind == "answer":
+                raise OSError("fixture: failed to persist after provider effect")
+            return original(mid, kind, **fields)
+        with patch.object(link.store, "pending", drop), self.assertRaises(OSError):
+            link.step()
+        self.assertEqual(self.link(run).step(), "unknown")
+        self.assertEqual(self.link(run).step(), "answered")
+        self.assertEqual(calls, ["otázka A", "otázka B"])
+        self.assertEqual(self.bridge.replies, {"102": "legitimate answer"})
+
+        # A new approved session may have a different cursor but cannot silently replay this unknown effect.
+        fresh = bl.MemoryBridge(OTHER_SESSION, CONN)
+        fresh.deliver(101, "same owner message")
+        fresh.deliver(103, "new owner message")
+        moved = bl.Link(fresh, bl.CursorStore(self.state, OTHER_SESSION), run)
+        self.assertEqual(moved.step(), "unknown")
+        self.assertEqual(moved.step(), "answered")
+        self.assertEqual(calls[-1], "new owner message")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(fresh.replies, {"103": "legitimate answer"})
+
+    def test_dead_process_and_new_session_do_not_repeat_the_old_effect(self):
+        ledger = os.path.join(self.tmp.name, "external-effects")
+        def lost(_):
+            with open(ledger, "a", encoding="ascii") as f:
+                f.write("external effect\\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os._exit(47)
+        pid = os.fork()
+        if pid == 0:
+            try:
+                self.link(lost).step()
+            finally:
+                os._exit(48)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 47)
+        fresh = bl.MemoryBridge(OTHER_SESSION, CONN)
+        fresh.deliver(101, "same owner message")
+        result = bl.Link(fresh, bl.CursorStore(self.state, OTHER_SESSION),
+                         lambda _: self.fail("uncertain effect repeated")).step()
+        self.assertEqual(result, "unknown")
+        self.assertEqual(fresh.replies, {})
+        with open(ledger, encoding="ascii") as f:
+            self.assertEqual(f.readlines(), ["external effect\\n"])
+
+    def test_legacy_untyped_pending_is_not_promoted_or_resent(self):
+        link = self.link(lambda _: self.fail("legacy result must not run again"))
+        with open(link.store.path, "w", encoding="utf-8") as f:
+            json.dump({"session": SESSION, "after_id":"0",
+                       "pending":{"message_id":"101", "text":"could be a reply or an error"}}, f)
+        self.assertEqual(link.step(), "unknown")
+        self.assertEqual(self.bridge.replies, {})
+
+    def test_legacy_settled_receipt_and_cursor_are_preserved(self):
+        link = self.link(lambda text: "new answer" if text == "otázka B" else self.fail("replayed"))
+        self.bridge.replies["101"] = "provider_failed"  # ambiguous historical content is left intact
+        with open(link.store.path, "w", encoding="utf-8") as f:
+            json.dump({"session": SESSION, "after_id": SESSION + ":1", "pending": None}, f)
         self.assertEqual(link.step(), "answered")
-        self.assertEqual(self.bridge.replies["101"], "exit_1")
-        self.assertEqual(self.bridge.replies["102"], "ok")
+        self.assertEqual(self.bridge.replies, {"101": "provider_failed", "102": "new answer"})
+
+    def test_initial_state_write_failure_prevents_provider_call(self):
+        link = self.link(lambda _: self.fail("provider started before durable write"))
+        with patch.object(bl, "_atomic_write", side_effect=OSError("test")), self.assertRaises(OSError):
+            link.step()
+        self.assertEqual(self.bridge.replies, {})
+
+    def test_invalid_missing_or_wrong_connection_state_refuses_another_call(self):
+        link = self.link(lambda _: "ok")
+        link.step()
+        with open(link.store.path, encoding="utf-8") as f:
+            saved = f.read()
+        for bad in ("{}", "{", saved.replace(CONN,"foreign-connection"), None):
+            with self.subTest(bad=bad is None):
+                if bad is None:
+                    os.unlink(link.store.path)
+                else:
+                    with open(link.store.path, "w", encoding="utf-8") as f:
+                        f.write(bad)
+                with self.assertRaisesRegex(bl.BridgeError, "bridge_state_unavailable"):
+                    self.link(lambda _: self.fail("must not run")).step()
 
     def test_log_never_carries_text(self):
         rec = Recorder()

@@ -255,6 +255,35 @@ class ProviderBridgeTest(unittest.TestCase):
             self.assertEqual(self.bridge(number).replies, {"1": "Answer concurrent"})
         self.assertEqual(len(self.invocations(self.application())), 2)
 
+    def test_dispatch_phase_persists_timeout_preflight_and_incomplete_output(self):
+        bridge = self.bridge()
+        bridge.deliver(1, "wait")                 # the fixture records the call before waiting
+        app = self.application(provider=replace(self.provider, turn_timeout=1))
+        self.assertEqual(ProviderLink(bridge, app).run_once(), 1)
+        self.assertEqual([a[-1] for a in self.invocations(app)], ["wait"])
+
+        bridge.deliver(2, "not dispatched")
+        preflight = self.application(provider=replace(self.provider, command=("-p", "{prompt}")))
+        self.assertEqual(ProviderLink(bridge, preflight).run_once(), 1)
+        self.assertEqual([a[-1] for a in self.invocations(app)], ["wait"])
+
+        bridge.deliver(3, "missing result")
+        malformed = self.application(provider=replace(self.provider, decode_reply=lambda _: ""))
+        self.assertEqual(ProviderLink(bridge, malformed).run_once(), 1)
+        self.assertEqual([a[-1] for a in self.invocations(app)], ["wait", "missing result"])
+        self.assertEqual(bridge.replies, {})
+
+        state = self.owner_state / "provider-bridge" / conn_id(1) / "state.json"
+        held = {"1": [SESSION, "unknown"], "2": [SESSION, "no_reply"], "3": [SESSION, "unknown"]}
+        self.assertEqual(json.loads(state.read_text())["held"], held)
+        resumed = bridge_link.MemoryBridge(conn_id(2), conn_id(1))
+        for mid in (1, 2, 3):
+            resumed.deliver(mid, "offered again")
+        self.assertEqual(ProviderLink(resumed, app).run_once(), 3)
+        self.assertEqual(resumed.replies, {})
+        self.assertEqual(json.loads(state.read_text())["held"], held)
+        self.assertEqual([a[-1] for a in self.invocations(app)], ["wait", "missing result"])
+
     def test_application_errors_do_not_stop_the_batch(self):
         b = self.bridge(1)
         for message_id, prompt in enumerate(("fail", "wait", "large", "after"), start=1):
@@ -264,12 +293,13 @@ class ProviderBridgeTest(unittest.TestCase):
         with redirect_stderr(captured), redirect_stdout(captured):
             self.assertEqual(link.run_once(), 4)
         self.assertEqual(captured.getvalue(), "")
-        self.assertEqual([b.replies[str(i)] for i in range(1, 5)],
-                         ["provider_failed", "provider_timeout", "provider_output_too_large", "Answer after"])
+        self.assertEqual(b.replies, {"4": "Answer after"})
+        self.assertEqual(set(b.acked), {"1", "2", "3", "4"})
+        self.assertEqual(ProviderLink(b, link.application).run_once(), 0)
 
     def test_existing_different_reply_is_kept(self):
         b = self.bridge(1)
-        b.deliver(5, "question")
+        b.deliver(5, "synthetic conflict test body")
         b.read("0")
         b.ack("5")
         b.reply("5", "earlier answer")
@@ -320,8 +350,10 @@ class ProviderBridgeTest(unittest.TestCase):
         self.assertNotIn(key, repr(events))
         state = (self.owner_state / "provider-bridge" / conn_id(1) / "state.json").read_text()
         self.assertNotIn(key, state)
-        self.assertEqual([b.replies[str(i)] for i in (1, 2, 3)],
-                         ["Key supplied", "provider_invalid_output", "provider_failed"])
+        self.assertEqual(b.replies, {"1": "Key supplied"})
+        self.assertEqual(set(b.acked), {"1", "2", "3"})
+        self.assertEqual([f["code"] for event, f in events if event == "provider_failed"],
+                         ["provider_invalid_output", "provider_failed"])
 
     def test_subscription_login_and_probe_use_only_the_cli(self):
         application = self.application()
@@ -362,8 +394,10 @@ class ProviderBridgeTest(unittest.TestCase):
                     self.assertFalse(any("{prompt}" in arg for arg in command))
         legacy = self.application(provider=replace(self.provider, command=("-p", "{prompt}")))
         self.bridge(1).deliver(1, "secret question")
-        ProviderLink(self.bridge(1), legacy).run_once()
-        self.assertEqual(self.bridge(1).replies["1"], "provider_prompt_in_argv")
+        events = []
+        ProviderLink(self.bridge(1), legacy, log=lambda name, **fields: events.append((name, fields))).run_once()
+        self.assertIn(("provider_failed", {"message_id": "1", "code": "provider_prompt_in_argv"}), events)
+        self.assertEqual(self.bridge(1).replies, {})
         self.assertEqual(self.invocations(legacy), [])
 
     def test_prompt_on_stdin(self):

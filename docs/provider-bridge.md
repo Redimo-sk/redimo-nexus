@@ -46,17 +46,16 @@ The core and the launcher supply:
   current call only; the key goes to the application's process environment only, never to
   arguments, logs, state or answers.
 
-One step: `bridge_read` (one message and the cursor `<session>:<ordinal>`) → `bridge_ack` → run the
-application → `bridge_reply` → store the cursor. The cursor is stored only after the reply was
-accepted. The answer is kept in `provider-bridge/<connection_id>/state.json` (0600) before it is
-sent, so a retry after an outage sends the same text and never causes `bridge_reply_conflict`. If
-the bridge already holds a different reply, the link keeps it, logs `reply_conflict` and moves on.
-A new session starts at `"0"` (the bridge does not hand old messages to a new session). An
-application failure is returned as a fixed code (`provider_failed`, `provider_timeout`,
-`provider_output_too_large`, `provider_invalid_output` …), never as its output. Steps of one
-connection run under the profile lock, so two workers never run the application twice for one
-message. On `bridge_channel` (the bridge process ended) `run()` raises and the launcher starts a
-new approved session.
+Under the profile lock, the link acknowledges receipt and persists the session and message ID in
+`provider-bridge/<connection_id>/state.json` (0600) before calling the application. Only a
+confirmed non-empty application reply goes to `bridge_reply`. If its acknowledgement is lost,
+the link retries the saved reply without another application call. A provider failure leaves
+the receipt at “received”. Missing results and ambiguous pending records from older versions
+are held locally across restarts and session changes. Other messages may proceed. The original
+message is never automatically retried while the outcome is unresolved.
+
+Keep the connection's persistent state across upgrades. Stop the link before rollback and retain
+the state if it contains held or pending operations. Older code cannot interpret the new records.
 
 Profiles live in `providers/<provider>/<ordinal>/<method>/` with mode 0700. Owner-approved
 installation uses the existing catalogue (`provider_prepare.request_install("grok")`). Subscription
