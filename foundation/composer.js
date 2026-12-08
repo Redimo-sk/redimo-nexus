@@ -1206,14 +1206,8 @@ function bindComposerVoice(form,text,mic,feedback,send){
     state('checking');feedback.textContent='';
     const lang=document.documentElement.lang || 'sk';
     try{
-      const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition;
-      const options={langs:[lang],processLocally:true};
-      let availability;
-      if(Recognition?.available && 'processLocally' in Recognition.prototype){
-        try{availability=await Recognition.available(options);}catch{}
-      }
-      if(!alive)return;
-      if(availability==='available'){nativeDictation(Recognition,lang);return;}
+      // Owner's request of 8. 12.: the recognizer on the Nexus server is the default. The browser's own recognizer,
+      // and only one that works on this device, is used only where the Nexus server cannot be reached.
       let local=null, service=null, why='';
       if(navigator.mediaDevices?.getUserMedia && window.MediaRecorder){
         try{
@@ -1230,6 +1224,14 @@ function bindComposerVoice(form,text,mic,feedback,send){
         service.max_seconds>0 && service.max_bytes>44;
       if(local || warming){await serverDictation(service,warming);return;}
       if(service?.preparation && service.language===lang.split('-')[0]){showPreparation(service,round,true);return;}
+      const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition;
+      const options={langs:[lang],processLocally:true};
+      let availability;
+      if(Recognition?.available && 'processLocally' in Recognition.prototype){
+        try{availability=await Recognition.available(options);}catch{}
+      }
+      if(!alive)return;
+      if(availability==='available'){nativeDictation(Recognition,lang);return;}
       if(availability==='downloadable' && Recognition.install){
         finish();
         const install=button(feedback,'Stiahnuť jazyk pre diktovanie',async()=>{
