@@ -161,6 +161,7 @@ first-team-worker-binding.sql
 first-terminal-address.sql
 first_device.py
 foundation-mariadb.sql
+gemini-code-assist-limits.mjs
 gemini-provider-catalog.sql
 gemini_limits.py
 gemini_native.py
