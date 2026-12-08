@@ -126,18 +126,6 @@
           "guide_en": "Use a Token Plan key (sk-sp-) issued for International and a Qwen model ID included in your plan. Verification consumes plan credits.",
           "guide_url": "https://docs.qwencloud.com/token-plan/overview",
           "console_url": "https://docs.qwencloud.com/token-plan/overview"
-        },
-        {
-          "id": "qwen_cloud_cn_token",
-          "billing": "subscription",
-          "flow": "api_key",
-          "nexus_mode": "subscription",
-          "label_sk": "QwenCloud Čína · Token Plan",
-          "label_en": "QwenCloud China · Token Plan",
-          "guide_sk": "Vyber tento spôsob, ak máš Token Plan pre región Čína. Vlož kľúč plánu (sk-sp-) a presné ID dostupného modelu Qwen. Overenie čerpá kredity plánu.",
-          "guide_en": "Use a Token Plan key (sk-sp-) issued for China and a Qwen model ID included in your plan. Verification consumes plan credits.",
-          "guide_url": "https://platform.qianwenai.com/docs/token-plan/overview",
-          "console_url": "https://platform.qianwenai.com/docs/token-plan/overview"
         }
       ],
       "install_flag": "--with-qwen",
@@ -187,7 +175,8 @@
           "guide_url": "https://docs.grok.com/build/overview",
           "label_en": "xAI API for Grok Build",
           "guide_en": "Choose your xAI key in Nexus and confirm API billing. Grok Build may use the same model to name the session and charge for that call as well.",
-          "console_url": "https://console.x.ai/"
+          "console_url": "https://console.x.ai/",
+          "model_example": "grok-4.7"
         },
         {
           "id": "grok_cloud",
@@ -325,7 +314,7 @@
     "kimi": {
       "application": "Kimi Code CLI",
       "app_status": "verified_app",
-      "note_sk": "Členstvo Kimi Code možno overiť kódom v prehliadači alebo jeho členským kľúčom. Kľúč Moonshot Open Platform používa samostatnú fakturáciu API.",
+      "note_sk": "Členstvo Kimi Code možno overiť kódom v prehliadači. Kľúč Moonshot Open Platform používa samostatnú fakturáciu API.",
       "sources": [
         "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command",
         "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
@@ -344,18 +333,6 @@
           "guide_en": "Start sign-in in Nexus, then open the sign-in link. On the provider’s page, check the account s členstvom Kimi Code and confirm the displayed code. Return to Nexus. The status updates automatically."
         },
         {
-          "id": "kimi_membership_key",
-          "billing": "subscription",
-          "flow": "api_key",
-          "nexus_mode": "subscription",
-          "label_sk": "Kľúč Kimi Code z členskej kvóty",
-          "guide_sk": "V Kimi Code Console over aktívne členstvo a použi kľúč určený pre Kimi Code podľa návodu výrobcu.",
-          "guide_url": "https://www.kimi.com/code/docs/en/kimi-code/faq.html",
-          "label_en": "Kimi Code membership key",
-          "guide_en": "Check your membership in Kimi Code Console and use the key issued for Kimi Code as documented.",
-          "console_url": "https://www.kimi.com/code/console"
-        },
-        {
           "id": "moonshot_api",
           "billing": "api",
           "flow": "api_key",
@@ -368,7 +345,7 @@
           "console_url": "https://platform.kimi.ai/console/api-keys"
         }
       ],
-      "note_en": "Connect Kimi Code membership by browser code or membership key. A Moonshot Open Platform key uses separate API billing.",
+      "note_en": "Connect Kimi Code membership by browser code. A Moonshot Open Platform key uses separate API billing. The Kimi Code membership key endpoint was not verified in the provider documentation as of 2026-12-08.",
       "console_url": "https://platform.kimi.ai/console/api-keys",
       "install_flag": "--with-kimi"
     },
