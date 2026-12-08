@@ -231,6 +231,13 @@ function openItem(id){
       const messages=db.message.filter(m=>m.thread===id);
       const latest=messages.reduce((max,row)=>Math.max(max,row.id),0);
       for(const msg of messages){
+        if(msg.origin){
+          const agent=chatEntry(history,'agent',msg.origin.display_name+' · '+msg.origin.provider,chatTime(msg.at));
+          agent.dataset.eventId='message-'+msg.id;
+          chatAddress(agent,'CEO');
+          renderAgentMessage(agent,msg.body);
+          continue;
+        }
         const owner=chatEntry(history,'owner',db.mode==='qa'?'Testovací účet':'CEO',chatTime(msg.at));
         const body=add(owner,'p',msg.body);body.className='first-owner-text';body.dataset.userContent='';
         showChatRecipients(owner,msg);displayChatFiles(owner,msg);
