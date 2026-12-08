@@ -3,26 +3,10 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 #
 # K9 (API-key accounts in the Nexus vault): service accounts, units, adapters and the MariaDB login. Idempotent.
-# setup-ubuntu.sh runs it after the owner database (unit 0066 creates the role nexus_k9):
-#   install-k9.sh <mariadb socket> [--ecosystem|--product]
-#   install-k9.sh <mariadb socket> --units     (an upgrade, before nexus_upgrade.py apply: the units only)
-#   install-k9.sh <mariadb socket> --remove    (the return to a release without K9)
-# The broker starts once its credential exists. A product installation creates it in the vault owner step
-# (k9-admin.py provision --store-credential /etc/redimo-nexus/credentials/k9-broker-token.cred); the ecosystem
-# installation (VM 119) receives it from the .230 vault into /run/redimo-nexus-k9-cred after every restart.
-# The mode is kept in /etc/redimo-nexus/k9-credential-mode, exactly "ecosystem" or "product" and a newline: a run
-# without a flag (setup-ubuntu.sh on every installation step) keeps the mode the installation has; product only for a
-# new installation (no mode file and no credential drop-in). Any other content of the mode file stops every run
-# except --remove before any change. The mode file is written only after systemd-analyze verify accepted the units,
-# so a refused run leaves it byte for byte as it was (or absent). The calls by the state found:
-#   call          mode file valid          no mode file, no drop-in   drop-in without a mode file
-#   (no flag)     keeps the recorded mode  product                    stops, nothing changed
-#   --ecosystem   ecosystem                ecosystem                  ecosystem only if the drop-in is byte for byte
-#   --product     product                  product                    the release drop-in of that mode, else stops
-#   --units       units only, mode kept    units only, no mode file   stops, nothing changed
-#   --remove      removes the units; the mode file and its content are not read
-# A stop names the explicit --ecosystem or --product run. After the reload the broker's credential is read back
-# from systemd itself (D-Bus), not from a file: the run fails unless systemd holds the credential of the mode.
+# New installations and ordinary updates use only the local encrypted systemd credential.
+# A historical marker or other credential configuration is preserved and requires a separate maintenance
+# action (k9-product.py migrate --expect-cluster-id ID). --units prepares units only. --remove is explicit.
+# Check the effective systemd credential before enabling units. Record product only after success.
 #
 # Units: this script is the one step that installs the K9 units and the one that removes them (--remove). Release
 # file names carry no "@", so the worker template is released as redimo-nexus-k9-worker.service and .socket and
@@ -35,11 +19,11 @@
 # whose plan compares the installed units with the release: the role nexus_k9 exists only after apply has run
 # unit 0066, so this step creates the accounts, installs and verifies the units, reloads systemd and enables
 # nothing; it leaves the mode file, the credential drop-in, the adapters and MariaDB alone. Then, after apply, a run
-# without --units completes the installation (--ecosystem for the first K9 release on VM 119, later without a flag).
+# without --units completes the installation using the local product credential.
 set -euo pipefail
 umask 022
 cd -- "$(dirname -- "$0")"
-usage='usage: install-k9.sh <mariadb socket> [--ecosystem|--product|--units|--remove]'
+usage='usage: install-k9.sh <mariadb socket> [--product|--units|--remove]'
 socket=${1:?$usage}
 [[ $EUID = 0 ]] || { echo 'K9: root required.' >&2; exit 2; }
 config=/etc/redimo-nexus
@@ -48,8 +32,11 @@ marker=$config/k9-credential-mode
 units=/etc/systemd/system
 dropin=$units/redimo-nexus-k9.service.d
 [[ ! -L $config && ! -L $adapters && ! -L $marker ]] || { echo 'K9: configuration path is a link.' >&2; exit 1; }
+[[ $# -le 2 ]] || { echo "$usage" >&2; exit 2; }
+exec 8<"$units"
+flock -xn 8 || { echo "K9: another configuration change is running." >&2; exit 1; }
 case ${2:-} in
-    --ecosystem) mode=ecosystem ;;
+    --ecosystem) echo 'K9: external broker credentials are not supported; no change.' >&2; exit 1 ;;
     --product) mode=product ;;
     --units) mode=units ;;
     --remove) mode=remove ;;
@@ -61,7 +48,8 @@ esac
 recorded=
 if [[ $mode != remove && -e $marker ]]; then
     if printf 'ecosystem\n' | cmp -s - "$marker"; then
-        recorded=ecosystem
+        echo 'K9: existing external mode preserved. Migrate with k9-product.py in a controlled maintenance window.' >&2
+        exit 1
     elif printf 'product\n' | cmp -s - "$marker"; then
         recorded=product
     else
@@ -69,24 +57,27 @@ if [[ $mode != remove && -e $marker ]]; then
         exit 1
     fi
 fi
-# A drop-in without a mode file (Codex R7 07c0c52, F3), the same for every call except --remove: only an explicit
-# --ecosystem or --product whose release drop-in is byte for byte the installed one records the missing mode; a run
-# without a flag, --units or the other mode stops before any change.
+[[ ! -L $dropin && ! -L $dropin/credential.conf ]] || { echo 'K9: the credential drop-in is a link.' >&2; exit 1; }
+# A drop-in without a marker can only be adopted with explicit --product and an exact match.
 if [[ $mode != remove && -z $recorded && ( -e $dropin/credential.conf || -L $dropin/credential.conf ) ]]; then
     case $mode in
-        ecosystem|product)
+        product)
             if [[ -L $dropin || -L $dropin/credential.conf || ! -f redimo-nexus-k9-credential-$mode.conf ]] \
                || ! cmp -s -- "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf"; then
                 echo "K9: the credential drop-in exists without $marker and is not the $mode drop-in of this release; nothing was changed." >&2
                 exit 1
             fi ;;
         *)
-            echo "K9: the credential drop-in exists without $marker; nothing was changed (run install-k9.sh <socket> --ecosystem or --product, the mode whose drop-in is installed)." >&2
+            echo "K9: drop-in without a marker. Verify its origin; only an exact product drop-in can be adopted with --product." >&2
             exit 1 ;;
     esac
 fi
 if [[ -z $mode ]]; then
     mode=${recorded:-product}
+fi
+if [[ $mode != remove && -e $dropin/credential.conf ]] && ! cmp -s -- redimo-nexus-k9-credential-product.conf "$dropin/credential.conf"; then
+    echo 'K9: unexpected credential drop-in preserved. Inspect the migration state before proceeding.' >&2
+    exit 1
 fi
 
 # Release file -> installed unit, fixed.
@@ -133,7 +124,7 @@ for file in redimo-nexus-k9-worker.service redimo-nexus-k9-worker.socket; do
     [[ ! -e $units/$file && ! -L $units/$file ]] \
         || { echo "K9: $units/$file must not exist (the worker template is installed with @)." >&2; exit 1; }
 done
-[[ ! -L $dropin && ! -L $dropin/credential.conf ]] || { echo 'K9: the credential drop-in is a link.' >&2; exit 1; }
+
 providers=$(/usr/bin/python3 -IB -c 'import sys
 sys.path.insert(0, ".")
 import k9_protocol as wire
@@ -205,19 +196,13 @@ if ! systemd-analyze verify --man=no -- "${verify[@]}"; then
     echo 'K9: systemd-analyze verify refused the units; the previous units are back, nothing was reloaded.' >&2
     exit 1
 fi
-# The mode file only after the verification (Codex R7 07c0c52, F4): a refused run leaves it as it was, or absent.
-if [[ $mode != units ]]; then
-    install -d -o root -g root -m 0755 "$config" "$adapters"
-    rm -f -- "$marker.new"
-    echo "$mode" > "$marker.new"
-    chmod 0644 "$marker.new"
-    mv -f -T -- "$marker.new" "$marker"
-fi
 if [[ $mode = units ]]; then
     systemctl daemon-reload
     echo 'K9: units installed and verified, nothing enabled; after nexus_upgrade.py apply run install-k9.sh once more.'
     exit 0
 fi
+
+install -d -o root -g root -m 0755 "$config" "$adapters"
 
 # Adapters (K9 runtime contract W2-W5) run only from this root-owned directory.
 for adapter in k9-adapter-*; do
@@ -236,8 +221,6 @@ systemctl daemon-reload
 # the broker must name the credential of this mode and no other. systemctl show prints these properties as
 # [unprintable], so they are read over D-Bus.
 case $mode in
-    ecosystem) credential=/run/redimo-nexus-k9-cred/k9-broker-token
-               want=$'a(ss) 1 "k9-broker-token" "'$credential$'"\na(ss) 0' ;;
     product) credential=/etc/redimo-nexus/credentials/k9-broker-token.cred
              want=$'a(ss) 0\na(ss) 1 "k9-broker-token" "'$credential'"' ;;
 esac
@@ -259,5 +242,11 @@ elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet redimo-nexus-k9.
     # A broker still running with the credential of the previous mode stops; it starts once its credential exists.
     systemctl stop redimo-nexus-k9.service
     echo "K9: the broker was stopped: the credential drop-in changed to $mode and its credential is not there yet."
+fi
+if [[ $mode != units ]]; then
+    rm -f -- "$marker.new"
+    echo "$mode" > "$marker.new"
+    chmod 0644 "$marker.new"
+    mv -f -T -- "$marker.new" "$marker"
 fi
 echo "K9: installed (providers: ${providers:-none}; broker credential: $mode)."
