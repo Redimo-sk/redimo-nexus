@@ -687,9 +687,18 @@ async function runNoK9(browser,failures){
       if(!seen.length)failures.push('mutant not caught: wait ends on a refused status');
       return 'vault mutant caught '+(seen.length?1:0)+'/1';},
     ()=>runMutants(browser,failures)];
+  // Targeted runs: WIZARD_RUNS=rotate,rotate-mutants runs only the named parts (the changed part and its direct
+  // dependencies); without it the whole check runs.
+  const names=['main-1440','main-375','main-rtl','errors','no-k9','no-method','key-entry','consent-view-320','consent-view-640',
+    'vault','consent-source','consent-mutants','rotate','rotate-mutants','vault-mutant','key-entry-mutants'];
+  const only=(process.env.WIZARD_RUNS || '').split(',').map(x=>x.trim()).filter(Boolean);
   try{
-    for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
+    if(names.length!==steps.length)throw Error('run names do not match the runs');
+    const unknown=only.filter(x=>!names.includes(x));
+    if(unknown.length)throw Error('unknown WIZARD_RUNS: '+unknown.join(', ')+' (known: '+names.join(', ')+')');
+    for(const [i,step] of steps.entries()){if(only.length && !only.includes(names[i]))continue;try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
+  else if(only.length)console.log('PASS wizard, targeted runs only: '+only.join(', '));
   else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť, api_consent only from Pripojiť, sentence in view with the button at 320 px and 200 % zoom), sealed or unreachable vault said in words at store, verify, status and in the list, key kept nowhere and never resent, consent sentence only from the K9 catalogue with its version and hash in the store, Pripojiť inactive without a matching text, consent_stale redraws, "Zadať kľúč znova" by rotate with the row generation, a request_id per submit, verify with the rotate generation, refusals in words and never resent, uncertain resolved by result, inactive while verifying or the vault is down, mutants caught 5/5 + 1 + 4 + 4');
 })().catch(err=>{console.error(err);process.exitCode=1;});
