@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "library": "redimo-studio",
-  "version": "1.0.0-rc.21",
-  "revision": "6744b99f7ba96fedd8608045f2910edfa58975cc",
+  "version": "1.0.0-rc.22",
+  "revision": "5e3fa259c23580353c1048754ed39bab4bb20676",
   "files": {
-    "agenda-controls.css": "5c2073cdd08ebdd44effe0e6574dd553b171d18f4a60ec6df135522978ef6868",
+    "agenda-controls.css": "67d00027963ac2879f3b2a63472ca26d619cc4c60b499ef5bc42a4e892e85d43",
     "compass.svg": "99ad221396efd6f4019dcbcbef818e5294b72424a38737702192915d72e14aa4",
     "dialog-form.css": "926b8e94bbaef64cccaf6d5e49633076aab04e94640195c8a3ed0b1535d13774",
     "header-offers.js": "e0e7616e286a7cbdfa17d2011fce197e0b5faad91eacc7428dda02f59db2f02f",
