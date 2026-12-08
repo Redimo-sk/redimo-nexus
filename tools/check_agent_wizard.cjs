@@ -254,6 +254,60 @@ async function runErrors(browser,failures){
   }finally{await ctx.close();}
   return label;
 }
+// A sealed (423 vault_locked) or unreachable (424 vault_unavailable) vault: every step says so in words, the key
+// is in no field, storage or later request, and nothing is sent again with the key by itself.
+async function runVault(browser,failures){
+  const label='vault';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  let plan=[];
+  const k9=(body,st)=>{
+    const next=plan.find(step=>step.action===body.action && !step.used);
+    if(next){next.used=true;return {status:next.status,json:next.json};}
+    if(body.action==='list')return {json:{accounts:st.accounts}};
+    return happy(body,st);
+  };
+  const {ctx,page,errors,posts,k9state}=await open(browser,1440,{k9});
+  k9state.accounts.push({account_id:'a-syntheticky',provider:'gemini',label:'Gemini starý',state:'vault_unavailable',generation:1});
+  const say=()=>page.evaluate(()=>[...document.querySelectorAll('.nx-wizard-k9 [role=alert], .nx-wizard-way .nx-wizard-status, .nx-wizard-accounts')]
+    .map(n=>n.textContent).join(' | '));
+  const send=async()=>{
+    await page.locator('.nx-wizard-k9 input[name=credential]').fill(KEY);
+    await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+  };
+  try{
+    await page.evaluate(()=>window.nxAgentWizard.open({origin:document.getElementById('test-opener'),way:'key'}));
+    await page.waitForFunction(()=>document.querySelector('dialog.nx-wizard[open] .nx-wizard-body h3'),null,{timeout:5000});
+    await page.locator('.nx-wizard-providers button[data-provider="gemini"]').click();
+    await keyFormFacts(page);
+    check(/Trezor nie je dostupný/.test(await say()),'an account in state vault_unavailable is not named '+JSON.stringify(await say()));
+    // store refused: sealed, then unreachable.
+    for(const [code,status,words] of [['vault_locked',423,/Trezor je zamknutý/],['vault_unavailable',424,/Trezor nie je dostupný/]]){
+      plan=[{action:'store',status,json:{error:code}}];
+      await send();
+      await page.waitForFunction(w=>new RegExp(w).test(document.querySelector('.nx-wizard-k9 [role=alert]')?.textContent || ''),words.source,{timeout:5000})
+        .catch(()=>check(false,`store ${status}: no message in words`));
+      check((await page.locator('.nx-wizard-k9 input[name=credential]').inputValue())==='',`store ${status}: key field not empty`);
+    }
+    // verify refused, then the status during the wait refused.
+    for(const [action,status,code] of [['verify',424,'vault_unavailable'],['status',423,'vault_locked']]){
+      plan=action==='verify' ? [{action:'verify',status,json:{error:code}}] :
+        [{action:'verify',status:200,json:null},{action:'status',status,json:{error:code}}];
+      if(action==='status'){plan[0].used=true;}
+      const before=posts.length;
+      await send();
+      const words=code==='vault_locked' ? 'Trezor je zamknutý' : 'Trezor nie je dostupný';
+      const shown=await page.waitForFunction(w=>[...document.querySelectorAll('.nx-wizard-way .nx-wizard-status[role=alert]')]
+        .some(node=>node.textContent.includes(w)),words,{timeout:9000}).then(()=>true).catch(()=>false);
+      check(shown,`${action} ${status}: no message in words ${JSON.stringify(await say())}`);
+      const asked=posts.slice(before).map(p=>JSON.parse(p.body).action);
+      check(action!=='status' || asked.filter(a=>a==='status').length===1,`${action} ${status}: the wait went on after the refusal ${asked}`);
+    }
+    const withKey=posts.filter(p=>p.body.includes(KEY)).map(p=>JSON.parse(p.body).action);
+    check(withKey.length===4 && withKey.every(a=>a==='store'),'the key went into other or repeated requests: '+withKey);
+    check(!(await secretSeen(page,KEY)),'the key is kept in the DOM, a field, the address or storage');
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }finally{await ctx.close();}
+  return label;
+}
 // Entry "Pripojiť kľúčom API": provider (click 1), cursor already in the key field, paste, "Pripojiť" (click 2).
 async function runKeyEntry(browser,failures,mutate=null){
   const label=mutate ? 'key entry mutant' : 'key entry';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
@@ -317,6 +371,13 @@ const mutants=[
   ['only vault method taken by itself',"if(methods.length===1){","if(false){"],
   ['label proposed',"labelField.value=labelField.dataset.default=","labelField.dataset.default="],
 ];
+// The wait for the verification must end on a refusal of the status (sealed or unreachable vault).
+const vaultMutant=["    if(next.status || next.error!=null){","    if(false){"];
+async function runVaultMutant(browser,seen){
+  const keep=open;
+  open=(b,w,o={})=>keep(b,w,{...o,mutate:text=>text.replace(vaultMutant[0],vaultMutant[1])});
+  try{await runVault(browser,seen);}finally{open=keep;}
+}
 async function runMutants(browser,failures){
   const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');let caught=0;
   for(const [name,from,to] of mutants){
@@ -368,10 +429,17 @@ async function runNoK9(browser,failures){
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
     ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),
     ()=>runKeyEntry(browser,failures),()=>runConsentView(browser,failures,320,568,1),()=>runConsentView(browser,failures,640,400,2),
+    ()=>runVault(browser,failures),
+    async()=>{const src=await fs.readFile(path.join(assets,'agent-wizard.js'),'utf8');
+      if(!src.includes(vaultMutant[0]))throw Error('vault mutant anchor missing');
+      const seen=[];
+      try{await runVaultMutant(browser,seen);}catch(err){seen.push(String(err.message || err));}
+      if(!seen.length)failures.push('mutant not caught: wait ends on a refused status');
+      return 'vault mutant caught '+(seen.length?1:0)+'/1';},
     ()=>runMutants(browser,failures)];
   try{
     for(const [i,step] of steps.entries()){try{console.log('run '+await step());}catch(err){failures.push(`run ${i+1}: ${String(err.message||err).split('\n')[0]}`);}}
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} wizard checks`);process.exitCode=1;}
-  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť, api_consent only from Pripojiť, sentence in view with the button at 320 px and 200 % zoom), mutants caught 5/5');
+  else console.log('PASS wizard "Pridať agenta alebo účet": modal dialog, catalogue providers, provider panel mounted and given back, API key stored and verified through K9, key never kept or resent, errors in words, only vault methods take a key, three facts only from K9 times, without K9 or a vault method the key field is inactive with one sentence, close with question and focus return, 375/1440/RTL without overflow; API key in 2 clicks + paste (cursor in the key, proposed label, the only vault method, consent by Pripojiť, api_consent only from Pripojiť, sentence in view with the button at 320 px and 200 % zoom), sealed or unreachable vault said in words at store, verify, status and in the list, key kept nowhere and never resent, mutants caught 5/5 + 1');
 })().catch(err=>{console.error(err);process.exitCode=1;});
