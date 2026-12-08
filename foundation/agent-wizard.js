@@ -281,6 +281,12 @@ async function verify(id,generation,host,mine){
     if(!live(mine))return;
     const next=await k9({action:'status',account_id:id});
     if(!live(mine))return;
+    // A sealed or unreachable vault (423, 424) or any other refusal ends the wait with words, not a silent loop.
+    if(next.status || next.error!=null){
+      keyFormRedraw(host);
+      status(host,next.error || 'Stav overenia sa nepodarilo zistiť. Skús to o chvíľu.',true);
+      return;
+    }
     if(next.body)answer=next.body;
     wait=Math.min(wait*1.5,8000);
   }
