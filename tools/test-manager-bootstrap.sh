@@ -151,7 +151,7 @@ if [[ $2 = k4-profile-upgrade ]]; then
 fi
 if [[ $2 = k7-two-bots ]]; then
     cp "$D/pkg/schema-migrations.json" "$D/full.json"
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0076";open(p,"w").write(json.dumps(m))' "$D/pkg/schema-migrations.json"
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0076");m["units"]=m["units"][:i];open(p,"w").write(json.dumps(m))' "$D/pkg/schema-migrations.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
     sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
     chmod 0777 "$D/db.sock"
