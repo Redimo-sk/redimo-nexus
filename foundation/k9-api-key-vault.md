@@ -201,12 +201,17 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   - Loaded but refused by the broker (a document without a token or `cluster_id`): the main process exits 78 and is
     not restarted.
 
-  The way back from each: the installation owner provisions a new credential (`k9-admin.py provision
-  --expect-cluster-id ID`) or, for a damaged file, removes it (the broker then waits as without a credential), and
-  runs `install-k9.sh` again. The installer resets the start limits of the broker and of every socket, starts the
-  sockets, restarts the broker when its credential is there, and succeeds only when the broker keeps running
+  The way back from each: before the first provision the installation owner runs `k9-admin.py provision --first`.
+  Otherwise the owner first checks the storage and that systemd hands the credential to the service: a fault of the
+  storage or of the environment is fixed without a new token, which would revoke the stored one. Only a credential
+  confirmed lost, or a document or token confirmed invalid in this installation's vault, is replaced with
+  `k9-admin.py provision --expect-cluster-id ID`; a damaged file may also be removed (the broker then waits as
+  without a credential). Then the owner runs `install-k9.sh` again. The installer resets the start limits of the
+  broker and of every socket, starts the sockets, restarts the broker when its credential is there, and succeeds only
+  when systemd carried out the restart, a broker that ran before has a new main process, the broker keeps running
   (active, the same main process and no restart for six seconds) and every socket is active; otherwise it names the
-  state of the broker and stops. Without a credential it says that the broker waits.
+  state of the broker and stops. Without a credential it says that the broker waits, or that a broker started
+  earlier still runs with the credential it loaded then and will not start again until the credential is back.
   The installer records the mode as soon as systemd holds the credential; a socket or a broker that is not active
   stops the run with the mode recorded, and a plain rerun after the fix completes it. Under the product marker an
   ordinary update replaces a product drop-in of an earlier release that differs only in comments; any other drop-in
@@ -221,9 +226,12 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   adapters, the mode file and the MariaDB login stay). Release file names allow no `@`, so the worker template is
   released as `redimo-nexus-k9-worker.service` and `.socket` and installed under the fixed names
   `redimo-nexus-k9-worker@.service` and `.socket` (`INSTALLED_AS` in `nexus_upgrade.py`, hook d, so `plan
-  --system-installed` checks the installed copies). Every unit must match its line in the release's `SHA256SUMS`,
-  no target may be a link, a release name of the template must not be installed; `systemd-analyze verify` checks
-  the installed units before `daemon-reload`, and a refusal puts the previous units back without a reload.
+  --system-installed` checks the installed copies). Every unit and the credential drop-in must match its line in the
+  release's `SHA256SUMS`, no target may be a link, a release name of the template must not be installed; each file is
+  copied under a temporary name beside its live name and checked again, and only then are the checked copies renamed
+  into place. `systemd-analyze verify` checks the installed units before `daemon-reload`, and a refusal or a failed
+  rename puts the previous units back without a reload; if one cannot be put back, the previous copies are kept and
+  the installer names their directory.
   `nexus_upgrade.py` never writes or removes system files, it only compares them. An upgrade that adds or changes
   K9 units (from a release without K9 it is class 3) runs three steps from the new release:
   `install-k9.sh <mariadb socket> --units` (accounts, the units verified and reloaded, nothing enabled; no mode

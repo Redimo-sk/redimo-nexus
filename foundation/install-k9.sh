@@ -11,10 +11,12 @@
 # Units: this script is the one step that installs the K9 units and the one that removes them (--remove). Release
 # file names carry no "@", so the worker template is released as redimo-nexus-k9-worker.service and .socket and
 # installed under the fixed names redimo-nexus-k9-worker@.service and .socket (the same mapping as INSTALLED_AS in
-# nexus_upgrade.py); every other unit keeps its name. Nothing is derived from the input: each unit must match its
-# line in the release's SHA256SUMS, each target must be a regular file or absent, a release name of the template
-# must not be installed under its own name, and systemd-analyze verify checks the installed units before
-# daemon-reload (on a failure the previous units are put back and nothing is reloaded).
+# nexus_upgrade.py); every other unit keeps its name. Nothing is derived from the input: each unit and the credential
+# drop-in must match its line in the release's SHA256SUMS, each target must be a regular file or absent, a release
+# name of the template must not be installed under its own name, each file is copied under a temporary name and the
+# copy is checked again before the checked copies are renamed onto the live names, and systemd-analyze verify checks
+# the installed units before daemon-reload (on a failure the previous units are put back and nothing is reloaded;
+# when one cannot be put back, the previous copies are kept and the run names their directory).
 # An upgrade to a release with K9 runs it twice. First --units, before nexus_upgrade.py apply --system-installed,
 # whose plan compares the installed units with the release: the role nexus_k9 exists only after apply has run
 # unit 0066, so this step creates the accounts, installs and verifies the units, reloads systemd and enables
@@ -136,6 +138,14 @@ for file in redimo-nexus-k9-worker.service redimo-nexus-k9-worker.socket; do
     [[ ! -e $units/$file && ! -L $units/$file ]] \
         || { echo "K9: $units/$file must not exist (the worker template is installed with @)." >&2; exit 1; }
 done
+# The credential drop-in of the mode is checked the same way (not with --units, which installs none).
+if [[ $mode != units ]]; then
+    dropin_file=redimo-nexus-k9-credential-$mode.conf
+    dropin_sum=$(awk -v name="$dropin_file" '$2 == name {print $1}' SHA256SUMS)
+    [[ $dropin_sum =~ ^[0-9a-f]{64}$ && -f $dropin_file && ! -L $dropin_file \
+       && $(sha256sum < "$dropin_file" | cut -d' ' -f1) = "$dropin_sum" ]] \
+        || { echo "K9: $dropin_file has no single matching line in SHA256SUMS; nothing was changed." >&2; exit 1; }
+fi
 # Adapters are released as k9-adapter-<method>.py, which the standalone gate of the release reads as Python, and
 # installed as /etc/redimo-nexus/k9-adapters/<method>. Any other k9-adapter-* member, and an adapter without its one
 # matching line in SHA256SUMS, stops the run here (a refused name is printed escaped). Only the adapters checked here
@@ -186,10 +196,18 @@ for name in "${names[@]}"; do
 done
 
 # Install the units and (not with --units) the drop-in; keep the previous copies until systemd-analyze verify
-# accepted the new ones.
+# accepted the new ones. Temporary copies that are not in place when the run ends are removed, and so are the previous
+# copies, unless putting them back failed (R7 of 845edb7, finding N3).
 previous=$(mktemp -d /run/redimo-nexus-k9-install.XXXXXX)
 staged=
-trap 'rm -rf -- "$previous"; [[ -z $staged ]] || rm -f -- "$staged"' EXIT
+unit_copies=()
+keep_previous=no
+cleanup() {
+    local copy
+    for copy in "${unit_copies[@]}" "$staged"; do [[ -z $copy ]] || rm -f -- "$copy"; done
+    [[ $keep_previous = yes ]] || rm -rf -- "$previous"
+}
+trap cleanup EXIT
 dropin_changed=no
 [[ $mode = units ]] || cmp -s -- "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf" || dropin_changed=yes
 targets=()
@@ -198,30 +216,53 @@ for file in "${release_units[@]}"; do targets+=("$units/$(installed_as "$file")"
 for target in "${targets[@]}"; do
     [[ ! -f $target ]] || cp -p -- "$target" "$previous/$(basename -- "$target")"
 done
-# The previous copies back (or none where there was none), without a reload.
+# The previous copies back (or none where there was none), without a reload. When one cannot be put back, the
+# previous copies stay in $previous and the run names the directory (R7 of 845edb7, finding N3).
 restore() {
-    local target
+    local target failed=no
     for target in "${targets[@]}"; do
         if [[ -f $previous/$(basename -- "$target") ]]; then
-            install -o root -g root -m 0644 "$previous/$(basename -- "$target")" "$target"
+            install -o root -g root -m 0644 "$previous/$(basename -- "$target")" "$target" || failed=yes
         else
-            rm -f -- "$target"
+            rm -f -- "$target" || failed=yes
         fi
     done
-}
-for file in "${release_units[@]}"; do
-    target=$units/$(installed_as "$file")
-    install -o root -g root -m 0644 "$file" "$target"
-    if [[ $(sha256sum < "$target" | cut -d' ' -f1) != "${release_sum[$file]}" ]]; then
-        restore
-        echo "K9: $target differs from SHA256SUMS after the copy; the previous units are back, nothing was reloaded." >&2
-        exit 1
+    if [[ $failed = yes ]]; then
+        keep_previous=yes
+        echo "K9: not every previous unit could be put back; the previous copies are kept in $previous." >&2
     fi
+}
+restored() { if [[ $keep_previous = yes ]]; then echo 'not every previous unit is back'; else echo 'the previous units are back'; fi; }
+# Each unit and (not with --units) the drop-in is copied under a temporary name beside its live name, and the copy is
+# checked against its line in SHA256SUMS. Only when every copy matches are the copies renamed onto the live names, so
+# a release file that changes after its check never reaches a live name (R7 of 845edb7, finding N3). A rename that
+# fails puts the previous units back.
+live_names=()
+for file in "${release_units[@]}"; do
+    copy=$(mktemp "$units/.k9-unit.XXXXXX")
+    unit_copies+=("$copy")
+    live_names+=("$units/$(installed_as "$file")")
+    install -o root -g root -m 0644 "$file" "$copy"
+    [[ $(sha256sum < "$copy" | cut -d' ' -f1) = "${release_sum[$file]}" ]] \
+        || { echo "K9: $file changed after its check; no unit was replaced, nothing was reloaded." >&2; exit 1; }
 done
 if [[ $mode != units ]]; then
     install -d -o root -g root -m 0755 "$dropin"
-    install -o root -g root -m 0644 "redimo-nexus-k9-credential-$mode.conf" "$dropin/credential.conf"
+    copy=$(mktemp "$dropin/.k9-dropin.XXXXXX")
+    unit_copies+=("$copy")
+    live_names+=("$dropin/credential.conf")
+    install -o root -g root -m 0644 "$dropin_file" "$copy"
+    [[ $(sha256sum < "$copy" | cut -d' ' -f1) = "$dropin_sum" ]] \
+        || { echo "K9: $dropin_file changed after its check; no unit was replaced, nothing was reloaded." >&2; exit 1; }
 fi
+for index in "${!unit_copies[@]}"; do
+    if ! mv -f -T -- "${unit_copies[$index]}" "${live_names[$index]}"; then
+        restore
+        echo "K9: ${live_names[$index]} could not be put into place; $(restored), nothing was reloaded." >&2
+        exit 1
+    fi
+    unit_copies[$index]=
+done
 verify=()
 for file in "${release_units[@]}"; do
     case $file in redimo-nexus-k9-worker.*) ;; *) verify+=("$units/$file") ;; esac
@@ -231,7 +272,7 @@ for provider in ${providers:-k9}; do
 done
 if ! systemd-analyze verify --man=no -- "${verify[@]}"; then
     restore
-    echo 'K9: systemd-analyze verify refused the units; the previous units are back, nothing was reloaded.' >&2
+    echo "K9: systemd-analyze verify refused the units; $(restored), nothing was reloaded." >&2
     exit 1
 fi
 if [[ $mode = units ]]; then
@@ -291,8 +332,11 @@ mv -f -T -- "$marker.new" "$marker"
 #    missing SocketUser account).
 # 3. With its credential (a non-empty regular file, as ConditionFileNotEmpty= of the unit reads it) the broker is
 #    restarted and must keep running: active and running with the same main PID and restart count for six seconds,
-#    longer than RestartSec=. systemctl returns 0 also for a start that the condition skipped, so the state is read,
-#    not the exit status. Then every socket is checked again.
+#    longer than RestartSec=. systemctl returns 0 also for a start that the condition skipped, so the state is read
+#    as well as the exit status: a restart that systemd refuses or fails, and a broker that still has the main
+#    process it had before the restart, stop the run (R7 of 845edb7, finding N2). Then every socket is checked again.
+# 4. Without its credential the run says whether the broker waits or whether a broker started earlier still runs
+#    with the credential it loaded then and will not start again until the credential is back (finding N5).
 sockets=(redimo-nexus-k9-lease-files.socket redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket)
 for provider in $providers; do sockets+=("redimo-nexus-k9-worker@$provider.socket"); done
 broker=redimo-nexus-k9.service
@@ -304,6 +348,10 @@ sockets_active() {
     done
 }
 broker_state() { systemctl show -p ActiveState -p SubState -p MainPID -p NRestarts "$broker" | LC_ALL=C sort; }
+main_pid() { broker_state | sed -n 's/^MainPID=//p'; }
+broker_diagnosis() {
+    systemctl show -p ActiveState -p SubState -p Result -p ConditionResult -p ExecMainStatus "$broker" | LC_ALL=C sort | tr '\n' ' '
+}
 broker_running() {
     local first
     first=$(broker_state)
@@ -320,9 +368,17 @@ systemctl start "${sockets[@]}" || true
 sockets_active || exit 1
 systemctl enable "$broker"
 if [[ -f $credential && -s $credential ]]; then
-    systemctl restart "$broker" || true
+    before=$(main_pid)
+    if ! systemctl restart "$broker"; then
+        echo "K9: systemd did not restart the broker ($(broker_diagnosis)); see journalctl -u $broker. The $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2
+        exit 1
+    fi
     if ! broker_running; then
-        echo "K9: the broker does not keep running ($(systemctl show -p ActiveState -p SubState -p Result -p ConditionResult -p ExecMainStatus "$broker" | LC_ALL=C sort | tr '\n' ' ')); see journalctl -u $broker. The $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2
+        echo "K9: the broker does not keep running ($(broker_diagnosis)); see journalctl -u $broker. The $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2
+        exit 1
+    fi
+    if [[ -n $before && $before != 0 && $(main_pid) = "$before" ]]; then
+        echo "K9: the broker still runs the main process $before it had before the restart, so it did not load its credential again; see journalctl -u $broker. The $mode mode is recorded, run install-k9.sh again once the cause is fixed." >&2
         exit 1
     fi
     sockets_active || exit 1
@@ -331,7 +387,9 @@ elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet "$broker"; then
     # A broker still running with the credential of the previous mode stops; it starts once its credential exists.
     systemctl stop "$broker"
     echo "K9: the broker was stopped: the credential drop-in changed to $mode and its credential is not there yet."
+elif systemctl is-active --quiet "$broker"; then
+    echo 'K9: the broker credential is missing or empty, but the broker that started earlier still runs with the credential it loaded then; it will not start again until the credential is back. Check the credential storage first; provision with --expect-cluster-id only when the credential is confirmed lost. Then run install-k9.sh again.'
 else
-    echo 'K9: the broker credential is missing or empty, so the broker waits; after k9-admin.py provision run install-k9.sh again.'
+    echo 'K9: the broker credential is missing or empty, so the broker waits. On a first installation run k9-admin.py provision --first; where a credential existed, check its storage first and provision with --expect-cluster-id only when it is confirmed lost. Then run install-k9.sh again.'
 fi
 echo "K9: installed (providers: ${providers:-none}; broker credential: $mode)."

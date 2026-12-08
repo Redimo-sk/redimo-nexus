@@ -211,10 +211,14 @@ def main(argv):
                   flush=True)
         except Exception:
             pass
+        # R7 of 845edb7, finding N1: a credential the service cannot open is first a matter of the storage and of how
+        # systemd hands it to the service; only a confirmed loss or a token the vault no longer accepts needs a new one.
         sys.exit('K9 provision stored the new encrypted credential, but the sync of its directory failed (%s), so it '
                  'may not survive a crash of the host. Do not provision again, which would revoke the stored token: '
-                 'check the disk, run sync, then run install-k9.sh. Only if the credential is missing or cannot be '
-                 'loaded after a restart, run k9-admin.py provision --expect-cluster-id %s.' % (exc.args[1], exc.args[0]))
+                 'check the disk, run sync, then run install-k9.sh. If the broker then cannot load the credential, '
+                 'first check that the file is in place and that systemd hands it to the service (journalctl -u '
+                 'redimo-nexus-k9.service); run k9-admin.py provision --expect-cluster-id %s only when the credential '
+                 'is confirmed lost or this vault confirms that its token is no longer valid.' % (exc.args[1], exc.args[0]))
     except k9_vault.ProvisionStopped as exc:
         sys.exit('K9 provision stopped: %s; no credential was issued.' % exc)
     except Exception:
