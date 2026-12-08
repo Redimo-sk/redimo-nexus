@@ -42,6 +42,8 @@ export function openBotConnect({opener, request}) {
   header.className = 'nx-wizard-head';
   add(header, 'h2', 'Pripojiť bota').id = 'nx-bot-connect-title';
   const closeButton = button(header, 'Zavrieť', close);
+  closeButton.className = 'nx-wizard-close';
+  closeButton.dataset.act = 'close-head';
   const body = add(dialog, 'div');
   body.className = 'nx-wizard-body';
 
@@ -113,7 +115,7 @@ export function openBotConnect({opener, request}) {
   let nextRow = 0, bots = [], catalog = '', gatewayPublic = false;
   let busy = false, reading = false, denied = false, revision = 0;
   let issued = null, issueVersion = 0, expiryTimer, deadline = 0;
-  let pollError = '';
+  let statusSource = 'poll';
   const live = () => dialog.open && !controller.signal.aborted && !denied;
 
   dialog.addEventListener('cancel', event => {
@@ -139,7 +141,7 @@ export function openBotConnect({opener, request}) {
   }
 
   function clearTexts() {
-    clearInterval(expiryTimer);
+    clearTimeout(expiryTimer);
     issued = null;
     deadline = 0;
     issueVersion++;
@@ -152,8 +154,13 @@ export function openBotConnect({opener, request}) {
   function expireTexts() {
     const focusWasInside = issueSection.contains(document.activeElement);
     clearTexts();
-    status.textContent = 'Platnosť textov vypršala. Použi Obnoviť.';
+    announce('Platnosť textov vypršala. Použi Obnoviť.');
     if (focusWasInside) status.focus();
+  }
+
+  function announce(message, source = 'action') {
+    statusSource = source;
+    status.textContent = message;
   }
 
   function showTexts(values, expiresAt) {
@@ -188,7 +195,8 @@ export function openBotConnect({opener, request}) {
     let lastAnnouncement = -Infinity;
     function tick() {
       const now = Date.now();
-      const seconds = Math.ceil((expires - now) / 1000);
+      const remaining = expires - now;
+      const seconds = Math.ceil(remaining / 1000);
       if (seconds <= 0) {
         expireTexts();
         return;
@@ -199,8 +207,8 @@ export function openBotConnect({opener, request}) {
         expiryStatus.replaceChildren('Zostávajúci čas', ' ', time);
         lastAnnouncement = now;
       }
+      expiryTimer = setTimeout(tick, remaining - (seconds - 1) * 1000);
     }
-    expiryTimer = setInterval(tick, 1000);
     tick();
     return true;
   }
@@ -224,9 +232,9 @@ export function openBotConnect({opener, request}) {
     const version = issueVersion;
     try {
       await navigator.clipboard.writeText(issued[target.dataset.copy].value);
-      if (live() && version === issueVersion) status.textContent = 'Text skopírovaný.';
+      if (live() && version === issueVersion) announce('Text skopírovaný.');
     } catch {
-      if (live() && version === issueVersion) status.textContent = 'Text sa nepodarilo skopírovať.';
+      if (live() && version === issueVersion) announce('Text sa nepodarilo skopírovať.');
     }
   });
 
@@ -239,7 +247,7 @@ export function openBotConnect({opener, request}) {
 
   function updateButtons() {
     fields.disabled = busy || denied;
-    submit.disabled = !gatewayPublic || !types.querySelector('input:checked') || !level.value;
+    submit.disabled = busy || denied || !gatewayPublic || !types.querySelector('input:checked') || !level.value;
     for (const row of rows.values()) {
       row.refresh.disabled = busy || denied;
       row.disconnect.disabled = busy || denied;
@@ -273,7 +281,7 @@ export function openBotConnect({opener, request}) {
         data.levels.find(item => item.default === true)?.level_id ?? data.levels[0]?.level_id ?? '';
     }
     gatewayPublic = data.gateway.public === true;
-    showGatewayError(gatewayPublic ? '' : addressError.textContent);
+    if (gatewayPublic || gatewayStep.hidden) showGatewayError();
     form.hidden = false;
   }
 
@@ -355,14 +363,14 @@ export function openBotConnect({opener, request}) {
     roster.hidden = true;
   }
 
-  function handleError(error) {
+  function handleError(error, source) {
     clearTexts();
     if (error.status === 403) {
       denied = true;
       clearInterval(pollTimer);
       form.hidden = true;
       hideBots();
-      status.textContent = 'Nexus neoveril prístup vlastníka.';
+      announce('Nexus neoveril prístup vlastníka.', source);
       if (!dialog.contains(document.activeElement)) status.focus();
       return;
     }
@@ -377,8 +385,8 @@ export function openBotConnect({opener, request}) {
       showGatewayError('Brána nemá verejnú adresu.');
       updateButtons();
     } else {
-      status.textContent = (Object.hasOwn(errors, error.code) && errors[error.code]) ||
-        (error.status === 503 ? errors.gateway_unavailable : 'Pripojenia botov sa nepodarilo spracovať.');
+      announce((Object.hasOwn(errors, error.code) && errors[error.code]) ||
+        (error.status === 503 ? errors.gateway_unavailable : 'Pripojenia botov sa nepodarilo spracovať.'), source);
     }
   }
 
@@ -395,12 +403,10 @@ export function openBotConnect({opener, request}) {
       bots = data.bots;
       renderBots();
       roster.hidden = false;
-      if (status.textContent === pollError || revision === 0 && status.textContent === 'Načítava sa…') status.textContent = '';
-      pollError = '';
+      if (statusSource === 'poll') announce('');
     } catch (error) {
       if (!live() || at !== revision && error.status !== 403) return;
-      handleError(error);
-      pollError = status.textContent;
+      handleError(error, 'poll');
     } finally {
       reading = false;
     }
@@ -456,28 +462,27 @@ export function openBotConnect({opener, request}) {
     const hadFocus = document.activeElement === trigger || form.contains(document.activeElement);
     busy = true;
     revision++;
-    pollError = '';
     clearNameError();
     clearTexts();
     showGatewayError();
     for (const row of rows.values()) setConfirmation(row, false);
     updateButtons();
-    status.textContent = 'Pracuje sa…';
+    announce('Pracuje sa…');
     let hasTexts = false;
     try {
       const data = await request('/bot-connect', {...payload, request_id: requestIds.get(key)}, {signal: controller.signal});
       if (!live()) return;
-      status.textContent = '';
+      announce('');
       applyResult(data, payload);
-      if (data.texts_already_issued) status.textContent = 'Texty už boli vydané. Ak ich nemáš, použi Obnoviť.';
+      if (data.texts_already_issued) announce('Texty už boli vydané. Ak ich nemáš, použi Obnoviť.');
       else if (Array.isArray(data.texts) && data.texts.length) hasTexts = showTexts(data.texts, data.expires_at);
-      else if (payload.action === 'disconnect') status.textContent = data.core === 'pending' ?
-        'Odpojené v bráne, jadro ešte nepotvrdilo.' : 'Bot je odpojený.';
+      else if (payload.action === 'disconnect') announce(data.core === 'pending' ?
+        'Odpojené v bráne, jadro ešte nepotvrdilo.' : 'Bot je odpojený.');
     } catch (error) {
       if (!live()) return;
       busy = false;
       updateButtons();
-      status.textContent = '';
+      announce('');
       handleError(error);
     } finally {
       if (live()) {
