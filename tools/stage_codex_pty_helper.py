@@ -10,6 +10,9 @@ INSTALLED = Path("/usr/lib/redimo-nexus") / NAME
 OLD = "d8ba8a8155a5c9139b0ce988405ad0ffbc915c3a088d073fa9a4687ef9f69667"
 NEW = "b48149517cff0b0118b24ac99c3041c1d30007476be6f0dbcd283ba682be5979"
 
+AGY = 'be1ad6d8cfb235d4ef731fec781d44b763ce5be7576ab9486213472e679b2124'
+APPROVED_PAIRS = ((OLD, NEW), (NEW, AGY))
+
 
 def trusted_tree(gate, directory):
     for parent in (*reversed(directory.parents), directory):
@@ -35,10 +38,10 @@ def stage(gate, node, previous, candidate, *, rollback=False):
     slots = node.base / "releases"
     trusted_tree(gate, slots)
     selected = None
-    for rev, pin in ((previous, OLD), (candidate, NEW)):
+    pins = tuple(gate.check_release(slots / rev, rev).get(NAME) for rev in (previous, candidate))
+    gate.require(pins in APPROVED_PAIRS, "release has an unrecognized PTY helper pair")
+    for rev, pin in zip((previous, candidate), pins):
         slot = slots / rev
-        entries = gate.check_release(slot, rev)
-        gate.require(entries.get(NAME) == pin, "release has an unrecognized PTY helper")
         if rev == (previous if rollback else candidate):
             selected = check_file(gate, slot / NAME)
             gate.require(gate.digest(selected) == pin, "source helper changed")
@@ -51,7 +54,7 @@ def stage(gate, node, previous, candidate, *, rollback=False):
                              "redimo-nexus-pty-control@*.service")[1]
     gate.require(not running.strip(), "quiesce personal control sockets and services before staging")
     current = check_file(gate, INSTALLED)
-    gate.require(gate.digest(current) in (OLD, NEW), "unrecognized installed PTY helper")
+    gate.require(gate.digest(current) in pins, "unrecognized installed PTY helper")
     if current != selected:
         gate.atomic(INSTALLED, selected)
     gate.require(check_file(gate, INSTALLED) == selected, "installed PTY helper verification failed")

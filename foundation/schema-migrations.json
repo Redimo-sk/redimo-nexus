@@ -620,6 +620,14 @@
    "sha256": "ed5ad265fa36790f9e8f2592dd4fb2f9ed1303f6512ee55da8a61eaa475245bd",
    "rerunnable": true,
    "rollback": "Restore the previous application. Both views can be recreated from organization-register.sql and project-manager-membership.sql; no table, row or grant changes."
+  },
+  {
+   "id": "0079",
+   "file": "antigravity-personal-enrollment.sql",
+   "kind": "expand",
+   "sha256": "3368a438df49f5f8f12fd90b6536eabd04722eccad514c87b8c6b8924fc439b0",
+   "rollback": "Restore the previous application and stop the personal Antigravity host. Retain the enrollment and history tables. Never reactivate withdrawn generations.",
+   "rerunnable": true
   }
  ]
 }

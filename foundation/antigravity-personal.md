@@ -1,0 +1,21 @@
+# Osobný Antigravity v Nexuse
+
+Každá registrácia má vlastné pripojenie, generáciu a súkromný profil. Lokálny účet pripojenia má nepriehľadné ID. Neurčuje, ktorá osoba vlastní účet Google. Oficiálny klient a jeho licencia sa získavajú od výrobcu. Distribučný balík Nexusu obsahuje zdroj inštalácie a overovací odtlačok.
+
+## Podmienky pred prvým použitím
+
+Spoločný krok prípravy poskytovateľov nainštaluje pripnutý klient. Krok `install-antigravity.sh --configure-host` pripraví osobného hostiteľa bez ďalšieho sťahovania. Pri režime spoločnej inštalácie `--providers-check-only` sa binárny súbor nesťahuje. Vyžaduje Ubuntu 24.04 x86-64, podporované menné priestory pre bubblewrap, D-Bus, GNOME Keyring a osobný terminál Nexusu pripravený pre daného vlastníka. Existujúci krok konfigurácie lokálneho OpenBao vystaví služby len pre menný priestor Antigravity tejto inštancie. Pri už nakonfigurovanom trezore môže vlastník zopakovať jeho bežný krok konfigurácie. Ak na hostiteľovi chýba osobný terminál alebo schválený miestny prístup k trezoru, operácia skončí s nedostupnosťou. Nepoužije sa iná služba, iný účet ani iný režim úhrady.
+
+## Rozhranie pre sprievodcu
+
+Všetky operácie patria pod vlastníkovo autentifikované `POST /antigravity-profile`. Identitu vlastníka určí Nexus. Pri prvom potvrdenom kliknutí vytvorí `enroll` s novým `request_id` registráciu. Volanie `launch_login` s jej `generation`, novým `request_id` a `confirm=true` pripraví `workspace_id`. Sprievodca otvorí toto okno cez existujúce rozhranie osobného terminálu. Spracovanie v termináli spustí `agy acp --login`. Vzdialený klient podľa [návodu Google](https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow) zobrazí odkaz na oficiálne prihlásenie. Používateľ zvolí svoj účet v prehliadači a jednorazový kód zadá výhradne do tohto súkromného okna. Nexus neprijíma Google OAuth kód v HTTP požiadavke a nevyberá používateľovi účet.
+
+Po dokončení sprievodca zavolá `status` s tou istou generáciou. Úspech vyžaduje kód 0 po logine, položku v súkromnej natívnej kľúčenke a úspešný výsledok samostatného `agy usage --json` pri obnovení tej istej kľúčenky v čistom prostredí. Prijatý je zdokumentovaný [úspešný JSON výsledok klienta](https://antigravity.google/docs/cli/headless/#json). Pri neznámom tvare profil ostane nepotvrdený. MariaDB pod jedným zámkom skontroluje pôvodnú inštanciu, vlastníka, generáciu, profil a pokus a zaznamená spojenie. Výsledok má `connected=true`, `native_status=signed_in_profile_unverified` a `external_account_verified=false`. Text je **Prihlásené v tomto profile, účet neoverený**. Čakanie na kód, samotná inštalácia a samotný štart klienta tento stav nevytvoria. Odpovedanie modelu potrebuje samostatnú autorizovanú skúšku.
+
+`launch_logout` otvorí iba daný profil. Vlastník v oficiálnom klientovi zadá [`/logout`](https://antigravity.google/docs/install/?tab=cli#managing-your-session-logging-out) a ukončí ho. Účinné odhlásenie vyžaduje prechod kľúčenky z neprázdnej na prázdnu, ukončenie klienta a nové overenie profilu. `status` potvrdí odhlásenie v nezmenenej generácii. `withdraw` s generáciou a potvrdením ihneď odoberie oprávnenie v MariaDB, uzavrie iba jej okná a odstráni verzie natívneho poverenia z jej listu v lokálnom trezore. Pri nedokončenom čistení vráti `cleanup_pending=true` a rovnaké odpojenie sa môže zopakovať. História miestnych väzieb zostáva zachovaná. Opakovanie pôvodného `enroll` odpojenú generáciu neobnoví.
+
+## Súkromie a prevádzka
+
+Každá operácia dostane vlastný HOME, XDG a D-Bus. Pri obnove sa do nej prenesie iba zašifrovaná natívna kľúčenka správnej generácie z trezoru danej inštancie. Aplikácia nerozbaľuje tokeny Google. Systémové prihlasovacie údaje, spoločná kľúčenka, ADC, API kľúče a presmerovanie na Gemini API nie sú súčasťou osobného režimu. Login a diagnostika neudeľujú oprávnenie na automatizovaný chat.
+
+Pri aktualizácii spravovaného pomocníka PTY použije vykonávateľ už existujúcu transakciu vydania a jej presnú overenú dvojicu súborov. Aktívne osobné okná sa nesmú nahrádzať inými oknami. Inštalácia tohto poskytovateľa nezapína verejný port. Stav používateľského rozhrania a osobný výber dvoch účtov sa pri prijatí vydania overujú samostatne.

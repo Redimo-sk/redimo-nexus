@@ -86,6 +86,7 @@ class WorkspaceStore:
     def __init__(self, directory=Path("/run/redimo-nexus/personal-terminals"), controller=None):
         self.directory = Path(directory)
         self.codex_allowed = None
+        self.agy_allowed = None
         self.controller = ControllerClient() if controller is None else controller
 
     def available(self, uid):
@@ -112,6 +113,7 @@ class WorkspaceStore:
                 db.execute("CREATE TABLE IF NOT EXISTS layout (slot INTEGER PRIMARY KEY CHECK(slot=1), "
                            "active TEXT, visible INTEGER NOT NULL, revision INTEGER NOT NULL)")
                 db.execute("CREATE TABLE IF NOT EXISTS codex_windows (id TEXT PRIMARY KEY,generation TEXT NOT NULL,profile TEXT NOT NULL,command TEXT NOT NULL)")
+                db.execute("CREATE TABLE IF NOT EXISTS agy_windows (id TEXT PRIMARY KEY,generation TEXT NOT NULL,profile TEXT NOT NULL,command TEXT NOT NULL,attempt TEXT NOT NULL)")
                 # Closed IDs remain consumed. Their labels and purposes are removed.
                 db.execute("CREATE TABLE IF NOT EXISTS windows (id TEXT UNIQUE NOT NULL, purpose TEXT, "
                            "title TEXT NOT NULL DEFAULT '', started INTEGER NOT NULL DEFAULT 0, "
@@ -125,7 +127,7 @@ class WorkspaceStore:
                         raise WorkspaceError(503, "terminal_service_unavailable")
                     for window in windows:
                         if (not isinstance(window, dict) or not valid_id(window.get("id"))
-                                or window.get("purpose") not in ("shell", "claude_manager", "codex_account")):
+                                or window.get("purpose") not in ("shell", "claude_manager", "codex_account", "agy_account")):
                             raise WorkspaceError(503, "terminal_service_unavailable")
                         purpose = None if window["purpose"] == "shell" else window["purpose"]
                         db.execute("INSERT INTO windows (id,purpose,started) VALUES (?,?,1)", (window["id"],purpose))
@@ -176,6 +178,34 @@ class WorkspaceStore:
             db.execute("UPDATE layout SET active=?,visible=1,revision=revision+1 WHERE active IS NOT ? OR visible=0",(ident,ident))
             return {"workspace_id":ident,"workspace":self.snapshot(db)}
 
+    def prepare_agy(self,uid,generation,profile,command,request_id,attempt):
+        import uuid
+        for key in (generation,profile,request_id,attempt):
+            if not isinstance(key,str) or str(uuid.UUID(key))!=key: raise WorkspaceError(422,"invalid_profile_reference")
+        if command not in ("login","logout"):raise WorkspaceError(422,"invalid_action")
+        ident=hashlib.sha256(("agy:"+str(uid)+":"+generation+":"+profile+":"+command+":"+request_id).encode("ascii")).hexdigest()[:32]
+        if not self.available(uid):raise WorkspaceError(503,"terminal_service_unavailable")
+        with self.transaction(uid) as db:
+            existing=db.execute("SELECT purpose,closed FROM windows WHERE id=?",(ident,)).fetchone()
+            if existing is None:
+                if len(self.snapshot(db)["windows"])>=MAX_WINDOWS:raise WorkspaceError(429,"window_capacity")
+                db.execute("INSERT INTO windows (id,purpose) VALUES (?,'agy_account')",(ident,))
+                db.execute("INSERT INTO agy_windows VALUES (?,?,?,?,?)",(ident,generation,profile,command,attempt))
+            elif existing!=("agy_account",0):raise WorkspaceError(409,"window_id_used")
+            db.execute("UPDATE layout SET active=?,visible=1,revision=revision+1 WHERE active IS NOT ? OR visible=0",(ident,ident))
+            return {"workspace_id":ident,"workspace":self.snapshot(db)}
+
+    def close_agy(self,uid,generation):
+        with self.transaction(uid) as db:
+            rows=db.execute("SELECT w.id,w.started FROM windows w JOIN agy_windows a ON a.id=w.id WHERE a.generation=? AND w.closed=0",(generation,)).fetchall()
+            for ident,started in rows:
+                if started:
+                    try:self.controller.request(uid,"close",id=ident)
+                    except WorkspaceError as denied:
+                        if denied.code not in ("window_ended","unknown_window"):raise
+                db.execute("UPDATE windows SET closed=1,purpose=NULL,title='' WHERE id=?",(ident,))
+                db.execute("UPDATE layout SET active=(SELECT id FROM windows WHERE closed=0 ORDER BY rowid LIMIT 1),revision=revision+1 WHERE active=?",(ident,))
+
     def attach(self, uid, ident, expected_purpose):
         # Called only by the authenticated Cockpit WebSocket upon a valid PTY channel open.
         with self.transaction(uid) as db:
@@ -187,8 +217,13 @@ class WorkspaceStore:
                 args=db.execute("SELECT generation,profile,command FROM codex_windows WHERE id=?",(ident,)).fetchone()
                 if not args or not self.codex_allowed or not self.codex_allowed(uid,*args):
                     raise WorkspaceError(403,"personal_scope_unavailable")
+            if target=="agy_account":
+                args=db.execute("SELECT generation,profile,command,attempt FROM agy_windows WHERE id=?",(ident,)).fetchone()
+                if not args or not self.agy_allowed or not self.agy_allowed(uid,*args,existing=bool(started)):raise WorkspaceError(403,"personal_scope_unavailable")
             if not started:
-                if target=="codex_account":
+                if target=="agy_account":
+                    result=self.controller.request(uid,"agy-window",id=ident,generation=args[0],profile=args[1],command=args[2],attempt=args[3])
+                elif target=="codex_account":
                     result=self.controller.request(uid,"codex-window",id=ident,generation=args[0],profile=args[1],command=args[2])
                 else:
                     result = self.controller.request(uid, "create", id=ident, purpose=target)

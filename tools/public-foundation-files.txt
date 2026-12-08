@@ -447,3 +447,15 @@ vlakna-pokracovanie-svetle.webp a87dae81ced04911441b2f58e389bde37bd03193a49721df
 vlakna-pokracovanie-tmave.webp 1c040ed4ae2b434b251dcd6a33f6c3c899373a1315997dde40e5a0feb9b20e19
 workspace-guide.js
 ziva-hudba.js
+antigravity-personal-enrollment.sql
+antigravity-personal.md
+antigravity-private-bus.conf
+antigravity_control.py
+antigravity_enrollment.py
+antigravity_personal.py
+antigravity_profile_worker.py
+antigravity_quota.py
+antigravity_sandbox.py
+antigravity_vault_admin.py
+redimo-nexus-agy.service
+redimo-nexus-agy.socket

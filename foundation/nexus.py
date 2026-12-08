@@ -4,6 +4,7 @@
 """Local single-owner catalogue. Python 3.10+."""
 import maria_owner
 import codex_enrollment
+import antigravity_enrollment
 import owner_checklists
 from maria_owner import AUDIT_ACTOR, DatabaseUnavailable, InactiveOwner, OwnerStore, RecipientUnavailable, RequestConflict, SchemaNotVerified, require_active_owner
 import vault_health
@@ -225,6 +226,7 @@ def main():
     terminal=terminal_access.Terminal(terminal_authorized,
         session_uid=lambda key: browser_sessions.uid_for_digest(key,require_device=True))
     if store:
+        terminal.workspace.agy_allowed=antigravity_enrollment.Host(store).permitted_launch
         terminal.workspace.codex_allowed=lambda uid,g,p,c: codex_enrollment.permitted_launch(store,uid,g,p,c)
     qa = qa_workspace.Workspace(args.mariadb_socket) if store and args.owner_socket else None
     bootstrap = BootstrapAccess(store,browser_sessions,consent,terminal,qa=qa) if store else None
@@ -604,7 +606,7 @@ def main():
                 if not session:
                     return self.respond(403,b"{}")
                 return self.respond(200,json.dumps({"session":session}).encode())
-            if self.path not in ("/codex-profile","/change","/thread-primary","/first-assignment/prepare","/project-membership","/manager-message","/manager-thread","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
+            if self.path not in ("/antigravity-profile","/codex-profile","/change","/thread-primary","/first-assignment/prepare","/project-membership","/manager-message","/manager-thread","/vector-documents","/provider","/provider-requests","/notifications/read","/goal","/setup","/agent-draft","/attachment/inspect","/attachment/decision") or not self.permitted():
                 return self.respond(403,b"{}")
             try:
                 size=int(self.headers.get("Content-Length","0"))
@@ -625,6 +627,8 @@ def main():
                 if self.path in ("/attachment/inspect","/attachment/decision"):
                     inspection=attachment_reader.route(store,db,self.path,payload)
                     return self.respond(200,json.dumps(inspection).encode())
+                if self.path == "/antigravity-profile":
+                    return antigravity_enrollment.owner_http(self,onboarding,access,terminal.workspace if terminal else None,payload)
                 if self.path == "/codex-profile":
                     if not access or not onboarding:
                         return self.respond(403,b'{}')

@@ -67,18 +67,25 @@ class Windows:
         if not isinstance(data, dict):
             raise Failure("invalid_request")
         op = data.get("op")
-        codex_command=None
-        if op=="codex-window":
+        personal_command=None
+        if op=="agy-window":
+            keys={"op","id","generation","profile","command","attempt"}
+            if (set(data)!=keys or data["command"] not in ("login","logout") or
+                any(type(data[k]) is not str or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",data[k]) for k in ("generation","profile","attempt"))):
+                raise Failure("invalid_request")
+            personal_command=["/usr/bin/python3","-IB","/opt/redimo-nexus/current/antigravity_control.py","window",data["command"],data["generation"],data["profile"],data["attempt"]]
+            data={"op":"create","purpose":"agy_account","id":data["id"]}; op="create"
+        elif op=="codex-window":
             keys={"op","id","generation","profile","command"}
             if (set(data)!=keys or data["command"] not in ("login","logout")
                     or any(not isinstance(data[k],str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",data[k]) for k in ("generation","profile"))):
                 raise Failure("invalid_request")
-            codex_command=["/usr/bin/bash","/opt/redimo-nexus/current/codex-personal.sh",data["command"],data["generation"],data["profile"]]
+            personal_command=["/usr/bin/bash","/opt/redimo-nexus/current/codex-personal.sh",data["command"],data["generation"],data["profile"]]
             data={"op":"create","purpose":"codex_account","id":data["id"]}
             op="create"
         if op == "enumerate" and set(data) == {"op"}:
             pass
-        elif op == "create" and set(data) == {"op", "id", "purpose"} and (data["purpose"] in ("shell", "claude_manager") or codex_command is not None):
+        elif op == "create" and set(data) == {"op", "id", "purpose"} and (data["purpose"] in ("shell", "claude_manager") or personal_command is not None):
             pass
         elif (op == "close" or (attach and op == "attach-existing")) and set(data) == {"op", "id"}:
             pass
@@ -102,7 +109,7 @@ class Windows:
                     if not stat.S_ISREG(st.st_mode) or st.st_uid!=self.uid or st.st_mode & 0o077:
                         raise Failure("invalid_registration")
                     record=entry.read(128).split()
-                if len(record)!=2 or not re.fullmatch(r"\$[0-9]{1,20}",record[0]) or record[1] not in ("shell","claude_manager","codex_account"):
+                if len(record)!=2 or not re.fullmatch(r"\$[0-9]{1,20}",record[0]) or record[1] not in ("shell","claude_manager","codex_account","agy_account"):
                     raise Failure("incomplete_registration")
                 return record
 
@@ -127,7 +134,7 @@ class Windows:
                 if len(live)>=6:
                     raise Failure("window_capacity")
                 purpose=data["purpose"]
-                command = codex_command or []
+                command = personal_command or []
                 if purpose=="claude_manager":
                     try:
                         command = claude_command()
@@ -140,6 +147,7 @@ class Windows:
                     target=self.call("new-session","-d","-E","-P","-F","#{session_id}","-s",name,"-c",self.home,*command)
                     if not re.fullmatch(r"\$[0-9]{1,20}",target):
                         raise Failure("creation_unconfirmed")
+                    if purpose=="agy_account":self.call("set-option","-t",target,"history-limit","0")
                     entry.write(target+" "+purpose+"\n")
                 if target not in self.call("list-sessions", "-F", "#{session_id}").splitlines():
                     raise Failure("window_ended")
