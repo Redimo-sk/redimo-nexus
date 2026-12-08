@@ -431,7 +431,8 @@ async function runConsentSource(browser,failures,mutate=null){
     }finally{await ctx.close();}
   }
   for(const [name,consent,words] of [['not approved',{status:503,json:{error:'k9_not_approved'}},/nie je povolené/],
-    ['no answer',{status:500,json:{}},/nepodarilo načítať/],['wrong hash',{json:{...OTHER,sha256:CONSENT.sha256}},/nepodarilo overiť/]]){
+    ['no answer',{status:500,json:{}},/nepodarilo načítať/],['K9 not running',{status:424,json:{error:'vault_unavailable'}},/teraz nedostupné/],
+    ['action unknown',{status:400,json:{error:'invalid_request'}},/nepodarilo načítať/],['wrong hash',{json:{...OTHER,sha256:CONSENT.sha256}},/nepodarilo overiť/]]){
     const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate,consent});
     try{
       await enter(page);

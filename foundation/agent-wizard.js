@@ -65,7 +65,10 @@ async function sha256(text){
 async function consentText(){
   const answer=await k9({action:'consent_text'});
   if(answer.uncertain || answer.status || answer.error!=null)
+    // Until K9 is approved and running the bridge answers 424 (or does not know the action); the form stays inactive.
     return {why:answer.code==='k9_not_approved' ? k9Errors.k9_not_approved+' Kľúč sa zatiaľ nedá uložiť.' :
+      answer.code==='vault_unavailable' ? 'Pripojenie kľúčom API je teraz nedostupné, preto sa kľúč zatiaľ nedá uložiť.' :
+      answer.code==='vault_locked' ? 'Trezor je zamknutý, preto sa kľúč zatiaľ nedá uložiť.' :
       'Text súhlasu sa nepodarilo načítať, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
   const b=answer.body;
   const whole=typeof b.text==='string' && b.text.trim() && /^[a-z0-9][a-z0-9.-]{0,39}$/.test(b.version || '') &&
