@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import wave
 
@@ -40,7 +41,7 @@ def disable_network():
         lib.seccomp_release(ctx)
 
 
-def decode(model, body):
+def samples(body):
     import numpy as np
     with wave.open(io.BytesIO(body), "rb") as wav:
         if (wav.getframerate(),wav.getnchannels(),wav.getsampwidth(),wav.getcomptype()) != (16000,1,2,"NONE"):
@@ -49,15 +50,29 @@ def decode(model, body):
         data = wav.readframes(count)
     if not 4800 <= count <= 480000 or len(data) != count*2:
         raise ValueError()
-    samples = np.frombuffer(data,dtype="<i2").astype("float32") / 32768
+    return np.frombuffer(data,dtype="<i2").astype("float32") / 32768
+
+
+def transcribe(model, audio):
     # Owner's request of 8. 12.: silence never becomes text. The voice activity filter bundled with faster-whisper
     # (Silero, offline) keeps only parts with speech, and a part the model itself takes for silence is dropped.
-    result, _ = model.transcribe(samples, language="sk", beam_size=1, condition_on_previous_text=False,
+    result, _ = model.transcribe(audio, language="sk", beam_size=1, condition_on_previous_text=False,
                                  vad_filter=True, vad_parameters={"min_silence_duration_ms": 500})
     text = " ".join(segment.text.strip() for segment in result if segment.no_speech_prob < .6).strip()
     if len(text)>4000:
-        raise ValueError()
+        raise RuntimeError()
     return {"text":text,"language":"sk"}
+
+
+def decode(model, body):
+    return transcribe(model, samples(body))
+
+
+def warm(model):
+    # The voice activity filter is created only when it is first used. It runs once on a second of silence before
+    # the worker says it is ready, so a missing or broken recognizer shows as not ready, not at the first press.
+    import numpy as np
+    transcribe(model, np.zeros(16000, dtype="float32"))
 
 
 def serve(model):
@@ -74,9 +89,12 @@ def serve(model):
         if not body or len(body) != size:
             sys.exit(1)
         try:
-            reply = decode(model, body)
-        except Exception:
+            audio = samples(body)
+        except (ValueError, EOFError, wave.Error, struct.error):
             reply = {"error": "invalid_audio"}
+        else:
+            # A failure of the recognizer itself ends the worker; the service starts a new one.
+            reply = transcribe(model, audio)
         print(json.dumps(reply, ensure_ascii=True), flush=True)
 
 
@@ -89,6 +107,7 @@ def run():
     if mode == "probe":
         return {"ready": True}
     if mode == "serve":
+        warm(model)
         return serve(model)
     return decode(model, sys.stdin.buffer.read(964097))
 

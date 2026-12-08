@@ -40,6 +40,7 @@ class Dictation:
         self.last = 0
         self.process = None
         self.replies = None
+        self.limit = 90
 
     def paths(self):
         if self.runtime is not None and self.model is not None:
@@ -61,7 +62,7 @@ class Dictation:
                 except OSError:
                     pass
 
-    def start(self):
+    def start(self, deadline):
         self.stop()
         # No tokens or provider environment inherited by the worker.
         env = {k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR","TEMP","TMP","LANG") if k in os.environ}
@@ -79,16 +80,21 @@ class Dictation:
             replies.put(None)
         threading.Thread(target=read,daemon=True).start()
         self.process, self.replies = process, replies
-        if self.answer().get("ready") is not True:
-            self.stop()
-            raise ValueError()
-
-    def answer(self):
         try:
-            line = self.replies.get(timeout=90)
+            ready = self.answer(deadline)
+            if not isinstance(ready,dict) or ready.get("ready") is not True:
+                raise ValueError()
+        except BaseException:
+            # Whatever went wrong before ready, no worker is left behind.
+            self.stop()
+            raise
+
+    def answer(self, deadline):
+        try:
+            line = self.replies.get(timeout=max(0,deadline-time.monotonic()))
         except queue.Empty:
             self.stop()
-            raise subprocess.TimeoutExpired("speech_worker",90) from None
+            raise subprocess.TimeoutExpired("speech_worker",self.limit) from None
         if line is None:
             self.stop()
             raise subprocess.SubprocessError()
@@ -98,22 +104,44 @@ class Dictation:
             self.stop()
             raise
 
+    def send(self, frame, deadline):
+        # Sending the recording and waiting for its text share one limit: a worker that stops reading is ended,
+        # which also ends the blocked write, and the lock is released.
+        process, failed = self.process, []
+
+        def write():
+            try:
+                process.stdin.write(frame)
+                process.stdin.flush()
+            except (OSError,ValueError) as error:
+                failed.append(error)
+        writer = threading.Thread(target=write,daemon=True)
+        writer.start()
+        writer.join(max(0,deadline-time.monotonic()))
+        if writer.is_alive():
+            self.stop()
+            writer.join(5)
+            raise subprocess.TimeoutExpired("speech_worker",self.limit)
+        if failed:
+            self.stop()
+            raise OSError() from failed[0]
+
     def worker(self, mode, body):
         # Owner's request of 8. 12.: dictation is fully active from the first press. The model is loaded once, when
         # the service starts or the model changes, and stays loaded; a worker that ended is started again.
         # Called only while self.busy is held.
+        deadline = time.monotonic()+self.limit
         if mode == "probe" or self.process is None or self.process.poll() is not None:
-            self.start()
+            self.start(deadline)
         if mode == "probe":
             return {"ready": True}
-        try:
-            self.process.stdin.write(len(body).to_bytes(4,"big")+bytes(body))
-            self.process.stdin.flush()
-        except OSError:
+        self.send(len(body).to_bytes(4,"big")+bytes(body),deadline)
+        result = self.answer(deadline)
+        if result == {"error": "invalid_audio"}:
+            # A recording the worker cannot read; the worker stays up with the model loaded.
+            raise ValueError()
+        if not isinstance(result,dict) or set(result) != {"text","language"} or not isinstance(result["text"],str):
             self.stop()
-            raise
-        result = self.answer()
-        if not isinstance(result,dict) or "error" in result:
             raise ValueError()
         return result
 
