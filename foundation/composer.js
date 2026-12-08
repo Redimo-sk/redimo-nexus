@@ -1117,18 +1117,6 @@ function bindComposerVoice(form,text,mic,feedback,send){
       const guide=add(feedback,'a','Otvoriť návod na diktovanie');guide.href='/START-VM.html#diktovanie-a-prilohy-v-prvom-rozhovore';guide.target='_blank';guide.rel='noopener';
     }
   }
-  function nativeDictation(Recognition,lang){
-    const engine=new Recognition();engine.lang=lang;engine.processLocally=true;
-    engine.continuous=true;engine.interimResults=false;
-    engine.onresult=event=>{
-      for(let i=event.resultIndex;i<event.results.length;i++)if(event.results[i].isFinal)insert(event.results[i][0].transcript);
-    };
-    let problem='';
-    engine.onerror=()=>{problem='Diktovanie sa nepodarilo. Skontroluj mikrofón.';};
-    engine.onend=()=>finish(problem);
-    stop=()=>engine.stop();cancel=()=>engine.abort();
-    engine.start();state('listening');feedback.textContent='Počúvam…';
-  }
   // After each start the server first proves that it can load the model (about half a minute on a small
   // machine). The owner does not wait for that proof: the recording starts at the first press and the
   // transcript is asked for as soon as the model is ready.
@@ -1206,8 +1194,8 @@ function bindComposerVoice(form,text,mic,feedback,send){
     state('checking');feedback.textContent='';
     const lang=document.documentElement.lang || 'sk';
     try{
-      // Owner's request of 8. 12.: the recognizer on the Nexus server is the default. The browser's own recognizer,
-      // and only one that works on this device, is used only where the Nexus server cannot be reached.
+      // Owner's request of 8. 12.: the recognizer on the Nexus server is the only one; the sound never leaves Nexus.
+      // The browser's own recognizer is never used, also where the Nexus server cannot be reached.
       let local=null, service=null, why='';
       if(navigator.mediaDevices?.getUserMedia && window.MediaRecorder){
         try{
@@ -1224,23 +1212,6 @@ function bindComposerVoice(form,text,mic,feedback,send){
         service.max_seconds>0 && service.max_bytes>44;
       if(local || warming){await serverDictation(service,warming);return;}
       if(service?.preparation && service.language===lang.split('-')[0]){showPreparation(service,round,true);return;}
-      const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition;
-      const options={langs:[lang],processLocally:true};
-      let availability;
-      if(Recognition?.available && 'processLocally' in Recognition.prototype){
-        try{availability=await Recognition.available(options);}catch{}
-      }
-      if(!alive)return;
-      if(availability==='available'){nativeDictation(Recognition,lang);return;}
-      if(availability==='downloadable' && Recognition.install){
-        finish();
-        const install=button(feedback,'Stiahnuť jazyk pre diktovanie',async()=>{
-          install.disabled=true;
-          try{const ok=await Recognition.install(options);finish(ok?'Jazyk je pripravený. Spusti diktovanie.':'Lokálne diktovanie pre tento jazyk nie je dostupné.');}
-          catch{finish('Lokálne diktovanie pre tento jazyk nie je dostupné.');}
-        });
-        return;
-      }
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder){
         finish('Tento prehliadač nepodporuje lokálne hlasové zadávanie.');
       }else if(why==='unreachable'){
