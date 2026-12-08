@@ -36,19 +36,52 @@ PY
 sums() { (cd "$src" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort \
           | xargs -d '\n' sha256sum -- > SHA256SUMS); }
 sums
-# systemctl show answers as a broker that keeps running, or with $K9_TEST_BROKER when it is not empty.
+# systemctl show answers as a broker that keeps running (its main process from $K9_TEST_PID; a restart starts a new
+# one), or with $K9_TEST_BROKER when it is not empty. A restart fails with the status in $K9_TEST_RESTART_RC and keeps
+# the main process with $K9_TEST_KEEP_PID; is-active finds the broker inactive with $K9_TEST_BROKER_INACTIVE.
+export K9_TEST_PID=$work/pid K9_TEST_RESTART_RC=$work/restart-rc K9_TEST_KEEP_PID=$work/keep-pid \
+       K9_TEST_BROKER_INACTIVE=$work/broker-inactive
 cat > "$stub/systemctl" <<'STUB'
 #!/bin/sh
 echo "systemctl $*" >> "$K9_TEST_CALLS"
-if [ "$1" = show ]; then
-    if [ -s "$K9_TEST_BROKER" ]; then cat "$K9_TEST_BROKER"
-    else printf 'ActiveState=active\nSubState=running\nMainPID=4242\nNRestarts=0\n'; fi
-fi
+case "$1" in
+    show)
+        if [ -s "$K9_TEST_BROKER" ]; then cat "$K9_TEST_BROKER"
+        else printf 'ActiveState=active\nSubState=running\nMainPID=%s\nNRestarts=0\n' "$(cat "$K9_TEST_PID" 2>/dev/null || echo 4242)"; fi ;;
+    restart)
+        if [ -s "$K9_TEST_RESTART_RC" ]; then exit "$(cat "$K9_TEST_RESTART_RC")"; fi
+        [ -s "$K9_TEST_KEEP_PID" ] || echo $(( $(cat "$K9_TEST_PID" 2>/dev/null || echo 4242) + 1 )) > "$K9_TEST_PID" ;;
+    is-active)
+        if [ -s "$K9_TEST_BROKER_INACTIVE" ] && [ "$3" = redimo-nexus-k9.service ]; then exit 3; fi ;;
+esac
 exit 0
 STUB
 { echo '#!/bin/sh'; echo 'echo "systemd-analyze $*" >> "$K9_TEST_CALLS"'
   echo 'exit "$(cat "$K9_TEST_VERIFY_RC" 2>/dev/null || echo 0)"'; } > "$stub/systemd-analyze"
 { echo '#!/bin/sh'; echo 'echo "mariadb $*" >> "$K9_TEST_CALLS"'; echo 'exit 0'; } > "$stub/mariadb"
+# install and mv pass through to the real tools (R7 of 845edb7, finding N3). A copy of the release file named in
+# $K9_TEST_TAMPER gets one more line, as if that file changed between its check and its copy; with
+# $K9_TEST_RESTORE_FAIL a copy back from the previous units fails; a rename onto the path in $K9_TEST_MV_FAIL fails.
+export K9_TEST_TAMPER=$work/tamper K9_TEST_RESTORE_FAIL=$work/restore-fail K9_TEST_MV_FAIL=$work/mv-fail \
+       K9_TEST_REAL_INSTALL=$(command -v install) K9_TEST_REAL_MV=$(command -v mv)
+cat > "$stub/install" <<'STUB'
+#!/bin/sh
+for last; do :; done
+if [ -s "$K9_TEST_RESTORE_FAIL" ]; then
+    case "$*" in */redimo-nexus-k9-install.*) exit 1 ;; esac
+fi
+"$K9_TEST_REAL_INSTALL" "$@" || exit $?
+if [ -s "$K9_TEST_TAMPER" ]; then
+    for arg; do [ "$arg" != "$(cat "$K9_TEST_TAMPER")" ] || echo '# changed after its check' >> "$last"; done
+fi
+exit 0
+STUB
+cat > "$stub/mv" <<'STUB'
+#!/bin/sh
+for last; do :; done
+if [ -s "$K9_TEST_MV_FAIL" ] && [ "$last" = "$(cat "$K9_TEST_MV_FAIL")" ]; then exit 1; fi
+exec "$K9_TEST_REAL_MV" "$@"
+STUB
 # busctl answers as the manager after a reload: the broker credential of the installed drop-in, or none when
 # $K9_TEST_BUSCTL is not empty (a manager that does not hold the new drop-in).
 export K9_TEST_BUSCTL=$work/busctl-wrong
@@ -73,7 +106,7 @@ case "$*" in
     *) exit 1 ;;
 esac
 STUB
-for c in systemctl systemd-analyze mariadb busctl; do
+for c in systemctl systemd-analyze mariadb busctl install mv; do
     chmod 0755 "$stub/$c"
     [[ $(PATH=$stub:$PATH command -v "$c") = "$stub/$c" ]] || { echo "K9 install mode: the $c stub is not used." >&2; exit 2; }
 done
@@ -85,6 +118,11 @@ marker=/etc/redimo-nexus/k9-credential-mode
 plain=(redimo-nexus-k9.service redimo-nexus-k9-console.socket redimo-nexus-k9-readers.socket
        redimo-nexus-k9-lease-files.socket redimo-nexus-k9-lease-files.service)
 run() { PATH=$stub:$PATH bash "$src/install-k9.sh" /run/mysqld/mysqld.sock "$@" < /dev/null > /dev/null; }
+# The same run with what it says (stdout and stderr) as the result.
+said() { PATH=$stub:$PATH bash "$src/install-k9.sh" /run/mysqld/mysqld.sock "$@" < /dev/null 2>&1; }
+leftovers() {
+    [[ -z $(find "$units" -maxdepth 2 -name '.k9-*' -print -quit) ]] || fail "$1: a temporary copy stayed beside the live units"
+}
 expect() {
     cmp -s "$dropin" "$src/redimo-nexus-k9-credential-$1.conf" || fail "$2: the drop-in is not $1"
     [[ $(< "$marker") = "$1" ]] || fail "$2: the recorded mode is not $1"
@@ -136,6 +174,16 @@ install -d -m 0700 /etc/redimo-nexus/credentials
 : > "$K9_TEST_CALLS"
 run; expect product 'an empty credential'
 ! grep -q '^systemctl restart' "$K9_TEST_CALLS" || fail 'the broker was restarted with an empty credential'
+# R7 of 845edb7, finding N5: without its credential the run says whether a broker started earlier still runs or the
+# broker waits.
+out=$(said) || fail 'an empty credential with a running broker failed the run'
+grep -q 'still runs with the credential it loaded then' <<< "$out" && ! grep -q 'so the broker waits' <<< "$out" \
+    || fail 'a running broker without its credential was reported as waiting'
+echo inactive > "$K9_TEST_BROKER_INACTIVE"
+out=$(said) || fail 'an empty credential with a stopped broker failed the run'
+: > "$K9_TEST_BROKER_INACTIVE"
+grep -q 'so the broker waits' <<< "$out" && grep -q 'provision --first' <<< "$out" \
+    || fail 'a stopped broker without its credential was not reported as waiting'
 printf 'K9 QA: stands for a credential\n' > /etc/redimo-nexus/credentials/k9-broker-token.cred
 : > "$K9_TEST_CALLS"
 run; expect product 'local credential present'
@@ -149,6 +197,19 @@ run; expect product 'local credential present'
     || fail 'the state of the broker was not read after its restart'
 [[ $(grep -c '^systemctl is-active --quiet redimo-nexus-k9-console.socket' "$K9_TEST_CALLS") = 2 ]] \
     || fail 'the sockets were not checked again after the start of the broker'
+# R7 of 845edb7, finding N2: a restart that systemd refuses stops the run, and so does a broker that still has the
+# main process it had before the restart; the mode stays recorded and a run with a real restart completes.
+echo 1 > "$K9_TEST_RESTART_RC"
+out=$(said) && fail 'a refused restart passed'
+: > "$K9_TEST_RESTART_RC"
+grep -q 'systemd did not restart the broker' <<< "$out" || fail 'a refused restart was not named'
+expect product 'a refused restart'
+echo keep > "$K9_TEST_KEEP_PID"
+out=$(said) && fail 'a broker that kept its main process passed'
+: > "$K9_TEST_KEEP_PID"
+grep -q 'still runs the main process' <<< "$out" || fail 'a broker that kept its main process was not named'
+expect product 'a broker that kept its main process'
+run;              expect product 'a restart with a new main process'
 # A broker that does not keep running fails the run; the mode stays recorded.
 printf 'ActiveState=failed\nSubState=failed\nMainPID=0\nNRestarts=0\n' > "$K9_TEST_BROKER"
 refused 1
@@ -302,6 +363,48 @@ rm -f -- "$units/redimo-nexus-k9-worker@.socket"
 mv -f -T -- "$work/socket.keep" "$units/redimo-nexus-k9-worker@.socket"
 installed 'the refused runs'
 
+# R7 of 845edb7, finding N3: a unit or the drop-in that changes between its check and its copy never reaches its live
+# name (the live file keeps its inode), nothing is reloaded and no temporary copy stays behind.
+for changed in redimo-nexus-k9-readers.socket redimo-nexus-k9-credential-product.conf; do
+    live=$units/redimo-nexus-k9-readers.socket
+    [[ $changed = redimo-nexus-k9-readers.socket ]] || live=$dropin
+    inode=$(stat -c %i -- "$live")
+    before=$(state)
+    echo "$changed" > "$K9_TEST_TAMPER"
+    : > "$K9_TEST_CALLS"
+    refused 1
+    : > "$K9_TEST_TAMPER"
+    [[ $(stat -c %i -- "$live") = "$inode" && $(state) = "$before" ]] || fail "$changed changed after its check reached its live name"
+    ! grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail "daemon-reload after $changed changed after its check"
+    leftovers "$changed changed after its check"
+done
+# A rename that fails puts the previous units back without a reload; when a copy back fails as well, the previous
+# copies are kept and named.
+cp -p -- "$src/redimo-nexus-k9.service" "$work/service.keep"
+echo '# a later release' >> "$src/redimo-nexus-k9.service"
+sums
+before=$(state)
+echo "$units/redimo-nexus-k9-lease-files.service" > "$K9_TEST_MV_FAIL"
+: > "$K9_TEST_CALLS"
+refused 1
+[[ $(state) = "$before" ]] || fail 'a failed rename did not put the previous units back'
+! grep -q '^systemctl daemon-reload' "$K9_TEST_CALLS" || fail 'daemon-reload after a failed rename'
+leftovers 'a failed rename'
+echo fail > "$K9_TEST_RESTORE_FAIL"
+out=$(said) && fail 'a failed rename with a failed copy back passed'
+: > "$K9_TEST_MV_FAIL"
+: > "$K9_TEST_RESTORE_FAIL"
+kept=$(sed -n 's/.*the previous copies are kept in \(\/run\/redimo-nexus-k9-install\.[A-Za-z0-9]*\)\..*/\1/p' <<< "$out")
+[[ -n $kept && -d $kept ]] && cmp -s "$kept/redimo-nexus-k9.service" "$work/service.keep" \
+    || fail 'the previous copies were not kept after a failed copy back'
+grep -q 'not every previous unit is back' <<< "$out" || fail 'a failed copy back was reported as a complete one'
+rm -rf -- "$kept"
+leftovers 'a failed copy back'
+cp -p -- "$work/service.keep" "$src/redimo-nexus-k9.service"
+sums
+run;              expect product 'the release after a failed rename'
+installed 'the release after a failed rename'
+
 # A unit systemd-analyze verify refuses: the previous units come back and nothing is reloaded.
 echo '# a later release' >> "$src/redimo-nexus-k9-worker.service"
 sums
@@ -373,4 +476,4 @@ done
 : > "$K9_TEST_CALLS"
 run --units;      expect product '--units on a complete installation'
 ! grep -qE '^(mariadb|systemctl (enable|start|restart))' "$K9_TEST_CALLS" || fail '--units on a complete installation enabled, started or called mariadb'
-echo 'PASS K9 local install, external mode refused, damaged state preserved, unit verification, users, explicit removal, and reruns.'
+echo 'PASS K9 local install, external mode refused, damaged state preserved, unit verification, checked copies, restart outcome, users, explicit removal, and reruns.'
