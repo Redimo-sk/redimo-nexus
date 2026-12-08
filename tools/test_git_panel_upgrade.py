@@ -135,6 +135,9 @@ class Host:
     def vault_state(self):
         return "absent"
 
+    def vault_settle(self):
+        return "absent"
+
     def stop(self, services):
         self.events.append(("portal", "stop"))
 
