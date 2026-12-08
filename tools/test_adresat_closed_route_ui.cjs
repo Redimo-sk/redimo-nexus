@@ -12,6 +12,9 @@ const path=require('node:path');
 const {chromium}=require('playwright');
 
 const CLOSED='Správa sa AI manažérom zatiaľ neodovzdá.';
+// Since 8835204 (4. 12.) a stored message addressed to a manager keeps this line in the form; the closed route is
+// stated where the message stands, never as a delivery claim.
+const SAVED='Správa zostáva uložená vo vlákne.';
 const CLAIMS=['Doručenie potvrdené','Doručené','Odoslané','Prevzaté','Prevzatie potvrdené','Text je schválený na prevzatie.',
   'Claude prevzal schválený text.','Agent odpovedal'];
 
@@ -85,18 +88,23 @@ async function check(browser,width,capture){
       await editor.fill('Synthetic UI note ('+names.join(' and ')+')');
       await send.click();
       await page.waitForFunction(()=>document.querySelector('.first-composer textarea').value==='');
-      await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,CLOSED);
+      await page.waitForFunction(t=>document.querySelector('.first-composer .nx-compose-feedback')?.textContent===t,SAVED);
       await noClaim();
     }
-    // Each of the four stored AI messages shows the closed state in its own entry (not counting the form feedback).
+    // Each of the four stored AI messages, in its own entry (not counting the form feedback): every addressee carries
+    // the stored mark, a single addressee also the closed route; several addressees keep only the stored line, their
+    // review is offered in the conversation (8835204, 4. 12.).
     const bodies=data.message.map(m=>m.body.split('\n')[0]);  // the first line is unique per message
     assert.equal(bodies.length,4);
-    const perMessage=await page.evaluate(([bodies,closed])=>bodies.map(body=>{
-      const entries=[...document.querySelectorAll('.nx-message-address')].map(line=>line.parentElement)
-        .filter(entry=>entry.textContent.includes(body));
-      return entries.length===1 && [...entries[0].querySelectorAll('small')].some(s=>s.textContent===closed);
-    }),[bodies,CLOSED]);
-    assert.deepEqual(perMessage,[true,true,true,true],'closed state under every stored AI message: '+JSON.stringify(perMessage));
+    const perMessage=await page.evaluate(([bodies,closed,saved])=>bodies.map(body=>{
+      const entries=[...document.querySelectorAll('.first-entry')].filter(entry=>entry.textContent.includes(body));
+      if(entries.length!==1)return 'entries '+entries.length;
+      const chips=[...entries[0].querySelectorAll('.nx-message-address .nx-recipient')];
+      const lines=[...entries[0].querySelectorAll('small')].map(s=>s.textContent);
+      const want=chips.length>1?[saved]:[saved,closed];
+      return chips.length>0 && chips.every(chip=>chip.dataset.state==='saved') && JSON.stringify(lines)===JSON.stringify(want);
+    }),[bodies,CLOSED,SAVED]);
+    assert.deepEqual(perMessage,[true,true,true,true],'stored state under every stored AI message: '+JSON.stringify(perMessage));
     // All three at once: the server refuses (Claude is the primary recipient only); nothing is stored or claimed.
     const before=data.message.length;
     await open();for(const n of ['Claude','Codex','Grok']){const box=checkbox(n);if(!(await box.isChecked()))await box.check();}
