@@ -148,6 +148,7 @@ gemini_native.py
 grok-k1-pilot.sql
 grok-readiness-window.sql
 grok_account.py
+grok_acp.py
 grok_billing.py
 grok_native.py
 groq-chat-lock.json

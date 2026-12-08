@@ -6,10 +6,12 @@ import json
 from pathlib import Path
 import os
 import tempfile
+import time
 
 import deepseek_native
+import grok_acp
 import grok_native
-from provider_application import LoginMethod, Provider, ProviderFailure, _write_private
+from provider_application import LoginMethod, Provider, ProviderFailure, _write_private, private_directory
 import provider_prepare
 import qwen_native
 
@@ -34,6 +36,32 @@ def _grok_prepare_turn(profile: Path) -> None:
                 os.link(stream.name, config)
             except FileExistsError:
                 pass
+
+
+def _grok_acp_turn(binary: Path, profile: Path, env: dict[str, str], prompt: str, conversation: str,
+                   timeout: float, on_started) -> str:
+    """Grok over ACP with one Grok session per bridge connection (grok_acp, ported Grok Bot client)."""
+    state = private_directory(profile / ".grok-acp")
+    work = private_directory(state / "work")      # stable cwd: Grok files sessions by working directory
+    definition = state / "nexus-answer.md"
+    text = grok_acp.agent_profile(GROK_MODEL, grok_native.DENIED).encode("utf-8")
+    try:
+        current = definition.read_bytes() if not definition.is_symlink() else None
+    except FileNotFoundError:
+        current = None
+    if current != text:
+        temp = state / ("nexus-answer.%d.tmp" % os.getpid())
+        _write_private(temp, text)
+        temp.replace(definition)
+    env = {**env, "GROK_SUBAGENTS": "0", "GROK_WEB_FETCH": "0"}
+    argv = [str(binary), "agent", "--no-leader", "--agent-profile", str(definition), "stdio"]
+    try:
+        answer, _session, _result = grok_acp.turn(
+            argv, env, work, prompt, deadline=time.monotonic() + timeout,
+            session_file=grok_acp.session_path(state, conversation), on_started=on_started)
+    except grok_acp.AcpFailure as failure:
+        raise ProviderFailure(str(failure)) from None
+    return answer
 
 
 def _qwen_environment(profile: Path) -> dict[str, str]:
@@ -90,6 +118,7 @@ PROVIDERS = {
         profile_directories=(".grok",),
         prepare_turn=_grok_prepare_turn,
         decode_reply=partial(grok_native._answer, model=GROK_MODEL),
+        run_turn=_grok_acp_turn,
         login_methods={
             "subscription": LoginMethod(
                 command=("login", "--device-auth"),

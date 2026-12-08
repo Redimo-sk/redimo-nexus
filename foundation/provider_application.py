@@ -55,6 +55,11 @@ class Provider:
     # The prompt never goes into argv. It reaches the CLI as {prompt_file} (0600, private turn
     # directory) or, with prompt_stdin, on standard input.
     prompt_stdin: bool = False
+    # A provider with its own conversation protocol (Grok over ACP) runs the turn itself:
+    # run_turn(binary, profile, env, prompt, conversation, timeout, on_started) -> answer. The prompt goes on
+    # the protocol's stdin; the conversation key is the bridge connection, so one manager connection
+    # keeps one provider conversation.
+    run_turn: Callable[..., str] | None = None
 
 
 class ProviderFailure(RuntimeError):
@@ -195,6 +200,18 @@ class ProviderApplication:
         key = None
         if self.method.api_key_env is not None:
             key = self._key()
+        if self.provider.run_turn is not None:
+            if provider_session_id is not None:
+                raise ProviderFailure("provider_resume_unavailable")
+            with tempfile.TemporaryDirectory(prefix="turn-", dir=self.profile) as tmp:
+                env["TMPDIR"] = tmp
+                if key is not None:
+                    env[self.method.api_key_env] = key
+                answer = self.provider.run_turn(self.provider.binary, self.profile, env, prompt, self.connection.id,
+                                                self.provider.turn_timeout, on_started)
+            if not isinstance(answer, str) or not answer.strip() or (key is not None and key in answer):
+                raise ProviderFailure("provider_invalid_output")
+            return answer
         with tempfile.TemporaryDirectory(prefix="turn-", dir=self.profile) as tmp:
             prompt_file = Path(tmp) / "prompt.txt"
             _write_private(prompt_file, prompt.encode("utf-8"))

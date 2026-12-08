@@ -65,11 +65,26 @@ application output is never logged. `application.check_login()` checks access wi
 
 | Application | API key | Subscription | Profile under owner state | Message input | Verification still needed |
 |---|---|---|---|---|---|
-| Grok Build 1.0.98 | `api` via `XAI_API_KEY` | `subscription` via `login --device-auth` | `providers/grok/<ordinal>/<method>/.grok` | Private file via `--prompt-file` | The prompt-file check recorded here used 1.0.77. |
+| Grok Build 1.0.98 | `api` via `XAI_API_KEY` | `subscription` via `login --device-auth` | `providers/grok/<ordinal>/<method>/.grok`, conversation state in `.grok-acp` | ACP `session/prompt` on the agent's stdin (`grok_acp`) | Confirm with a signed-in account that the agent profile leaves no tool in the session. |
 | Qwen Code 0.29.2 | `api` via `OPENAI_API_KEY` on QwenCloud International Standard | Plus/Pro uses the CLI's loopback daemon flow, which the bridge does not expose. Token Plan and other regional routes are outside this entry. | `providers/qwen/<ordinal>/api/.qwen` | stdin; `-p` carries a fixed instruction | Confirm `qwen3.8-max` access on this API route and the JSON reply through the bridge. |
 | DeepSeek Harness 0.2.2-rc.5 | `api` via `DEEPSEEK_API_KEY` | API access only | `providers/deepseek/<ordinal>/api/.dsh` | stdin via `-` | Confirm a single completed `deepseek-flash` turn with an empty outbound tool inventory through the bridge. |
 | Kimi Code 2.8.1 (excluded) | The native adapter reads `NEXUS_KIMI_KEY` for key-based access. | Native device login uses `login --region global`. | No bridge profile | Only `-p <text>` is verified for this version. | Verify stdin or a prompt-file option with the restricted one-step agent. Device login and turns must share the per-profile lock because the refresh token rotates. |
 | Mistral Vibe 3.2.0 (excluded) | The CLI supports `MISTRAL_API_KEY`. | The native `--setup` wizard offers browser sign-in. | No bridge profile | stdin via `-p` without text in the native check | The restricted agent still advertised seven tools and performed a catalogue lookup. Verify an empty outbound tool inventory and a single text-only turn with no tool execution. |
+
+### Grok over ACP (conversation memory)
+
+Grok answers through `grok agent --no-leader --agent-profile <profile> stdio` (ACP v1, module
+`grok_acp`, ported from the Grok Bot client of the ecosystem). One bridge connection keeps one Grok
+session: its id is stored (0600) in `.grok-acp/` before the prompt, and the next message continues it
+with `session/load`. A failed load starts a new session. Every read is bounded by the turn timeout and
+the process group is killed at the end of the turn.
+
+The answer path stays tool-free. The agent profile `nexus-answer.md` allows no tool, removes the
+built-in tools of `grok_native.DENIED`, keeps MCP, skills and memory off and pins the model. The
+client advertises no file system or terminal capability. It refuses every permission request and
+answers other agent requests with -32601. A tool call or a permission request in the turn makes the
+answer invalid (`provider_invalid_output`), so it never reaches the bridge. The headless `command`
+stays the login and description reference; `run_turn` takes over the turn.
 
 Add further descriptions to `PROVIDERS` after verifying the installed application version. The argv
 template never carries the message: it uses `{prompt_file}` (the message in a 0600 file in the private

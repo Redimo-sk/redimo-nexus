@@ -21,6 +21,7 @@ import deepseek_native
 import grok_native
 from provider_application import Connection, ProviderApplication, ProviderFailure
 from provider_bridge import ProviderLink
+import provider_bridge_catalog
 from provider_bridge_catalog import GROK_MODEL, PROVIDERS
 import provider_prepare
 import qwen_native
@@ -173,7 +174,9 @@ class ProviderBridgeTest(unittest.TestCase):
         binary = self.owner_state / "fixture-cli"
         binary.write_text(f"#!{sys.executable}\n" + FIXTURE, encoding="utf-8")
         binary.chmod(0o700)
-        self.provider = replace(PROVIDERS["grok"], binary=binary, available=lambda: True)
+        # The link tests drive the plain CLI route with a synthetic CLI. Grok itself answers over ACP;
+        # that route has its own tests in tools/test_grok_acp.py.
+        self.provider = replace(PROVIDERS["grok"], binary=binary, available=lambda: True, run_turn=None)
         self.bridges = {}
 
     def bridge(self, number=1):
@@ -378,6 +381,7 @@ class ProviderBridgeTest(unittest.TestCase):
             "--output-format", "streaming-messages-json", "--prompt-file", "{prompt_file}",
         ))
         self.assertFalse(provider.resume_command)
+        self.assertIs(provider.run_turn, provider_bridge_catalog._grok_acp_turn)
         application = self.application(provider=replace(self.provider, resume_command=(
             "--synthetic-resume", "{provider_session_id}", "--prompt-file", "{prompt_file}",
         )))
