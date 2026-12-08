@@ -25,6 +25,9 @@ cleanup() {
 trap cleanup EXIT
 grep -v -E '^nexus-update:|^[^:]*:[^:]*:51832:' /etc/passwd > "$D/passwd"
 echo 'nexus-update:x:51832:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/passwd"
+if [[ $2 = bridge-registrar-lifetime ]]; then
+    printf '%s\n' 'nx-test-other:x:48126:65534:fixture:/nonexistent:/usr/sbin/nologin' 'nx-test-holder:x:48127:65534:fixture:/nonexistent:/usr/sbin/nologin' 'nexus-bridge-registrar:x:48128:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/passwd"
+fi
 mount --bind "$D/passwd" /etc/passwd
 chmod 0711 "$D"
 getent passwd nexus-update >/dev/null
@@ -74,6 +77,12 @@ fi
 if [[ $2 = reviewed-pair-upgrade ]]; then
     python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0059");m["units"]=m["units"][:i];m["announced_contracts"]=["0059"];json.dump(m,open(p,"w"),indent=1,ensure_ascii=False);open(p,"a").write("\n")' "$D/pkg/schema-migrations.json"
     cp "$D/pkg/schema-migrations.json" "$D/announced.json"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+fi
+if [[ $2 = bridge-registrar-lifetime ]]; then
+    # Install the preceding immutable units first, then upgrade through the real migration runner.
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));idx=[u["id"] for u in m["units"]].index("0070");m["units"]=m["units"][:idx];open(p,"w").write(json.dumps(m,indent=1,ensure_ascii=False)+"\n")' "$D/pkg/schema-migrations.json"
+    cp "$D/pkg/schema-migrations.json" "$D/pre-0070.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
 fi
 if [[ $2 = bridge-0064-upgrade ]]; then
@@ -152,6 +161,20 @@ if [[ $2 = bridge-0064-upgrade ]]; then
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM bridge_work_session") = 0 ]]
     echo "PASS: actual 0061 to 0064 test upgrade, unchanged repeat, classified tables, original message preserved, no registration."
     exit
+fi
+if [[ $2 = bridge-registrar-lifetime ]]; then
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0067'") = applied ]]
+    cp foundation/schema-migrations.json "$D/pkg/"
+    (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
+    python3 -B "$D/pkg/nexus_migrate.py" check --previous "$D/pre-0070.json"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock"
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+    [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0070'") = applied ]]
+    export FIXTURE_SOCKET="$D/db.sock"
+    python3 -B tools/test_local_bridge_registrar.py setup
+    exit 0
 fi
 if [[ $2 = addressed-message-bridge || $2 = manual-bridge-owner || $2 = provider-bridge-live ]]; then
     [[ $(db -Ns nexus -e "SELECT state FROM schema_migration WHERE unit_id='0064'") = applied ]]

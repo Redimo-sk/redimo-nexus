@@ -167,7 +167,8 @@ class MemoryLinkTest(unittest.TestCase):
         self.link(lambda t: "x" * 20000).step()
         r = self.bridge.replies["101"]
         self.assertEqual(len(r), bl.REPLY_MAX)
-        self.assertTrue(r.endswith(bl.CUT_MARK))
+        expected_suffix = "\n[\u2026]"
+        self.assertEqual(r, "x" * (bl.REPLY_MAX - len(expected_suffix)) + expected_suffix)
 
     def test_ack_before_reply_and_read_before_ack(self):
         with self.assertRaises(bl.BridgeError):

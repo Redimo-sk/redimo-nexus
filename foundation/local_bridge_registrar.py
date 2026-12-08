@@ -26,6 +26,7 @@ class Unavailable(Exception):
 
 @dataclass(frozen=True)
 class ApprovedStart:
+    """Authenticated launch context from the trusted caller; this record is not an authenticator."""
     provider: str
     authority: str
     owner: int
@@ -65,7 +66,7 @@ def handshake(child,deadline):
     while len(data)<72:
         left=deadline-time.monotonic()
         if left<=0 or not select.select([child.stderr],[],[],left)[0]: unavailable()
-        piece=os.read(child.stderr.fileno(),72-len(data))
+        piece=os.read(child.stderr.fileno(),1)  # Leave all subsequent diagnostics to the launcher.
         if not piece: unavailable()
         data+=piece
         if b"\n" in data: break
@@ -81,7 +82,7 @@ def _connect(sock):
                            connect_timeout=3,read_timeout=4,write_timeout=4)
 
 @contextmanager
-def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock"):
+def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock",discard_worker_stderr=False):
     """Keep grant valid only inside the original issuer's lifetime and at most five minutes."""
     if type(start) is not ApprovedStart or start.provider!="claude" or start.authority!="confirmed-project-lease":
         unavailable()
@@ -91,8 +92,11 @@ def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock"):
         unavailable()
     if os.getuid()==0 or os.getuid()!=os.geteuid() or pwd.getpwuid(os.getuid()).pw_name!=REGISTRAR:
         unavailable()
-    uid=pwd.getpwnam(start.worker).pw_uid
-    holder=pwd.getpwnam(start.holder).pw_uid
+    try:
+        uid=pwd.getpwnam(start.worker).pw_uid
+        holder=pwd.getpwnam(start.holder).pw_uid
+    except KeyError:
+        unavailable()
     if holder in (0,uid,os.getuid()): unavailable()
     if uid in (0,os.getuid()) or provider is worker: unavailable()
     with ExitStack() as stack:
@@ -101,31 +105,38 @@ def registered(start,provider,worker,*,_socket="/run/mysqld/mysqld.sock"):
         closed=threading.Event()
         end=time.monotonic()+300
         db=_connect(_socket)
-        try:
-            if select.select(fds,[],[],0)[0]: unavailable()
-            with db.cursor() as cur:
-                cur.execute("CALL bridge_register_local(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                            (start.session,start.connection,start.generation,start.owner,start.project,start.thread,
-                             start.holder,start.worker,peer,inc))
-                while cur.nextset(): pass
-            if select.select(fds,[],[],0)[0]: unavailable()
-        except BaseException:
-            db.close()
-            raise
+        # Install deterministic cleanup before any additional fd allocation or thread startup.
+        once=threading.Event()
+        def close_db():
+            if not once.is_set():
+                once.set()
+                db.close()
+        stack.callback(close_db)
+        if select.select(fds,[],[],0)[0]: unavailable()
+        with db.cursor() as cur:
+            cur.execute("CALL bridge_register_local(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (start.session,start.connection,start.generation,start.owner,start.project,start.thread,
+                         start.holder,start.worker,peer,inc))
+            while cur.nextset(): pass
+        if select.select(fds,[],[],0)[0]: unavailable()
         # The only channel holding the issuer lock belongs to this watch. No reconnection.
         r,w=os.pipe()
         stack.callback(os.close,r);stack.callback(os.close,w)
         def until_exit():
             try:
-                select.select([*fds,r],[],[],max(0,end-time.monotonic()))
+                stops=[*fds,r,db._sock]
+                diagnostics=worker.stderr.fileno() if discard_worker_stderr else None
+                while (remaining:=end-time.monotonic())>0:
+                    ready=select.select(stops+([] if diagnostics is None else [diagnostics]),[],[],remaining)[0]
+                    if not ready or any(fd in ready for fd in stops):
+                        break
+                    if diagnostics in ready and not os.read(diagnostics,65536):
+                        diagnostics=None  # EOF on stderr need not mean that the worker has exited.
             finally:
-                try: db.close()
+                try: close_db()
                 finally: closed.set()
         watcher=threading.Thread(target=until_exit,daemon=True)
-        try:
-            watcher.start()
-        except BaseException:
-            db.close();raise
+        watcher.start()
         try:
             yield closed
         finally:
