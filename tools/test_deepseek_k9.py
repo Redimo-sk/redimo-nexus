@@ -68,8 +68,9 @@ def scenario(s, peer):
     consent = s.expect({'action': 'consent_text'}, 200)
     # k9-pripojit-3 (architect, 8. 12. 2026): the text above "Pripojiť" is empty, the click itself is the consent. This
     # revision requires exactly that consent, with no condition on the fixture (R7 of 1ff6e37 and dca28a6, finding N4).
-    assert consent == {'version': 'k9-pripojit-3', 'lang': 'sk', 'text': '',
-                       'sha256': hashlib.sha256(b'').hexdigest()}, consent
+    if consent != {'version': 'k9-pripojit-3', 'lang': 'sk', 'text': '',
+                   'sha256': hashlib.sha256(b'').hexdigest()}:
+        raise AssertionError('unexpected K9 consent response')
     k.CONSENT.update(consent_version=consent['version'], consent_lang=consent['lang'], consent_sha256=consent['sha256'])
     def connect(label):
         key = next(x for x, name in peer.labels.items() if name == label)
