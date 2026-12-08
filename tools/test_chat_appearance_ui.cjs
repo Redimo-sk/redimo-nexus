@@ -187,7 +187,11 @@ async function check(browser,width,forced){
         index:chip.closest('rd-recipient-list')?.dataset.rdVariant==='index',
         quiet:Boolean(words) && words.getBoundingClientRect().width<=1 && words.getBoundingClientRect().height<=1,
         whole:m.width>=10 && m.height>=10 && m.left>=c.left-0.5 && m.right<=c.right+0.5,
-        named:chip.tagName==='BUTTON' || (chip.getAttribute('role')==='group' && chip.tabIndex===0 && chip.getAttribute('aria-label')===name.textContent+' · '+words.textContent)};
+        // The accessible name joins the name and the state words by the separator of the detail, through
+        // aria-labelledby and never a fixed aria-label, so it follows every change of the state.
+        named:!chip.hasAttribute('aria-label') && (chip.tagName==='BUTTON' || (chip.getAttribute('role')==='group' && chip.tabIndex===0)) &&
+          (chip.getAttribute('aria-labelledby') || '').split(' ').map(id=>document.getElementById(id)?.textContent.trim()).join(' ')===
+          name.textContent+' · '+words.textContent};
     }));
     for(const mark of marks)assert.ok(mark.catalog && mark.order && mark.row && mark.index && mark.quiet && mark.whole && mark.named && mark.own===0 && mark.label && mark.hidden==='true' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
     const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.rd,mark.label,mark.control];};
