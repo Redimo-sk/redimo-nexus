@@ -180,22 +180,27 @@ async function check(browser,width,forced){
         catalog:chip.matches('rd-recipient-list > [data-rd-recipient-strip] > .rd-recipient-state.rd-recipient-compact'),rd:chip.dataset.rdState ?? null,glyph,own:chip.querySelectorAll('svg').length,
         hidden:mark.getAttribute('aria-hidden'),control:chip.tagName,
         order:Boolean(name && words && name.compareDocumentPosition(mark)&4 && mark.compareDocumentPosition(words)&4),
-        // Owner's request of 8. 12.: the mark stands after the name in the same row, never above it.
-        row:Boolean(name) && Math.abs((m.top+m.bottom)/2-(name.getBoundingClientRect().top+name.getBoundingClientRect().bottom)/2)<=3 && m.left>=name.getBoundingClientRect().right-0.5,
+        // Owner's request of 8. 12.: the mark is a small index right after the name, in the same row, never above it;
+        // at rest the words of the state are not shown (catalogue index variant), they stay the accessible name.
+        row:Boolean(name) && m.left>=name.getBoundingClientRect().right-0.5 && m.bottom>name.getBoundingClientRect().top &&
+          m.top<(name.getBoundingClientRect().top+name.getBoundingClientRect().bottom)/2,
+        index:chip.closest('rd-recipient-list')?.dataset.rdVariant==='index',
+        quiet:Boolean(words) && words.getBoundingClientRect().width<=1 && words.getBoundingClientRect().height<=1,
         whole:m.width>=10 && m.height>=10 && m.left>=c.left-0.5 && m.right<=c.right+0.5,
         named:chip.tagName==='BUTTON' || (chip.getAttribute('role')==='group' && chip.tabIndex===0 && chip.getAttribute('aria-label')===name.textContent+' · '+words.textContent)};
     }));
-    for(const mark of marks)assert.ok(mark.catalog && mark.order && mark.row && mark.whole && mark.named && mark.own===0 && mark.label && mark.hidden==='true' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
+    for(const mark of marks)assert.ok(mark.catalog && mark.order && mark.row && mark.index && mark.quiet && mark.whole && mark.named && mark.own===0 && mark.label && mark.hidden==='true' && mark.glyph && mark.glyph!=='none',JSON.stringify(mark));
     const markOf=(id,who)=>{const mark=marks.find(row=>row.id===id && row.who===who);assert.ok(mark,id+' '+who);return [mark.state,mark.rd,mark.label,mark.control];};
     assert.deepEqual(markOf('m1','codex'),['answered','bridge_reply','Agent odpovedal','SPAN']);
     assert.deepEqual(markOf('m3','claude'),['answered','bridge_reply','Agent odpovedal','BUTTON']);
-    assert.deepEqual(markOf('m5','codex'),['approval','pending','Pripravené na schválenie','BUTTON']);
+    assert.deepEqual(markOf('m5','codex'),['approval','ready_for_approval','Pripravené na schválenie','BUTTON']);
     assert.deepEqual(markOf('m5','claude'),['answered','bridge_reply','Agent odpovedal','BUTTON']);
     assert.deepEqual(markOf('m5','grok'),['saved','stored','Uložené lokálne','BUTTON']);
     assert.deepEqual(markOf('m6','codex'),['saved','stored','Uložené lokálne','SPAN']);
     // Different states keep different glyphs, so they are told apart without colour.
     const glyphOf=rd=>marks.find(row=>row.rd===rd)?.glyph;
-    assert.equal(new Set(['bridge_reply','pending','stored'].map(glyphOf)).size,3,JSON.stringify(marks));
+    assert.equal(new Set(['bridge_reply','ready_for_approval','stored'].map(glyphOf)).size,3,JSON.stringify(marks));
+    assert.equal(glyphOf('ready_for_approval'),'"◇"',JSON.stringify(marks));
     // WCAG 1.4.1: without colour (forced colours) every state keeps its own glyph; since Studio rc.16 the delivery
     // (received) and the taking over (bridge_ack) differ in shape as well.
     await page.emulateMedia({forcedColors:'active'});
@@ -224,6 +229,12 @@ async function check(browser,width,forced){
     await page.keyboard.press('Escape');
     assert.ok(!(await detail.evaluate(tip=>tip.matches(':popover-open'))));
     assert.ok(await single.evaluate(chip=>chip===document.activeElement));
+    // The mouse asks for the words the same way.
+    await single.evaluate(chip=>chip.blur());
+    await single.hover();
+    await page.waitForFunction(()=>document.querySelector('[data-event-id="m1"] rd-recipient-list > [data-rd-recipient-detail]')?.matches(':popover-open'));
+    assert.equal(await detail.textContent(),whole);
+    await page.mouse.move(0,0);
     // Owner's request of 8. 12.: no notice above the composer.
     assert.equal(await page.locator('.nx-manager-notice').count(),0);
     assert.equal(await page.getByText(/nefiltrujú ani neanonymizujú/).count(),0);
