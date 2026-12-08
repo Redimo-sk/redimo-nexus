@@ -76,6 +76,8 @@ audit-triggers.sql
 bind-risk-owner.sh
 bootstrap-access.sql
 bootstrap_access.py
+bot-connect.css
+bot-connect.js
 bot-gateway-k7.sql
 bridge-accounts.sh
 bridge-grok-launch.sql
