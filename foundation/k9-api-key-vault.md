@@ -228,10 +228,14 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   `redimo-nexus-k9-worker@.service` and `.socket` (`INSTALLED_AS` in `nexus_upgrade.py`, hook d, so `plan
   --system-installed` checks the installed copies). Every unit and the credential drop-in must match its line in the
   release's `SHA256SUMS`, no target may be a link, a release name of the template must not be installed; each file is
-  copied under a temporary name beside its live name and checked again, and only then are the checked copies renamed
-  into place. `systemd-analyze verify` checks the installed units before `daemon-reload`, and a refusal or a failed
-  rename puts the previous units back without a reload; if one cannot be put back, the previous copies are kept and
-  the installer names their directory.
+  copied under a temporary name beside its live name and checked again (content, owner `root:root` and mode), the
+  checked copies are written to the disk, and only then are they renamed into place. `systemd-analyze verify` checks
+  the installed units before `daemon-reload`, and a refusal, a failed rename or a signal that stops the run puts the
+  previous units back the same way, as checked copies renamed into place, without a reload; if one cannot be put
+  back, the previous copies are kept and the installer names their directory. The renames are one per file, not one
+  transaction: after a crash of the host during them each live unit is a complete file of the previous or of the new
+  release. Running `install-k9.sh` of the intended release again makes the set whole (the previous release for a
+  return, `--remove` when there was no K9 before), and it removes the temporary copies the crash left.
   `nexus_upgrade.py` never writes or removes system files, it only compares them. An upgrade that adds or changes
   K9 units (from a release without K9 it is class 3) runs three steps from the new release:
   `install-k9.sh <mariadb socket> --units` (accounts, the units verified and reloaded, nothing enabled; no mode

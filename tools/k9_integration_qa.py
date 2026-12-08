@@ -567,9 +567,10 @@ class Scenario:
 
     def expect(self, body, status, error=None, port=CONSOLE_PORT):
         got, answer = self.api(body, port=port)
-        assert got == status, (body.get('action') if isinstance(body, dict) else body, got, answer)
-        if error is not None:
-            assert answer == {'error': error}, answer
+        if got != status:
+            raise AssertionError('unexpected HTTP status')
+        if error is not None and answer != {'error': error}:
+            raise AssertionError('unexpected HTTP error response')
         return answer
 
     def consented(self, rid, account, action, generation, provider, show=False, actor=OWNER_ACTOR):

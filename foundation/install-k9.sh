@@ -14,9 +14,13 @@
 # nexus_upgrade.py); every other unit keeps its name. Nothing is derived from the input: each unit and the credential
 # drop-in must match its line in the release's SHA256SUMS, each target must be a regular file or absent, a release
 # name of the template must not be installed under its own name, each file is copied under a temporary name and the
-# copy is checked again before the checked copies are renamed onto the live names, and systemd-analyze verify checks
-# the installed units before daemon-reload (on a failure the previous units are put back and nothing is reloaded;
-# when one cannot be put back, the previous copies are kept and the run names their directory).
+# copy is checked again (content, owner root:root and mode) before the checked copies are renamed onto the live names,
+# and systemd-analyze verify checks the installed units before daemon-reload (on a failure, or when a signal stops the
+# run, the previous units are put back the same way, as checked copies renamed into place, and nothing is reloaded;
+# when one cannot be put back, the previous copies are kept and the run names their directory). The renames are one
+# per file, not one transaction: a crash of the host between two of them leaves each live unit a complete file of the
+# previous or of this release. Running install-k9.sh of the intended release again makes the set whole (the previous
+# release for a return, --remove for a first installation), and it removes the temporary copies such a crash left.
 # An upgrade to a release with K9 runs it twice. First --units, before nexus_upgrade.py apply --system-installed,
 # whose plan compares the installed units with the release: the role nexus_k9 exists only after apply has run
 # unit 0066, so this step creates the accounts, installs and verifies the units, reloads systemd and enables
@@ -103,6 +107,13 @@ installed_as() {
     esac
 }
 k9_units() { systemctl list-units --all --plain --no-legend --full 'redimo-nexus-k9*' | awk '{print $1}'; }
+# Temporary copies that a crash of the host left behind (a run that stopped between its copies and its renames;
+# systemd ignores hidden names). The lock on $units keeps every other run out, so none belongs to a running one.
+drop_leftovers() {
+    find "$units" -maxdepth 1 -type f -name '.k9-unit.*' -delete
+    [[ ! -d $dropin ]] || find "$dropin" -maxdepth 1 -type f -name '.k9-dropin.*' -delete
+    [[ ! -d $adapters ]] || find "$adapters" -maxdepth 1 -type f -name '.k9-adapter.*' -delete
+}
 
 if [[ $mode = remove ]]; then
     # Stop every K9 unit, remove its enablement, the installed units and the credential drop-in, reload. Accounts,
@@ -112,6 +123,7 @@ if [[ $mode = remove ]]; then
     find "$units" -mindepth 2 -maxdepth 2 -path "$units/*.wants/redimo-nexus-k9*" -type l -delete
     for file in "${release_units[@]}"; do rm -f -- "$units/$(installed_as "$file")"; done
     rm -f -- "$dropin/credential.conf"
+    drop_leftovers
     [[ ! -d $dropin ]] || rmdir --ignore-fail-on-non-empty -- "$dropin"
     systemctl daemon-reload
     systemctl reset-failed 'redimo-nexus-k9*' || true
@@ -198,12 +210,24 @@ done
 # Install the units and (not with --units) the drop-in; keep the previous copies until systemd-analyze verify
 # accepted the new ones. Temporary copies that are not in place when the run ends are removed, and so are the previous
 # copies, unless putting them back failed (R7 of 845edb7, finding N3).
+# Temporary copies a crash left behind go first.
+drop_leftovers
+# A copy reaches its live name only as a regular file of root:root with the mode it was installed with (R365 of
+# Codex on finding N3: content, owner and mode are checked before the copy is published).
+owned() { [[ -f $1 && ! -L $1 && $(stat -c '%u:%g:%a' -- "$1") = "0:0:$2" ]]; }
 previous=$(mktemp -d /run/redimo-nexus-k9-install.XXXXXX)
 staged=
 unit_copies=()
 keep_previous=no
+publishing=no
 cleanup() {
     local copy
+    # A signal that stops the run between the first rename and the end of the verification puts the previous units
+    # back, as a refused verification does (R365 of Codex on finding N3).
+    if [[ $publishing = yes ]]; then
+        restore
+        echo "K9: the run was stopped while the units were replaced; $(restored), nothing was reloaded." >&2
+    fi
     for copy in "${unit_copies[@]}" "$staged"; do [[ -z $copy ]] || rm -f -- "$copy"; done
     [[ $keep_previous = yes ]] || rm -rf -- "$previous"
 }
@@ -216,15 +240,26 @@ for file in "${release_units[@]}"; do targets+=("$units/$(installed_as "$file")"
 for target in "${targets[@]}"; do
     [[ ! -f $target ]] || cp -p -- "$target" "$previous/$(basename -- "$target")"
 done
-# The previous copies back (or none where there was none), without a reload. When one cannot be put back, the
-# previous copies stay in $previous and the run names the directory (R7 of 845edb7, finding N3).
+# The previous copies back (or none where there was none), without a reload. Each goes back as the new ones came, a
+# checked copy beside its live name renamed into place, so a crash during the return leaves complete files as well; a
+# live file that already is its previous copy stays. When one cannot be put back, the previous copies stay in
+# $previous and the run names the directory (R7 of 845edb7 and R365 of Codex, finding N3).
 restore() {
-    local target failed=no
+    local target name prefix copy failed=no
+    publishing=no
     for target in "${targets[@]}"; do
-        if [[ -f $previous/$(basename -- "$target") ]]; then
-            install -o root -g root -m 0644 "$previous/$(basename -- "$target")" "$target" || failed=yes
-        else
+        name=$(basename -- "$target")
+        if [[ ! -f $previous/$name ]]; then
             rm -f -- "$target" || failed=yes
+        elif ! cmp -s -- "$previous/$name" "$target"; then
+            case $target in "$dropin"/*) prefix=.k9-dropin ;; *) prefix=.k9-unit ;; esac
+            if copy=$(mktemp "${target%/*}/$prefix.XXXXXX"); then
+                install -o root -g root -m 0644 "$previous/$name" "$copy" && cmp -s -- "$previous/$name" "$copy" \
+                    && owned "$copy" 644 && sync -- "$copy" && mv -f -T -- "$copy" "$target" \
+                    || { rm -f -- "$copy"; failed=yes; }
+            else
+                failed=yes
+            fi
         fi
     done
     if [[ $failed = yes ]]; then
@@ -245,6 +280,8 @@ for file in "${release_units[@]}"; do
     install -o root -g root -m 0644 "$file" "$copy"
     [[ $(sha256sum < "$copy" | cut -d' ' -f1) = "${release_sum[$file]}" ]] \
         || { echo "K9: $file changed after its check; no unit was replaced, nothing was reloaded." >&2; exit 1; }
+    owned "$copy" 644 \
+        || { echo "K9: the copy of $file is not a root:root file with the mode 0644; no unit was replaced, nothing was reloaded." >&2; exit 1; }
 done
 if [[ $mode != units ]]; then
     install -d -o root -g root -m 0755 "$dropin"
@@ -254,7 +291,13 @@ if [[ $mode != units ]]; then
     install -o root -g root -m 0644 "$dropin_file" "$copy"
     [[ $(sha256sum < "$copy" | cut -d' ' -f1) = "$dropin_sum" ]] \
         || { echo "K9: $dropin_file changed after its check; no unit was replaced, nothing was reloaded." >&2; exit 1; }
+    owned "$copy" 644 \
+        || { echo "K9: the copy of $dropin_file is not a root:root file with the mode 0644; no unit was replaced, nothing was reloaded." >&2; exit 1; }
 fi
+# The checked copies are on the disk before the first of them is renamed, so a crash after a rename leaves the new
+# file whole (R365 of Codex on finding N3).
+sync -- "${unit_copies[@]}"
+publishing=yes
 for index in "${!unit_copies[@]}"; do
     if ! mv -f -T -- "${unit_copies[$index]}" "${live_names[$index]}"; then
         restore
@@ -275,6 +318,7 @@ if ! systemd-analyze verify --man=no -- "${verify[@]}"; then
     echo "K9: systemd-analyze verify refused the units; $(restored), nothing was reloaded." >&2
     exit 1
 fi
+publishing=no
 if [[ $mode = units ]]; then
     systemctl daemon-reload
     echo 'K9: units installed and verified, nothing enabled; after nexus_upgrade.py apply run install-k9.sh once more.'
@@ -292,6 +336,9 @@ for adapter in "${!adapter_sum[@]}"; do
     install -o root -g root -m 0755 "$adapter" "$staged"
     [[ $(sha256sum < "$staged" | cut -d' ' -f1) = "${adapter_sum[$adapter]}" ]] \
         || { echo "K9: $adapter changed after its check; it was not installed." >&2; exit 1; }
+    owned "$staged" 755 \
+        || { echo "K9: the copy of $adapter is not a root:root file with the mode 0755; it was not installed." >&2; exit 1; }
+    sync -- "$staged"
     mv -f -T -- "$staged" "$adapters/${method%.py}"
     staged=
 done
