@@ -57,6 +57,42 @@ def log(event, **fields):
     print(json.dumps({'event': event, **fields}, separators=(',', ':'), sort_keys=True), flush=True)
 
 
+# The Claude starter exits with 75 after emitting exactly one of these complete lines.
+# Nothing from model stderr or other programs is a launcher diagnostic.
+START_CODES = {
+    b'provider_start_identity\n': 'provider_start_identity',
+    b'provider_start_signed_out\n': 'signed_out',
+    b'provider_start_no_scope\n': 'no_scope',
+    b'provider_start_terminal_open\n': 'terminal_open',
+    b'provider_start_profile\n': 'profile',
+    b'provider_start_not_attached\n': 'not_attached',
+}
+AUTH_BLOCKED = ('signed_out', 'no_scope')
+
+
+class ProviderStartError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def startup_code(child):
+    if not getattr(child, 'nexus_claude_start', False):
+        return None
+    try:
+        # EOF of stdout can narrowly precede process exit. Do not wait on an inherited writer.
+        if child.wait(timeout=0.25) != 75:
+            return None
+        fd = child.stderr.fileno()
+        os.set_blocking(fd, False)
+        data = os.read(fd, max(map(len, START_CODES)) + 1)
+        if data in START_CODES and os.read(fd, 1) == b'':
+            return START_CODES[data]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 class Config:
     def __init__(self, raw, provider='claude'):
         if not isinstance(raw, dict) or not isinstance(raw.get('holders'), list):
@@ -122,6 +158,7 @@ def spawn(entry, argv, env):
         raise
     finally:
         os.close(life_r)
+    child.nexus_claude_start = argv == [PYTHON, '-I', '-B', str(HERE / 'bridge_provider_start.py')]
     child.nexus_entry = entry
     child.nexus_life = life_w
     # A pidfd names this process, never a later one with the same pid (setpriv and the guard exec in place).
@@ -140,7 +177,10 @@ def spawn(entry, argv, env):
         except (OSError, IndexError):
             pass
         time.sleep(0.01)
+    reason = startup_code(child) if child.poll() is not None else None
     stop(child)
+    if reason is not None:
+        raise ProviderStartError(reason)
     raise RuntimeError('spawn_identity')
 
 
@@ -291,7 +331,13 @@ def cycle(cfg, holder):
         if grok:
             setup = dict(context=expected, account=grok['account'], owner_state=grok['owner_state'])
             write_all(provider.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + CONTEXT_SECONDS)
-        line, rest = read_line(provider.stdout, CONTEXT_SECONDS)
+        try:
+            line, rest = read_line(provider.stdout, CONTEXT_SECONDS)
+        except EOFError:
+            reason = startup_code(provider)
+            if reason is not None:
+                raise ProviderStartError(reason) from None
+            raise
         ctx = json.loads(line)
         if grok and ctx != expected:
             raise ValueError('context')
@@ -334,9 +380,11 @@ def cycle(cfg, holder):
                 result = link.reply(mid, answer)
                 log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
         return 'ok'
+    except ProviderStartError as problem:
+        log('cycle_unavailable', holder=holder, code=problem.code)
+        return problem.code if problem.code in AUTH_BLOCKED else 'unavailable'
     except (KeyError, ValueError, TimeoutError, EOFError, RuntimeError, OSError) as problem:
-        log('cycle_unavailable', holder=holder, code=type(problem).__name__,
-            detail=str(problem)[:40] if not grok and isinstance(problem, (ValueError, RuntimeError)) else None)
+        log('cycle_unavailable', holder=holder, code=type(problem).__name__)
         return 'unavailable'
     except Exception as problem:  # registrar Unavailable, bridge errors: codes only
         log('cycle_refused', holder=holder, code=getattr(problem, 'code', None) or type(problem).__name__)
@@ -375,6 +423,18 @@ def listener(cfg, wake, path=None):
             log('wake' if name else 'wake_denied')
 
 
+def wait_cycle(outcome, delay, wake):
+    if outcome in AUTH_BLOCKED:
+        # Each holder has its own loop. Repeated wake notifications are coalesced during this pause.
+        delay = min(max(60, delay * 2), 120)
+        time.sleep(delay)
+    else:
+        delay = 1 if outcome == 'ok' else min(delay * 2, 120)
+        wake.wait(delay)
+    wake.clear()
+    return delay
+
+
 def main():
     if os.getuid() == 0 or os.getuid() != os.geteuid():
         print('bridge_launcher_identity', file=sys.stderr); return 2
@@ -394,8 +454,7 @@ def main():
         delay = 5
         while True:
             outcome = cycle(cfg, name)
-            delay = 1 if outcome == 'ok' else min(delay * 2, 120)
-            wake[name].wait(delay); wake[name].clear()
+            delay = wait_cycle(outcome, delay, wake[name])
     workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders]
     for t in workers:
         t.start()
