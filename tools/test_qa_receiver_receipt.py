@@ -117,7 +117,7 @@ def main():
 
         rc, out, err = run_main(["received", req, rec, str(uuid.uuid4())], lambda *a: None)
         assert rc == 2 and not out; checks += 1          # the caller cannot supply a receipt
-        rc, out, err = run_main(["received", req, rec.replace("-4", "-1", 1)], lambda *a: None)
+        rc, out, err = run_main(["received", req, str(uuid.uuid1())], lambda *a: None)
         assert rc == 2 and not out; checks += 1
 
         seen = []
