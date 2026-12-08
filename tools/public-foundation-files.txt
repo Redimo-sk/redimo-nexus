@@ -416,6 +416,7 @@ install-k9.sh
 k9-admin.py
 k9-api-key-binding.sql
 k9-api-key-vault.md
+k9-consent-text-sha.sql
 k9-methods.json
 k9_broker.py
 k9_client.py
@@ -424,6 +425,7 @@ k9_lease_files.py
 k9_protocol.py
 k9_runtime.py
 k9_vault.py
+organization-views-collation.sql
 redimo-nexus-k9-console.socket
 redimo-nexus-k9-credential-ecosystem.conf
 redimo-nexus-k9-credential-product.conf
