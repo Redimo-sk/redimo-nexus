@@ -413,6 +413,7 @@ async function runMutants(browser,failures){
 }
 // One source of the consent sentence: a catalogue text other than the built-in one is shown and named in the store;
 // not approved, no answer or a wrong hash keep "Pripojiť" inactive with words; consent_stale redraws the form.
+const EMPTY=consentEntry('k9-pripojit-3','sk','');
 const OTHER=consentEntry('k9-skuska-9','sk','Syntetický text súhlasu na skúšku: kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa.');
 async function runConsentSource(browser,failures,mutate=null){
   const label=mutate ? 'consent source mutant' : 'consent source';const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
@@ -438,7 +439,25 @@ async function runConsentSource(browser,failures,mutate=null){
       check(!errors.length,'page errors: '+errors.join(' | '));
     }finally{await ctx.close();}
   }
-  for(const [name,consent,words] of [['not approved',{status:503,json:{error:'k9_not_approved'}},/nie je povolené/],
+  {
+    // k9-pripojit-3: an empty text is a valid version; nothing stands above "Pripojiť", the hash of "" goes with the store.
+    const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate,consent:{json:EMPTY}});
+    try{
+      await enter(page);
+      await keyFormFacts(page);
+      const shown=await page.evaluate(()=>{const c=document.getElementById('nx-wizard-k9-consent');const f=document.querySelector('.nx-wizard-k9 form');
+        return {text:c?.textContent,visible:!!c && c.checkVisibility(),open:!f.querySelector('fieldset').disabled};});
+      check(shown.text==='' && !shown.visible && shown.open,'empty consent text: '+JSON.stringify(shown));
+      await page.keyboard.insertText(KEY);
+      await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+      await page.waitForFunction(()=>(window.__connected || []).length>0,null,{timeout:8000});
+      const st=stores(posts).map(p=>JSON.parse(p.body));
+      check(st.length===1 && st[0].consent_version===EMPTY.version && st[0].consent_sha256===EMPTY.sha256,
+        'empty consent: store does not carry its version and hash '+JSON.stringify(st.map(x=>[x.consent_version,x.consent_sha256])));
+      check(!errors.length,'empty consent: page errors: '+errors.join(' | '));
+    }finally{await ctx.close();}
+  }
+  for(const [name,consent,words] of [['only spaces',{json:consentEntry('k9-skuska-8','sk','   ')},/nepodarilo overiť/],['not approved',{status:503,json:{error:'k9_not_approved'}},/nie je povolené/],
     ['no answer',{status:500,json:{}},/nepodarilo načítať/],['K9 not running',{status:424,json:{error:'vault_unavailable'}},/teraz nedostupné/],
     ['action unknown',{status:400,json:{error:'invalid_request'}},/nepodarilo načítať/],['wrong hash',{json:{...OTHER,sha256:CONSENT.sha256}},/nepodarilo overiť/]]){
     const {ctx,page,errors,posts}=await open(browser,1440,{k9:happy,mutate,consent});
