@@ -162,11 +162,9 @@ body.nx-workspace:not([data-risk-pending]) .first-conversation > .first-log .fir
 /* The right strip: the repository, the handbook and "Ako spravovať ekosystém" stand below the terminal,
    the same lens toggle on the same edge. */
 body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab):not([hidden]) {
-  position:fixed; z-index:65; right:0; top:50%; transform:translateY(-50%) translateX(var(--nx-shift,0px));
-
+  position:fixed; z-index:65; right:0; top:calc(50% - 22px); transform:translateX(var(--nx-shift,0px));
 }
 /* The button of the open box stands on the box's left edge and shows ❯: it folds the box back to the right. */
-[dir=rtl] body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] {right:auto;}
 body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true] > * {display:none;}
 body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[aria-expanded=true]::before {content:'❯';direction:ltr;unicode-bidi:isolate;}
 @media (prefers-reduced-motion:no-preference) {
@@ -184,6 +182,20 @@ body.nexus-console > .nx-terminal-tab > span {direction:ltr;unicode-bidi:isolate
 #nx-sidebar-toggle[aria-expanded=true] span,[dir=rtl] #nx-sidebar-toggle[aria-expanded=false] span {display:block;transform:rotate(180deg);}
 [dir=rtl] #nx-sidebar-toggle[aria-expanded=true] span {transform:none;}
 body.nexus-console > :is(.nx-terminal-tab,.nx-repo-tab)[hidden] {display:none;}
+@media screen {
+  body.nexus-console:not([data-rd-rail]) > .nx-scene-rail {bottom:calc(var(--nx-footer-h, var(--rd-footer-height, 48px)) + 4px);}
+  body.nexus-console[data-rd-rail="combined"] > #nx-checklist-trigger {position:fixed;z-index:65;}
+  body.nexus-console[data-rd-rail="combined"] > :is(.nx-terminal-tab,.nx-repo-tab,#nx-checklist-trigger,.nx-scene-rail)[inert] {visibility:hidden;}
+}
+@media screen and (min-width: 900px) {
+  body.nexus-console.nx-workspace[data-rd-rail="combined"]:dir(rtl) main {padding-right:var(--nx-rail-room);}
+}
+@media screen and (max-width: 899.98px) {
+  body.nexus-console:not([data-rd-rail]):has(main[data-nx-box=nav]) > .nx-scene-rail {visibility:hidden;}
+  body.nexus-console.nx-workspace[data-rd-rail="combined"]:dir(rtl) .first-conversation {
+    padding-inline:var(--nx-rail-room) var(--rd-agenda-padding);
+  }
+}
 body.nexus-console .nx-terminal-icon {
   display:inline-grid; place-items:center; flex:0 0 44px; min-width:44px; width:44px;
   height:44px; margin:0;padding:0;border:1px solid transparent; border-radius:50%;

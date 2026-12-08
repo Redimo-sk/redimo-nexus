@@ -46,16 +46,21 @@ const data={
 const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.mp3':'audio/mpeg','.wav':'audio/wav'};
 const height=820;
 const ids=['nx-terminal','nx-repo','nx-book','nx-guide','nx-checklist-box'];
+const railSelector='body > :is(.nx-terminal-tab,.nx-repo-tab,#nx-checklist-trigger), .nx-scene-rail .rd-trace button';
+const shortCases=[[320,480],[390,570]];
 const mutants={
-  // CEO 7. 12.: the open box's button must move to the box's edge, the rest stay on the right edge.
-  'stĺpec bez presunu':[["if(open && !mobile)open.style.setProperty('--nx-shift'","if(false)open.style.setProperty('--nx-shift'"]],
-  'celý stĺpec k boxu':[["if(open && !mobile && rtl){","if(open && !mobile){"]],
+  // Only the open drawer's toggle moves to the folding edge.
+  'stĺpec bez presunu':[["if(open && !mobile && !rtl)open.style.setProperty('--nx-shift'","if(false)open.style.setProperty('--nx-shift'"]],
+  'celý stĺpec k boxu':[["open.style.setProperty('--nx-shift',(left-open.offsetLeft)+'px');",
+    "agendas.forEach(control=>control.style.setProperty('--nx-shift',(left-control.offsetLeft)+'px'));"]],
   'inej triedy':[["s.trigger.classList.add('nx-repo-tab');","s.trigger.className='nx-repo-tab nx-own-button';"]],
   'vlastného dialógu':[["s.panel=add(host,'div');","s.panel=add(host,'dialog');"],
     ["s.panel.className='nx-terminal-panel nx-repo-panel';","s.panel.className='nx-repo-dialog';s.panel.open=true;"]],
   // Small screens: the column must leave the rail its place (own lane) and follow the rail when it changes.
-  'bez pruhu':[["for(const node of [trigger,...below])node.style.right=lane+'px';","void lane;"]],
-  'bez sledovania lišty':[["  if(rail){\n    new ResizeObserver(position).observe(rail);","  if(false){\n    new ResizeObserver(position).observe(rail);"]],
+  'bez pruhu':[["rail.style.right=sceneRight+'px';","rail.style.right='0px';"]],
+  'bez sledovania lišty':[["    railSizeObserver.observe(rail);\n    railChanges.observe(rail,{subtree:true,attributes:true,attributeFilter:['hidden']});",""]],
+  'bez zalomenia':[["if(height<=maxBottom-minTop){","if(true){"]],
+  'stĺpec nad otvoreným menu':[["const menuOpen=narrow && main?.dataset.nxBox==='nav';","const menuOpen=false;"]],
   'kópie namiesto presunu':[["  const transcript=block(log,'div','first-transcript');",
     "  {const copy=add(log,'details');copy.className='first-handbook';add(copy,'summary','Ako spravovať ekosystém');}\n  const transcript=block(log,'div','first-transcript');"]]
 };
@@ -170,7 +175,7 @@ function measure(ids){
     radius:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius],position:s.position};};
   const shown=n=>!!n && !n.hidden && n.getClientRects().length>0 && n.getBoundingClientRect().width>0;
   const doc=document.scrollingElement;
-  const strip=[...document.querySelectorAll('body > button[aria-controls]')];
+  const strip=[...document.querySelectorAll('body > :is(.nx-terminal-tab,.nx-repo-tab)')];
   const face=b=>b.querySelector(':scope > span[aria-hidden=true]');
   // The icon is painted: text, an SVG or the compass mask in a colour that differs from the button's background.
   const painted=b=>{const f=face(b);if(!f)return false;if(f.textContent.trim())return true;
@@ -182,7 +187,7 @@ function measure(ids){
   return {dir:document.documentElement.dir,
     order:strip.filter(shown).map(b=>b.getAttribute('aria-controls')),
     buttons:Object.fromEntries(ids.map(id=>{const b=document.querySelector(`body > [aria-controls=${id}]`);return [id,b && {tag:b.tagName,
-      cls:[...b.classList].filter(c=>!['nx-repo-tab','nx-terminal-tab'].includes(c)),label:b.getAttribute('aria-label'),title:b.title,
+      cls:[...b.classList].filter(c=>!['nx-repo-tab','nx-terminal-tab'].includes(c)),label:b.getAttribute('aria-label'),title:b.querySelector('.nx-tip')?.textContent,
       expanded:b.getAttribute('aria-expanded'),shown:shown(b),icon:painted(b),...look(b),rect:rect(b)}];})),
     panels:Object.fromEntries(ids.map(id=>{const p=document.getElementById(id);return [id,p && {tag:p.tagName,cls:[...p.classList],
       role:p.getAttribute('role'),label:p.getAttribute('aria-label'),shown:shown(p),text:p.innerText,dd:p.querySelectorAll('dt,dd').length,
@@ -195,9 +200,52 @@ function measure(ids){
     scroll:[doc.scrollWidth,doc.clientWidth]};
 }
 
-// Touch targets on a small screen: the strip buttons and the scene rail (Checklist and the scene switches) do not
-// cover each other. Five points of every button (the centre and four points halfway to its corners, inside the
-// round shape) must hit that very button, at 320x640, at 200 % zoom (640x400 CSS px) and at 390x844.
+async function mobileMenu(page,check){
+  const rail=page.locator(railSelector);
+  const tabStops=await rail.evaluateAll(nodes=>nodes.filter(n=>!n.disabled && n.getClientRects().length)
+    .map(n=>n.getAttribute('aria-controls') || n.getAttribute('aria-label')));
+  check(tabStops.slice(0,5).join(' ')===ids.join(' ') && tabStops.length>5,
+    `agenda and scene DOM order ${JSON.stringify(tabStops)}`);
+  await page.locator('.nx-terminal-tab').focus();
+  for(const name of tabStops.slice(1)){
+    await page.keyboard.press('Tab');
+    const active=await page.evaluate(()=>document.activeElement.getAttribute('aria-controls') || document.activeElement.getAttribute('aria-label'));
+    check(active===name,`Tab reached ${active}, expected ${name}`);
+  }
+  await page.keyboard.press('Escape');
+  const menu=page.locator('.nx-box-switch [data-nx-box=nav]');
+  await menu.click();
+  await settle(page);
+  check(await menu.getAttribute('aria-pressed')==='true','mobile menu did not open');
+  check(await rail.evaluateAll(nodes=>nodes.every(n=>n.closest('[hidden]') ||
+    (n.closest('[inert]') && getComputedStyle(n).visibility==='hidden'))),'rail still visible or focusable over the menu');
+  const links=page.locator('#nx-level2 a[href], #nav a[href]');
+  check(await page.locator('#nav a[href]').count()>0,'left menu has no links');
+  for(const link of await links.all()){
+    await link.scrollIntoViewIfNeeded();
+    const {x,y,name}=await link.evaluate(n=>{
+      const {left,top,width,height}=n.getBoundingClientRect();
+      document.addEventListener('click',event=>{
+        window.__menuCenterHit=n.contains(event.target);
+        event.preventDefault();event.stopImmediatePropagation();
+      },{capture:true,once:true});
+      window.__menuCenterHit=false;
+      return {x:left+width/2,y:top+height/2,name:n.getAttribute('aria-label') || n.textContent.trim()};
+    });
+    await page.mouse.click(x,y);
+    check(await page.evaluate(()=>window.__menuCenterHit),`${name}: centre click missed the menu link`);
+  }
+  await page.locator('#nav a[href]').first().focus();
+  await page.keyboard.press('Escape');
+  await settle(page);
+  check(await menu.evaluate(n=>n.getAttribute('aria-pressed')==='false' && document.activeElement===n),
+    'Escape did not close the menu and restore focus to its opener');
+  const restored=await rail.evaluateAll(nodes=>nodes.filter(n=>!n.disabled && !n.closest('[hidden], [inert]') &&
+    getComputedStyle(n).visibility==='visible').map(n=>n.getAttribute('aria-controls') || n.getAttribute('aria-label')));
+  check(JSON.stringify(restored)===JSON.stringify(tabStops),'the previous rail controls did not return after closing the menu');
+}
+
+// Measure the centre and four inset points of every rail button, including a late Checklist.
 async function runHits(browser,width,h,forced,mutant=null){
   const label=`hits ${width}x${h}${forced?'-fc':''}${mutant?'-mutant':''}`;const failures=[];const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
   const {ctx,page,errors}=await open(browser,width,'sk',mutant,{height:h,forced});
@@ -211,7 +259,8 @@ async function runHits(browser,width,h,forced,mutant=null){
     // follow the rail itself.
     await page.evaluate(()=>{document.getElementById('nx-checklist-trigger').hidden=true;
       const rail=document.querySelector('.nx-scene-rail'),like=rail?.querySelector('button[aria-pressed]');
-      if(like){const late=like.cloneNode(true);late.removeAttribute('id');late.dataset.late='';late.hidden=true;rail.prepend(late);}});
+      if(like){const late=like.cloneNode(true);late.removeAttribute('id');late.dataset.late='';late.hidden=true;
+        (rail.querySelector('.rd-trace') || rail).prepend(late);}});
     await settle(page);
     // A layout change while it is hidden places the column without it (as on first load).
     await page.setViewportSize({width,height:h+24});await settle(page);
@@ -221,17 +270,19 @@ async function runHits(browser,width,h,forced,mutant=null){
     // Only then the rail grows: nothing but the rail itself tells the column.
     await page.evaluate(()=>{const late=document.querySelector('.nx-scene-rail button[data-late]');if(late)late.hidden=false;});
     await settle(page);
-    const take=()=>page.evaluate(()=>{
+    const take=()=>page.evaluate(selector=>{
       const shown=n=>!n.hidden && !n.closest('[hidden]') && n.getClientRects().length>0 && getComputedStyle(n).visibility!=='hidden';
-      const targets=[...document.querySelectorAll('body > button[aria-controls], .nx-scene-rail button')].filter(shown);
+      const targets=[...document.querySelectorAll(selector)].filter(shown);
       const name=b=>b.getAttribute('aria-label') || b.id || b.textContent.trim().slice(0,24);
+      const bottom=document.querySelector('.nx-scroll').getBoundingClientRect().bottom;
       return targets.map(b=>{const r=b.getBoundingClientRect();
         const points=[[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]].map(([fx,fy])=>{
           const x=r.left+r.width*fx,y=r.top+r.height*fy,hit=document.elementFromPoint(x,y);
           return hit && (hit===b || b.contains(hit)) ? null : `${Math.round(x)},${Math.round(y)}→${hit ? name(hit.closest('button') || hit) : 'nothing'}`;}).filter(Boolean);
-        return {name:name(b),w:Math.round(r.width),h:Math.round(r.height),inView:r.left>=0 && r.top>=0 && r.right<=innerWidth+.5 && r.bottom<=innerHeight+.5,
-          rect:[r.left,r.top,r.right,r.bottom].map(v=>Math.round(v)),missed:points};});
-    });
+        return {name:name(b),scene:!!b.closest('.rd-trace'),w:Math.round(r.width),h:Math.round(r.height),
+          inView:r.left>=0 && r.top>=0 && r.right<=document.documentElement.clientWidth+.5 && r.bottom<=Math.min(bottom,innerHeight)+.5,
+          rect:[r.left,r.top,r.right,r.bottom],missed:points};});
+    },railSelector);
     // Measure a layout that holds (the rail and the column may settle after the conversation opens).
     let m=await take();
     for(let i=0;i<20;i++){await page.waitForTimeout(100);await settle(page);const n=await take();if(JSON.stringify(n)===JSON.stringify(m))break;m=n;}
@@ -241,6 +292,26 @@ async function runHits(browser,width,h,forced,mutant=null){
       check(t.inView,`${t.name}: outside the viewport ${JSON.stringify(t.rect)}`);
       check(!t.missed.length,`${t.name}: points hit another target ${JSON.stringify(t.missed)}`);
     }
+    for(const [index,a] of m.entries()){
+      const [left,top,right,bottom]=a.rect;
+      for(const b of m.slice(index+1)){
+        const [l,t,r,d]=b.rect;
+        check(!(left<r-.5 && l<right-.5 && top<d-.5 && t<bottom-.5),`${a.name} overlaps ${b.name}`);
+      }
+    }
+    const agendas=m.filter(t=>!t.scene), scene=m.find(t=>t.scene);
+    check(agendas.length===5 && !!scene,'expected five agendas and the scene group');
+    if(agendas.length && scene){
+      const first=agendas[0].rect, last=agendas.at(-1).rect, sceneRect=scene.rect;
+      if(Math.abs(sceneRect[0]-last[0])<.5){
+        check(Math.abs(sceneRect[1]-last[3]-4)<.5,'scene does not follow the last agenda with a 4 px gap');
+      }else{
+        check(Math.abs(sceneRect[2]-first[0])<.5 && Math.abs(sceneRect[1]-first[1])<.5,
+          'scene is outside the adjacent column');
+      }
+    }
+    if(shortCases.some(([w,h0])=>w===width && h0===h))await mobileMenu(page,check);
+    await noteSecurity(page,failures);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
   finally{await ctx.close();}
@@ -388,7 +459,7 @@ async function runCeo(browser,theme,mutant=null){
     await page.evaluate(t=>localStorage.setItem('redimo-theme',t),theme);await page.reload();
     await page.waitForFunction(()=>document.querySelector('body > .nx-terminal-tab:not([hidden])') && document.fonts.status==='loaded');
     await settle(page);
-    const where=()=>page.evaluate(()=>Object.fromEntries([...document.querySelectorAll('body > [aria-controls]:not([hidden])')]
+    const where=()=>page.evaluate(()=>Object.fromEntries([...document.querySelectorAll('body > :is(.nx-terminal-tab,.nx-repo-tab):not([hidden])')]
       .map(b=>{const r=b.getBoundingClientRect();return [b.getAttribute('aria-controls'),{x:Math.round(r.left),right:Math.round(r.right),y:Math.round(r.top),
         glyph:getComputedStyle(b,'::before').content}];})));
     // Opening the terminal goes through its queue (asynchronous): wait until the button says its box is open or
@@ -493,28 +564,32 @@ async function runTerminal(browser,failures){
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   const failures=[],runs=[[1920,'sk'],[1440,'sk'],[375,'sk'],[1440,'ar'],[320,'ar'],[1440,'sk',{forced:true}],[1440,'sk',{legacy:true}],[375,'sk',{legacy:true}]];
   const caught=[];
+  const hitMutants=[['bez pruhu',640,400],['bez sledovania lišty',320,640],
+    ['bez zalomenia',320,480],['stĺpec nad otvoreným menu',320,480]];
+  const drawerMutants=['stĺpec bez presunu','celý stĺpec k boxu'];
   try{
     for(const [w,l,o] of runs){const r=await run(browser,w,l,dict[l],null,o);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
-    for(const [w,h,f] of [[320,640,false],[320,640,true],[640,400,false],[390,844,false]]){
+    for(const [w,h,f] of [[320,640,false],[320,640,true],[640,400,false],[390,844,false],...shortCases]){
       const r=await runHits(browser,w,h,f);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
-    for(const [name,w,h] of [['bez pruhu',640,400],['bez sledovania lišty',320,640]]){
+    for(const [name,w,h] of hitMutants){
       const r=await runHits(browser,w,h,false,name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
       else failures.push(`mutant ${name}: survived`);
     }
     for(const theme of ['light','dark','hc']){const r=await runCeo(browser,theme);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
-    for(const name of ['stĺpec bez presunu','celý stĺpec k boxu']){
+    for(const name of drawerMutants){
       const r=await runCeo(browser,'dark',name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
       else failures.push(`mutant ${name}: survived`);
     }
     await runTerminal(browser,failures);console.log('checked available terminal');
-    for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu','bez pruhu','bez sledovania lišty'].includes(n))){
+    const hitMutantNames=hitMutants.map(([name])=>name);
+    for(const name of Object.keys(mutants).filter(n=>!drawerMutants.includes(n) && !hitMutantNames.includes(n))){
       const r=await run(browser,1440,'sk',dict.sk,name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
       else failures.push(`mutant ${name}: survived`);
     }
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} B2b-1 right strip checks`);process.exitCode=1;}
-  else console.log(`PASS B2b-1 right strip: terminal ❯_, Repozitár, Príručka and Ako spravovať in one column as the same lens toggle (class, 44 px, shape, right edge, no overlap), painted icons, click and Enter open the terminal's panel type, one at a time, Escape returns focus, AX tree names and expanded, handbook and guide moved out of the conversation, repository without placeholder; ${runs.length} runs (1440/375 sk, 1440/320 ar RTL, forced colours, no checkVisibility), mutants caught ${caught.length}/${Object.keys(mutants).length}; touch targets at 320x640 (also forced colours), 640x400 and 390x844 hit their own button at 5 points each, also when the Checklist shows late, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS right strip (${runs.length} drawer runs, plus touch targets and mobile menus). Mutants caught ${caught.length}/${Object.keys(mutants).length}.`);
 })().catch(err=>{console.error(err);process.exitCode=1;});
