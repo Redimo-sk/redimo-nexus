@@ -187,14 +187,14 @@ SQL
         JOIN owner_message m ON m.id=r.message_id JOIN provider p ON p.id=r.provider_id
         WHERE m.request_id='0cf5afd3-d137-44d5-aa48-15d29262fc51' ORDER BY r.provider_id" > "$D/new-provider-rows"
     cmp "$D/provider-rows" "$D/new-provider-rows"
-    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock" | rg '^applied 0 units'
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock" | grep "^applied 0 units"
     python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
     if runuser -u redimo-nexus-brana -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" \
             -uredimo-nexus-brana nexus -e 'SELECT id FROM person' >"$D/wide-grant" 2>&1; then
         echo 'K7 bridge account can read a core table' >&2
         exit 1
     fi
-    rg -q 'ERROR 1142' "$D/wide-grant"
+    grep -q "ERROR 1142" "$D/wide-grant"
     "${K7_PYTHON:-python3}" -B brana-botov/testy/skuska_k7_nexus.py "$D/db.sock"
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='sprava' AND replayed=0") = 3 ]]
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='sprava' AND replayed=1") = 2 ]]
