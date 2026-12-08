@@ -71,8 +71,8 @@ def _deepseek_prepare_turn(profile: Path) -> None:
         patch.replace(profile / patch.name)
 
 
-# Kimi Code 2.8.1 is only verified with -p <text>. Verify stdin or a prompt
-# file with the restricted one-step agent before adding the bridge route.
+# Kimi has a separate, explicitly selected connection adapter in kimi_acp.py.
+# Do not convert a generic "api" or "subscription" choice into a Kimi account.
 # Vibe 3.2.0 accepts stdin, but even its restricted agent advertised seven
 # tools. Verify an empty outbound tool inventory and no tool execution first.
 PROVIDERS = {

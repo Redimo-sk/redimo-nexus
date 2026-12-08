@@ -69,7 +69,7 @@ application output is never logged. `application.check_login()` checks access wi
 | Grok Build 1.0.98 | `api` via `XAI_API_KEY` | `subscription` via `login --device-auth` | `providers/grok/<ordinal>/<method>/.grok` | Private file via `--prompt-file` | The prompt-file check recorded here used 1.0.77. |
 | Qwen Code 0.29.2 | `api` via `OPENAI_API_KEY` on QwenCloud International Standard | Plus/Pro uses the CLI's loopback daemon flow, which the bridge does not expose. Token Plan and other regional routes are outside this entry. | `providers/qwen/<ordinal>/api/.qwen` | stdin; `-p` carries a fixed instruction | Confirm `qwen3.8-max` access on this API route and the JSON reply through the bridge. |
 | DeepSeek Harness 0.2.2-rc.5 | `api` via `DEEPSEEK_API_KEY` | API access only | `providers/deepseek/<ordinal>/api/.dsh` | stdin via `-` | Confirm a single completed `deepseek-flash` turn with an empty outbound tool inventory through the bridge. |
-| Kimi Code 2.8.1 (excluded) | The native adapter reads `NEXUS_KIMI_KEY` for key-based access. | Native device login uses `login --region global`. | No bridge profile | Only `-p <text>` is verified for this version. | Verify stdin or a prompt-file option with the restricted one-step agent. Device login and turns must share the per-profile lock because the refresh token rotates. |
+| Kimi Code 2.8.1 (explicit ACP adapter) | Choose Moonshot API or a Kimi membership key separately. | Device login is outside this adapter. | Per-account lock and fresh private tmpfs for each turn | ACP JSON-RPC on stdin/stdout | Verify the deployment’s connection grants and actual owner selection. |
 | Mistral Vibe 3.2.0 (excluded) | The CLI supports `MISTRAL_API_KEY`. | The native `--setup` wizard offers browser sign-in. | No bridge profile | stdin via `-p` without text in the native check | The restricted agent still advertised seven tools and performed a catalogue lookup. Verify an empty outbound tool inventory and a single text-only turn with no tool execution. |
 
 Add further descriptions to `PROVIDERS` after verifying the installed application version. The argv
@@ -87,3 +87,13 @@ python3 -B tools/test_provider_bridge.py    # the link with synthetic provider a
 
 The message text never appears in the process list: `/proc` on the reference node has no `hidepid` (checked
 7 Dec 2026), so argv must not carry it.
+
+## Kimi Code ACP
+
+Use `KimiAcpApplication(Selection(connection, generation, model), owner_state, resolve=resolve, is_current=is_current, runtime_root=runtime)` as the application of the existing `ProviderLink(bridge, application)`. The launcher supplies the authorized connection, generation, model and a canonical, holder-owned 0700 tmpfs directory. If no directory is supplied, the native adapter checks its existing service runtime. Each provider turn gets a fresh private HOME and working directory. Persistent bridge locks and cursors stay with their existing owners.
+
+The chosen connection must have provider `kimi` and login `moonshot_api` (global usage billing) or `kimi_membership_key` (membership billing). A generic login or device grant is rejected. The read-only resolver must return a `KeyGrant` for the exact selection from the authorized key service. The independent current-grant check must validate that same connection and generation before dispatch and result release. Never derive either callback from a provider name alone. No production key resolver or database grant is installed by this patch.
+
+This adapter starts one pinned `kimi acp` process per turn. The client requests no tools or MCP servers. The tool allowlist and denylist in the ephemeral config jointly leave no tools available. Each message is a text block on stdio. Slash commands, resume, reverse requests, tool events, mismatched sessions and non-text output are rejected. An installation with an organization-managed Kimi policy requires separate qualification. The existing native device-login and first-assignment paths are unchanged.
+
+Run `tools/test-official-kimi.sh /path/to/verified-kimi-2.8.1` on an isolated Linux test host. It checks the real client against a loopback TLS fixture inside a private network namespace. The ACP test exercises two simultaneous Moonshot API accounts, membership billing, exact Unicode input, revocation and an HTTP 401. It makes no requests to a provider service.
