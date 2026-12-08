@@ -562,7 +562,8 @@ class Scenario:
             connection.close()
         QA.answers.append(payload)
         text = payload.decode('utf-8')
-        assert not any(mark in text for mark in ('bao:', '/run/', '/var/', '/etc/', 'nexus/data')), text[:200]
+        if any(mark in text for mark in ('bao:', '/run/', '/var/', '/etc/', 'nexus/data')):
+            raise AssertionError('unexpected internal reference in HTTP response')
         return response.status, json.loads(payload)
 
     def expect(self, body, status, error=None, port=CONSOLE_PORT):
