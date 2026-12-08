@@ -289,7 +289,7 @@
           "guide_en": "Use your own provider API key. Mistral Agents CLI runs on this node to verify access and handle the first assignment.",
           "guide_url": "https://docs.mistral.ai/studio/agents/reference/cli",
           "console_url": "https://console.mistral.ai/api-keys/",
-          "model_example": "mistral-large-4"
+          "model_example": "mistral-large-4-0"
         }
       ],
       "note_en": "Use Mistral Vibe directly in your terminal.",

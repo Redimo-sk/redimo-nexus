@@ -21,7 +21,7 @@ TREE_HASH = '0649097238b84707755af0a2adf209b0dc7f304ec8eeaaaf3bbe578796b5f50c'
 DEFAULT_METHOD = 'qwen_cloud_intl_standard'
 CLOUD_ENDPOINTS = {
     DEFAULT_METHOD: 'https://maas.qwencloudapi.com/compatible-mode/v1',
-    'qwen_cloud_cn_standard': 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
     'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
     'qwen_cloud_cn_token': 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
 }

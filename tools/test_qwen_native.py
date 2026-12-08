@@ -58,7 +58,7 @@ def main():
     assert app.begin()['url'].startswith('https://docs.qwencloud.com/')
     domains = {
         'qwen_cloud_intl_standard': 'maas.qwencloudapi.com',
-        'qwen_cloud_cn_standard': 'maas.qianwenaiapi.com',
+        'qwen_cloud_cn_standard': 'cn-beijing.maas.qwencloudapi.com',
         'qwen_cloud_intl_token': 'token-plan.maas.qwencloudapi.com',
         'qwen_cloud_cn_token': 'token-plan.maas.qianwenaiapi.com',
     }
