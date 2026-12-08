@@ -47,8 +47,9 @@ const frames=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>re
 async function shot(page,name){if(shots)await page.screenshot({path:path.join(shots,name)});}
 
 // k9: null = no K9 route (404); otherwise a function (body,state) -> {status,json} or 'abort'.
-async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scale=1}={}){
+async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scale=1,clean=null}={}){
   const data=fixture();
+  if(clean){data["/state"].l0_providers=clean.providers;data["/state"].provider_bootstrap=clean.projection;}
   const ctx=await browser.newContext({viewport:{width,height},deviceScaleFactor:scale,locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce'});
   const posts=[],urls=[];const k9state={accounts:[],verifyCalls:0};
   await ctx.route('**/*',async r=>{
@@ -64,7 +65,7 @@ async function open(browser,width,{k9=null,lang=null,mutate=null,height=820,scal
       }
       if(u.pathname==='/provider'){
         const ask=JSON.parse(body);
-        const found=slots.find(item=>item.provider_key===ask.provider);
+        const found=(clean?.providers || slots).find(item=>item.provider_key===ask.provider);
         if(ask.action==='access' && found)return r.fulfill({json:found});
         if(ask.action==='status')return r.fulfill({json:{ready:false,login_state:'idle'}});
         return r.fulfill({json:{}});
@@ -124,11 +125,11 @@ async function keyFormFacts(page){
       consent:/^Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa\. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet\./.test(document.getElementById('nx-wizard-k9-consent')?.textContent || ''),
       submit:b?.textContent,described:b?.getAttribute('aria-describedby')==='nx-wizard-k9-consent'};});
 }
-function formChecks(check,form){
+function formChecks(check,form,expectedSubmit='Pripojiť'){
   check(form.label==='Gemini 1','label not proposed '+JSON.stringify(form));
   check(form.method==='Gemini API cez trezor' && !form.select && form.hidden==='gemini_vault_api','the only vault method not taken by itself '+JSON.stringify(form));
   check(form.focus==='credential','cursor not in the key field '+JSON.stringify(form));
-  check(!form.checkbox && form.consent && form.submit==='Pripojiť' && form.described,'consent is not the click on Pripojiť '+JSON.stringify(form));
+  check(!form.checkbox && form.consent && form.submit===expectedSubmit && form.described,'consent is not the click on Pripojiť '+JSON.stringify(form));
 }
 const secretSeen=(page,key)=>page.evaluate(k=>{
   const all=[document.documentElement.outerHTML,[...document.querySelectorAll('input')].map(i=>i.value).join('|'),location.href,
@@ -175,7 +176,8 @@ async function runMain(browser,width,failures,lang=null){
     await page.waitForSelector('.nx-wizard-k9 input[name=credential]');
     const field=await page.locator('.nx-wizard-k9 input[name=credential]').evaluate(n=>({type:n.type,auto:n.autocomplete}));
     check(field.type==='password' && field.auto==='off','key field '+JSON.stringify(field));
-    formChecks(check,await keyFormFacts(page));
+    const expectedSubmit=lang ? JSON.parse(await fs.readFile(path.join(assets,'console-'+lang+'.json'),'utf8'))['Pripojiť'] : 'Pripojiť';
+    formChecks(check,await keyFormFacts(page),expectedSubmit);
     await page.locator('.nx-wizard-k9 input[name=credential]').fill(KEY);
     await page.locator('.nx-wizard-k9 button[data-act=store]').click();
     const cleared=await page.locator('.nx-wizard-k9 input[name=credential]').first().inputValue().catch(()=>'');
@@ -365,7 +367,7 @@ async function runConsentView(browser,failures,width,height,scale){
   return label;
 }
 const mutants=[
-  ['provider click goes on',"const choice=btn(set,'',()=>{s.provider=key;go(1);},'provider');","const choice=btn(set,'',()=>{s.provider=key;},'provider');"],
+  ['provider click goes on',"      go(1);\n    },'provider');","    },'provider');"],
   ['entry opens the key way',"way:options.way==='key' ? 'key' : null","way:null"],
   ['cursor goes to the key',"if(!form.contains(document.activeElement))key.focus({preventScroll:false});",""],
   ['only vault method taken by itself',"if(methods.length===1){","if(false){"],
@@ -422,9 +424,85 @@ async function runNoK9(browser,failures){
   }finally{await ctx.close();}
   return label;
 }
+async function runCleanInventory(browser,width){
+  const access=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8')).providers;
+  const native=Object.entries(access).map(([key,v])=>({provider_key:key,display_name:key,selector_label:key,
+    app_installed:key==='codex',modes:key==='codex'?['subscription']:[],access:{...v,methods:v.methods.map(m=>({...m,
+      app_installed:key==='codex' && m.id==='chatgpt_device'}))}}));
+  const providers=Object.fromEntries([...native.map(s=>s.provider_key),'antigravity','grokbot'].map(k=>[k,{
+    state:k==='codex'?'verified':'not_prepared',observed_at:null,reason:k==='grokbot'?'external_gateway_required':null,components:{}}]));
+  const projection={schema_version:1,observed_at:null,providers};
+  const rows=['A','B'].map((k,i)=>({account_id:'fixture-'+k,provider:'gemini',label:'QA '+k,state:'key_saved',generation:i+1}));
+  const k9=(q,st)=>{if(q.action==='list')st.accounts=structuredClone(rows);return happy(q,st);};
+  const {ctx,page,posts,errors}=await open(browser,width,{k9,clean:{providers:native,projection}});
+  const eq=require('node:assert/strict');
+  try{
+    await start(page);
+    const choice=k=>page.locator('dialog [data-provider="'+k+'"]');
+    await page.waitForFunction(()=>document.querySelector('dialog [data-provider=gemini]')?.textContent.includes('2 účty'));
+    eq.equal(await page.locator('dialog [data-act="provider"]').count(),13);
+    for(const k of ['antigravity','grokbot'])eq.equal(await choice(k).isDisabled(),true);
+    eq.match(await choice('grokbot').textContent(),/externú bránu/);
+    eq.match(await choice('codex').textContent(),/Pripojiť/);
+    await choice('codex').click();
+    await page.locator('dialog input[value=login]').check();
+    const select=page.locator('dialog [name=mode]');
+    await select.waitFor();
+    eq.equal(await select.locator('option:not([value=""])').count(),1);
+    eq.equal(await page.locator('dialog button').filter({hasText:/Nainštalovať|Pripraviť aplikáciu/}).count(),0);
+    await page.locator('dialog [data-act=next]').click();
+    eq.equal(await page.locator('dialog h3').textContent(),'Prehľad pripojenia');
+    eq.equal(await page.evaluate(()=>window.__connected.length),0);
+    await page.getByRole('button',{name:'Pridať ďalší účet'}).click();
+    await choice('gemini').click();
+    const accounts=page.locator('dialog .nx-wizard-accounts li');
+    await accounts.nth(1).waitFor();
+    eq.deepEqual(await accounts.locator('bdi').allTextContents(),['QA A','QA B']);
+    await accounts.nth(1).getByRole('button',{name:'Overiť spojenie'}).click();
+    await page.waitForFunction(()=>document.querySelector('dialog .nx-wizard-accounts li:nth-child(2) .nx-wizard-state')?.textContent==='Pripojený');
+    // K9 supplies an account UUID and a provider key. Neither identifies a K7 agent.
+    await page.evaluate(()=>{window.__openedAgents=[];document.addEventListener('nexus-agent-card-open',e=>window.__openedAgents.push(e.detail));});
+    await page.locator('dialog [data-act=next]').click();
+    const wrong=page.getByRole('button',{name:'Otvoriť kartu agenta'});
+    if(await wrong.count())await wrong.click();
+    eq.deepEqual(await page.evaluate(()=>window.__openedAgents),[],'a provider key was used as agent_id');
+    await page.locator('dialog [data-act=accounts]').click();
+    eq.deepEqual(await accounts.locator('bdi').allTextContents(),['QA A','QA B']);
+    eq.equal(await accounts.nth(1).locator('.nx-wizard-state').textContent(),'Pripojený');
+    eq.equal(await accounts.nth(0).locator('.nx-wizard-state').textContent(),'Kľúč je uložený v trezore');
+    const actions=posts.map(p=>({path:p.path,...JSON.parse(p.body)}));
+    eq.deepEqual(actions.filter(x=>x.action==='verify').map(x=>[x.account_id,x.expected_generation]),[['fixture-B',2]]);
+    eq.equal(actions.some(x=>['prepare','install','login','store','send'].includes(x.action)),false);
+    eq.equal(errors.length,0);
+    if(shots)await shot(page,'cisty-instalator-'+width+'.png');
+    console.log(JSON.stringify({width,catalogRows:13,realCatalogSpecs:native.length,missingSlotsDisabled:2,localMethodCount:1,
+      separateAccounts:2,verifiedExactlySecond:1,accountReturn:2,inventedAgentEvents:0,installOrLoginCalls:0,jsErrors:errors.length}));
+  }finally{await ctx.close();}
+  if(process.env.NEXUS_BOOTSTRAP_EMPTY){
+    const receipt=JSON.parse(await fs.readFile(process.env.NEXUS_BOOTSTRAP_EMPTY,'utf8'));
+    eqForReceipt(receipt);
+    const run=await open(browser,width,{clean:{providers:native,projection:receipt}});
+    try{
+      await start(run.page);
+      const all=run.page.locator('dialog [data-act=provider]');
+      require('node:assert/strict').equal(await all.count(),13);
+      require('node:assert/strict').equal(await run.page.locator('dialog [data-act=provider]:disabled').count(),13);
+      require('node:assert/strict').equal(run.posts.filter(x=>['store','login','prepare'].includes(JSON.parse(x.body).action)).length,0);
+      if(shots)await shot(run.page,'cisty-instalator-bez-dokladu-'+width+'.png');
+      console.log(JSON.stringify({width,source:'external_preflight_status',observed_at:receipt.observed_at,rows:13,enabledWithoutVerifiedRoute:0}));
+    }finally{await run.ctx.close();}
+  }
+  function eqForReceipt(r){
+    const assert=require('node:assert/strict');
+    assert.equal(r.schema_version,1);assert.equal(r.observed_at,null);assert.equal(Object.keys(r.providers).length,13);
+    assert.ok(Object.values(r.providers).every(x=>!['verified','partial'].includes(x.state)));
+  }
+
+}
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  if(process.argv.includes("--clean-inventory")){try{for(const width of [320,1440])await runCleanInventory(browser,width);}finally{await browser.close();}return;}
   const failures=[];
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
     ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),

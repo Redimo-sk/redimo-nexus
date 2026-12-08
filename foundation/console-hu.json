@@ -764,5 +764,12 @@
   "Vydanie": "Release",
   "pripravuje sa": "in preparation",
   "Repozitár na zariadení a GitHub sa pripravujú.": "The repository on the device and GitHub are in preparation.",
-  "Ako spravovať ekosystém": "How to manage the ecosystem"
+  "Ako spravovať ekosystém": "How to manage the ecosystem",
+  "Pripojiť": "Csatlakozás",
+  "Prehľad pripojenia": "Kapcsolat áttekintése",
+  "Pripojenie vyžaduje pripravenú externú bránu.": "Ehhez a kapcsolathoz beállított külső átjáró szükséges.",
+  "Pripojenie zatiaľ nemá zverejnenú metódu.": "Még nem tettek közzé csatlakozási módot.",
+  "Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.": "A telepítő még nem igazolta, hogy a kapcsolat készen áll.",
+  "Spôsob pripojenia zatiaľ nie je dostupný.": "A csatlakozási mód még nem érhető el.",
+  "Pripojenie kľúčom API nie je dostupné.": "Az API-kulcsos csatlakozás nem érhető el."
 }

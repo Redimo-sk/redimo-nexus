@@ -8,7 +8,8 @@ target="$base/gemini-cli"
 adapter="$(cd -- "$(dirname -- "$0")" && pwd)/gemini_native.py"
 pin=$(/usr/bin/python3 -IB "$adapter" --pin)
 read -r version bundle_hash tree_hash <<< "$pin"
-node_release=node-v24.23.0-linux-x64
+node_version=v24.23.0
+node_release=node-${node_version}-linux-x64
 node_hash=2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
 [[ $# = 0 && $EUID = 0 && $(uname -sm) = 'Linux x86_64' ]]
 for parent in /opt /opt/redimo-nexus "$base"; do
@@ -32,7 +33,7 @@ fetch() {
         --connect-timeout 20 --max-time 300 --max-filesize 75000000 "$1" -o "$2"
 }
 fetch "https://github.com/google-gemini/gemini-cli/releases/download/v$version/gemini-cli-bundle.zip" bundle.zip
-fetch "https://nodejs.org/dist/${node_release%-linux-x64}/$node_release.tar.xz" node.tar.xz
+fetch "https://nodejs.org/dist/${node_version}/$node_release.tar.xz" node.tar.xz
 printf '%s  bundle.zip\n%s  node.tar.xz\n' "$bundle_hash" "$node_hash" | sha256sum --strict -c -
 tar -xJf node.tar.xz --no-same-owner "$node_release/bin/node" "$node_release/LICENSE"
 

@@ -771,5 +771,12 @@
   "Vydanie": "Vydání",
   "pripravuje sa": "připravuje se",
   "Repozitár na zariadení a GitHub sa pripravujú.": "Repozitář na zařízení a GitHub se připravují.",
-  "Ako spravovať ekosystém": "Jak spravovat ekosystém"
+  "Ako spravovať ekosystém": "Jak spravovat ekosystém",
+  "Pripojiť": "Připojit",
+  "Prehľad pripojenia": "Přehled připojení",
+  "Pripojenie vyžaduje pripravenú externú bránu.": "Připojení vyžaduje připravenou externí bránu.",
+  "Pripojenie zatiaľ nemá zverejnenú metódu.": "Způsob připojení zatím nebyl zveřejněn.",
+  "Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.": "Instalátor dosud nepotvrdil připravenost připojení.",
+  "Spôsob pripojenia zatiaľ nie je dostupný.": "Způsob připojení zatím není k dispozici.",
+  "Pripojenie kľúčom API nie je dostupné.": "Připojení klíčem API není k dispozici."
 }

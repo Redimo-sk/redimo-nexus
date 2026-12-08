@@ -1,0 +1,21 @@
+[Unit]
+Description=Recheck the installed Nexus provider packages without contacting providers
+After=local-fs.target
+[Service]
+Type=oneshot
+SuccessExitStatus=4
+ExecStart=/bin/bash /opt/redimo-nexus/current/provider-preparation.sh check
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=50%
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/redimo-nexus
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX

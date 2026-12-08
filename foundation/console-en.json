@@ -778,5 +778,12 @@
   "Vydanie": "Release",
   "pripravuje sa": "in preparation",
   "Repozitár na zariadení a GitHub sa pripravujú.": "The repository on the device and GitHub are in preparation.",
-  "Ako spravovať ekosystém": "How to manage the ecosystem"
+  "Ako spravovať ekosystém": "How to manage the ecosystem",
+  "Pripojiť": "Connect",
+  "Prehľad pripojenia": "Connection overview",
+  "Pripojenie vyžaduje pripravenú externú bránu.": "This connection requires a configured external gateway.",
+  "Pripojenie zatiaľ nemá zverejnenú metódu.": "No connection method has been published yet.",
+  "Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.": "The installer has not yet confirmed that this connection is ready.",
+  "Spôsob pripojenia zatiaľ nie je dostupný.": "A connection method is not yet available.",
+  "Pripojenie kľúčom API nie je dostupné.": "Connection with an API key is unavailable."
 }

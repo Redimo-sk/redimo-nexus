@@ -59,6 +59,8 @@ agent-wizard.css
 agent-wizard.js
 agent_dispatch.py
 agent_readiness.py
+antigravity-package.json
+antigravity_native.py
 app.js
 approve-first-device.py
 attach-personal-terminal.py
@@ -77,7 +79,9 @@ canonical-project-thread.sql
 addressed-message-bridge.sql
 addressed_message_bridge.py
 bridge_link.py
+install-antigravity.sh
 provider_application.py
+provider_bootstrap.py
 provider_bridge.py
 provider_bridge_catalog.py
 nexus-most
@@ -150,6 +154,7 @@ grok-readiness-window.sql
 grok_account.py
 grok_billing.py
 grok_native.py
+grokbot_bridge_probe.py
 groq-chat-lock.json
 groq_chat.py
 groq_native.py
@@ -276,6 +281,8 @@ project-manager-membership.sql
 project_import.py
 project_membership.py
 provider-access.json
+provider-bootstrap.json
+provider-preparation.sh
 provider-catalog.sql
 provider-mode.sql
 provider_observations.py
@@ -299,6 +306,8 @@ redimo-nexus-owner-password.socket
 redimo-nexus-owner.pam
 redimo-nexus-prepare-worker.service
 redimo-nexus-prepare.socket
+redimo-nexus-provider-check.service
+redimo-nexus-provider-check.timer
 redimo-nexus-pty-control.service
 redimo-nexus-pty-control.socket
 redimo-nexus-pty.service

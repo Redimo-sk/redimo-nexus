@@ -28,7 +28,8 @@ dictation=0
 with_terminal=0
 with_bridge_launcher=0
 with_claude=1
-claude_flags=(--defer-temporary-download)
+require_claude=0
+provider_command=prepare
 with_meta=0
 with_qwen=0
 with_mistral=0
@@ -46,8 +47,9 @@ for option in "$@"; do
         --lan=*) [[ $lan_mode = auto && -n ${option#*=} ]] || exit 2; lan_mode=explicit; lan_interface=${option#*=} ;;
         --with-dictation) dictation=1 ;;
         --with-terminal) with_terminal=1 ;;
-        --with-claude) with_claude=1; claude_flags=() ;;
-        --without-claude) with_claude=0 ;;
+        --with-claude) with_claude=1; require_claude=1 ;;
+        --without-claude) with_claude=0; require_claude=0 ;;
+        --providers-check-only) provider_command=check ;;
         --with-meta) with_meta=1 ;;
         --with-qwen) with_qwen=1 ;;
         --with-mistral) with_mistral=1 ;;
@@ -61,16 +63,14 @@ for option in "$@"; do
         --with-gemini) with_gemini=1 ;;
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
-            [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --with-terminal, --with-owner-access."
+        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --with-terminal, --with-owner-access, --providers-check-only."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
            exit 2 ;;
     esac
 done
-if [[ $with_gemini = 1 ]]; then /usr/bin/python3 -IB ./gemini_native.py --pin >/dev/null; fi
 if [[ $with_terminal = 1 && $lan_mode = off ]]; then
     echo "Terminál v rozhovore potrebuje súkromné HTTPS pripojenie k Nexusu." >&2
     exit 2
@@ -84,7 +84,7 @@ exec 9>/run/lock/redimo-nexus-setup.lock
 flock -x 9
 revision=$(sha256sum SHA256SUMS); revision=${revision%% *}
 if [[ ! -f $state/owner ]]; then
-    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
+    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-provider-check.{timer,service} /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
         [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
     done
     if getent passwd nexus-console >/dev/null || getent group nexus-owners >/dev/null || getent passwd nexus-update >/dev/null || getent group nexus-update >/dev/null; then
@@ -141,18 +141,6 @@ done
 if [[ $owner_access = 1 ]]; then bash "$target/install-owner-access.sh" "$owner"; fi
 if [[ $with_terminal = 1 ]]; then bash "$target/install-cockpit-terminal.sh"; fi
 bash "$target/install-vault.sh"
-bash "$target/install-codex.sh" --defer-temporary-download
-if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh" "${claude_flags[@]}"; fi
-if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi
-if [[ $with_qwen = 1 ]]; then bash "$target/install-qwen.sh"; fi
-if [[ $with_mistral = 1 ]]; then bash "$target/install-mistral.sh"; fi
-if [[ $with_grok = 1 ]]; then bash "$target/install-grok.sh"; fi
-if [[ $with_kimi = 1 ]]; then bash "$target/install-kimi.sh"; fi
-if [[ $with_deepseek = 1 ]]; then bash "$target/install-deepseek.sh"; fi
-if [[ $with_cerebras = 1 ]]; then bash "$target/install-cerebras.sh"; fi
-if [[ $with_groq = 1 ]]; then bash "$target/install-groq.sh"; fi
-if [[ $with_gemini = 1 ]]; then bash "$target/install-gemini.sh"; fi
-for chat in "${with_chat[@]}"; do bash "$target/install-$chat.sh"; done
 echo "3/4  Databáza vlastníka"
 socket=/run/mysqld/mysqld.sock
 if [[ ! -f $state/db-ready ]]; then
@@ -242,10 +230,36 @@ for asset in index.html risk-screen.js; do
 done
 status=$(curl --noproxy '*' --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' "$console_url/consent")
 [[ $status = 403 ]] || { echo "Súkromný vstup vlastníka neprešiel kontrolou." >&2; exit 1; }
+# Use the same native package socket as the wizard. No account is created here.
+provider_args=()
+[[ $with_claude = 1 ]] || provider_args+=(--skip claude)
+[[ $require_claude = 0 ]] || provider_args+=(--require claude)
+for provider in meta qwen mistral grok kimi deepseek cerebras groq gemini; do
+    flag=with_$provider
+    [[ ${!flag} = 0 ]] || provider_args+=(--require "$provider")
+done
+for chat in "${with_chat[@]}"; do provider_args+=(--require "$chat"); done
+provider_rc=0
+bash "$target/provider-preparation.sh" "$provider_command" "${provider_args[@]}" || provider_rc=$?
+if [[ $provider_rc != 0 && $provider_rc != 3 && $provider_rc != 4 ]]; then
+    echo "Prehľad prípravy klientov sa nepodarilo vytvoriť." >&2
+    exit "$provider_rc"
+fi
+/usr/bin/python3 -IB "$target/provider_bootstrap.py" summary
+bash "$target/provider-preparation.sh" install-monitor
+if [[ $provider_rc = 3 ]]; then
+    echo "Príprava výslovne vyžiadanej aplikácie neprešla. Ostatné výsledky sú v prehľade." >&2
+    exit 3
+fi
 if [[ $lan_mode != off ]]; then
     python3 -B "$target/lan_tls_setup.py" status
     echo "Na notebooku otvor Nexus. Inštalátor pre Windows ho otvorí automaticky. Pri inštalácii z konzoly vlož spojovací údaj uvedený vyššie do Open-Nexus.vbs."
     echo "Na čerstvej inštalácii zadaj v prehliadači meno $owner a svoje heslo Ubuntu. Ak tento účet používa iba kľúč, zvoľ v Nexuse možnosť párovania."
 else
     echo "Lokálny vstup je pripravený. Na notebooku použi správcovský postup SSH z návodu."
+fi
+# The portal and its verified entry point remain usable when optional preparation is incomplete.
+if [[ $provider_rc = 4 ]]; then
+    echo "Portál je pripravený. Príprava poskytovateľov je neúplná (kód 4)." >&2
+    exit 4
 fi

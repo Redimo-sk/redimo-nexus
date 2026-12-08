@@ -2,6 +2,13 @@
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Single-owner console transport over a local MariaDB Unix socket."""
 from l0_catalog import catalogue
+# Optional until the installer that publishes the version-bound pre-provisioning receipt is integrated.
+try:
+    from provider_bootstrap import snapshot as _provider_bootstrap
+except ModuleNotFoundError as e:
+    if e.name != "provider_bootstrap":
+        raise
+    _provider_bootstrap = None
 import json
 import hashlib
 from dataclasses import dataclass
@@ -420,7 +427,8 @@ class OwnerStore:
         for msg in messages:
             msg["recipients"] = receipts.get(msg["id"], [])
             msg["at"] = msg["at"].isoformat(sep=" ")
-        return {"mode":"owner-mariadb","l0_providers":slots,"first":first,"ai_manager_messages":ai_manager_messages_enabled(),
+        return {"mode":"owner-mariadb","l0_providers":slots,
+                **({"provider_bootstrap":_provider_bootstrap()} if _provider_bootstrap is not None else {}),"first":first,"ai_manager_messages":ai_manager_messages_enabled(),
                 "kind":[{"code":"chat","label":"Rozhovory"},
                 {"code":"project","label":"Projekty"}],
                 "item":[{"id":r["id"],"kind":"chat","is_system_coordination":r["id"] in coordination,"name":r["title"],"detail":r["detail"] or r["project_name"] or "Osobný rozhovor CEO",

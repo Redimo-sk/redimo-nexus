@@ -30,6 +30,27 @@ let s=null; // {step,provider,way,accounts,k9,pending,notice,connected}
 function add(parent,tag,text){const node=document.createElement(tag);if(text!=null)node.textContent=text;parent.append(node);return node;}
 function btn(parent,text,action,act){const node=add(parent,'button',text);node.type='button';if(act)node.dataset.act=act;node.addEventListener('click',action);return node;}
 function names(){const data=typeof db!=='undefined' ? db : null;return new Map((data?.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name || slot.provider_key]));}
+// The installer's inventory describes local components only. Only a published account method may start a connection.
+function inventory(){
+  const v=typeof db==='undefined' ? null : db?.provider_bootstrap;
+  return v?.schema_version===1 && v.providers && typeof v.providers==='object' && !Array.isArray(v.providers) ? v.providers : null;
+}
+function offered(key){
+  const inv=inventory(),slot=(typeof db==='undefined' ? [] : db?.l0_providers || []).find(x=>x.provider_key===key);
+  const state=inv?.[key],all=slot?.access?.methods || [];
+  const needsGateway=state?.reason==='external_gateway_required';
+  const installed=!needsGateway && state && ['verified','partial'].includes(state.state);
+  const login=Boolean(installed && all.some(m=>nativeReady(m,slot)));
+  const vault=Boolean(!needsGateway && s.accountsRead && all.some(m=>m.flow==='vault_worker_api'));
+  return {login,vault,why:
+    needsGateway?'Pripojenie vyžaduje pripravenú externú bránu.':
+    !slot?'Pripojenie zatiaľ nemá zverejnenú metódu.':
+    !installed?'Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.':'Spôsob pripojenia zatiaľ nie je dostupný.'};
+}
+function nativeReady(m,slot){
+  return m.flow!=='vault_worker_api' && (m.app_installed ?? slot.app_installed)===true &&
+    (m.flow==='official_terminal' || Boolean(m.nexus_mode && slot.modes?.includes(m.nexus_mode)));
+}
 function live(mine){return mine===run && dlg && dlg.open;}
 
 // K9 answers carry an error code in the body; the shared request() keeps it only for 404, so K9 has its own call.
@@ -49,6 +70,7 @@ async function loadAccounts(mine){
   const answer=await k9({action:'list'});
   if(!live(mine))return;
   s.k9=!answer.status || answer.status!==404;
+  s.accountsRead=Array.isArray(answer.body?.accounts);
   s.accounts=Array.isArray(answer.body?.accounts) ? answer.body.accounts : [];
   if(answer.error)s.notice=answer.error;
 }
@@ -97,16 +119,28 @@ function paint(){
 // Step 1: every provider the catalogue of this installation returns, nothing added or hidden.
 function provider(body){
   const heading=add(body,'h3','Koho chceš pripojiť?');
-  const list=names();
+  const list=names(),inv=inventory();
+  if(inv)for(const key of Object.keys(inv)){
+    if(!list.has(key))list.set(key,({antigravity:'Antigravity',grokbot:'GrokBot'})[key] || key);
+  }
   const set=add(body,'fieldset');set.className='nx-wizard-providers';
   add(set,'legend','Poskytovateľ');
   if(!list.size)add(body,'p','Katalóg tejto inštalácie zatiaľ neponúka žiadneho poskytovateľa.');
   // One click on a provider goes on to the next step (no separate "Pokračovať").
   for(const [key,label] of list){
-    const choice=btn(set,'',()=>{s.provider=key;go(1);},'provider');
+    const route=inv ? offered(key) : null;
+    const choice=btn(set,'',()=>{
+      s.provider=key;
+      if(route)s.way=s.entryWay==='key' ? 'key' : route.login && route.vault ? null : route.login ? 'login' : 'key';
+      go(1);
+    },'provider');
     choice.dataset.provider=key;
     if(s.provider===key)choice.setAttribute('aria-current','true');
     const text=add(choice,'span');add(text,'bdi',label).dataset.userContent='';
+    if(route){
+      choice.disabled=s.entryWay==='key' ? !route.vault : !route.login && !route.vault;
+      add(text,'small',choice.disabled ? (s.entryWay==='key' && route.login ? 'Pripojenie kľúčom API nie je dostupné.' : route.why) : 'Pripojiť');
+    }
     const count=(s.accounts || []).filter(item=>item.provider===key).length;
     if(count)add(text,'small',count===1 ? '1 účet s kľúčom API' : count+' účty s kľúčom API');
   }
@@ -128,7 +162,9 @@ function account(body){
   add(set,'legend','Spôsob');
   const ways=[['login','Prihlásenie u poskytovateľa','Predplatné (osobné alebo firemné) alebo spôsoby, ktoré ponúka poskytovateľ.'],
     ['key','Nový účet s kľúčom API','Kľúč sa uloží len do trezoru Nexusu.']];
+  const eligibility=inventory() ? offered(s.provider) : null;
   for(const [value,title,hint] of ways){
+    if(eligibility && !(value==='login' ? eligibility.login : eligibility.vault))continue;
     const line=add(set,'label');
     const radio=add(line,'input');radio.type='radio';radio.name='nx-wizard-way';radio.value=value;radio.checked=s.way===value;
     const text=add(line,'span',title);add(text,'small',hint);
@@ -149,7 +185,7 @@ function showWay(host){
   if(s.way==='login'){
     if(typeof hooks.mount!=='function'){add(host,'p','Prihlásenie poskytovateľa sa v tomto zobrazení nedá otvoriť. Otvor Správu manažérov L0+.');return;}
     const place=add(host,'div');place.className='nx-wizard-login';
-    hooks.mount(place,s.provider);
+    hooks.mount(place,s.provider,false,inventory() ? nativeReady : null);
     watchTerminal();
   }else keyForm(host);
 }
@@ -324,19 +360,21 @@ function accountRow(list,item){
 // Step 3: what is connected and where to go next; nothing is assigned here.
 function done(body){
   const label=names().get(s.provider) || s.provider;
-  const heading=add(body,'h3','Hotovo');
+  const heading=add(body,'h3',inventory() && !s.connected ? 'Prehľad pripojenia' : 'Hotovo');
   const ready=(s.accounts || []).filter(item=>item.provider===s.provider && item.state==='ready');
   const p=add(body,'p');
   if(ready.length){p.append('Pripojené účty s kľúčom API pre ');add(p,'bdi',label).dataset.userContent='';p.append(': '+ready.length+'.');}
-  else{p.append('Stav prihlásenia ');add(p,'bdi',label).dataset.userContent='';p.append(' nájdeš v karte agenta.');}
+  else{p.append('Poskytovateľ', ' · ');add(p,'bdi',label).dataset.userContent='';}
   add(body,'p','Do projektu a vlákna agenta zaradíš v Správe manažérov L0+ a v projekte.');
-  if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
-  s.connected=true;
+  if(!inventory()){
+    if(!s.connected)document.dispatchEvent(new CustomEvent('nx-agent-connected',{detail:{provider:s.provider}}));
+    s.connected=true;
+  }
   const row=add(body,'div');row.className='nx-wizard-actions';
   btn(row,'Pridať ďalší účet',()=>{s.provider=null;s.connected=false;go(0);});
   const key=s.provider;
-  btn(row,'Otvoriť kartu agenta',()=>{opener=null;close();
-    document.dispatchEvent(new CustomEvent('nexus-agent-card-open',{detail:{agent_id:key,provider:key}}));});
+  // The account response has no authoritative agent_id. Keep the owner in the selected provider.
+  btn(row,s.way==='key' ? 'Účty s kľúčom API' : 'Spôsob pripojenia',()=>go(1),'accounts');
   if(typeof hooks.openManager==='function')btn(row,'Správa manažérov L0+',()=>{opener=null;close();hooks.openManager(key);});
   btn(row,'Zavrieť',close,'close');
   return heading;
@@ -348,7 +386,7 @@ function open(options={}){
     document.activeElement instanceof HTMLElement && document.activeElement!==document.body ? document.activeElement : null;
   const preset=options.provider && names().has(options.provider) ? options.provider : null;
   // way 'key': the entry "Pripojiť kľúčom API" goes straight to the key form after the provider is chosen.
-  s={step:0,provider:preset,way:options.way==='key' ? 'key' : null,accounts:[],k9:null,pending:null,notice:'',connected:false};
+  s={step:0,provider:preset,entryWay:options.way==='key' ? 'key' : null,way:options.way==='key' ? 'key' : null,accounts:[],k9:null,pending:null,notice:'',connected:false};
   if(preset && s.way)s.step=1;
   dlg=document.createElement('dialog');dlg.className='nx-wizard';
   dlg.setAttribute('aria-labelledby','nx-wizard-title');
