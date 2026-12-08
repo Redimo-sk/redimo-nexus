@@ -726,7 +726,8 @@ def main():
             except attachment_reader.Conflict:
                 return self.respond(409,b'{"error":"reader_request_conflict"}')
             except SetupConflict as err:
-                detail={'error':str(err)}
+                # 'code' repeats the reason for clients that read it there (R324); 'error' stays.
+                detail={'error':str(err),'code':str(err)}
                 if getattr(err,'review_id',None):
                     detail['review_id']=err.review_id
                 return self.respond(409,json.dumps(detail).encode())
