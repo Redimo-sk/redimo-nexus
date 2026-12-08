@@ -409,6 +409,7 @@ header-search.css
 header-search.js
 # K9: API-key provider accounts held only in the Nexus vault (window C)
 install-k9.sh
+k9-adapter-cerebras_vault_api
 k9-admin.py
 k9-api-key-binding.sql
 k9-api-key-vault.md
