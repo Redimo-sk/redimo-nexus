@@ -50,6 +50,55 @@
 
   const root = document.documentElement;
   const isTerminal = root.id === 'system-terminal-page';
+  if(isTerminal && document.querySelector('meta[name="nexus-purpose"][content="claude_browser_login"]')){
+    // The verified process is auth login only. Keep its original PTY input, paste and
+    // Enter listeners. The presentation never reads input, clipboard, or the user's code.
+    root.setAttribute('data-nx-claude-login','');
+    const card=document.createElement('section');card.className='nx-claude-login';
+    const note=document.createElement('p');note.setAttribute('role','status');
+    note.textContent='Čaká sa na prihlasovací odkaz z Claude Code…';card.append(note);document.body.append(card);
+    if(document.querySelector('meta[name="nexus-auth-action"]')?.content==='quota-view'){
+      note.textContent='Čítajú sa dostupné limity z Claude Code.';return;
+    }
+    if(['disconnect','reconnect'].includes(document.querySelector('meta[name="nexus-auth-action"]')?.content)){
+      note.textContent='Overuje sa stav vybraného pripojenia…';return;
+    }
+    let stopped=false;
+    const surface=document.getElementById('terminal');if(!surface)return;
+    surface.inert=true;
+    function cleanup(){stopped=true;observer.disconnect();clearTimeout(timeout);}
+    function check(){
+      if(stopped)return;
+      const rows=surface.querySelectorAll('.xterm-accessibility-tree > div');
+      const input=surface.querySelector('textarea.xterm-helper-textarea');
+      if(!input || !rows.length || rows.length>256)return;
+      const lines=Array.from(rows,n=>n.textContent.trimEnd()).join('\n');
+      // Stop observing before any customer input is enabled. No terminal output is logged.
+      const normal=lines.replace(/\s+/g,' ');
+      if(!normal.includes('Paste code here if prompted'))return;
+      const match=lines.match(/https:\/\/[\s\S]{1,4100}?(?=\s*Paste\s+code\s+here\s+if\s+prompted)/);
+      if(!match)return;
+      const url=match[0].replace(/\s/g,'');
+      // Stock pinned CLI offers an opaque HTTPS authorization URL or the documented PKCE shape.
+      if(!/^https:\/\/claude\.ai\/oauth\/authorize\?[A-Za-z0-9_-]{16,512}$/.test(url) && !personalLink(url))return;
+      cleanup();
+      const a=document.createElement('a');a.textContent='Otvoriť prihlásenie Claude';a.href=url;
+      a.target='_blank';a.rel='noopener noreferrer';a.referrerPolicy='no-referrer';
+      const label=document.createElement('label');label.htmlFor='nx-claude-code';label.textContent='Jednorazový kód z Claude stránky';
+      input.id=label.htmlFor;input.setAttribute('aria-label',label.textContent);input.autocomplete='off';input.spellcheck=false;
+      input.enterKeyHint='go';input.tabIndex=0;input.readOnly=false;
+      const help=document.createElement('p');help.id='nx-code-help';help.textContent='Ak stránka zobrazí kód, vlož ho sem a stlač Enter. Kód sa nezobrazuje.';
+      input.setAttribute('aria-describedby',help.id);
+      card.replaceChildren(a,label,input,help);
+      // The exact native node retains xterm's keyboard & paste listeners. Never duplicate a pasted value.
+      input.addEventListener('keydown',e=>{if(e.isTrusted && e.key==='Enter'){
+        setTimeout(()=>{input.disabled=true;a.removeAttribute('href');help.textContent='Kód bol odovzdaný aplikácii Claude Code. Čaká sa na overenie účtu.';},0);
+      }});
+    }
+    const observer=new MutationObserver(check);observer.observe(surface,{childList:true,subtree:true,characterData:true});
+    const timeout=setTimeout(()=>{cleanup();note.textContent='Claude Code neposkytol očakávanú prihlasovaciu výzvu. Zavri prihlásenie a skús to znova.';},35000);
+    window.addEventListener('pagehide',cleanup,{once:true});check();return;
+  }
   const hex = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
   const themes = new Set(['light', 'dark', 'high-contrast']);
   let theme, surfaceFilter, titleNode, fallback = '', sent = '';

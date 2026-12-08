@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Read included subscription usage from the pinned Grok Build ACP extension."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_CEILING
 import json
 import os
@@ -92,7 +92,46 @@ def included_window(result, now):
     return {"kind": "credits", "used_pct": float(used_pct), "resets_at": int(end), "source": "device_app"}
 
 
-def read(home):
+def billing_details(result, now):
+    """Allowlisted context only. Never copy account IDs, history or arbitrary labels."""
+    c = result.get("config")
+    if not isinstance(c, dict):
+        return {}
+    out = {}
+    p = c.get("currentPeriod")
+    if p is None:
+        p = {"start": c.get("billingPeriodStart"), "end": c.get("billingPeriodEnd")}
+    if isinstance(p, dict):
+        try:
+            end = _timestamp(p.get("end"))
+            start = _timestamp(p["start"]) if p.get("start") is not None else None
+            if now < end <= now + 32 * 86400 and (start is None or start <= now and end-start <= 32*86400):
+                epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+                for key in (("start", "end") if start is not None else ("end",)):
+                    out[key + "_ms"] = (datetime.fromisoformat(p[key]) - epoch) // timedelta(milliseconds=1)
+                cycle = p.get("type")
+                if cycle in ("USAGE_PERIOD_TYPE_WEEKLY", "USAGE_PERIOD_TYPE_MONTHLY"):
+                    out["cycle"] = cycle.rsplit("_", 1)[-1].lower()
+        except (ValueError, OverflowError, OSError):
+            pass
+    for key in ("prepaidBalance", "onDemandCap", "onDemandUsed", "monthlyLimit", "used"):
+        amount = c.get(key)
+        val = amount.get("val") if isinstance(amount, dict) else None
+        if type(val) is int and 0 <= val <= 9007199254740991:
+            out[key] = val
+    for key, value in (("unified", c.get("isUnifiedBillingUser")),
+                       ("on_demand_enabled", result.get("on_demand_enabled"))):
+        if type(value) is bool:
+            out[key] = value
+    tier = result.get("subscription_tier")
+    if isinstance(tier, str) and tier in (
+        "Free", "Plus", "Premium", "Super", "Ultra", "Teams", "Enterprise", "Hobby",
+        "Start", "Pro", "Pro+", "Teams Standard", "Teams Premium", "SuperGrok", "SuperGrok Heavy"):
+        out["plan"] = tier
+    return out
+
+
+def read(home, *, with_details=False):
     deadline = time.monotonic() + 20
     with subprocess.Popen([str(grok.BINARY), "agent", "--no-leader", "stdio"], cwd=home,
                           env=grok.environment(home), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -104,7 +143,14 @@ def read(home):
             if type(hello.get("protocolVersion")) is not int or hello["protocolVersion"] != 1:
                 return None
             result = _request(process, buffer, 2, "_x.ai/billing", {}, deadline)
-            return included_window(result, time.time())
+            now = time.time()
+            if not with_details:
+                return included_window(result, now)
+            try:
+                window = included_window(result, now)
+            except (ValueError, OverflowError, OSError):
+                window = None
+            return window, billing_details(result, now)
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)

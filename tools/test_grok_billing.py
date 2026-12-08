@@ -3,12 +3,15 @@
 """Use the pinned native client and a private MariaDB. Never send a prompt."""
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import json
+import os
 import sys
 import time
 
 from test_grok_device import main
 import agent_readiness
 import grok_account
+import grok_limits
 from maria_owner import OwnerStore
 from onboarding import Onboarding
 from owner_setup import SetupConflict
@@ -49,18 +52,52 @@ def verify(issuer, socket):
         assert getattr(issuer, 'billing_requests', 0) == prior + 1, (prior, getattr(issuer, 'billing_requests', 0))
         with store.cursor() as cur:
             row = agent_readiness.manager_gate(cur,thread,*route,generation)
+            limited = grok_limits.read_service(cur, thread, generation)
+            assert limited['connection_id'] == generation and limited['service_id'] == 'build'
+            detail = grok_limits.read_service(cur, thread, generation, version=2)
+            assert detail['connection_id'] == generation
+            assert grok_limits.studio_services(cur) == [detail]
+        # Optional acceptance of the Integrator's separate owner-overview glue.
+        # This path is reachable only inside the mock issuer and private DB test.
+        emit = os.environ.get('NEXUS_XAI_STUDIO_QA')
+        if emit and expected == 'positive' and config.get('currentPeriod',{}).get('type'):
+            import owner_overview
+            counters = (issuer.billing_requests,len(issuer.tasks))
+            response = owner_overview.snapshot(store)
+            actual = response['provider_limits']
+            assert actual == {'version':2,'services':[detail]}
+            assert counters == (issuer.billing_requests,len(issuer.tasks))
+            with open(emit, 'w', encoding='utf-8') as out:
+                json.dump(response, out)
+            print('PASS authorized owner-overview, same selected xAI generation; card read causes zero provider calls')
+        if 'prepaidBalance' in config:
+            assert detail['connection_state'] == 'connected'
+            cash = next(w for w in detail['windows'] if w['window_id'] == 'prepaid_balance')
+            assert (cash['quantity'], cash['unit'], cash['value']) == ('remaining','USD_cent',config['prepaidBalance']['val'])
+            assert cash['scope']['connection_id'] == generation and 'resets_at' not in cash
+        if config.get('currentPeriod', {}).get('type') and expected in ('positive','exhausted'):
+            facts = {f['id']:f['value'] for f in detail['context']['facts']}
+            assert facts['cycle'] == 'Týždenný'
+            assert facts['period_end'] == limited['windows'][0]['resets_at']
+        w = limited['windows'][0]
+        if expected in ('positive', 'exhausted'):
+            assert w['status'] == 'measured' and w['scope']['connection_id'] == generation
+            assert w['value'] == float(row['windows'][0]['used_pct'])
+        else:
+            assert 'value' not in w, w
         assert row['quota'] == expected and row['dispatchable'] == granted, (row['quota'], row['reasons'])
         print('ACP GET and fresh DB gate:', expected)
 
     issuer.identity = 'fixture-first'
     generation = login()
     now = datetime.now(timezone.utc)
-    period = dict(start=(now-timedelta(days=1)).isoformat(), end=(now+timedelta(days=6)).isoformat())
+    period = dict(type='USAGE_PERIOD_TYPE_WEEKLY', start=(now-timedelta(days=1)).isoformat(),
+                  end=(now+timedelta(days=6)).replace(microsecond=732456).isoformat())
     good = dict(creditUsagePercent=18.25, currentPeriod=period)
     check(generation,{},'unknown')
     check(generation,good,'positive')
     check(generation,dict(good,creditUsagePercent=100,prepaidBalance={'val':2500}),'exhausted')
-    check(generation,dict(prepaidBalance={'val':2500},currentPeriod=period),'stale')
+    check(generation,dict(prepaidBalance={'val':0},currentPeriod=period),'stale')
     check(generation,dict(good,currentPeriod=dict(start=(now-timedelta(days=8)).isoformat(),
                                                 end=(now-timedelta(days=1)).isoformat())),'stale')
     check(generation,dict(good,monthlyLimit={'val':100},used={'val':100}),'stale')
@@ -72,6 +109,11 @@ def verify(issuer, socket):
     issuer.identity = 'fixture-second'
     check(generation,good,'stale')  # issuer rejects the previous account
     service.invoke(dict(provider=route[0],mode=route[1],access_method=route[2],action='disconnect'))
+    with store.cursor() as cur:
+        assert grok_limits.studio_services(cur) == []
+    if os.environ.get('NEXUS_XAI_STUDIO_QA'):
+        import owner_overview
+        assert 'provider_limits' not in owner_overview.snapshot(store)
     successor = login()
     assert successor != generation
     prior = issuer.billing_requests
@@ -85,6 +127,9 @@ def verify(issuer, socket):
     assert issuer.billing_requests == prior
     check(successor,good,'positive')
     with store.cursor() as cur:
+        assert grok_limits.read_service(cur, thread, generation) is None
+        assert grok_limits.read_service(cur, thread + 9000000, successor) is None
+        print('PASS v1 reads bound owner views; disconnected UUID and wrong thread return no row')
         try:
             cur.execute("CALL readiness_grok_window(%s,UTC_TIMESTAMP(3),0,UTC_TIMESTAMP(3)+INTERVAL 1 DAY)", (generation,))
         except Exception as exc:

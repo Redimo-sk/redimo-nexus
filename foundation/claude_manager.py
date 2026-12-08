@@ -14,9 +14,11 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 
 import claude_native
+import claude_connection as seats
 
 # Below the owner's own home directory from the account database, never from environment variables.
 STATE = ('.local', 'state', 'redimo-nexus')
@@ -34,7 +36,7 @@ STATUS_TIMEOUT = 15
 THREAD_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}')
 INSTANT = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z')
 LOGIN_STATES = ('idle', 'ready', 'expired', 'unverified', 'unknown', 'unavailable')
-ACTIONS = ('open', 'new', 'status', 'confirm-account')
+ACTIONS = ('web-login', 'sign-in', 'open', 'new', 'status', 'confirm-account', 'disconnect', 'reconnect')
 NO_THREAD = {'exists': False, 'started': False, 'resets': 0}
 
 
@@ -83,12 +85,14 @@ def _now():
 
 
 class Profile:
-    """One profile per Ubuntu user: apart from the web service, the personal launcher and other managers."""
-    def __init__(self):
+    """Legacy user profile or one isolated profile for an explicitly selected connection."""
+    def __init__(self, connection=None):
+        self.connection = seats.uuid_key(connection) if connection is not None else None
         self.home = _home()
         self.base = self.home.joinpath(*STATE)
-        self.root = self.base / NAME
-        self.config = self.root / 'config'
+        self.root = self.base / (NAME if self.connection is None else NAME + '.' + self.connection)
+        self.config = (self.root / 'config' if self.connection is None else
+                       seats.ROOT / str(os.getuid()) / self.connection / 'config')
         self.work = self.root / 'work'
         self.tmp = self.root / 'tmp'
         self.state = self.root / 'thread.json'
@@ -97,13 +101,19 @@ class Profile:
         """(directory, forbidden bits): the home and its parents of the profile, then the private parts."""
         upper = [self.home.joinpath(*STATE[:count]) for count in range(len(STATE))]
         return [(part, 0o022) for part in upper] + [(part, 0o077) for part in
-                                                    (self.base, self.root, self.config, self.work, self.tmp)]
+                                                    ((self.base, self.root, self.config, self.work, self.tmp) if self.connection is None else
+                 (self.base, self.root, self.work, self.tmp))]
 
     def _on_disk(self):
         """Every level, including the directory passed as CLAUDE_CONFIG_DIR, is on a persistent local disk.
 
         A separately mounted config/, work/ or tmp/ (memory, network or FUSE) is refused as well.
         """
+        if self.connection:
+            try:
+                seats.lease(self.connection)
+            except seats.Unavailable:
+                return False
         return all(_durable(part) for part, _ in self._path())
 
     def usable(self):
@@ -141,7 +151,7 @@ class Profile:
         except (OSError, subprocess.SubprocessError):
             raise ProfileError('The manager profile cannot be prepared.') from None
         if not durable:
-            raise ProfileError('The home directory of this Ubuntu account must be on a persistent local disk.')
+            raise ProfileError('The selected vault profile is unavailable.' if self.connection else 'The home directory of this Ubuntu account must be on a persistent local disk.')
         return self
 
     def environment(self, term=None):
@@ -161,7 +171,9 @@ def _stop(process):
 
 
 def _sign_in(profile, *, binding=False):
-    """Ask the unmodified application. Only three fields of its answer are ever used."""
+    """Ask the unmodified application. The sign-in notice uses only the login flag and expiry."""
+    if getattr(profile,'connection',None) and not binding and disconnected(profile):
+        return 'idle', None
     if not profile.usable():
         return 'idle', None
     try:
@@ -178,12 +190,22 @@ def _sign_in(profile, *, binding=False):
         report = json.loads(raw) if len(raw) <= 65536 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return 'unknown', None
+    if getattr(profile,'connection',None) and disconnected(profile) and not binding:
+        return 'idle', None
     if not isinstance(report, dict) or type(report.get('loggedIn')) is not bool:
         return 'unknown', None
     if not report['loggedIn']:
         return 'idle', None
     if report.get('authMethod') != 'claude.ai':
         return 'unverified', None
+    if getattr(profile, 'connection', None):
+        import claude_manager_scope
+        try:
+            stored = seats.lease(profile.connection, stored=True)
+        except seats.Unavailable:
+            return (None if binding else 'unverified'), None
+        if process.returncode or claude_manager_scope.account_pin(report) != stored['account_pin']:
+            return (None if binding else 'unverified'), None
     if binding:
         import claude_manager_scope
         return (claude_manager_scope.account_pin(report) if process.returncode == 0 else None), None
@@ -211,7 +233,7 @@ def measure(profile=None):
     profile = profile or Profile()
     login, ends = _sign_in(profile) if application else ('unavailable', None)
     return {'application': application, 'login_state': login, 'login_expires_at': ends,
-            'automatic_calls': automatic_calls(), 'profile': 'persistent', 'thread': thread(profile)}
+            'automatic_calls': automatic_calls(), 'profile': 'vault' if getattr(profile,'connection',None) else 'persistent', 'thread': thread(profile)}
 
 
 def _read(profile):
@@ -296,8 +318,9 @@ def command(profile, record):
     return [str(claude_native.BINARY), '--resume' if _started(profile, session) else '--session-id', session]
 
 
-def _notice(uid):
-    return REPORTS / ('claude.%d.json' % uid)
+def _notice(uid, connection=None):
+    suffix = '.' + seats.uuid_key(connection) if connection is not None else ''
+    return REPORTS / ('claude.%d%s.json' % (uid, suffix))
 
 
 def reporting():
@@ -305,6 +328,157 @@ def reporting():
         return stat.S_ISDIR(REPORTS.lstat().st_mode) and os.access(REPORTS, os.W_OK | os.X_OK)
     except OSError:
         return False
+
+
+def _usage_notice(uid,cid,panel=False):
+    return REPORTS / ('claude-%s.%d.%s.json' % ('panel' if panel else 'usage',uid,seats.uuid_key(cid)))
+
+
+def _usage_acl(service_uid):
+    # Same Linux POSIX ACL format as cockpit_owner_sso. Group and everyone else have zero access.
+    import struct
+    unset=0xffffffff
+    return struct.pack('<I',2)+b''.join(struct.pack('<HHI',tag,bits,uid) for tag,bits,uid in
+        ((1,6,unset),(2,4,service_uid),(4,0,unset),(16,4,unset),(32,0,unset)))
+
+
+def _usage_read(uid,cid,panel=False):
+    try:
+        fd=os.open(_usage_notice(uid,cid,panel),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as src:
+            info=os.fstat(src.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_nlink!=1
+                    or stat.S_IMODE(info.st_mode)!=0o640 or info.st_size>(4096 if panel else 1024) or
+                    os.getxattr(src.fileno(),'system.posix_acl_access')!=_usage_acl(REPORTS.lstat().st_uid)):return None
+            return json.loads(src.read(4097 if panel else 1025))
+    except (OSError,ValueError,TypeError):
+        return None
+
+
+def _usage_capture(profile):
+    # Called only by the already selected official interactive process. No network/probe;
+    # no private fields, application output or raw status-line input are persisted or logged.
+    cid=profile.connection
+    try:
+        if (os.environ.get('CLAUDE_CONFIG_DIR')!=str(profile.config) or disconnected(profile)
+                or not claude_native.installed()):return 1
+        doc=seats.lease(cid,stored=True);now=int(time.time())
+        raw=sys.stdin.buffer.read(262145)
+        native=json.loads(raw) if len(raw)<=262144 else {}
+        values=seats.usage_windows(native.get('rate_limits') if isinstance(native,dict) else None,now)
+        # Native session ID must be the one allocated by this connection's own launcher.
+        record=_read(profile)
+        if not record or type(native) is not dict or native.get('session_id')!=record['session']:return 1
+        # The protected vault and the unmodified client's account status both attest this seat.
+        if _sign_in(profile,binding=True)[0]!=doc['account_pin'] or seats.usage_binding(doc)!=seats.usage_binding(seats.lease(cid,stored=True)):
+            _usage_notice(os.getuid(),cid).unlink(missing_ok=True)
+            return 1
+        previous=_usage_read(os.getuid(),cid)
+        # Repainting the same cached status line is not a newer provider observation.
+        if (isinstance(previous,dict) and previous.get('binding')==seats.usage_binding(doc)
+                and previous.get('windows')==values):return 0
+        receipt={'at':now,'binding':seats.usage_binding(doc),'evidence':uuid.uuid4().hex,'windows':values}
+        return _usage_write(cid,receipt)
+    except (OSError,ValueError,TypeError,KeyError,RecursionError,ProfileError,seats.Unavailable,subprocess.SubprocessError):
+        return 1
+
+
+def _usage_write(cid,receipt,panel=False):
+    import tempfile
+    name=None
+    try:
+        service=REPORTS.lstat()
+        if not stat.S_ISDIR(service.st_mode) or service.st_uid in (0,os.getuid()):return 1
+        with tempfile.NamedTemporaryFile(dir=REPORTS,prefix='.quota-',delete=False) as dest:
+            name=dest.name
+            # Only the holder and the existing console service may read usage on this host.
+            os.setxattr(dest.fileno(),'system.posix_acl_access',_usage_acl(service.st_uid))
+            dest.write(json.dumps(receipt,separators=(',',':')).encode('ascii'))
+        os.replace(name,_usage_notice(os.getuid(),cid,panel));name=None
+        return 0
+    except (OSError,ValueError,TypeError,KeyError,RecursionError,ProfileError,seats.Unavailable,subprocess.SubprocessError):
+        return 1
+    finally:
+        if name is not None:
+            try:os.unlink(name)
+            except OSError:pass
+
+
+def _panel_screen(profile):
+    # A new one-purpose pane; never attach to a user's terminal or request scrollback.
+    # No keyboard events, resume, prompt supplied by users, browser or inference probe.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='nq-') as d:
+        socket=str(Path(d)/'tmux')
+        cmd=['/usr/bin/tmux','-f','/dev/null','-S',socket]
+        env=profile.environment('xterm-256color')
+        env.update(BROWSER='/bin/false',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                   DISABLE_AUTOUPDATER='1')
+        def tmux(args):
+            return subprocess.run(cmd+args,cwd=profile.work,env=env,stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=3,check=False)
+        try:
+            # The pinned client handles this built-in locally. Disable user customizations
+            # and MCP. Do not start a helper when the administrator supplied managed settings.
+            if any(os.path.lexists(claude_native.MANAGED/n) for n in ('managed-settings.json','managed-settings.d','managed-mcp.json')):return {}
+            launched=tmux(['new-session','-d','-s','quota','-x','150','-y','78','--',
+                           str(claude_native.BINARY),'--safe-mode','--strict-mcp-config','--tools','','--','/usage'])
+            if launched.returncode:return {}
+            stop=time.monotonic()+10
+            previous=None
+            while time.monotonic()<stop:
+                time.sleep(.35)
+                r=tmux(['capture-pane','-p','-t','quota:0.0'])
+                if r.returncode or len(r.stdout)>32768:return {}
+                rows=seats.usage_panel(r.stdout.decode('utf-8','replace'))
+                if rows and rows==previous:return rows
+                previous=rows
+            return {}
+        finally:
+            tmux(['kill-server'])
+
+
+def _quota_view(profile):
+    cid=profile.connection
+    try:
+        if not profile.usable() or disconnected(profile):return 1
+        # Serialize only usage refreshes, never the existing conversation in this seat.
+        with os.fdopen(os.open(profile.root/'.usage-lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW
+                               |os.O_NONBLOCK,0o600),'rb+') as lock:
+            meta=os.fstat(lock.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid() or stat.S_IMODE(meta.st_mode)!=0o600 or meta.st_nlink!=1:return 1
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return _quota_view_locked(profile,cid)
+    except (OSError,ValueError,TypeError,KeyError,ProfileError,seats.Unavailable,subprocess.SubprocessError):
+        return 1
+
+
+def _quota_view_locked(profile,cid):
+    try:
+        # Invalidations also cover failed refreshes of an otherwise current sample.
+        _usage_notice(os.getuid(),cid,True).unlink(missing_ok=True)
+        if not claude_native.installed() or not profile.usable() or disconnected(profile):return 1
+        doc=seats.lease(cid,stored=True);binding=seats.usage_binding(doc)
+        if _sign_in(profile,binding=True)[0]!=doc['account_pin']:return 1
+        rows=_panel_screen(profile)
+        if (not rows or disconnected(profile) or _sign_in(profile,binding=True)[0]!=doc['account_pin']
+                or seats.usage_binding(seats.lease(cid,stored=True))!=binding):return 1
+        return _usage_write(cid,dict(at=int(time.time()),binding=binding,evidence=uuid.uuid4().hex,rows=rows),True)
+    except (OSError,ValueError,TypeError,KeyError,ProfileError,seats.Unavailable,subprocess.SubprocessError):
+        return 1
+
+
+def _usage_options(profile):
+    # On a clean isolated profile attach the documented native callback for this process.
+    # Preserve pre-existing user, project and administrator settings. Never change a config file.
+    from shlex import quote
+    if any(os.path.lexists(p) for p in (profile.config/'settings.json',profile.config/'settings.local.json',
+           profile.work/'.claude',profile.root/'.claude'/'settings.json',claude_native.MANAGED/'managed-settings.json',
+           claude_native.MANAGED/'managed-settings.d')):
+        return []
+    launcher=str(Path(__file__).resolve().with_name('claude-manager.sh'))
+    command='/usr/bin/bash '+quote(launcher)+' --connection '+seats.uuid_key(profile.connection)+' quota-statusline'
+    return ['--settings',json.dumps({'statusLine':{'type':'command','command':command}},separators=(',',':'))]
 
 
 def write_report(profile, running):
@@ -316,16 +490,18 @@ def write_report(profile, running):
               'automatic_calls': False, 'session_running': bool(running),
               'thread': {'exists': conversation['exists'], 'started': conversation.get('started', False),
                          'resets': conversation.get('resets', 0)}}
+    if getattr(profile,'connection',None):
+        record['local_hold']=disconnected(profile)
     try:
         if not stat.S_ISDIR(REPORTS.lstat().st_mode):
             return False
-        _replace(_notice(os.getuid()), record, 0o644)
+        _replace(_notice(os.getuid(), getattr(profile, 'connection',None)), record, 0o644)
         return True
     except OSError:
         return False
 
 
-def read_report(uid, now=None):
+def read_report(uid, now=None, *, connection=None):
     """Service side: the latest notice written by that Ubuntu user, or None.
 
     The file must be a single regular file owned by the user, small, not writable by anyone
@@ -336,7 +512,7 @@ def read_report(uid, now=None):
     try:
         if not stat.S_ISDIR(REPORTS.lstat().st_mode):
             return None
-        descriptor = os.open(_notice(uid), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        descriptor = os.open(_notice(uid, connection), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
@@ -353,7 +529,8 @@ def read_report(uid, now=None):
         record = json.loads(raw.decode('ascii'))
         conversation = record['thread']
         ends = record['login_expires_at']
-        if (set(record) != {'version', 'time', 'application', 'login_state', 'login_expires_at',
+        extra={'local_hold'} if connection and 'local_hold' in record and type(record['local_hold']) is bool else set()
+        if (set(record)-extra != {'version', 'time', 'application', 'login_state', 'login_expires_at',
                             'automatic_calls', 'session_running', 'thread'}
                 or type(record['version']) is not int or record['version'] != 1
                 or type(record['application']) is not bool or type(record['session_running']) is not bool
@@ -385,10 +562,10 @@ def begin():
     return {'flow': 'official_terminal', 'command': COMMAND, 'profile': 'persistent'}
 
 
-def status(uid):
+def status(uid, connection=None):
     """For the web service: separate marks from the owner's notice. Never a connected L0+ state."""
     application = claude_native.installed()
-    seen = read_report(uid)
+    seen = read_report(uid, connection=connection) if connection is not None else read_report(uid)
     login, ends, running, conversation = 'idle', None, False, dict(NO_THREAD)
     if not application:
         login = 'unavailable'
@@ -404,8 +581,16 @@ def status(uid):
             login = 'expired'
     return {'application': application, 'login_state': login, 'login_expires_at': ends,
             'session_running': running, 'automatic_calls': False, 'thread': conversation,
-            'reported_at': seen['time'] if seen else None}
+            'reported_at': seen['time'] if seen else None,
+            **({'local_hold':bool(seen and seen.get('local_hold') is True)} if connection else {})}
 
+
+def disconnected(profile):
+    try:
+        (profile.root/'disconnected').lstat()
+        return True
+    except FileNotFoundError:
+        return False
 
 def _single(profile):
     descriptor = os.open(profile.root / 'open.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -417,7 +602,7 @@ def _single(profile):
     return descriptor
 
 
-def _foreground(launch, profile, shared):
+def _foreground(launch, profile, shared, *, deadline=None):
     """Keep the application in the foreground of this terminal and renew the notice beside it."""
     leaving, running = [], []
 
@@ -430,6 +615,12 @@ def _foreground(launch, profile, shared):
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, leave)
     argv, extra = launch
+    if getattr(profile,'connection',None):
+        try:
+            seats.lease(profile.connection)
+            if disconnected(profile): return 1
+        except seats.Unavailable:
+            return 1
     child = subprocess.Popen(argv, cwd=profile.work, env={**profile.environment(os.environ.get('TERM', 'xterm')), **extra})
     running.append(child)
     ended = threading.Event()
@@ -439,7 +630,13 @@ def _foreground(launch, profile, shared):
         ended.set()
     threading.Thread(target=reap, daemon=True).start()
     while not ended.is_set():
-        if leaving:
+        if getattr(profile,'connection',None):
+            try:
+                seats.lease(profile.connection)
+                if disconnected(profile): leaving.append(1)
+            except seats.Unavailable:
+                leaving.append(1)
+        if leaving or (deadline is not None and time.monotonic()>=deadline):
             child.terminate()
             if not ended.wait(5):
                 child.kill()
@@ -585,9 +782,11 @@ def _authorized_scope(profile, pin=None):
         return None
     scope = bridge.read_scope(pin)
     if scope:
+        if getattr(profile,'connection',None) is not None and scope[1] != profile.connection:
+            return None
         return _verified_scope(profile, scope, pin)
     offer = bridge.nominated_project()
-    if not offer:
+    if not offer or (getattr(profile,'connection',None) is not None and offer[0] != profile.connection):
         print('Osobný účet je prihlásený. Správca môže overiť priradenie miesta a projektu; zatiaľ sa otvorí osobná aplikácia.',flush=True)
         return None
     print(f'Pripojiť tento osobný účet Claude k projektu „{offer[4]}“ ako manažéra?')
@@ -636,17 +835,64 @@ def _launch_args(profile, scope, key, renew):
 
 
 def main(arguments):
+    connection = None
+    if arguments[:1] == ['--connection']:
+        if len(arguments)<2:
+            return 2
+        try:
+            connection=seats.uuid_key(arguments[1])
+        except seats.Unavailable:
+            return 2
+        arguments=arguments[2:]
+    if arguments==['quota-view']:
+        if not connection or os.geteuid()==0:return 2
+        return _quota_view(Profile(connection))
+    if arguments==['quota-statusline']:
+        if not connection or os.geteuid()==0:return 2
+        return _usage_capture(Profile(connection))
     action = arguments[0] if arguments else 'open'
+    must_choose = action == 'connect'
+    if must_choose: action='sign-in'
     key = arguments[1] if len(arguments) == 2 else None
-    if action not in ACTIONS or len(arguments) > 2 or (action == 'status' and key is not None):
-        print('Usage: claude-manager.sh [open|new|status|confirm-account] [THREAD_OR_GENERATION]', file=sys.stderr)
+    if action not in ACTIONS or len(arguments) > 2 or (action in ('status', 'sign-in') and key is not None):
+        print('Usage: claude-manager.sh [sign-in|open|new|status|confirm-account] [THREAD_OR_GENERATION]', file=sys.stderr)
         return 2
     if os.geteuid() == 0:
         print('Open this command in your personal, non-root Ubuntu terminal.', file=sys.stderr)
         return 2
     os.umask(0o077)
+    if action == 'web-login' and not connection: return 2
+    if connection is None and action != 'status' and os.isatty(0) and os.isatty(1):
+        try:
+            if must_choose:
+                choice=seats.choose(manage=True)
+                if choice: connection,action=choice
+            else:
+                connection=seats.choose()
+        except (seats.Unavailable, OSError) as exc:
+            print('Pripojenie nebolo otvorené.',file=sys.stderr)
+            return 1
+    if must_choose and not connection:
+        print('Správca musí pripraviť tvoje oddelené trezorové pripojenia.',file=sys.stderr)
+        return 1
+    if action == 'web-login' and (not connection or key is not None): return 2
+    if action in ('disconnect','reconnect') and (not connection or key is not None):
+        return 2
+    if connection and (action == 'confirm-account' or key is not None):
+        return 2
+    if connection and action == 'disconnect':
+        profile=Profile(connection)
+        try:
+            if not all(_owned(part,mask) for part,mask in profile._path()): return 1
+            _replace(profile.root/'disconnected', {'held':True}, 0o600)
+            _usage_notice(os.getuid(),connection).unlink(missing_ok=True)
+            _usage_notice(os.getuid(),connection,True).unlink(missing_ok=True)
+            if reporting(): write_report(profile,False)
+        except (OSError,ProfileError):
+            return 1
+        return 0
     if action == 'status':
-        profile = Profile()
+        profile = Profile(connection) if connection else Profile()
         print(json.dumps(measure(profile), separators=(',', ':')))
         lock = _single(profile) if profile.usable() else None
         if lock is not None:
@@ -661,7 +907,18 @@ def main(arguments):
         print('The verified Claude Code installation is unavailable.', file=sys.stderr)
         return 1
     try:
-        profile = Profile().prepare()
+        profile = (Profile(connection) if connection else Profile()).prepare()
+        if connection and action == 'reconnect':
+            try:
+                seats.lease(connection,stored=True)
+                pin,_ = _sign_in(profile,binding=True)
+                if not _pin(pin): return 1
+                (profile.root/'disconnected').unlink(missing_ok=True)
+                if reporting(): write_report(profile,False)
+            except (OSError,seats.Unavailable):
+                return 1
+            return 0
+        if connection and disconnected(profile): return 1
         if action == 'confirm-account':
             if not key or not re.fullmatch(r'[0-9a-f-]{36}', key):
                 return 2
@@ -686,11 +943,26 @@ def main(arguments):
         if lock is None:
             print('Claude Code is already open with this manager profile in another terminal.', file=sys.stderr)
             return 1
+        if connection and action == 'web-login':
+            # Auth-only process. It cannot fall through to a shell, project or inference.
+            return _foreground(([str(claude_native.BINARY),'auth','login','--claudeai'],
+                                {'BROWSER':'/bin/false'}),profile,reporting(),deadline=time.monotonic()+300)
+        if connection:
+            # Personal plans use the end user's native interactive terminal. Never attach a Nexus
+            # message pickup MCP to this session or read a project offer for another account.
+            argv = [str(claude_native.BINARY)] if action == 'sign-in' else command(profile, bind(profile,None,renew=action=='new'))
+            if action in ('open','new'):argv.extend(_usage_options(profile))
+            return _foreground((argv, {}), profile, reporting())
+        if action == 'sign-in':
+            shared = reporting()
+            if not shared:
+                print('Sign-in status is unavailable in Nexus.', flush=True)
+            return _foreground(([str(claude_native.BINARY)], {}), profile, shared)
         pin = _sign_in(profile, binding=True)[0] if key is None else None
         signed_out_at_open = key is None and (not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin))
         scope = _authorized_scope(profile,pin) if key is None and not signed_out_at_open else None
         launch = _launch_args(profile, scope, key, action == 'new')
-        sealed = _sealed(profile) if signed_out_at_open else None
+        sealed = _sealed(profile) if signed_out_at_open and not connection else None
         if sealed:
             import claude_manager_scope
             launch[0].extend(claude_manager_scope.waiting_arguments(sealed['generation']))
@@ -701,7 +973,7 @@ def main(arguments):
     shared = reporting()
     # The unmodified app owns this terminal, its sign-in choices and its credentials.
     print('Claude Code opens with the private manager profile of this Ubuntu account.\n'
-          'Sign in inside the application (/login) with your personal or work account.\n'
+          'Sign in inside the application (/login).\n'
           'The application keeps the sign-in in this private profile of your Ubuntu account, also\n'
           'after a restart. Nexus never reads it. After a restart the manager binding continues by\n'
           'itself when the same account and generation are confirmed; otherwise Nexus asks you.'
@@ -712,7 +984,7 @@ def main(arguments):
     elif signed_out_at_open:
         print('Po osobnom prihlásení zavri Claude Code. V tomto termináli potom môžeš potvrdiť pridelený projekt.',flush=True)
     result = _foreground(launch, profile, shared)
-    if result == 0 and signed_out_at_open:
+    if result == 0 and signed_out_at_open and not connection:
         try:
             scope = _authorized_scope(profile)
             launch = _launch_args(profile,scope,None,False) if scope else None

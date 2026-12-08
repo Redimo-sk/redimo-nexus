@@ -69,7 +69,8 @@ class Observations(unittest.TestCase):
                     self.assertEqual(collect(provider,mode)["status"], "unsupported")
             codex.assert_not_called()
             allowance.assert_not_called()
-            self.assertEqual(collect("meta","subscription"), {"binding":None,"status":"observed","source":"meta_allowance","windows":[],"observed_at":123,"observed_at_ms":123000})
+            self.assertEqual(collect("meta","subscription"), {"binding":None,"status":"unavailable","source":"meta_allowance","windows":[],"observed_at":None})
+            allowance.assert_not_called()
 
 
 if __name__ == "__main__":

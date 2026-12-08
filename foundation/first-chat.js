@@ -323,7 +323,7 @@ function renderFirstChat(item, heading, detail) {
       if(!account){
         const node=add(parent,'div');
         const ui=showOnboarding(node,{snapshot,openTerminal:()=>ownerTerminal?.open(document.activeElement),
-          openClaudeManagerTerminal:source=>ownerTerminal?.openManager(source),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
+          openClaudeSignIn:(...args)=>ownerTerminal?.openClaudeSignIn(...args),openClaudeManagerTerminal:(source,purpose)=>ownerTerminal?.openManager(source,purpose),terminalRoute:()=>ownerTerminal?.routeState() ?? 'unknown',noteTerminalStatus:state=>ownerTerminal?.noteRoute(state),connectionState:()=>wizard.reload(true),
           hasTeam:()=>wizard.hasTeam(),openTeam:()=>wizard.openTeam(),
           allowsProvider:provider=>wizard.allowsProvider(provider)},key);
         account={node,ui};accounts.set(key,account);
@@ -742,6 +742,56 @@ function createOwnerTerminal(session){
   }
   const themes=new MutationObserver(()=>windows.forEach(sendTheme));
   themes.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+  async function personalEntrySignature(proof){
+      const text=new TextEncoder();
+      const digest=await crypto.subtle.digest('SHA-256',text.encode(session));
+      const mac=await crypto.subtle.importKey('raw',digest,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      const signed=new Uint8Array(await crypto.subtle.sign('HMAC',mac,text.encode(proof)));
+      return btoa(String.fromCharCode(...signed)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  }
+  function openClaudeSignIn(mount,cid,state,onClose,operation='login'){
+    const purpose={login:'claude_browser_login',disconnect:'claude_browser_disconnect',restore:'claude_browser_restore',usage:'claude_browser_usage'}[operation];
+    if(!purpose || !unlocked() || !mount.isConnected || !state.claude_connections?.some(c=>c.connection_id===cid && (operation==='disconnect' || c.can_connect===true)))return null;
+    const frame=document.createElement('iframe'), note=add(mount,'p',operation==='usage'?'Načítavajú sa limity…':'Pripravuje sa prihlásenie…');
+    frame.name='nx-auth-'+crypto.randomUUID();frame.title=operation==='usage'?'Limity vybraného pripojenia':'Prihlásenie osobného účtu v Claude Code';
+    frame.referrerPolicy='no-referrer';frame.style.cssText='width:100%;height:15rem;border:0';
+    frame.setAttribute('sandbox',operation==='usage'?'allow-scripts allow-same-origin':'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    let closed=false,id=null;
+    const live=()=>!closed && mount.isConnected && unlocked();
+    const timeout=setTimeout(()=>end(operation==='usage'?'Claude Code nevrátil čerstvý odpočet limitov.':'Čas na prihlásenie vypršal. Skús to znova.'),operation==='usage'?60000:300000);
+    const aborted=()=>end('');
+    const detached=new MutationObserver(()=>{if(!live())end('');});
+    detached.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-risk-pending']});
+    function end(message){
+      if(closed)return;
+      closed=true;clearTimeout(timeout);detached.disconnect();life.signal.removeEventListener('abort',aborted);
+      if(id)void revoke(id).catch(()=>{});frame.remove();note.remove();onClose(message);
+    }
+    life.signal.addEventListener('abort',aborted,{once:true});
+    (async()=>{
+      try{
+        const origin=new URL(state.origin);
+        if(origin.protocol!=='https:' || origin.origin!==state.origin || location.protocol!=='https:' ||
+           origin.hostname!==location.hostname || origin.origin===location.origin)throw Error();
+        const result=await queueTerminal(()=>live()?request('/terminal/open',{purpose,connection_id:cid}):null);
+        if(!result)return end('');
+        if(!/^[a-f0-9]{16}$/.test(result.window))throw Error();
+        id=result.window;
+        if(!live()){void revoke(id).catch(()=>{});return;}
+        if(result.entry!==origin.origin+'/terminal/enter' || !/^[A-Za-z0-9_-]{43}$/.test(result.proof))throw Error();
+        const signature=await personalEntrySignature(result.proof);
+        if(!live())return end('');
+        mount.append(frame);
+        const form=document.createElement('form');form.method='post';form.target=frame.name;form.action=result.entry;form.hidden=true;
+        for(const [name,value] of [['proof',result.proof],['session',signature]]){
+          const field=document.createElement('input');field.type='hidden';field.name=name;field.value=value;form.append(field);
+        }
+        // The parent submits its own form; the private frame has no form, clipboard or navigation permission.
+        mount.append(form);try{form.submit();}finally{form.remove();}note.remove();
+      }catch{end(operation==='usage'?'Odpočet limitov nie je dostupný.':'Prihlásenie pre tento účet sa nedá otvoriť. Obnov stav a skús znova.');}
+    })();
+    return ()=>end('');
+  }
   async function prepare(window,initialState){
     if(!window || window.frame || window.pending || !unlocked())return;
     window.pending=true;
@@ -776,11 +826,7 @@ function createOwnerTerminal(session){
          !/^[A-Za-z0-9_-]{43}$/.test(result.proof))throw Error('terminal entry');
       // Bind the ticket to this Nexus session: HMAC-SHA256 keyed with sha256(session key) over the
       // ticket. The session key itself never leaves this origin.
-      const text=new TextEncoder();
-      const digest=await crypto.subtle.digest('SHA-256',text.encode(session));
-      const mac=await crypto.subtle.importKey('raw',digest,{name:'HMAC',hash:'SHA-256'},false,['sign']);
-      const signed=new Uint8Array(await crypto.subtle.sign('HMAC',mac,text.encode(result.proof)));
-      const bound=btoa(String.fromCharCode(...signed)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      const bound=await personalEntrySignature(result.proof);
       if(!live() || !unlocked()){revoke(window.id).catch(()=>{});window.id=null;return;}
       const frame=document.createElement('iframe');
       frame.name='nx-terminal-'+crypto.randomUUID();
@@ -951,7 +997,7 @@ function createOwnerTerminal(session){
     if(!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision<0 ||
        typeof snapshot.visible!=='boolean' || !Array.isArray(snapshot.windows) || snapshot.windows.length>6 ||
        snapshot.windows.some(w=>!w || !/^[0-9a-f]{32}$/.test(w.id) || typeof w.title!=='string' ||
-         (w.purpose!==null && w.purpose!=='claude_manager')) ||
+         (w.purpose!==null && !['claude_manager','claude_subscription'].includes(w.purpose))) ||
        new Set(snapshot.windows.map(w=>w.id)).size!==snapshot.windows.length ||
        (snapshot.active!==null && !snapshot.windows.some(w=>w.id===snapshot.active)))throw Error('terminal workspace');
     workspace=snapshot;
@@ -1030,20 +1076,20 @@ function createOwnerTerminal(session){
     });
     hide(true);
   }
-  function openManager(source){
+  function openManager(source,purpose='claude_manager'){
     if(!initialized || workspace){
       enqueue(async()=>{
-        if(!workspace){openManager(source);return;}
+        if(!workspace){openManager(source,purpose);return;}
         if(!chat?.isConnected || routeMissing)return;
-        const w=windows.find(w=>w.purpose==='claude_manager') || await addWindow('claude_manager');
+        const w=(purpose!=='claude_subscription' && windows.find(w=>w.purpose===purpose)) || await addWindow(purpose);
         if(w){opener=source;await choose(w,true);}
       });
       return true;
     }
     if(!chat?.isConnected || !unlocked() || routeMissing)return false;
-    const existing=windows.find(window=>window.purpose==='claude_manager');
+    const existing=purpose!=='claude_subscription' && windows.find(window=>window.purpose===purpose);
     if(!existing && windows.length>=6)return false;
-    if(existing)selectWindow(existing,true);else createWindow(true,'claude_manager');
+    if(existing)selectWindow(existing,true);else createWindow(true,purpose);
     if(panel.hidden)open(source);
     else enterWindow(selected);
     return true;
@@ -1127,7 +1173,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(()=>{sync();if(unlocked() && !initialized)initialize();});
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
+  return {matches:key=>valid() && key===session,open,openManager,openClaudeSignIn,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     for(const s of sides){s.panel.remove();s.trigger.remove();}
     for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});

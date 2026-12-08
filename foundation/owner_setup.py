@@ -7,7 +7,7 @@ import uuid
 
 from l0_catalog import API_APPS, SUBSCRIPTION_APPS, catalogue
 import kimi_native
-import meta_api_native
+import meta_sessions
 import codex_adapter
 
 
@@ -44,8 +44,14 @@ def provider_states(slots, dispatch=None):
                         state = "unknown"
                 elif name in API_APPS and "api" in slot["modes"] and API_APPS[name].ready():
                     state = "ready"
-                elif name == "meta" and meta_api_native.ready():
-                    state = "ready"
+                elif name == "meta":
+                    account = meta_sessions.sessions.wizard(meta_sessions.DIRECT)
+                    device = meta_sessions.sessions.wizard(meta_sessions.DEVICE)
+                    if account and account.ready():
+                        state = "ready"
+                    elif device:
+                        login = device.status()["login_state"]
+                        state = "ready" if login == "ready" else ("unknown" if login in ("pending","unverified") else "disconnected")
                 elif name in SUBSCRIPTION_APPS:
                     login = SUBSCRIPTION_APPS[name].status()["login_state"]
                     state = "ready" if login == "ready" else ("unknown" if login in ("pending","unverified","unknown") else "disconnected")

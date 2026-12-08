@@ -37,9 +37,9 @@ class Membership(unittest.TestCase):
         self.assertEqual(sub.subscription_windows({"asOfMs":stamp})["windows"],[])
 
     def test_login_is_not_membership_and_dispatch_rechecks_it(self):
-        with patch.object(sub, "_login", Mock(returncode=0, poll=lambda: 0)), patch.object(sub, "_timer", Mock()), \
-                patch.object(sub, "_state", "pending"), patch.object(sub, "_account", False), \
-                patch.object(sub, "_last_check", 0), patch.object(sub, "_allowance", return_value=False), \
+        with patch.object(sub._default, "_login", Mock(returncode=0, poll=lambda: 0)), patch.object(sub._default, "_timer", Mock()), \
+                patch.object(sub._default, "_state", "pending"), patch.object(sub._default, "_account", False), \
+                patch.object(sub._default, "_last_check", 0), patch.object(sub._default, "_allowance", return_value=False), \
                 patch.object(sub.muse, "_run") as run:
             self.assertEqual(sub.status(), {"login_state": "unverified", "account_verified": True, "ready": False})
             with self.assertRaises(sub.ProviderError):

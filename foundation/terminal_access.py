@@ -179,12 +179,14 @@ def retire_personal(pam):
 
 # Both files are read-only members of the same installed release. The service
 # never executes the application; the authenticated Cockpit user starts it.
+CLAUDE_PURPOSES = ("claude_manager", "claude_subscription")
 MANAGER_FILES={
     "nexus_mcp.py":"c0beadabeb9015b263a417c876e801a1382a699327f1dedd6998ab22643a3840",
     "manager_mcp_config.py":"2fd9bba198a427f8c09c9136742d768d7de4adbbf09bdc2d6dd01a0c4d7ae528",
+    "claude_connection.py":"b8e0bd1627a9613b6b79b3849f6fccaa714f0d89d1de78fa5282d430ae82677f",
     "claude_manager_scope.py":"26a586ada15023623296e27793962bc66ef73bbfde75206479698c6945017dd8",
-    "claude-manager.sh":"fa3c5ba29250854fe4856624a8ed481d06e76e2f478cc91d8976544bc1eb13c0",
-    "claude_manager.py":"6e2b2cf2617e5b7b0a6a8aa38eb497562ae404c3e14019c7a4dff1c08d15a50e",
+    "claude-manager.sh":"eebba7e463c119e63a7748fe2d4b41736817dd74486ca22f04bfc8ee402e64e6",
+    "claude_manager.py":"40554b546ca98304a657eee3e27bab528b7a556da29419d8f404f123dfb4725c",
 }
 def manager_launcher():
     releases=Path("/opt/redimo-nexus/releases")
@@ -210,9 +212,13 @@ def manager_launcher():
         return None
 
 
+CLAUDE_WEB_LOGIN = "claude_browser_login"
+CLAUDE_WEB_ACTIONS = {CLAUDE_WEB_LOGIN:"web-login","claude_browser_disconnect":"disconnect","claude_browser_restore":"reconnect","claude_browser_usage":"quota-view"}
+
 class Window:
     def __init__(self,proof,now,purpose=None,source=None):
         self.purpose=purpose
+        self.connection_id=None
         # The client address that requested the ticket: entry and every window request
         # must come from it (the ticket is never a bearer for another client).
         self.source=source
@@ -369,7 +375,7 @@ class Terminal:
                 self.discard(lease.owner)
             return active
 
-    def open(self,owner,purpose=None,uid=None,source=None,workspace_id=None):
+    def open(self,owner,purpose=None,uid=None,source=None,workspace_id=None,connection_id=None):
         proof=secrets.token_urlsafe(32)
         with self.lock:
             now=time.monotonic()
@@ -388,6 +394,7 @@ class Terminal:
             if len(lease.windows)>=6 or sum(len(e.windows) for e in self.leases.values())>=16:
                 raise ValueError("terminal_capacity")
             w=Window(proof,time.monotonic(),purpose,source)
+            w.connection_id=connection_id
             if workspace_id is not None:
                 w.workspace_id=workspace_id
                 w.attach_personal=lambda:self.workspace.attach(uid,workspace_id,purpose)
@@ -449,20 +456,51 @@ class Terminal:
         origin=getattr(h.server,"terminal_origin",None)
         available=self.offered(h)
         if path=="/terminal/status" and h.command=="GET":
-            value={"available":available}
+            value={"available":available,"claude_limits":{"version":2,"services":[]}}
             if available:
                 value["origin"]=origin
                 uid=h.owner_uid()
                 if type(uid) is int and uid>=1000 and self.workspace.available(uid):
                     value["workspace"]=self.workspace.read(uid)
                 launcher=manager_launcher()
-                value["purposes"]=["claude_manager"] if launcher else []
+                value["purposes"]=list(CLAUDE_PURPOSES) if launcher else []
                 if launcher:
                     import claude_manager
                     if type(uid) is int and uid>0:
-                        report=claude_manager.status(uid)
-                        value["claude_personal"]={"login_state":report["login_state"],
-                            "reported_at":report["reported_at"],"automatic_calls":False}
+                        import claude_connection as seats
+                        try:
+                            slots=seats.roster(uid)
+                        except (OSError,seats.Unavailable):
+                            slots={}
+                        if slots is None:
+                            report=claude_manager.status(uid)
+                            value["claude_personal"]={"login_state":report["login_state"],
+                                "reported_at":report["reported_at"],"automatic_calls":False}
+                        else:
+                            # Never represent a legacy or sibling account as this connection.
+                            value["claude_connections"]=[]
+                            for cid,entry in sorted(slots.items()):
+                                report=claude_manager.status(uid,cid)
+                                try:
+                                    stored=seats.lease(cid,uid,stored=True)
+                                    state=report["login_state"]
+                                except seats.Unavailable:
+                                    stored=None
+                                    state="unavailable"
+                                try:
+                                    seats.lease(cid,uid)
+                                    can_connect=True
+                                except seats.Unavailable:
+                                    can_connect=False
+                                current="idle" if report.get("local_hold") else state
+                                stamp=int(time.time())
+                                sample=claude_manager._usage_read(uid,cid) if current=="ready" else None
+                                panel=claude_manager._usage_read(uid,cid,True) if current=="ready" else None
+                                limits=seats.quota_service_v2(cid,entry["label"],current,stored,sample,panel,stamp)
+                                value["claude_limits"]["services"].append(limits)
+                                value["claude_connections"].append({"connection_id":cid,"label":entry["label"],
+                                    "quota_panel_evidence":limits.get("context",{}).get("evidence_ref"),
+                                    "login_state":state,"can_connect":can_connect,"local_hold":report.get("local_hold",False),"reported_at":report["reported_at"],"automatic_calls":False})
             else:
                 value["reason"]="terminal_origin_unavailable" if not origin else "cockpit_unavailable"
             return h.respond(200,json.dumps(value).encode())
@@ -494,7 +532,7 @@ class Terminal:
         if path=="/terminal/workspace":
             if not self.workspace.available(uid):
                 return h.respond(503,b'{"error":"terminal_service_unavailable"}')
-            if data.get("action")=="create" and data.get("purpose")=="claude_manager" and not manager_launcher():
+            if data.get("action")=="create" and data.get("purpose") in CLAUDE_PURPOSES and not manager_launcher():
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
             state=self.workspace.change(uid,data)
             if data["action"]=="close":
@@ -506,22 +544,35 @@ class Terminal:
                                     self.discard(current.owner,key)
             return h.respond(200,json.dumps({"workspace":state}).encode())
         workspace_id=None
+        connection_id=None
         if set(data)=={"workspace"}:
             workspace_id=data["workspace"]
             if not self.workspace.available(uid):
                 return h.respond(503,b'{"error":"terminal_service_unavailable"}')
             purpose=self.workspace.purpose(uid,workspace_id)
-        elif data=={"purpose":"claude_manager"}:
-            purpose="claude_manager"
+        elif set(data)=={"purpose","connection_id"} and isinstance(data["purpose"],str) and data["purpose"] in CLAUDE_WEB_ACTIONS:
+            import claude_connection as seats
+            if type(uid) is not int or uid<1000: return h.respond(403,b"{}")
+            try:
+                connection_id=seats.uuid_key(data["connection_id"])
+                if data["purpose"]=="claude_browser_disconnect":
+                    if connection_id not in (seats.roster(uid) or {}): raise seats.Unavailable("unknown_connection")
+                else:
+                    seats.lease(connection_id,uid,stored=data["purpose"] in ("claude_browser_restore","claude_browser_usage"))
+            except seats.Unavailable:
+                return h.respond(409,b'{"error":"claude_connection_unavailable"}')
+            purpose=data["purpose"]
+        elif set(data)=={"purpose"} and data["purpose"] in CLAUDE_PURPOSES:
+            purpose=data["purpose"]
         elif not data:
             purpose=None
         else:
             return h.respond(400,b"{}")
         try:
-            if purpose=="claude_manager" and not manager_launcher():
+            if purpose in (*CLAUDE_PURPOSES,*CLAUDE_WEB_ACTIONS) and not manager_launcher():
                 return h.respond(503,b'{"error":"purpose_unavailable"}')
             proof,ident=self.open(owner,purpose,uid if type(uid) is int and uid>=0 else None,
-                                  h.client_address[0],workspace_id)
+                                  h.client_address[0],workspace_id,connection_id)
         except ValueError:
             return h.respond(429,b"{}")
         return h.respond(200,json.dumps({"entry":origin+"/terminal/enter","proof":proof,"window":ident}).encode())
@@ -639,6 +690,8 @@ class Terminal:
                     approved=False
                 issued=None if approved else self.sign_in(lease,w)
                 approved=approved or issued is not None
+                if w and w.purpose in CLAUDE_WEB_ACTIONS and not approved:
+                    return self.asset(h,"<!doctype html><meta charset=utf-8><p>Osobnú reláciu sa nepodarilo overiť. Zatvor prihlásenie a znovu sa prihlás do Nexusu.</p>".encode(),"text/html",parent,origin)
                 name="systemd/terminal.html" if approved else "static/login.html"
                 body=secure_file(name)
                 if not approved:
@@ -650,6 +703,10 @@ class Terminal:
                        '<script defer src="/terminal/appearance.js"></script>')
                 if approved and w and w.purpose=="claude_manager":
                     theme+='<meta name="nexus-purpose" content="claude_manager">'
+                if approved and w and w.purpose in CLAUDE_WEB_ACTIONS:
+                    # Only this authenticated, account-bound page presents the vendor's sign-in.
+                    body=body.replace(b"<html ",b'<html data-nx-claude-login="" ',1)
+                    theme+='<meta name="nexus-purpose" content="claude_browser_login"><meta name="nexus-auth-action" content="'+CLAUDE_WEB_ACTIONS[w.purpose]+'">'
                 body=body.replace(b"</head>",theme.encode("ascii")+b"</head>",1)
                 return self.asset(h,body,"text/html",parent,origin,
                                   f"{lease.pam_name}={issued}; Path=/; Secure; HttpOnly; SameSite=None; Partitioned" if issued else None)
@@ -929,10 +986,14 @@ class LocalControls:
                 if self.window.attach_personal:
                     argv=self.window.attach_personal()
                 else:
-                    program=manager_launcher() if self.window.purpose=="claude_manager" else None
+                    program=manager_launcher() if self.window.purpose in (*CLAUDE_PURPOSES,*CLAUDE_WEB_ACTIONS) else None
                     if not program:
                         raise ValueError("Unsupported application terminal")
-                    argv=["/usr/bin/bash",program,"open"]
+                    action = "connect" if self.window.purpose=="claude_subscription" else "open"
+                    argv=["/usr/bin/bash",program,action]
+                    if self.window.purpose in CLAUDE_WEB_ACTIONS:
+                        import claude_connection as seats
+                        argv=["/usr/bin/bash",program,"--connection",seats.uuid_key(self.window.connection_id),CLAUDE_WEB_ACTIONS[self.window.purpose]]
                 if not self.window.program_claim.acquire(blocking=False):
                     raise ValueError("Application already launched in this window")
                 geometry=op.get("window")

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 """Provenance and last-minute admission for the owner's selected native app."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -126,9 +126,9 @@ class AgentDispatch:
         for provider, row in registered.items():
             self.revoke_local(provider, row["access_mode"], row["access_method"], row["connection_id"], on_restart=True)
 
-    def revoke_local(self, provider, mode, method, generation, *, on_restart=False):
+    def revoke_local(self, provider, mode, method, generation, *, on_restart=False, lock_held=False):
         # The same per-provider lock covers all application login and rotation paths.
-        with self.store.provider_lock(provider):
+        with (nullcontext() if lock_held else self.store.provider_lock(provider)):
             with self.store.cursor() as cur:
                 require_active_owner(cur)
                 current = selected_local_connections(cur).get(provider)
@@ -238,9 +238,17 @@ class AgentDispatch:
                             resets_at=datetime.fromtimestamp(item["resets_at"],timezone.utc).replace(tzinfo=None)))
             elif provider == "grok":
                 observed = utcnow()
-                if observation["status"] == "observed" and type(stamp) is int and sampled-1 <= stamp <= time.time():
-                    for item in observation["windows"]:
-                        windows.append(dict(item, resets_at=datetime.fromtimestamp(item["resets_at"],timezone.utc).replace(tzinfo=None)))
+                ms = observation.get("observed_at_ms")
+                if type(ms) is int and sampled - .001 <= ms / 1000 <= time.time():
+                    observed = datetime.fromtimestamp(ms // 1000, timezone.utc).replace(
+                        microsecond=(ms % 1000) * 1000, tzinfo=None)
+                    if observation["status"] == "observed" and type(stamp) is int and ms // 1000 == stamp:
+                        for item in observation["windows"]:
+                            reset = datetime.fromtimestamp(item["resets_at"], timezone.utc).replace(tzinfo=None)
+                            end_ms = observation.get("grok_reset_ms")
+                            if type(end_ms) is int and end_ms // 1000 == item["resets_at"]:
+                                reset = reset.replace(microsecond=(end_ms % 1000) * 1000)
+                            windows.append(dict(item, resets_at=reset))
             elif observation["status"]=="observed" and type(stamp) is int and sampled-1 <= stamp <= time.time()+1:
                 windows = convert_windows(observation["windows"])
             # Missing/failed windows remain unknown. The native session alone proves no quota.

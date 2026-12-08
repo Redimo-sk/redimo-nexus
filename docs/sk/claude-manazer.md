@@ -17,9 +17,7 @@ neposiela.
 | pripojený manažér L0+ | len základ | živé spojenie s Nexusom a potvrdená úloha v správnom vlákne |
 
 Tento modul tretiu značku nikdy nenastaví a nemá pre ňu pole. `automatic_calls` je vždy
-`false`: automatické volania vyžadujú samostatné, výslovné rozhodnutie vlastníka. `claude` nie
-je v `SUBSCRIPTION_APPS` a žiadna metóda prístupu nedostáva `nexus_mode: "subscription"`. Nič tu
-nečíta ani nemení uloženú zostavu manažérov ani databázu.
+`false`: automatické volania vyžadujú samostatné, výslovné rozhodnutie vlastníka. Predplatné Claude otvorí aplikáciu v osobnom termináli vlastníka.
 
 ## Čo robí spúšťač
 
@@ -57,9 +55,7 @@ kód. Nepoužíva tlačový režim (`print`), režim `bare` ani obchádzanie pov
 Web nikdy nezobrazuje prihlasovací odkaz ani kód. Zobrazí jeden krok „otvor oficiálnu aplikáciu
 a prihlás sa v nej“ a stav z hlásenia. Pozorované s Claude Code 2.1.331 v čerstvom profile:
 
-- Pri prvom spustení sa aplikácia opýta na štýl textu a potom zobrazí `Select login method`.
-  Vlastník vyberie účet Claude s predplatným (osobný, Team alebo Enterprise). Je to jediné
-  prihlásenie, ktoré Nexus pre Claude podporuje. V už nastavenom profile vlastník zadá `/login`.
+- Pri prvom spustení postupuj podľa výziev aplikácie. V už nastavenom profile zadaj `/login`.
 - Samotné prihlásenie vypíše `Opening browser to sign in…`, odkaz na `claude.ai`, ktorý sa
   otvorí v prehliadači na ľubovoľnom zariadení, a výzvu `Paste code here if prompted >`. Kód
   patrí do tejto výzvy aplikácie, nikdy do Nexusu.
@@ -156,9 +152,12 @@ er 121 si ho oficiálna aplikácia uloží do súkromného trvalého profilu vla
 
 ## Kde to základ zapojí
 
-- `provider-access.json`: metóda `claude_manager_terminal` s `flow` `official_terminal`,
-  `billing` `subscription` a `nexus_mode` `null`. Automatické volania ostávajú samostatným
-  rozhodnutím.
+- `provider-access.json`: metóda `claude_subscription` používa `official_terminal` a
+  `nexus_mode: "subscription"`. Tlačidlo „Otvoriť Claude Code“ spustí `claude-manager.sh sign-in`
+  vo vlastnom termináli používateľa s jeho trvalým profilom. Metóda `claude_manager_terminal`
+  sprístupňuje terminál manažéra aj s väzbou na projekt.
+- Hlásenie prihlásenia používa príznak a prípadnú platnosť z `claude auth status`. Limity
+  zobrazuje priamo Claude Code, ak ich poskytuje. V Nexuse sa zobrazí „nedostupné“.
 - `terminal_access.py`: účel `claude_manager` sa ponúkne, len keď je aktívne vydanie
   `/opt/redimo-nexus/releases/<sha256>`, všetky priečinky nad ním patria rootovi a nie sú
   zapisovateľné pre skupinu ani ostatných, `claude-manager.sh` a `claude_manager.py` majú
@@ -166,7 +165,7 @@ er 121 si ho oficiálna aplikácia uloží do súkromného trvalého profilu vla
   `/usr/bin/bash claude-manager.sh open` v osobnej relácii PAM vlastníka; súbory vydania majú
   práva `0644` a nikdy sa nespúšťajú priamo. `/terminal/status` pridá `login_state`
   a `reported_at` vlastníka z `claude_manager.status(uid)`.
-- `onboarding.js`: metóda zobrazí „Otvoriť terminál Ubuntu“ a každých 15 sekúnd sa pýta
+- `onboarding.js`: metóda zobrazí „Otvoriť Claude Code“ a každých 15 sekúnd sa pýta
   `/terminal/status`.
 - `nexus.py`: `prepare_manager_reports` vytvorí spoločný priečinok uvedený vyššie pri štarte
   služby; `redimo-nexus.service` poskytuje len jeho `RuntimeDirectory`.
