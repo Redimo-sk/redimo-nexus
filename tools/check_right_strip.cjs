@@ -53,6 +53,9 @@ const mutants={
   'inej triedy':[["s.trigger.classList.add('nx-repo-tab');","s.trigger.className='nx-repo-tab nx-own-button';"]],
   'vlastného dialógu':[["s.panel=add(host,'div');","s.panel=add(host,'dialog');"],
     ["s.panel.className='nx-terminal-panel nx-repo-panel';","s.panel.className='nx-repo-dialog';s.panel.open=true;"]],
+  // Small screens: the column must leave the rail its place (own lane) and follow the rail when it changes.
+  'bez pruhu':[["for(const node of [trigger,...below])node.style.right=lane+'px';","void lane;"]],
+  'bez sledovania lišty':[["  if(rail){\n    new ResizeObserver(position).observe(rail);","  if(false){\n    new ResizeObserver(position).observe(rail);"]],
   'kópie namiesto presunu':[["  const transcript=block(log,'div','first-transcript');",
     "  {const copy=add(log,'details');copy.className='first-handbook';add(copy,'summary','Ako spravovať ekosystém');}\n  const transcript=block(log,'div','first-transcript');"]]
 };
@@ -65,7 +68,7 @@ async function settle(page){
 async function open(browser,width,lang,mutant,options={}){
   const terminal=options.terminal||null;
   const policy=consoleCsp(terminal?.origin);
-  const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
+  const ctx=await browser.newContext({viewport:{width,height:options.height || height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     forcedColors:options.forced?'active':'none'});
   const foreign=[];
   await ctx.route('**/*',async r=>{
@@ -190,6 +193,51 @@ function measure(ids){
     dialogs:document.querySelectorAll('dialog[open], [role=dialog]:not([hidden]), [aria-modal=true]').length,
     active:document.activeElement?.getAttribute('aria-controls') || null,
     scroll:[doc.scrollWidth,doc.clientWidth]};
+}
+
+// Touch targets on a small screen: the strip buttons and the scene rail (Checklist and the scene switches) do not
+// cover each other. Five points of every button (the centre and four points halfway to its corners, inside the
+// round shape) must hit that very button, at 320x640, at 200 % zoom (640x400 CSS px) and at 390x844.
+async function runHits(browser,width,h,forced,mutant=null){
+  const label=`hits ${width}x${h}${forced?'-fc':''}${mutant?'-mutant':''}`;const failures=[];const check=(ok,msg)=>{if(!ok)failures.push(`${label}: ${msg}`);};
+  const {ctx,page,errors}=await open(browser,width,'sk',mutant,{height:h,forced});
+  try{
+    await page.waitForFunction(()=>document.querySelector('#nx-checklist-trigger:not([hidden])'),null,{timeout:5000})
+      .catch(()=>check(false,'the Checklist button is not shown in the conversation'));
+    await settle(page);
+    // The Checklist may show only after the column was placed (a conversation opens later): hide it, let the
+    // column settle, then show it again, as the checklist panel does.
+    await page.evaluate(()=>{document.getElementById('nx-checklist-trigger').hidden=true;});
+    await settle(page);
+    // A layout change while it is hidden places the column without it (as on first load).
+    await page.setViewportSize({width,height:h+24});await settle(page);
+    await page.setViewportSize({width,height:h});await settle(page);await page.waitForTimeout(150);
+    await page.evaluate(()=>{document.getElementById('nx-checklist-trigger').hidden=false;});
+    await settle(page);
+    const take=()=>page.evaluate(()=>{
+      const shown=n=>!n.hidden && !n.closest('[hidden]') && n.getClientRects().length>0 && getComputedStyle(n).visibility!=='hidden';
+      const targets=[...document.querySelectorAll('body > button[aria-controls], .nx-scene-rail button')].filter(shown);
+      const name=b=>b.getAttribute('aria-label') || b.id || b.textContent.trim().slice(0,24);
+      return targets.map(b=>{const r=b.getBoundingClientRect();
+        const points=[[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]].map(([fx,fy])=>{
+          const x=r.left+r.width*fx,y=r.top+r.height*fy,hit=document.elementFromPoint(x,y);
+          return hit && (hit===b || b.contains(hit)) ? null : `${Math.round(x)},${Math.round(y)}→${hit ? name(hit.closest('button') || hit) : 'nothing'}`;}).filter(Boolean);
+        return {name:name(b),w:Math.round(r.width),h:Math.round(r.height),inView:r.left>=0 && r.top>=0 && r.right<=innerWidth+.5 && r.bottom<=innerHeight+.5,
+          rect:[r.left,r.top,r.right,r.bottom].map(v=>Math.round(v)),missed:points};});
+    });
+    // Measure a layout that holds (the rail and the column may settle after the conversation opens).
+    let m=await take();
+    for(let i=0;i<20;i++){await page.waitForTimeout(100);await settle(page);const n=await take();if(JSON.stringify(n)===JSON.stringify(m))break;m=n;}
+    check(m.length>=5,`fewer targets than expected ${JSON.stringify(m.map(t=>t.name))}`);
+    for(const t of m){
+      check(t.w>=44 && t.h>=44,`${t.name}: target ${t.w}x${t.h} below 44x44`);
+      check(t.inView,`${t.name}: outside the viewport ${JSON.stringify(t.rect)}`);
+      check(!t.missed.length,`${t.name}: points hit another target ${JSON.stringify(t.missed)}`);
+    }
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
+  finally{await ctx.close();}
+  return {label,failures};
 }
 
 async function run(browser,width,lang,dict,mutant=null,options={}){
@@ -440,6 +488,13 @@ async function runTerminal(browser,failures){
   const caught=[];
   try{
     for(const [w,l,o] of runs){const r=await run(browser,w,l,dict[l],null,o);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
+    for(const [w,h,f] of [[320,640,false],[320,640,true],[640,400,false],[390,844,false]]){
+      const r=await runHits(browser,w,h,f);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
+    for(const [name,w,h] of [['bez pruhu',640,400],['bez sledovania lišty',320,640]]){
+      const r=await runHits(browser,w,h,false,name);
+      if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
+      else failures.push(`mutant ${name}: survived`);
+    }
     for(const theme of ['light','dark','hc']){const r=await runCeo(browser,theme);failures.push(...r.failures);console.log('run '+r.label+(r.failures.length?' FAIL '+r.failures.length:''));}
     for(const name of ['stĺpec bez presunu','celý stĺpec k boxu']){
       const r=await runCeo(browser,'dark',name);
@@ -447,12 +502,12 @@ async function runTerminal(browser,failures){
       else failures.push(`mutant ${name}: survived`);
     }
     await runTerminal(browser,failures);console.log('checked available terminal');
-    for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu'].includes(n))){
+    for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu','bez pruhu','bez sledovania lišty'].includes(n))){
       const r=await run(browser,1440,'sk',dict.sk,name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
       else failures.push(`mutant ${name}: survived`);
     }
   }finally{await browser.close();}
   if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} B2b-1 right strip checks`);process.exitCode=1;}
-  else console.log(`PASS B2b-1 right strip: terminal ❯_, Repozitár, Príručka and Ako spravovať in one column as the same lens toggle (class, 44 px, shape, right edge, no overlap), painted icons, click and Enter open the terminal's panel type, one at a time, Escape returns focus, AX tree names and expanded, handbook and guide moved out of the conversation, repository without placeholder; ${runs.length} runs (1440/375 sk, 1440/320 ar RTL, forced colours, no checkVisibility), mutants caught ${caught.length}/${Object.keys(mutants).length}, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
+  else console.log(`PASS B2b-1 right strip: terminal ❯_, Repozitár, Príručka and Ako spravovať in one column as the same lens toggle (class, 44 px, shape, right edge, no overlap), painted icons, click and Enter open the terminal's panel type, one at a time, Escape returns focus, AX tree names and expanded, handbook and guide moved out of the conversation, repository without placeholder; ${runs.length} runs (1440/375 sk, 1440/320 ar RTL, forced colours, no checkVisibility), mutants caught ${caught.length}/${Object.keys(mutants).length}; touch targets at 320x640 (also forced colours), 640x400 and 390x844 hit their own button at 5 points each, also when the Checklist shows late, screenshots ${shots?'in '+shots:'not written (NEXUS_SHOTS unset)'}`);
 })().catch(err=>{console.error(err);process.exitCode=1;});

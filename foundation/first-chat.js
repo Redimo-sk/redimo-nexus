@@ -850,7 +850,11 @@ function createOwnerTerminal(session){
       return;
     }
     if(trigger.hidden)return;
-    const edge=trigger.getBoundingClientRect();
+    // The column's own place (right:0, top:50 %) from the viewport, not from a rect that may still be moving
+    // back from a lane or a shift.
+    const viewWidth=document.documentElement.clientWidth || innerWidth;
+    const own={width:trigger.offsetWidth || 44,height:trigger.offsetHeight || 44};
+    const edge={left:viewWidth-own.width,right:viewWidth,top:innerHeight/2-own.height/2,bottom:innerHeight/2+own.height/2,height:own.height};
     const column=edge.bottom+below.length*step;
     const occupied=[...document.querySelectorAll('.nx-scene-rail :is(button[aria-pressed], #nx-checklist-trigger)')]
       .map(node=>node.getBoundingClientRect())
@@ -861,6 +865,12 @@ function createOwnerTerminal(session){
       const firstTop=Math.min(...occupied.map(box=>box.top));
       middle=Math.max(top+edge.height/2,firstTop-4-edge.height/2-below.length*step);
       trigger.style.top=middle+'px';
+      // Too little height above the rail (a short window, 200 % zoom): the column takes its own lane left of the
+      // rail, still at the right edge, so no button covers another and every touch target keeps its 44 px.
+      if(middle+edge.height/2+below.length*step>firstTop-4){
+        const lane=viewWidth-Math.min(...occupied.map(box=>box.left))+4;
+        for(const node of [trigger,...below])node.style.right=lane+'px';
+      }
     }
     for(const [i,node] of below.entries())node.style.top=(middle+(i+1)*step)+'px';
     if(open && !mobile)open.style.setProperty('--nx-shift',(left-open.offsetLeft)+'px');
@@ -1052,6 +1062,13 @@ function createOwnerTerminal(session){
     prepare(selected);
   }
   const size=new ResizeObserver(position);
+  // The scene rail (Checklist and the scene switches) can change after the column was placed: the Checklist
+  // shows only once a conversation is open. Place the column again whenever the rail changes.
+  const rail=document.querySelector('.nx-scene-rail');
+  if(rail){
+    new ResizeObserver(position).observe(rail);
+    new MutationObserver(position).observe(rail,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+  }
   function sync(){
     if(!unlocked()){hide(false);return;}
     const id=Number(pane.dataset.itemId || 0);
