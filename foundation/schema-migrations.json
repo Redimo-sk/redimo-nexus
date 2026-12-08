@@ -526,10 +526,10 @@
   "rollback": "Stop the K9 units and restore the previous application. The K9 tables, view and role stay unused; vault entries and rows are kept (No-Delete) until the owner removes the accounts."
  },
  {
-  "id": "0072",
+  "id": "0074",
   "file": "k9-consent-text-sha.sql",
   "kind": "expand",
-  "sha256": "d5a977fccdde34d8f196ce7cc745198348a1124f2166bfc089bdc8d55681dcd0",
+  "sha256": "e4abb16295275956343d9f225fa2e7f3a4eb0873289432d7bdeaf02326866bf5",
   "rerunnable": false,
   "rollback": "Restore the previous application. The column consent_sha256 stays (No-Delete); the previous broker does not write it, so the consent rows it adds keep it NULL."
  }
