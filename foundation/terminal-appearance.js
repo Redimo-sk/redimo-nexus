@@ -135,9 +135,13 @@
     });
   }
 
+  // tmux stores the payload of an APC string (ESC _ ... ESC \) as the pane title, the same title an OSC 0 or
+  // OSC 2 sets, and set-titles passes it on. A Kitty graphics query (Claude Code sends "Gi=31,s=1,...;AAAA"
+  // at start) would then name the tab. Such a payload is not a title: the tab keeps the user and host instead.
+  const graphicsPayload = /^G[A-Za-z]=[^,;]*(?:,[A-Za-z]=[^,;]*)*(?:;|$)/;
   function publishTitle() {
     const native = titleNode?.textContent?.trim();
-    const text = native && native !== 'Terminal' ? native : fallback;
+    const text = native && native !== 'Terminal' && !graphicsPayload.test(native) ? native : fallback;
     // The title is untrusted display metadata. Never inspect terminal rows or the PAM form.
     const title = Array.from(text.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim()).slice(0,100).join('');
     if (title && title !== sent) {

@@ -46,6 +46,16 @@ const cockpit = '<script>window.cockpit={user:async()=>({name:"qa"}),dbus:()=>({
     assert.deepEqual(await page.evaluate(()=>titles[0]),{type:'nexus-terminal-title',title:'qa@nexus-fixture'});
     await frame.locator('.terminal-title').evaluate(el=>el.textContent='build\u202etest');
     await page.waitForFunction(()=>titles.at(-1).title==='buildtest');
+    // tmux turns the Kitty graphics query of Claude Code (APC ESC _ G ... ESC \) into the pane title:
+    // it never names the tab, which falls back to the user and host; an OSC 2 title with diacritics passes.
+    const kitty='Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA';
+    await frame.locator('.terminal-title').evaluate((el,t)=>el.textContent=t,kitty);
+    await page.waitForFunction(()=>titles.at(-1).title==='qa@nexus-fixture');
+    await frame.locator('.terminal-title').evaluate(el=>el.textContent='Úloha – žltý kôň');
+    await page.waitForFunction(()=>titles.at(-1).title==='Úloha – žltý kôň');
+    await frame.locator('.terminal-title').evaluate((el,t)=>el.textContent=t,'Ga=q');
+    await page.waitForFunction(()=>titles.at(-1).title==='qa@nexus-fixture');
+    assert.ok(!(await page.evaluate(()=>titles.map(t=>t.title))).some(t=>/^G[A-Za-z]=/.test(t)),'a graphics payload named the tab');
     assert.equal(await frame.locator('select').isVisible(),false);
     for(const [theme,paper,ink] of [['light','#f0f2f5','#1c1e21'],['dark','#1a1d2e','#f4f6fb'],['high-contrast','#000000','#ffffff']]){
       await page.evaluate(({term,theme,paper,ink})=>frames[0].postMessage({type:'nexus-terminal-theme',theme,colors:{paper,ink}},term),{term,theme,paper,ink});
@@ -64,7 +74,7 @@ const cockpit = '<script>window.cockpit={user:async()=>({name:"qa"}),dbus:()=>({
     }
     await frame.goto(term+'/login');
     assert.equal(await frame.locator('#login input').isVisible(),true);
-    assert.equal(await page.evaluate(()=>titles.length),2);
-    console.log('PASS 320px, fixed recipient, title sanitation, three canvas palettes, PAM form');
+    assert.equal(await page.evaluate(()=>titles.length),5);
+    console.log('PASS 320px, fixed recipient, title sanitation (no APC graphics payload, OSC 2 with diacritics), three canvas palettes, PAM form');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});
