@@ -71,7 +71,9 @@ async function consentText(){
       answer.code==='vault_locked' ? 'Trezor je zamknutý, preto sa kľúč zatiaľ nedá uložiť.' :
       'Text súhlasu sa nepodarilo načítať, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
   const b=answer.body;
-  const whole=typeof b.text==='string' && b.text.trim() && /^[a-z0-9][a-z0-9.-]{0,39}$/.test(b.version || '') &&
+  // An empty text is a valid version (k9-pripojit-3, architect 8. 12.): nothing stands above "Pripojiť"; its hash is
+  // still checked. Only spaces are not a text.
+  const whole=typeof b.text==='string' && (b.text==='' || b.text.trim()) && /^[a-z0-9][a-z0-9.-]{0,39}$/.test(b.version || '') &&
     /^[a-z]{2,3}(-[A-Z]{2})?$/.test(b.lang || '') && /^[0-9a-f]{64}$/.test(b.sha256 || '');
   const sha=whole ? await sha256(b.text) : null;
   if(!sha || sha!==b.sha256)return {why:'Text súhlasu sa nepodarilo overiť, preto sa kľúč zatiaľ nedá uložiť. Zatvor sprievodcu a skús to znova.'};
@@ -242,7 +244,7 @@ function keyForm(host){
     const ct=await consentText();
     if(!live(mine))return;
     if(ct.why){why.textContent=ct.why;return;}
-    consent.textContent=ct.text;
+    consent.textContent=ct.text;consent.hidden=!ct.text;
     consent.dataset.version=ct.version;consent.lang=ct.lang;consent.dataset.sha=ct.sha256;
     why.textContent='';fields.disabled=false;
     // The cursor goes to the key unless the owner has already moved elsewhere in the form.
@@ -384,7 +386,7 @@ function rotateForm(line,item){
   consentText().then(ct=>{
     if(!live(mine) || !form.isConnected)return;
     if(ct.why){note.textContent=ct.why;return;}
-    consent.textContent=ct.text;
+    consent.textContent=ct.text;consent.hidden=!ct.text;
     consent.dataset.version=ct.version;consent.lang=ct.lang;consent.dataset.sha=ct.sha256;
     note.textContent='';fields.disabled=false;key.focus({preventScroll:false});
   });
