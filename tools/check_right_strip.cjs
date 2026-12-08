@@ -19,6 +19,13 @@ const {chromium}=require('playwright');
 const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../foundation'));
 const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
 const origin='https://nexus.invalid';
+// The same document policy the console sends (foundation/nexus.py console_csp). A configured terminal
+// origin adds frame-src and form-action for that origin only.
+function consoleCsp(terminalOrigin){
+  const framing=terminalOrigin?`frame-src ${terminalOrigin}; form-action ${terminalOrigin}`:"form-action 'none'";
+  return "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "+framing;
+}
+const probe='Značka <b>nie je</b> prvok.';
 const message=Array.from({length:6},(_,i)=>({id:i+1,thread:37,body:'Skúšobná správa '+(i+1),created_at:'2026-02-01 09:00:00',attachments:[]}));
 const recipients=[{provider_key:'synthetic-1',display_name:'Syntetický adresát 1'}];
 // The fixture's only real source of this version: /state carries no commit or release, /source is the archive.
@@ -30,7 +37,7 @@ const data={
  '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
  '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
  '/handbook':{topics:[{title:'Syntetická kapitola',guidance:'Syntetický návod.',kind:'rule',topic_revision:1}]},
- '/onboarding':{guide_revision:1,guide:bookTitle+'\n\nSyntetický odsek príručky.',attempts:[]},
+ '/onboarding':{guide_revision:1,guide:bookTitle+'\n\nSyntetický odsek príručky.\n\n'+probe,attempts:[]},
  '/vault/status':{state:'awaiting_owner'},'/notifications':{totalCount:0,unreadCount:0,notifications:[],nextCursor:null},
  '/transcribe/status':{available:false},
  // The terminal of this line asks for its state before it opens; without an answer the panel stays closed.
@@ -56,10 +63,23 @@ async function settle(page){
     .then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))));
 }
 async function open(browser,width,lang,mutant,options={}){
+  const terminal=options.terminal||null;
+  const policy=consoleCsp(terminal?.origin);
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     forcedColors:options.forced?'active':'none'});
+  const foreign=[];
   await ctx.route('**/*',async r=>{
-    const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+    const u=new URL(r.request().url());
+    if(u.origin!==origin){
+      if(terminal && u.origin===terminal.origin){
+        return r.fulfill({status:200,contentType:'text/html',body:'<!doctype html><title>Terminál</title><p>Syntetický terminál</p>',
+          headers:{'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"}});
+      }
+      foreign.push(u.origin+u.pathname);return r.abort();
+    }
+    if(terminal && u.pathname==='/terminal/status')return r.fulfill({json:terminal.status});
+    if(terminal && u.pathname==='/terminal/open')return r.fulfill({json:terminal.open});
+    if(terminal && (u.pathname==='/terminal/close' || u.pathname==='/terminal/workspace'))return r.fulfill({json:terminal.workspace||{}});
     if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
     if(/^[\w.-]+$/.test(name)){
@@ -73,17 +93,24 @@ async function open(browser,width,lang,mutant,options={}){
           }
           body=Buffer.from(text);
         }
-        return await r.fulfill({body,contentType:mime[path.extname(name)]||'application/octet-stream'});
+        const headers=name==='index.html'?{'Content-Security-Policy':policy}:undefined;
+        return await r.fulfill({body,contentType:mime[path.extname(name)]||'application/octet-stream',headers});
       }catch(error){if(/^mutant/.test(error.message))throw error;}
     }
     return r.fulfill({status:404,json:{}});
   });
   const session=crypto.randomBytes(32).toString('base64url');
   if(options.legacy)await ctx.addInitScript(()=>{delete Element.prototype.checkVisibility;});
-  await ctx.addInitScript(([s,l])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
-    localStorage.setItem('redimo-preferred-locale',l);},[session,lang]);
+  await ctx.addInitScript(([s,l])=>{
+    window.__cspViolations=[];
+    document.addEventListener('securitypolicyviolation',e=>{window.__cspViolations.push(e.violatedDirective+' '+(e.blockedURI||''));});
+    // The terminal frame is another origin. Its storage can be denied; the console document is the one that signs in.
+    try{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');localStorage.setItem('redimo-preferred-locale',l);}catch{}
+  },[session,lang]);
   const page=await ctx.newPage();
-  const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  page.__foreign=foreign;
+  const errors=[];page.on('pageerror',err=>errors.push(err.stack ? err.stack.split('\n').slice(0,4).join(' | ') : err.message));
+  page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin && u.origin!==terminal?.origin)foreign.push(u.origin+u.pathname);}catch{}});
   await page.goto(origin);
   await page.waitForFunction(()=>document.querySelector('.first-conversation .first-composer') &&
     document.querySelector('main[data-nx-box]') && document.fonts.status==='loaded');
@@ -92,6 +119,46 @@ async function open(browser,width,lang,mutant,options={}){
   if(lang!=='sk')await page.waitForFunction(l=>document.documentElement.lang===l,lang);
   await settle(page);
   return {ctx,page,errors};
+}
+async function noteSecurity(page,errors){
+  const violations=await page.evaluate(()=>window.__cspViolations||[]);
+  for(const item of violations)if(!errors.includes('CSP '+item))errors.push('CSP '+item);
+  for(const item of page.__foreign||[])if(!errors.includes('foreign '+item))errors.push('foreign '+item);
+}
+// Visible controls, including the focused one, stay under the pointer and on the keyboard.
+function reachability(){
+  const box=n=>{const r=n.getClientRects()[0] || n.getBoundingClientRect();return {x:(r.left+r.right)/2,y:(r.top+r.bottom)/2,w:r.width,h:r.height};};
+  const shown=n=>{
+    if(!n || n.hidden || n.closest('[hidden], [inert]') || n.getAttribute('aria-hidden')==='true' || n.disabled)return false;
+    const s=getComputedStyle(n);
+    if(s.display==='none' || s.visibility==='hidden' || s.pointerEvents==='none')return false;
+    const b=box(n);
+    if(b.w<8 || b.h<8 || b.x<1 || b.y<1 || b.x>innerWidth-1 || b.y>innerHeight-1)return false;
+    return true;
+  };
+  const roots=[document.querySelector('main'),...document.querySelectorAll('body > .nx-terminal-panel')].filter(Boolean);
+  const nodes=[...new Set(roots.flatMap(root=>[...root.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')]))]
+    .filter(shown);
+  for(const b of document.querySelectorAll('body > button[aria-controls]'))if(shown(b) && !nodes.includes(b))nodes.push(b);
+  const active=document.activeElement;
+  if(active && active!==document.body && shown(active) && !nodes.includes(active))nodes.push(active);
+  // An open drawer covers the page under it on purpose. A control inside the drawer, a strip button
+  // and the focused control still have to be reached: the strip must not sit on top of them.
+  const drawers=[...document.querySelectorAll('body > .nx-terminal-panel')].filter(p=>shown(p));
+  const underDrawer=(n,b)=>!drawers.some(p=>p===n || p.contains(n)) && drawers.some(p=>{
+    const r=p.getBoundingClientRect();return b.x>=r.left && b.x<=r.right && b.y>=r.top && b.y<=r.bottom;});
+  const blocked=[];
+  for(const n of nodes){
+    const b=box(n);
+    if(underDrawer(n,b))continue;
+    const hit=document.elementFromPoint(b.x,b.y);
+    const pointer=!!(hit && (hit===n || n.contains(hit)));
+    const key=n===active || (n.tabIndex>=0 && !n.closest('[inert]'));
+    const label=node=>(node?.getAttribute?.('aria-label')||node?.id||(typeof node?.className==='string'?node.className:'')||node?.tagName||'');
+    if(!pointer || !key)blocked.push({name:String(label(n)||n.textContent||n.tagName).trim().replace(/\s+/g,' ').slice(0,48),
+      pointer,key,hit:String(label(hit)).replace(/\s+/g,' ').slice(0,40)});
+  }
+  return blocked.slice(0,8);
 }
 
 function measure(ids){
@@ -159,6 +226,10 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
     let m=await get();
     if(lang==='ar')check(m.dir==='rtl',`dir ${m.dir}`);
     strip(m,'folded');
+    if(width<=375){
+      const blocked=await page.evaluate(reachability);
+      check(!blocked.length,`folded: controls not reachable ${JSON.stringify(blocked)}`);
+    }
     // The guide and the handbook are no longer in the CEO conversation.
     check(m.chat.handbooks===0 && !m.chat.text.includes(bookTitle) && !m.chat.text.includes(t('Ako spravovať ekosystém')),
       `conversation still holds the handbook or guide ${m.chat.handbooks}`);
@@ -205,6 +276,10 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
           return out;
         },id);
         if(width>720)check(!covered.length,`${id} ${how}: button column covers content ${JSON.stringify(covered)}`);
+        if(width<=375){
+          const blocked=await page.evaluate(reachability);
+          check(!blocked.length,`${id} ${how}: controls not reachable ${JSON.stringify(blocked)}`);
+        }
         if(id==='nx-repo' && p){
           // No commit or release in /state: no placeholder, no fact list, nothing hash-like.
           check(p.dd===0 && !/pripravuje sa/i.test(p.text) && !p.text.split('\n').some(line=>line.trim()===t('pripravuje sa')) && !/\b[0-9a-f]{7,40}\b/.test(p.text),
@@ -212,7 +287,16 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
           check(p.links.length===1 && p.links[0].href==='/source' && p.links[0].text===t('Otvoriť zdroj tejto verzie'),`repository links ${JSON.stringify(p.links)}`);
           check(p.text.includes(t('Repozitár na zariadení a GitHub sa pripravujú.')),'repository plan note missing');
         }
-        if(id==='nx-book' && p)check(p.text.includes(bookTitle) && p.text.includes('Syntetický odsek príručky.') && p.label===bookTitle,`handbook panel ${JSON.stringify([p.label,p.text])}`);
+        if(id==='nx-book' && p){
+          check(p.text.includes(bookTitle) && p.text.includes('Syntetický odsek príručky.') && p.text.includes(probe) && p.label===bookTitle,`handbook panel ${JSON.stringify([p.label,p.text])}`);
+          const literal=await page.evaluate(probe=>{
+            const panel=document.getElementById('nx-book');
+            const node=[...panel.querySelectorAll('p')].find(n=>n.textContent.includes(probe));
+            const link=document.querySelector('#nx-repo a[href]');
+            return {text:!!node,tag:!!node?.querySelector('b'),href:link?.getAttribute('href')||'',linkTag:!!link?.querySelector('b')};
+          },probe);
+          check(literal.text && !literal.tag && literal.href==='/source' && !literal.linkTag,`handbook text or source link ${JSON.stringify(literal)}`);
+        }
         if(id==='nx-guide' && p){
           await page.waitForFunction(()=>document.querySelector('#nx-guide details > summary'),null,{timeout:5000}).catch(()=>{});
           m=await get();
@@ -233,6 +317,7 @@ async function run(browser,width,lang,dict,mutant=null,options={}){
     await page.keyboard.press('Escape');await settle(page);
     m=await get();
     if(!m.open.length)strip(m,'closed again');
+    await noteSecurity(page,failures);
     check(!errors.length,'page errors: '+errors.join(' | '));
   }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
   finally{await ctx.close();}
@@ -291,6 +376,62 @@ async function runCeo(browser,theme,mutant=null){
   return {label,failures};
 }
 
+// An available terminal: simulated /terminal answers, opened from the keyboard. The window keeps its
+// identity after another panel opens and after the address changes.
+async function runTerminal(browser,failures){
+  const label='terminal';
+  const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
+  const terminalOrigin='https://nexus.invalid:8444';
+  const terminal={origin:terminalOrigin,
+    status:{available:true,origin:terminalOrigin,purposes:[]},
+    open:{window:'0123456789abcdef',entry:terminalOrigin+'/terminal/enter',proof:'A'.repeat(43)}};
+  const {ctx,page,errors}=await open(browser,1440,'sk',null,{terminal});
+  try{
+    const trigger=page.locator('body > [aria-controls=nx-terminal]');
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>{
+      const panel=document.getElementById('nx-terminal');
+      return !!(panel && !panel.hidden && panel.querySelector('[role=tab]'));
+    },null,{timeout:5000});
+    const opened=await page.evaluate(()=>{
+      const panel=document.getElementById('nx-terminal');
+      const tab=panel.querySelector('[role=tab]');
+      window.__term={panel,tab};
+      return {id:panel.id,role:panel.getAttribute('role'),label:panel.getAttribute('aria-label'),
+        expanded:document.querySelector('body > [aria-controls=nx-terminal]').getAttribute('aria-expanded'),
+        tabId:tab.id,frame:panel.querySelectorAll('iframe').length,same:panel.contains(tab)};
+    });
+    check(opened.id==='nx-terminal' && opened.role==='region' && opened.label==='Terminál Ubuntu' && opened.expanded==='true' && opened.same && opened.frame===1,
+      `keyboard open ${JSON.stringify(opened)}`);
+    await page.locator('body > [aria-controls=nx-repo]').focus();
+    await page.keyboard.press('Enter');
+    await settle(page);
+    const switched=await page.evaluate(()=>{
+      const panel=document.getElementById('nx-terminal');
+      const tab=window.__term.tab;
+      return {samePanel:panel===window.__term.panel,sameTab:!!(tab.isConnected && panel.contains(tab)),
+        closed:panel.hidden===true,repo:document.getElementById('nx-repo').hidden===false,tabId:tab.id};
+    });
+    check(switched.samePanel && switched.sameTab && switched.closed && switched.repo && switched.tabId===opened.tabId,
+      `window lost after switching panels ${JSON.stringify(switched)}`);
+    await page.evaluate(()=>{location.hash='#/nexus/prehlad';});
+    await page.waitForFunction(()=>location.hash.startsWith('#/nexus/prehlad') && !!document.querySelector('#content h1')?.textContent.trim(),null,{timeout:5000});
+    await settle(page);
+    const moved=await page.evaluate(()=>{
+      const panel=document.getElementById('nx-terminal');
+      const tab=window.__term.tab;
+      return {hash:location.hash,heading:document.querySelector('#content h1')?.textContent.trim()||'',
+        samePanel:panel===window.__term.panel,sameTab:!!(tab && tab.isConnected && panel && panel.contains(tab)),tabId:tab?.id||''};
+    });
+    check(moved.hash.startsWith('#/nexus/prehlad') && moved.samePanel && moved.sameTab && moved.tabId===opened.tabId,
+      `window lost after navigation ${JSON.stringify(moved)}`);
+    await noteSecurity(page,errors);
+    check(!errors.length,'page errors: '+errors.join(' | '));
+  }catch(error){failures.push(`${label}: ${error.message.split('\n')[0]}`);}
+  finally{await ctx.close();}
+}
+
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const dict={ar:JSON.parse(await fs.readFile(path.join(assets,'console-ar.json'),'utf8')),sk:{}};
@@ -305,6 +446,7 @@ async function runCeo(browser,theme,mutant=null){
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}
       else failures.push(`mutant ${name}: survived`);
     }
+    await runTerminal(browser,failures);console.log('checked available terminal');
     for(const name of Object.keys(mutants).filter(n=>!['stĺpec bez presunu','celý stĺpec k boxu'].includes(n))){
       const r=await run(browser,1440,'sk',dict.sk,name);
       if(r.failures.length){caught.push(name);console.log(`mutant ${name}: caught (${r.failures.length}, e.g. ${r.failures[0]})`);}

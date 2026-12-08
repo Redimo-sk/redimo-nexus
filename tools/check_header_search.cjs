@@ -17,11 +17,15 @@ const assets=path.resolve(process.env.NEXUS_SRC || path.join(__dirname,'../found
 const shots=process.env.NEXUS_SHOTS ? path.resolve(process.env.NEXUS_SHOTS) : null;
 const mutate=process.env.NEXUS_MUTATE || '';
 const origin='https://nexus.invalid';
+// The same document policy the console sends when no terminal origin is configured (foundation/nexus.py console_csp).
+const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const probe='Značka <b>tučná</b>';
 const chats=Array.from({length:8},(_,i)=>({id:100+i,kind:'chat',name:'Syntetický rozhovor '+(i+1),detail:'Vlákno.',recipients:[]}));
 const data={
  '/consent':{accepted:true,version:'a'.repeat(64),sequence:1,text:'Syntetický súhlas'},
  '/state':{mode:'owner-mariadb',first:37,onboarding:true,kind:[{code:'chat',label:'Rozhovory'},{code:'task',label:'Úlohy'}],
    item:[{id:37,kind:'chat',name:'Prvý rozhovor',detail:'Syntetický opis.',recipients:[]},...chats,
+     {id:109,kind:'chat',name:probe,detail:'Syntetický opis.',recipients:[]},
      {id:200,kind:'task',name:'Úloha kontrola',detail:'Syntetická úloha.'}],l0_providers:[],message:[],link:[],subscription:[]},
  '/goal':{text:'Syntetický cieľ',revision:1,phase:'direction',tasks:[]},
  '/setup':{revision:0,manager_draft:null,managers_target:null,manager_providers:null,nodes_target:null,path:null,verified_nodes:1,ready_providers:[]},
@@ -43,26 +47,41 @@ function served(name,body){
 async function open(browser,width,{forced=false,legacy=false,touch=false,lang=null}={}){
   const ctx=await browser.newContext({viewport:{width,height},locale:'sk-SK',serviceWorkers:'block',reducedMotion:'reduce',
     forcedColors:forced?'active':'none',hasTouch:touch,isMobile:false});
+  const foreign=[];
   await ctx.route('**/*',async r=>{
-    const u=new URL(r.request().url());if(u.origin!==origin)return r.abort();
+    const u=new URL(r.request().url());
+    if(u.origin!==origin){foreign.push(u.origin+u.pathname);return r.abort();}
     if(Object.hasOwn(data,u.pathname))return r.fulfill({json:data[u.pathname]});
     const name=u.pathname==='/'?'index.html':u.pathname.slice(1);
     if(/^[\w.-]+$/.test(name)){
-      try{return await r.fulfill({body:served(name,await fs.readFile(path.join(assets,name))),contentType:mime[path.extname(name)]||'application/octet-stream'});}catch{}
+      try{
+        const headers=name==='index.html'?{'Content-Security-Policy':csp}:undefined;
+        return await r.fulfill({body:served(name,await fs.readFile(path.join(assets,name))),contentType:mime[path.extname(name)]||'application/octet-stream',headers});
+      }catch{}
     }
     return r.fulfill({status:404,json:{}});
   });
   const session=crypto.randomBytes(32).toString('base64url');
-  await ctx.addInitScript(([s,l])=>{sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
+  await ctx.addInitScript(([s,l])=>{
+    window.__cspViolations=[];
+    document.addEventListener('securitypolicyviolation',e=>{window.__cspViolations.push(e.violatedDirective+' '+(e.blockedURI||''));});
+    sessionStorage.setItem('access',s);sessionStorage.setItem('nx-browser-session','1');
     if(l)localStorage.setItem('redimo-preferred-locale',l);},[session,lang]);
   if(legacy)await ctx.addInitScript(()=>{delete Element.prototype.checkVisibility;});
   const page=await ctx.newPage();
+  page.__foreign=foreign;
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
+  page.on('request',req=>{try{const u=new URL(req.url());if(u.origin!==origin)foreign.push(u.origin+u.pathname);}catch{}});
   await page.goto(origin+'/#/nexus/rozhovory');
   await page.waitForFunction(l=>document.querySelector('main[data-nx-box]') && document.querySelector('#nav a') &&
     document.querySelector('#nx-logout:not([hidden])') && document.fonts.status==='loaded' && (!l || document.documentElement.dir==='rtl'),lang,{timeout:10000});
   await settle(page);
   return {ctx,page,errors};
+}
+async function noteSecurity(page,errors){
+  const violations=await page.evaluate(()=>window.__cspViolations||[]);
+  for(const item of violations)if(!errors.includes('CSP '+item))errors.push('CSP '+item);
+  for(const item of page.__foreign||[])if(!errors.includes('foreign '+item))errors.push('foreign '+item);
 }
 async function settle(page){
   await page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})))
@@ -95,6 +114,12 @@ async function run(browser,width,failures,options={}){
   const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
   const {ctx,page,errors}=await open(browser,width,options);
   try{
+    const mark=await page.evaluate(probe=>{
+      const a=[...document.querySelectorAll('#nav a')].find(n=>n.textContent.includes(probe));
+      const bad=[...document.querySelectorAll('#nav a[href]')].map(n=>n.getAttribute('href')).filter(h=>/^(javascript:|data:)/i.test(h||''));
+      return {text:a?.textContent.trim()||'',href:a?.getAttribute('href')||'',tag:!!a?.querySelector('b'),bad};
+    },probe);
+    check(mark.text===probe && mark.href==='#/nexus/rozhovory/109' && !mark.tag && !mark.bad.length,`synthetic link ${JSON.stringify(mark)}`);
     let s=await state(page);
     if(options.legacy)check(await page.evaluate(()=>!('checkVisibility' in Element.prototype)),'checkVisibility still present');
     if(options.lang)check(s.dir==='rtl',`direction ${s.dir}`);
@@ -166,11 +191,12 @@ async function run(browser,width,failures,options={}){
     // Clearing restores every record.
     if(!(await state(page)).open){if(options.touch)await lens.tap();else await lens.click();await settle(page);}
     await field.fill('');await settle(page);s=await state(page);
-    check(s.records.length===10,`clearing the search leaves ${s.records.length} records`);
+    check(s.records.length===11,`clearing the search leaves ${s.records.length} records`);
     await page.keyboard.press('Escape');await settle(page);
     s=await state(page);
     check(s.overflow[0]<=s.overflow[1],`horizontal overflow ${s.overflow}`);
     check(s.searches===1,`input[type=search] count at the end ${s.searches}`);
+    await noteSecurity(page,errors);
     check(!errors.length,'page errors: '+errors.join(' | '));
     return label;
   }finally{await ctx.close();}

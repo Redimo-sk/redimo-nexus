@@ -254,12 +254,16 @@ async function lateChange(browser,failures){
       check(!errors.length,'page errors: '+errors.join(' | '));
     }finally{release();await ctx.close();}
   }
-}// 2e. R7 B1k2 finding 2: two /state requests in flight; the older answer arrives last and must not replace
-// the newer state. The import's refresh asks first and is held; a new project is then created (its /state
-// answer carries the project); the held, older answer follows. The project is still listed.
+}// 2e. Two /state requests in flight; the older answer arrives last and must not replace the newer
+// state. The import is finished through its own controls (example, preview, consent, import). Its
+// "Otvoriť aktualizované projekty" button then asks /state and that answer is held. A new project is
+// created (its /state answer carries id 71). The held, older answer follows. The project stays as a
+// visible link in the project list.
 async function staleState(browser,failures){
   const check=(ok,what)=>{if(!ok)failures.push('stale /state: '+what);};
   const created={id:71,kind:'project',name:'Projekt Beta',detail:''};
+  const sample=[{id:'sample-garden',name:'Ukážková záhrada',parent:null},{id:'sample-orchard',name:'Ovocný sad',parent:'sample-garden'}];
+  const sha='ab'.repeat(32);
   let phase=0,asked,release;
   const requested=new Promise(r=>{asked=r;}),released=new Promise(r=>{release=r;});
   const ctx=await context(browser,1440,{hooks:{
@@ -267,15 +271,27 @@ async function staleState(browser,failures){
       if(phase===1){phase=2;asked();await released;await r.fulfill({json:data['/state']});return true;}
       if(phase===2){await r.fulfill({json:{...data['/state'],item:[...records,created]}});return true;}
       return false;},
-    '/change':async r=>{await r.fulfill({json:{id:71}});return true;}}});
+    '/change':async r=>{await r.fulfill({json:{id:71}});return true;},
+    '/project-import':async r=>{
+      let body={};try{body=r.request().postDataJSON()||{};}catch{}
+      const plan={sha256:sha,document:{schema:1,projects:sample},already_present:false,links:sample.length-1};
+      if(body.op==='preview'){await r.fulfill({json:{...plan,verified_in_db:false}});return true;}
+      if(body.op==='import' && body.confirmed===true && body.sha256===sha){await r.fulfill({json:{...plan,verified_in_db:true}});return true;}
+      await r.fulfill({status:400,json:{error:'synthetic'}});return true;}}});
   try{
     const page=await ctx.newPage();
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     await open(page,'#/nexus/projekty');
-    const show=page.locator('#content details button',{hasText:'Otvoriť aktualizované projekty'});
-    await show.waitFor({state:'attached',timeout:5000});
     await page.locator('#content details summary',{hasText:'Importovať strom projektov'}).click();
-    await show.evaluate(b=>{b.hidden=false;});
+    await page.getByRole('button',{name:'Použiť vymyslený príklad',exact:true}).click();
+    await page.getByRole('button',{name:'Skontrolovať bez uloženia',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#content details [role=status]')?.textContent.includes('Náhľad bez zápisu'),null,{timeout:5000});
+    await page.getByRole('checkbox',{name:'Potvrdzujem import zobrazených projektov do miestnej databázy.'}).check();
+    await page.getByRole('button',{name:'Importovať projekty',exact:true}).click();
+    const show=page.locator('#content details button',{hasText:'Otvoriť aktualizované projekty'});
+    const revealed=await show.waitFor({state:'visible',timeout:5000}).then(()=>true).catch(()=>false);
+    check(revealed,'import did not reveal "Otvoriť aktualizované projekty"');
+    if(!revealed)return;
     phase=1;
     await show.click();
     await within(requested,5000,'stale /state: the first /state was not requested');
@@ -283,7 +299,7 @@ async function staleState(browser,failures){
     await name.fill('Projekt Beta');
     const newer=page.waitForResponse(r=>new URL(r.url()).pathname==='/state',{timeout:5000});
     await name.press('Enter');await newer;
-    await page.waitForFunction(()=>document.querySelector('#content')?.textContent.includes('Projekt Beta'),null,{timeout:5000})
+    await page.waitForFunction(()=>document.querySelector('#content h1')?.textContent.trim()==='Projekt Beta',null,{timeout:5000})
       .catch(()=>{throw Error('stale /state: the created project was not opened');});
     const older=page.waitForResponse(r=>new URL(r.url()).pathname==='/state',{timeout:5000})
       .catch(()=>{throw Error('stale /state: the held answer was not delivered within 5 s');});
@@ -294,8 +310,17 @@ async function staleState(browser,failures){
     await waitHash(page,'#/nexus/prehlad');
     await page.locator('#nx-level2 a[data-nx-level2="projekty"]').click();
     await waitHash(page,'#/nexus/projekty');await frames(page);await frames(page);
-    const listed=await page.evaluate(()=>document.querySelector('main').textContent.includes('Projekt Beta'));
-    check(listed,'the older /state answer replaced the newer state: the created project is no longer listed');
+    const link=await page.evaluate(()=>{
+      const list=document.querySelector('#nav');
+      const a=list?.querySelector('a[data-nx-record="71"]');
+      if(!a)return {found:false};
+      const r=a.getBoundingClientRect();
+      return {found:true,href:a.getAttribute('href'),text:a.textContent.trim(),
+        inList:a.closest('#nav')===list,
+        visible:typeof a.checkVisibility==='function' && a.checkVisibility() && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight};
+    });
+    check(link.found && link.inList && link.href==='#/nexus/projekty/71' && link.text==='Projekt Beta' && link.visible,
+      'the older /state answer replaced the newer state: project 71 is not a visible list link '+JSON.stringify(link));
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{release();await ctx.close();}
 }// 2c. Prehľad ekosystému whose module answers 404: the message is shown while its entry is open, the
@@ -304,8 +329,10 @@ async function overviewImportFailure(browser,failures){
   for(const leave of [false,true]){
     const label=`overview import 404${leave?' after leaving':''}`;
     const check=(ok,what)=>{if(!ok)failures.push(`${label}: ${what}`);};
-    let requested;const asked=new Promise(r=>{requested=r;});
-    const ctx=await context(browser,1440,{hooks:{'/owner-overview.js':async r=>{requested();await sleep(300);
+    let requested,release;const asked=new Promise(r=>{requested=r;});
+    const gate=new Promise(r=>{release=r;});
+    const ctx=await context(browser,1440,{hooks:{'/owner-overview.js':async r=>{
+      requested();await gate;
       await r.fulfill({status:404,contentType:'text/javascript',body:''});return true;}}});
     try{
       const page=await ctx.newPage();
@@ -313,20 +340,30 @@ async function overviewImportFailure(browser,failures){
       await open(page,'#/nexus/prehlad');
       const before=(await where(page)).heading;
       await page.locator('#nav a[data-nx-level3="ekosystem"]').click();
-      await asked;
-      if(leave)await page.evaluate(()=>history.pushState(null,'','#/nexus/prevadzka/zdroj'));
-      await page.evaluate(()=>import('/owner-overview.js').catch(()=>{}));
-      await frames(page);await frames(page);
-      const s=await where(page);
-      const visible=await page.evaluate(()=>{const n=document.querySelector('#status');return n.checkVisibility() && n.getBoundingClientRect().height>0;});
-      if(leave)check(s.status==='',`message written after leaving: ${JSON.stringify(s)}`);
-      else{
+      await within(asked,5000,label+': /owner-overview.js was not requested');
+      if(leave){
+        await page.locator('#nx-level2 a[data-nx-level2="projekty"]').click();
+        await page.waitForFunction(()=>location.hash.startsWith('#/nexus/projekty') && document.querySelector('#content h1')?.textContent.trim()==='Projekty',null,{timeout:5000});
+        const left=await where(page);
+        check(left.hash.startsWith('#/nexus/projekty') && left.heading==='Projekty',`left page before the 404: ${JSON.stringify(left)}`);
+        const answered=page.waitForResponse(r=>new URL(r.url()).pathname==='/owner-overview.js',{timeout:5000})
+          .catch(()=>{throw Error(label+': the held 404 was not delivered within 5 s');});
+        release();await answered;
+        await frames(page);await frames(page);
+        const s=await where(page);
+        check(s.hash.startsWith('#/nexus/projekty') && s.heading==='Projekty',`after the 404 the previous page was drawn again: ${JSON.stringify(s)}`);
+        check(s.status==='',`message written after leaving: ${JSON.stringify(s)}`);
+      }else{
+        release();
+        await page.waitForFunction(()=>document.querySelector('#status')?.textContent==='Prehľad ekosystému sa nepodarilo načítať.',null,{timeout:5000});
+        const s=await where(page);
+        const visible=await page.evaluate(()=>{const n=document.querySelector('#status');return !!(n && n.checkVisibility() && n.getBoundingClientRect().height>0);});
         check(s.status==='Prehľad ekosystému sa nepodarilo načítať.' && visible,`failure not shown: ${JSON.stringify(s)} visible=${visible}`);
         check(s.hash==='#/nexus/prehlad/ekosystem',`address ${s.hash}`);
+        check(s.heading===before && s.heading,`heading changed: ${before} -> ${s.heading}`);
       }
-      check(s.heading===before && s.heading,`heading changed: ${before} -> ${s.heading}`);
       check(!errors.length,'page errors: '+errors.join(' | '));
-    }finally{await ctx.close();}
+    }finally{release();await ctx.close();}
   }
 }
 
