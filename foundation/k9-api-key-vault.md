@@ -184,6 +184,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   An unexpected or historical configuration stops setup before it changes the host.
   Missing credentials produce systemd status 243; the broker exits 78 on an invalid document.
   Both require correction by the installation owner before the service starts.
+  Without its credential the broker unit stops after 10 failed starts within 5 minutes (start limit) instead of
+  restarting without end; once the credential exists, `install-k9.sh` runs `reset-failed` and restarts it.
+  The installer starts every K9 socket and checks that it is active before it records the mode.
 * Accounts: `nexus-k9` and `nxv-<provider>` are system accounts with the home `/nonexistent` (none is created), the
   shell `/usr/sbin/nologin`, their own primary group and no other group, no password and no sudo. The group
   `nexus-k9-workers` (of `readers.sock`) comes only from `SupplementaryGroups=` of the broker and worker units; a

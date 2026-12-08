@@ -6,10 +6,16 @@ Wants=redimo-nexus-k9-lease-files.socket
 After=redimo-nexus-vault.service mariadb.service redimo-nexus-k9-lease-files.socket
 # An OpenBao restart recreates its socket without the ACL: the broker restarts with it (grant-socket).
 PartOf=redimo-nexus-vault.service
+# Without its credential every start ends with 243/CREDENTIALS already in ExecStartPre (the control process), where
+# RestartPreventExitStatus= does not apply, so Restart=on-failure alone restarts every 5 seconds without end (K9 QA
+# 8. 12. 2026 on systemd 255, finding N2). After 10 starts within 5 minutes the unit stays failed; once the
+# credential exists, install-k9.sh runs reset-failed and restart.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
-# The credential k9-broker-token comes from a drop-in: redimo-nexus-k9-credential-product.conf
-# (LoadCredentialEncrypted) or redimo-nexus-k9-credential-ecosystem.conf (LoadCredential from /run).
+# The credential k9-broker-token comes from the drop-in redimo-nexus-k9-credential-product.conf
+# (LoadCredentialEncrypted). A historical ecosystem drop-in stays only until k9-product.py migrate replaces it.
 User=nexus-k9
 Group=nexus-k9
 SupplementaryGroups=nexus-k9-workers
@@ -19,8 +25,8 @@ ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/k9_broker.py --mariad
 Restart=on-failure
 RestartSec=5
 # 78: the broker refuses its configuration (an invalid credential, missing sockets). 243: systemd could not load
-# the credential (its source is missing); systemd ends the start with 243/CREDENTIALS before the broker runs, so
-# without it the unit would be restarted every 5 seconds without end (doplnok 24.6, test on systemd 255).
+# the credential of the main process. A 243 in ExecStartPre is ended by the start limit in [Unit]: the earlier
+# claim of doplnok 24.6 that 243 here ends the loop does not hold for this unit, whose ExecStartPre fails first.
 RestartPreventExitStatus=78 243
 NoNewPrivileges=yes
 ProtectSystem=strict
