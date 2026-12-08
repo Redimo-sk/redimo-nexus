@@ -276,6 +276,9 @@ async function runKeyEntry(browser,failures,mutate=null){
     const consented=posts.filter(p=>p.path==='/api-key-account' && 'api_consent' in JSON.parse(p.body));
     check(consented.length===1 && JSON.parse(consented[0].body).action==='store' && JSON.parse(consented[0].body).api_consent===true,
       'api_consent not sent only by the Pripojiť action: '+consented.map(p=>JSON.parse(p.body).action));
+    const stored=consented.length===1 ? JSON.parse(consented[0].body) : {};
+    check(stored.consent_version==='k9-pripojit-2' && stored.consent_lang==='sk' && !('actor' in stored),
+      'store does not name the consent wording '+JSON.stringify({v:stored.consent_version,l:stored.consent_lang}));
     check(!(await secretSeen(page,KEY)),'the key is visible after connecting');
     check(!errors.length,'page errors: '+errors.join(' | '));
   }finally{await ctx.close();}
