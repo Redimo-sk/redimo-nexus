@@ -604,7 +604,7 @@
           "guide_sk": "Spusť Gemini CLI v osobnom termináli a vyber prihlásenie cez Google. Pri viacerých účtoch nastav GEMINI_CLI_HOME na iný súkromný priečinok pre každý profil.",
           "guide_en": "Start Gemini CLI in your personal terminal and choose Google sign-in. For multiple accounts, set GEMINI_CLI_HOME to a different private directory for each profile.",
           "guide_url": "https://geminicli.com/docs/get-started/authentication/",
-          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/gemini.mjs"
+          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
         },
         {
           "id": "gemini_api_key",
@@ -617,7 +617,7 @@
           "guide_en": "Set GEMINI_API_KEY in your personal terminal as described in the guide, then select API key access in Gemini CLI. Use a separate GEMINI_CLI_HOME profile and its own key for each account.",
           "guide_url": "https://geminicli.com/docs/get-started/authentication/",
           "console_url": "https://aistudio.google.com/apikey",
-          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/gemini.mjs"
+          "command": "/opt/redimo-nexus/providers/gemini-cli/node /opt/redimo-nexus/providers/gemini-cli/cli/gemini.js"
         },
         {
           "id": "gemini_vault_api",
