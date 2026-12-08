@@ -254,14 +254,15 @@ async function check(browser,width){
       console.log('PASS',width,'single Claude, two distinct replies after reload, keyboard refresh, scoped receipt and literal wrapped text');return;
     }
     const summary=page.locator('.first-transcript .first-entry:has(> .nx-team-review) button.nx-recipient').first();
-    await team.locator('li').first().waitFor();
+    await team.locator('ul').first().waitFor({state:'attached'});
     assert.equal(await team.evaluate(el=>el.open),true);
     if(savedPair){
       const codexRow=team.locator('li').filter({has:page.getByText('Codex',{exact:true})});
       const grokRow=team.locator('li').filter({has:page.getByText('Grok',{exact:true})});
-      await grokRow.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').waitFor();
-      await codexRow.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').waitFor();
-      await team.getByText('V spoločnom rozhovore podporujú Codex a Grok schválené verejné migračné zadanie. Bežná správa pre oboch zostáva vo vlákne.').waitFor();
+      // Owner's request of 8. 12.: no line under the message for an addressee without an approved delivery.
+      assert.equal(await team.locator('li').count(),0);assert.equal(await team.locator('ul').isHidden(),true);
+      assert.equal(await page.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').count(),0);
+      assert.equal(await page.getByText(/migračné zadanie/).count(),0);
       assert.equal(await team.getByRole('button').count(),0);
       assert.ok(calls.every(q=>q.action==='team_targets'));
       assignedPublicTask=true;
@@ -313,7 +314,7 @@ async function check(browser,width){
       assert.equal(await approve.count(),0);assert.equal(await cl.locator('pre').count(),0);
       assert.equal(await cx.locator('pre').textContent(),text);await gr.getByText('Doručenie potvrdené').waitFor();
       blockedReason='unknown_fixture_reason';await retry.press('Enter');
-      await cl.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.',{exact:true}).waitFor();
+      await cl.waitFor({state:'detached'});assert.equal(await page.getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').count(),0);
       assert.equal(await cl.getByRole('button').count(),0);
       assert.equal(await cl.getByText(leaseText).count(),0);
       missingLease=false;states.claude='approved_for_pickup';await summary.press('Enter');await summary.press('Enter');
@@ -326,7 +327,7 @@ async function check(browser,width){
       assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
       console.log('PASS',width,'blocked Claude, refresh/retry, lease loss on preview and approval, sibling preview and draft intact');return;
     }
-    await target('Grok').getByText('Pre túto správu Nexus nemá schválené odoslanie tomuto adresátovi.').waitFor();
+    await target('Claude').waitFor();assert.equal(await target('Grok').count(),0);
     assert.equal(await target('Grok').getByRole('button').count(),0);
     assert.deepEqual(calls,[{...scope,action:'team_targets'}]);
     const cx=target('Codex'),cl=target('Claude');
@@ -371,7 +372,8 @@ async function check(browser,width){
     const review=btn(gr,'Náhľad pre manažéra'),send=btn(gr,'Odoslať Grokovi');
     async function reopen(){await summary.press('Enter');await summary.press('Enter');}
     grokReason='quota_unknown';
-    await reopen();await gr.getByText('Aktuálnu kvótu Groka sa nepodarilo overiť.').waitFor();
+    // Owner's request of 8. 12.: Grok with nothing to approve gets no line under the message, whatever its quota.
+    await reopen();await cl.getByText('Podklad prevzatý v Nexuse').waitFor();assert.equal(await gr.count(),0);
     assert.equal(await review.count(),0);
     grokTarget={provider:'grok',connection_id:grok,state:'review',task_id:72,assignment_id:assignment};
     for(const [reason,message] of [['quota_stale','Údaj o kvóte Groka už nie je aktuálny.'],['quota_exhausted','Kvóta Groka je vyčerpaná.']]){

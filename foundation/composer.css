@@ -90,13 +90,8 @@ main .nx-message-address button.nx-recipient {
 main .nx-message-address button.nx-recipient:hover:enabled {box-shadow:none;background:color-mix(in srgb,currentColor 12%,transparent);}
 main .nx-message-address button.nx-recipient:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
 .nx-team-review[data-marks] > summary {display:none;}
-.nx-manager-notice {margin:0 0 .4rem;padding:.2rem .6rem;border-inline-start:3px solid var(--edge);font-size:.86em;line-height:1.45;color:var(--ink);}
-.nx-manager-notice > summary {cursor:pointer;min-block-size:24px;}
-.nx-manager-notice > summary:focus-visible {outline:2px solid var(--focus,currentColor);outline-offset:2px;}
-.nx-manager-notice > p {margin:.15rem 0 0;}
 @media (forced-colors:active) {
   main .nx-message-address button.nx-recipient {color:LinkText;}
-  .nx-manager-notice {border-color:CanvasText;}
   main .nx-message-address button.nx-recipient:focus-visible {outline-color:Highlight;}
 }
 .nx-manager-reply {white-space:pre-wrap;overflow-wrap:anywhere;}
