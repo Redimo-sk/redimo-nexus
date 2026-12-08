@@ -393,6 +393,12 @@ def main():
                     return self.respond(503,b'{"error":"catalog_unavailable"}')
             if self.path == "/transcribe/status":
                 return dictation.handle(self, bool(access and self.permitted()), "GET")
+            if self.path.partition("?")[0] == "/bot-connect":
+                # Bots the owner connects in the console (bot_connect.py). Same guard as /setup.
+                if not access or not store or not self.permitted():
+                    return self.respond(403,b"{}")
+                import bot_connect
+                return bot_connect.handle(self,store,self.owner_uid(),"GET")
             if not self.local_host():
                 return self.respond(403,b"{}")
             if self.path.partition("?")[0] == "/checklists":
@@ -595,6 +601,12 @@ def main():
                 status,answer=k9_console.handle(body,actor=AUDIT_ACTOR.get())
                 body=None
                 return self.respond(status,json.dumps(answer,ensure_ascii=False).encode())
+            if self.path == "/bot-connect":
+                # The one-time address and texts exist only in this response body (bot_connect.py).
+                if not access or not store or not self.permitted():
+                    return self.respond(403,b"{}")
+                import bot_connect
+                return bot_connect.handle(self,store,self.owner_uid(),"POST")
             if self.path == "/transcribe/prepare":
                 return dictation.handle(self, bool(access and self.permitted()), "PREPARE")
             if self.path == "/transcribe":

@@ -23,7 +23,7 @@ import httpx
 from pydantic import AnyHttpUrl
 from mcp.server.fastmcp import FastMCP
 
-from texty import t as _t
+from texty import t as _t, texty_pre_bota, JAZYKY_TEXTOV
 from ulozisko_brany import Ulozisko, Odmietnutie, sha as _sha, nove_id, sukromny_adresar
 
 
@@ -62,6 +62,22 @@ STAV = os.environ.get("NEXUS_BRANA_STAV", "/var/lib/redimo-nexus-brana-boti").rs
 VLASTNIK_SOCK = os.environ.get("NEXUS_BRANA_VLASTNIK_SOCK", "/run/redimo-nexus-brana-boti/vlastnik.sock")
 VLASTNIK_UID = ({int(x) for x in os.environ.get("NEXUS_BRANA_VLASTNIK_UID", "").replace(" ", "").split(",") if x}
                 or {os.getuid(), 0})
+# V rezime jadra Nexusu o identitach rozhoduje len jadro (zoznam povoleni a odvolania); NEXUS_BRANA_IDENTITY sa nepouziva.
+JADRO_NEXUS = os.environ.get("NEXUS_MOST_ULOZISKO") == "nexus"
+# Sluzba konzoly Nexusu. Len od nej brana prijme pole za_uid (UID vlastnika overene z relacie konzoly); jadro ho znova
+# overi voci vlastnikovi viazanemu na konzolu. Predvolene v rezime jadra ucet nexus-console, ak existuje; "off" = vypnute.
+_konzola = os.environ.get("NEXUS_BRANA_KONZOLA_UID", "").strip()
+if not _konzola and JADRO_NEXUS:
+    import pwd
+    try:
+        _konzola = str(pwd.getpwnam("nexus-console").pw_uid)
+    except KeyError:
+        _konzola = ""
+if _konzola == "off":
+    _konzola = ""
+if _konzola and (not re.fullmatch(r"[0-9]{1,10}", _konzola) or not 0 < int(_konzola) < 2 ** 32):
+    sys.exit("NEXUS_BRANA_KONZOLA_UID: UID sluzby konzoly (cele cislo, nie 0) alebo off.")
+KONZOLA_UID = int(_konzola) if _konzola else None
 MOST_TOKEN_SUBOR = os.environ.get("NEXUS_BRANA_MOST_TOKEN_SUBOR", "/run/redimo-nexus-brana-boti/most.token")
 # adresa klienta: z hlavicky LEN ak priame spojenie prislo od doveryhodnej proxy (zoznam IP/sieti) a hlavicka je nastavena
 ADRESA_HLAVICKA = os.environ.get("NEXUS_BRANA_ADRESA_HLAVICKA", "").strip().lower()
@@ -156,7 +172,7 @@ UL = None   # Ulozisko (vytvori sa pri spusteni)
 
 
 def povolena(identita):
-    return bool(IDENTITA_RE.match(identita or "")) and (not IDENTITY or identita in IDENTITY)
+    return bool(IDENTITA_RE.match(identita or "")) and (JADRO_NEXUS or not IDENTITY or identita in IDENTITY)
 
 
 def _token():
@@ -891,10 +907,39 @@ def _verejny_klient(db, pid):
     return cid
 
 
+OPERACIE_RIADENIA = ("stav", "pripoj", "odvolaj", "obnov", "zaloz")
+OPERACIE_KONZOLY = ("stav", "zaloz", "odvolaj", "obnov")
+POZIADAVKA_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+UROVEN_ID_RE = re.compile(r"^lvl_[0-9a-f]{16}$")
+TYPY_BOTA = ("grok-bot", "mcp")
+# chyba mosta pri zalozeni bota -> stabilny kod riadenia
+MOST_ZALOZ = {"request_conflict": "ina-poziadavka", "meno_obsadene": "meno-obsadene", "zle_meno": "zle-meno",
+              "zly_typ": "zly-typ", "neznama_uroven": "neznama-uroven", "nepovolene_uid": "nepovolene-uid",
+              "nepodporovane": "nepodporovane"}
+
+
+def _jazyk(v):
+    """Jazyk textov pre bota: None = bez textov; inak len sk | cs | en."""
+    if v is None or v is False:
+        return None
+    if v not in JAZYKY_TEXTOV:
+        raise ChybaBrany("zly-jazyk")
+    return v
+
+
+def _generacia(v):
+    """Ocakavana generacia pripojenia od volajuceho (None = bez kontroly), inak cele cislo 1-999999999."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 999999999:
+        raise ChybaBrany("zla-generacia")
+    return v
+
+
 async def riadenie_op(p, subjekt):
     op = p.get("op")
     ur, identita = p.get("uroven") or "", p.get("identita") or ""
-    z = {"op": OPERACIA.get(), "operacia": op if op in ("stav", "pripoj", "odvolaj", "obnov") else "?", "subjekt": subjekt,
+    z = {"op": OPERACIA.get(), "operacia": op if op in OPERACIE_RIADENIA else "?", "subjekt": subjekt,
          "uroven_ziadana": ur if isinstance(ur, str) and UROVEN_RE.match(ur) else None,
          "identita_ziadana": identita if isinstance(identita, str) and IDENTITA_RE.match(identita) else None}
 
@@ -902,13 +947,82 @@ async def riadenie_op(p, subjekt):
         UL.audit("riadenie", dict(z, ok=False, kod=kod, **kw))
         return {"ok": False, "chyba": kod}
 
-    if op not in ("stav", "pripoj", "odvolaj", "obnov"):
+    async def zaloz_pripojenie(ur, identita, platnost, jazyk, typ):
+        """Nove pripojenie identity pod urovnou (jadro autorizuje connect). Adresa a texty idu len do odpovede."""
+        d = await jadro_autorizuj(subjekt, "connect", ur, identita)
+        if not d["allowed"]:
+            return zle(str(d.get("code") or "cudzia-uroven"))
+        kod = secrets.token_urlsafe(32)
+        pid, t = nove_id("con_"), time.time()
+        with UL.transakcia() as db:
+            db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
+                       "zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', 1, ?, ?, ?, ?)",
+                       (pid, _sha(kod), d["identity"]["name"], d["identity"]["id"], d["level"]["name"], d["level"]["id"], t + platnost, t,
+                        json.dumps(dict(subjekt, uroven=d["level"]["name"])), _sha(kanon(kod))))
+            cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
+            if cid:
+                db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
+            UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, generacia=1, uroven_id=d["level"]["id"], identita_id=d["identity"]["id"],
+                                            platnost_s=platnost, verejny_klient=cid), pid)
+        vys = {"ok": True, "adresa": kanon(kod), "identita": d["identity"]["name"], "uroven": d["level"]["name"], "pripojenie": pid,
+               "identita_id": d["identity"]["id"], "uroven_id": d["level"]["id"], "generacia": 1,
+               "plati_do": _iso(t + platnost), "platnost_s": platnost}
+        if cid:
+            vys["client_id"] = cid
+        if jazyk:
+            vys["texty"] = texty_pre_bota(jazyk, typ, kanon(kod), d["identity"]["name"], cid)
+        return vys
+
+    if op not in OPERACIE_RIADENIA:
         return zle("neznama-operacia")
-    if not isinstance(ur, str) or (ur and not UROVEN_RE.match(ur)) or (op != "stav" and not ur):
-        return zle("zla-uroven")
-    if op != "stav" and (not isinstance(identita, str) or not IDENTITA_RE.match(identita)):
-        return zle("neznama-identita")
+    if subjekt.get("cez") == "konzola" and op not in OPERACIE_KONZOLY:
+        return zle("neznama-operacia")
     try:
+        if op == "zaloz":
+            # Bot vlastnika z konzoly: identitu zalozi jadro (owner_create_bot), potom jedno pripojenie s adresou.
+            if subjekt.get("cez") != "konzola":
+                return zle("nepovolene-uid")
+            if not JADRO_NEXUS:
+                return zle("nepodporovane")
+            meno, typ, uroven_id, poz = p.get("meno"), p.get("typ"), p.get("uroven_id"), p.get("poziadavka")
+            if not isinstance(poz, str) or not POZIADAVKA_RE.match(poz):
+                return zle("zla-poziadavka")
+            if not isinstance(meno, str) or not IDENTITA_RE.match(meno):
+                return zle("zle-meno")
+            if typ not in TYPY_BOTA:
+                return zle("zly-typ")
+            if not isinstance(uroven_id, str) or not UROVEN_ID_RE.match(uroven_id):
+                return zle("neznama-uroven")
+            jazyk, platnost = _jazyk(p.get("texty")), _platnost(p.get("platnost"))
+            try:
+                b = await _poziadavka_mosta("POST", "/api/bots/create",
+                                            {"X-Nexus-Most-Token": token_mosta(), "Content-Type": "application/json"},
+                                            {"principal": subjekt, "request_id": poz, "name": meno, "type": typ,
+                                             "level_id": uroven_id, "operation_id": OPERACIA.get() or "-"}, timeout=15)
+            except MostOdmietol as e:
+                return zle(MOST_ZALOZ.get(e.kod, "most-nedostupny"), most=e.kod)
+            i, u = b.get("identity"), b.get("level")
+            if (not isinstance(i, dict) or not isinstance(u, dict) or not isinstance(b.get("replayed"), bool)
+                    or not STABILNE_ID_RE.match(str(i.get("id") or "")) or i.get("name") != meno
+                    or u.get("id") != uroven_id or not UROVEN_RE.match(str(u.get("name") or ""))):
+                return zle("most-nedostupny", most="neplatna_odpoved")
+            z.update(identita_ziadana=meno, uroven_ziadana=u["name"])
+            if b["replayed"]:
+                with UL.citaj() as db:
+                    r = db.execute("SELECT * FROM pripojenia WHERE identita_id = ? ORDER BY zalozene DESC LIMIT 1", (i["id"],)).fetchone()
+                if r:
+                    # Ta ista poziadavka znova: adresa sa druhy raz nevydava.
+                    UL.audit("riadenie", dict(z, ok=True, opakovanie=True, identita_id=i["id"], pripojenie=r["id"]))
+                    return {"ok": True, "uz_vydane": True, "identita": meno, "identita_id": i["id"], "uroven": u["name"],
+                            "uroven_id": u["id"], "pripojenie": r["id"], "generacia": r["generacia"], "stav": stav_riadku(r),
+                            "plati_do": _iso(r["plati_do"])}
+            return await zaloz_pripojenie(u["name"], meno, platnost, jazyk, typ)
+
+        if not isinstance(ur, str) or (ur and not UROVEN_RE.match(ur)) or (op != "stav" and not ur):
+            return zle("zla-uroven")
+        if op != "stav" and (not isinstance(identita, str) or not IDENTITA_RE.match(identita)):
+            return zle("neznama-identita")
+
         if op == "stav":
             d = await jadro_autorizuj(subjekt, "list", ur)
             if not d["allowed"]:
@@ -923,40 +1037,29 @@ async def riadenie_op(p, subjekt):
             platnost = _platnost(p.get("platnost"))
             if not povolena(identita):
                 return zle("neznama-identita")
-            d = await jadro_autorizuj(subjekt, "connect", ur, identita)
-            if not d["allowed"]:
-                return zle(str(d.get("code") or "cudzia-uroven"))
-            kod = secrets.token_urlsafe(32)
-            pid, t = nove_id("con_"), time.time()
-            with UL.transakcia() as db:
-                db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
-                           "zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', 1, ?, ?, ?, ?)",
-                           (pid, _sha(kod), d["identity"]["name"], d["identity"]["id"], d["level"]["name"], d["level"]["id"], t + platnost, t,
-                            json.dumps(dict(subjekt, uroven=d["level"]["name"])), _sha(kanon(kod))))
-                cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
-                if cid:
-                    db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
-                UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, generacia=1, uroven_id=d["level"]["id"], identita_id=d["identity"]["id"],
-                                                platnost_s=platnost, verejny_klient=cid), pid)
-            vys = {"ok": True, "adresa": kanon(kod), "identita": d["identity"]["name"], "uroven": d["level"]["name"], "pripojenie": pid,
-                   "plati_do": _iso(t + platnost), "platnost_s": platnost}
-            if cid:
-                vys["client_id"] = cid
-            return vys
+            return await zaloz_pripojenie(ur, identita, platnost, _jazyk(p.get("texty")), p.get("typ") if p.get("typ") in TYPY_BOTA else "grok-bot")
 
         # odvolaj / obnov: kazde pripojenie autorizuje jadro zvlast (overeny subjekt, uroven, stabilne id a generacia pripojenia)
         platnost = _platnost(p.get("platnost")) if op == "obnov" else None
+        jazyk = _jazyk(p.get("texty")) if op == "obnov" else None
+        gen = _generacia(p.get("generacia"))
         cielove = p.get("pripojenie") or ""
         with UL.citaj() as db:
             if op == "odvolaj":
                 riadky = [r for r in db.execute("SELECT * FROM pripojenia WHERE identita = ? AND stav IN ('nove', 'spojene')", (identita,))
                           if stav_riadku(r) in ("nove", "spojene")]
             else:
-                riadky = list(db.execute("SELECT * FROM pripojenia WHERE identita = ? AND stav = 'odvolane' AND nahradene_cim IS NULL", (identita,)))
+                # obnovit sa da odvolane (este nenahradene) pripojenie; vybrane pripojenie (pole pripojenie, konzola) aj
+                # cakajuce, vyprsane alebo spojene - to sa v tej istej transakcii najprv odvola. Bez vyberu len odvolane.
+                stavy = "OR stav IN ('nove', 'spojene')" if cielove else ""
+                riadky = list(db.execute("SELECT * FROM pripojenia WHERE identita = ? AND ((stav = 'odvolane' AND nahradene_cim IS NULL) "
+                                         + stavy + ")", (identita,)))
         if cielove:
             riadky = [r for r in riadky if r["id"] == cielove]
         if not riadky:
             return zle("nezname-pripojenie")
+        if gen is not None and any(r["generacia"] != gen for r in riadky):
+            return zle("stara-generacia")
         povolene, kody = [], set()
         for r in riadky:
             d = await jadro_autorizuj(subjekt, "revoke" if op == "odvolaj" else "renew", ur, identita,
@@ -975,14 +1078,8 @@ async def riadenie_op(p, subjekt):
                     x = db.execute("SELECT stav, generacia FROM pripojenia WHERE id = ?", (r["id"],)).fetchone()
                     if not x or x["stav"] not in ("nove", "spojene") or x["generacia"] != r["generacia"]:
                         continue
-                    db.execute("UPDATE pripojenia SET stav = 'odvolane', generacia = generacia + 1, odvolane = ?, odvolal = ? WHERE id = ?",
-                               (time.time(), json.dumps(dict(subjekt, uroven=d["level"]["name"], uroven_id=d["level"]["id"])), r["id"]))
-                    n += self_zahod(db, r["id"])
+                    n += _odvolaj_v(db, r, d, subjekt)
                     odvolane.append((r["id"], r["generacia"]))
-                    # oznamenie jadru je v tej istej transakcii ako lokalne odvolanie: po pade sa dorucuje znova (N1)
-                    db.execute("INSERT INTO cakajuce_odvolania (pripojenie, generacia, zalozene) VALUES (?, ?, ?) ON CONFLICT(pripojenie) "
-                               "DO UPDATE SET generacia = MAX(cakajuce_odvolania.generacia, excluded.generacia)",
-                               (r["id"], r["generacia"], time.time()))
                     UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=r["id"], generacia=r["generacia"] + 1, uroven_id=d["level"]["id"],
                                                     zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"]), r["id"])
             if not odvolane:
@@ -992,31 +1089,61 @@ async def riadenie_op(p, subjekt):
             UL.audit("riadenie", dict(z, ok=True, jadro=jadro, pripojenia=[pid for pid, _ in odvolane]))
             return {"ok": True, "identita": identita, "pripojeni": len(odvolane), "zneplatnenych": n,
                     "jadro": "oznamene" if all(j == "oznamene" for j in jadro) else "neoznamene"}
-        nove = []
+        nove, odvolane = [], []
+        typ = p.get("typ") if p.get("typ") in TYPY_BOTA else "grok-bot"
         with UL.transakcia() as db:
             for r, d in povolene:
                 x = db.execute("SELECT stav, generacia, nahradene_cim FROM pripojenia WHERE id = ?", (r["id"],)).fetchone()
-                if not x or x["stav"] != "odvolane" or x["generacia"] != r["generacia"] or x["nahradene_cim"]:
+                if not x or x["generacia"] != r["generacia"] or x["nahradene_cim"]:
+                    continue
+                if x["stav"] in ("nove", "spojene"):
+                    # cakajuce, vyprsane alebo spojene pripojenie: odvolanie a nahrada v jednej transakcii
+                    _odvolaj_v(db, r, d, subjekt)
+                    odvolane.append(r["id"])
+                    gen_nova = r["generacia"] + 2
+                elif x["stav"] == "odvolane":
+                    gen_nova = r["generacia"] + 1
+                else:
                     continue
                 kod, pid, t = secrets.token_urlsafe(32), nove_id("con_"), time.time()
                 db.execute("INSERT INTO pripojenia (id, kod_hash, identita, identita_id, uroven, uroven_id, stav, generacia, plati_do, zalozene, zalozil, "
                            "nahrada_za, zdroj_hash) VALUES (?, ?, ?, ?, ?, ?, 'nove', ?, ?, ?, ?, ?, ?)",
-                           (pid, _sha(kod), r["identita"], r["identita_id"], r["uroven"], r["uroven_id"], r["generacia"] + 1, t + platnost, t,
+                           (pid, _sha(kod), r["identita"], r["identita_id"], r["uroven"], r["uroven_id"], gen_nova, t + platnost, t,
                             json.dumps(dict(subjekt, uroven=d["level"]["name"])), r["id"], _sha(kanon(kod))))
                 db.execute("UPDATE pripojenia SET nahradene_cim = ? WHERE id = ?", (pid, r["id"]))
                 cid = _verejny_klient(db, pid) if p.get("verejny_klient") is True else None
                 if cid:
                     db.execute("UPDATE pripojenia SET verejny_klient = ? WHERE id = ?", (cid, pid))
-                UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, nahrada_za=r["id"], generacia=r["generacia"] + 1, uroven_id=d["level"]["id"],
-                                                zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"], platnost_s=platnost), pid)
-                nove.append({"adresa": kanon(kod), "pripojenie": pid, "nahrada_za": r["id"], "plati_do": _iso(t + platnost), "client_id": cid})
+                UL.audit_v(db, "riadenie", dict(z, ok=True, pripojenie=pid, nahrada_za=r["id"], generacia=gen_nova, uroven_id=d["level"]["id"],
+                                                zalozila_uroven_id=r["uroven_id"], identita_id=r["identita_id"], platnost_s=platnost,
+                                                odvolane_pred_obnovou=x["stav"] in ("nove", "spojene")), pid)
+                n = {"adresa": kanon(kod), "pripojenie": pid, "nahrada_za": r["id"], "generacia": gen_nova, "plati_do": _iso(t + platnost),
+                     "client_id": cid}
+                if jazyk:
+                    n["texty"] = texty_pre_bota(jazyk, typ, kanon(kod), r["identita"], cid)
+                nove.append(n)
         if not nove:
             return zle("zmenene-pripojenie")
+        if odvolane:
+            await dorucuj_odvolania(set(odvolane))
         return {"ok": True, "identita": identita, "pripojeni": len(nove), "platnost_s": platnost, "nove": nove}
     except ChybaBrany as e:
         return zle(e.kod)
     except MostOdmietol as e:
         return zle("most-nedostupny", most=e.kod)
+
+
+def _odvolaj_v(db, r, d, subjekt):
+    """Odvolanie jedneho pripojenia v transakcii volajuceho: stav, generacia, kody a tokeny prec, front oznamenia jadru (N1).
+    Vrati pocet zneplatnenych tokenov."""
+    db.execute("UPDATE pripojenia SET stav = 'odvolane', generacia = generacia + 1, odvolane = ?, odvolal = ? WHERE id = ?",
+               (time.time(), json.dumps(dict(subjekt, uroven=d["level"]["name"], uroven_id=d["level"]["id"])), r["id"]))
+    n = self_zahod(db, r["id"])
+    # oznamenie jadru je v tej istej transakcii ako lokalne odvolanie: po pade sa dorucuje znova (N1)
+    db.execute("INSERT INTO cakajuce_odvolania (pripojenie, generacia, zalozene) VALUES (?, ?, ?) ON CONFLICT(pripojenie) "
+               "DO UPDATE SET generacia = MAX(cakajuce_odvolania.generacia, excluded.generacia)",
+               (r["id"], r["generacia"], time.time()))
+    return n
 
 
 def self_zahod(db, pid):
@@ -1033,7 +1160,8 @@ async def vlastnik_spojenie(reader, writer):
         except Exception:
             pid = uid = gid = None
         subjekt = {"uid": uid, "gid": gid, "pid": pid}
-        if uid is None or uid not in VLASTNIK_UID:
+        konzola = uid is not None and KONZOLA_UID is not None and uid == KONZOLA_UID
+        if uid is None or (uid not in VLASTNIK_UID and not konzola):
             UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "nepovolene-uid", "subjekt": subjekt})
             odp = {"ok": False, "chyba": "nepovolene-uid"}
         else:
@@ -1047,11 +1175,20 @@ async def vlastnik_spojenie(reader, writer):
             except Exception:
                 odp = {"ok": False, "chyba": "zla-poziadavka"}
             else:
-                try:
-                    odp = await riadenie_op(p, subjekt)
-                except Exception as e:
-                    UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "vnutorna-chyba", "trieda": e.__class__.__name__, "subjekt": subjekt})
-                    odp = {"ok": False, "chyba": "vnutorna-chyba"}
+                # Konzola kona len za vlastnika, ktoreho overila z relacie (za_uid); iny ucet pole za_uid poslat nesmie.
+                za = p.get("za_uid")
+                za_ok = not isinstance(za, bool) and isinstance(za, int) and 0 < za < 2 ** 32
+                if (konzola and not za_ok) or (not konzola and "za_uid" in p):
+                    UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "nepovolene-uid", "subjekt": subjekt})
+                    odp = {"ok": False, "chyba": "nepovolene-uid"}
+                else:
+                    if konzola:
+                        subjekt = {"uid": za, "cez": "konzola", "sluzba_uid": uid, "gid": gid, "pid": pid}
+                    try:
+                        odp = await riadenie_op(p, subjekt)
+                    except Exception as e:
+                        UL.audit("riadenie", {"op": OPERACIA.get(), "ok": False, "kod": "vnutorna-chyba", "trieda": e.__class__.__name__, "subjekt": subjekt})
+                        odp = {"ok": False, "chyba": "vnutorna-chyba"}
         writer.write(json.dumps(u8(odp), ensure_ascii=False).encode("utf-8") + b"\n")
         await writer.drain()
     except Exception:

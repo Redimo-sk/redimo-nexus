@@ -664,6 +664,14 @@
    "sha256": "3f38965392866c4ec0efd65a996929aaa2cb78a6a53407cd7709d0247063d940",
    "rerunnable": true,
    "rollback": "Restore the previous application. The xAI account tables, bindings and consent history stay (No-Delete); an active legacy personal K9 binding stops the unit with xai_existing_personal_api_binding and is handed to its owner."
+  },
+  {
+   "id": "0082",
+   "file": "bot-connect-console.sql",
+   "kind": "expand",
+   "sha256": "b2a399f2ae84613ba2c11d3326c62f091dd17a954dbd709868dfd732f60ae978",
+   "rerunnable": true,
+   "rollback": "Restore the previous application; the console then stops creating bots. Bots created from the console, their identities, the role bot-zakladny, connections, revocations and audit history stay (No-Delete). Revoke a console bot through the gateway if it must stop."
   }
  ]
 }

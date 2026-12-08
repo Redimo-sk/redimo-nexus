@@ -116,6 +116,10 @@ class Ulozisko:
     def odvolaj_pripojenie(self, pripojenie, generacia):
         raise NotImplementedError
 
+    def zaloz_bota(self, principal, poziadavka, meno, typ, uroven_id):
+        """Bot vlastnika z konzoly (/bot-connect). Len ulozisko jadra Nexusu; skusobne ulozisko ho nepozna."""
+        raise Odmietnute("nepodporovane", "zalozenie bota z konzoly vyzaduje jadro Nexusu", 404)
+
     def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia, operacia="-"):
         """Overi hlavicky bota; vrati kontext ja (aj s id operacie brany na audit vysledku) alebo vyhodi Odmietnute.
         Ciste citanie: nic nezapisuje (lastSeen zapisuje zaznamenaj_ucastnika)."""
@@ -191,6 +195,13 @@ class UloziskoNexus(Ulozisko):
                 raise Odmietnute(code, "neplatna sprava") from None
             if code == "konflikt_idempotencie":
                 raise Odmietnute(code, "kluc uz bol pouzity pre inu poziadavku", 409) from None
+            # zalozenie bota z konzoly (owner_create_bot)
+            if code in {"request_conflict", "meno_obsadene"}:
+                raise Odmietnute(code, "poziadavka koliduje s ulozenym stavom", 409) from None
+            if code in {"zle_meno", "zly_typ"}:
+                raise Odmietnute(code, "neplatna poziadavka", 422) from None
+            if code == "nepovolene_uid":
+                raise Odmietnute(code, "poziadavka bola odmietnuta", 403) from None
             raise Odmietnute("most_nedostupny", "ulozisko jadra je nedostupne", 503) from None
 
     @staticmethod
@@ -217,8 +228,11 @@ class UloziskoNexus(Ulozisko):
             return nie("nepovolene-uid")
         if operacia not in OPERACIE:
             return nie("neznama-operacia")
+        # Konzola: brana prijala poziadavku od sluzby konzoly s UID vlastnika, ktore konzola overila z relacie.
+        # Jadro ho znova overi voci vlastnikovi viazanemu na konzolu tejto instalacie (k7_bot_console_authority).
+        procedura = "k7_bot_console_authority" if principal.get("cez") == "konzola" else "k7_bot_authority"
         with self._db() as cur:
-            levels, identities = self._call(cur, "k7_bot_authority", uid)
+            levels, identities = self._call(cur, procedura, uid)
         if not levels or not levels[0]["allowed"]:
             return nie("nepovolene-uid")
         row = levels[0]
@@ -248,6 +262,27 @@ class UloziskoNexus(Ulozisko):
         with self._db() as cur:
             # Larger revocations cover every generation representable in the v6 headers.
             self._call(cur, "k7_bot_revoke", pripojenie, min(generacia, 999999999))
+
+    def zaloz_bota(self, principal, poziadavka, meno, typ, uroven_id):
+        """owner_create_bot: len z konzoly (principal cez=konzola, uid vlastnika). Vsetky kontroly su v procedure
+        (vlastnik konzoly, uroven rozhovoru botov, meno, typ, idempotencia podla id poziadavky)."""
+        p = principal if isinstance(principal, dict) else {}
+        uid = p.get("uid")
+        if p.get("cez") != "konzola" or type(uid) is not int or not 0 <= uid < 2**32:
+            raise Odmietnute("nepovolene_uid", "poziadavka bola odmietnuta", 403)
+        if not (isinstance(poziadavka, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", poziadavka)):
+            raise Odmietnute("zle_telo", "zle id poziadavky")
+        if not (isinstance(meno, str) and IDENTITA_RE.fullmatch(meno)):
+            raise Odmietnute("zle_meno", "neplatna poziadavka", 422)
+        if typ not in ("grok-bot", "mcp"):
+            raise Odmietnute("zly_typ", "neplatna poziadavka", 422)
+        if not (isinstance(uroven_id, str) and STABILNE_ID_RE.fullmatch(uroven_id) and uroven_id.startswith("lvl_")):
+            raise Odmietnute("neznama_uroven", "neznama uroven", 403)
+        with self._db() as cur:
+            rows, = self._call(cur, "owner_create_bot", uid, poziadavka, meno, typ, uroven_id)
+        r = rows[0]
+        return {"ok": True, "identity": {"id": r["identity_id"], "name": r["agent_key"]},
+                "level": {"id": r["level_id"], "name": r["level_name"]}, "replayed": bool(r["replayed"])}
 
     def over_kontext(self, identita, identita_id, uroven, uroven_id, pripojenie, generacia, operacia="-"):
         if not (IDENTITA_RE.fullmatch(identita) and STABILNE_ID_RE.fullmatch(identita_id)
@@ -1077,6 +1112,17 @@ def aplikacia(ulozisko, token):
         return JSONResponse(ulozisko.autorizuj(d.get("principal"), d.get("operation"), d.get("level") or "", d.get("identity") or "",
                                                d.get("connection")))
 
+    async def zaloz_bota(request):
+        """Bot vlastnika z konzoly cez branu: {principal, request_id, name, type, level_id}. Odpoved len id a mena."""
+        zle = over_token(request)
+        if zle:
+            return zle
+        d, zle = await nacitaj(request)
+        if zle:
+            return zle
+        return JSONResponse(ulozisko.zaloz_bota(d.get("principal"), d.get("request_id"), d.get("name"), d.get("type"),
+                                                d.get("level_id")))
+
     async def odvolanie(request):
         zle = over_token(request)
         if zle:
@@ -1252,6 +1298,7 @@ def aplikacia(ulozisko, token):
         Route("/zdravie", zdravie, methods=["GET"]),
         Route("/api/levels/authorize", autorizuj, methods=["POST"]),
         Route("/api/connections/revoke", odvolanie, methods=["POST"]),
+        Route("/api/bots/create", zaloz_bota, methods=["POST"]),
         Route("/api/agents/{id}/inbox", inbox, methods=["GET"]),
         Route("/api/messages", spravy, methods=["GET", "POST"]),
         Route("/api/messages/{id}", sprava, methods=["GET"]),
