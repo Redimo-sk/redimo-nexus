@@ -425,6 +425,36 @@ async function runNoK9(browser,failures){
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  if(process.argv.includes('--qwen')){
+    const assert=require('node:assert/strict');
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
+    const method=catalogue.providers.qwen.methods.find(m=>m.id==='qwen_vault_api');
+    slots.push(slot('qwen','Qwen',[method]));
+    try{
+      const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+      try{
+        await start(page);await choose(page,'qwen');
+        await page.locator('.nx-wizard-ways input[value="key"]').check();
+        const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+        const model=page.locator('.nx-wizard-k9 input[name=model]');
+        const submit=page.locator('.nx-wizard-k9 button[data-act=store]');
+        const stores=()=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+        for(const invalid of ['', 'other-model']){
+          await key.fill(KEY);await model.fill(invalid);await submit.click();
+          assert.equal(await key.inputValue(),'');assert.equal(stores().length,0);
+          assert.equal(await model.evaluate(m=>m===document.activeElement),true);
+        }
+        await model.fill('qwen-plus');await key.fill(KEY);await submit.click();
+        await page.waitForFunction(()=>(window.__connected || []).length>0);
+        const sent=stores();
+        assert.equal(sent.length,1);assert.equal(sent[0].access_method,'qwen_vault_api');
+        assert.equal(sent[0].model,'qwen-plus');assert.equal(sent[0].api_consent,true);
+        assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        console.log('PASS Qwen wizard: missing or invalid model stops locally, key cleared, one explicit model and consent stored and verified in a simulated console');
+      }finally{await ctx.close();}
+    }finally{await browser.close();}
+    return;
+  }
   const failures=[];
   const steps=[()=>runMain(browser,1440,failures),()=>runMain(browser,375,failures),()=>runMain(browser,375,failures,'ar'),
     ()=>runErrors(browser,failures),()=>runNoK9(browser,failures),()=>runNoMethod(browser,failures),

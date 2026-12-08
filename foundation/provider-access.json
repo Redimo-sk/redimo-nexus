@@ -166,11 +166,11 @@
           "billing": "api",
           "flow": "vault_worker_api",
           "nexus_mode": "api",
-          "label_sk": "Kľúč API Alibaba Cloud (Qwen) v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Alibaba Cloud (Qwen) vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
+          "label_sk": "QwenCloud Standard API · Singapur · trezor Nexusu",
+          "guide_sk": "Použi štandardný API kľúč pre Singapur a zadaj presné ID svojho modelu Qwen. Kľúč uloží trezor tejto inštancie. Pri overení a práci ho pracovník použije na prihlásenie ku QwenCloud. Volania vrátane overenia môže poskytovateľ účtovať.",
           "guide_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys",
-          "label_en": "Alibaba Cloud (Qwen) API key in the Nexus vault",
-          "guide_en": "Create an API key with Alibaba Cloud (Qwen). In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "label_en": "QwenCloud Standard API · Singapore · Nexus vault",
+          "guide_en": "Use a Standard API key for Singapore and enter your exact Qwen model ID. This instance stores the key in its vault. Its worker uses the key to authenticate with QwenCloud for verification and work. These calls may incur API charges.",
           "console_url": "https://docs.qwencloud.com/developer-guides/administration/api-keys"
         }
       ],

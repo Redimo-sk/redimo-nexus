@@ -188,7 +188,10 @@ function keyForm(host){
   // A proposed label (provider and order); the owner may rewrite it.
   const providerName=names().get(s.provider) || s.provider;
   labelField.value=labelField.dataset.default=(providerName+' '+(mineAccounts.length+1)).slice(0,60);
-  const model=input(fields,'Model (nepovinné)','model','text');model.autocomplete='off';
+  const qwenModel=s.provider==='qwen';
+  const model=input(fields,qwenModel ? 'Presné ID modelu Qwen' : 'Model (nepovinné)','model','text');
+  model.autocomplete='off';
+  if(qwenModel){model.required=true;model.pattern='qwen[a-z0-9._\\-]{1,100}';}
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
   const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
@@ -223,6 +226,10 @@ function keyForm(host){
     if(submit.disabled)return;
     // The key is read once and the field is emptied before anything else happens.
     let secret=key.value;key.value='';
+    if(qwenModel && !model.validity.valid){
+      secret='';note.setAttribute('role','alert');note.textContent='Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.';
+      model.focus();return;
+    }
     const name=labelField.value.trim();
     if(!name || name.length>60){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.label_invalid;labelField.focus();return;}
     if(!secret.trim()){note.setAttribute('role','alert');note.textContent='Vlož kľúč API.';key.focus();return;}
