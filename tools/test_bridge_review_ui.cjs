@@ -36,6 +36,8 @@ async function check(browser,width,mode){
       const q=req.postDataJSON();calls.push(q);
       if(q.action==='team_targets'){
         assert.deepEqual(q,{...scope,action:'team_targets'});
+        // An addressee with nothing to show comes first; the next one still has its line.
+        if(mode==='order')return ok({...scope,targets:[{provider:'grok',connection_id:'grok-link',state:'sent'}]});
         return ok({...scope,targets:history?[{provider:'codex',connection_id:codex,task_id:91,transport:'manual_work_session',...history}]:
           [{provider:'codex',connection_id:codex,state:'review'}]});
       }
@@ -77,6 +79,13 @@ async function check(browser,width,mode){
   try{
     await page.goto(origin);
     const team=page.locator('.first-transcript .nx-team-review');
+    if(mode==='order'){
+      const grok=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="grok"]');
+      await team.getByText('Doručenie potvrdené',{exact:true}).waitFor({state:'attached'});
+      if(!await team.evaluate(d=>d.open))await grok.click();
+      await team.getByText('Doručenie potvrdené',{exact:true}).waitFor();
+      return 'first addressee without a line hides no other';
+    }
     const chip=page.locator('[data-event-id="m29"] .nx-message-address .nx-recipient[data-provider="codex"]');
     const mark=async()=>(await chip.locator('.rd-state-label').textContent())+' | '+(await chip.getAttribute('data-rd-state'));
     await team.getByRole('button',{name:'Náhľad pre manažéra'}).click();
@@ -135,6 +144,7 @@ async function check(browser,width,mode){
     for(const width of [1440,390])rows.push(width+' '+await check(browser,width,'bridge'));
     rows.push('1440 '+await check(browser,1440,'native'));
     rows.push('1440 '+await check(browser,1440,'unnamed'));
+    rows.push('1440 '+await check(browser,1440,'order'));
     console.log('PASS addressed message bridge in the conversation: '+rows.join('; '));
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});

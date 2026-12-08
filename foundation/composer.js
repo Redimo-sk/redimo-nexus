@@ -387,6 +387,8 @@ function teamMessageActions(parent,scope,recipients,latest){
       // Owner's request of 8. 12.: an addressee with nothing to approve gets no line under the message; the mark at its
       // name carries the state.
       for(const [provider,entries] of targets)renderProvider(add(list,'li'),provider,entries);
+      // An earlier addressee without a line must not hide the lines of the next ones.
+      list.hidden=!list.children.length;
     }catch{
       if(seq!==revision || !details.isConnected || !details.open)return;
       paint(null);
@@ -402,6 +404,7 @@ function teamMessageActions(parent,scope,recipients,latest){
       row.remove();if(list && !list.children.length)list.hidden=true;
       return;
     }
+    if(row.parentElement)row.parentElement.hidden=false;
     row.replaceChildren();
     const name=add(row,'strong',names.get(provider)||provider);
     name.dataset.userContent='';name.id='team-recipient-'+crypto.randomUUID();
