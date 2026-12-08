@@ -96,7 +96,9 @@ def main(args):
         if not re.fullmatch(r'qwen[a-z0-9._-]{1,100}', model):
             raise Refused('model_unavailable')
         key = os.environ.pop('OPENAI_API_KEY', '')
-        if not re.fullmatch(r'sk-(?!sp-)[A-Za-z0-9_-]{12,500}', key):
+        # Only the format of the key is checked; its kind is QwenCloud's to accept (K9 judges no account and no
+        # kind of authorization).
+        if not re.fullmatch(r'sk-[A-Za-z0-9_-]{12,500}', key):
             raise Refused('provider_rejected_key')
         try:
             prompt = request(action, model)

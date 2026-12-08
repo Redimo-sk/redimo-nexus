@@ -63,15 +63,26 @@ class Contract(unittest.TestCase):
                             ('work', b'x' * (fn['LIMIT'] + 1))]:
             self.assertEqual(self.simulate(200, raw, action, error=True), {'error': 'provider_invalid_output'})
 
-    def test_wrong_billing_or_missing_model_never_calls_transport(self):
-        for key, model, why in ((self.key, '', 'model_unavailable'),
-                                ('sk-sp-' + secrets.token_hex(16), MODEL, 'provider_rejected_key')):
+    def test_unusable_key_or_missing_model_never_calls_transport(self):
+        for key, model, why in ((self.key, '', 'model_unavailable'), ('', MODEL, 'provider_rejected_key'),
+                                ('sk-' + secrets.token_hex(16) + ' x', MODEL, 'provider_rejected_key')):
             with patch.dict(os.environ, {'OPENAI_API_KEY': key}), patch.object(fn['http'].client, 'HTTPSConnection') as c:
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     self.assertNotEqual(fn['main'](['work', model]), 0)
                 c.assert_not_called()
                 self.assertEqual(json.loads(out.getvalue()), {'error': why})
+
+    def test_the_kind_of_key_is_left_to_the_provider(self):
+        # K9 judges no account and no kind of authorization (K9 brief, 8. 12. 2026): a key of any kind in the key
+        # format reaches QwenCloud unchanged, which alone accepts it or answers 401/403 (provider_rejected_key in
+        # test_errors_are_safe_and_no_request_is_retried).
+        ok = json.dumps({'model': MODEL, 'choices': [{'finish_reason': 'stop', 'message': {
+            'role': 'assistant', 'content': 'Ahoj'}}]}).encode()
+        for prefix in ('sk-sp-', 'sk-ws-', 'sk-'):
+            with self.subTest(prefix=prefix):
+                self.key = prefix + secrets.token_hex(16)
+                self.assertEqual(self.simulate(200, ok), {'text': 'Ahoj'})
 
 
 if __name__ == '__main__':
