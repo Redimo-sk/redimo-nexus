@@ -58,8 +58,11 @@ def run():
     if not 4800 <= count <= 480000 or len(data) != count*2:
         raise ValueError()
     samples = np.frombuffer(data,dtype="<i2").astype("float32") / 32768
-    result, _ = model.transcribe(samples, language="sk", beam_size=1, condition_on_previous_text=False)
-    text = " ".join(segment.text.strip() for segment in result if segment.no_speech_prob < .75).strip()
+    # Owner's request of 8. 12.: silence never becomes text. The voice activity filter bundled with faster-whisper
+    # (Silero, offline) keeps only parts with speech, and a part the model itself takes for silence is dropped.
+    result, _ = model.transcribe(samples, language="sk", beam_size=1, condition_on_previous_text=False,
+                                 vad_filter=True, vad_parameters={"min_silence_duration_ms": 500})
+    text = " ".join(segment.text.strip() for segment in result if segment.no_speech_prob < .6).strip()
     if len(text)>4000:
         raise ValueError()
     return {"text":text,"language":"sk"}
