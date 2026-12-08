@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "providers": {
+    "codex": {
+      "components": [
+        "codex"
+      ],
+      "prerequisite": null
+    },
+    "claude": {
+      "components": [
+        "claude"
+      ],
+      "prerequisite": null
+    },
+    "grok": {
+      "components": [
+        "grok"
+      ],
+      "prerequisite": null
+    },
+    "grokbot": {
+      "components": [],
+      "prerequisite": "external_gateway_required"
+    },
+    "qwen": {
+      "components": [
+        "qwen"
+      ],
+      "prerequisite": null
+    },
+    "meta": {
+      "components": [
+        "meta"
+      ],
+      "prerequisite": null
+    },
+    "mistral": {
+      "components": [
+        "mistral",
+        "mistral-chat"
+      ],
+      "prerequisite": null
+    },
+    "deepseek": {
+      "components": [
+        "deepseek"
+      ],
+      "prerequisite": null
+    },
+    "kimi": {
+      "components": [
+        "kimi"
+      ],
+      "prerequisite": null
+    },
+    "groq": {
+      "components": [
+        "groq",
+        "groq-chat"
+      ],
+      "prerequisite": null
+    },
+    "cerebras": {
+      "components": [
+        "cerebras"
+      ],
+      "prerequisite": null
+    },
+    "gemini": {
+      "components": [
+        "gemini"
+      ],
+      "prerequisite": null
+    },
+    "antigravity": {
+      "components": [
+        "antigravity"
+      ],
+      "prerequisite": null
+    }
+  }
+}

@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+[[ $EUID = 0 && ( ${1:-} = prepare || ${1:-} = check || ${1:-} = install-monitor ) ]] || exit 2
+target=$(cd -- "$(dirname -- "$0")" && pwd -P)
+[[ $(readlink -e /opt/redimo-nexus/current) = "$target" ]] || exit 2
+config=/etc/redimo-nexus
+[[ -d $config && ! -L $config && $(stat -c %u "$config") = 0 && $(( 8#$(stat -c %a "$config") & 022 )) = 0 ]]
+exec 8<"$config"
+flock -x 8
+if [[ $1 = install-monitor ]]; then
+    [[ $# = 1 ]] || exit 2
+    for kind in service timer; do
+        src="$target/redimo-nexus-provider-check.$kind"
+        dst="/etc/systemd/system/redimo-nexus-provider-check.$kind"
+        if [[ -e $dst || -L $dst ]]; then
+            [[ -f $dst && ! -L $dst && $(stat -c %u "$dst") = 0 && $(( 8#$(stat -c %a "$dst") & 022 )) = 0 ]]
+            cmp -s -- "$src" "$dst" || { echo "Existujúca jednotka sa líši. Použi postup aktualizácie." >&2; exit 1; }
+        fi
+    done
+    for kind in service timer; do
+        dst="/etc/systemd/system/redimo-nexus-provider-check.$kind"
+        [[ -e $dst ]] || install -o root -g root -m 0644 "$target/redimo-nexus-provider-check.$kind" "$dst"
+    done
+    systemctl daemon-reload
+    systemctl enable --now redimo-nexus-provider-check.timer
+    exit 0
+fi
+report_tmp=$(mktemp -- "$config/.provider-preparation.XXXXXXXX")
+trap 'rm -f -- "$report_tmp"' EXIT
+rc=0
+runuser -u nexus-console -- /usr/bin/python3 -IB "$target/provider_bootstrap.py" "$@" >"$report_tmp" || rc=$?
+[[ $rc = 0 || $rc = 3 ]] || exit "$rc"
+chmod 0644 "$report_tmp"
+mv -T -- "$report_tmp" "$config/provider-preparation.json"
+exit "$rc"

@@ -5,19 +5,19 @@ set -euo pipefail
 umask 022
 cd -- "$(dirname -- "$0")"
 source /etc/os-release
-[[ $ID = ubuntu && $VERSION_ID = 24.04 && $(uname -m) = x86_64 ]] || { echo "Potrebné je Ubuntu Server 24.04 LTS x86-64."; exit 1; }
+[[ $ID = ubuntu && $VERSION_ID = 24.04 && $(uname -m) = x86_64 ]] || { echo "PotrebnĂ© je Ubuntu Server 24.04 LTS x86-64."; exit 1; }
 sha256sum --strict -c SHA256SUMS >/dev/null
 /usr/bin/python3 -IB ./ubuntu_cpu.py
 # Display the same first-install notice as the offline guide, also during --check.
 sed -n '/^> /{s/^> //;s/\*\*//g;p;}' START.md
 owner=${SUDO_USER:-}
 if [[ ${1:-} = --owner ]]; then
-    [[ $EUID = 0 && $# -ge 2 && ${2:-} =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Správca uvedie existujúci osobný účet: --owner MENO"; exit 2; }
+    [[ $EUID = 0 && $# -ge 2 && ${2:-} =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "SprĂˇvca uvedie existujĂşci osobnĂ˝ ĂşÄŤet: --owner MENO"; exit 2; }
     owner=$2
     shift 2
 fi
 if [[ ${1:-} = --check ]]; then
-    echo "Ubuntu 24.04 x86-64 a integrita súborov: OK."
+    echo "Ubuntu 24.04 x86-64 a integrita sĂşborov: OK."
     command -v systemctl >/dev/null
     systemctl show --property=Version --value >/dev/null
     exit 0
@@ -28,7 +28,8 @@ dictation=0
 with_terminal=0
 with_bridge_launcher=0
 with_claude=1
-claude_flags=(--defer-temporary-download)
+require_claude=0
+provider_command=prepare
 with_meta=0
 with_qwen=0
 with_mistral=0
@@ -46,8 +47,9 @@ for option in "$@"; do
         --lan=*) [[ $lan_mode = auto && -n ${option#*=} ]] || exit 2; lan_mode=explicit; lan_interface=${option#*=} ;;
         --with-dictation) dictation=1 ;;
         --with-terminal) with_terminal=1 ;;
-        --with-claude) with_claude=1; claude_flags=() ;;
-        --without-claude) with_claude=0 ;;
+        --with-claude) with_claude=1; require_claude=1 ;;
+        --without-claude) with_claude=0; require_claude=0 ;;
+        --providers-check-only) provider_command=check ;;
         --with-meta) with_meta=1 ;;
         --with-qwen) with_qwen=1 ;;
         --with-mistral) with_mistral=1 ;;
@@ -61,21 +63,19 @@ for option in "$@"; do
         --with-gemini) with_gemini=1 ;;
         --with-groq-chat|--with-mistral-chat)
             chat=${option#--with-}
-            [[ -f install-$chat.sh ]] || { echo "Vybraná aplikácia nie je súčasťou tohto vydania."; exit 2; }
             with_chat+=("$chat") ;;
-        *) echo "Možnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --with-terminal, --with-owner-access."
+        *) echo "MoĹľnosti: --check, --local-only, --with-bridge-launcher, --lan=ADRESA/PREFIX, --without-claude, --with-claude, --with-meta, --with-qwen, --with-mistral, --with-grok, --with-kimi, --with-deepseek, --with-cerebras, --with-groq, --with-gemini, --with-dictation, --with-terminal, --with-owner-access, --providers-check-only."
            for chat in groq-chat mistral-chat; do
                [[ ! -f install-$chat.sh ]] || echo "--with-$chat"
            done
            exit 2 ;;
     esac
 done
-if [[ $with_gemini = 1 ]]; then /usr/bin/python3 -IB ./gemini_native.py --pin >/dev/null; fi
 if [[ $with_terminal = 1 && $lan_mode = off ]]; then
-    echo "Terminál v rozhovore potrebuje súkromné HTTPS pripojenie k Nexusu." >&2
+    echo "TerminĂˇl v rozhovore potrebuje sĂşkromnĂ© HTTPS pripojenie k Nexusu." >&2
     exit 2
 fi
-[[ $EUID = 0 && -n $owner && $owner =~ ^[a-z_][a-z0-9_-]{0,30}$ && $(id -u -- "$owner") -ge $(awk '$1=="UID_MIN"{print $2; exit}' /etc/login.defs) && $(id -un -- "$owner") = "$owner" ]] || { echo "Prihlás sa ako vlastník servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
+[[ $EUID = 0 && -n $owner && $owner =~ ^[a-z_][a-z0-9_-]{0,30}$ && $(id -u -- "$owner") -ge $(awk '$1=="UID_MIN"{print $2; exit}' /etc/login.defs) && $(id -un -- "$owner") = "$owner" ]] || { echo "PrihlĂˇs sa ako vlastnĂ­k servera a spusti sudo bash setup-ubuntu.sh."; exit 2; }
 base=/opt/redimo-nexus
 state=/var/lib/redimo-nexus-setup
 unit=/etc/systemd/system/redimo-nexus.service
@@ -84,21 +84,21 @@ exec 9>/run/lock/redimo-nexus-setup.lock
 flock -x 9
 revision=$(sha256sum SHA256SUMS); revision=${revision%% *}
 if [[ ! -f $state/owner ]]; then
-    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
-        [[ ! -e $target && ! -L $target ]] || { echo "Existujúca inštalácia vyžaduje kontrolu."; exit 1; }
+    for target in "$state" "$base" "$unit" "$connector" /usr/local/bin/nexus-pripojit /etc/profile.d/redimo-nexus-browser.sh /etc/systemd/system/redimo-nexus.service.d/20-lan.conf /etc/systemd/system/redimo-nexus-provider-check.{timer,service} /etc/systemd/system/redimo-nexus-update.{timer,service} /etc/systemd/system/redimo-nexus-prepare{.socket,@.service} /etc/systemd/system/redimo-nexus-owner-password{.socket,@.service} /etc/pam.d/redimo-nexus-owner; do
+        [[ ! -e $target && ! -L $target ]] || { echo "ExistujĂşca inĹˇtalĂˇcia vyĹľaduje kontrolu."; exit 1; }
     done
     if getent passwd nexus-console >/dev/null || getent group nexus-owners >/dev/null || getent passwd nexus-update >/dev/null || getent group nexus-update >/dev/null; then
-        echo "Názov účtu alebo skupiny už je obsadený."; exit 1
+        echo "NĂˇzov ĂşÄŤtu alebo skupiny uĹľ je obsadenĂ˝."; exit 1
     fi
     install -d -m 0700 "$state"
     printf '%s\n' "$owner" >"$state/owner"
 fi
-[[ $(cat "$state/owner") = "$owner" ]] || { echo "Pokračuj pod pôvodným vlastníkom."; exit 1; }
+[[ $(cat "$state/owner") = "$owner" ]] || { echo "PokraÄŤuj pod pĂ´vodnĂ˝m vlastnĂ­kom."; exit 1; }
 if [[ -f $state/revision && $(cat "$state/revision") != "$revision" ]]; then
-    echo "Iné vydanie je už nainštalované. Zmena vyžaduje samostatný návratový postup."; exit 1
+    echo "InĂ© vydanie je uĹľ nainĹˇtalovanĂ©. Zmena vyĹľaduje samostatnĂ˝ nĂˇvratovĂ˝ postup."; exit 1
 fi
 printf '%s\n' "$revision" >"$state/revision"
-echo "1/4  Závislosti Ubuntu"
+echo "1/4  ZĂˇvislosti Ubuntu"
 chat_packages=()
 if [[ $lan_mode != off ]]; then chat_packages+=(pamtester); fi
 if [[ -f install-groq-chat.sh ]]; then chat_packages+=(binutils); fi
@@ -110,7 +110,7 @@ getent passwd nexus-console >/dev/null || useradd --system --no-create-home --ho
 getent group nexus-update >/dev/null || groupadd --system nexus-update
 getent passwd nexus-update >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-update nexus-update
 usermod -aG nexus-owners "$owner"
-echo "2/4  Inštalácia overených súborov"
+echo "2/4  InĹˇtalĂˇcia overenĂ˝ch sĂşborov"
 target=$base/releases/$revision
 install -d "$base/releases"
 if [[ ! -d $target ]]; then
@@ -141,19 +141,7 @@ done
 if [[ $owner_access = 1 ]]; then bash "$target/install-owner-access.sh" "$owner"; fi
 if [[ $with_terminal = 1 ]]; then bash "$target/install-cockpit-terminal.sh"; fi
 bash "$target/install-vault.sh"
-bash "$target/install-codex.sh" --defer-temporary-download
-if [[ $with_claude = 1 ]]; then bash "$target/install-claude-native.sh" "${claude_flags[@]}"; fi
-if [[ $with_meta = 1 ]]; then bash "$target/install-meta.sh"; fi
-if [[ $with_qwen = 1 ]]; then bash "$target/install-qwen.sh"; fi
-if [[ $with_mistral = 1 ]]; then bash "$target/install-mistral.sh"; fi
-if [[ $with_grok = 1 ]]; then bash "$target/install-grok.sh"; fi
-if [[ $with_kimi = 1 ]]; then bash "$target/install-kimi.sh"; fi
-if [[ $with_deepseek = 1 ]]; then bash "$target/install-deepseek.sh"; fi
-if [[ $with_cerebras = 1 ]]; then bash "$target/install-cerebras.sh"; fi
-if [[ $with_groq = 1 ]]; then bash "$target/install-groq.sh"; fi
-if [[ $with_gemini = 1 ]]; then bash "$target/install-gemini.sh"; fi
-for chat in "${with_chat[@]}"; do bash "$target/install-$chat.sh"; done
-echo "3/4  Databáza vlastníka"
+echo "3/4  DatabĂˇza vlastnĂ­ka"
 socket=/run/mysqld/mysqld.sock
 if [[ ! -f $state/db-ready ]]; then
     sh "$target/init-owner-db.sh" "$socket" nexus-console
@@ -165,7 +153,7 @@ bash "$target/install-task-core.sh" "$socket"
 bash "$target/install-k9.sh" "$socket"
 # The project "REDIMO Nexus", its system thread and their permanent binding exist from installation.
 sh "$target/install-canonical-thread.sh" "$socket" "$state"
-echo "4/4  Vektorové vyhľadávanie a prvý vstup"
+echo "4/4  VektorovĂ© vyhÄľadĂˇvanie a prvĂ˝ vstup"
 bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
 install -m 0755 "$target/redimo-nexus-connect" "$connector"
@@ -183,7 +171,7 @@ config=/etc/redimo-nexus
 # Optional (B1): the local bridge launcher starts a manager's Claude Code under the owner's own account
 # and its addressed-message worker under nxbridge-<id>; only the registrar account may change identity.
 if [[ $with_bridge_launcher = 1 ]]; then
-    [[ -n $owner && $owner != root ]] || { echo "Spúšťač mosta potrebuje vlastníka (sudo z jeho účtu)." >&2; exit 2; }
+    [[ -n $owner && $owner != root ]] || { echo "SpĂşĹˇĹĄaÄŤ mosta potrebuje vlastnĂ­ka (sudo z jeho ĂşÄŤtu)." >&2; exit 2; }
     bash "$target/bridge-accounts.sh" registrar
     if [[ ! -e $config/bridge-launcher.json ]]; then
         printf '{"holders":["%s"],"worker_uid_range":[61000,61999]}\n' "$owner" > "$config/bridge-launcher.json.new"
@@ -217,7 +205,7 @@ if [[ $lan_mode != off ]]; then
     install -d -m 0755 "$unit.d"
     install -m 0644 "$target/lan-tls.conf" "$unit.d/20-lan.conf"
 elif [[ -e $config/lan.json ]]; then
-    echo "Táto inštalácia už má nakonfigurovanú LAN. Nastavenie lokálneho vstupu musí vykonať správca." >&2
+    echo "TĂˇto inĹˇtalĂˇcia uĹľ mĂˇ nakonfigurovanĂş LAN. Nastavenie lokĂˇlneho vstupu musĂ­ vykonaĹĄ sprĂˇvca." >&2
     exit 1
 fi
 systemctl daemon-reload
@@ -229,23 +217,44 @@ systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-n
 if [[ $with_bridge_launcher = 1 ]]; then systemctl enable --now redimo-nexus-bridge-launcher.service; fi
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
-[[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
+[[ -S /run/redimo-nexus/owner.sock ]] || { echo "SluĹľba nevytvorila sĂşkromnĂ˝ vstup."; exit 1; }
 # Verify the actual first page before announcing the installation to the owner.
 console_url=http://127.0.0.1:18745
 for asset in index.html risk-screen.js; do
     route="/$asset"
     if [[ $asset = index.html ]]; then route=/; fi
     if ! curl --noproxy '*' --fail --silent --show-error --max-time 8 "$console_url$route" | cmp -s - "$target/$asset"; then
-        echo "Úvodná obrazovka nezodpovedá nainštalovanému vydaniu. Skontroluj službu redimo-nexus." >&2
+        echo "ĂšvodnĂˇ obrazovka nezodpovedĂˇ nainĹˇtalovanĂ©mu vydaniu. Skontroluj sluĹľbu redimo-nexus." >&2
         exit 1
     fi
 done
 status=$(curl --noproxy '*' --silent --show-error --max-time 8 --output /dev/null --write-out '%{http_code}' "$console_url/consent")
-[[ $status = 403 ]] || { echo "Súkromný vstup vlastníka neprešiel kontrolou." >&2; exit 1; }
+[[ $status = 403 ]] || { echo "SĂşkromnĂ˝ vstup vlastnĂ­ka nepreĹˇiel kontrolou." >&2; exit 1; }
+# Use the same native package socket as the wizard. No account is created here.
+provider_args=()
+[[ $with_claude = 1 ]] || provider_args+=(--skip claude)
+[[ $require_claude = 0 ]] || provider_args+=(--require claude)
+for provider in meta qwen mistral grok kimi deepseek cerebras groq gemini; do
+    flag=with_$provider
+    [[ ${!flag} = 0 ]] || provider_args+=(--require "$provider")
+done
+for chat in "${with_chat[@]}"; do provider_args+=(--require "$chat"); done
+provider_rc=0
+bash "$target/provider-preparation.sh" "$provider_command" "${provider_args[@]}" || provider_rc=$?
+if [[ $provider_rc != 0 && $provider_rc != 3 ]]; then
+    echo "Prehľad prípravy klientov sa nepodarilo vytvoriť." >&2
+    exit "$provider_rc"
+fi
+/usr/bin/python3 -IB "$target/provider_bootstrap.py" summary
+bash "$target/provider-preparation.sh" install-monitor
+if [[ $provider_rc = 3 ]]; then
+    echo "PrĂ­prava vĂ˝slovne vyĹľiadanej aplikĂˇcie nepreĹˇla. OstatnĂ© vĂ˝sledky sĂş v prehÄľade." >&2
+    exit 3
+fi
 if [[ $lan_mode != off ]]; then
     python3 -B "$target/lan_tls_setup.py" status
-    echo "Na notebooku otvor Nexus. Inštalátor pre Windows ho otvorí automaticky. Pri inštalácii z konzoly vlož spojovací údaj uvedený vyššie do Open-Nexus.vbs."
-    echo "Na čerstvej inštalácii zadaj v prehliadači meno $owner a svoje heslo Ubuntu. Ak tento účet používa iba kľúč, zvoľ v Nexuse možnosť párovania."
+    echo "Na notebooku otvor Nexus. InĹˇtalĂˇtor pre Windows ho otvorĂ­ automaticky. Pri inĹˇtalĂˇcii z konzoly vloĹľ spojovacĂ­ Ăşdaj uvedenĂ˝ vyĹˇĹˇie do Open-Nexus.vbs."
+    echo "Na ÄŤerstvej inĹˇtalĂˇcii zadaj v prehliadaÄŤi meno $owner a svoje heslo Ubuntu. Ak tento ĂşÄŤet pouĹľĂ­va iba kÄľĂşÄŤ, zvoÄľ v Nexuse moĹľnosĹĄ pĂˇrovania."
 else
-    echo "Lokálny vstup je pripravený. Na notebooku použi správcovský postup SSH z návodu."
+    echo "LokĂˇlny vstup je pripravenĂ˝. Na notebooku pouĹľi sprĂˇvcovskĂ˝ postup SSH z nĂˇvodu."
 fi
