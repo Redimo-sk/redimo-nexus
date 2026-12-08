@@ -127,7 +127,9 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
 
 ## Operations
 
-* Installation: `install-k9.sh <mariadb socket>` (product) or `--ecosystem` (VM 119). The broker starts when its
+* Installation: `install-k9.sh <mariadb socket> --product` or `--ecosystem` (VM 119). Without a flag, as
+  setup-ubuntu.sh runs it on every installation step, it keeps the mode in `/etc/redimo-nexus/k9-credential-mode`
+  (product when there is none), so a later setup run never switches VM 119 back. The broker starts when its
   credential exists: product `/etc/redimo-nexus/credentials/k9-broker-token.cred` (systemd-creds, TPM2 if present)
   from the vault owner step; ecosystem `/run/redimo-nexus-k9-cred/k9-broker-token`, delivered from the .230 vault
   after every restart (Infra step together with the TLS key). Without a credential the broker exits 78 with
