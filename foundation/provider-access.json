@@ -40,7 +40,7 @@
       "application": "Claude Code",
       "app_status": "verified_app",
       "install_flag": "--with-claude",
-      "note_sk": "Otvor terminál manažéra a prihlás sa osobným alebo pracovným účtom s prístupom ku Claude Code. Stav prihlásenia ukáže oficiálna aplikácia.",
+      "note_sk": "Vyber vlastný účet a otvor prihlasovací odkaz. Stav účtu potvrdí Claude Code.",
       "sources": [
         "https://code.claude.com/docs/en/authentication",
         "https://code.claude.com/docs/en/headless",
@@ -51,6 +51,17 @@
         "https://code.claude.com/docs/en/remote-control"
       ],
       "methods": [
+        {
+          "id": "claude_subscription",
+          "billing": "subscription",
+          "flow": "official_terminal",
+          "nexus_mode": "subscription",
+          "label_sk": "Predplatné Claude",
+          "label_en": "Claude subscription",
+          "guide_url": "https://code.claude.com/docs/en/authentication",
+          "guide_sk": "Vyber účet, otvor odkaz a prípadný jednorazový kód vlož do poľa v Nexuse.",
+          "guide_en": "Choose an account, open the link, and paste the one-time code here if prompted."
+        },
         {
           "id": "claude_personal",
           "billing": "subscription",
@@ -87,7 +98,7 @@
           "guide_en": "The service that connects an account through the vault is currently unavailable. Choosing this option sends nothing and incurs no charge. API usage is billed separately to your Anthropic account."
         }
       ],
-      "note_en": "Open the manager terminal and sign in with a personal or work account that includes Claude Code access. The official application shows your sign-in status."
+      "note_en": "Choose your account and open its sign-in link. Claude Code confirms the account status."
     },
     "qwen": {
       "application": "Qwen Code",
@@ -486,8 +497,8 @@
           "nexus_mode": "api",
           "label_sk": "Groq MCP · účtované API",
           "label_en": "Groq MCP · billed API",
-          "guide_sk": "Vyber vlastný API kľúč poskytovateľa. Overenie prístupu a prvé zadanie vykoná Groq MCP na tomto uzle.",
-          "guide_en": "Use your own provider API key. Groq MCP runs on this node to verify access and handle the first assignment.",
+          "guide_sk": "Tento MCP klient podporuje starší model Llama 3.3, pre ktorý Groq uvádza zmluvnú výnimku Enterprise. Vyber ho iba pri potvrdenom oprávnení projektu.",
+          "guide_en": "This MCP client supports legacy Llama 3.3, for which Groq documents a committed-spend enterprise exception. Select it only if your project is entitled.",
           "guide_url": "https://github.com/groq/groq-mcp-server",
           "console_url": "https://console.groq.com/keys",
           "model_example": "llama-3.3-70b-versatile"
@@ -498,10 +509,11 @@
           "flow": "vault_worker_api",
           "nexus_mode": "api",
           "label_sk": "Kľúč API Groq v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
-          "guide_url": "https://github.com/build-with-groq/groq-code-cli",
+          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Zvoľ model pre toto pripojenie. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov. Overenie aj ďalšie požiadavky používajú tento kľúč na GroqCloud API a môžu byť účtované.",
+          "guide_url": "https://console.groq.com/docs/quickstart",
+          "model_example": "openai/gpt-oss-120b",
           "label_en": "Groq API key in the Nexus vault",
-          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. Select the model for this connection. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs. Verification and subsequent requests use this key with the GroqCloud API and may incur charges.",
           "console_url": "https://console.groq.com/keys"
         }
       ],

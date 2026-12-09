@@ -60,9 +60,9 @@ def server(db_socket, ticket_socket, port, calls, slow):
     sys.argv = ["nexus", "--mariadb-socket", db_socket, "--owner-socket", str(ticket_socket),
                 "--port", str(port)]
     with ExitStack() as stack:
-        for name, value in {"available":lambda:True, "ready":lambda:connected,
-                            "finish":connect, "disconnect":disconnect, "plan":plan}.items():
-            stack.enter_context(patch.object(meta_api_native, name, value))
+        stack.enter_context(patch.object(meta_api_native, 'available', return_value=True))
+        for name, value in {'ready':lambda:connected, 'finish':connect, 'disconnect':disconnect, 'plan':plan}.items():
+            stack.enter_context(patch.object(meta_api_native.ApiSession, name, staticmethod(value)))
         for name,value in {
                 "available":lambda:True,"ready":lambda mode:device and mode=='subscription',
                 "login_state":lambda:'ready' if device else 'idle',"begin":login,

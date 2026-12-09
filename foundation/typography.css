@@ -1,0 +1,83 @@
+/* Offline and web entry point. Load after the Studio base and legacy optics.
+   Surface selectors require Redimo's body class; no rules target child frames. */
+:root {
+  --rd-weight-regular: 400;
+  --rd-weight-medium: 500;
+  --rd-weight-semibold: 600;
+  --rd-weight-bold: 700;
+  --rd-weight-black: 800;
+}
+body.redimo-studio {
+  --rd-reading-ink: color-mix(in srgb, var(--rd-text, CanvasText) 40%, var(--rd-text-muted, CanvasText));
+  --rd-optics-heading-weight: 560;
+  --rd-optics-ui-weight: 610;
+}
+
+/* The desktop shell starts at 900px. A touch-only desktop has the same hierarchy. */
+@media screen and (min-width: 900px) {
+  body.redimo-studio {
+    --rd-optics-ui-weight: var(--rd-weight-medium);
+    font-weight: var(--rd-weight-regular);
+  }
+  html:root body.redimo-studio main :is(.rd-prose, .rd-legal-content__inner,
+    .rd-product-content__inner, .rd-persona-content__inner) :where(p, li, dd),
+  html:root body.redimo-studio main .rd-contact-form__intro {
+    color: var(--rd-reading-ink);
+  }
+  html:root body.redimo-studio main .rd-prose :where(small, figcaption, time),
+  html:root body.redimo-studio main .rd-form-hint {
+    color: var(--rd-text-muted, CanvasText);
+  }
+  html:root body.redimo-studio :is(h1, h2, h3, h4, h5, h6, .rd-agenda-heading) {
+    font-weight: var(--rd-optics-heading-weight);
+  }
+  html body.redimo-studio :where(small, time, figcaption, input, textarea, select) {
+    font-weight: var(--rd-weight-regular);
+  }
+  html:root body.redimo-studio main :is(label, legend, dt),
+  html body.redimo-studio :where(button, label, legend, dt) {
+    font-weight: var(--rd-optics-ui-weight);
+  }
+}
+
+/* Selection is independent of pointer capability, window size and input method. */
+@media screen {
+  body.redimo-studio {
+    --rd-selection-bg: #075482;
+    --rd-selection-ink: #fff;
+  }
+  html[data-theme=dark] body.redimo-studio {
+    --rd-selection-bg: #a5e3ff;
+    --rd-selection-ink: #102535;
+  }
+  @media (prefers-color-scheme: dark) {
+    html:is(:not([data-theme]), [data-theme=system]) body.redimo-studio {
+      --rd-selection-bg: #a5e3ff;
+      --rd-selection-ink: #102535;
+    }
+  }
+  html[data-theme=hc] body.redimo-studio {
+    --rd-selection-bg: #68efff;
+    --rd-selection-ink: #07171e;
+  }
+  @media (prefers-contrast: more) {
+    html:is(:not([data-theme]), [data-theme=system]) body.redimo-studio {
+      --rd-selection-bg: #68efff;
+      --rd-selection-ink: #07171e;
+    }
+  }
+  @media (forced-colors: active) {
+    html:root body.redimo-studio {
+      --rd-reading-ink: CanvasText;
+      --rd-selection-bg: Highlight;
+      --rd-selection-ink: HighlightText;
+    }
+  }
+  /* Explicit text fill also covers form controls and gradient-clipped crystal ink. */
+  html:root body.redimo-studio::selection, html:root body.redimo-studio ::selection {
+    background-color: var(--rd-selection-bg);
+    color: var(--rd-selection-ink);
+    -webkit-text-fill-color: var(--rd-selection-ink);
+    text-shadow: none;
+  }
+}

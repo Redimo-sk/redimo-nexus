@@ -1,0 +1,569 @@
+{
+  "version": 3,
+  "services": [
+    {
+      "provider_id": "codex",
+      "connection_id": "demo-codex-codex",
+      "service_id": "codex",
+      "access_mode": "subscription",
+      "connection_label": "OpenAI Codex",
+      "service_label": "codex",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-codex-codex",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "five",
+          "label": "5 h",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 12,
+          "resets_at": "2030-01-15T13:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-codex-codex",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "weekly",
+          "label": "7 dní",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 72,
+          "resets_at": "2030-01-19T10:00:00Z"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-codex-codex",
+        "evidence_ref": "fixture-authorized-billing",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "facts": [
+          {
+            "id": "nexus.billing.status",
+            "label": "Stav predplatného",
+            "value": "active"
+          },
+          {
+            "id": "nexus.billing.next_charge",
+            "label": "Ďalšia platba",
+            "value": "2030-02-11"
+          }
+        ]
+      }
+    },
+    {
+      "provider_id": "claude",
+      "connection_id": "demo-claude-claude-code",
+      "service_id": "claude-code",
+      "access_mode": "subscription",
+      "connection_label": "Claude Code",
+      "service_label": "claude-code",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-claude-claude-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "five",
+          "label": "5 h",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 23.5,
+          "resets_at": "2030-01-15T13:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-claude-claude-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "week",
+          "label": "7 dní",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 41.2,
+          "resets_at": "2030-01-19T10:00:00Z"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-claude-claude-code",
+        "evidence_ref": "fixture-authorized-billing",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "facts": [
+          {
+            "id": "nexus.billing.status",
+            "label": "Stav predplatného",
+            "value": "active"
+          },
+          {
+            "id": "nexus.billing.next_charge",
+            "label": "Ďalšia platba",
+            "value": "2030-02-12T08:30:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "provider_id": "grok",
+      "connection_id": "demo-grok-build",
+      "service_id": "build",
+      "access_mode": "subscription",
+      "connection_label": "xAI Grok Build",
+      "service_label": "build",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-grok-build",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "included",
+          "label": "Zahrnuté čerpanie",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 47.1,
+          "resets_at": "2030-02-01T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "provider_id": "grok",
+      "connection_id": "demo-grok-api",
+      "service_id": "api",
+      "access_mode": "api",
+      "connection_label": "xAI API",
+      "service_label": "api",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "unknown",
+          "label": "Kvóta",
+          "status": "unavailable",
+          "reason": "not_reported"
+        }
+      ]
+    },
+    {
+      "provider_id": "grokbot",
+      "connection_id": "demo-grokbot-grok-bot",
+      "service_id": "grok-bot",
+      "access_mode": "subscription",
+      "connection_label": "GrokBot",
+      "service_label": "grok-bot",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "unknown",
+          "label": "Kvóta",
+          "status": "unavailable",
+          "reason": "not_reported"
+        }
+      ]
+    },
+    {
+      "provider_id": "qwen",
+      "connection_id": "demo-qwen-standard",
+      "service_id": "standard",
+      "access_mode": "api",
+      "connection_label": "Qwen Standard API",
+      "service_label": "standard",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "unknown",
+          "label": "Kvóta",
+          "status": "unavailable",
+          "reason": "not_reported"
+        }
+      ]
+    },
+    {
+      "provider_id": "meta",
+      "connection_id": "demo-meta-muse-code",
+      "service_id": "muse-code",
+      "access_mode": "subscription",
+      "connection_label": "Meta Muse Code",
+      "service_label": "muse-code",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-meta-muse-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "short",
+          "label": "5 h",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 9,
+          "resets_at": "2030-01-15T13:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-meta-muse-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "weekly",
+          "label": "7 dní",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 51,
+          "resets_at": "2030-01-19T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "provider_id": "mistral",
+      "connection_id": "demo-mistral-vibe-code",
+      "service_id": "vibe-code",
+      "access_mode": "subscription",
+      "connection_label": "Mistral Vibe",
+      "service_label": "vibe-code",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "organization",
+            "pool_id": "synthetic-vibe",
+            "evidence_ref": "fixture-org-membership",
+            "members": [
+              {
+                "provider_id": "mistral",
+                "connection_id": "demo-mistral-vibe-code",
+                "service_id": "vibe-code",
+                "access_mode": "subscription"
+              }
+            ]
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "monthly",
+          "label": "Mesačný rozpočet",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 103.4,
+          "resets_at": "2030-02-01T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "provider_id": "mistral",
+      "connection_id": "demo-mistral-api-free",
+      "service_id": "chat-api",
+      "access_mode": "api",
+      "connection_label": "Mistral Chat API",
+      "service_label": "Chat API",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "service",
+          "label": "Kvóta služby",
+          "status": "unavailable",
+          "reason": "not_reported"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-mistral-api-free",
+        "evidence_ref": "fixture-confirmed-free-organization-no-payg",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "facts": [
+          {
+            "id": "nexus.billing.status",
+            "label": "Stav predplatného",
+            "value": "none"
+          }
+        ]
+      }
+    },
+    {
+      "provider_id": "deepseek",
+      "connection_id": "demo-deepseek-deepseek_vault_api",
+      "service_id": "deepseek_vault_api",
+      "access_mode": "api",
+      "connection_label": "DeepSeek API",
+      "service_label": "deepseek_vault_api",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-deepseek-deepseek_vault_api",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "usd",
+          "label": "Zostatok",
+          "status": "measured",
+          "quantity": "remaining",
+          "unit": "USD",
+          "value": 0
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-deepseek-deepseek_vault_api",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "cny",
+          "label": "Zostatok",
+          "status": "measured",
+          "quantity": "remaining",
+          "unit": "CNY",
+          "value": 18.75
+        }
+      ]
+    },
+    {
+      "provider_id": "kimi",
+      "connection_id": "demo-kimi-kimi-code",
+      "service_id": "kimi-code",
+      "access_mode": "subscription",
+      "connection_label": "Kimi Code",
+      "service_label": "kimi-code",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-kimi-kimi-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "five",
+          "label": "5 h",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 9,
+          "resets_at": "2030-01-15T13:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-kimi-kimi-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "week",
+          "label": "7 dní",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 27,
+          "resets_at": "2030-01-19T10:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-kimi-kimi-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "all",
+          "label": "Mesiac",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 46,
+          "resets_at": "2030-02-01T10:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-kimi-kimi-code",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "code",
+          "label": "Mesiac · Code",
+          "status": "measured",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 31,
+          "resets_at": "2030-02-01T10:00:00Z"
+        }
+      ],
+      "context": {
+        "connection_id": "demo-kimi-kimi-code",
+        "evidence_ref": "fixture-authorized-billing",
+        "measured_at": "2030-01-15T10:00:00Z",
+        "valid_until": "2030-01-15T12:00:00Z",
+        "facts": [
+          {
+            "id": "nexus.billing.status",
+            "label": "Stav predplatného",
+            "value": "active"
+          },
+          {
+            "id": "nexus.billing.charge_status",
+            "label": "Plánovaná platba",
+            "value": "not_scheduled"
+          }
+        ]
+      }
+    },
+    {
+      "provider_id": "groq",
+      "connection_id": "demo-groq-groqcloud",
+      "service_id": "groqcloud",
+      "access_mode": "api",
+      "connection_label": "GroqCloud",
+      "service_label": "groqcloud",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "organization",
+            "pool_id": "synthetic-groq",
+            "evidence_ref": "fixture-org-membership",
+            "members": [
+              {
+                "provider_id": "groq",
+                "connection_id": "demo-groq-groqcloud",
+                "service_id": "groqcloud",
+                "access_mode": "api"
+              }
+            ]
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "rpd",
+          "label": "Za deň",
+          "status": "measured",
+          "quantity": "remaining",
+          "unit": "requests",
+          "value": 18,
+          "total": 100,
+          "resets_at": "2030-01-16T00:00:00Z"
+        },
+        {
+          "scope": {
+            "kind": "organization",
+            "pool_id": "synthetic-groq",
+            "evidence_ref": "fixture-org-membership",
+            "members": [
+              {
+                "provider_id": "groq",
+                "connection_id": "demo-groq-groqcloud",
+                "service_id": "groqcloud",
+                "access_mode": "api"
+              }
+            ]
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "tpm",
+          "label": "Za minútu",
+          "status": "measured",
+          "quantity": "remaining",
+          "unit": "tokens",
+          "value": 6400,
+          "total": 12000,
+          "resets_at": "2030-01-15T10:02:00Z"
+        }
+      ]
+    },
+    {
+      "provider_id": "cerebras",
+      "connection_id": "demo-cerebras-inference",
+      "service_id": "inference",
+      "access_mode": "api",
+      "connection_label": "Cerebras Inference",
+      "service_label": "inference",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "unknown",
+          "label": "Kvóta",
+          "status": "unavailable",
+          "reason": "not_reported"
+        }
+      ]
+    },
+    {
+      "provider_id": "gemini",
+      "connection_id": "demo-gemini-developer-api",
+      "service_id": "developer-api",
+      "access_mode": "api",
+      "connection_label": "Gemini Developer API",
+      "service_label": "developer-api",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "window_id": "unknown",
+          "label": "Kvóta",
+          "status": "unavailable",
+          "reason": "not_reported"
+        }
+      ]
+    },
+    {
+      "provider_id": "antigravity",
+      "connection_id": "demo-antigravity-cli",
+      "service_id": "cli",
+      "access_mode": "subscription",
+      "connection_label": "Antigravity CLI",
+      "service_label": "cli",
+      "connection_state": "connected",
+      "windows": [
+        {
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-antigravity-cli",
+            "evidence_ref": "fixture-local"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T12:00:00Z",
+          "window_id": "weekly",
+          "label": "7 dní",
+          "status": "measured",
+          "quantity": "remaining",
+          "unit": "percent",
+          "value": 82,
+          "resets_at": "2030-01-19T10:00:00Z"
+        }
+      ]
+    }
+  ]
+}

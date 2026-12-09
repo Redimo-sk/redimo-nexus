@@ -499,10 +499,154 @@ async function runCleanInventory(browser,width){
   }
 
 }
+// The models the K9 Groq adapter of the tree under test accepts: MODELS, with constant names resolved to their strings.
+async function groqAdapterModels(){
+  const src=await fs.readFile(path.join(assets,'k9-adapter-groq_vault_api.py'),'utf8');
+  const list=src.match(/^MODELS = \(([^)]*)\)$/m)?.[1];
+  if(!list)throw Error('Groq adapter has no MODELS tuple');
+  return list.split(',').map(x=>x.trim()).filter(Boolean).map(item=>{
+    const quoted=item.match(/^"([^"]+)"$/);if(quoted)return quoted[1];
+    const named=src.match(new RegExp('^'+item+' = "([^"]+)"$','m'));if(named)return named[1];
+    throw Error('Groq adapter model not resolved: '+item);
+  }).sort();
+}
+const choiceIds=locator=>locator.evaluate(s=>[...s.options].map(o=>o.value).filter(Boolean).sort());
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  if(process.argv.includes('--groq')){
+    const assert=require('node:assert/strict');
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
+    const method=catalogue.providers.groq.methods.find(m=>m.id==='groq_vault_api');
+    slots.push(slot('groq','Groq',[method]));
+    const rows=[3,8].map((generation,i)=>({provider:'groq',access_method:method.id,account_id:crypto.randomUUID(),
+      generation,label:'Fixture '+i,state:'ready'}));
+    const k9=(request,state)=>{
+      if(request.action==='list' && state.accounts.length===0)state.accounts=structuredClone(rows);
+      return happy(request,state);
+    };
+    try{
+      const {ctx,page,posts,errors}=await open(browser,1440,{k9});
+      try{
+        await start(page);await choose(page,'groq');
+        await page.locator('.nx-wizard-ways input[value="key"]').check();
+        const calls=action=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action===action);
+        const row=page.locator('.nx-wizard-accounts li').filter({hasText:rows[1].label});
+        assert.deepEqual(await choiceIds(row.getByRole('combobox')),await groqAdapterModels(),'wizard and Groq adapter models differ');
+        await row.getByRole('button',{name:'Overiť spojenie'}).click();
+        assert.equal(calls('verify').length,0);
+        await row.getByRole('combobox').selectOption(method.model_example);
+        await row.getByRole('button',{name:'Overiť spojenie'}).click();
+        await page.waitForFunction(()=>window.__connected?.length===1);
+        const [checked]=calls('verify');
+        assert.deepEqual([checked.account_id,checked.expected_generation,checked.model],
+          [rows[1].account_id,8,'openai/gpt-oss-120b']);
+        assert.equal(calls('verify').length,1);assert.equal(calls('store').length,0);
+        const form=page.locator('.nx-wizard-k9 form');
+        const key=form.locator('input[name=credential]:not(:disabled)');
+        await key.fill(KEY);await form.locator('[data-act=store]').click();
+        assert.equal(await key.inputValue(),'');assert.equal(calls('store').length,0);
+        assert.deepEqual(await choiceIds(form.getByRole('combobox')),await groqAdapterModels(),'wizard and Groq adapter models differ');
+        await form.getByRole('combobox').selectOption(method.model_example);
+        await key.fill(KEY);await form.locator('[data-act=store]').click();
+        await page.waitForFunction(()=>window.__connected?.length===2);
+        const [created]=calls('store');
+        assert.equal(calls('store').length,1);assert.equal(created.api_consent,true);
+        assert.deepEqual([created.provider,created.access_method,created.model],['groq',method.id,method.model_example]);
+        assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        console.log('PASS Groq wizard: explicit model, existing account B generation 8, empty selection blocked, billed consent for a new account.');
+      }finally{await ctx.close();}
+    }finally{await browser.close();}
+    return;
+  }
   if(process.argv.includes("--clean-inventory")){try{for(const width of [320,1440])await runCleanInventory(browser,width);}finally{await browser.close();}return;}
+  if(process.argv.includes('--model-rules')){
+    // Cerebras and Mistral refuse an empty model: the exact ID is asked before the key goes out. Groq takes one ID,
+    // filled in read-only; another method of the same provider gets the optional field back.
+    const assert=require('node:assert/strict');
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
+    const of=(p,id)=>catalogue.providers[p].methods.find(m=>m.id===id);
+    const other={id:'test_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Skúšobný spôsob'};
+    slots.push(slot('cerebras','Cerebras',[of('cerebras','cerebras_vault_api')]),slot('mistral','Mistral',[of('mistral','mistral_vault_api')]),
+      slot('groq','Groq',[of('groq','groq_vault_api'),other]));
+    const cases=[['cerebras','cerebras_vault_api','Presné ID modelu Cerebras',['','-x','a b'],'llama3.1-8b'],
+      ['mistral','mistral_vault_api','Presné ID modelu Mistral',['','a b'],'mistral-small-latest']];
+    try{
+      for(const [provider,method,label,invalid,good] of cases){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+        try{
+          await start(page);await choose(page,provider);
+          await page.locator('.nx-wizard-ways input[value="key"]').check();
+          const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+          const model=page.locator('.nx-wizard-k9 input[name=model]');
+          const submit=page.locator('.nx-wizard-k9 button[data-act=store]');
+          const stores=()=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+          await key.waitFor();
+          assert.equal(await model.evaluate(m=>m.previousElementSibling.textContent),label);
+          assert.equal(await model.evaluate(m=>m.required && !m.readOnly),true);
+          for(const bad of invalid){
+            await key.fill(KEY);await model.fill(bad);await submit.click();
+            assert.equal(await key.inputValue(),'');assert.equal(stores().length,0,provider+' sent with model '+JSON.stringify(bad));
+            assert.equal(await model.evaluate(m=>m===document.activeElement),true);
+            assert.match(await page.locator('.nx-wizard-k9 .nx-wizard-status').textContent(),/presné ID/);
+          }
+          await model.fill(good);await key.fill(KEY);await submit.click();
+          await page.waitForFunction(()=>(window.__connected || []).length>0);
+          const sent=stores();
+          assert.equal(sent.length,1);assert.equal(sent[0].access_method,method);assert.equal(sent[0].model,good);
+          assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      }
+      const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+      try{
+        await start(page);await choose(page,'groq');
+        await page.locator('.nx-wizard-ways input[value="key"]').check();
+        const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+        const model=page.locator('.nx-wizard-k9 input[name=model]');
+        const select=page.locator('.nx-wizard-k9 select[name=access_method]');
+        const choice=page.locator('.nx-wizard-k9 form select[name=model]');
+        const facts=async()=>({text:await model.isVisible(),textEnabled:await model.isEnabled(),choice:await choice.count(),
+          label:await model.evaluate(m=>m.previousElementSibling.textContent)});
+        // The choice offers exactly the models of the K9 Groq adapter, nothing is chosen for the owner.
+        await key.waitFor();
+        assert.equal(await choice.count(),1);
+        assert.deepEqual(await choiceIds(choice),await groqAdapterModels());
+        assert.equal(await choice.inputValue(),'');
+        assert.equal(await model.isVisible(),false);
+        await select.selectOption('test_vault_api');
+        assert.deepEqual(await facts(),{text:true,textEnabled:true,choice:0,label:'Model (nepovinné)'});
+        await select.selectOption('groq_vault_api');
+        assert.equal(await choice.count(),1);assert.equal(await model.isVisible(),false);
+        await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+        const stores=()=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+        assert.equal(stores().length,0);assert.equal(await key.inputValue(),'');
+        assert.equal(await choice.evaluate(m=>m===document.activeElement),true);
+        await choice.selectOption('openai/gpt-oss-120b');
+        await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+        await page.waitForFunction(()=>(window.__connected || []).length>0);
+        const sent=stores();
+        assert.equal(sent.length,1);assert.equal(sent[0].access_method,'groq_vault_api');assert.equal(sent[0].model,'openai/gpt-oss-120b');
+        assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+      }finally{await ctx.close();}
+      {
+        // A consent wording older than the broker's is said in words: a plain retry cannot help, the page must be reloaded.
+        const stale=(body,st)=>body.action==='store' ? {status:409,json:{error:'consent_stale'}} : happy(body,st);
+        const {ctx,page,errors}=await open(browser,1440,{k9:stale});
+        try{
+          await start(page);await choose(page,'mistral');
+          await page.locator('.nx-wizard-ways input[value="key"]').check();
+          const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+          await key.waitFor();
+          await page.locator('.nx-wizard-k9 input[name=model]').fill('mistral-small-latest');
+          await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+          await page.waitForFunction(()=>/Text súhlasu sa medzitým zmenil/.test(document.querySelector('.nx-wizard-k9 [role=alert]')?.textContent || ''),null,{timeout:5000});
+          assert.equal(await key.inputValue(),'');assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      }
+      console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq offers exactly the K9 adapter models with nothing chosen, blocks an empty choice, gives the optional field back for another method and sends the chosen ID; consent_stale is said in words');
+    }finally{await browser.close();}
+    return;
+  }
   if(process.argv.includes('--qwen')){
     const assert=require('node:assert/strict');
     const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));

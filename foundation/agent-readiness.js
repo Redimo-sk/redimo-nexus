@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+import {defineProviderLimitElement} from './provider-limits.js';
 const unknown='Bez údaja';
 const states={
   ready:'Pripravený',busy:'Pracuje',offline:'Offline',stale:'Zastarané',quota_exhausted:'Limit vyčerpaný',
@@ -122,6 +123,8 @@ export function renderReadiness(container,{add,button,request,calendar,openThrea
   void addBotConnectEntry(controls);
   const feedback=add(controls,'p');
   feedback.setAttribute('role','status');
+  defineProviderLimitElement();
+  const limits=add(container,'nexus-provider-limits');
   const roster=add(container,'div');
   let loading=false;
 
@@ -197,9 +200,11 @@ export function renderReadiness(container,{add,button,request,calendar,openThrea
       const threads=openThread?(await request('/manager-thread')).threads:[];
       for(const agent of result.agents) card(next,agent,threads.find(row=>row.agent_key===agent.id));
       if(!result.agents.length) add(next,'p','Táto inštalácia zatiaľ neeviduje žiadnych agentov.');
-      roster.replaceChildren(next);
+      if(!container.isConnected)return;
+      limits.setResult(result);roster.replaceChildren(next);
       feedback.textContent='';
     } catch(error) {
+      limits.clear();
       if(error.status===401 || error.status===403) {
         roster.replaceChildren();
         feedback.textContent='Otvor odkaz z aktuálneho spustenia.';

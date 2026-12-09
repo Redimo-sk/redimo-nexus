@@ -4,8 +4,11 @@
 # Open the manager's own Claude Code profile for the local user. Never broker its login or stdout.
 set -eu
 umask 077
-action=${1:-open}
-if [[ $# -gt 2 || $EUID = 0 || ( $action != status && ( ! -t 0 || ! -t 1 ) ) ]]; then
+offset=0
+[[ ${1:-} != --connection ]] || offset=2
+args=("$@")
+action=${args[$offset]:-open}
+if [[ $# -gt $((2+offset)) || $EUID = 0 || ( $action != status && $action != quota-statusline && ( ! -t 0 || ! -t 1 ) ) ]]; then
     echo 'Open this command in your personal, non-root Ubuntu terminal.' >&2
     exit 2
 fi

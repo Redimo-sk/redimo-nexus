@@ -4,10 +4,10 @@
    or network side effects. Keep the localized status visible beside the mark. */
 :root {
   --rd-agenda-width: var(--rd-container-wide, 1280px);
-  --rd-agenda-border-width: 1px;
-  --rd-agenda-radius: var(--rd-radius-lg, 16px);
-  --rd-agenda-padding: var(--rd-space-md, 16px);
-  --rd-agenda-control-size: max(44px, var(--rd-tap-target-min, 44px));
+  --rd-agenda-border-width: var(--rd-control-border);
+  --rd-agenda-radius: var(--rd-radius-lg);
+  --rd-agenda-padding: var(--rd-space-md);
+  --rd-agenda-control-size: var(--rd-control-height);
 }
 
 .rd-agenda-box {
@@ -22,6 +22,12 @@
   color: var(--rd-text, var(--ink, CanvasText));
   overflow-wrap: anywhere;
 }
+@media screen and (min-width: 900px) and (forced-colors: none) {
+  html:not([data-theme=hc]) .rd-agenda-box {
+    background-color: var(--rd-reading-pane, var(--rd-surface, var(--sheet, Canvas)));
+  }
+}
+
 .rd-agenda-heading {
   color: var(--rd-text, var(--ink, CanvasText));
   -webkit-text-fill-color: currentColor;
@@ -34,7 +40,7 @@ input[type="search"].rd-agenda-search {
   box-sizing: border-box;
   min-block-size: var(--rd-agenda-control-size);
   border: var(--rd-agenda-border-width) solid var(--rd-border-strong, var(--edge, CanvasText));
-  border-radius: var(--rd-radius-md, 12px);
+  border-radius: var(--rd-radius-md);
   color: var(--rd-text, var(--ink, CanvasText));
   background-color: var(--rd-surface, var(--sheet, Canvas));
   font: inherit;
@@ -53,18 +59,19 @@ button.rd-agenda-collapse > span[aria-hidden="true"] {
 }
 button.rd-agenda-collapse:dir(rtl) > span[aria-hidden="true"] { transform: scaleX(-1); }
 input[type="search"].rd-agenda-search {
+  min-block-size: var(--rd-input-min-height);
   display: inline-block;
   inline-size: 100%;
   min-inline-size: 0;
   max-inline-size: 100%;
-  padding-inline: var(--rd-space-sm, 8px);
+  padding-inline: var(--rd-space-sm);
 }
 .rd-agenda-search::placeholder { color: var(--rd-text-muted, var(--muted, currentColor)); opacity: 1; }
 button.rd-agenda-collapse:hover { background-color: var(--rd-surface-muted, var(--raised, ButtonFace)); }
 button.rd-agenda-collapse:focus-visible,
 input[type="search"].rd-agenda-search:focus {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
-  outline-offset: var(--rd-focus-ring-offset, 2px);
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 
 .rd-recipient-state {
@@ -268,7 +275,7 @@ rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-lab
 @media screen {
   body.nexus-console[data-rd-rail="combined"] {
     --rd-rail-ink: var(--rd-lens-ink, var(--ink, CanvasText));
-    --rd-rail-size: 44px;
+    --rd-rail-size: var(--rd-control-height);
   }
   html[data-theme="hc"] body.nexus-console[data-rd-rail="combined"] {
     --rd-rail-ink: CanvasText;
@@ -286,7 +293,7 @@ rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-lab
     display: flex;
     flex-flow: column nowrap;
     align-items: center;
-    gap: 4px;
+    gap: var(--rd-space-xs);
   }
   body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button[aria-pressed]) {
     box-sizing: border-box;
@@ -297,8 +304,8 @@ rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-lab
     color: var(--rd-rail-ink);
   }
   body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button):focus-visible {
-    outline: 3px solid var(--rd-control-focus, var(--focus, Highlight));
-    outline-offset: -3px;
+    outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+    outline-offset: calc(-1 * var(--rd-focus-ring-width));
   }
   body.nexus-console[data-rd-rail="combined"] .nx-scene-rail button[data-nx-tip] {
     position: relative;

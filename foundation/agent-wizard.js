@@ -20,10 +20,23 @@ const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provide
 // Each fact is shown only when K9 sent its time: the key in the vault, the explicit grant to a new connection, the verified connection.
 const k9Facts=[['key_saved_at','Kľúč uložený'],['access_granted_at','Prístup povolený'],['verified_at','Spojenie overené']];
 const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
-  consent_required:'Potvrď súhlas s použitím kľúča.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
+  consent_required:'Potvrď súhlas s použitím kľúča.',
+  consent_stale:'Text súhlasu sa medzitým zmenil. Obnov stránku, prečítaj nový text a pripoj účet znova.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
   busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
   vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.'};
+// Adapters of this release refuse an empty model, so the wizard asks for the exact ID before the key is sent.
+// The patterns are those of the adapters; where the adapter has a list of models the owner chooses from it.
+const modelRules={
+  qwen_vault_api:{label:'Presné ID modelu Qwen',re:/^qwen[a-z0-9._-]{1,100}$/,hint:'Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.'},
+  cerebras_vault_api:{label:'Presné ID modelu Cerebras',re:/^[A-Za-z0-9][A-Za-z0-9\/._-]{0,119}$/,
+    hint:'Zadaj presné ID svojho modelu Cerebras a znovu vlož kľúč.'},
+  mistral_vault_api:{label:'Presné ID modelu Mistral',re:/^[A-Za-z0-9._:\/@-]{1,120}$/,hint:'Zadaj presné ID svojho modelu Mistral a znovu vlož kľúč.'},
+  // Groq: the models of the K9 Groq adapter (MODELS); the owner chooses one, there is no default.
+  groq_vault_api:{label:'Model pre tento účet',options:[{id:'openai/gpt-oss-120b',label:'GPT-OSS 120B (openai/gpt-oss-120b)'},
+    {id:'llama-3.3-70b-versatile',label:'Llama 3.3 70B (zmluvný Enterprise)'}],hint:'Vyber model Groq a znovu vlož kľúč.',
+    verifyNote:'Groq môže overenie modelu účtovať na tento účet.'}
+};
 let hooks={},dlg=null,opener=null,run=0;
 let s=null; // {step,provider,way,accounts,k9,pending,notice,connected}
 
@@ -90,7 +103,7 @@ function close(){
 }
 function dirty(){
   if(!dlg)return false;
-  return [...dlg.querySelectorAll('.nx-wizard-k9 input[name=label], .nx-wizard-k9 input[name=credential], .nx-wizard-k9 input[name=model]')]
+  return [...dlg.querySelectorAll('.nx-wizard-k9 input[name=label], .nx-wizard-k9 input[name=credential], .nx-wizard-k9 [name=model]')]
     .some(node=>node.value.trim() && node.value!==(node.dataset.default || ''));
 }
 function askClose(){
@@ -226,10 +239,20 @@ function keyForm(host){
   // A proposed label (provider and order); the owner may rewrite it.
   const providerName=names().get(s.provider) || s.provider;
   labelField.value=labelField.dataset.default=(providerName+' '+(mineAccounts.length+1)).slice(0,60);
-  const qwenModel=s.provider==='qwen';
-  const model=input(fields,qwenModel ? 'Presné ID modelu Qwen' : 'Model (nepovinné)','model','text');
+  const model=input(fields,'Model (nepovinné)','model','text');
   model.autocomplete='off';
-  if(qwenModel){model.required=true;model.pattern='qwen[a-z0-9._\\-]{1,100}';}
+  const modelName=model.previousElementSibling;
+  let choice=null;
+  // The model field follows the chosen method (modelRules): a text field with the adapter's pattern, or a required
+  // choice where the adapter has a list. Only the field in use is enabled, so only its value is sent.
+  const modelFor=id=>{
+    const rule=modelRules[id] || null;
+    choice?.parentNode.remove();choice=null;
+    model.parentNode.hidden=model.disabled=Boolean(rule?.options);
+    if(rule?.options){choice=modelChoice(model.parentNode,rule.label,rule.options,'after');return;}
+    modelName.textContent=rule ? rule.label : 'Model (nepovinné)';
+    model.required=Boolean(rule);
+  };
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
   const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
@@ -250,10 +273,12 @@ function keyForm(host){
       const only=add(methodsHost,'p');only.className='nx-wizard-method';only.append('Spôsob: ');
       add(only,'bdi',methods[0].label_sk || methods[0].id).dataset.userContent='';
       const hidden=add(methodsHost,'input');hidden.type='hidden';hidden.name='access_method';hidden.value=methods[0].id;
+      modelFor(methods[0].id);
     }else{
       const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
       const select=add(wrap,'select');select.name='access_method';
       for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+      modelFor(select.value);select.addEventListener('change',()=>modelFor(select.value));
     }
     why.textContent='';fields.disabled=false;
     // The cursor goes to the key unless the owner has already moved elsewhere in the form.
@@ -264,9 +289,11 @@ function keyForm(host){
     if(submit.disabled)return;
     // The key is read once and the field is emptied before anything else happens.
     let secret=key.value;key.value='';
-    if(qwenModel && !model.validity.valid){
-      secret='';note.setAttribute('role','alert');note.textContent='Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.';
-      model.focus();return;
+    const rule=fields.disabled ? null : modelRules[form.querySelector('[name=access_method]')?.value];
+    const field=choice || model;
+    if(rule && !(rule.options ? rule.options.some(option=>option.id===field.value) : rule.re.test(field.value))){
+      secret='';note.setAttribute('role','alert');note.textContent=rule.hint;
+      field.focus();return;
     }
     const name=labelField.value.trim();
     if(!name || name.length>60){secret='';note.setAttribute('role','alert');note.textContent=k9Errors.label_invalid;labelField.focus();return;}
@@ -278,7 +305,7 @@ function keyForm(host){
     const data={action:'store',provider:s.provider,access_method:chosen,label:name,credential:secret,api_consent:true,
       consent_version:consent.dataset.version,consent_lang:consent.lang,request_id:requestId};
     secret='';
-    if(model.value.trim())data.model=model.value.trim();
+    if(field.value.trim())data.model=field.value.trim();
     submit.disabled=true;note.setAttribute('role','status');note.textContent='Ukladá sa…';
     const answer=await k9(data);
     data.credential='';
@@ -292,9 +319,18 @@ function keyForm(host){
       return;
     }
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
-    labelField.value='';model.value='';
+    labelField.value='';model.value='';if(choice)choice.value='';
     stored(answer.body,host);
   });
+}
+// A required choice of model with an empty first entry, so nothing is chosen for the owner.
+function modelChoice(parent,title,options,where){
+  const label=document.createElement('label');add(label,'span',title);
+  if(where==='after')parent.after(label);else parent.append(label);
+  const select=add(label,'select');select.name='model';select.required=true;
+  add(select,'option','Vyber model').value='';
+  for(const option of options)add(select,'option',option.label).value=option.id;
+  return select;
 }
 function input(form,label,name,type){
   const wrap=add(form,'label');add(wrap,'span',label);
@@ -316,8 +352,10 @@ async function stored(item,host){
   await verify(item.account_id,item.generation,host,mine);
 }
 function keyFormRedraw(host){host.replaceChildren();keyForm(host);}
-async function verify(id,generation,host,mine){
-  const start=await k9({action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()});
+async function verify(id,generation,host,mine,model){
+  const data={action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()};
+  if(model)data.model=model;
+  const start=await k9(data);
   if(!live(mine))return;
   if(start.error!=null || start.status){status(host,start.error || 'Overenie sa nepodarilo spustiť.',true);return;}
   let answer=start.body,wait=2000;
@@ -359,10 +397,18 @@ function accountRow(list,item){
     time.dateTime=item[field];
   }
   if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
-  if(item.state!=='verifying')btn(line,'Overiť spojenie',()=>{
+  if(item.state==='verifying')return;
+  // A method with a list of models verifies the model the owner chooses here; the provider may bill the call.
+  const rule=modelRules[item.access_method];
+  const model=rule?.options ? modelChoice(line,'Model na toto overenie',rule.options) : null;
+  if(model && rule.verifyNote)add(line,'p',rule.verifyNote);
+  const verifyButton=btn(line,'Overiť spojenie',()=>{
+    if(model && !model.value){model.focus();status(line.closest('.nx-wizard-way'),'Vyber model na overenie.',true);return;}
     const host=line.closest('.nx-wizard-way');
     status(host,'Overujem spojenie…',false);
-    void verify(item.account_id,item.generation,host,run);
+    if(model)verifyButton.disabled=true;
+    void verify(item.account_id,item.generation,host,run,model?.value)
+      .finally(()=>{if(model && verifyButton.isConnected)verifyButton.disabled=false;});
   });
 }
 
