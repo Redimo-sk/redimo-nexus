@@ -278,7 +278,7 @@ async function measureAll(o,cred,{chromium}=require('playwright')){
     let ctx;
     try{
       ctx=await chromium.launchPersistentContext(profile,{channel:o.channel==='chromium'?undefined:o.channel,headless:o.headless,
-        ignoreHTTPSErrors:o.insecure,viewport:{width:1440,height:900},args:['--no-first-run','--no-default-browser-check']});
+        ignoreHTTPSErrors:o.insecure,viewport:{width:1440,height:900},args:['--no-first-run','--no-default-browser-check',...(process.env.NEXUS_MEASURE_PROXY?['--proxy-server='+process.env.NEXUS_MEASURE_PROXY]:[])]});
       result.browser=ctx.browser()?.version()||result.browser||null;
       await ctx.addInitScript(pageMarks,{editor:o.editor,history:o.history});
       const cold=ctx.pages()[0]||await ctx.newPage();
