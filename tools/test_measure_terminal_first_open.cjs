@@ -63,10 +63,15 @@ async function cockpitProbe(b){
   assert.deepEqual([prompt.cursor.on_screen,prompt.cursor.prompt,prompt.cursor.marker,prompt.cursor.row_in_view],[true,true,false,true],JSON.stringify(prompt.cursor));
   assert.deepEqual([typed.cursor.marker,typed.cursor.marker_after_prompt],[true,true],JSON.stringify(typed.cursor));
   assert.ok(typed.cursor.row.h>0&&typed.cursor.row.y>=0);
+  // Everything scrolled into the history: no visible line and no glyph, although the layer is opaque.
+  await f.evaluate(([cr,lf])=>{let s='';for(let i=0;i<120;i++)s+=cr+lf;window.printTest(s);},[CR,LF]);
+  await p.waitForTimeout(600);
+  const scrolled=await f.evaluate(frameProbe,'nxqa');
+  assert.deepEqual([scrolled.nonempty_lines,scrolled.history_lines>=4,scrolled.painted_px],[0,true,0],JSON.stringify({l:scrolled.nonempty_lines,h:scrolled.history_lines,p:scrolled.painted_px}));
   await c.close();
-  assert.equal(empty.xterm_instance,true,'xterm instance found');assert.equal(empty.nonempty_lines,0);
+  assert.equal(empty.xterm_instance,true,'xterm instance found');assert.equal(empty.nonempty_lines,0);assert.equal(empty.painted_px,0,'background is no glyph');
   assert.equal(full.nonempty_lines,3);assert.equal(full.cursor.prompt,false);assert.ok(full.painted_px>0,'painted');assert.equal(full.frame_token,empty.frame_token);
-  return 'xterm instance found, 0 then 3 non-empty lines, painted '+(full.painted_px>0);
+  return 'xterm instance found, 0 then 3 visible lines, glyph pixels 0 then '+(full.painted_px>0?'>0':'0')+', history only: 0 visible lines and 0 glyph pixels';
 }
 async function main(){
   // 2. protocol parsing

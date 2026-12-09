@@ -113,12 +113,21 @@ function frameProbe(marker){
             if(term)break;
           }
           let lines=null;
-          if(term){lines=0;const b=term.buffer.active;for(let i=0;i<b.length;i++){const l=b.getLine(i);if(l&&l.translateToString(true).trim().length)lines++;}}
+          // Only the visible rows (viewportY .. viewportY+rows) count; lines in the history are no screen.
+          let history=null;
+          if(term){lines=0;history=0;const b=term.buffer.active,top=b.viewportY,end=Math.min(b.length,top+term.rows);
+            for(let i=0;i<b.length;i++){const l=b.getLine(i);if(l&&l.translateToString(true).trim().length){if(i>=top&&i<end)lines++;else history++;}}}
           let painted=0,canvases=[];
           for(const cv of document.querySelectorAll('.xterm-screen canvas')){
             canvases.push([cv.width,cv.height]);
             const g=cv.width&&cv.height?cv.getContext('2d',{willReadFrequently:true}):null;if(!g)continue;
-            const d=g.getImageData(0,0,cv.width,cv.height).data;for(let i=3;i<d.length;i+=4)if(d[i])painted++;
+            // The text layer also paints the cell background: a glyph pixel differs from the most
+            // frequent colour of the layer. Other layers (cursor, selection) are not text.
+            if(!cv.classList.contains('xterm-text-layer'))continue;
+            const d=g.getImageData(0,0,cv.width,cv.height).data,seen=new Map();let ground=0,most=0;
+            for(let i=0;i<d.length;i+=4*61){const k=((d[i]<<24)|(d[i+1]<<16)|(d[i+2]<<8)|d[i+3])>>>0,n=(seen.get(k)||0)+1;seen.set(k,n);if(n>most){most=n;ground=k;}}
+            const r=ground>>>24,gr=(ground>>>16)&255,bl=(ground>>>8)&255,al=ground&255;
+            for(let i=0;i<d.length;i+=4)if(Math.abs(d[i]-r)>24||Math.abs(d[i+1]-gr)>24||Math.abs(d[i+2]-bl)>24||Math.abs(d[i+3]-al)>24)painted++;
           }
           // Flags of the cursor line only: is it on screen, does it end with a shell prompt, does the
           // marker follow that prompt. The text itself never leaves the frame.
@@ -138,7 +147,7 @@ function frameProbe(marker){
           }
           const a=document.activeElement;
           return {frame_token:window.__nxqa,cursor,xterm:!!document.querySelector('#the-terminal .xterm'),xterm_instance:!!term,
-            nonempty_lines:lines,canvases,painted_px:painted,
+            nonempty_lines:lines,history_lines:history,canvases,painted_px:painted,
             frame_focus:a?(a.classList.contains('xterm-helper-textarea')?'xterm':a.tagName.toLowerCase()):null,
             visibility:document.visibilityState};
 }
