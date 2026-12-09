@@ -73,7 +73,7 @@ function inkOfPng(buf){
 function cockpitWire(){
   const st={sockets:0,channels:new Map(),events:[]};
   const now=()=>performance.now();
-  const chan=id=>{let c=st.channels.get(id);if(!c){c={id,pty:false,openAt:null,readyAt:null,closeAt:null,firstDataAt:null,firstOutAt:null,inFrames:0,inBytes:0,outBytes:0,outFrames:0,outSizes:[],sizes:[]};st.channels.set(id,c);}return c;};
+  const chan=id=>{let c=st.channels.get(id);if(!c){c={id,pty:false,openAt:null,readyAt:null,closeAt:null,firstDataAt:null,firstOutAt:null,inFrames:0,inBytes:0,outBytes:0,outFrames:0,outCtrlFrames:0,outCtrlBytes:0,outInputFrames:0,outInputBytes:0,outSizes:[],sizes:[]};st.channels.set(id,c);}return c;};
   function frame(dir,payload){
     const text=typeof payload==='string'?payload:Buffer.from(payload).toString('latin1');
     const nl=text.indexOf('\n');if(nl<0)return;
@@ -91,13 +91,19 @@ function cockpitWire(){
     const c=st.channels.get(id);if(!c||!c.pty)return;
     const n=typeof payload==='string'?Buffer.byteLength(body):Buffer.from(payload).length-nl-1;
     if(dir==='in'){c.inBytes+=n;c.inFrames++;c.firstDataAt=c.firstDataAt??now();}
-    else {c.outBytes+=n;c.outFrames++;c.firstOutAt=c.firstOutAt??now();if(c.outSizes.length<200)c.outSizes.push(n);}
+    else {
+      c.outBytes+=n;c.outFrames++;c.firstOutAt=c.firstOutAt??now();if(c.outSizes.length<200)c.outSizes.push(n);
+      // Only the first byte is looked at: ESC starts an answer of the terminal (device attributes,
+      // colour reports, focus events); anything else is typed input. The bytes are not kept.
+      const first=typeof payload==='string'?body.charCodeAt(0):Buffer.from(payload)[nl+1];
+      if(first===27){c.outCtrlFrames++;c.outCtrlBytes+=n;}else{c.outInputFrames++;c.outInputBytes+=n;}
+    }
   }
   return {st,attach(ws){st.sockets++;ws.on('framesent',e=>frame('out',e.payload));ws.on('framereceived',e=>frame('in',e.payload));}};
 }
 
 // Runs inside the terminal frame: identity token, xterm buffer line count, canvas pixels, focus. Counts only.
-function frameProbe(){
+function frameProbe(marker){
           window.__nxqa ||= crypto.randomUUID();
           // xterm instance of Cockpit's Terminal component (React state node), only for counting lines.
           let term=null;
@@ -114,8 +120,24 @@ function frameProbe(){
             const g=cv.width&&cv.height?cv.getContext('2d',{willReadFrequently:true}):null;if(!g)continue;
             const d=g.getImageData(0,0,cv.width,cv.height).data;for(let i=3;i<d.length;i+=4)if(d[i])painted++;
           }
+          // Flags of the cursor line only: is it on screen, does it end with a shell prompt, does the
+          // marker follow that prompt. The text itself never leaves the frame.
+          let cursor=null;
+          if(term){
+            const b=term.buffer.active,line=b.getLine(b.baseY+b.cursorY),left=line?line.translateToString(true,0,b.cursorX):'';
+            const screen=document.querySelector('#the-terminal .xterm-screen')?.getBoundingClientRect();
+            const promptEnd=/[$#%>]\s*$/;
+            cursor={on_screen:b.cursorY>=0&&b.cursorY<term.rows,nonempty:left.trim().length>0,prompt:promptEnd.test(left),
+              marker:Boolean(marker)&&left.endsWith(marker),
+              marker_after_prompt:Boolean(marker)&&left.endsWith(marker)&&promptEnd.test(left.slice(0,left.length-marker.length))};
+            if(screen&&term.rows>0){
+              const h=screen.height/term.rows,y=screen.top+b.cursorY*h;
+              cursor.row={x:Math.round(screen.left),y:Math.round(y),w:Math.round(screen.width),h:Math.max(1,Math.round(h))};
+              cursor.row_in_view=y>=0&&y+h<=innerHeight+1&&screen.left>=0&&screen.right<=innerWidth+1;
+            }
+          }
           const a=document.activeElement;
-          return {frame_token:window.__nxqa,xterm:!!document.querySelector('#the-terminal .xterm'),xterm_instance:!!term,
+          return {frame_token:window.__nxqa,cursor,xterm:!!document.querySelector('#the-terminal .xterm'),xterm_instance:!!term,
             nonempty_lines:lines,canvases,painted_px:painted,
             frame_focus:a?(a.classList.contains('xterm-helper-textarea')?'xterm':a.tagName.toLowerCase()):null,
             visibility:document.visibilityState};
@@ -183,18 +205,20 @@ async function main(){
       return fr?{el:fr,frame:await fr.contentFrame()}:null;
     }
     const ptyChannels=()=>[...wire.st.channels.values()].filter(c=>c.pty);
-    const snap=c=>c?{in_frames:c.inFrames,in_bytes:c.inBytes,out_frames:c.outFrames,out_bytes:c.outBytes}:null;
+    const snap=c=>c?{in_frames:c.inFrames,in_bytes:c.inBytes,out_frames:c.outFrames,out_bytes:c.outBytes,answer_frames:c.outCtrlFrames,answer_bytes:c.outCtrlBytes,input_frames:c.outInputFrames,input_bytes:c.outInputBytes}:null;
     async function probe(tabId){
       const at=await frameOfTab(tabId);const s={frame:!!at};
       if(!at||!at.frame)return s;
       try{
-        Object.assign(s,await at.frame.evaluate(frameProbe));
+        Object.assign(s,await at.frame.evaluate(frameProbe,o.marker));
       }catch(e){s.frame_error=String(e.message).slice(0,80);}
       const box=await at.el.boundingBox();
       s.box=box?{w:Math.round(box.width),h:Math.round(box.height)}:null;
       const vp=page.viewportSize()||await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
       if(box&&box.width>4&&box.height>4&&box.x>=0&&box.x+box.width<=vp.width+1){
-        try{const shot=inkOfPng(await page.screenshot({clip:box,type:'png',animations:'disabled'}));s.screen_ink_px=shot.ink;s.screen_px=shot.width*shot.height;}
+        try{const shot=inkOfPng(await page.screenshot({clip:box,type:'png',animations:'disabled'}));s.screen_ink_px=shot.ink;s.screen_px=shot.width*shot.height;
+          const r=s.cursor?.row;
+          if(r&&s.cursor.row_in_view){const row=inkOfPng(await page.screenshot({clip:{x:box.x+r.x,y:box.y+r.y,width:r.w,height:r.h},type:'png',animations:'disabled'}));s.row_ink_px=row.ink;}}
         catch(e){s.screen_error=String(e.message).slice(0,80);}
       } else s.screen_offscreen=true;
       s.page_focus=await page.evaluate(()=>{const a=document.activeElement;return a?(a.tagName==='IFRAME'?(a.closest('.nx-terminal-view:not([data-closed])')?'terminal_frame':'other_frame'):a.tagName.toLowerCase()):null;});
@@ -202,7 +226,7 @@ async function main(){
     }
     // One step: action, then observe up to --settle; optionally type the marker (immediately when the
     // terminal exists, or after the observation) and measure it from the current channel offset.
-    async function step(name,action,{expectNew,marker,immediate,bindNewTab}){
+    async function step(name,action,{expectNew,marker,immediate,bindNewTab,same}){
       const before=new Set(ptyChannels().map(c=>c.id)),priorTab=await selectedTabId();
       const prior=priorTab?await probe(priorTab):{};
       const rec={name,timeline:{}};
@@ -238,18 +262,22 @@ async function main(){
       const ch=channelOf();
       rec.settled=last;rec.new_pty_channels=ptyChannels().filter(c=>!before.has(c.id)).length;
       rec.same_frame=prior.frame_token!==undefined&&last?.frame_token===prior.frame_token;
-      rec.channel=snap(ch);
+      rec.channel=snap(ch);rec.channel_id=ch?.id??null;rec.frame_token=last?.frame_token??null;
       // Frames the page sent on the PTY channel before any typing are the terminal's own answers
       // (device attributes, colour reports, focus): counts and sizes only.
-      rec.answers_before_typing={frames:ch?ch.outFrames:0,sizes:ch?ch.outSizes.slice(0,20):[]};
+      rec.answers_before_typing={frames:ch?ch.outCtrlFrames:0,bytes:ch?ch.outCtrlBytes:0,input_frames:ch?ch.outInputFrames:0,sizes:ch?ch.outSizes.slice(0,20):[]};
       rec.sizes=(ch?.sizes||[]).map(z=>({rows:z.rows,cols:z.cols}));
       if(marker){
-        const off=snap(ch),ink0=last?.screen_ink_px??0,paint0=last?.painted_px??0,lines0=last?.nonempty_lines??null;
+        const off=snap(ch),row0=last?.row_ink_px??0,ink0=last?.screen_ink_px??0,paint0=last?.painted_px??0,lines0=last?.nonempty_lines??null;
         const tm=performance.now();
         await page.keyboard.type(o.marker,{delay:40});
         await page.waitForTimeout(2000);
         const after=await probe(tabId),now=snap(ch);
-        rec.marker={typed_at_ms:Math.round(tm-t),
+        rec.after=after;
+        rec.marker={typed_at_ms:Math.round(tm-t),focus_before:{page:last?.page_focus??null,frame:last?.frame_focus??null},
+          input_bytes:(now?.input_bytes??0)-(off?.input_bytes??0),answer_frames_while_typing:(now?.answer_frames??0)-(off?.answer_frames??0),
+          in_prompt_line:Boolean(after.cursor?.marker_after_prompt),row_visible:Boolean(after.cursor?.row_in_view),
+          row_ink_before:row0,row_ink_after:after.row_ink_px??null,
           sent_frames:(now?.out_frames??0)-(off?.out_frames??0),sent_bytes:(now?.out_bytes??0)-(off?.out_bytes??0),
           received_frames:(now?.in_frames??0)-(off?.in_frames??0),received_bytes:(now?.in_bytes??0)-(off?.in_bytes??0),
           nonempty_lines_after:after.nonempty_lines,nonempty_lines_delta:(after.nonempty_lines!=null&&lines0!=null)?after.nonempty_lines-lines0:null,
@@ -258,23 +286,32 @@ async function main(){
         if(rec.marker.sent_bytes>0)for(let i=0;i<o.marker.length;i++)await page.keyboard.press('Backspace');
         await page.waitForTimeout(300);
       }
-      rec.class=classify(rec,expectNew);
+      rec.class=classify(rec,expectNew,same);
       return rec;
     }
-    function classify(r,expectNew){
-      const s=r.settled||{};
+    // ok needs all of: the bound tab and frame, terminal focus (page and xterm), the same frame and
+    // PTY channel as the first display for the reopen, a visible cursor row that ends with a prompt,
+    // and for a marker step exactly the marker as typed input, shown after the prompt in that row.
+    function classify(r,expectNew,same){
+      // A marker step is judged on the state after typing (the new window types as soon as xterm exists).
+      const s=(r.marker?r.after:r.settled)||{},c=s.cursor||{};
       if(!r.tab_bound)return 'tab_not_bound';
       if(!s.frame)return 'no_frame';
       if(r.name==='C_fold')return 'folded';
       if(expectNew&&!r.new_pty_channels)return 'no_pty_channel';
+      if(same&&(r.new_pty_channels||r.frame_token!==same.frame_token||r.channel_id!==same.channel_id))return 'identity_changed';
       const inb=r.channel?.in_bytes??0;
       if(expectNew&&inb===0)return 'no_pty_data';
-      if(s.nonempty_lines===0&&!r.marker)return 'data_without_screen_lines';
+      if(s.nonempty_lines===0)return 'data_without_screen_lines';
       if(!(s.painted_px>0))return 'data_not_painted';
-      if(!r.marker&&!(s.screen_ink_px>200))return 'painted_not_visible';
+      if(!(s.screen_ink_px>200))return 'painted_not_visible';
+      if(!c.on_screen||!c.row_in_view||!c.prompt||!(s.row_ink_px>0))return 'prompt_not_visible';
+      if(s.page_focus!=='terminal_frame'||s.frame_focus!=='xterm')return 'focus_missing';
       if(r.marker){
-        if(r.marker.sent_bytes===0)return 'input_not_received';
-        if(!(r.marker.screen_ink_after>200)||!(r.marker.screen_ink_delta>0))return 'input_not_visible';
+        if(r.marker.input_bytes===0)return 'input_not_received';
+        if(r.marker.input_bytes!==o.marker.length)return 'input_not_exact';
+        if(!r.marker.in_prompt_line)return 'marker_not_in_prompt_line';
+        if(!r.marker.row_visible||!(r.marker.row_ink_after>r.marker.row_ink_before))return 'input_not_visible';
       }
       return 'ok';
     }
@@ -282,9 +319,10 @@ async function main(){
     // Same QA window before and after folding, then separately a new window with an immediate marker.
     result.steps.A_first=await step('A_first',trig,{expectNew:true,marker:false,bindNewTab:true});
     result.steps.C_fold=await step('C_fold',trig,{expectNew:false,marker:false});
-    result.steps.D_reopen=await step('D_reopen',trig,{expectNew:false,marker:true});
+    result.steps.D_reopen=await step('D_reopen',trig,{expectNew:false,marker:true,same:result.steps.A_first});
     const plus=page.getByRole('button',{name:'Nové okno terminálu'});
     result.steps.B_new_window=await step('B_new_window',()=>plus.click(),{expectNew:true,marker:true,immediate:true,bindNewTab:true});
+    for(const k of Object.keys(result.steps)){const r=result.steps[k];r.same_as_first=k==='D_reopen'?{frame:r.frame_token===result.steps.A_first.frame_token,channel:r.channel_id===result.steps.A_first.channel_id}:undefined;delete r.frame_token;delete r.channel_id;if(r.settled){delete r.settled.frame_token;}if(r.after){delete r.after.frame_token;}}
     const keys=['A_first','D_reopen','B_new_window'];
     const ok=keys.every(k=>result.steps[k].class==='ok');
     result.verdict=ok?'pass':'fail:'+keys.map(k=>k+'='+result.steps[k].class).join(',');

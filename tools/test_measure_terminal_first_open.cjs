@@ -53,9 +53,19 @@ async function cockpitProbe(b){
   await f.evaluate(([cr,lf])=>{for(let i=0;i<3;i++)window.printTest('line '+i+cr+lf);},[CR,LF]);
   await p.waitForTimeout(600);
   const full=await f.evaluate(frameProbe);
+  // Cursor line flags: a prompt, then the marker typed after it.
+  await f.evaluate(s=>window.printTest(s),'owner@nexus:~$ ');
+  await p.waitForTimeout(300);
+  const prompt=await f.evaluate(frameProbe,'nxqa');
+  await f.evaluate(s=>window.printTest(s),'nxqa');
+  await p.waitForTimeout(300);
+  const typed=await f.evaluate(frameProbe,'nxqa');
+  assert.deepEqual([prompt.cursor.on_screen,prompt.cursor.prompt,prompt.cursor.marker,prompt.cursor.row_in_view],[true,true,false,true],JSON.stringify(prompt.cursor));
+  assert.deepEqual([typed.cursor.marker,typed.cursor.marker_after_prompt],[true,true],JSON.stringify(typed.cursor));
+  assert.ok(typed.cursor.row.h>0&&typed.cursor.row.y>=0);
   await c.close();
   assert.equal(empty.xterm_instance,true,'xterm instance found');assert.equal(empty.nonempty_lines,0);
-  assert.equal(full.nonempty_lines,3);assert.ok(full.painted_px>0,'painted');assert.equal(full.frame_token,empty.frame_token);
+  assert.equal(full.nonempty_lines,3);assert.equal(full.cursor.prompt,false);assert.ok(full.painted_px>0,'painted');assert.equal(full.frame_token,empty.frame_token);
   return 'xterm instance found, 0 then 3 non-empty lines, painted '+(full.painted_px>0);
 }
 async function main(){
@@ -65,11 +75,12 @@ async function main(){
   fake.handlers.framereceived({payload:'\n'+JSON.stringify({command:'ready',channel:'4'})});
   fake.handlers.framereceived({payload:'4\nsecret-looking-output'});
   fake.handlers.framesent({payload:'4\nab'});
+  fake.handlers.framesent({payload:'4\n'+String.fromCharCode(27)+'[?1;2c'});
   fake.handlers.framesent({payload:'\n'+JSON.stringify({command:'options',channel:'4',window:{rows:29,cols:97}})});
   fake.handlers.framereceived({payload:'9\nnot a pty channel'});
   const c=w.st.channels.get('4');
   assert.equal(c.pty,true);assert.ok(c.openAt&&c.readyAt&&c.firstDataAt);
-  assert.equal(c.inBytes,21);assert.equal(c.outBytes,2);assert.equal(c.inFrames,1);assert.equal(c.outFrames,1);assert.deepEqual(c.outSizes,[2]);assert.ok(c.firstOutAt);assert.deepEqual(c.sizes.map(z=>[z.rows,z.cols]),[[29,97]]);
+  assert.equal(c.inBytes,21);assert.equal(c.outBytes,9);assert.equal(c.inFrames,1);assert.equal(c.outFrames,2);assert.deepEqual(c.outSizes,[2,7]);assert.equal(c.outInputBytes,2);assert.equal(c.outInputFrames,1);assert.equal(c.outCtrlFrames,1);assert.equal(c.outCtrlBytes,7);assert.ok(c.firstOutAt);assert.deepEqual(c.sizes.map(z=>[z.rows,z.cols]),[[29,97]]);
   assert.ok(!JSON.stringify([...w.st.channels.values()]).includes('secret'),'no content kept');
 
   // servers: owner on localhost, terminal on 127.0.0.1 (different site -> out-of-process frame)
