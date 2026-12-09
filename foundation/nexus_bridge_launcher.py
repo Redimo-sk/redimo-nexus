@@ -68,6 +68,7 @@ START_CODES = {
     b'provider_start_not_attached\n': 'not_attached',
 }
 AUTH_BLOCKED = ('signed_out', 'no_scope')
+AUTH_WAIT = 20
 
 
 class ProviderStartError(Exception):
@@ -436,7 +437,9 @@ def listener(cfg, wake, path=None):
 def wait_cycle(outcome, delay, wake):
     if outcome in AUTH_BLOCKED:
         # Each holder has its own loop. Repeated wake notifications are coalesced during this pause.
-        delay = min(max(60, delay * 2), 120)
+        # A fixed short pause lets the manager start within about 25 s after the owner signs in on
+        # the card; wakes still cannot shorten it (contract 1.1, 9. 12. 2026).
+        delay = AUTH_WAIT
         time.sleep(delay)
     else:
         delay = 1 if outcome == 'ok' else min(delay * 2, 120)
