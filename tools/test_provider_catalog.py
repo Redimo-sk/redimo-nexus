@@ -142,10 +142,15 @@ def main():
     vault = {slot["provider_key"]: [m for m in slot["access"]["methods"] if m["flow"] == "vault_worker_api"]
              for slot in slots}
     assert {key for key, found in vault.items() if found} == {
-        "kimi", "qwen", "grok", "meta", "mistral", "deepseek", "groq", "cerebras", "gemini"}, vault
+        "kimi", "qwen", "grok", "meta", "mistral", "deepseek", "groq", "cerebras", "gemini", "codex", "claude"}, vault
     for key, found in vault.items():
         for method in found:
-            assert method["id"].endswith("_vault_api") and method["nexus_mode"] == "api" and method["billing"] == "api"
+            if method["id"] in ("openai_vault_api", "anthropic_vault_api"):
+                # ec750f0: the explicit vault API choices of Codex and Claude have no vault worker yet
+                assert key in ("codex", "claude") and method["nexus_mode"] is None and method["billing"] == "api"
+                assert method["prepare_state"] == "vault_worker_unavailable"
+            else:
+                assert method["id"].endswith("_vault_api") and method["nexus_mode"] == "api" and method["billing"] == "api"
             try:
                 service.invoke(dict(provider=key, action="connect", mode="api", access_method=method["id"],
                                     credential="fixture-never-used", model="fixture", api_consent=True))
