@@ -18,4 +18,8 @@ Po podporovanom prepnutí na nové vydanie sa použije rovnaký príkaz príprav
 
 Brána nainštalovaná pred týmto vydaním (napríklad ručne do `/opt/redimo-nexus-brana-boti`) beží ďalej bez zmeny a príprava skončí stavom `manual_gateway_kept`. Prevod na bránu vydania je samostatný krok správcu: po kontrole vytvorí súbor `/etc/redimo-nexus-brana-boti/grokbot-prevod-povoleny` a zopakuje prípravu. Pôvodný adresár a údaje ostávajú na mieste.
 
+## Návrat na predchádzajúcu verziu
+
+Každá verzia brány má vlastný adresár `/opt/nexus-grokbot/<verzia>` vlastnený rootom. Príprava nový adresár len pridá a starší nemaže. Konfigurácia `/etc/redimo-nexus-brana-boti/brana.env` a údaje vo `/var/lib/redimo-nexus-brana-boti` a `/var/lib/redimo-nexus-most` sú spoločné pre všetky verzie a návrat ich nemení. Pri podporovanom návrate Nexusu na predchádzajúce vydanie bežia služby ďalej z adresára, na ktorý ukazujú ich jednotky. Ak treba bránu vrátiť na staršiu verziu, správca v schválenom okne obnoví jednotky `redimo-nexus-most.service` a `redimo-nexus-brana-boti.service` zo súborov `grokbot-most.unit` a `grokbot-gateway.unit` toho vydania. Tie ukazujú na jeho adresár. Potom spustí `systemctl daemon-reload` a reštartuje obe služby. Sonda hlási stav overený len vtedy, keď jednotky aj súbory zodpovedajú odtlačkom aktívneho vydania a procesy štartovali až po ich zápise.
+
 Python knižnice sú dodané v pripnutom balíku s odtlačkami. Príprava neinštaluje balíky do systémového Pythonu. Adresáre údajov sú `/var/lib/redimo-nexus-brana-boti` a `/var/lib/redimo-nexus-most`. Služby používajú miestny účet s unixovou autentifikáciou. Konzola získava prístup len k riadiacemu socketu. Správca nepotrebuje preberať cudziu databázu, trezor, účet, tunel ani identitu.

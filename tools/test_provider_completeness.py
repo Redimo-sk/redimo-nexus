@@ -71,12 +71,13 @@ class Coverage(unittest.TestCase):
                 info={"LoadState":"loaded","ActiveState":"active","SubState":"running","User":"redimo-nexus-brana",
                       "FragmentPath":str(unit),"NeedDaemonReload":"no","DropInPaths":"","MainPID":str(process.pid)}
                 expected=d/"expected";expected.write_bytes(src.read_bytes())
+                template=d/"bridge.unit";template.write_bytes(unit.read_bytes())
                 rel=d/"release";rel.mkdir(mode=0o755);sums=rel/"SHA256SUMS"
                 def pin():
-                    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (unit,expected)))
+                    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (template,expected)))
                     os.chmod(sums,0o644)
                 pin()
-                with patch.object(bridge,"pairs",return_value=[(unit,unit),(src,expected)]), patch.object(bridge,"procs",return_value=procs), patch.object(bridge,"service_state",return_value=info), patch.object(bridge,"SOURCE",rel):
+                with patch.object(bridge,"pairs",return_value=[(unit,template),(src,expected)]), patch.object(bridge,"procs",return_value=procs), patch.object(bridge,"service_state",return_value=info), patch.object(bridge,"SOURCE",rel):
                     self.assertTrue(bridge.verified())
                     info["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
                     info["ActiveState"]="active"; info["MainPID"]="2"; self.assertFalse(bridge.verified())
@@ -84,27 +85,36 @@ class Coverage(unittest.TestCase):
                     # Each refusal below is isolated from the effective-version check; a positive control follows each.
                     with patch.object(bridge,"current",return_value=True):
                         # Pins come from the release SHA256SUMS, not only from the template next to it.
-                        sums.write_text(f"{'0'*64}  expected\n{hashlib.sha256(unit.read_bytes()).hexdigest()}  bridge.service\n")
+                        sums.write_text(f"{'0'*64}  expected\n{hashlib.sha256(template.read_bytes()).hexdigest()}  bridge.unit\n")
                         self.assertFalse(bridge.verified()); pin(); self.assertTrue(bridge.verified())
                         os.chmod(sums,0o666); self.assertFalse(bridge.verified()); os.chmod(sums,0o644); self.assertTrue(bridge.verified())
                         # A link on the path that leads out of the sealed root-owned tree, here into a directory any user can write.
                         open_dir=d/"open";open_dir.mkdir();os.chmod(open_dir,0o777)
                         (open_dir/"bridge.py").write_bytes(src.read_bytes())
                         link=d/"aktivna";link.symlink_to(open_dir)
-                        with patch.object(bridge,"pairs",return_value=[(unit,unit),(link/"bridge.py",expected)]):
+                        with patch.object(bridge,"pairs",return_value=[(unit,template),(link/"bridge.py",expected)]):
                             self.assertFalse(bridge.verified())
                             self.assertIsNone(bridge.generation())
                         # The same when the link points to a root-owned directory: no link is accepted on the path.
                         sealed=d/"r-0123456789ab";sealed.mkdir(mode=0o755);(sealed/"bridge.py").write_bytes(src.read_bytes())
                         link.unlink();link.symlink_to(sealed)
-                        with patch.object(bridge,"pairs",return_value=[(unit,unit),(link/"bridge.py",expected)]):
+                        with patch.object(bridge,"pairs",return_value=[(unit,template),(link/"bridge.py",expected)]):
                             self.assertFalse(bridge.verified())
-                        with patch.object(bridge,"pairs",return_value=[(unit,unit),(sealed/"bridge.py",expected)]):
+                        with patch.object(bridge,"pairs",return_value=[(unit,template),(sealed/"bridge.py",expected)]):
                             self.assertTrue(bridge.verified())
                         # The file itself replaced by a link to a user-writable copy.
                         saved=src.read_bytes();src.unlink();src.symlink_to(open_dir/"bridge.py")
                         self.assertFalse(bridge.verified())
                         src.unlink();src.write_bytes(saved);self.assertTrue(bridge.verified())
+                        # A unit whose ExecStart leads outside the root-owned release directory: it differs from the
+                        # release template and its pin, also after the release pins are rewritten.
+                        good=unit.read_bytes()
+                        unit.write_bytes(b"[Service]\nExecStart=/home/user/venv/bin/python /home/user/most.py\n")
+                        self.assertFalse(bridge.verified()); pin(); self.assertFalse(bridge.verified())
+                        unit.write_bytes(good); pin(); self.assertTrue(bridge.verified())
+                        # An installed file that any user may rewrite.
+                        os.chmod(src,0o666); self.assertFalse(bridge.verified()); os.chmod(src,0o644); self.assertTrue(bridge.verified())
+                        os.chown(src,65534,65534); self.assertFalse(bridge.verified()); os.chown(src,0,0); self.assertTrue(bridge.verified())
                         # A parent directory writable by others.
                         mode=d.stat().st_mode & 0o777;os.chmod(d,0o777);self.assertFalse(bridge.verified())
                         os.chmod(d,mode);self.assertTrue(bridge.verified())

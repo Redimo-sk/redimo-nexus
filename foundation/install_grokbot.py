@@ -28,6 +28,7 @@ FILES = {n: "grokbot-k7-"+n for n in ("brana_boti.py","most.py","texty.py","uloz
 FILES["console-socket.py"] = "grokbot-console-socket.py"
 CONFIG = b"# Instance-owned. Set the public HTTPS origin of this installation after configuring its reverse proxy.\nNEXUS_BRANA_URL=\nNEXUS_MOST_ULOZISKO=nexus\nNEXUS_BRANA_RESOURCE_POVINNY=1\n"
 CONVERT = "grokbot-prevod-povoleny"
+MANUAL = "/opt/redimo-nexus-brana-boti"
 STEP_KEPT = ("Brána botov nainštalovaná pred týmto vydaním beží ďalej bez zmeny. Prevod na bránu vydania je samostatný "
              "krok správcu: po kontrole vytvorí /etc/redimo-nexus-brana-boti/"+CONVERT+" a zopakuje prípravu poskytovateľov.")
 STEP = "Správca nastaví vlastný HTTPS vstup na miestnu bránu 127.0.0.1:8766, doplní NEXUS_BRANA_URL do /etc/redimo-nexus-brana-boti/brana.env a zopakuje prípravu poskytovateľov."
@@ -194,7 +195,8 @@ def install(root,source,ops,validate=checked):
     if present(app.parent): validate(app.parent,True)
     # A gateway installed before this release (for example by hand) keeps running untouched. Taking it over is a
     # separate owner step: the owner creates CONVERT after reviewing it, then repeats the preparation.
-    predecessor=False
+    # The hand-installed gateway (VM 119) lives in MANUAL; its presence alone keeps preparation off it.
+    predecessor=present(p(MANUAL))
     for key,name,_ in UNITS:
         path=sysd/name
         if present(path):

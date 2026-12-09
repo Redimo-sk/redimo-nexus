@@ -94,6 +94,15 @@ class Install(unittest.TestCase):
         unit=self.root/"etc/systemd/system"/g.UNITS[0][1];unit.write_bytes(b"# owned by someone else\n")
         with self.assertRaises(g.InstallError): self.install()
         self.assertEqual(unit.read_bytes(),b"# owned by someone else\n")
+    def test_manual_directory_without_units(self):
+        # The hand-installed code directory alone (units removed or renamed) keeps preparation off it as well.
+        manual=self.root/g.MANUAL.lstrip("/");manual.mkdir(parents=True)
+        (manual/"brana_boti.py").write_bytes(b"# hand-installed fixture\n")
+        self.assertEqual(self.install(),"manual_gateway_kept")
+        self.assertEqual((self.ops.changes,self.ops.dependencies_count),([],0))
+        self.assertFalse(self.conf.exists())
+        self.assertEqual(sorted(p.name for p in (self.root/"etc/systemd/system").iterdir()),[])
+        self.assertEqual((manual/"brana_boti.py").read_bytes(),b"# hand-installed fixture\n")
     def test_occupied_port_and_other_storage(self):
         self.ops.block_port=True
         with self.assertRaises(g.InstallError): self.install()
