@@ -22,12 +22,13 @@ DEVICE=BINARY.parent/'device_id'
 DIGEST='88a9a7788fa4a6d6959b253de118446ec55ce9f106093a318a61bd369d242ad4'
 SIZE=194186432
 API='https://api.moonshot.ai/v1'
-MEMBERSHIP='https://api.kimi.ai/coding/v1'
+DEVICE_ENDPOINT='https://api.kimi.ai/coding/v1'
+MEMBERSHIP_KEY_ERROR='kimi_membership_endpoint_unverified'
 RUNTIME=Path('/run/redimo-nexus')
 PROFILE='---\nname: nexus\ndescription: Text-only planning\ntools: []\nsubagents: []\n---\nAnswer with text only.\n'
 BASE_CONFIG='telemetry = false\nmerge_all_available_skills = false\n[loop_control]\nmax_steps_per_turn = 1\nmax_attempts_per_step = 1\n'
 _lock=threading.RLock()
-_accounts=dict.fromkeys(('kimi_device','kimi_membership_key','moonshot_api'))
+_accounts=dict.fromkeys(('kimi_device','moonshot_api'))
 _state=dict.fromkeys(_accounts,'idle')
 
 
@@ -118,7 +119,7 @@ class Account:
             oauth=provider['oauth']
             name=oauth['key']
             if (selected['provider']!='managed:kimi-code' or provider['type']!='kimi' or
-                provider['base_url']!=MEMBERSHIP or selected.get('base_url',MEMBERSHIP)!=MEMBERSHIP or
+                provider['base_url']!=DEVICE_ENDPOINT or selected.get('base_url',DEVICE_ENDPOINT)!=DEVICE_ENDPOINT or
                 oauth['oauth_host']!='https://auth.kimi.ai' or oauth['storage']!='file' or
                 not re.fullmatch(r'oauth/kimi-code-env-[a-f0-9]+',name)):
                 return False
@@ -186,6 +187,8 @@ def begin():
 
 
 def status(mode):
+    if mode=='kimi_membership_key':
+        return {'ready':False,'login_state':'unavailable','error':MEMBERSHIP_KEY_ERROR}
     if mode not in _accounts:raise ProviderError('Neplatný spôsob pripojenia Kimi.')
     with _lock:
         account=_accounts[mode]
@@ -216,7 +219,7 @@ def _turn(mode,account,prompt):
         if _accounts[mode] is not account or account.process is not None or not available():
             raise ProviderError('Kimi Code pracuje alebo bola relácia ukončená.')
         env=_environment(account.home)
-        if mode in ('moonshot_api','kimi_membership_key'):env['NEXUS_KIMI_KEY']=account.key
+        if mode=='moonshot_api':env['NEXUS_KIMI_KEY']=account.key
         process=subprocess.Popen([str(BINARY),'--agent-file',str(account.profile),'--output-format','stream-json','-p',prompt],
             env=env,cwd=account.work,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             start_new_session=True,umask=0o077)
@@ -249,9 +252,10 @@ def _turn(mode,account,prompt):
 
 
 def connect(key,model,method):
-    if method not in ('kimi_membership_key','moonshot_api'):
+    if method=='kimi_membership_key':
+        raise ProviderError(MEMBERSHIP_KEY_ERROR)
+    if method!='moonshot_api':
         raise ProviderError('Neplatný spôsob pripojenia Kimi.')
-    endpoint=MEMBERSHIP if method=='kimi_membership_key' else API
     if not isinstance(key,str) or not re.fullmatch(r'sk-[a-zA-Z0-9_-]{12,500}',key):
         raise ProviderError('Zadaj platný kľúč pre zvolený účet Kimi.')
     if not isinstance(model,str) or not re.fullmatch(r'(?:kimi-|moonshot-|k[23])[a-zA-Z0-9._-]{0,90}',model):
@@ -261,7 +265,7 @@ def connect(key,model,method):
         account=Account();_accounts[method]=account
         account.key=key
         (account.home/'config.toml').write_text('default_model="nexus"\n'+BASE_CONFIG+
-            '\n[providers.nexus]\ntype="kimi"\nbase_url="'+endpoint+'"\napi_key_env="NEXUS_KIMI_KEY"\n'+
+            '\n[providers.nexus]\ntype="kimi"\nbase_url="'+API+'"\napi_key_env="NEXUS_KIMI_KEY"\n'+
             '[models.nexus]\nprovider="nexus"\nmodel="'+model+'"\nmax_context_size=32768\n')
     try:
         if _turn(method,account,'Reply only with the word OK.').upper().strip(' .')!='OK':

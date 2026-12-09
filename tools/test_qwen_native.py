@@ -9,6 +9,8 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from unittest import TestCase
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'foundation'))
 import qwen_native as app
@@ -52,21 +54,51 @@ def must_fail(fn,*args):
     raise AssertionError('Expected request rejection')
 
 
+def check_regional_endpoints():
+    endpoints = {
+        'qwen_cloud_intl_standard': 'https://maas.qwencloudapi.com/compatible-mode/v1',
+        'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
+        'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+    }
+    assert app.CLOUD_ENDPOINTS == endpoints
+    for method, endpoint in endpoints.items():
+        command = app._command('qwen4-max', method=method)
+        assert command[command.index('--openai-base-url') + 1] == endpoint
+
+
+def check_beijing_token_unavailable():
+    method = 'qwen_cloud_cn_token'
+    key, model = 'sk-sp-syntheticfixture', 'qwen4-max'
+    assert app.cloud_mode(method) is None
+    with patch.object(app, '_session', (key, model, method)), \
+            patch.object(app, 'available', return_value=True), \
+            patch.object(app, '_run', side_effect=AssertionError('Disabled method started Qwen Code')) as run:
+        assert not app.ready(method) and not app.ready()
+        assert not Onboarding.ready('qwen', 'subscription', method)
+        with TestCase().assertRaisesRegex(app.ProviderError, '^qwen_cn_token_unavailable$'):
+            app.connect(key, model, method)
+        with TestCase().assertRaisesRegex(app.ProviderError, '^qwen_cn_token_unavailable$'):
+            app.plan(BRIEF, method)
+        run.assert_not_called()
+
+
 def main():
+    check_regional_endpoints()
+    check_beijing_token_unavailable()
     assert os.geteuid()!=0 and not os.getenv('QWEN_CODE_TEST_ENDPOINT')
     assert app.available() and not app.ready()
     assert app.begin()['url'].startswith('https://docs.qwencloud.com/')
     domains = {
         'qwen_cloud_intl_standard': 'maas.qwencloudapi.com',
-        'qwen_cloud_cn_standard': 'maas.qianwenaiapi.com',
+        'qwen_cloud_cn_standard': 'cn-beijing.maas.qwencloudapi.com',
         'qwen_cloud_intl_token': 'token-plan.maas.qwencloudapi.com',
-        'qwen_cloud_cn_token': 'token-plan.maas.qianwenaiapi.com',
     }
     assert app.CLOUD_ENDPOINTS == {m: f'https://{host}/compatible-mode/v1' for m,host in domains.items()}
+    methods = tuple(app.CLOUD_ENDPOINTS)
     key, model = 'sk-'+secrets.token_urlsafe(24), 'qwen-test'
     with tempfile.TemporaryDirectory(dir='/dev/shm') as tmp, ThreadingHTTPServer(('127.0.0.1',0),LocalModel) as server:
         app.RUNTIME=Path(tmp)
-        for method in domains:
+        for method in methods:
             app.CLOUD_ENDPOINTS[method] = f'http://127.0.0.1:{server.server_port}/{method}/v1'
         server.requests=[];server.mode='ok';server.answer='OK'
         threading.Thread(target=server.serve_forever,daemon=True).start()
@@ -92,7 +124,7 @@ def main():
             server.mode='ok';server.answer='wrong'
             must_fail(app.connect,key,model)
             assert not app.ready()
-            for method in domains:
+            for method in methods:
                 token_key = 'sk-sp-' + secrets.token_urlsafe(24)
                 candidate = token_key if method.endswith('_token') else key
                 wrong = key if method.endswith('_token') else token_key
@@ -101,7 +133,7 @@ def main():
                 assert len(server.requests) == before
                 server.answer = 'OK'
                 app.connect(candidate, model, method)
-                for other in domains:
+                for other in methods:
                     assert app.ready(other) == (method == other)
                     assert Onboarding.ready('qwen', app.cloud_mode(other), other) == (method == other)
                     wrong_mode = 'api' if app.cloud_mode(other) == 'subscription' else 'subscription'
@@ -120,8 +152,8 @@ def main():
             app.disconnect();must_fail(app.plan,BRIEF)
         finally:
             server.shutdown()
-    print('PASS Qwen 0.29.2: 4 regional billing routes, 4 probes + 4 public plans, no cross-route dispatch, '
-          '4 denials without fallback; empty tools, bad probe, disconnect.')
+    print('PASS Qwen 0.29.2: 3 regional billing routes, 3 probes + 3 public plans, no cross-route dispatch, '
+          '3 denials without fallback, empty tools, bad probe, disconnect, Beijing Token Plan unavailable.')
 
 
 if __name__=='__main__':
