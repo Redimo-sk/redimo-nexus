@@ -21,6 +21,7 @@ import re
 import argparse
 from distribution_archive import installed_distribution
 import datetime
+import hashlib
 import json
 import os
 import secrets
@@ -47,6 +48,39 @@ def console_csp(terminal_origin=None):
     framing=f"frame-src {terminal_origin}; form-action {terminal_origin}" if terminal_origin else "form-action 'none'"
     return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
             "media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "+framing)
+
+# Versioned public assets. The version of a shipped asset is the first 12 hex digits of its SHA256SUMS
+# digest. Console HTML links an asset as name?v=<version>; that exact URL never changes its content and is
+# cached for a year (immutable). Any other request of the asset (no v, another v, a dynamic import, fetch or
+# CSS url() inside an asset) is revalidated: no-cache with the version as ETag and 304 on a match. Assets are
+# never rewritten; only the HTML documents get the ?v= links. Everything else stays no-store.
+ASSET_IMMUTABLE = "public, max-age=31536000, immutable"
+ASSET_REVALIDATE = "no-cache"
+ASSET_LINK = re.compile(rb'''((?:src|href)=(["']))(/?)([A-Za-z0-9._-]+)(\2)''')
+
+def versioned_html(body, digests):
+    """Return the HTML with links to known assets carrying ?v=<first 12 hex of the digest>."""
+    def link(match):
+        digest = digests.get("/" + match[4].decode("ascii"))
+        if digest is None:
+            return match[0]
+        return match[1] + match[3] + match[4] + b"?v=" + digest[:12].encode("ascii") + match[5]
+    return ASSET_LINK.sub(link, body)
+
+def etag_matches(header, etag):
+    if not header:
+        return False
+    for candidate in header.split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == etag:
+            return True
+    return False
+
+def asset_headers(query, digest):
+    """Cache-Control and ETag of a versioned asset requested with `query` (the part after '?')."""
+    version = digest[:12]
+    exact = [part for part in query.split("&") if part.startswith("v=")] == ["v=" + version]
+    return (ASSET_IMMUTABLE if exact else ASSET_REVALIDATE), '"' + version + '"'
 
 def open_db(folder):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -239,23 +273,29 @@ def main():
     files = {"/":("index.html","text/html"), "/start":("START.html","text/html"), "/start.md":("START.md","text/plain")}
     for guide in ("START.html", "START-PC.html", "START-VM.html", "KLUCE.html", "VECTOR.html", "VAULT.html"):
         files["/" + guide] = (guide, "text/html")
+    asset_digests = {}
     for line in (SOURCE/"SHA256SUMS").read_text(encoding="ascii").splitlines():
-        name = line.split("  ",1)[1]
+        digest, name = line.split("  ",1)
         mime = asset_types.get(Path(name).suffix)
         if name in ("harfa-banka-v1.json","klavir-banka-v1.json") or re.fullmatch(r"console-[a-z]{2,8}\.json", name):
             mime = "application/json"
         if mime and re.fullmatch(r"[a-zA-Z0-9._-]+",name):
             files["/"+name] = (name,mime)
+            if re.fullmatch(r"[0-9a-f]{64}", digest):
+                asset_digests["/"+name] = digest
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):
             pass
-        def respond(self,status,body,mime="application/json",download_name=None):
+        def respond(self,status,body,mime="application/json",download_name=None,cache="no-store",etag=None):
             self.send_response(status)
             self.send_header("Content-Type",mime + ("; charset=utf-8" if mime.startswith("text/") or mime=="application/json" else ""))
-            self.send_header("Content-Length",str(len(body)))
+            if status!=304:
+                self.send_header("Content-Length",str(len(body)))
             if download_name is not None:
                 self.send_header("Content-Disposition","attachment; filename=download; filename*=UTF-8''"+quote(download_name,safe=""))
-            self.send_header("Cache-Control","no-store")
+            self.send_header("Cache-Control",cache)
+            if etag is not None:
+                self.send_header("ETag",etag)
             # Console documents send their origin with the terminal entry POST (a
             # non-GET request under no-referrer carries Origin: null). The terminal
             # port keeps no-referrer.
@@ -505,7 +545,18 @@ def main():
             asset_path = self.path.partition("?")[0]
             if asset_path in files:
                 name,mime=files[asset_path]
-                return self.respond(200,(SOURCE/name).read_bytes(),mime)
+                body=(SOURCE/name).read_bytes()
+                digest=asset_digests.get(asset_path)
+                if mime=="text/html":
+                    # Console documents stay no-store; only their asset links gain ?v=.
+                    return self.respond(200,versioned_html(body,asset_digests),mime)
+                if digest is None or hashlib.sha256(body).hexdigest()!=digest:
+                    # Not a shipped asset or not the released bytes: never cached.
+                    return self.respond(200,body,mime)
+                cache,etag=asset_headers(self.path.partition("?")[2],digest)
+                if etag_matches(self.headers.get("If-None-Match"),etag):
+                    return self.respond(304,b"",mime,cache=cache,etag=etag)
+                return self.respond(200,body,mime,cache=cache,etag=etag)
             if asset_path == "/notifications" and self.permitted():
                 try:
                     snapshot = notifications.snapshot(self.path.partition("?")[2])

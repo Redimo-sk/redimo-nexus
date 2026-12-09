@@ -1039,8 +1039,13 @@ async function openWorkspace(){
     go(next);
   });
   routing=true;
-  // The address now open, not the one at load: Back or Forward may have changed it while /state loaded.
-  go(location.hash.startsWith('#/') ? parseRoute(location.hash) || landingRoute() : landingRoute());
+  // The first /state answer, just loaded, is offered once to the view drawn now (the first conversation
+  // takes it instead of asking /state again). It exists only while the first route is drawn.
+  window.nexusFirstState=Promise.resolve(db);
+  try{
+    // The address now open, not the one at load: Back or Forward may have changed it while /state loaded.
+    go(location.hash.startsWith('#/') ? parseRoute(location.hash) || landingRoute() : landingRoute());
+  }finally{delete window.nexusFirstState;}
 }
 if(token || verifyingAccess()){
   publicRisk.hidden=true;publicChoices.hidden=true;
