@@ -3,7 +3,8 @@
 // Regression (9. 12. 2026): the first terminal of a window stayed empty until the panel was folded
 // and opened again. Uses the unpacked Ubuntu cockpit-system 314-1 systemd directory
 // (NEXUS_COCKPIT_SYSTEM_DIR). Checks on the real Cockpit Terminal component:
-//   prompt  - a painted prompt sends nexus-terminal-ready and no resize nudge;
+//   prompt  - a painted prompt sends nexus-terminal-ready and no resize nudge; the first input
+//             reaches the PTY as typed, and a new window (+) opened next to it reports ready too;
 //   unsized - a prompt that arrived while the box had no size is painted and reported ready;
 //   waits   - a tmux that draws only after a size change gets one row less and back, then ready;
 //   never   - with no screen at all the console gets nexus-terminal-not-ready after 15 s;
@@ -25,14 +26,14 @@ const account='/cockpit+nx0123456789abcdef/@localhost/system/terminal.html';
 const CRLF=String.fromCharCode(13,10);
 // The stub channel records window controls; once armed it "redraws" (prints a prompt) after the
 // first size change, like tmux after SIGWINCH.
-const wire='window.cockpit={gettext:(a,b)=>b||a,translate(){},user:async()=>({name:"demo",home:"/tmp",shell:"/bin/sh"}),dbus:()=>({call:async()=>[{v:"test"}],close(){},addEventListener(){}}),channel(){return {valid:true,addEventListener(k,f){if(k==="message")window.printTest=s=>f({},s)},removeEventListener(){},control(o){if(!o.window)return;(window.sizes=window.sizes||[]).push(o.window);if(window.armed&&!window.drawn&&window.base&&o.window.rows!==window.base.rows){window.drawn=true;setTimeout(()=>window.printTest("owner@nexus:~$ "),20)}},close(){},send(){}}}}';
+const wire='window.cockpit={gettext:(a,b)=>b||a,translate(){},user:async()=>({name:"demo",home:"/tmp",shell:"/bin/sh"}),dbus:()=>({call:async()=>[{v:"test"}],close(){},addEventListener(){}}),channel(){return {valid:true,addEventListener(k,f){if(k==="message")window.printTest=s=>f({},s)},removeEventListener(){},control(o){if(!o.window)return;(window.sizes=window.sizes||[]).push(o.window);if(window.armed&&!window.drawn&&window.base&&o.window.rows!==window.base.rows){window.drawn=true;setTimeout(()=>window.printTest("owner@nexus:~$ "),20)}},close(){},send(d){window.sent=(window.sent||"")+d}}}}';
 const panel='<style>#p{position:fixed;top:0;height:600px;width:800px;left:0}#p[data-closed]{left:100%;visibility:hidden}#p iframe{width:100%;height:100%;border:0;display:block}</style>';
 async function run(browser,source,mode){
  const c=await browser.newContext({viewport:{width:1000,height:700}}),p=await c.newPage();
  try{
   await c.route('**/*',async r=>{
    const u=new URL(r.request().url()),send=(body,ct='text/html')=>r.fulfill({body,contentType:ct});
-   if(u.origin===owner)return send(panel+'<script>window.got=[];addEventListener("message",e=>{if(typeof e.data?.type==="string"&&e.data.type.startsWith("nexus-terminal-"))got.push({type:e.data.type,at:Math.round(performance.now())})})</script><div id="p"'+(mode==='unsized'?' data-closed':'')+'><iframe src="'+term+account+'"></iframe></div>');
+   if(u.origin===owner)return send(panel+'<script>window.got=[];addEventListener("message",e=>{if(typeof e.data?.type==="string"&&e.data.type.startsWith("nexus-terminal-"))got.push({type:e.data.type,at:Math.round(performance.now()),frame:[...document.querySelectorAll("iframe")].findIndex(x=>x.contentWindow===e.source)})})</script><div id="p"'+(mode==='unsized'?' data-closed':'')+'><iframe src="'+term+account+'"></iframe></div>');
    if(u.origin===term){
     if(u.pathname===account)return send(fs.readFileSync(path.join(pkg,'terminal.html'),'utf8').replace('</head>',
       (mode==='unsized'?'<style id="nx-unsized">#the-terminal{display:none}</style>':'')+'<meta name="nexus-parent-origin" content="'+owner+'"><link rel="stylesheet" href="/appearance.css"><script defer src="/appearance.js"></script></head>'));
@@ -82,6 +83,23 @@ async function run(browser,source,mode){
   }
   if(mode==='waits'){await p.waitForTimeout(800);await f.evaluate(()=>{window.base=(window.sizes||[]).at(-1)||{rows:-1};window.armed=true;});}
   await p.waitForTimeout(mode==='never'?17000:(mode==='waits'||mode==='history'||mode==='h3')?5000:2500);
+  let input=null,second=null;
+  if(mode==='prompt'){
+   // First input: the console focuses the frame; the keys must reach the PTY exactly.
+   await f.focus('.xterm-helper-textarea');
+   await p.keyboard.type('nxqa',{delay:30});
+   await p.waitForTimeout(300);
+   input=await f.evaluate(()=>window.sent||'');
+   // New window (+): a second terminal frame in the same panel, as the console opens it.
+   await p.evaluate(src=>{const n=document.createElement('iframe');n.src=src;n.style.cssText='position:fixed;left:0;top:0;width:800px;height:600px;border:0';document.getElementById('p').append(n);},term+account);
+   await p.waitForFunction(()=>document.querySelectorAll('iframe').length===2);
+   const frames=await p.$$('iframe'),g=await frames[1].contentFrame();
+   await g.waitForFunction(()=>typeof window.printTest==='function'&&document.querySelector('#the-terminal .xterm'),null,{timeout:15000});
+   await p.waitForTimeout(300);
+   await g.evaluate(s=>window.printTest(s),'owner@nexus:~$ ');
+   await p.waitForTimeout(1500);
+   second=await p.evaluate(()=>window.got.filter(m=>m.frame===1&&m.type.includes("ready")).map(m=>m.type));
+  }
   const got=await p.evaluate(()=>window.got);
   const sizes=await f.evaluate(()=>window.sizes||[]);
   const drawn=await f.evaluate(()=>Boolean(window.drawn));
@@ -93,7 +111,7 @@ async function run(browser,source,mode){
   });
   const ready=got.find(m=>m.type==='nexus-terminal-ready'),late=got.find(m=>m.type==='nexus-terminal-not-ready');
   const rows=sizes.map(s=>s.rows),shrinks=rows.filter((r,i)=>i>0&&r===rows[i-1]-1).length;
-  return {screen,ready:ready?Math.round(ready.at-t0):null,notReady:late?Math.round(late.at-t0):null,shrinks,drawn,last:sizes.at(-1)||null,count:got.length};
+  return {input,second,screen,ready:ready?Math.round(ready.at-t0):null,notReady:late?Math.round(late.at-t0):null,shrinks,drawn,last:sizes.at(-1)||null,count:got.length};
  }finally{await c.close();}
 }
 (async()=>{
@@ -101,6 +119,8 @@ async function run(browser,source,mode){
  try{
   const prompt=await run(browser,script,'prompt');
   assert.ok(prompt.ready!==null&&prompt.notReady===null&&prompt.shrinks===0,'prompt: '+JSON.stringify(prompt));
+  assert.equal(prompt.input,'nxqa','first input reaches the PTY');
+  assert.deepEqual(prompt.second,['nexus-terminal-ready'],'new window reports ready once');
   const unsized=await run(browser,script,'unsized');
   assert.ok(unsized.ready!==null&&unsized.notReady===null,'unsized: '+JSON.stringify(unsized));
   const waits=await run(browser,script,'waits');
@@ -130,6 +150,6 @@ async function run(browser,source,mode){
    assert.ok(!old.drawn,'the whole-buffer candidate must be caught: '+JSON.stringify(old));
    priorNote=', whole-buffer candidate caught (no redraw'+(old.ready!==null?', false ready '+old.ready+' ms':'')+')';
   }
-  console.log('PASS Chrome '+browser.version()+': missed paint -> repaint and ready '+h3.ready+' ms, mutant without repaint caught; history only -> nudge and ready '+history.ready+' ms'+priorNote+'; ready after prompt '+prompt.ready+' ms, after unsized start '+unsized.ready+' ms, after one-row nudge '+waits.ready+' ms; not-ready after '+never.notReady+' ms with 2 nudges; mutant caught.');
+  console.log('PASS Chrome '+browser.version()+': missed paint -> repaint and ready '+h3.ready+' ms, mutant without repaint caught; history only -> nudge and ready '+history.ready+' ms'+priorNote+'; ready after prompt '+prompt.ready+' ms (first input exact, new window ready), after unsized start '+unsized.ready+' ms, after one-row nudge '+waits.ready+' ms; not-ready after '+never.notReady+' ms with 2 nudges; mutant caught.');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});
