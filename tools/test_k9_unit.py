@@ -584,14 +584,13 @@ class ConsentPerActor(unittest.TestCase):
 
 
 class AdapterGuard(unittest.TestCase):
-    """Nález K9 9. 12. 2026 (me 417537), variant A of the architect (05:07Z): the wizard offered a key for
-    kimi_vault_api and xai_vault_api, the broker stored it and the verification failed as provider_unreachable, since
-    neither method has an adapter. The console now answers store and verify of a method whose adapter file
-    (<adapters>/<method>, the path k9_runtime.Worker.adapter runs) does not exist with unsupported_method before the
-    handler runs: no vault call, no request, account or consent row. Every other outcome of the check (an adapter the
-    worker would refuse, a path the broker may not read), every other action, a malformed request, a method outside
-    the table or of another provider, an account that is unknown, removed or storing, and a database fault go to the
-    handler unchanged."""
+    """The wizard offered a key for kimi_vault_api and xai_vault_api, the broker stored it and the verification
+    failed as provider_unreachable, since neither method has an adapter. The console now answers store and verify of
+    a method whose adapter file (<adapters>/<method>, the path k9_runtime.Worker.adapter runs) does not exist with
+    unsupported_method before the handler runs: no vault call, no request, account or consent row. Every other
+    outcome of the check (an adapter the worker would refuse, a path the broker may not read), every other action, a
+    malformed request, a method outside the table or of another provider, an account that is unknown, removed or
+    storing, and a database fault go to the handler unchanged."""
 
     TABLE = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'},
              'kimi_vault_api': {'provider': 'kimi', 'env': None}}
