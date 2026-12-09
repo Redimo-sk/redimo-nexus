@@ -133,7 +133,8 @@ PROVIDERS = {
             "subscription": LoginMethod(
                 command=("login", "--device-auth"),
                 probe=("Reply only with the word OK.", "OK"),
-                status=(("models",), b"You are not authenticated."),
+                # Grok 1.0.98 signed in: "Default model: …" then "Available models:"; signed out: the line below.
+                status=(("models",), b"You are not authenticated.", b"\nAvailable models:"),
             ),
             "api": LoginMethod(
                 api_key_env="XAI_API_KEY",

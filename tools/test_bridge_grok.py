@@ -119,8 +119,9 @@ class RegisteredGrokTest(unittest.TestCase):
         # `grok models` reports the local sign-in state of the profile without a model turn.
         agent = agent.replace('log = open(os.environ["FAKE_LOG"], "a")',
                               'if sys.argv[1:] == ["models"]:\n'
-                              '    print("You are not authenticated." if os.environ.get("FAKE_MODE") == "signed_out"'
-                              ' else "Default model: grok-build")\n'
+                              '    print({"signed_out": "You are not authenticated.", "status_empty": "",'
+                              ' "status_unknown": "Something new"}.get(os.environ.get("FAKE_MODE"),'
+                              ' "Default model: grok-build\\nAvailable models:\\n  grok-build (default)"), end="")\n'
                               '    sys.exit(0)\n'
                               'log = open(os.environ["FAKE_LOG"], "a")')
         self.binary.write_text(f"#!{sys.executable}\n" + agent, encoding="utf-8")
@@ -243,6 +244,20 @@ class RegisteredGrokTest(unittest.TestCase):
         self.cycle()
         self.assertEqual(self.link.replies, {"10": "Hello world"})
         self.assertEqual(len(self.prompts()), 1)
+
+    def test_unverified_status_is_not_signed_in(self):
+        # Codex R415: an exit code 0 with an empty or unknown `grok models` output is not a sign-in.
+        for mode in ("status_empty", "status_unknown"):
+            with self.subTest(mode=mode):
+                setup = dict(context=dict(connection=CONNECTION, mode="subscription"),
+                             account=2, owner_state=str(self.state))
+                child = subprocess.run(self.driver_command(mode), input=json.dumps(setup) + "\n",
+                                       capture_output=True, text=True, timeout=10)
+                self.assertEqual(child.returncode, 75)
+                self.assertEqual(child.stdout, "")
+                self.assertEqual(child.stderr, "provider_start_signed_out\n")
+                self.assertEqual(self.link.acked, {})
+                self.assertEqual(self.prompts(), [])
 
     def test_api_is_rejected_before_launch_context_and_ack(self):
         setup = dict(context=dict(connection=CONNECTION, mode="api"),

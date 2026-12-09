@@ -34,7 +34,9 @@ class LoginMethod:
     # Official CLI arguments that report the local sign-in state without a model turn,
     # and the exact output that means signed out. Unknown output is treated as signed in;
     # the turn itself still fails closed.
-    status: tuple[tuple[str, ...], bytes] | None = None
+    # (official CLI args, exact signed-out output, output only the pinned CLI prints when signed in).
+    # Anything else, an empty output included, is unverified and counts as not signed in.
+    status: tuple[tuple[str, ...], bytes, bytes] | None = None
     api_key_env: str | None = None
     environment: Mapping[str, str] = field(default_factory=dict)
 
@@ -274,11 +276,11 @@ class ProviderApplication:
         """Read the official CLI's local sign-in state; no prompt, no model turn."""
         if self.method.status is None or self.method.api_key_env is not None:
             raise ProviderFailure("provider_status_unavailable")
-        args, signed_out = self.method.status
+        args, signed_out, signed_in = self.method.status
         with self.locked_profile():
             output = _execute([str(self.provider.binary), *args], self._environment(), self.profile, 30,
                               on_output=lambda _chunk: None)
-        return signed_out not in output
+        return signed_out not in output and signed_in in output
 
     def check_login(self) -> bool:
         """Check subscription access through a CLI turn configured by the provider."""
