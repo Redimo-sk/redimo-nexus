@@ -21,9 +21,10 @@
     },
     "grokbot": {
       "components": [
-        "grokbot-local-bridge"
+        "grokbot-local-bridge",
+        "grokbot-local-gateway"
       ],
-      "prerequisite": "external_gateway_required"
+      "prerequisite": null
     },
     "qwen": {
       "components": [

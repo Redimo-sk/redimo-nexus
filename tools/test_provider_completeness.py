@@ -43,13 +43,15 @@ class Coverage(unittest.TestCase):
             self.assertEqual(prep.component(key,True,set(),backend=Backend,verify=lambda k:False),"failed")
         values = {c:"verified" for c in prep.COMPONENTS}
         values.update(deepseek="failed",gemini="failed",claude="skipped")
-        report = prep.assemble(values,"2026-01-01T00:00:00Z")
+        values[bridge.GATEWAY]="not_prepared"
+        with patch.object(bridge,"installed_result",return_value="customer_https_origin_required"):
+            report = prep.assemble(values,"2026-01-01T00:00:00Z")
         c = report["coverage"]
         self.assertEqual(c["verified"],9)
         self.assertEqual(set(c["incomplete"]),{"claude","grokbot","gemini","deepseek"})
         self.assertEqual(c["skipped"],["claude"])
         self.assertEqual(report["providers"]["grokbot"]["state"],"partial")
-        self.assertEqual(report["providers"]["grokbot"]["reason"],"external_gateway_required")
+        self.assertEqual(report["providers"]["grokbot"]["reason"],"customer_https_origin_required")
         self.assertEqual(prep.outcome(report,()),4)
         self.assertEqual(prep.outcome(report,["deepseek"]),3)
 
@@ -63,8 +65,8 @@ class Coverage(unittest.TestCase):
                 src.write_bytes(b"# synthetic code\n");unit.write_bytes(b"[Unit]\n");procs.write_text(str(process.pid))
                 info={"LoadState":"loaded","ActiveState":"active","SubState":"running","User":"redimo-nexus-brana",
                       "FragmentPath":str(unit),"NeedDaemonReload":"no","DropInPaths":"","MainPID":str(process.pid)}
-                with patch.multiple(bridge,SCRIPT=src,SERVICE=unit,PROCS=procs,SCRIPT_SHA256=hashlib.sha256(src.read_bytes()).hexdigest(),
-                                    UNIT_SHA256=hashlib.sha256(unit.read_bytes()).hexdigest()), patch.object(bridge,"service_state",return_value=info):
+                expected=d/"expected";expected.write_bytes(src.read_bytes())
+                with patch.object(bridge,"pairs",return_value=[(unit,unit),(src,expected)]), patch.object(bridge,"procs",return_value=procs), patch.object(bridge,"service_state",return_value=info):
                     self.assertTrue(bridge.verified())
                     info["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
                     info["ActiveState"]="active"; info["MainPID"]="2"; self.assertFalse(bridge.verified())

@@ -1,0 +1,19 @@
+# Miestna brána pre GrokBot
+
+Bežná inštalácia Ubuntu 24.04 x86-64 pripraví izolované prostredie Python 3.12 a obe služby z vydania. Vlastníkom konfigurácie je správca tejto inštancie. Most počúva na slučke 127.0.0.1 na porte 8770 a komunikuje s lokálnou MariaDB cez Unix socket. Brána používa port 8766 na slučke. Sprístupniť sa smie iba HTTPS vstup brány. Most, riadiaci socket aj databáza ostávajú miestne.
+
+## Pred prvým pripojením
+
+Ak chýba verejná adresa, inštalátor dodá obe služby a spustí most. Konzola umožní párovanie po príprave vlastného HTTPS vstupu. Správca nasmeruje doménu tejto inštancie s platným certifikátom cez svoju reverznú proxy na 127.0.0.1:8766. Proxy zachová verejnú hlavičku Host. V existujúcom súbore `/etc/redimo-nexus-brana-boti/brana.env` nastaví `NEXUS_BRANA_URL` na tento pôvod HTTPS bez cesty. Ostatné nastavenia ponechá. Potom zopakuje podporovanú prípravu v aktívnom vydaní.
+
+```sh
+sudo bash /opt/redimo-nexus/current/provider-preparation.sh prepare
+```
+
+Stav `customer_https_origin_required` označuje tento krok. Stav `local_gateway_active` znamená, že miestne služby bežia. Dostupnosť verejného certifikátu a smerovania overí správca. Používateľ potom pridá svojho bota v konzole a vykoná párovanie v prihlásenom prehliadači. Príprava nevytvára botov, nepristupuje k osobnému účtu a nespúšťa platené volanie.
+
+## Aktualizácia
+
+Po podporovanom prepnutí na nové vydanie sa použije rovnaký príkaz prípravy. Režim `check` iba číta stav. Inštalátor nemení konfiguráciu, vlastníctvo existujúcich súborov, tabuľky pripojení ani osobné profily. Opakovaná príprava rovnakého vydania so správnymi jednotkami nereštartuje bežiace služby. Pri zmene prijatých jednotiek môže v schválenom okne krátko reštartovať most a bránu. Zachová existujúce väzby. Pri obsadenom porte, vlastnej upravenej jednotke alebo inom úložisku treba najprv vyriešiť konflikt so správcom. Zmenu už použitej verejnej adresy treba riešiť osobitne, keďže je súčasťou identity spojenia.
+
+Python knižnice sú dodané v pripnutom balíku s odtlačkami. Príprava neinštaluje balíky do systémového Pythonu. Adresáre údajov sú `/var/lib/redimo-nexus-brana-boti` a `/var/lib/redimo-nexus-most`. Služby používajú miestny účet s unixovou autentifikáciou. Konzola získava prístup len k riadiacemu socketu. Správca nepotrebuje preberať cudziu databázu, trezor, účet, tunel ani identitu.
