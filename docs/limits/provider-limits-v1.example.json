@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "provider_id": "grok",
+      "connection_id": "demo-a",
+      "connection_label": "Iris",
+      "service_id": "build",
+      "service_label": "Grok Build",
+      "access_mode": "subscription",
+      "windows": [
+        {
+          "window_id": "session",
+          "label": "5 hodín",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-a",
+            "evidence_ref": "demo-binding-demo-a"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T10:10:00Z",
+          "resets_at": "2030-01-15T13:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 42
+        },
+        {
+          "window_id": "weekly",
+          "label": "7 dní",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-a",
+            "evidence_ref": "demo-binding-demo-a"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T10:10:00Z",
+          "resets_at": "2030-01-20T00:00:00Z",
+          "quantity": "remaining",
+          "unit": "requests",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "provider_id": "grok",
+      "connection_id": "demo-b",
+      "connection_label": "Eunomia",
+      "service_id": "build",
+      "service_label": "Grok Build",
+      "access_mode": "subscription",
+      "windows": [
+        {
+          "window_id": "session",
+          "label": "5 hodín",
+          "status": "measured",
+          "scope": {
+            "kind": "connection",
+            "connection_id": "demo-b",
+            "evidence_ref": "demo-binding-demo-b"
+          },
+          "measured_at": "2030-01-15T10:00:00Z",
+          "valid_until": "2030-01-15T10:10:00Z",
+          "resets_at": "2030-01-15T14:00:00Z",
+          "quantity": "used",
+          "unit": "percent",
+          "value": 11
+        },
+        {
+          "window_id": "weekly",
+          "label": "7 dní",
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "provider_id": "grok",
+      "connection_id": "demo-a",
+      "connection_label": "Iris",
+      "service_id": "api",
+      "service_label": "Rozhranie API",
+      "access_mode": "api",
+      "windows": [
+        {
+          "window_id": "service",
+          "label": "Kvóta služby",
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "provider_id": "codex",
+      "connection_id": "demo-c",
+      "connection_label": "Skúšobný profil",
+      "service_id": "cli",
+      "service_label": "Asistent",
+      "access_mode": "subscription",
+      "windows": [
+        {
+          "window_id": "session",
+          "label": "Relácia",
+          "status": "unknown",
+          "reason": "ambiguous_profile"
+        }
+      ]
+    }
+  ]
+}

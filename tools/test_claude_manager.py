@@ -23,6 +23,7 @@ import claude_manager as manager
 import claude_native
 
 FILESYSTEM = manager._filesystem
+ROOT_RUN = os.geteuid() == 0
 POLLUTED = dict(ANTHROPIC_API_KEY="synthetic-marker", ANTHROPIC_AUTH_TOKEN="synthetic-marker",
                 CLAUDE_CODE_OAUTH_TOKEN="synthetic-marker", CLAUDE_CODE_USE_BEDROCK="1",
                 ANTHROPIC_BASE_URL="https://synthetic-marker.example.org", ANTHROPIC_PROFILE="synthetic-marker",
@@ -77,6 +78,7 @@ BOOT = ("import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);impo
         "claude_manager._home=lambda:Path(sys.argv[3]);claude_manager._filesystem=lambda path:'ext2/ext3';"
         "claude_manager.BOOT_ID=Path(sys.argv[3]).parent/'boot_id';"
         "claude_manager.REPORTS=Path(sys.argv[4]);claude_manager.REPORT_INTERVAL=0.2;"
+        "claude_manager.os.geteuid=lambda:1000;"
         "sys.exit(claude_manager.main(sys.argv[5:]))")
 REPORT_KEYS = {"version", "time", "application", "login_state", "login_expires_at", "automatic_calls",
                "session_running", "thread"}
@@ -108,7 +110,31 @@ class ClaudeManager(unittest.TestCase):
         self.reports.chmod(0o770)
         self.uid = os.getuid()
         self.notice = self.reports / ("claude.%d.json" % self.uid)
-        for change in (patch.object(claude_native, "BINARY", self.binary),
+        if ROOT_RUN:
+            # The sandbox can run as UID 0 without permission to switch users.
+            # Model the owner's notice UID only at the reader's fstat boundary.
+            self.uid = 1000
+            fstat, notice = os.fstat, manager._notice
+
+            def owner_stat(fd):
+                info = fstat(fd)
+                try:
+                    owner_file = self.notice.lstat()
+                except FileNotFoundError:
+                    return info
+                if (info.st_dev, info.st_ino) == (owner_file.st_dev, owner_file.st_ino):
+                    fields = list(info)
+                    fields[4] = self.uid
+                    return os.stat_result(fields)
+                return info
+
+            for change in (patch.object(os, "fstat", side_effect=owner_stat),
+                           patch.object(manager, "_notice", side_effect=lambda uid:
+                                        self.notice if uid in (0, self.uid) else notice(uid))):
+                change.start()
+                self.addCleanup(change.stop)
+        for change in (patch.object(os, "geteuid", return_value=1000),
+                       patch.object(claude_native, "BINARY", self.binary),
                        patch.object(claude_native, "installed", return_value=True),
                        patch.object(manager, "_home", return_value=self.home),
                        patch.object(manager, "BOOT_ID", self.boot),
@@ -415,6 +441,7 @@ class ClaudeManager(unittest.TestCase):
                     patch.object(manager, "Profile", FakeProfile), patch.object(manager, "_single", return_value=99), \
                     patch.object(manager, "_sign_in", return_value=(None, None)), \
                     patch.object(manager, "_launch_args", return_value=(["claude"], {})), \
+                    patch.object(manager, "_sealed", return_value=None), \
                     patch.object(manager, "reporting", return_value=True), \
                     patch.object(manager, "_foreground", return_value=0) as foreground, \
                     patch.object(manager, "_authorized_scope", side_effect=problem):
@@ -438,13 +465,39 @@ class ClaudeManager(unittest.TestCase):
             self.assertIn(b"personal, non-root Ubuntu terminal", refused.stderr)
         report = subprocess.run(["bash", str(script), "status"], stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=40, env=dict(os.environ, **POLLUTED))
-        self.assertEqual(report.returncode, 0, report.stderr)
-        answer = json.loads(report.stdout)
-        self.assertEqual(set(answer), MEASURED_KEYS)
-        self.assertIs(answer["automatic_calls"], False)
+        if ROOT_RUN:
+            self.assertEqual(report.returncode, 2, report.stderr)
+            self.assertIn(b"personal, non-root Ubuntu terminal", report.stderr)
+        else:
+            self.assertEqual(report.returncode, 0, report.stderr)
+            answer = json.loads(report.stdout)
+            self.assertEqual(set(answer), MEASURED_KEYS)
+            self.assertIs(answer["automatic_calls"], False)
         text = script.read_text()
         self.assertNotIn("sudo", text)
         self.assertIn("exec /usr/bin/python3 -IB -c", text)
+
+    def test_subscription_catalogue_uses_the_official_terminal(self):
+        providers = json.loads((FOUNDATION / "provider-access.json").read_text())["providers"]
+        methods = {method["id"]: method for method in providers["claude"]["methods"]}
+        subscription = methods["claude_subscription"]
+        self.assertEqual(subscription["nexus_mode"], providers["codex"]["methods"][0]["nexus_mode"])
+        self.assertEqual((subscription["billing"], subscription["flow"]), ("subscription", "official_terminal"))
+        self.assertEqual(set(methods), {"claude_subscription", "claude_manager_terminal",
+                                        "claude_personal", "anthropic_vault_api"})
+
+    def test_subscription_terminal_reports_login_from_application(self):
+        self.mode("console")
+        code, output = self.launch("sign-in")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.seen()["argv"], [])
+        self.assertEqual(self.seen()["env"]["CLAUDE_CONFIG_DIR"], str(self.profile / "config"))
+        self.assertFalse((self.profile / "binding.json").exists())
+        self.assertEqual(manager.status(self.uid)["login_state"], "unverified")
+        self.assertEqual(set(json.loads(self.notice.read_text())), REPORT_KEYS)
+        self.mode("signed_out")
+        self.assertEqual(self.launch("sign-in")[0], 0)
+        self.assertEqual(manager.status(self.uid)["login_state"], "idle")
 
     def test_running_application_reports_sign_in_changes_to_the_web_service(self):
         (self.app / "hold").write_text("")
@@ -465,7 +518,7 @@ class ClaudeManager(unittest.TestCase):
             web = self.eventually(lambda: (lambda now: now if now["login_state"] == "ready" else None)(manager.status(self.uid)))
             self.assertEqual(web["login_expires_at"], "2999-01-01T00:00:00.000Z")
             info = os.lstat(self.notice)
-            self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode), info.st_nlink), (self.uid, 0o644, 1))
+            self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode), info.st_nlink), (os.getuid(), 0o644, 1))
             raw = self.notice.read_text()
             self.assertEqual(set(json.loads(raw)), REPORT_KEYS)
             identifier = json.loads((self.profile / "thread.json").read_text())["session"]
@@ -604,7 +657,11 @@ class ClaudeManager(unittest.TestCase):
         for forbidden in (".credentials", "--bare", "'-p'", "--print", "ANTHROPIC", "OAUTH_TOKEN", "dangerously",
                           "owner_setup", "maria_owner", "agent_readiness", "l0_catalog", "pymysql", "cursor"):
             self.assertNotIn(forbidden, source)
-        self.assertEqual(source.count("os.environ"), 1)
+        # The optional native quota callback also verifies its config directory against
+        # the bound slot. Neither field is copied into the vendor environment unfiltered.
+        import re
+        self.assertEqual(sorted(re.findall(r"os\.environ\.get\(['\"]([^'\"]+)",source)),["CLAUDE_CONFIG_DIR","TERM"])
+        self.assertEqual(source.count("os.environ"),2)
 
 
 if __name__ == "__main__":

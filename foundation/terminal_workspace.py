@@ -127,7 +127,7 @@ class WorkspaceStore:
                         raise WorkspaceError(503, "terminal_service_unavailable")
                     for window in windows:
                         if (not isinstance(window, dict) or not valid_id(window.get("id"))
-                                or window.get("purpose") not in ("shell", "claude_manager", "codex_account", "agy_account")):
+                                or window.get("purpose") not in ("shell", "claude_manager", "claude_subscription", "codex_account", "agy_account")):
                             raise WorkspaceError(503, "terminal_service_unavailable")
                         purpose = None if window["purpose"] == "shell" else window["purpose"]
                         db.execute("INSERT INTO windows (id,purpose,started) VALUES (?,?,1)", (window["id"],purpose))
@@ -250,7 +250,7 @@ class WorkspaceStore:
             if state["revision"] != data["revision"]:
                 raise WorkspaceError(409, "workspace_changed")
             if action == "create":
-                if data["purpose"] not in (None, "claude_manager"):
+                if data["purpose"] not in (None, "claude_manager", "claude_subscription"):
                     raise WorkspaceError(400, "invalid_window_action")
                 if len(state["windows"]) >= MAX_WINDOWS:
                     raise WorkspaceError(429, "window_capacity")

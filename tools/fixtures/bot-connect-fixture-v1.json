@@ -1,0 +1,82 @@
+{
+  "_popis": "Spoločné príklady odpovedí API /bot-connect v1 pre Konzolu a Grok Boty (8. 12. 2026). Hodnoty textov sú fiktívne značky, nie tvar skutočnej adresy. Relácia vlastníka, rovnaká ochrana ako /setup.",
+  "get_200": {
+    "status": 200,
+    "body": {
+      "version": 1,
+      "gateway": {"public": true},
+      "types": [
+        {"id": "grok-bot", "label": "Grok Bot", "needs_texts": true},
+        {"id": "mcp", "label": "Iný bot s MCP", "needs_texts": true}
+      ],
+      "levels": [
+        {"level_id": "lvl_0123456789abcdef", "name": "Boti", "default": true}
+      ],
+      "bots": [
+        {"connection_id": "con_00000000000000a1", "generation": 1, "name": "iris", "type": "grok-bot", "level_id": "lvl_0123456789abcdef", "state": "waiting", "expires_at": "2026-12-09T10:30:00Z"},
+        {"connection_id": "con_00000000000000b2", "generation": 2, "name": "eunomia", "type": "grok-bot", "level_id": "lvl_0123456789abcdef", "state": "connected", "last_seen": "2026-12-09T10:12:04Z", "client": "Grok"},
+        {"connection_id": "con_00000000000000c3", "generation": 3, "name": "pomocnik", "type": "mcp", "level_id": "lvl_0123456789abcdef", "state": "revoked"},
+        {"connection_id": "con_00000000000000d4", "generation": 1, "name": "skuska", "type": "mcp", "level_id": "lvl_0123456789abcdef", "state": "expired"}
+      ]
+    }
+  },
+  "get_200_bez_verejnej_adresy": {
+    "status": 200,
+    "body": {"version": 1, "gateway": {"public": false}, "types": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": true}, {"id": "mcp", "label": "Iný bot s MCP", "needs_texts": true}], "levels": [{"level_id": "lvl_0123456789abcdef", "name": "Boti", "default": true}], "bots": []}
+  },
+  "get_404_funkcia_nie_je": {"status": 404, "body": {}},
+  "create_poziadavka": {"action": "create", "request_id": "6f1c2a3b-0000-4000-8000-000000000001", "type": "grok-bot", "name": "iris", "level_id": "lvl_0123456789abcdef"},
+  "create_201": {
+    "status": 201,
+    "body": {
+      "connection_id": "con_00000000000000a1", "generation": 1, "name": "iris", "type": "grok-bot", "state": "waiting", "expires_at": "2026-12-09T10:30:00Z",
+      "texts": [
+        {"n": 1, "label": "1. Pridať server Nexus (obsahuje jednorazovú adresu, nikomu inému ju nedávaj)", "secret": true, "value": "FIKTIVNY-TEXT-1-S-ADRESOU"},
+        {"n": 2, "label": "2. Trvalé pokyny bota", "secret": false, "value": "FIKTIVNY-TEXT-2-POKYNY"},
+        {"n": 3, "label": "3. Rutina každých 15 minút", "secret": false, "value": "FIKTIVNY-TEXT-3-RUTINA"}
+      ]
+    }
+  },
+  "create_201_mcp": {
+    "status": 201,
+    "body": {
+      "connection_id": "con_00000000000000e5", "generation": 1, "name": "pomocnik2", "type": "mcp", "state": "waiting", "expires_at": "2026-12-09T10:30:00Z",
+      "texts": [
+        {"n": 1, "label": "Adresa servera MCP (jednorazová, vlož ju do nastavení konektorov bota)", "secret": true, "value": "FIKTIVNA-ADRESA"}
+      ]
+    }
+  },
+  "create_opakovanie_rovnaky_obsah_200": {
+    "status": 200,
+    "body": {"connection_id": "con_00000000000000a1", "generation": 1, "name": "iris", "type": "grok-bot", "state": "waiting", "expires_at": "2026-12-09T10:30:00Z", "texts_already_issued": true}
+  },
+  "create_opakovanie_iny_obsah_409": {"status": 409, "body": {"error": "request_mismatch"}},
+  "refresh_poziadavka": {"action": "refresh", "request_id": "6f1c2a3b-0000-4000-8000-000000000002", "connection_id": "con_00000000000000a1", "generation": 1},
+  "refresh_201": {
+    "status": 201,
+    "body": {
+      "connection_id": "con_00000000000000f6", "generation": 2, "replaces": "con_00000000000000a1", "name": "iris", "type": "grok-bot", "state": "waiting", "expires_at": "2026-12-09T11:05:00Z",
+      "texts": [
+        {"n": 1, "label": "1. Pridať server Nexus (obsahuje jednorazovú adresu, nikomu inému ju nedávaj)", "secret": true, "value": "FIKTIVNY-TEXT-1-NOVA-ADRESA"},
+        {"n": 2, "label": "2. Trvalé pokyny bota", "secret": false, "value": "FIKTIVNY-TEXT-2-POKYNY"},
+        {"n": 3, "label": "3. Rutina každých 15 minút", "secret": false, "value": "FIKTIVNY-TEXT-3-RUTINA"}
+      ]
+    }
+  },
+  "refresh_409_stara_generacia": {"status": 409, "body": {"error": "stale_generation"}},
+  "disconnect_poziadavka": {"action": "disconnect", "request_id": "6f1c2a3b-0000-4000-8000-000000000003", "connection_id": "con_00000000000000b2", "generation": 2},
+  "disconnect_200": {"status": 200, "body": {"connection_id": "con_00000000000000b2", "state": "revoked", "core": "notified"}},
+  "disconnect_200_jadro_neoznamene": {"status": 200, "body": {"connection_id": "con_00000000000000b2", "state": "revoked", "core": "pending"}},
+  "chyby": [
+    {"status": 403, "body": {}},
+    {"status": 409, "body": {"error": "stale_generation"}},
+    {"status": 409, "body": {"error": "request_mismatch"}},
+    {"status": 409, "body": {"error": "name_taken"}},
+    {"status": 409, "body": {"error": "no_public_address"}},
+    {"status": 422, "body": {"error": "invalid_name"}},
+    {"status": 422, "body": {"error": "invalid_level"}},
+    {"status": 422, "body": {"error": "invalid_type"}},
+    {"status": 429, "body": {"error": "rate_limited"}},
+    {"status": 503, "body": {"error": "gateway_unavailable"}}
+  ]
+}

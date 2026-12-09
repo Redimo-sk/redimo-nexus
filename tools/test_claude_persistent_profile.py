@@ -668,8 +668,9 @@ class Static(unittest.TestCase):
         source = (FOUNDATION / "claude_manager.py").read_text()
         uses = [line.strip() for line in source.splitlines() if re.search(r"\.config\b|'config'", line)]
         self.assertEqual(uses, [
-            "self.config = self.root / 'config'",
-            "(self.base, self.root, self.config, self.work, self.tmp)]",
+            "self.config = (self.root / 'config' if self.connection is None else",
+            "seats.ROOT / str(os.getuid()) / self.connection / 'config')",
+            "((self.base, self.root, self.config, self.work, self.tmp) if self.connection is None else",
             "env = {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config), 'TMPDIR': str(self.tmp),",
             # Documented exception for the architect (KOORDINACIA): existence of a vendor transcript only.
             "return any(path.is_file() for path in profile.config.glob('projects/*/' + session + '.jsonl'))",

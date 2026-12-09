@@ -682,6 +682,14 @@
    "rerunnable": true
   },
   {
+   "id": "0081",
+   "file": "owner-limits-scope.sql",
+   "kind": "expand",
+   "sha256": "73e89fd1b73fb4cf7e5950af00a88e48130e69f60cddc70ac242ef7a56a59f20",
+   "rerunnable": true,
+   "rollback": "Restore the previous application, which does not read the new view."
+  },
+  {
    "id": "0082",
    "file": "bot-connect-console.sql",
    "kind": "expand",

@@ -140,12 +140,35 @@ def ready():
     return status()['ready']
 
 
-def read_subscription_allowance(generation):
+def read_subscription_sample(generation):
     with _lock:
         if not generation or not ready() or _account.generation != generation:
             return None
         import grok_billing
-        return grok_billing.read(_account.home.name)
+        _account.limit_sample = None
+        pair = grok_billing.read(_account.home.name, with_details=True)
+        if pair is None:
+            return None
+        window, details = pair
+        ms = time.time_ns() // 1_000_000
+        # The account instance owns the sample. Logout or replacement drops it.
+        _account.limit_sample = (ms, details)
+        return window, ms, details.get("end_ms")
+
+
+def read_subscription_allowance(generation):
+    sample = read_subscription_sample(generation)
+    return sample[0] if sample else None
+
+
+def cached_limit_details(generation, measured_ms):
+    with _lock:
+        if not generation or _state != 'ready' or _account is None or _account.generation != generation:
+            return None
+        sample = getattr(_account, "limit_sample", None)
+        if sample and sample[0] == measured_ms:
+            return dict(sample[1])
+        return None
 
 
 def disconnect():

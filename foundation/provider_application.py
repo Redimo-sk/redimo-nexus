@@ -60,6 +60,8 @@ class Provider:
     # the protocol's stdin; the conversation key is the bridge connection, so one manager connection
     # keeps one provider conversation.
     run_turn: Callable[..., str] | None = None
+    # Account-aware transports must never be constructed as generic native applications.
+    addressed_link: Callable | None = None
 
 
 class ProviderFailure(RuntimeError):
@@ -136,6 +138,8 @@ class ProviderApplication:
         self, provider: Provider, connection: Connection, owner_state: Path,
         *, get_api_key: Callable[[Connection], str] | None = None,
     ):
+        if provider.addressed_link is not None:
+            raise ValueError("provider_requires_bound_link")
         if (connection.provider != provider.key or connection.login not in provider.login_methods
                 or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", part)
                            for part in (provider.key, connection.login))

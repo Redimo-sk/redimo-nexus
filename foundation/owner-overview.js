@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md.
+import {defineProviderLimitElement} from './provider-limits.js';
 export function renderTopics(parent,rows,add){
   const labels={rule:'Pravidlo',available:'V základe',partial:'Čiastočne dostupné',planned:'Plánované'};
   for(const row of rows){
@@ -10,11 +11,13 @@ export function renderTopics(parent,rows,add){
   }
 }
 
-export function overview({pane,title,add,button,request}){
+export function overview({pane,title,add,button,request,sameOwner}){
   title('Prehľad ekosystému');
   const box=add(pane,'section');
   const freshness=add(box,'p');freshness.setAttribute('role','status');
   const refresh=button(box,'Obnoviť stav',load);
+  defineProviderLimitElement();
+  const limits=add(box,'nexus-provider-limits');
   const measures=add(box,'div');
   const handbook=add(box,'section');
   add(handbook,'h2','Návody a znalosti');
@@ -68,8 +71,33 @@ export function overview({pane,title,add,button,request}){
     freshness.textContent=guideStatus.textContent='Načítava sa…';
     measures.replaceChildren();topics=null;matches.replaceChildren();empty.hidden=true;search.disabled=true;
     await Promise.all([
-      request('/owner-overview').then(data=>{if(box.isConnected){paint(data);freshness.textContent='';}})
-        .catch(()=>{freshness.textContent='Stav sa nepodarilo načítať.';}),
+      request('/owner-overview').then(async data=>{
+        const current=()=>box.isConnected&&(!sameOwner||sameOwner());
+        if(!current()){limits.clear();return;}
+        paint(data);freshness.textContent='';
+        // A complete owner projection is authoritative, including an explicit empty one.
+        if(Object.hasOwn(data,'provider_limits')){limits.setResult(data);return;}
+        const named=out=>Object.fromEntries(Object.entries(out||{}).filter(([k])=>
+          k!=='provider_limits' && /^[a-z0-9][a-z0-9-]*_limits$/.test(k)));
+        const owner=named(data),partial=Object.keys(owner).length>0;
+        if(partial){
+          limits.setResult(owner);
+          // Combining two endpoints requires continuity of this authorized Studio view.
+          if(!sameOwner)return;
+        }else limits.clear();
+        try{
+          const state=await request('/terminal/status');
+          if(!current()){limits.clear();return;}
+          if(!partial){limits.setResult(state);return;}
+          // The owner wins for its named provider, even if its answer is empty or invalid.
+          // An aggregate from another surface cannot be partitioned safely here.
+          if(!Object.hasOwn(state||{},'provider_limits'))limits.setResult({...named(state),...owner});
+        }catch(error){
+          if(!current()||!partial||[401,403].includes(error?.status))limits.clear();
+          // On transport failure only the fresh owner's named feeds remain.
+        }
+      })
+        .catch(()=>{limits.clear();freshness.textContent='Stav sa nepodarilo načítať.';}),
       request('/handbook').then(data=>{if(box.isConnected){topics=data.topics;search.disabled=false;filter();guideStatus.textContent='';}})
         .catch(()=>{guideStatus.textContent='Stav sa nepodarilo načítať.';})
     ]);

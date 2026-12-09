@@ -202,11 +202,11 @@ class TerminalTests(unittest.TestCase):
     def test_purpose_must_be_enabled_at_control_route(self):
         import io
         from types import SimpleNamespace
-        def request(data=None):
+        def request(data=None, uid=None):
             h=SimpleNamespace(path="/terminal/status" if data is None else "/terminal/open",
                               command="GET" if data is None else "POST",
                               server=SimpleNamespace(terminal_origin="https://terminal.fixture.test"),
-                              headers=Message(),owner_uid=lambda:None,respond=lambda code,result:(code,json.loads(result)),
+                              headers=Message(),owner_uid=lambda:uid,respond=lambda code,result:(code,json.loads(result)),
                               client_address=("127.0.0.1",40000))  # a real handler always has the peer address
             h.headers["Host"]="main.fixture.test"
             h.headers["Origin"]="https://main.fixture.test"
@@ -224,8 +224,15 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(request({"program":"anything"})[0],400)
             self.assertEqual(request({})[0],200)
             with patch.object(term,"manager_launcher",return_value="/fixture/fixed-app"):
-                self.assertEqual(request()[1]["purposes"],["claude_manager"])
+                self.assertEqual(request()[1]["purposes"],["claude_manager","claude_subscription"])
                 self.assertEqual(request({"purpose":"claude_manager"})[0],200)
+                self.assertEqual(request({"purpose":"claude_subscription"})[0],200)
+                with patch("claude_manager.status", return_value={"login_state":"ready", "reported_at":"2026-01-01T10:00:00Z"}) as status:
+                    code, response = request(uid=1234)
+                    self.assertEqual(code, 200)
+                    self.assertEqual(response["claude_personal"], {"login_state":"ready",
+                        "reported_at":"2026-01-01T10:00:00Z", "automatic_calls":False})
+                    status.assert_called_once_with(1234)
 
     def test_fixed_purpose_belongs_to_single_window(self):
         from wsproto.events import TextMessage
@@ -248,6 +255,51 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(term.LocalControls().event(event).data,event.data)
         self.authority.discard(b"one",ident)
         self.assertIn(ordinary,self.authority.leases[b"one"].windows)
+
+    def test_web_login_routes_only_explicit_owner_connection(self):
+        import io,json
+        from email.message import Message
+        from unittest.mock import Mock
+        import claude_connection as seats
+        from wsproto.events import TextMessage
+        cid="70e7edb4-8834-4c75-99e9-fe26c7372060"
+        h=Mock()
+        h.command="POST";h.path="/terminal/open";h.owner_uid.return_value=1001
+        h.server.terminal_origin="https://localhost:8444"
+        h.client_address=("127.0.0.1",31245)
+        def post(data):
+            payload=json.dumps(data,separators=(",",":")).encode()
+            h.headers=Message()
+            for k,v in (("Host","localhost:8443"),("Origin","https://localhost:8443"),("Content-Type","application/json"),("Content-Length",str(len(payload))),("X-Nexus-Key","fixture")): h.headers[k]=v
+            h.rfile=io.BytesIO(payload);h.respond.reset_mock()
+            self.authority._control(h)
+            return h.respond.call_args.args
+        with patch.object(self.authority,"offered",return_value=True),patch.object(term,"manager_launcher",return_value="/verified/manager"),patch.object(seats,"lease") as check:
+            data={"purpose":term.CLAUDE_WEB_LOGIN,"connection_id":cid}
+            self.assertEqual(post({"purpose":term.CLAUDE_WEB_LOGIN})[0],400)
+            self.assertEqual(post(dict(data,connection_id="invalid"))[0],409)
+            check.side_effect=seats.Unavailable("unknown_connection")
+            self.assertEqual(post(data)[0],409);check.assert_called_with(cid,1001,stored=False)
+            self.assertFalse(self.authority.leases)
+            check.side_effect=None
+            status,reply=post(data);self.assertEqual(status,200)
+            w=self.authority.leases[term.sha("fixture")].windows[json.loads(reply)["window"]]
+            self.assertEqual((w.connection_id,w.workspace_id),(cid,None))
+            op={"command":"open","channel":"1","payload":"stream","spawn":["ignored"],"pty":True}
+            event=TextMessage(data="\n"+json.dumps(op))
+            result=json.loads(term.LocalControls(w).event(event).data)
+            self.assertEqual(result["spawn"],["/usr/bin/bash","/verified/manager","--connection",cid,"web-login"])
+            with self.assertRaises(ValueError):term.LocalControls(w).event(event)
+            for purpose,action in (("claude_browser_disconnect","disconnect"),("claude_browser_restore","reconnect")):
+                with patch.object(seats,"roster",return_value={cid:{}}) as roster:
+                    status,reply=post(dict(data,purpose=purpose));self.assertEqual(status,200)
+                    if action=="disconnect":roster.assert_called_once_with(1001)
+                    else:check.assert_called_with(cid,1001,stored=True)
+                    specific=self.authority.leases[term.sha("fixture")].windows[json.loads(reply)["window"]]
+                    argv=json.loads(term.LocalControls(specific).event(event).data)["spawn"]
+                    self.assertEqual(argv[-3:],["--connection",cid,action])
+            h.owner_uid.return_value=None
+            self.assertEqual(post(data)[0],403)
 
     def test_expired_actual_browser_session(self):
         sessions=browser_owner.BrowserSessions(lambda uid:True)
@@ -308,7 +360,7 @@ class ManagerLauncherPinTests(unittest.TestCase):
         foundation=Path(term.__file__).resolve().parent
         public=set((foundation.parent/"tools"/"public-foundation-files.txt").read_text(encoding="utf-8").split())
         self.assertEqual(set(term.MANAGER_FILES),{"claude-manager.sh","claude_manager.py","nexus_mcp.py",
-                                                 "manager_mcp_config.py","claude_manager_scope.py"})
+                                                 "manager_mcp_config.py","claude_manager_scope.py","claude_connection.py"})
         for name,expected in term.MANAGER_FILES.items():
             self.assertIn(name,public,name+" is not shipped in the release")
             actual=hashlib.sha256((foundation/name).read_bytes()).hexdigest()

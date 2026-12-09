@@ -54,6 +54,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     prepare_state:'available',access:{...access,methods:access.methods.map(m=>({...m,
       app_installed:installed,prepare_state:'available'}))}
   }));
+  const defaultClaude=catalogue.claude.methods.some(m=>m.id==='claude_subscription')?'claude_subscription':'claude_manager_terminal';
   const retiredCheck=process.argv.includes('--retired-cleanup');
   const retiredGeneration=crypto.randomUUID();
   if(retiredCheck){
@@ -283,7 +284,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       assert.equal(await manage.isVisible(),true,'Saved second manager must be reachable from the third slot');
       await manage.press('Enter');
       const back=b('Späť k nastaveniu · Manažér 3 / 3');
-      assert.equal(await setup.locator('.first-provider:visible select[name=mode]').inputValue(),'claude_manager_terminal');
+      assert.equal(await setup.locator('.first-provider:visible select[name=mode]').inputValue(),defaultClaude);
       const open=b('Otvoriť Claude Code');
       assert.equal(opened.some(request=>request.purpose),false);
       await open.click();
@@ -340,7 +341,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           if(key==='claude'){
             await b('Spravovať nepripojený účet').click();
             assert.equal(await providers().inputValue(),'claude');
-            assert.equal(await page.locator('#first-setup .first-provider:visible select[name=mode]').inputValue(),'claude_manager_terminal');
+            assert.equal(await page.locator('#first-setup .first-provider:visible select[name=mode]').inputValue(),defaultClaude);
             await b('Pridať manažéra').waitFor();
           }
         }
@@ -359,7 +360,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     if(retiredCheck){
       await revealContext();
       await provider.selectOption('claude');
-      assert.equal(await mode.inputValue(),'claude_manager_terminal');
+      assert.equal(await mode.inputValue(),defaultClaude);
       assert.equal(await mode.locator('option[value=api]').count(),0);
       const revoke=account.getByRole('button',{name:'Odpojiť účet',exact:true});
       await revoke.click();
@@ -374,7 +375,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
         if(new URL(req.url()).pathname==='/provider')requests.push(req.postDataJSON());
       });
       await provider.selectOption('claude');
-      assert.equal(await mode.inputValue(),'claude_manager_terminal');
+      assert.equal(await mode.inputValue(),defaultClaude);
       await mode.selectOption('claude_personal');
       if(late && installed){
         // Before the first status answer the route is unknown: no terminal control is offered yet.
@@ -843,7 +844,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
     for(let i=0;i<keys.length;i++){
       await provider.focus();await provider.press(i?'ArrowDown':'Home');
       const key=keys[i];assert.equal(await provider.inputValue(),key);
-      assert.equal(await mode.inputValue(),key==='claude'?'claude_manager_terminal':key==='codex'?'subscription':'');
+      assert.equal(await mode.inputValue(),key==='claude'?defaultClaude:key==='codex'?'subscription':'');
       if(key==='claude' || key==='codex')await mode.selectOption('');
       assert(!/API má vlastnú fakturáciu|0,10 USD/.test(await account.innerText()));
       await provider.press('Tab');assert(await mode.evaluate(el=>document.activeElement===el));
@@ -873,7 +874,11 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
           await account.getByText('bash /opt/redimo-nexus/current/claude-personal.sh',{exact:true}).waitFor();
         }
         if(m.flow==='official_terminal'){
-          await account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true}).waitFor();
+          const managerNotice=account.getByText('Pripojenie manažéra čaká na potvrdenú úlohu v jeho vlákne.',{exact:true});
+          if(m.id==='claude_subscription'){
+            assert.equal(await managerNotice.count(),0);
+            assert.equal(await account.getByRole('button',{name:'Otvoriť Claude Code',exact:true}).count(),0);
+          }else await managerNotice.waitFor();
           assert.equal(await account.locator('input[name=credential],[data-challenge]').count(),0);
         }else if(m.flow==='vault_worker_api'){
           await account.getByRole('status').filter({hasText:m.guide_sk}).waitFor();
@@ -939,7 +944,7 @@ async function check(browser,width,installed,catalogue,deviceFlow=false,height=9
       const dict=lang==='sk'?{}:JSON.parse(await fs.readFile(path.join(root,'console-'+lang+'.json'),'utf8'));
       const label='Otvoriť pripojené relácie Claude Code';
       await account.getByRole('link',{name:dict[label] || label,exact:true}).waitFor();
-      const personal=catalogue.claude.methods[0];
+      const personal=catalogue.claude.methods.find(method=>method.id==='claude_personal');
       await account.getByText(dict[personal.guide_sk] || personal.guide_sk,{exact:true}).waitFor();
       await provider.selectOption('qwen');
       await mode.selectOption(docMethod);

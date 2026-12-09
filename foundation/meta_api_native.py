@@ -20,7 +20,6 @@ RUNTIME = Path("/run/redimo-nexus")
 API = "https://api.meta.ai/v1"
 STANDARD_TEXT_MODELS = {"muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3",
                         "muse-wonder", "muse-wonder-full", "muse-ember"}
-_session = None
 
 
 class TurnSlot:
@@ -74,18 +73,6 @@ def _kill(proc):
             pass
 
 
-def disconnect():
-    global _session
-    with _slot.lock:
-        _slot.cancel()
-        _session = None
-
-
-def ready():
-    with _slot.lock:
-        return _session is not None and available()
-
-
 def _args(model, source, api_key):
     return [str(meta_native.BINARY), "exec", "--provider", "meta", *(["--base-url", API] if api_key else []),
             "--model", model, *(["--api-key-stdin"] if api_key else []), "--prompt-file", source,
@@ -108,15 +95,16 @@ def _isolated_config(env, home):
             == {("defaults", "system_file", "absent"), ("policy", "system_file", "absent")})
 
 
-def temporary_home(prefix):
-    info = RUNTIME.lstat()
-    fs = subprocess.run(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", str(RUNTIME)],
+def temporary_home(prefix, *, runtime=None):
+    runtime = RUNTIME if runtime is None else runtime
+    info = runtime.lstat()
+    fs = subprocess.run(["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", str(runtime)],
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5,
                         env={"PATH": "/usr/bin:/bin"})
     if (fs.returncode or fs.stdout.strip() != b"tmpfs" or not stat.S_ISDIR(info.st_mode)
             or info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise ProviderError("Muse Code vyžaduje súkromné pracovisko v pamäti.")
-    return tempfile.TemporaryDirectory(prefix=prefix, dir=RUNTIME)
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=runtime)
 
 
 def environment(home, work):
@@ -125,10 +113,10 @@ def environment(home, work):
     return env
 
 
-def _run(key, model, prompt, epoch, *, slot=_slot, subscription_home=None):
+def _run(key, model, prompt, epoch, *, slot=_slot, subscription_home=None, worker_runtime=None):
     begin()
     try:
-        with temporary_home("muse-turn-") as home:
+        with temporary_home("muse-turn-", runtime=worker_runtime) as home:
             env = environment(subscription_home or home, home)
             if not _isolated_config(env, home):
                 raise ProviderError("Skontroluj lokálnu konfiguráciu Muse Code.")
@@ -139,7 +127,7 @@ def _run(key, model, prompt, epoch, *, slot=_slot, subscription_home=None):
                     raise ProviderError("Muse Code už pracuje alebo bolo volanie zrušené.")
                 proc = subprocess.Popen(_args(model, str(prompt_file), key is not None), cwd=home, env=env,
                                         stdin=subprocess.PIPE if key else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL, start_new_session=True)
+                                        stderr=subprocess.DEVNULL, start_new_session=worker_runtime is None)
                 slot.process = proc
             try:
                 if key:
@@ -163,7 +151,11 @@ def _run(key, model, prompt, epoch, *, slot=_slot, subscription_home=None):
                         raise ProviderError("Muse Code neposkytol platný text.")
                 return text
             finally:
-                _kill(proc)
+                if worker_runtime is None:
+                    _kill(proc)
+                elif proc.poll() is None:
+                    # K9 owns the whole adapter process group, including Muse descendants.
+                    proc.kill()
                 proc.wait(timeout=5)
                 if proc.stdin:
                     proc.stdin.close()
@@ -175,31 +167,58 @@ def _run(key, model, prompt, epoch, *, slot=_slot, subscription_home=None):
         raise ProviderError("Spustenie izolovanej aplikácie Muse Code zlyhalo.") from None
 
 
-def finish(key, model, *, api_consent=False):
-    global _session
-    if api_consent is not True:
-        raise ProviderError("Potvrď účtovanie v Meta Model API vrátane overovacieho volania.")
-    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9|._=+/:-]{16,512}", key):
-        raise ProviderError("Zadaj platný kľúč Meta Model API.")
-    if not isinstance(model, str) or model not in STANDARD_TEXT_MODELS:
-        raise ProviderError("Vyber podporovaný štandardný textový model Muse, napríklad muse-spark-1.3.")
-    with _slot.lock:
-        disconnect()
-        epoch = _slot.epoch
-    answer = _run(key, model, "Reply only with the word OK.", epoch)
-    with _slot.lock:
-        if epoch != _slot.epoch or answer.upper().strip(" .") != "OK":
-            raise ProviderError("Muse Code nepotvrdil skúšobné spojenie.")
-        _session = (key, model)
-    return {"model": model}
+class ApiSession:
+    """Existing owner-consented native API flow, with its own turn slot and no disk key."""
+    def __init__(self):
+        self.slot = TurnSlot()
+        self.session = None
+        self.connecting = False
+
+    def disconnect(self):
+        with self.slot.lock:
+            self.slot.cancel()
+            self.session = None
+            self.connecting = False
+
+    def ready(self):
+        with self.slot.lock:
+            return self.session is not None and available()
+
+    def finish(self, key, model, *, api_consent=False):
+        if api_consent is not True:
+            raise ProviderError("Potvrď účtovanie v Meta Model API vrátane overovacieho volania.")
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9|._=+/:-]{16,512}", key):
+            raise ProviderError("Zadaj platný kľúč Meta Model API.")
+        if not isinstance(model, str) or model not in STANDARD_TEXT_MODELS:
+            raise ProviderError("Vyber podporovaný štandardný textový model Muse.")
+        with self.slot.lock:
+            if self.session is not None or self.connecting:
+                raise ProviderError("Pred zmenou účtu odpoj toto pripojenie Muse Code.")
+            self.slot.cancel()
+            epoch = self.slot.epoch
+            self.connecting = True
+        try:
+            answer = _run(key, model, "Reply only with the word OK.", epoch, slot=self.slot)
+            with self.slot.lock:
+                if epoch != self.slot.epoch or answer.upper().strip(" .") != "OK":
+                    raise ProviderError("Muse Code nepotvrdil skúšobné spojenie.")
+                self.session = (key, model)
+        finally:
+            with self.slot.lock:
+                if epoch == self.slot.epoch:
+                    self.connecting = False
+        return {"model": model}
+
+    def plan(self, prompt, model=None):
+        if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 12000:
+            raise ProviderError("Neplatné zadanie pre Muse Code.")
+        with self.slot.lock:
+            if self.session is None or (model is not None and self.session[1] != model):
+                raise ProviderError("Over zvolený účet a model v Muse Code.")
+            key, selected_model = self.session
+            epoch = self.slot.epoch
+        return _run(key, selected_model, prompt, epoch, slot=self.slot)
 
 
-def plan(prompt):
-    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 12000:
-        raise ProviderError("Neplatné zadanie pre Muse Code.")
-    with _slot.lock:
-        if _session is None:
-            raise ProviderError("Pripoj účet v Meta Muse Code.")
-        key, model = _session
-        epoch = _slot.epoch
-    return _run(key, model, prompt, epoch)
+_legacy = ApiSession()
+finish, ready, disconnect, plan = _legacy.finish, _legacy.ready, _legacy.disconnect, _legacy.plan

@@ -19,6 +19,15 @@ from provider_application import ProviderApplication, ProviderFailure, ProviderO
 
 
 class ProviderLink:
+    @staticmethod
+    def for_selection(provider_key, bridge, selection, owner_state, store):
+        """Called by the authenticated owner dispatcher with its already registered K7 transport."""
+        from provider_bridge_catalog import PROVIDERS
+        descriptor = PROVIDERS.get(provider_key)
+        if descriptor is None or descriptor.addressed_link is None:
+            raise ValueError("addressed_provider_unavailable")
+        return descriptor.addressed_link(bridge, selection, owner_state, store)
+
     def __init__(self, bridge, application: ProviderApplication, *, provider_session_id: str | None = None,
                  log=None):
         if bridge.connection != application.connection.id:
