@@ -1,5 +1,24 @@
 :root { --rd-reading-opacity: 76%; }
 
+/* Content surfaces share the same tint as the reference product pages. */
+@media screen and (forced-colors: none) {
+  html:not([data-theme=hc]) body.redimo-studio {
+    --rd-reading-pane: color-mix(in srgb, var(--rd-pane-face, var(--studio-sheet, var(--rd-surface, var(--sheet, Canvas)))) var(--rd-reading-opacity), transparent);
+  }
+}
+
+html[data-theme=hc] body.redimo-studio {
+  --rd-reading-pane: var(--rd-pane-face, var(--studio-sheet, var(--rd-surface, Canvas)));
+}
+@media (prefers-contrast: more) {
+  html:is(:not([data-theme]), [data-theme=system]) body.redimo-studio {
+    --rd-reading-pane: var(--rd-pane-face, var(--studio-sheet, var(--rd-surface, Canvas)));
+  }
+}
+@media (forced-colors: active) {
+  html:root body.redimo-studio { --rd-reading-pane: Canvas; }
+}
+
 /* Each line is a separate tile. Only its background fades. */
 .rd-text-underlay {
   --rd-underlay-surface: var(--studio-sheet, Canvas);

@@ -476,3 +476,8 @@ antigravity_sandbox.py
 antigravity_vault_admin.py
 redimo-nexus-agy.service
 redimo-nexus-agy.socket
+geometry.css
+site-theme.js
+theme-lens-light.js
+theme-lens.css
+typography.css

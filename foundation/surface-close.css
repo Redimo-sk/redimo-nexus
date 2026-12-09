@@ -8,12 +8,12 @@ button.rd-action-icon {
   display: inline-grid;
   place-items: center;
   flex: none;
-  inline-size: max(44px, var(--rd-tap-target-min, 44px));
-  block-size: max(44px, var(--rd-tap-target-min, 44px));
-  min-inline-size: max(44px, var(--rd-tap-target-min, 44px));
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
+  inline-size: var(--rd-control-height);
+  block-size: var(--rd-control-height);
+  min-inline-size: var(--rd-control-height);
+  min-block-size: var(--rd-control-height);
   padding: 0;
-  border: 1px solid var(--rd-border-strong, var(--edge, ButtonText));
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, ButtonText));
   border-radius: 50%;
   color: var(--rd-text, var(--ink, ButtonText));
   background: var(--rd-surface, var(--sheet, ButtonFace));
@@ -55,8 +55,8 @@ button.rd-action-icon > span[aria-hidden="true"] > svg {
   }
 }
 button:is(.rd-surface-close, .rd-action-icon):focus-visible {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
-  outline-offset: 2px;
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 button:is(.rd-surface-close, .rd-action-icon):disabled { border-style: dashed; cursor: default; }
 button:is(.rd-surface-close, .rd-action-icon)[hidden] { display: none; }
