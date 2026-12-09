@@ -6,8 +6,9 @@
 // blank terminal on the first open and in a new window, correct after folding and reopening the panel).
 // Run on the owner's computer in its own throw-away browser profile with a QA account; never in the
 // owner's browser or with the owner's account. One run measures four steps:
-//   A first display (one click, observed without typing), C fold and D reopen the same window (marker
-//   after the reopen), then B a new window with the marker typed as soon as the terminal exists.
+//   A first display (one click, observed without typing, then the marker typed and erased), C fold and
+//   D reopen the same window (marker after the reopen), then B a new window with the marker typed as soon
+//   as the terminal exists.
 // Each step records only times, codes and counts: the frame and channel identity, PTY channel open,
 // ready and first data (bytes), xterm buffer rows, painted canvas pixels, pixels of a screenshot of the
 // terminal box that differ from its background, focus, and whether a short harmless marker typed
@@ -131,16 +132,19 @@ function frameProbe(marker){
           }
           // Flags of the cursor line only: is it on screen, does it end with a shell prompt, does the
           // marker follow that prompt. The text itself never leaves the frame.
+          // The cursor line is on screen only when its buffer index (baseY+cursorY) lies in the viewport
+          // (viewportY .. viewportY+rows-1). In a viewport scrolled into the history an older line is no
+          // current prompt: every cursor flag is false then.
           let cursor=null;
           if(term){
-            const b=term.buffer.active,line=b.getLine(b.baseY+b.cursorY),left=line?line.translateToString(true,0,b.cursorX):'';
+            const b=term.buffer.active,abs=b.baseY+b.cursorY,vis=abs-b.viewportY,onScreen=vis>=0&&vis<term.rows;
+            const line=onScreen?b.getLine(abs):null,left=line?line.translateToString(true,0,b.cursorX):'';
             const screen=document.querySelector('#the-terminal .xterm-screen')?.getBoundingClientRect();
-            const promptEnd=/[$#%>]\s*$/;
-            cursor={on_screen:b.cursorY>=0&&b.cursorY<term.rows,nonempty:left.trim().length>0,prompt:promptEnd.test(left),
-              marker:Boolean(marker)&&left.endsWith(marker),
-              marker_after_prompt:Boolean(marker)&&left.endsWith(marker)&&promptEnd.test(left.slice(0,left.length-marker.length))};
-            if(screen&&term.rows>0){
-              const h=screen.height/term.rows,y=screen.top+b.cursorY*h;
+            const promptEnd=/[$#%>]\s*$/,hasMarker=onScreen&&Boolean(marker)&&left.endsWith(marker);
+            cursor={on_screen:onScreen,nonempty:onScreen&&left.trim().length>0,prompt:onScreen&&promptEnd.test(left),
+              marker:hasMarker,marker_after_prompt:hasMarker&&promptEnd.test(left.slice(0,left.length-marker.length)),row_in_view:false};
+            if(onScreen&&screen&&term.rows>0){
+              const h=screen.height/term.rows,y=screen.top+vis*h;
               cursor.row={x:Math.round(screen.left),y:Math.round(y),w:Math.round(screen.width),h:Math.max(1,Math.round(h))};
               cursor.row_in_view=y>=0&&y+h<=innerHeight+1&&screen.left>=0&&screen.right<=innerWidth+1;
             }
@@ -150,6 +154,42 @@ function frameProbe(marker){
             nonempty_lines:lines,history_lines:history,canvases,painted_px:painted,
             frame_focus:a?(a.classList.contains('xterm-helper-textarea')?'xterm':a.tagName.toLowerCase()):null,
             visibility:document.visibilityState};
+}
+
+// A prompt is visible when the cursor line is on screen and in the page view, ends with a prompt
+// character and has ink in the screenshot of that row.
+function promptVisible(s){
+  const c=s&&s.cursor||{};
+  return Boolean(c.on_screen&&c.row_in_view&&c.prompt&&s.row_ink_px>0);
+}
+// Pure verdict of one step record (numbers and flags only). ok needs all of: the bound tab and frame,
+// terminal focus (page and xterm), for the reopen the same frame and PTY channel as the first display
+// (`same` is that record), screen lines, paint and ink, and
+//   - without a marker: a visible prompt in the settled state;
+//   - with a marker: a visible prompt before typing (except `immediate`, where it is only recorded as
+//     prompt_before_typing), then exactly the marker as typed input, shown after the prompt in a
+//     visible cursor row whose ink grew.
+function classify(r,{expectNew=false,same=null,marker='',immediate=false}={}){
+  const before=r.settled||{},s=(r.marker?r.after:before)||{},c=s.cursor||{};
+  if(!r.tab_bound)return 'tab_not_bound';
+  if(!s.frame)return 'no_frame';
+  if(r.name==='C_fold')return 'folded';
+  if(expectNew&&!r.new_pty_channels)return 'no_pty_channel';
+  if(same&&(r.new_pty_channels||!r.frame_token||r.frame_token!==same.frame_token||!r.channel_id||r.channel_id!==same.channel_id))return 'identity_changed';
+  const inb=r.channel?.in_bytes??0;
+  if(expectNew&&inb===0)return 'no_pty_data';
+  if(s.nonempty_lines===0)return 'data_without_screen_lines';
+  if(!(s.painted_px>0))return 'data_not_painted';
+  if(!(s.screen_ink_px>200))return 'painted_not_visible';
+  if(!(immediate&&r.marker)&&!promptVisible(before))return 'prompt_not_visible';
+  if(s.page_focus!=='terminal_frame'||s.frame_focus!=='xterm')return 'focus_missing';
+  if(r.marker){
+    if(!(r.marker.input_bytes>0))return 'input_not_received';
+    if(r.marker.input_bytes!==marker.length)return 'input_not_exact';
+    if(!c.marker_after_prompt)return 'marker_not_in_prompt_line';
+    if(!c.on_screen||!c.row_in_view||!(s.row_ink_px>0)||!(r.marker.row_ink_after>r.marker.row_ink_before))return 'input_not_visible';
+  }
+  return 'ok';
 }
 
 async function main(){
@@ -294,44 +334,24 @@ async function main(){
           page_focus:after.page_focus,frame_focus:after.frame_focus};
         if(rec.marker.sent_bytes>0)for(let i=0;i<o.marker.length;i++)await page.keyboard.press('Backspace');
         await page.waitForTimeout(300);
+        // The prompt before typing is its own check; for the immediate marker it is only recorded.
+        rec.prompt_before_typing=promptVisible(last);
       }
-      rec.class=classify(rec,expectNew,same);
+      // Identity against the first display, compared while both tokens still exist (booleans only leave).
+      if(same)rec.same_as_first={frame:Boolean(rec.frame_token)&&rec.frame_token===same.frame_token,channel:Boolean(rec.channel_id)&&rec.channel_id===same.channel_id};
+      rec.class=classify(rec,{expectNew,same,marker:o.marker,immediate});
       return rec;
-    }
-    // ok needs all of: the bound tab and frame, terminal focus (page and xterm), the same frame and
-    // PTY channel as the first display for the reopen, a visible cursor row that ends with a prompt,
-    // and for a marker step exactly the marker as typed input, shown after the prompt in that row.
-    function classify(r,expectNew,same){
-      // A marker step is judged on the state after typing (the new window types as soon as xterm exists).
-      const s=(r.marker?r.after:r.settled)||{},c=s.cursor||{};
-      if(!r.tab_bound)return 'tab_not_bound';
-      if(!s.frame)return 'no_frame';
-      if(r.name==='C_fold')return 'folded';
-      if(expectNew&&!r.new_pty_channels)return 'no_pty_channel';
-      if(same&&(r.new_pty_channels||r.frame_token!==same.frame_token||r.channel_id!==same.channel_id))return 'identity_changed';
-      const inb=r.channel?.in_bytes??0;
-      if(expectNew&&inb===0)return 'no_pty_data';
-      if(s.nonempty_lines===0)return 'data_without_screen_lines';
-      if(!(s.painted_px>0))return 'data_not_painted';
-      if(!(s.screen_ink_px>200))return 'painted_not_visible';
-      if(!c.on_screen||!c.row_in_view||!c.prompt||!(s.row_ink_px>0))return 'prompt_not_visible';
-      if(s.page_focus!=='terminal_frame'||s.frame_focus!=='xterm')return 'focus_missing';
-      if(r.marker){
-        if(r.marker.input_bytes===0)return 'input_not_received';
-        if(r.marker.input_bytes!==o.marker.length)return 'input_not_exact';
-        if(!r.marker.in_prompt_line)return 'marker_not_in_prompt_line';
-        if(!r.marker.row_visible||!(r.marker.row_ink_after>r.marker.row_ink_before))return 'input_not_visible';
-      }
-      return 'ok';
     }
     const trig=()=>trigger.click();
     // Same QA window before and after folding, then separately a new window with an immediate marker.
-    result.steps.A_first=await step('A_first',trig,{expectNew:true,marker:false,bindNewTab:true});
+    // The first display is observed before typing (timeline, settled), then the marker is typed too.
+    result.steps.A_first=await step('A_first',trig,{expectNew:true,marker:true,bindNewTab:true});
     result.steps.C_fold=await step('C_fold',trig,{expectNew:false,marker:false});
     result.steps.D_reopen=await step('D_reopen',trig,{expectNew:false,marker:true,same:result.steps.A_first});
     const plus=page.getByRole('button',{name:'Nové okno terminálu'});
     result.steps.B_new_window=await step('B_new_window',()=>plus.click(),{expectNew:true,marker:true,immediate:true,bindNewTab:true});
-    for(const k of Object.keys(result.steps)){const r=result.steps[k];r.same_as_first=k==='D_reopen'?{frame:r.frame_token===result.steps.A_first.frame_token,channel:r.channel_id===result.steps.A_first.channel_id}:undefined;delete r.frame_token;delete r.channel_id;if(r.settled){delete r.settled.frame_token;}if(r.after){delete r.after.frame_token;}}
+    // Tokens are removed only after every comparison (same_as_first is set inside the step).
+    for(const k of Object.keys(result.steps)){const r=result.steps[k];delete r.frame_token;delete r.channel_id;if(r.settled){delete r.settled.frame_token;}if(r.after){delete r.after.frame_token;}}
     const keys=['A_first','D_reopen','B_new_window'];
     const ok=keys.every(k=>result.steps[k].class==='ok');
     result.verdict=ok?'pass':'fail:'+keys.map(k=>k+'='+result.steps[k].class).join(',');
@@ -364,4 +384,4 @@ function finish(result,o,assets,code=0){
   process.exitCode=code;
 }
 if(require.main===module)main();
-module.exports={inkOfPng,cockpitWire,frameProbe};
+module.exports={inkOfPng,cockpitWire,frameProbe,classify,promptVisible};

@@ -7,10 +7,12 @@
 //    Cockpit's Terminal and counts its non-empty lines and painted pixels (numbers only).
 // 3. a websocket opened inside a cross-origin iframe (site isolation, as the terminal on its own port)
 //    reaches page.on('websocket'), and the PTY channel open, ready, first data and input bytes are seen.
+// 5. classify as a pure function on synthetic records: ok for A, B (immediate) and D, exact marker
+//    bytes, identity change of D, missing focus; frameProbe in a viewport scrolled into the history.
 'use strict';
 const assert=require('node:assert/strict'),http=require('node:http'),crypto=require('node:crypto');
 const {chromium}=require('playwright');
-const {inkOfPng,cockpitWire,frameProbe}=require('./measure_terminal_first_open.cjs');
+const {inkOfPng,cockpitWire,frameProbe,classify,promptVisible}=require('./measure_terminal_first_open.cjs');
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib');
 
 function wsServer(server,onOpen){
@@ -63,6 +65,21 @@ async function cockpitProbe(b){
   assert.deepEqual([prompt.cursor.on_screen,prompt.cursor.prompt,prompt.cursor.marker,prompt.cursor.row_in_view],[true,true,false,true],JSON.stringify(prompt.cursor));
   assert.deepEqual([typed.cursor.marker,typed.cursor.marker_after_prompt],[true,true],JSON.stringify(typed.cursor));
   assert.ok(typed.cursor.row.h>0&&typed.cursor.row.y>=0);
+  // Viewport scrolled into the history: the prompt at the bottom is no current prompt on screen.
+  await f.evaluate(([cr,lf])=>{let s=cr+lf;for(let i=0;i<60;i++)s+='hist '+i+cr+lf;window.printTest(s+'owner@nexus:~$ ');},[CR,LF]);
+  await p.waitForTimeout(600);
+  const atBottom=await f.evaluate(frameProbe,'nxqa');
+  const up=await f.evaluate(scrollTerm,-20);
+  await p.waitForTimeout(300);
+  const away=await f.evaluate(frameProbe,'nxqa');
+  const down=await f.evaluate(scrollTerm,0);
+  await p.waitForTimeout(300);
+  const back=await f.evaluate(frameProbe,'nxqa');
+  assert.ok(up.found&&up.viewportY<up.baseY&&down.viewportY===down.baseY,JSON.stringify([up,down]));
+  assert.deepEqual([atBottom.cursor.on_screen,atBottom.cursor.prompt],[true,true],JSON.stringify(atBottom.cursor));
+  assert.deepEqual([away.cursor.on_screen,away.cursor.prompt,away.cursor.marker,away.cursor.marker_after_prompt,away.cursor.row_in_view,'row' in away.cursor],[false,false,false,false,false,false],JSON.stringify(away.cursor));
+  assert.deepEqual([back.cursor.on_screen,back.cursor.prompt,back.cursor.row_in_view],[true,true,true],JSON.stringify(back.cursor));
+  assert.equal(back.cursor.row.y,atBottom.cursor.row.y,'row rectangle from the visible index');
   // Everything scrolled into the history: no visible line and no glyph, although the layer is opaque.
   await f.evaluate(([cr,lf])=>{let s='';for(let i=0;i<120;i++)s+=cr+lf;window.printTest(s);},[CR,LF]);
   await p.waitForTimeout(600);
@@ -71,9 +88,56 @@ async function cockpitProbe(b){
   await c.close();
   assert.equal(empty.xterm_instance,true,'xterm instance found');assert.equal(empty.nonempty_lines,0);assert.equal(empty.painted_px,0,'background is no glyph');
   assert.equal(full.nonempty_lines,3);assert.equal(full.cursor.prompt,false);assert.ok(full.painted_px>0,'painted');assert.equal(full.frame_token,empty.frame_token);
-  return 'xterm instance found, 0 then 3 visible lines, glyph pixels 0 then '+(full.painted_px>0?'>0':'0')+', history only: 0 visible lines and 0 glyph pixels';
+  return 'xterm instance found, 0 then 3 visible lines, glyph pixels 0 then '+(full.painted_px>0?'>0':'0')+', history only: 0 visible lines and 0 glyph pixels, scrolled viewport: cursor flags false, back at bottom: true';
+}
+// Runs in the terminal frame: the same xterm lookup as frameProbe, then scrollLines(n) or, for 0,
+// scrollToBottom. Returns only buffer positions.
+function scrollTerm(n){
+  let term=null;
+  for(const el of [document.getElementById('the-terminal'),...document.querySelectorAll('#the-terminal *')].slice(0,60)){
+    const k=el&&Object.keys(el).find(x=>x.startsWith('__reactFiber$'));if(!k)continue;
+    for(let f=el[k];f&&!term;f=f.return){const t=f.stateNode&&f.stateNode.terminal;if(t&&t.buffer&&t.buffer.active)term=t;}
+    if(term)break;
+  }
+  if(!term)return {found:false};
+  if(n)term.scrollLines(n);else term.scrollToBottom();
+  const b=term.buffer.active;return {found:true,viewportY:b.viewportY,baseY:b.baseY};
+}
+// classify on synthetic records (flags and numbers only).
+function classifyCases(){
+  const M='abc';
+  const cur=(o)=>Object.assign({on_screen:true,row_in_view:true,prompt:true,marker:false,marker_after_prompt:false},o);
+  const view=(o)=>Object.assign({frame:true,nonempty_lines:3,painted_px:500,screen_ink_px:5000,row_ink_px:300,page_focus:'terminal_frame',frame_focus:'xterm',cursor:cur()},o);
+  // After typing: "bash-5.2$ abc" -> ends with a letter, marker after the prompt.
+  const typed=(o)=>view(Object.assign({row_ink_px:420,cursor:cur({prompt:false,marker:true,marker_after_prompt:true})},o));
+  const mk=(o)=>Object.assign({input_bytes:3,row_ink_before:300,row_ink_after:420,row_visible:true,in_prompt_line:true},o);
+  const A={name:'A_first',tab_bound:true,new_pty_channels:1,channel:{in_bytes:120},frame_token:'f1',channel_id:'4',settled:view(),after:typed(),marker:mk()};
+  const B={name:'B_new_window',tab_bound:true,new_pty_channels:1,channel:{in_bytes:90},frame_token:'f2',channel_id:'6',
+    settled:view({nonempty_lines:0,painted_px:0,screen_ink_px:0,row_ink_px:0,cursor:cur({prompt:false,nonempty:false})}),after:typed(),marker:mk({row_ink_before:0})};
+  const D={name:'D_reopen',tab_bound:true,new_pty_channels:0,channel:{in_bytes:200},frame_token:'f1',channel_id:'4',settled:view(),after:typed(),marker:mk()};
+  const k=(r,opt)=>classify(r,Object.assign({marker:M},opt));
+  const with_=(r,o)=>Object.assign({},r,o);
+  const got={
+    A:k(A,{expectNew:true}),B:k(B,{expectNew:true,immediate:true}),D:k(D,{same:A}),
+    B_not_immediate:k(B,{expectNew:true}),
+    A_marker_short:k(with_(A,{marker:mk({input_bytes:2})}),{expectNew:true}),
+    A_marker_long:k(with_(A,{marker:mk({input_bytes:4})}),{expectNew:true}),
+    A_no_input:k(with_(A,{marker:mk({input_bytes:0})}),{expectNew:true}),
+    D_channel:k(with_(D,{channel_id:'5'}),{same:A}),D_frame:k(with_(D,{frame_token:'f9'}),{same:A}),D_new_pty:k(with_(D,{new_pty_channels:1}),{same:A}),
+    A_page_focus:k(with_(A,{after:typed({page_focus:'body'})}),{expectNew:true}),
+    D_xterm_focus:k(with_(D,{after:typed({frame_focus:'textarea'})}),{same:A}),
+    A_scrolled_before:k(with_(A,{settled:view({cursor:cur({on_screen:false,row_in_view:false,prompt:false})})}),{expectNew:true}),
+    A_marker_not_after_prompt:k(with_(A,{after:typed({cursor:cur({prompt:false,marker:true,marker_after_prompt:false})})}),{expectNew:true}),
+  };
+  assert.deepEqual(got,{A:'ok',B:'ok',D:'ok',B_not_immediate:'prompt_not_visible',A_marker_short:'input_not_exact',A_marker_long:'input_not_exact',
+    A_no_input:'input_not_received',D_channel:'identity_changed',D_frame:'identity_changed',D_new_pty:'identity_changed',
+    A_page_focus:'focus_missing',D_xterm_focus:'focus_missing',A_scrolled_before:'prompt_not_visible',A_marker_not_after_prompt:'marker_not_in_prompt_line'});
+  assert.deepEqual([promptVisible(B.settled),promptVisible(A.settled)],[false,true]);
+  return Object.keys(got).length;
 }
 async function main(){
+  // 5. classify as a pure function
+  const classified=classifyCases();
   // 2. protocol parsing
   const w=cockpitWire();const fake={handlers:{},on(k,f){this.handlers[k]=f;}};w.attach(fake);
   fake.handlers.framesent({payload:'\n'+JSON.stringify({command:'open',channel:'4',payload:'stream',pty:true,spawn:['/bin/bash']})});
@@ -117,7 +181,7 @@ async function main(){
     assert.ok(ch&&ch.pty&&ch.openAt&&ch.readyAt&&ch.firstDataAt,'open/ready/data seen');
     assert.equal(ch.inBytes,8);assert.equal(ch.outBytes,4);
     const cockpit=await cockpitProbe(b);
-    console.log('PASS measure_terminal_first_open self-test: Cockpit 314 probe: '+cockpit+'; PNG ink exact (1000 px), Cockpit protocol keeps only ids/sizes/byte counts, websocket of a cross-origin frame observed (open, ready, first data 8 B, input 4 B)');
+    console.log('PASS measure_terminal_first_open self-test: classify '+classified+' synthetic cases; Cockpit 314 probe: '+cockpit+'; PNG ink exact (1000 px), Cockpit protocol keeps only ids/sizes/byte counts, websocket of a cross-origin frame observed (open, ready, first data 8 B, input 4 B)');
   }finally{await b.close();owner.close();term.close();}
 }
 main().catch(e=>{console.error('FAIL',e.message);process.exit(1);});
