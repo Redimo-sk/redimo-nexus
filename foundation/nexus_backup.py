@@ -41,6 +41,7 @@ ROOT = "/var/backups/redimo-nexus"
 ID = re.compile(r"[0-9]{8}T[0-9]{6}Z(-[0-9]+)?")
 SKIP = re.compile(r"(xtrabackup_|mariadb_backup_|backup-my\.cnf$)")  # backup metadata, not server files
 KEEP = {"daily": 13, "weekly": 5, "monthly": 13, "yearly": 10}
+ATTEMPT = re.compile(r"[0-9a-f]{32}")  # the caller's id of a restore attempt (nexus_upgrade.py journal)
 
 
 def now():
@@ -293,7 +294,14 @@ def server(action, mode, unit, ctl="/usr/bin/systemctl"):
             raise Refused("systemctl %s %s failed" % (action, unit))
 
 
-def restore(root, backup_id, socket, mode="systemd", unit="mariadb.service", datadir=None, ctl="/usr/bin/systemctl"):
+def restore(root, backup_id, socket, mode="systemd", unit="mariadb.service", datadir=None, ctl="/usr/bin/systemctl",
+            attempt=None):
+    """attempt: the caller's id of this restore. Once the restored database passed its check, the record
+    restored-ATTEMPT.json is written durably next to the backup: the only proof that this attempt finished."""
+    if attempt is not None and not ATTEMPT.fullmatch(attempt):
+        raise Refused("invalid attempt id")
+    if attempt is not None and mode != "systemd":
+        raise Refused("a restore attempt is recorded only after its check (--server systemd)")
     copy = find(root, backup_id)
     if not verified(copy):
         raise Refused("backup %s has no successful verification: run verify first" % backup_id)
@@ -336,6 +344,12 @@ def restore(root, backup_id, socket, mode="systemd", unit="mariadb.service", dat
             result["check"] = check(root, backup_id, socket)
             if result["check"]["result"] != "ok":
                 raise Refused("the restored database differs from backup %s" % backup_id)
+            if attempt is not None:
+                record = {"attempt": attempt, "id": backup_id, "files_sha256": sha_file(copy / "files.sha256"),
+                          "datadir": str(datadir), "kept_aside": str(aside), "check": "ok", "finished_at": stamp(now())}
+                nexus_migrate.write_durably(copy / ("restored-" + attempt + ".json"),
+                                            json.dumps(record, sort_keys=True).encode("ascii"))
+                result["completion"] = attempt
     except BaseException:
         put_back(datadir, aside, mode, unit, ctl)
         raise
@@ -355,6 +369,21 @@ def put_back(datadir, original, mode, unit, ctl):
         server("start", mode, unit, ctl)
     except Refused:
         pass
+
+
+def restored(root, backup_id, attempt):
+    """The completion record of a restore attempt, checked against the backup as it is now: ok, absent or mismatch."""
+    if not ATTEMPT.fullmatch(attempt or ""):
+        raise Refused("invalid attempt id")
+    copy = find(root, backup_id)
+    path = copy / ("restored-" + attempt + ".json")
+    if not path.is_file():
+        return {"id": backup_id, "attempt": attempt, "result": "absent"}
+    doc = json.loads(path.read_text(encoding="ascii"))
+    ok = (isinstance(doc, dict) and doc.get("attempt") == attempt and doc.get("id") == backup_id
+          and doc.get("check") == "ok" and doc.get("files_sha256") == sha_file(copy / "files.sha256"))
+    return {"id": backup_id, "attempt": attempt, "result": "ok" if ok else "mismatch",
+            "finished_at": doc.get("finished_at") if isinstance(doc, dict) else None}
 
 
 def check(root, backup_id, socket):
@@ -404,7 +433,8 @@ def prune(root, keep, apply=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("backup", "verify", "restore", "check", "prune", "daily", "list", "tools"))
+    parser.add_argument("command", choices=("backup", "verify", "restore", "restored", "check", "prune", "daily", "list",
+                                            "tools", "capabilities"))
     parser.add_argument("--id")
     parser.add_argument("--root", default=ROOT)
     parser.add_argument("--socket", default="/run/mysqld/mysqld.sock")
@@ -414,20 +444,26 @@ def main(argv=None):
     parser.add_argument("--unit", default="mariadb.service")
     parser.add_argument("--systemctl", default="/usr/bin/systemctl")
     parser.add_argument("--datadir")
+    parser.add_argument("--attempt", help="restore, restored: the caller's id of the restore attempt (32 hex digits)")
     parser.add_argument("--apply", action="store_true", help="prune: remove (default: only list)")
     for period, n in KEEP.items():
         parser.add_argument("--keep-" + period, type=int, default=n)
     args = parser.parse_args(argv)
     keep = {p: getattr(args, "keep_" + p) for p in KEEP}
     try:
-        if args.command != "tools" and os.geteuid() != 0:  # tools only looks programs up; it changes nothing
+        if args.command not in ("tools", "capabilities") and os.geteuid() != 0:  # tools only looks programs up; it changes nothing
             raise Refused("run as root")
         if args.command == "backup":
             out = backup(args.socket, args.root, args.release)
         elif args.command == "verify":
             out = verify(args.root, args.id)
         elif args.command == "restore":
-            out = restore(args.root, args.id, args.socket, args.server, args.unit, args.datadir, args.systemctl)
+            out = restore(args.root, args.id, args.socket, args.server, args.unit, args.datadir, args.systemctl,
+                          args.attempt)
+        elif args.command == "restored":
+            out = restored(args.root, args.id, args.attempt)
+        elif args.command == "capabilities":  # nexus_upgrade.py asks before it relies on --attempt
+            out = {"restore_attempt": 1}
         elif args.command == "check":
             out = check(args.root, args.id, args.socket)
         elif args.command == "prune":

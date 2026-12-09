@@ -22,8 +22,14 @@ STATE/upgrade-pending.json before it runs, so recover knows whether the database
 only then. A rollback of class 2 or 3 restores the backup taken before that upgrade and needs --restore-backup:
 writes made after the upgrade leave the running database (the replaced data directory is kept aside). A backup
 is put back once per journal: the journal then reads "restored", so a recover after a failed return never sets
-aside what was written since. It reads "restoring" before the data directory is touched: a recover after an
-interrupted restore checks the database against the backup and never restores it a second time. A journal of an earlier version of this tool does not say whether its backup was put
+aside what was written since. It reads "restoring", with a new attempt id, before the data directory is touched;
+nexus_backup.py records the completion of that attempt next to the backup only after the physical restore passed
+its check. A recover after an interrupted restore moves on only with that record of the same attempt and backup;
+without it the fence stays and the restore is left to the operator: it is never run a second time. The fence a
+run takes carries its owner id (kept in the journal); only that record is lifted, and a return whose journal has no
+owner, or whose tools cannot lift by owner or record a restore, stops before anything is stopped, for the operator.
+A Git socket that was active before the upgrade is confirmed after health by a connection to it and the fixed
+answer of the worker to an empty request (read only). A journal of an earlier version of this tool does not say whether its backup was put
 back: recover refuses it when a receipt shows the restore (it never restores that backup again) and otherwise
 restores only with --restore-backup. Such a journal is closed in two steps: --attest-legacy (read only) prints an
 attestation of the last restore, the verified backup and the running release with its SHA-256; --attestation FILE
@@ -83,6 +89,7 @@ SYSTEM_SUFFIXES = (".service", ".timer", ".socket")
 SYSTEM_FILES = frozenset({"redimo-nexus-connect", "nexus-pripojit", "nexus-browser-login.sh", "lan-tls.conf"})
 DB_TOOLS = ("nexus_backup.py", "nexus_migrate.py")  # classes 2 and 3 run these from the new release
 CHANGED_DB = ("migrating", "switching")  # journal phases after which a failure restores the backup
+RUN_ID = re.compile(r"[0-9a-f]{32}")  # fence owner and restore attempt ids (os.urandom(16).hex())
 
 
 class Refused(RuntimeError):
@@ -562,6 +569,22 @@ class Node:
                    or out.get("result") or code), Failed)
         return out
 
+    def caps(self, rev):
+        """What the database tools of a release support ({} for a release from before 'capabilities')."""
+        found = {}
+        for name in DB_TOOLS:
+            code, line = self.tool(rev, name, "capabilities")
+            try:
+                doc = json.loads(line) if code == 0 else None
+            except ValueError:
+                doc = None
+            if isinstance(doc, dict):
+                found.update(doc)
+        return found
+
+    def git_probe(self):
+        return git_probe(self.git_listen)
+
     def runner(self, rev, *args):
         code, line = self.tool(rev, "nexus_migrate.py", *args, "--socket", self.socket)
         require(code == 0, "nexus_migrate.py %s: %s" % (args[0], line[:300]), Failed)
@@ -712,6 +735,32 @@ def apply_class1(node, report, prev, new, files):
 GIT_SOCKET = "redimo-nexus-github.socket"
 GIT_LISTEN = "/run/redimo-nexus-github.sock"  # ListenStream= of GIT_SOCKET
 GIT_UNITS = (MAIN, GIT_SOCKET, "redimo-nexus-github-worker.service")
+GIT_PROBE = b"{}\n"  # an empty request: github_worker.py refuses it before it reads a policy or contacts GitHub
+GIT_PROBE_ANSWER = {"ok": False, "error": "github_invalid_request"}
+
+
+def git_probe(path, timeout=20.0):
+    """A connection to the Git socket (one bound without listen() refuses it) and the fixed answer of the worker
+    systemd starts for it to an empty request. Read only: the worker refuses the request before it reads a policy,
+    a lease or the network."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(timeout)
+        try:
+            peer.connect(str(path))
+        except OSError as exc:
+            return {"listening": False, "error": exc.__class__.__name__}
+        try:
+            peer.sendall(GIT_PROBE)
+            peer.shutdown(socket.SHUT_WR)
+            with peer.makefile("rb") as stream:
+                line = stream.readline(4097)
+        except OSError as exc:
+            return {"listening": True, "worker": False, "error": exc.__class__.__name__}
+    try:
+        answer = json.loads(line)
+    except ValueError:
+        answer = None
+    return {"listening": True, "worker": answer == GIT_PROBE_ANSWER}
 
 
 def git_unit_change(old, new):
@@ -851,13 +900,37 @@ def git_restore_socket(node, snap):
 
 
 def owner_args(pending):
-    """The fence owner of this journal (journals of an earlier version have none: their runner knows no --owner)."""
-    return ["--owner", pending["fence_owner"]] if pending.get("fence_owner") else []
+    """The fence owner of this journal; tools_gate() made sure a return has one and tools that accept it."""
+    require(RUN_ID.fullmatch(pending.get("fence_owner") or ""), "the journal names no fence owner", Failed)
+    return ["--owner", pending["fence_owner"]]
+
+
+def tools_gate(node, pending, kind=Failed):
+    """Before anything stops: a return that lifts the fence needs this journal's owner id and a runner that lifts
+    only that owner's record; one that restores (or confirms an interrupted restore) needs a backup tool that
+    records the completion of an attempt. Otherwise nothing is stopped and the operator takes over."""
+    unfence = bool(pending.get("fence") or (pending.get("fenced") and "git_units" not in pending))
+    restore = pending.get("phase") in CHANGED_DB + ("restoring",)
+    if not (unfence or restore):
+        return
+    hand = (" Nothing was stopped: check the fence records (nexus_migrate.py) and the database, then lift the fence "
+            "or restore by hand and run recover.")
+    if unfence:
+        require(RUN_ID.fullmatch(pending.get("fence_owner") or ""), "the journal names no fence owner: the fence is "
+                "not lifted automatically." + hand, kind)
+    caps = node.caps(pending["new"])
+    if unfence:
+        require(caps.get("fence_owner") == 1, "nexus_migrate.py of %s cannot lift only this run's fence (--owner)."
+                % pending["new"][:12] + hand, kind)
+    if restore:
+        require(caps.get("restore_attempt") == 1, "nexus_backup.py of %s records no completed restore attempt."
+                % pending["new"][:12] + hand, kind)
 
 
 def git_panel_confirm(node, snap):
     """After the restored release passed health: the Git panel is as it was before the upgrade. A socket that was
-    active listens again (its path is a socket); one that was inactive stays inactive and is recorded so. Its
+    active accepts a connection again and its worker answers (git_probe); one that was inactive stays inactive and
+    is recorded so. Its
     enablement equals the snapshot."""
     state = git_socket_state(node)
     enabled = state["UnitFileState"] == "enabled"
@@ -868,10 +941,11 @@ def git_panel_confirm(node, snap):
         return {"socket": "inactive", "enabled": enabled, "as_before": True,
                 "note": "inactive before the upgrade: kept inactive"}
     require(state["ActiveState"] == "active", "Git socket is %s after the return" % state["ActiveState"], Failed)
-    listen = getattr(node, "git_listen", None)
-    listening = None if listen is None else (os.path.lexists(listen) and stat.S_ISSOCK(os.lstat(listen).st_mode))
-    require(listening is not False, "Git socket is active but %s is not a listening socket" % listen, Failed)
-    return {"socket": "active", "enabled": enabled, "as_before": True, "listening": listening}
+    probe = node.git_probe()
+    require(probe.get("listening") is True, "Git socket is active but does not accept a connection (%s)"
+            % probe.get("error"), Failed)
+    require(probe.get("worker") is True, "the Git worker did not give its read-only answer", Failed)
+    return {"socket": "active", "enabled": enabled, "as_before": True, "listening": True, "worker": "answered"}
 
 
 def write_journal(node, pending):
@@ -885,6 +959,9 @@ def apply_db(node, report, prev, new, files, cls, fenced):
     report.step("stage", new)
     for name in DB_TOOLS:
         require((node.base / "releases" / new / name).is_file(), "the new release carries no " + name)
+    caps = node.caps(new)
+    require(caps.get("fence_owner") == 1 and caps.get("restore_attempt") == 1,
+            "the database tools of the new release cannot fence by owner or record a restore")
     services = node.services()
     pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
                "backup_id": None, "fenced": fenced, "fence": False, "fence_accounts": [],
@@ -929,7 +1006,9 @@ def apply_db(node, report, prev, new, files, cls, fenced):
         report.step("backup", {"id": made["id"], "quiescent": made["quiescent"], "verified": True})
         pending["phase"] = "migrating"  # only now: the writers are verified fenced and the backup verified
         write_journal(node, pending)
-        fence = ["--fence-held"] + (["--fenced"] if fenced else [])
+        # nexus_migrate.py does not hold its command lock between fence and apply: with --owner the runner checks
+        # that the record is this run's and that every application account is locked right now
+        fence = ["--fence-held", *owner_args(pending)] + (["--fenced"] if fenced else [])
         if state == "unregistered":
             line = node.runner(new, "adopt", "--installed", str(node.base / "releases" / prev), "--release", new,
                                *fence)
@@ -970,6 +1049,7 @@ def return_to(node, report, pending):
     restored when the journal says the database may have changed, the fence is lifted, prev starts and is verified.
     The tools come from pending["new"], the release the journal was written for. True when prev passed health."""
     try:
+        tools_gate(node, pending)
         if "git_units" in pending:
             git_quiesce(node)
         node.stop(pending["services"])
@@ -982,26 +1062,35 @@ def return_to(node, report, pending):
             write_journal(node, pending)
             report.step("restore", {"id": pending["backup_id"], "already": True})
         elif pending["phase"] == "restoring":
-            # a physical restore of this journal started and never reported back (the controller stopped): its result
-            # is checked against the backup, never restored a second time; a database that does not answer or
-            # differs stops the return here for a restore by hand
-            hand = ("the interrupted restore of backup %s is not confirmed: it is not run again; restore it by hand "
-                    "(nexus_backup.py restore --id %s) and run recover" % (pending["backup_id"], pending["backup_id"]))
+            # a physical restore of this journal started and never reported back (the controller stopped). Equal
+            # counts or schema prove nothing about this attempt: only the completion record nexus_backup.py writes
+            # once the restore of this attempt passed its check does. Without it the fence stays and the restore is
+            # left to the operator; it is never run a second time.
+            attempt = pending.get("restore_attempt") or ""
+            hand = ("the interrupted restore of backup %s (attempt %s) has no completion record: it is not run "
+                    "again and the fence stays; restore it by hand (nexus_backup.py restore --id %s --attempt %s) "
+                    "and run recover" % (pending["backup_id"], attempt or "none", pending["backup_id"],
+                                         attempt or "<32 hex digits>"))
+            require(RUN_ID.fullmatch(attempt), hand, Failed)
             try:
-                out = node.backup_tool(pending["new"], "check", "--id", pending["backup_id"])
+                out = node.backup_tool(pending["new"], "restored", "--id", pending["backup_id"], "--attempt", attempt)
             except Failed as exc:
                 raise Failed(hand + " (%s)" % exc) from None
-            require(out.get("result") == "ok", hand, Failed)
+            require(out.get("result") == "ok" and out.get("id") == pending["backup_id"]
+                    and out.get("attempt") == attempt, hand, Failed)
             pending["phase"] = "restored"
             write_journal(node, pending)
-            report.step("restore", {"id": pending["backup_id"], "interrupted": True, "checked": True})
+            report.step("restore", {"id": pending["backup_id"], "interrupted": True, "completion": attempt})
         elif pending["phase"] in CHANGED_DB:
             require(pending.get("backup_id"), "no backup recorded for a changed database", Failed)
-            pending["phase"] = "restoring"  # durable before the data directory is touched (see above)
+            # durable before the data directory is touched, with the id the completion record will carry
+            pending.update(phase="restoring", restore_attempt=os.urandom(16).hex())
             write_journal(node, pending)
-            out = node.backup_tool(pending["new"], "restore", "--id", pending["backup_id"], "--server", "systemd")
+            out = node.backup_tool(pending["new"], "restore", "--id", pending["backup_id"], "--server", "systemd",
+                                   "--attempt", pending["restore_attempt"])
             require(out.get("check", {}).get("result") == "ok", "the restored database differs from backup %s"
                     % pending["backup_id"], Failed)
+            require(out.get("completion") == pending["restore_attempt"], "the restore recorded no completion", Failed)
             pending["phase"] = "restored"
             write_journal(node, pending)
             report.step("restore", {"id": pending["backup_id"], "kept_aside": out.get("kept_aside")})
@@ -1425,6 +1514,8 @@ def run(args, report):
             pending["fence_owner"] = os.urandom(16).hex()  # owns no record: the receipt's accounts are unlocked only
             if "git_units" in receipt:
                 pending["git_units"] = receipt["git_units"]
+            # the tools of the running release: refused before the journal exists and before anything stops
+            tools_gate(node, pending, Refused)
             write_journal(node, pending)
             if not return_to(node, report, pending):
                 return "failed"
