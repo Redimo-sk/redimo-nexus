@@ -361,14 +361,25 @@ class Broker:
         # nie je dostupný."): store and verify answer unsupported_method before the key reaches the vault and before
         # a worker is asked (architect 9. 12. 05:07Z, variant A). The handler is not called, so no request, account or
         # consent row is written.
-        method = self.console_method(data)
-        wire.require(method is None or not self.adapter_missing(method), 'unsupported_method')
+        wire.require(not self.adapter_guard(data), 'unsupported_method')
         return handler(data)
+
+    def adapter_guard(self, data):
+        """True when a console store or verify names a vault method whose adapter file is missing. Any other error of
+        the check itself leaves the request to its handler as before and goes to the journal (variant A); the line
+        names the action and the error class, never a field of the request."""
+        try:
+            method = self.console_method(data)
+            return method is not None and self.adapter_missing(method)
+        except Exception as error:
+            print('k9-broker: adapter check failed action=%s error=%s, the request goes on unchanged'
+                  % (data.get('action'), type(error).__name__), file=sys.stderr, flush=True)
+            return False
 
     def console_method(self, data):
         """The vault method a console store or verify would use, or None where the handler judges the request on its
         own: any other action, a malformed field, a method outside the table or of another provider, an account that
-        is unknown, removed or still storing, and a database fault."""
+        is unknown, removed or still storing, and a database fault, which the journal records."""
         action = data.get('action')
         if action == 'store':
             provider, method = data.get('provider'), data.get('access_method')
@@ -377,7 +388,10 @@ class Broker:
                 account = wire.identifier(data.get('account_id'))
                 with self.db.transaction() as cur:
                     row = self.account(cur, account)
-            except wire.Refused:
+            except wire.Refused as exc:
+                if exc.code == 'unavailable':  # the database did not answer the check; the handler reads it again
+                    print('k9-broker: adapter check skipped action=verify code=unavailable', file=sys.stderr,
+                          flush=True)
                 return None
             provider, method = row['provider'], row['access_method']
         else:
@@ -388,12 +402,14 @@ class Broker:
     def adapter_missing(self, method):
         """True only when the adapter file the worker would run (k9_runtime.Worker.adapter: <adapters>/<method>) does
         not exist. Any other outcome of the check (an adapter the worker would refuse, a path the broker may not read)
-        changes nothing: the worker judges it as before."""
+        changes nothing: the worker judges it as before, and an error of the check itself goes to the journal."""
         try:
             (self.adapters / method).lstat()
         except FileNotFoundError:
             return True
-        except OSError:
+        except OSError as error:
+            print('k9-broker: adapter check method=%s errno=%s, the worker judges the request as before'
+                  % (method, error.errno), file=sys.stderr, flush=True)
             return False
         return False
 
