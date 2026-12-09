@@ -42,6 +42,25 @@ if [[ $1 = install-monitor ]]; then
     systemctl enable --now redimo-nexus-provider-check.timer
     exit 0
 fi
+# The existing prepare path is shared by clean setup and supported post-upgrade preparation.
+# A check, including the timer, must never install software or start a service.
+if [[ $1 = prepare ]]; then
+    grokbot_skip=0
+    prev=''
+    for arg in "${@:2}"; do
+        case "$prev:$arg" in --skip:grokbot-local-*|*:--skip=grokbot-local-*) grokbot_skip=1 ;; esac
+        prev=$arg
+    done
+    if [[ $grokbot_skip = 0 ]]; then
+        /usr/bin/python3 -IB "$target/install_grokbot.py" || {
+            state_tmp=$(mktemp -- "$config/.grokbot-preparation.XXXXXXXX")
+            printf 'failed\n' >"$state_tmp"
+            chmod 0644 "$state_tmp"
+            mv -T -- "$state_tmp" "$config/grokbot-preparation"
+            echo "GrokBot: miestna brána potrebuje kontrolu správcu." >&2
+        }
+    fi
+fi
 report_tmp=$(mktemp -- "$config/.provider-preparation.XXXXXXXX")
 trap 'rm -f -- "$report_tmp"' EXIT
 rc=0

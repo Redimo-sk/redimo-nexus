@@ -1,0 +1,49 @@
+[Unit]
+Description=REDIMO Nexus - brána cloudových botov (MCP, OAuth)
+After=network.target redimo-nexus-most.service
+Requires=redimo-nexus-most.service
+
+[Service]
+Type=simple
+User=redimo-nexus-brana
+Group=redimo-nexus-brana
+EnvironmentFile=/etc/redimo-nexus-brana-boti/brana.env
+WorkingDirectory=/opt/nexus-grokbot/f46f452c
+ExecStart=/opt/nexus-grokbot/f46f452c/venv/bin/python /opt/nexus-grokbot/f46f452c/brana_boti.py
+ExecStartPost=/usr/bin/python3 -IB /opt/nexus-grokbot/f46f452c/console-socket.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# spoločný adresár v /run s mostom (token mosta, riadiaci socket)
+RuntimeDirectory=redimo-nexus-brana-boti
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+StateDirectory=redimo-nexus-brana-boti
+StateDirectoryMode=0700
+# audit je v úložisku brana.sqlite v StateDirectory (v5), samostatný adresár záznamov netreba
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

@@ -20,7 +20,8 @@ if __name__ == "__main__":
 import provider_prepare as native
 import grokbot_bridge_probe as bridge
 
-LOCAL_BRIDGE = "grokbot-local-bridge"
+LOCAL_BRIDGE = bridge.BRIDGE
+LOCAL_COMPONENTS = {LOCAL_BRIDGE,bridge.GATEWAY}
 REQUIRED_PROVIDERS = ("codex","claude","grok","grokbot","qwen","meta","mistral","deepseek","kimi","groq","cerebras","gemini","antigravity")
 
 REPORT = Path("/etc/redimo-nexus/provider-preparation.json")
@@ -36,8 +37,8 @@ WATCH = {"qwen": ("node/bin/node", "lib/cli-entry.js"), "mistral": ("bin/vibe", 
 
 
 def _generation(key):
-    if key == LOCAL_BRIDGE:
-        return bridge.generation()
+    if key in LOCAL_COMPONENTS:
+        return bridge.generation(key)
     root = Path(native.APPS[key][1])
     paths = [root]
     if key == "kimi":
@@ -63,8 +64,8 @@ def _generation(key):
 
 
 def _installed(key):
-    if key == LOCAL_BRIDGE:
-        return bridge.verified()
+    if key in LOCAL_COMPONENTS:
+        return bridge.verified(key)
     _, _, module, probe = native.APPS[key]
     # The allow-list and probes are shared with the existing socket worker.
     try:
@@ -76,7 +77,7 @@ def _installed(key):
 def component(key, install, skip, *, backend=native, verify=_installed, clock=time.monotonic, sleep=time.sleep):
     if key in skip:
         return "skipped"
-    if key == LOCAL_BRIDGE:
+    if key in LOCAL_COMPONENTS:
         return "verified" if verify(key) else "not_prepared"
     if not backend.packaged(key):
         return "unavailable"
@@ -99,7 +100,14 @@ def assemble(values, observed_at):
     for key, entry in CATALOG.items():
         states = {c: values[c] for c in entry["components"]}
         distinct = set(states.values())
-        if entry["prerequisite"]:
+        if key == "grokbot" and bridge.installed_result()=="failed":
+            state, reason = "failed", "installation_or_verification_failed"
+        elif key == "grokbot" and states.get(bridge.GATEWAY) != "verified" and states.get(LOCAL_BRIDGE) == "verified" and bridge.installed_result()=="customer_https_origin_required":
+            # The owner step (public HTTPS address) keeps the reason the agent wizard already explains.
+            state, reason = "partial", "external_gateway_required"
+        elif key == "grokbot" and bridge.installed_result()=="manual_gateway_kept":
+            state, reason = "unavailable", "manual_gateway_kept"
+        elif entry["prerequisite"]:
             state, reason = ("partial" if "verified" in distinct else "unavailable"), entry["prerequisite"]
         elif distinct == {"verified"}:
             state, reason = "verified", None
@@ -138,7 +146,7 @@ def outcome(report, required):
 
 
 def _baseline():
-    return assemble({c: "not_prepared" if c == LOCAL_BRIDGE or native.packaged(c) else "unavailable" for c in COMPONENTS}, None)
+    return assemble({c: "not_prepared" if c in LOCAL_COMPONENTS or native.packaged(c) else "unavailable" for c in COMPONENTS}, None)
 
 
 def snapshot():
@@ -161,7 +169,7 @@ def snapshot():
         for key in values:
             if values[key] == "verified":
                 old = raw["generations"].get(key)
-                if (key != LOCAL_BRIDGE and key not in native.APPS) or not old or old != _generation(key):
+                if (key not in LOCAL_COMPONENTS and key not in native.APPS) or not old or old != _generation(key):
                     values[key] = "not_prepared"
         # Never pass free-form fields from a file into the portal.
         return assemble(values, stamp)

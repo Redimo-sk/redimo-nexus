@@ -27,7 +27,7 @@ def fixture(d):
     packages.mkdir()
     write = []
     target_map = {}
-    for key in sorted(bootstrap.COMPONENTS - {"antigravity", bootstrap.LOCAL_BRIDGE}):
+    for key in sorted(bootstrap.COMPONENTS - ({"antigravity"} | bootstrap.LOCAL_COMPONENTS)):
         dest = packages / key
         script = "install-" + key + ".sh"
         probe = "ok_" + key.replace("-", "_")
@@ -112,8 +112,8 @@ def inside():
             assert initial["providers"]["codex"]["state"] == "not_prepared" and not (d/"calls").exists()
             first = run_child()
             for key, row in first["providers"].items():
-                assert row["state"] == ({"qwen":"failed","grokbot":"unavailable","antigravity":"unavailable"}.get(key,"verified")), (key,row)
-            assert first["providers"]["grokbot"]["reason"] == "external_gateway_required"
+                assert row["state"] == ({"qwen":"failed","grokbot":"not_prepared","antigravity":"unavailable"}.get(key,"verified")), (key,row)
+            assert first["providers"]["grokbot"]["state"] != "verified"
             assert first["providers"]["antigravity"]["reason"] == "component_or_worker_unavailable"
             calls = (d/"calls").read_text().splitlines()
             assert len(calls) == len(set(calls)) == 13

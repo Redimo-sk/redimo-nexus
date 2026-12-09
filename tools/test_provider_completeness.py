@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -43,15 +44,21 @@ class Coverage(unittest.TestCase):
             self.assertEqual(prep.component(key,True,set(),backend=Backend,verify=lambda k:False),"failed")
         values = {c:"verified" for c in prep.COMPONENTS}
         values.update(deepseek="failed",gemini="failed",claude="skipped")
-        report = prep.assemble(values,"2026-01-01T00:00:00Z")
+        values[bridge.GATEWAY]="not_prepared"
+        with patch.object(bridge,"installed_result",return_value="customer_https_origin_required"):
+            report = prep.assemble(values,"2026-01-01T00:00:00Z")
         c = report["coverage"]
         self.assertEqual(c["verified"],9)
         self.assertEqual(set(c["incomplete"]),{"claude","grokbot","gemini","deepseek"})
         self.assertEqual(c["skipped"],["claude"])
         self.assertEqual(report["providers"]["grokbot"]["state"],"partial")
+        # The agent wizard explains this owner step under the reason it already knows.
         self.assertEqual(report["providers"]["grokbot"]["reason"],"external_gateway_required")
         self.assertEqual(prep.outcome(report,()),4)
         self.assertEqual(prep.outcome(report,["deepseek"]),3)
+        with patch.object(bridge,"installed_result",return_value="manual_gateway_kept"):
+            row = prep.assemble(values,"2026-01-01T00:00:00Z")["providers"]["grokbot"]
+        self.assertEqual((row["state"],row["reason"]),("unavailable","manual_gateway_kept"))
 
     def test_local_bridge(self):
         self.assertTrue(os.geteuid()==0 and os.stat("/proc/self/ns/mnt").st_ino != os.stat("/proc/1/ns/mnt").st_ino)
@@ -63,12 +70,61 @@ class Coverage(unittest.TestCase):
                 src.write_bytes(b"# synthetic code\n");unit.write_bytes(b"[Unit]\n");procs.write_text(str(process.pid))
                 info={"LoadState":"loaded","ActiveState":"active","SubState":"running","User":"redimo-nexus-brana",
                       "FragmentPath":str(unit),"NeedDaemonReload":"no","DropInPaths":"","MainPID":str(process.pid)}
-                with patch.multiple(bridge,SCRIPT=src,SERVICE=unit,PROCS=procs,SCRIPT_SHA256=hashlib.sha256(src.read_bytes()).hexdigest(),
-                                    UNIT_SHA256=hashlib.sha256(unit.read_bytes()).hexdigest()), patch.object(bridge,"service_state",return_value=info):
+                expected=d/"expected";expected.write_bytes(src.read_bytes())
+                template=d/"bridge.unit";template.write_bytes(unit.read_bytes())
+                rel=d/"release";rel.mkdir(mode=0o755);sums=rel/"SHA256SUMS"
+                def pin():
+                    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (template,expected)))
+                    os.chmod(sums,0o644)
+                pin()
+                with patch.object(bridge,"pairs",return_value=[(unit,template),(src,expected)]), patch.object(bridge,"procs",return_value=procs), patch.object(bridge,"service_state",return_value=info), patch.object(bridge,"SOURCE",rel):
                     self.assertTrue(bridge.verified())
                     info["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
                     info["ActiveState"]="active"; info["MainPID"]="2"; self.assertFalse(bridge.verified())
-                    info["MainPID"]=str(process.pid); src.write_bytes(b"changed"); self.assertFalse(bridge.verified())
+                    info["MainPID"]=str(process.pid); self.assertTrue(bridge.verified())
+                    # Each refusal below is isolated from the effective-version check; a positive control follows each.
+                    with patch.object(bridge,"current",return_value=True):
+                        # Pins come from the release SHA256SUMS, not only from the template next to it.
+                        sums.write_text(f"{'0'*64}  expected\n{hashlib.sha256(template.read_bytes()).hexdigest()}  bridge.unit\n")
+                        self.assertFalse(bridge.verified()); pin(); self.assertTrue(bridge.verified())
+                        os.chmod(sums,0o666); self.assertFalse(bridge.verified()); os.chmod(sums,0o644); self.assertTrue(bridge.verified())
+                        # A link on the path that leads out of the sealed root-owned tree, here into a directory any user can write.
+                        open_dir=d/"open";open_dir.mkdir();os.chmod(open_dir,0o777)
+                        (open_dir/"bridge.py").write_bytes(src.read_bytes())
+                        link=d/"aktivna";link.symlink_to(open_dir)
+                        with patch.object(bridge,"pairs",return_value=[(unit,template),(link/"bridge.py",expected)]):
+                            self.assertFalse(bridge.verified())
+                            self.assertIsNone(bridge.generation())
+                        # The same when the link points to a root-owned directory: no link is accepted on the path.
+                        sealed=d/"r-0123456789ab";sealed.mkdir(mode=0o755);(sealed/"bridge.py").write_bytes(src.read_bytes())
+                        link.unlink();link.symlink_to(sealed)
+                        with patch.object(bridge,"pairs",return_value=[(unit,template),(link/"bridge.py",expected)]):
+                            self.assertFalse(bridge.verified())
+                        with patch.object(bridge,"pairs",return_value=[(unit,template),(sealed/"bridge.py",expected)]):
+                            self.assertTrue(bridge.verified())
+                        # The file itself replaced by a link to a user-writable copy.
+                        saved=src.read_bytes();src.unlink();src.symlink_to(open_dir/"bridge.py")
+                        self.assertFalse(bridge.verified())
+                        src.unlink();src.write_bytes(saved);self.assertTrue(bridge.verified())
+                        # A unit whose ExecStart leads outside the root-owned release directory: it differs from the
+                        # release template and its pin, also after the release pins are rewritten.
+                        good=unit.read_bytes()
+                        unit.write_bytes(b"[Service]\nExecStart=/home/user/venv/bin/python /home/user/most.py\n")
+                        self.assertFalse(bridge.verified()); pin(); self.assertFalse(bridge.verified())
+                        unit.write_bytes(good); pin(); self.assertTrue(bridge.verified())
+                        # An installed file that any user may rewrite.
+                        os.chmod(src,0o666); self.assertFalse(bridge.verified()); os.chmod(src,0o644); self.assertTrue(bridge.verified())
+                        os.chown(src,65534,65534); self.assertFalse(bridge.verified()); os.chown(src,0,0); self.assertTrue(bridge.verified())
+                        # A parent directory writable by others.
+                        mode=d.stat().st_mode & 0o777;os.chmod(d,0o777);self.assertFalse(bridge.verified())
+                        os.chmod(d,mode);self.assertTrue(bridge.verified())
+                    # Restore an effective version for the stale-version case below.
+                    process.terminate();process.wait()
+                    process=subprocess.Popen(["sleep","30"]);procs.write_text(str(process.pid));info["MainPID"]=str(process.pid)
+                    self.assertTrue(bridge.verified())
+                    # Same bytes rewritten after the process started: the running version is stale until a restart.
+                    time.sleep(1.5); src.write_bytes(src.read_bytes()); self.assertFalse(bridge.verified())
+                    src.write_bytes(b"changed"); self.assertFalse(bridge.verified())
                     with patch.object(bridge,"service_state",side_effect=AssertionError):
                         self.assertIsNotNone(bridge.generation())
             finally:
