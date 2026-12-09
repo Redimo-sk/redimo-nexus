@@ -101,7 +101,7 @@ class GrokRegistrarTest(unittest.TestCase):
                 connect.assert_called_once_with(registrar.DB_SOCKET, registrar.GROK_REGISTRAR)
                 cursor.execute.assert_called_once_with(
                     "CALL bridge_register_grok(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    (SESSION, CONNECTION, 3, 1, 1, 4, HOLDER.pw_name, WORKER.pw_name, 4242, SESSION))
+                    (SESSION, CONNECTION, 3, 1, 1, 4, HOLDER.pw_name + "-grok", WORKER.pw_name, 4242, SESSION))
             db.close.assert_called_once()
 
 
