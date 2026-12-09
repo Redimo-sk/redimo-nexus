@@ -38,5 +38,6 @@ wide phone.
 
 ## Licence of contributions
 
-By contributing you agree that your contribution is licensed under AGPL-3.0-only with the
-additional terms in `ADDITIONAL-TERMS.md` (design assets: CC BY 4.0).
+External contributions (pull requests from people outside the project) are not accepted at the moment. They will be accepted only after the contributor has signed the REDIMO Nexus Contributor License Agreement (CLA). We will announce here when the CLA is available; until then, please do not open pull requests. Feedback and bug reports as issues are welcome.
+
+The project itself remains licensed under AGPL-3.0-only with the additional terms in `ADDITIONAL-TERMS.md` (design assets: CC BY 4.0).
