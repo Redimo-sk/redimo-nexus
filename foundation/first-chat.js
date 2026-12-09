@@ -641,7 +641,8 @@ function createOwnerTerminal(session){
   },events);
   function notReady(w){
     if(w.ready || !w.frame)return;
-    w.status.textContent='Terminál sa nenačítal.';w.retry.hidden=false;
+    // Catalog wording (architect 9. 12.): the retry of a terminal that did not load says "Skúsiť znova".
+    w.status.textContent='Terminál sa nenačítal.';w.retry.textContent='Skúsiť znova';w.retry.hidden=false;
   }
   function armReady(w,frame){
     clearTimeout(w.readyTimer);
@@ -854,6 +855,7 @@ function createOwnerTerminal(session){
     const live=()=>valid() && windows.includes(window);
     const status=window.status;
     window.retry.setAttribute('aria-disabled','true');
+    window.retry.textContent='Obnoviť stav';
     status.textContent='Načítava sa…';
     try{
       const state=initialState || await request('/terminal/status');
