@@ -639,6 +639,32 @@ function createOwnerTerminal(session){
     const w=windows.find(item=>item.origin===event.origin && item.frame && item.frame.contentWindow===event.source);
     if(w){w.osTitle=safeTitle(event.data.title.slice(0,1024));paintNames();}
   },events);
+  function notReady(w){
+    if(w.ready || !w.frame)return;
+    w.status.textContent='Terminál sa nenačítal.';w.retry.hidden=false;
+  }
+  function armReady(w,frame){
+    clearTimeout(w.readyTimer);
+    // Fallback when the page reports nothing (it failed before its script ran). It counts only
+    // while this window is shown, as the page does, so a hidden window is never marked failed.
+    const check=()=>{
+      if(!valid() || !windows.includes(w) || w.frame!==frame || w.ready)return;
+      if(panel.hidden || selected!==w){w.readyTimer=setTimeout(check,5000);return;}
+      notReady(w);
+    };
+    w.readyTimer=setTimeout(check,30000);
+  }
+  window.addEventListener('message',event=>{
+    const type=event.data?.type;
+    if(!valid() || (type!=='nexus-terminal-ready' && type!=='nexus-terminal-not-ready'))return;
+    const w=windows.find(item=>item.origin===event.origin && item.frame && item.frame.contentWindow===event.source);
+    if(!w)return;
+    if(type==='nexus-terminal-not-ready'){notReady(w);return;}
+    // A late ready after not-ready hides the error again.
+    w.ready=true;clearTimeout(w.readyTimer);w.status.textContent='';
+    if(document.activeElement===w.retry)w.tab.focus({preventScroll:true});
+    w.retry.hidden=true;
+  },events);
   // The terminal page reports a lost Cockpit transport (service restart). The tmux session
   // survives, so drop only the dead frame and its ticket and attach the same workspace window
   // again; a hidden window attaches when it is chosen. A few spaced attempts while the service starts.
@@ -739,9 +765,16 @@ function createOwnerTerminal(session){
     view.id='nx-term-pane-'+seq;view.setAttribute('role','tabpanel');view.setAttribute('aria-labelledby',tab.id);
     tab.setAttribute('aria-controls',view.id);
     const status=add(view,'p');status.setAttribute('role','status');
-    const retry=button(view,'Obnoviť stav',()=>prepare(window));
+    const retry=button(view,'Obnoviť stav',()=>{
+      // A frame that never showed the terminal is dropped with its ticket before a new attempt.
+      if(window.frame && !window.ready){
+        clearTimeout(window.readyTimer);window.frame.remove();window.frame=null;
+        if(window.id){revoke(window.id).catch(()=>{});window.id=null;}
+      }
+      prepare(window);
+    });
     retry.hidden=true;
-    const window={tab,view,status,retry,purpose,stableId,frame:null,id:null,pending:false,marker,label,fallback,manual:'',osTitle:''};
+    const window={tab,view,status,retry,purpose,stableId,frame:null,id:null,pending:false,ready:false,readyTimer:0,marker,label,fallback,manual:'',osTitle:''};
     windows.push(window);if(!stableId)selectWindow(window,focus);
     if(focus)enterWindow(window);
     tab.onkeydown=event=>{
@@ -876,8 +909,12 @@ function createOwnerTerminal(session){
       const owner=document.createElement('input');
       owner.type='hidden';owner.name='session';owner.value=bound;
       handoff.append(proof,owner);panel.append(handoff);
+      window.ready=false;
       try{handoff.submit();}finally{handoff.remove();}
-      status.textContent='';
+      // The terminal page reports a drawn prompt (nexus-terminal-ready) or a blank screen
+      // (nexus-terminal-not-ready). Until then the owner sees that it is loading, never an empty pane.
+      status.textContent='Terminál sa načítava…';
+      armReady(window,frame);
     }catch(error){
       if(live()){
         window.frame?.remove();window.frame=null;
