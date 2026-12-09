@@ -3,7 +3,7 @@
 // Regression (CEO, grey terminal pane 9. 12. 2026): after the handoff the drawer cleared its status and hid
 // the retry button, so a terminal page that never drew a prompt left an empty pane with no way out.
 // The drawer now shows that the terminal is loading until the page reports nexus-terminal-ready, shows the
-// error and "Skúsiť znova" on nexus-terminal-not-ready (or after 30 s shown without any report), hides
+// general unavailable text and "Obnoviť stav" on nexus-terminal-not-ready (or after 30 s shown without any report), hides
 // them again on a late ready, ignores the same messages from any other source, and a retry drops the
 // unready frame and its ticket before it opens the window again. Real drawer (first-chat.js), headless Chrome.
 const {chromium}=require('playwright');
@@ -18,7 +18,7 @@ const boot=src=>`const pane=document.querySelector('main'),db={mode:'owner-maria
 function add(p,t,s){const e=document.createElement(t);if(s)e.textContent=s;p.append(e);return e}
 function button(p,s,f){const b=add(p,'button',s);b.onclick=f;return b}
 async function request(path,data){const r=await fetch(path,{method:data?'POST':'GET',body:data?JSON.stringify(data):undefined});if(!r.ok)throw Object.assign(Error(),{status:r.status});return r.json()}
-`+src.slice(src.indexOf('let terminalOperation='))+`
+`+src.slice(src.indexOf('function terminalUnavailableText'),src.indexOf('function renderFirstChat'))+src.slice(src.indexOf('let terminalOperation='))+`
 authorizedTerminal();`;
 async function scenario(browser,src){
  const ctx=await browser.newContext();
@@ -49,18 +49,18 @@ async function scenario(browser,src){
   const wait=async(f,ms=6000)=>{const until=Date.now()+ms;while(Date.now()<until){if(await f())return true;await new Promise(r=>setTimeout(r,100));}return false;};
   const frame=()=>a.frames().find(f=>f.url().startsWith(term) && !f.isDetached());
   const status=()=>a.locator('.nx-terminal-view [role=status]').first().textContent();
-  const retry=a.locator('.nx-terminal-view button',{hasText:'Skúsiť znova'}).first();
+  const retry=a.locator('.nx-terminal-view button',{hasText:'Obnoviť stav'}).first();
   const say=type=>frame().evaluate(t=>window.say(t),type);
   const out={};
   assert.ok(await wait(()=>opens.length===1),'cold start opens the first window');
   await a.locator('.nx-terminal-tab').click();assert.ok(await wait(()=>ws.visible));
   assert.ok(await wait(async()=>Boolean(frame())),'terminal frame present');
-  out.loading=await wait(async()=>await status()==='Terminál sa načítava…',3000) && await retry.isHidden();
+  out.loading=await wait(async()=>await status()==='Načítava sa…',3000) && await retry.isHidden();
   // The same message from the console's own origin is not the terminal page.
   await a.evaluate(()=>window.postMessage({type:'nexus-terminal-ready'},'*'));
-  await a.waitForTimeout(500);out.foreignIgnored=await status()==='Terminál sa načítava…';
+  await a.waitForTimeout(500);out.foreignIgnored=await status()==='Načítava sa…';
   // No report while shown: after 30 s the owner sees the error and the retry button.
-  out.fallback=await wait(async()=>await status()==='Terminál sa nenačítal.' && await retry.isVisible(),36000);
+  out.fallback=await wait(async()=>await status()==='Terminál nie je dostupný. Obnov stav a skús znova.' && await retry.isVisible(),36000);
   if(!out.fallback)return out;  // the drawer before the fix: stop here, the caller checks the flags
   // Retry drops the unready frame and its ticket, then opens the same window again.
   const old=await a.locator('#nx-terminal iframe').elementHandle();
@@ -69,9 +69,9 @@ async function scenario(browser,src){
   out.ticketDropped=closes.some(c=>c.window===(1).toString(16).padStart(16,'0'));
   out.oldFrameGone=await old.evaluate(f=>!f.isConnected);
   assert.ok(await wait(async()=>Boolean(frame())),'second frame present');
-  out.loadingAgain=await wait(async()=>await status()==='Terminál sa načítava…',3000);
+  out.loadingAgain=await wait(async()=>await status()==='Načítava sa…',3000);
   await say('nexus-terminal-not-ready');
-  out.notReady=await wait(async()=>await status()==='Terminál sa nenačítal.' && await retry.isVisible(),3000);
+  out.notReady=await wait(async()=>await status()==='Terminál nie je dostupný. Obnov stav a skús znova.' && await retry.isVisible(),3000);
   await say('nexus-terminal-ready');
   out.lateReadyHides=await wait(async()=>await status()==='' && await retry.isHidden(),3000);
   return out;

@@ -645,8 +645,9 @@ function createOwnerTerminal(session){
   },events);
   function notReady(w){
     if(w.ready || !w.frame)return;
-    // Catalog wording (architect 9. 12.): the retry of a terminal that did not load says "Skúsiť znova".
-    w.status.textContent='Terminál sa nenačítal.';w.retry.textContent='Skúsiť znova';w.retry.hidden=false;
+    // Only texts the release already has (architect 9. 12., variant b): the general unavailable text and the
+    // same "Obnoviť stav" button; new wording waits for the catalog.
+    w.status.textContent=terminalUnavailableText('');w.retry.hidden=false;
   }
   function armReady(w,frame){
     clearTimeout(w.readyTimer);
@@ -859,7 +860,6 @@ function createOwnerTerminal(session){
     const live=()=>valid() && windows.includes(window);
     const status=window.status;
     window.retry.setAttribute('aria-disabled','true');
-    window.retry.textContent='Obnoviť stav';
     status.textContent='Načítava sa…';
     try{
       const state=initialState || await request('/terminal/status');
@@ -919,7 +919,7 @@ function createOwnerTerminal(session){
       try{handoff.submit();}finally{handoff.remove();}
       // The terminal page reports a drawn prompt (nexus-terminal-ready) or a blank screen
       // (nexus-terminal-not-ready). Until then the owner sees that it is loading, never an empty pane.
-      status.textContent='Terminál sa načítava…';
+      status.textContent='Načítava sa…';
       armReady(window,frame);
     }catch(error){
       if(live()){
