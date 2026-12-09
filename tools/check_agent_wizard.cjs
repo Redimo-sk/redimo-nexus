@@ -566,7 +566,22 @@ async function runCleanInventory(browser,width){
         assert.equal(sent.length,1);assert.equal(sent[0].access_method,'groq_vault_api');assert.equal(sent[0].model,fixed);
         assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
       }finally{await ctx.close();}
-      console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq fills its only ID (the K9 adapter constant, allowed by the Groq chat) read-only, gives the optional field back for another method and sends the ID');
+      {
+        // A consent wording older than the broker's is said in words: a plain retry cannot help, the page must be reloaded.
+        const stale=(body,st)=>body.action==='store' ? {status:409,json:{error:'consent_stale'}} : happy(body,st);
+        const {ctx,page,errors}=await open(browser,1440,{k9:stale});
+        try{
+          await start(page);await choose(page,'mistral');
+          await page.locator('.nx-wizard-ways input[value="key"]').check();
+          const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+          await key.waitFor();
+          await page.locator('.nx-wizard-k9 input[name=model]').fill('mistral-small-latest');
+          await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+          await page.waitForFunction(()=>/Text súhlasu sa medzitým zmenil/.test(document.querySelector('.nx-wizard-k9 [role=alert]')?.textContent || ''),null,{timeout:5000});
+          assert.equal(await key.inputValue(),'');assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      }
+      console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq fills its only ID (the K9 adapter constant, allowed by the Groq chat) read-only, gives the optional field back for another method and sends the ID; consent_stale is said in words');
     }finally{await browser.close();}
     return;
   }

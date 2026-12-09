@@ -20,7 +20,8 @@ const k9Reasons={provider_rejected_key:'Poskytovateľ kľúč odmietol.',provide
 // Each fact is shown only when K9 sent its time: the key in the vault, the explicit grant to a new connection, the verified connection.
 const k9Facts=[['key_saved_at','Kľúč uložený'],['access_granted_at','Prístup povolený'],['verified_at','Spojenie overené']];
 const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsupported_method:'Tento spôsob poskytovateľ cez kľúč API nepodporuje.',
-  consent_required:'Potvrď súhlas s použitím kľúča.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
+  consent_required:'Potvrď súhlas s použitím kľúča.',
+  consent_stale:'Text súhlasu sa medzitým zmenil. Obnov stránku, prečítaj nový text a pripoj účet znova.',label_invalid:'Označenie účtu musí mať 1 až 60 znakov.',
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
   busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
   vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.'};
