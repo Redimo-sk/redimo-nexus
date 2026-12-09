@@ -47,6 +47,11 @@ def serve(source, sink):
         raise ValueError("provider_unavailable")
     with app.locked_profile():
         pass  # Verify the profile before the launcher can acknowledge an owner message.
+    if not app.signed_in():
+        # Without a sign-in an acknowledged message could never be answered and is never retried.
+        # The launcher maps this exact line to signed_out, backs off and leaves the message unread.
+        print("provider_start_signed_out", file=sys.stderr)
+        return 75
     send(sink, ctx)
     while (event := frame(source)) is not None:
         try:
