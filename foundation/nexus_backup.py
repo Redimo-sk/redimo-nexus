@@ -297,12 +297,19 @@ def server(action, mode, unit, ctl="/usr/bin/systemctl"):
 def restore(root, backup_id, socket, mode="systemd", unit="mariadb.service", datadir=None, ctl="/usr/bin/systemctl",
             attempt=None):
     """attempt: the caller's id of this restore. Once the restored database passed its check, the record
-    restored-ATTEMPT.json is written durably next to the backup: the only proof that this attempt finished."""
+    restored-ATTEMPT.json is published next to the backup: the only proof that this attempt finished.
+    One boundary separates the two outcomes. Until the check passed, any failure or interruption puts the original
+    data directory back and no record exists. After it, nothing puts the original back: the restored database
+    stays, and the record appears only whole (publish_record renames a complete, synced file into place). An
+    interruption before that rename leaves the restored data without a record (the caller's fence stays and the
+    operator decides); one after it leaves a valid record of a database that is in place."""
     if attempt is not None and not ATTEMPT.fullmatch(attempt):
         raise Refused("invalid attempt id")
     if attempt is not None and mode != "systemd":
         raise Refused("a restore attempt is recorded only after its check (--server systemd)")
     copy = find(root, backup_id)
+    if attempt is not None and (copy / ("restored-" + attempt + ".json")).exists():
+        raise Refused("a completion record of attempt %s already exists: a new restore needs a new attempt id" % attempt)
     if not verified(copy):
         raise Refused("backup %s has no successful verification: run verify first" % backup_id)
     doc = json.loads((copy / "backup.json").read_text(encoding="utf-8"))
@@ -344,16 +351,39 @@ def restore(root, backup_id, socket, mode="systemd", unit="mariadb.service", dat
             result["check"] = check(root, backup_id, socket)
             if result["check"]["result"] != "ok":
                 raise Refused("the restored database differs from backup %s" % backup_id)
-            if attempt is not None:
-                record = {"attempt": attempt, "id": backup_id, "files_sha256": sha_file(copy / "files.sha256"),
-                          "datadir": str(datadir), "kept_aside": str(aside), "check": "ok", "finished_at": stamp(now())}
-                nexus_migrate.write_durably(copy / ("restored-" + attempt + ".json"),
-                                            json.dumps(record, sort_keys=True).encode("ascii"))
-                result["completion"] = attempt
     except BaseException:
         put_back(datadir, aside, mode, unit, ctl)
         raise
+    # the boundary: the restored database passed its check and stays; nothing below puts the original back
+    if attempt is not None:
+        record = {"attempt": attempt, "id": backup_id, "files_sha256": sha_file(copy / "files.sha256"),
+                  "datadir": str(datadir), "kept_aside": str(aside), "check": "ok", "finished_at": stamp(now())}
+        publish_record(copy / ("restored-" + attempt + ".json"), json.dumps(record, sort_keys=True).encode("ascii"))
+        result["completion"] = attempt
     return result
+
+
+def publish_record(path, data):
+    """The completion record appears whole or not at all: written in full and synced under a temporary name, read
+    back, renamed into place (atomic) and the directory synced. A temporary file left by an interruption is never
+    read as a record."""
+    tmp = path.with_name(path.name + ".partial")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if tmp.read_bytes() != data:
+        raise Refused("the completion record %s did not read back as written" % tmp.name)
+    os.replace(tmp, path)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def put_back(datadir, original, mode, unit, ctl):
@@ -379,7 +409,10 @@ def restored(root, backup_id, attempt):
     path = copy / ("restored-" + attempt + ".json")
     if not path.is_file():
         return {"id": backup_id, "attempt": attempt, "result": "absent"}
-    doc = json.loads(path.read_text(encoding="ascii"))
+    try:
+        doc = json.loads(path.read_bytes().decode("ascii"))
+    except ValueError:  # a torn or foreign file is never a completion
+        doc = None
     ok = (isinstance(doc, dict) and doc.get("attempt") == attempt and doc.get("id") == backup_id
           and doc.get("check") == "ok" and doc.get("files_sha256") == sha_file(copy / "files.sha256"))
     return {"id": backup_id, "attempt": attempt, "result": "ok" if ok else "mismatch",
