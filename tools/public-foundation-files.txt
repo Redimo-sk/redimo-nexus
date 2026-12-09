@@ -121,6 +121,7 @@ claude-personal.sh
 claude-public-reply.sql
 claude-terminal-account.sql
 claude-terminal-resume.sql
+claude_connection.py
 claude_manager.py
 claude_manager_scope.py
 claude_native.py
@@ -175,6 +176,7 @@ grok-readiness-window.sql
 grok_account.py
 grok_acp.py
 grok_billing.py
+grok_limits.py
 grok_native.py
 grokbot_bridge_probe.py
 groq-chat-lock.json
@@ -270,6 +272,10 @@ maria_owner.py
 message-uploads.sql
 message_uploads.py
 meta-readiness-windows.sql
+k9-adapter-meta_vault_api.py
+meta_bridge.py
+meta_k9_adapter.py
+meta_sessions.py
 meta_api_native.py
 meta_native.py
 meta_subscription.py
@@ -308,6 +314,7 @@ organization-register.sql
 organization-views-collation.sql
 owner-chat.sql
 owner-checklists.sql
+owner-limits-scope.sql
 owner-overview.js
 owner-setup.sql
 owner_access.py
@@ -331,6 +338,7 @@ provider_bootstrap.py
 provider_observations.py
 provider_prepare.py
 provider_requests.py
+provider_limits_schema.py
 publish-release.py
 qa-workspace.sql
 qa_receiver.py
@@ -492,3 +500,11 @@ redimo-nexus-github.socket
 release_source.py
 repository-panel.css
 repository-panel.js
+provider-limits-guides.js
+provider-limits-messages.js
+provider-limits-model.js
+provider-limits-v1.schema.json
+provider-limits-v2.schema.json
+provider-limits-v3.schema.json
+provider-limits.css
+provider-limits.js

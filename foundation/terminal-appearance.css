@@ -41,3 +41,12 @@ html[data-nexus-theme] #login :is(a, button, input, select):focus-visible {
 #system-terminal-page #terminal { flex: 1 1 auto; height: auto; min-height: 0; }
 .nx-terminal-actions { flex: none; display: flex; align-items: center; gap: .5em; padding: 2px 6px; font-size: .8rem; }
 .nx-terminal-actions button { background: var(--nx-terminal-paper, Canvas); color: var(--nx-terminal-ink, CanvasText); border: 1px solid var(--nx-terminal-line, ButtonBorder); border-radius: .3em; padding: 2px 6px; }
+
+/* Keep Cockpit measured for its native input pipeline. Present only the login controls. */
+html[data-nx-claude-login] #terminal { position:fixed !important; left:-12000px; top:0; width:900px; height:640px; overflow:hidden; pointer-events:none; }
+html[data-nx-claude-login] body { margin:0; color:CanvasText; background:Canvas; font:1rem/1.45 system-ui,sans-serif; }
+.nx-claude-login { padding:.35rem; display:grid; gap:.45rem; max-width:32rem; min-width:0; }
+.nx-claude-login a { width:fit-content; padding:.45rem 0; color:LinkText; text-decoration:underline; }
+.nx-claude-login textarea.xterm-helper-textarea { position:static !important; box-sizing:border-box !important; width:100% !important; height:2.8rem !important; opacity:1 !important; z-index:auto !important; padding:.45rem; border:1px solid ButtonBorder; border-radius:.35rem; color:FieldText; background:Field; resize:none; }
+.nx-claude-login :focus-visible { outline:2px solid Highlight; outline-offset:2px; }
+.nx-claude-login p { margin:0; }

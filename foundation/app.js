@@ -654,7 +654,8 @@ async function openOverview(){
   try{
     const {overview}=await import('/owner-overview.js');
     if(!open())return;
-    await overview({pane,title,add,button,request});
+    const viewOwner=token;
+    await overview({pane,title,add,button,request,sameOwner:()=>Boolean(viewOwner)&&viewOwner===token});
   }catch{if(open())statusBox.textContent='Prehľad ekosystému sa nepodarilo načítať.';}
 }
 async function openOrganization(){

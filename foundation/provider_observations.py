@@ -7,7 +7,7 @@ import time
 
 import codex_adapter
 import grok_account
-import meta_subscription
+import meta_sessions
 from l0_catalog import access_catalogue
 
 
@@ -50,11 +50,16 @@ def collect(provider_key, mode, *, seat_id=None, connection_generation=None):
             if windows:
                 result.update(status="observed", observed_at=int(time.time()), windows=windows)
         elif provider_key == "grok":
-            window = grok_account.read_subscription_allowance(connection_generation)
-            if window is not None:
-                result.update(status="observed", observed_at=int(time.time()), windows=[window])
+            sample = grok_account.read_subscription_sample(connection_generation)
+            if sample:
+                window, ms, end_ms = sample
+                result.update(observed_at_ms=ms, grok_reset_ms=end_ms)
+                if window is not None:
+                    result.update(status="observed", observed_at=ms // 1000, windows=[window])
         else:
-            observed = meta_subscription.read_subscription_allowance()
+            if connection_generation is None:
+                return result
+            observed = meta_sessions.sessions.get(connection_generation, meta_sessions.DEVICE).read_subscription_allowance()
             if observed is not None:
                 result.update(status="observed", observed_at=observed["observed_at_ms"] // 1000,
                               observed_at_ms=observed["observed_at_ms"], windows=observed["windows"])

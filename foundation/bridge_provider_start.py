@@ -68,9 +68,17 @@ def pump(src, dst, after=None):
             after()
 
 
-def main():
+def main(connection=None):
     if os.geteuid() == 0 or os.getuid() != os.geteuid():
         code('provider_start_identity'); return UNAVAILABLE
+    # Interactive personal subscriptions cannot be used as Nexus chat transports.
+    # An unqualified legacy launcher for an enrolled holder must also refuse.
+    import claude_connection as seats
+    try:
+        if connection is not None or seats.roster(os.getuid()) is not None:
+            code('provider_start_personal_terminal_only'); return UNAVAILABLE
+    except (OSError, seats.Unavailable):
+        code('provider_start_profile'); return UNAVAILABLE
     import claude_manager as cm
     import claude_manager_scope as scope_mod
     try:
@@ -117,4 +125,6 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    args=sys.argv[1:]
+    if args and (len(args)!=2 or args[0]!='--connection'): sys.exit(UNAVAILABLE)
+    sys.exit(main(args[1] if args else None))
