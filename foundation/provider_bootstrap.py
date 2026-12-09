@@ -103,7 +103,10 @@ def assemble(values, observed_at):
         if key == "grokbot" and bridge.installed_result()=="failed":
             state, reason = "failed", "installation_or_verification_failed"
         elif key == "grokbot" and states.get(bridge.GATEWAY) != "verified" and states.get(LOCAL_BRIDGE) == "verified" and bridge.installed_result()=="customer_https_origin_required":
-            state, reason = "partial", "customer_https_origin_required"
+            # The owner step (public HTTPS address) keeps the reason the agent wizard already explains.
+            state, reason = "partial", "external_gateway_required"
+        elif key == "grokbot" and bridge.installed_result()=="manual_gateway_kept":
+            state, reason = "unavailable", "manual_gateway_kept"
         elif entry["prerequisite"]:
             state, reason = ("partial" if "verified" in distinct else "unavailable"), entry["prerequisite"]
         elif distinct == {"verified"}:

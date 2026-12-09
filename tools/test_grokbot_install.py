@@ -79,6 +79,14 @@ class Install(unittest.TestCase):
             data=subprocess.check_output(["git","-C",str(ROOT),"show","HEAD:brana-botov/systemd/"+name])
             self.assertEqual(g.digest(data),oldhash)
             (self.root/"etc/systemd/system"/name).write_bytes(data)
+        # A gateway installed before this release (VM 119 by hand) is kept untouched without the owner's step.
+        units={name:(self.root/"etc/systemd/system"/name).read_bytes() for _,name,_ in g.UNITS}
+        self.assertEqual(self.install(),"manual_gateway_kept")
+        self.assertEqual(self.ops.changes,[]); self.assertEqual(self.ops.dependencies_count,0)
+        self.assertFalse((self.root/g.APP.as_posix().lstrip("/")).exists())
+        self.assertEqual(units,{name:(self.root/"etc/systemd/system"/name).read_bytes() for name in units})
+        self.assertEqual(self.conf.read_bytes(),old)
+        (self.conf.parent/g.CONVERT).write_bytes(b"")
         self.assertEqual(self.install(),"local_gateway_active")
         self.assertTrue(all(self.ops.changes[-1].values()))
         self.assertEqual(self.conf.read_bytes(),old)

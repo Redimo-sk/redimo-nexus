@@ -27,6 +27,9 @@ UNITS = (
 FILES = {n: "grokbot-k7-"+n for n in ("brana_boti.py","most.py","texty.py","ulozisko_brany.py")}
 FILES["console-socket.py"] = "grokbot-console-socket.py"
 CONFIG = b"# Instance-owned. Set the public HTTPS origin of this installation after configuring its reverse proxy.\nNEXUS_BRANA_URL=\nNEXUS_MOST_ULOZISKO=nexus\nNEXUS_BRANA_RESOURCE_POVINNY=1\n"
+CONVERT = "grokbot-prevod-povoleny"
+STEP_KEPT = ("Brána botov nainštalovaná pred týmto vydaním beží ďalej bez zmeny. Prevod na bránu vydania je samostatný "
+             "krok správcu: po kontrole vytvorí /etc/redimo-nexus-brana-boti/"+CONVERT+" a zopakuje prípravu poskytovateľov.")
 STEP = "Správca nastaví vlastný HTTPS vstup na miestnu bránu 127.0.0.1:8766, doplní NEXUS_BRANA_URL do /etc/redimo-nexus-brana-boti/brana.env a zopakuje prípravu poskytovateľov."
 PINNED = {"NEXUS_MOST_ULOZISKO":"nexus","NEXUS_BRANA_MOST":"http://127.0.0.1:8770","NEXUS_MOST_PORT":"8770",
           "NEXUS_BRANA_PORT":"8766","NEXUS_MOST_MARIADB_SOCKET":"/run/mysqld/mysqld.sock",
@@ -189,6 +192,20 @@ def install(root,source,ops,validate=checked):
         validate(d,True)
     if present(conf.parent): validate(conf.parent,True)
     if present(app.parent): validate(app.parent,True)
+    # A gateway installed before this release (for example by hand) keeps running untouched. Taking it over is a
+    # separate owner step: the owner creates CONVERT after reviewing it, then repeats the preparation.
+    predecessor=False
+    for key,name,_ in UNITS:
+        path=sysd/name
+        if present(path):
+            validate(path)
+            # Units of an earlier release point into /opt/nexus-grokbot/<bundle> and are upgraded as usual.
+            predecessor|=b"/opt/nexus-grokbot/" not in path.read_bytes()
+    if predecessor:
+        allow=conf.parent/CONVERT
+        if not present(allow):
+            return "manual_gateway_kept"
+        validate(allow)
     oldconf=present(conf)
     if oldconf: validate(conf)
     public=configuration(conf.read_bytes() if oldconf else CONFIG)
@@ -260,6 +277,7 @@ def main():
     put(Path("/etc/redimo-nexus/grokbot-preparation"),(result+"\n").encode())
     print("GrokBot",result)
     if result=="customer_https_origin_required": print(STEP)
+    if result=="manual_gateway_kept": print(STEP_KEPT)
 
 if __name__=="__main__":
     try: main()

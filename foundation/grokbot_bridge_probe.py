@@ -26,7 +26,7 @@ def installed_result():
     try:
         _owned(RECEIPT)
         value=RECEIPT.read_bytes()
-        return value.decode("ascii").strip() if value in (b"customer_https_origin_required\n",b"failed\n",b"local_gateway_active\n") else None
+        return value.decode("ascii").strip() if value in (b"customer_https_origin_required\n",b"failed\n",b"local_gateway_active\n",b"manual_gateway_kept\n") else None
     except (OSError,ValueError):
         return False
 def procs(unit):
@@ -60,9 +60,22 @@ def verified(key=BRIDGE):
             return False
         unit=UNITS[key][0]
         s=service_state(unit)
+        members=dict(_members(unit))
+        main=int(s.get("MainPID","0"))
         return (s.get("LoadState")=="loaded" and s.get("ActiveState")=="active" and s.get("SubState")=="running" and
                 s.get("User")=="redimo-nexus-brana" and s.get("FragmentPath")==str(pairs(key)[0][0]) and
                 s.get("NeedDaemonReload")=="no" and s.get("DropInPaths")=="" and
-                int(s.get("MainPID","0")) in {p for p,_ in _members(unit)} and before==generation(key))
-    except (OSError,ValueError,IndexError,subprocess.SubprocessError):
+                main in members and current(members[main],pairs(key)) and before==generation(key))
+    except (OSError,ValueError,IndexError,KeyError,subprocess.SubprocessError):
         return False
+def _boot():
+    for line in Path("/proc/stat").read_text(encoding="ascii").splitlines():
+        if line.startswith("btime "):
+            return int(line.split()[1])
+    raise ValueError("no boot time")
+def current(start_ticks,files):
+    """The effective version: the main process started after its unit and files were written (1 s tolerance)."""
+    import os
+    started=_boot()+int(start_ticks)/os.sysconf("SC_CLK_TCK")
+    newest=max(p.lstat().st_ctime for p,_ in files)
+    return started>=newest-1

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -51,9 +52,13 @@ class Coverage(unittest.TestCase):
         self.assertEqual(set(c["incomplete"]),{"claude","grokbot","gemini","deepseek"})
         self.assertEqual(c["skipped"],["claude"])
         self.assertEqual(report["providers"]["grokbot"]["state"],"partial")
-        self.assertEqual(report["providers"]["grokbot"]["reason"],"customer_https_origin_required")
+        # The agent wizard explains this owner step under the reason it already knows.
+        self.assertEqual(report["providers"]["grokbot"]["reason"],"external_gateway_required")
         self.assertEqual(prep.outcome(report,()),4)
         self.assertEqual(prep.outcome(report,["deepseek"]),3)
+        with patch.object(bridge,"installed_result",return_value="manual_gateway_kept"):
+            row = prep.assemble(values,"2026-01-01T00:00:00Z")["providers"]["grokbot"]
+        self.assertEqual((row["state"],row["reason"]),("unavailable","manual_gateway_kept"))
 
     def test_local_bridge(self):
         self.assertTrue(os.geteuid()==0 and os.stat("/proc/self/ns/mnt").st_ino != os.stat("/proc/1/ns/mnt").st_ino)
@@ -70,7 +75,10 @@ class Coverage(unittest.TestCase):
                     self.assertTrue(bridge.verified())
                     info["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
                     info["ActiveState"]="active"; info["MainPID"]="2"; self.assertFalse(bridge.verified())
-                    info["MainPID"]=str(process.pid); src.write_bytes(b"changed"); self.assertFalse(bridge.verified())
+                    info["MainPID"]=str(process.pid); self.assertTrue(bridge.verified())
+                    # Same bytes rewritten after the process started: the running version is stale until a restart.
+                    time.sleep(1.5); src.write_bytes(src.read_bytes()); self.assertFalse(bridge.verified())
+                    src.write_bytes(b"changed"); self.assertFalse(bridge.verified())
                     with patch.object(bridge,"service_state",side_effect=AssertionError):
                         self.assertIsNotNone(bridge.generation())
             finally:
