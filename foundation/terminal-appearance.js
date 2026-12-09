@@ -341,6 +341,104 @@
       watch();
     }
     keepGridMeasured();
+    // First display (9. 12. 2026): an owner saw an empty terminal until the panel was folded and
+    // opened again. Until the measurement decides between the two remaining causes, cover both:
+    // xterm received the screen but did not paint it (cell size still 0, or a refresh missed while
+    // hidden), or tmux draws nothing until the terminal answers its queries or the size changes.
+    // While the terminal is shown and its text layer has not painted, measure the cell again and
+    // repaint; if the buffer is still empty, resize by one row and back so tmux redraws (SIGWINCH;
+    // no keys are sent). The console keeps "Terminál sa načítava…" until nexus-terminal-ready and
+    // offers a retry after nexus-terminal-not-ready. Messages carry no terminal content.
+    function watchFirstDisplay() {
+      const LIMIT = 15000, REPAINT_AFTER = 1200, WINCH_AFTER = [3000, 8000], STOP_AFTER = 60000;
+      let shown = false, elapsed = 0, last = 0, ready = false, late = false, repainted = false, winched = 0, timer = 0;
+      function component() {
+        const box = document.getElementById('the-terminal');
+        if (!box) return null;
+        for (const el of [box, ...box.querySelectorAll('*')].slice(0, 60)) {
+          const key = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
+          for (let f = key ? el[key] : null; f; f = f.return) {
+            const node = f.stateNode;
+            if (node?.terminal?.buffer?.active && typeof node.resizeTerminal === 'function') return node;
+          }
+        }
+        return null;
+      }
+      function lines(term) {
+        if (!term) return null;
+        const buffer = term.buffer.active;
+        let count = 0;
+        for (let i = 0; i < buffer.length && count === 0; i++) {
+          if (buffer.getLine(i)?.translateToString(true).trim()) count++;
+        }
+        return count;
+      }
+      function painted() {
+        const layer = document.querySelector('#the-terminal .xterm-screen canvas.xterm-text-layer');
+        if (!layer) {
+          const rows = document.querySelector('#the-terminal .xterm-rows');
+          return Boolean(rows?.textContent.trim());
+        }
+        if (!layer.width || !layer.height) return false;
+        const data = layer.getContext('2d', {willReadFrequently: true}).getImageData(0, 0, layer.width, layer.height).data;
+        for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+        return false;
+      }
+      function repaint(view) {
+        const term = view?.terminal;
+        try {
+          term?._core?._charSizeService?.measure?.();
+          term?.clearTextureAtlas?.();
+          if (term) term.refresh(0, term.rows - 1);
+        } catch {}
+        window.dispatchEvent(new Event('resize'));
+      }
+      function redraw(view) {
+        const rows = view.state?.rows, cols = view.state?.cols;
+        if (!view.props?.channel?.valid || !(rows > 2) || !(cols > 0)) return;
+        view.resizeTerminal(cols, rows - 1);
+        setTimeout(() => {
+          if (view.state?.rows === rows && view.state?.cols === cols && view.props?.channel?.valid) view.resizeTerminal(cols, rows);
+        }, 300);
+      }
+      function tick() {
+        timer = 0;
+        const now = performance.now();
+        if (shown && document.visibilityState === 'visible') elapsed += now - last;
+        last = now;
+        const view = component(), term = view?.terminal ?? null, count = lines(term);
+        if (shown && (count === null || count > 0) && painted()) {
+          ready = true;
+          parent.postMessage({type: 'nexus-terminal-ready'}, parentOrigin);
+          return;
+        }
+        if (view && view.props?.channel && !view.props.channel.valid) return;
+        if (shown && elapsed >= REPAINT_AFTER && !repainted) { repainted = true; repaint(view); }
+        if (shown && view && count === 0 && winched < WINCH_AFTER.length && elapsed >= WINCH_AFTER[winched]) {
+          winched++; redraw(view);
+        }
+        if (shown && elapsed >= LIMIT && !late) {
+          late = true;
+          parent.postMessage({type: 'nexus-terminal-not-ready'}, parentOrigin);
+        }
+        if (elapsed < STOP_AFTER) timer = setTimeout(tick, 250);
+      }
+      const visible = new IntersectionObserver(entries => {
+        shown = entries.some(entry => entry.isIntersecting);
+        if (shown && !ready && !timer) { last = performance.now(); timer = setTimeout(tick, 100); }
+      });
+      const mount = () => {
+        const screen = document.querySelector('#the-terminal .xterm-screen');
+        if (!screen) return false;
+        visible.observe(screen);
+        return true;
+      };
+      if (!mount()) {
+        const wait = new MutationObserver(() => { if (mount()) wait.disconnect(); });
+        wait.observe(document.getElementById('terminal') || document.body, {childList: true, subtree: true});
+      }
+    }
+    watchFirstDisplay();
     function attach() {
       titleNode = document.querySelector('.terminal-group > .terminal-title');
       if (!titleNode) return false;
