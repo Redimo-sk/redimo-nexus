@@ -441,6 +441,7 @@ def apply(db, clean=False, release=None, fenced=False):
 
 LEGACY_FENCE = "/run/lock/redimo-nexus-migrate.fence"  # record of older releases (tmpfs, one per host)
 FENCE_DIR = os.environ.get("NEXUS_FENCE_DIR", "/var/lib/redimo-nexus-migrate")
+OWNER = re.compile(r"[0-9a-f]{32}")  # the run that wrote a fence record (nexus_upgrade.py keeps it in its journal)
 ADMIN = ("root", "mysql", "mariadb.sys", "")
 
 
@@ -493,11 +494,13 @@ def open_sessions(db):
             if r and r[0] in users]
 
 
-def fence(db):
+def fence(db, owner=None):
     """A fenced run happens only while no application account can write: their logins are locked and none of their
     sessions may still be open (the services were stopped). The accounts to lock are recorded durably, per database
     instance (not on the tmpfs /run), BEFORE the first lock, so unfence() unlocks them also after a failed lock, a
-    crash or a reboot ('nexus_migrate.py unfence'). Any failure while fencing unlocks what was locked."""
+    crash or a reboot ('nexus_migrate.py unfence'). Any failure while fencing unlocks what was locked.
+    owner: the run that takes the fence; only an unfence of the same owner (or one without an owner, by hand)
+    lifts the record, so a refused attempt never lifts the fence of another run."""
     path, ident = fence_path(db)
     if path.exists() or os.path.exists(LEGACY_FENCE):
         raise Refused("a previous fenced run left accounts locked: run unfence first")
@@ -505,7 +508,10 @@ def fence(db):
             "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='%s'" % SCHEMA) != "0":
         raise Refused("scheduled events of the schema may write: stop the event scheduler first")
     accounts = [(u, h) for u, h, locked in application_accounts(db) if locked != "true"]
-    write_durably(path, json.dumps({"instance": ident, "accounts": accounts}, sort_keys=True).encode("ascii"))
+    doc = {"instance": ident, "accounts": accounts}
+    if owner is not None:
+        doc["owner"] = owner
+    write_durably(path, json.dumps(doc, sort_keys=True).encode("ascii"))
     try:
         for user, host in accounts:
             db.run("ALTER USER '%s'@'%s' ACCOUNT LOCK" % (user, host))
@@ -514,7 +520,7 @@ def fence(db):
             raise Refused("%d sessions of application accounts are still open: stop the services before a fenced "
                           "upgrade" % len(sessions))
     except BaseException:
-        unfence(db)
+        unfence(db, owner=owner)
         raise
     return accounts
 
@@ -530,17 +536,33 @@ def fence_held(db):
         raise Refused("%d sessions of application accounts are still open under the fence" % len(sessions))
 
 
-def unfence(db, extra=()):
+def unfence(db, extra=(), owner=None):
+    return lift(db, extra, owner)[0]
+
+
+def lift(db, extra=(), owner=None):
     """Unlocks the accounts of the instance's fence record (and of a legacy record), then removes the records.
     extra: accounts a caller recorded when it fenced (nexus_upgrade.py keeps them in its journal and receipt): a
-    backup taken under the fence restores them locked after the record is gone."""
+    backup taken under the fence restores them locked after the record is gone.
+    owner: lift only the record this owner wrote. A record of another run, one without an owner (older release)
+    and the legacy record are kept with their locks, and extra accounts they hold stay locked: a caller whose own
+    fence was refused (a record already existed) thus leaves the other fence as it found it. Without an owner
+    (by hand) every record is lifted. lift() returns (unlocked accounts, number of records kept)."""
     path, _ = fence_path(db)
-    records = [p for p in (path, Path(LEGACY_FENCE)) if p.exists()]
-    wanted = []
-    for record in records:
+    records, kept = [], []
+    for record in (path, Path(LEGACY_FENCE)):
+        if not record.exists():
+            continue
         doc = json.loads(record.read_text(encoding="ascii"))
-        wanted += [tuple(a) for a in (doc["accounts"] if isinstance(doc, dict) else doc)]  # legacy: a bare list
-    wanted += [tuple(a) for a in extra]
+        mine = owner is None or (record == path and isinstance(doc, dict) and doc.get("owner") == owner)
+        (records if mine else kept).append((record, doc))
+    def listed(doc):
+        return [tuple(a) for a in (doc["accounts"] if isinstance(doc, dict) else doc)]  # legacy: a bare list
+    wanted = []
+    for _, doc in records:
+        wanted += listed(doc)
+    held = {a for _, doc in kept for a in listed(doc)}
+    wanted += [tuple(a) for a in extra if tuple(a) not in held]
     for user, host in wanted:
         if not (re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", user) and re.fullmatch(r"[A-Za-z0-9_.%:-]{1,255}", host)):
             raise Refused("unexpected account name")
@@ -550,9 +572,9 @@ def unfence(db, extra=()):
         if (user, host) in known:
             db.run("ALTER USER '%s'@'%s' ACCOUNT UNLOCK" % (user, host))
         done.append((user, host))
-    for record in records:
+    for record, _ in records:
         record.unlink()
-    return done
+    return done, len(kept)
 
 
 def require_upgrade_path(doc, reg, fenced=False):
@@ -700,6 +722,8 @@ def main(argv=None):
                              "(nexus_upgrade.py): checks the fence, neither locks nor unlocks")
     parser.add_argument("--accounts", help="unfence: also unlock these [user, host] pairs (JSON list) recorded by "
                                            "the caller when it fenced")
+    parser.add_argument("--owner", help="fence, unfence: the run that holds the fence (32 lower-case hex digits); "
+                                        "unfence lifts only its record")
     parser.add_argument("--socket")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--fenced", action="store_true",
@@ -712,6 +736,8 @@ def main(argv=None):
                         help="check: accept changed baseline units (no public release yet)")
     parser.add_argument("--client", default="/usr/bin/mariadb")
     args = parser.parse_args(argv)
+    if args.owner is not None and not OWNER.fullmatch(args.owner):
+        parser.error("--owner takes 32 lower-case hex digits")
     if args.release is not None and not HEX64.fullmatch(args.release):
         parser.error("--release takes a 64-digit lower-case SHA-256")
     try:
@@ -740,18 +766,21 @@ def main(argv=None):
         try:
             if args.command == "unfence":
                 extra = json.loads(args.accounts) if args.accounts else []
-                print("unlocked %d accounts" % len(unfence(db, extra)))
+                done, kept = lift(db, extra, args.owner)
+                print("unlocked %d accounts" % len(done) + ("; kept %d fence records of another run" % kept
+                                                             if kept else ""))
                 return 0
             if args.command == "fence":
-                print(json.dumps({"locked": fence(db)}))
+                print(json.dumps({"locked": fence(db, args.owner)}))
                 return 0
             if args.command == "adopt" and not args.installed:
                 parser.error("--installed is required")
             own = args.fenced and not args.fence_held
+            owner = os.urandom(16).hex() if own else None
             if args.fence_held:
                 fence_held(db)
             if own:
-                fence(db)
+                fence(db, owner)
             fenced = args.fenced  # contract units still need --fenced; --fence-held only says who holds the locks
             try:
                 if args.command == "apply":
@@ -761,7 +790,7 @@ def main(argv=None):
                     print(json.dumps(adopt(db, args.installed, args.release, fenced), sort_keys=True))
             finally:
                 if own:
-                    unfence(db)
+                    unfence(db, owner=owner)
         finally:
             os.close(lock)
         return 0
