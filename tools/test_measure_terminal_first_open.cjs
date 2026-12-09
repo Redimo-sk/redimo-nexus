@@ -3,12 +3,15 @@
 // Self-test of measure_terminal_first_open.cjs without a live console:
 // 1. inkOfPng counts exactly the pixels of a known box in a Chrome screenshot;
 // 2. cockpitWire keeps only ids, sizes and byte counts of the Cockpit protocol;
+// 4. with NEXUS_COCKPIT_SYSTEM_DIR (Ubuntu cockpit-system 314-1): frameProbe finds the xterm instance of
+//    Cockpit's Terminal and counts its non-empty lines and painted pixels (numbers only).
 // 3. a websocket opened inside a cross-origin iframe (site isolation, as the terminal on its own port)
 //    reaches page.on('websocket'), and the PTY channel open, ready, first data and input bytes are seen.
 'use strict';
 const assert=require('node:assert/strict'),http=require('node:http'),crypto=require('node:crypto');
 const {chromium}=require('playwright');
-const {inkOfPng,cockpitWire}=require('./measure_terminal_first_open.cjs');
+const {inkOfPng,cockpitWire,frameProbe}=require('./measure_terminal_first_open.cjs');
+const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib');
 
 function wsServer(server,onOpen){
   server.on('upgrade',(req,sock)=>{
@@ -24,6 +27,37 @@ function wsServer(server,onOpen){
     onOpen(send);
   });
 }
+
+async function cockpitProbe(b){
+  const pkg=process.env.NEXUS_COCKPIT_SYSTEM_DIR;if(!pkg)return 'skipped (no NEXUS_COCKPIT_SYSTEM_DIR)';
+  const line=fs.readFileSync(path.join(__dirname,'check_terminal_grid.cjs'),'utf8').split(String.fromCharCode(10)).find(l=>l.startsWith('const wire='));
+  const wire=new Function(line+';return wire;')();
+  const owner='http://localhost:33741',term='http://127.0.0.1:33742',account='/cockpit+nx0123456789abcdef/@localhost/system/terminal.html';
+  const c=await b.newContext({viewport:{width:1000,height:700}}),p=await c.newPage();
+  await c.route('**/*',async r=>{
+    const u=new URL(r.request().url()),send=(body,ct='text/html')=>r.fulfill({body,contentType:ct});
+    if(u.origin===owner)return send('<iframe src="'+term+account+'" style="position:fixed;left:0;top:0;width:800px;height:600px;border:0"></iframe>');
+    if(u.origin===term){
+      if(u.pathname===account)return send(fs.readFileSync(path.join(pkg,'terminal.html'),'utf8'));
+      if(u.pathname.endsWith('/terminal.css')||u.pathname.endsWith('/terminal.js'))return send(zlib.gunzipSync(fs.readFileSync(path.join(pkg,path.basename(u.pathname)+'.gz'))),u.pathname.endsWith('.css')?'text/css':'text/javascript');
+      if(u.pathname.endsWith('/cockpit.js'))return send(wire,'text/javascript');
+      if(u.pathname.endsWith('/po.js'))return send('','text/javascript');
+    }
+    return r.abort();
+  });
+  await p.goto(owner);
+  const f=p.frames().find(x=>x.url().startsWith(term));
+  await f.waitForFunction(()=>typeof window.printTest==='function'&&document.querySelector('#the-terminal .xterm'),null,{timeout:15000});
+  const empty=await f.evaluate(frameProbe);
+  const CR=String.fromCharCode(13),LF=String.fromCharCode(10);
+  await f.evaluate(([cr,lf])=>{for(let i=0;i<3;i++)window.printTest('line '+i+cr+lf);},[CR,LF]);
+  await p.waitForTimeout(600);
+  const full=await f.evaluate(frameProbe);
+  await c.close();
+  assert.equal(empty.xterm_instance,true,'xterm instance found');assert.equal(empty.nonempty_lines,0);
+  assert.equal(full.nonempty_lines,3);assert.ok(full.painted_px>0,'painted');assert.equal(full.frame_token,empty.frame_token);
+  return 'xterm instance found, 0 then 3 non-empty lines, painted '+(full.painted_px>0);
+}
 async function main(){
   // 2. protocol parsing
   const w=cockpitWire();const fake={handlers:{},on(k,f){this.handlers[k]=f;}};w.attach(fake);
@@ -35,7 +69,7 @@ async function main(){
   fake.handlers.framereceived({payload:'9\nnot a pty channel'});
   const c=w.st.channels.get('4');
   assert.equal(c.pty,true);assert.ok(c.openAt&&c.readyAt&&c.firstDataAt);
-  assert.equal(c.inBytes,21);assert.equal(c.outBytes,2);assert.deepEqual(c.sizes.map(z=>[z.rows,z.cols]),[[29,97]]);
+  assert.equal(c.inBytes,21);assert.equal(c.outBytes,2);assert.equal(c.inFrames,1);assert.equal(c.outFrames,1);assert.deepEqual(c.outSizes,[2]);assert.ok(c.firstOutAt);assert.deepEqual(c.sizes.map(z=>[z.rows,z.cols]),[[29,97]]);
   assert.ok(!JSON.stringify([...w.st.channels.values()]).includes('secret'),'no content kept');
 
   // servers: owner on localhost, terminal on 127.0.0.1 (different site -> out-of-process frame)
@@ -66,7 +100,8 @@ async function main(){
     const ch=wire.st.channels.get('7');
     assert.ok(ch&&ch.pty&&ch.openAt&&ch.readyAt&&ch.firstDataAt,'open/ready/data seen');
     assert.equal(ch.inBytes,8);assert.equal(ch.outBytes,4);
-    console.log('PASS measure_terminal_first_open self-test: PNG ink exact (1000 px), Cockpit protocol keeps only ids/sizes/byte counts, websocket of a cross-origin frame observed (open, ready, first data 8 B, input 4 B)');
+    const cockpit=await cockpitProbe(b);
+    console.log('PASS measure_terminal_first_open self-test: Cockpit 314 probe: '+cockpit+'; PNG ink exact (1000 px), Cockpit protocol keeps only ids/sizes/byte counts, websocket of a cross-origin frame observed (open, ready, first data 8 B, input 4 B)');
   }finally{await b.close();owner.close();term.close();}
 }
 main().catch(e=>{console.error('FAIL',e.message);process.exit(1);});

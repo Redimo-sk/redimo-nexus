@@ -6,7 +6,8 @@
 // blank terminal on the first open and in a new window, correct after folding and reopening the panel).
 // Run on the owner's computer in its own throw-away browser profile with a QA account; never in the
 // owner's browser or with the owner's account. One run measures four steps:
-//   A first display (one click on the terminal toggle), B new window, C fold the panel, D reopen it.
+//   A first display (one click, observed without typing), C fold and D reopen the same window (marker
+//   after the reopen), then B a new window with the marker typed as soon as the terminal exists.
 // Each step records only times, codes and counts: the frame and channel identity, PTY channel open,
 // ready and first data (bytes), xterm buffer rows, painted canvas pixels, pixels of a screenshot of the
 // terminal box that differ from its background, focus, and whether a short harmless marker typed
@@ -72,7 +73,7 @@ function inkOfPng(buf){
 function cockpitWire(){
   const st={sockets:0,channels:new Map(),events:[]};
   const now=()=>performance.now();
-  const chan=id=>{let c=st.channels.get(id);if(!c){c={id,pty:false,openAt:null,readyAt:null,closeAt:null,firstDataAt:null,inBytes:0,outBytes:0,outFrames:0,sizes:[]};st.channels.set(id,c);}return c;};
+  const chan=id=>{let c=st.channels.get(id);if(!c){c={id,pty:false,openAt:null,readyAt:null,closeAt:null,firstDataAt:null,firstOutAt:null,inFrames:0,inBytes:0,outBytes:0,outFrames:0,outSizes:[],sizes:[]};st.channels.set(id,c);}return c;};
   function frame(dir,payload){
     const text=typeof payload==='string'?payload:Buffer.from(payload).toString('latin1');
     const nl=text.indexOf('\n');if(nl<0)return;
@@ -89,10 +90,35 @@ function cockpitWire(){
     }
     const c=st.channels.get(id);if(!c||!c.pty)return;
     const n=typeof payload==='string'?Buffer.byteLength(body):Buffer.from(payload).length-nl-1;
-    if(dir==='in'){c.inBytes+=n;c.firstDataAt=c.firstDataAt??now();}
-    else {c.outBytes+=n;c.outFrames++;}
+    if(dir==='in'){c.inBytes+=n;c.inFrames++;c.firstDataAt=c.firstDataAt??now();}
+    else {c.outBytes+=n;c.outFrames++;c.firstOutAt=c.firstOutAt??now();if(c.outSizes.length<200)c.outSizes.push(n);}
   }
   return {st,attach(ws){st.sockets++;ws.on('framesent',e=>frame('out',e.payload));ws.on('framereceived',e=>frame('in',e.payload));}};
+}
+
+// Runs inside the terminal frame: identity token, xterm buffer line count, canvas pixels, focus. Counts only.
+function frameProbe(){
+          window.__nxqa ||= crypto.randomUUID();
+          // xterm instance of Cockpit's Terminal component (React state node), only for counting lines.
+          let term=null;
+          for(const el of [document.getElementById('the-terminal'),...document.querySelectorAll('#the-terminal *')].slice(0,60)){
+            const k=el&&Object.keys(el).find(x=>x.startsWith('__reactFiber$'));if(!k)continue;
+            for(let f=el[k];f&&!term;f=f.return){const t=f.stateNode&&f.stateNode.terminal;if(t&&t.buffer&&t.buffer.active)term=t;}
+            if(term)break;
+          }
+          let lines=null;
+          if(term){lines=0;const b=term.buffer.active;for(let i=0;i<b.length;i++){const l=b.getLine(i);if(l&&l.translateToString(true).trim().length)lines++;}}
+          let painted=0,canvases=[];
+          for(const cv of document.querySelectorAll('.xterm-screen canvas')){
+            canvases.push([cv.width,cv.height]);
+            const g=cv.width&&cv.height?cv.getContext('2d',{willReadFrequently:true}):null;if(!g)continue;
+            const d=g.getImageData(0,0,cv.width,cv.height).data;for(let i=3;i<d.length;i+=4)if(d[i])painted++;
+          }
+          const a=document.activeElement;
+          return {frame_token:window.__nxqa,xterm:!!document.querySelector('#the-terminal .xterm'),xterm_instance:!!term,
+            nonempty_lines:lines,canvases,painted_px:painted,
+            frame_focus:a?(a.classList.contains('xterm-helper-textarea')?'xterm':a.tagName.toLowerCase()):null,
+            visibility:document.visibilityState};
 }
 
 async function main(){
@@ -143,80 +169,92 @@ async function main(){
     if(!await trigger.isVisible().catch(()=>false)){result.verdict='console_without_terminal_toggle';return finish(result,o,assets);}
     await page.waitForTimeout(1500);
 
-    const frameOf=async()=>{
-      const el=await page.$('.nx-terminal-view:not([data-closed]) iframe');
-      return el?{el,frame:await el.contentFrame()}:null;
-    };
+    // The frame of a step is bound to the tab selected for it (aria-selected tab -> aria-controls view),
+    // never to a CSS state during the asynchronous switch.
+    async function selectedTabId(){
+      return page.evaluate(()=>document.querySelector('.nx-terminal-tabs [role="tab"][aria-selected="true"]')?.id||null);
+    }
+    async function frameOfTab(tabId){
+      if(!tabId)return null;
+      const el=await page.$('#'+tabId.replace(/[^A-Za-z0-9_-]/g,'')+'');
+      if(!el)return null;
+      const view=await el.getAttribute('aria-controls');
+      const fr=view?await page.$('#'+view.replace(/[^A-Za-z0-9_-]/g,'')+' iframe'):null;
+      return fr?{el:fr,frame:await fr.contentFrame()}:null;
+    }
     const ptyChannels=()=>[...wire.st.channels.values()].filter(c=>c.pty);
-    async function probe(){
-      const at=await frameOf();const s={frame:!!at};
+    const snap=c=>c?{in_frames:c.inFrames,in_bytes:c.inBytes,out_frames:c.outFrames,out_bytes:c.outBytes}:null;
+    async function probe(tabId){
+      const at=await frameOfTab(tabId);const s={frame:!!at};
       if(!at||!at.frame)return s;
       try{
-        Object.assign(s,await at.frame.evaluate(()=>{
-          window.__nxqa ||= crypto.randomUUID();
-          const vp=document.querySelector('.xterm-viewport'),sa=document.querySelector('.xterm-scroll-area');
-          let painted=0,canvases=[];
-          for(const cv of document.querySelectorAll('.xterm-screen canvas')){
-            canvases.push([cv.width,cv.height]);
-            const g=cv.width&&cv.height?cv.getContext('2d',{willReadFrequently:true}):null;if(!g)continue;
-            const d=g.getImageData(0,0,cv.width,cv.height).data;for(let i=3;i<d.length;i+=4)if(d[i])painted++;
-          }
-          const a=document.activeElement;
-          return {frame_token:window.__nxqa,xterm:!!document.querySelector('#the-terminal .xterm'),
-            buffer_px:sa?Math.round(sa.getBoundingClientRect().height):null,viewport_px:vp?vp.clientHeight:null,
-            canvases,painted_px:painted,frame_focus:a?(a.classList.contains('xterm-helper-textarea')?'xterm':a.tagName.toLowerCase()):null,
-            visibility:document.visibilityState};
-        }));
+        Object.assign(s,await at.frame.evaluate(frameProbe));
       }catch(e){s.frame_error=String(e.message).slice(0,80);}
       const box=await at.el.boundingBox();
       s.box=box?{w:Math.round(box.width),h:Math.round(box.height)}:null;
-      if(box&&box.width>4&&box.height>4){
+      const vp=page.viewportSize()||await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
+      if(box&&box.width>4&&box.height>4&&box.x>=0&&box.x+box.width<=vp.width+1){
         try{const shot=inkOfPng(await page.screenshot({clip:box,type:'png',animations:'disabled'}));s.screen_ink_px=shot.ink;s.screen_px=shot.width*shot.height;}
         catch(e){s.screen_error=String(e.message).slice(0,80);}
-      }
+      } else s.screen_offscreen=true;
       s.page_focus=await page.evaluate(()=>{const a=document.activeElement;return a?(a.tagName==='IFRAME'?(a.closest('.nx-terminal-view:not([data-closed])')?'terminal_frame':'other_frame'):a.tagName.toLowerCase()):null;});
       return s;
     }
-    async function step(name,action,{expectNew}){
-      const before=new Set(ptyChannels().map(c=>c.id)),prior=await probe();
-      const rel=()=>Math.round(performance.now()-t);
+    // One step: action, then observe up to --settle; optionally type the marker (immediately when the
+    // terminal exists, or after the observation) and measure it from the current channel offset.
+    async function step(name,action,{expectNew,marker,immediate,bindNewTab}){
+      const before=new Set(ptyChannels().map(c=>c.id)),priorTab=await selectedTabId();
+      const prior=priorTab?await probe(priorTab):{};
       const rec={name,timeline:{}};
+      const t=performance.now(),rel=()=>Math.round(performance.now()-t);
       const openResp=page.waitForResponse(r=>new URL(r.url()).pathname==='/terminal/open',{timeout:o.settle}).then(r=>{rec.timeline.window_issued_ms=rel();rec.window_status=r.status();}).catch(()=>{});
       const enterResp=page.waitForResponse(r=>new URL(r.url()).pathname==='/terminal/enter',{timeout:o.settle}).then(r=>{rec.timeline.frame_entered_ms=rel();rec.enter_status=r.status();}).catch(()=>{});
-      const t=performance.now();
       await action();
-      rec.timeline.click_ms=0;
+      let tabId=priorTab;
+      if(bindNewTab){const until=performance.now()+5000;
+        while(performance.now()<until){const id=await selectedTabId();if(id&&id!==priorTab){tabId=id;break;}await page.waitForTimeout(50);}}
+      else if(!tabId)tabId=await selectedTabId();
+      rec.tab_bound=!!tabId&&(!bindNewTab||tabId!==priorTab);
+      const channelOf=()=>expectNew?(ptyChannels().filter(c=>!before.has(c.id)).at(-1)||null):(ptyChannels().filter(c=>!c.closeAt).at(-1)||null);
       const deadline=t+o.settle;let last=null;
       while(performance.now()<deadline){
-        last=await probe();
-        const chs=ptyChannels().filter(c=>!before.has(c.id));
-        const ch=chs.at(-1)||null;
+        last=await probe(tabId);
+        const ch=channelOf();
         if(last.frame&&rec.timeline.frame_seen_ms===undefined)rec.timeline.frame_seen_ms=rel();
         if(last.xterm&&rec.timeline.xterm_ms===undefined)rec.timeline.xterm_ms=rel();
-        if(ch?.openAt&&rec.timeline.pty_open_ms===undefined)rec.timeline.pty_open_ms=Math.round(ch.openAt-t);
-        if(ch?.readyAt&&rec.timeline.pty_ready_ms===undefined)rec.timeline.pty_ready_ms=Math.round(ch.readyAt-t);
-        if(ch?.firstDataAt&&rec.timeline.pty_first_data_ms===undefined)rec.timeline.pty_first_data_ms=Math.round(ch.firstDataAt-t);
+        if(ch?.openAt&&rec.timeline.pty_open_ms===undefined)rec.timeline.pty_open_ms=Math.max(0,Math.round(ch.openAt-t));
+        if(ch?.readyAt&&rec.timeline.pty_ready_ms===undefined)rec.timeline.pty_ready_ms=Math.max(0,Math.round(ch.readyAt-t));
+        if(ch?.firstDataAt&&rec.timeline.pty_first_data_ms===undefined)rec.timeline.pty_first_data_ms=Math.max(0,Math.round(ch.firstDataAt-t));
+        if(ch?.firstOutAt&&rec.timeline.first_response_ms===undefined)rec.timeline.first_response_ms=Math.max(0,Math.round(ch.firstOutAt-t));
+        if(last.nonempty_lines>0&&rec.timeline.first_nonempty_line_ms===undefined)rec.timeline.first_nonempty_line_ms=rel();
         if(last.painted_px>0&&rec.timeline.first_painted_ms===undefined)rec.timeline.first_painted_ms=rel();
         if(last.screen_ink_px>200&&rec.timeline.first_visible_ms===undefined)rec.timeline.first_visible_ms=rel();
-        if(rec.timeline.first_visible_ms!==undefined&&(!expectNew||rec.timeline.pty_first_data_ms!==undefined))break;
+        if(immediate&&last.xterm)break;
+        if(!immediate&&rec.timeline.first_visible_ms!==undefined&&rec.timeline.first_nonempty_line_ms!==undefined)break;
+        if(name==='C_fold'&&performance.now()-t>1500)break;
         await page.waitForTimeout(100);
       }
       await Promise.race([Promise.all([openResp,enterResp]),page.waitForTimeout(50)]);
-      rec.settled=last;
-      const fresh=ptyChannels().filter(c=>!before.has(c.id));
-      rec.new_pty_channels=fresh.length;
+      const ch=channelOf();
+      rec.settled=last;rec.new_pty_channels=ptyChannels().filter(c=>!before.has(c.id)).length;
       rec.same_frame=prior.frame_token!==undefined&&last?.frame_token===prior.frame_token;
-      const live=fresh.at(-1)||ptyChannels().filter(c=>!c.closeAt).at(-1)||null;
-      rec.pty={in_bytes:live?.inBytes??0,sizes:(live?.sizes||[]).map(z=>({rows:z.rows,cols:z.cols}))};
-      // Marker typed without Enter and without another click: does it reach the PTY and get painted?
-      if(name!=='C_fold'){
-        const out0=live?.outBytes??0,ink0=last?.screen_ink_px??0,paint0=last?.painted_px??0;
+      rec.channel=snap(ch);
+      // Frames the page sent on the PTY channel before any typing are the terminal's own answers
+      // (device attributes, colour reports, focus): counts and sizes only.
+      rec.answers_before_typing={frames:ch?ch.outFrames:0,sizes:ch?ch.outSizes.slice(0,20):[]};
+      rec.sizes=(ch?.sizes||[]).map(z=>({rows:z.rows,cols:z.cols}));
+      if(marker){
+        const off=snap(ch),ink0=last?.screen_ink_px??0,paint0=last?.painted_px??0,lines0=last?.nonempty_lines??null;
+        const tm=performance.now();
         await page.keyboard.type(o.marker,{delay:40});
-        await page.waitForTimeout(1500);
-        const after=await probe();
-        rec.marker={sent_bytes:(live?.outBytes??0)-out0,screen_ink_delta:(after.screen_ink_px??0)-ink0,painted_delta:(after.painted_px??0)-paint0,
+        await page.waitForTimeout(2000);
+        const after=await probe(tabId),now=snap(ch);
+        rec.marker={typed_at_ms:Math.round(tm-t),
+          sent_frames:(now?.out_frames??0)-(off?.out_frames??0),sent_bytes:(now?.out_bytes??0)-(off?.out_bytes??0),
+          received_frames:(now?.in_frames??0)-(off?.in_frames??0),received_bytes:(now?.in_bytes??0)-(off?.in_bytes??0),
+          nonempty_lines_after:after.nonempty_lines,nonempty_lines_delta:(after.nonempty_lines!=null&&lines0!=null)?after.nonempty_lines-lines0:null,
+          painted_delta:(after.painted_px??0)-paint0,screen_ink_after:after.screen_ink_px??null,screen_ink_delta:(after.screen_ink_px??0)-ink0,
           page_focus:after.page_focus,frame_focus:after.frame_focus};
-        // Remove the marker from the QA shell line again (same number of Backspaces), nothing is run.
         if(rec.marker.sent_bytes>0)for(let i=0;i<o.marker.length;i++)await page.keyboard.press('Backspace');
         await page.waitForTimeout(300);
       }
@@ -225,23 +263,37 @@ async function main(){
     }
     function classify(r,expectNew){
       const s=r.settled||{};
+      if(!r.tab_bound)return 'tab_not_bound';
       if(!s.frame)return 'no_frame';
+      if(r.name==='C_fold')return 'folded';
       if(expectNew&&!r.new_pty_channels)return 'no_pty_channel';
-      if(r.pty.in_bytes===0&&expectNew)return 'no_pty_data';
-      if(!(s.painted_px>0))return (s.buffer_px>0||r.pty.in_bytes>0)?'data_not_painted':'nothing_painted';
-      if(!(s.screen_ink_px>200))return 'painted_not_visible';
-      if(r.marker&&r.marker.sent_bytes===0)return 'input_not_received';
-      if(r.marker&&!(r.marker.screen_ink_delta>0))return 'input_not_visible';
+      const inb=r.channel?.in_bytes??0;
+      if(expectNew&&inb===0)return 'no_pty_data';
+      if(s.nonempty_lines===0&&!r.marker)return 'data_without_screen_lines';
+      if(!(s.painted_px>0))return 'data_not_painted';
+      if(!r.marker&&!(s.screen_ink_px>200))return 'painted_not_visible';
+      if(r.marker){
+        if(r.marker.sent_bytes===0)return 'input_not_received';
+        if(!(r.marker.screen_ink_after>200)||!(r.marker.screen_ink_delta>0))return 'input_not_visible';
+      }
       return 'ok';
     }
     const trig=()=>trigger.click();
-    result.steps.A_first=await step('A_first',trig,{expectNew:true});
+    // Same QA window before and after folding, then separately a new window with an immediate marker.
+    result.steps.A_first=await step('A_first',trig,{expectNew:true,marker:false,bindNewTab:true});
+    result.steps.C_fold=await step('C_fold',trig,{expectNew:false,marker:false});
+    result.steps.D_reopen=await step('D_reopen',trig,{expectNew:false,marker:true});
     const plus=page.getByRole('button',{name:'Nové okno terminálu'});
-    result.steps.B_new_window=await step('B_new_window',()=>plus.click(),{expectNew:true});
-    result.steps.C_fold=await step('C_fold',trig,{expectNew:false});
-    result.steps.D_reopen=await step('D_reopen',trig,{expectNew:false});
-    const ok=['A_first','B_new_window','D_reopen'].every(k=>result.steps[k].class==='ok');
-    result.verdict=ok?'pass':'fail:'+['A_first','B_new_window','D_reopen'].map(k=>k+'='+result.steps[k].class).join(',');
+    result.steps.B_new_window=await step('B_new_window',()=>plus.click(),{expectNew:true,marker:true,immediate:true,bindNewTab:true});
+    const keys=['A_first','D_reopen','B_new_window'];
+    const ok=keys.every(k=>result.steps[k].class==='ok');
+    result.verdict=ok?'pass':'fail:'+keys.map(k=>k+'='+result.steps[k].class).join(',');
+    // Deciding signal (architect, 9. 12.): content bytes arrived and the canvas has no pixels -> H3;
+    // only a title or a few bytes arrived and content follows only after a frame sent at reopen -> lead of Codex.
+    const A=result.steps.A_first,D=result.steps.D_reopen;
+    result.branch=(A.class==='data_not_painted')?'H3_not_painted':
+      ((A.class==='data_without_screen_lines'||A.class==='painted_not_visible')&&D.channel&&A.channel&&D.channel.in_bytes>A.channel.in_bytes&&D.channel.out_frames>A.channel.out_frames)?'codex_waiting_for_answers':
+      (A.class==='ok'?'first_display_ok':'undecided');
     return finish(result,o,assets);
   }catch(e){
     result.verdict='error';result.error=String(e&&e.message||e).replace(/[^\x20-\x7e]/g,'').slice(0,160);
@@ -265,4 +317,4 @@ function finish(result,o,assets,code=0){
   process.exitCode=code;
 }
 if(require.main===module)main();
-module.exports={inkOfPng,cockpitWire};
+module.exports={inkOfPng,cockpitWire,frameProbe};
