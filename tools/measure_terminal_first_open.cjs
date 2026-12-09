@@ -361,10 +361,19 @@ async function main(){
     const trig=()=>trigger.click();
     // Same QA window before and after folding, then separately a new window with an immediate marker.
     // The first display is observed before typing (timeline, settled), then the marker is typed too.
+    // The console may restore an open terminal panel from the server (a window of an earlier visit):
+    // close it first, so the first step is the owner opening the terminal, and record that it was open.
+    if(await page.evaluate(()=>document.getElementById('nx-terminal')?.hidden===false)){
+      result.panel_restored_open=true;await trig();
+      await page.waitForFunction(()=>document.getElementById('nx-terminal')?.hidden!==false,null,{timeout:10000}).catch(()=>{});
+      await page.waitForTimeout(1000);
+    }
     result.steps.A_first=await step('A_first',trig,{expectNew:true,marker:true,bindNewTab:true});
     result.steps.C_fold=await step('C_fold',trig,{expectNew:false,marker:false});
     result.steps.D_reopen=await step('D_reopen',trig,{expectNew:false,marker:true,same:result.steps.A_first});
     const plus=page.getByRole('button',{name:'Nové okno terminálu'});
+    // The new window button lives in the open panel; reopen it if the previous step left it closed.
+    if(await page.evaluate(()=>document.getElementById('nx-terminal')?.hidden!==false)){await trig();await page.waitForTimeout(1500);}
     result.steps.B_new_window=await step('B_new_window',()=>plus.click(),{expectNew:true,marker:true,immediate:true,bindNewTab:true});
     // Tokens are removed only after every comparison (same_as_first is set inside the step).
     for(const k of Object.keys(result.steps)){const r=result.steps[k];delete r.frame_token;delete r.channel_id;if(r.settled){delete r.settled.frame_token;}if(r.after){delete r.after.frame_token;}}
