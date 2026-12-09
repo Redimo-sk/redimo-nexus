@@ -653,13 +653,27 @@ class ClaudeManager(unittest.TestCase):
         self.assertIs(manager.automatic_calls(), False)
         for name in ("plan", "send", "connect", "finish", "ready", "disconnect"):
             self.assertFalse(hasattr(manager, name), name)
+        import re
         source = (FOUNDATION / "claude_manager.py").read_text()
-        for forbidden in (".credentials", "--bare", "'-p'", "--print", "ANTHROPIC", "OAUTH_TOKEN", "dangerously",
+        for forbidden in (".credentials", "--bare", "--print", "ANTHROPIC", "OAUTH_TOKEN", "dangerously",
                           "owner_setup", "maria_owner", "agent_readiness", "l0_catalog", "pymysql", "cursor"):
             self.assertNotIn(forbidden, source)
+        # Claude's print mode (-p) is never used. The only -p allowed is the read of the quota pane by tmux
+        # (tmux(['capture-pane', '-p', ...])), which prints that pane to stdout and sends nothing to Claude.
+        import ast
+        tree = ast.parse(source)
+        flags = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == "-p"]
+        pane_reads = [e for call in ast.walk(tree)
+                      if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "tmux"
+                      and call.args and isinstance(call.args[0], ast.List) and call.args[0].elts
+                      and isinstance(call.args[0].elts[0], ast.Constant) and call.args[0].elts[0].value == "capture-pane"
+                      for e in call.args[0].elts if isinstance(e, ast.Constant) and e.value == "-p"]
+        self.assertEqual([id(n) for n in flags], [id(n) for n in pane_reads])
+        self.assertLessEqual(len(pane_reads), 1)
+        for text in (n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)):
+            self.assertIsNone(re.search(r"claude\S*\s(?:.*\s)?-p\b", text), text)
         # The optional native quota callback also verifies its config directory against
         # the bound slot. Neither field is copied into the vendor environment unfiltered.
-        import re
         self.assertEqual(sorted(re.findall(r"os\.environ\.get\(['\"]([^'\"]+)",source)),["CLAUDE_CONFIG_DIR","TERM"])
         self.assertEqual(source.count("os.environ"),2)
 

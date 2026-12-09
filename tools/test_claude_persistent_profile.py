@@ -674,6 +674,10 @@ class Static(unittest.TestCase):
             "env = {'HOME': str(self.root), 'CLAUDE_CONFIG_DIR': str(self.config), 'TMPDIR': str(self.tmp),",
             # Documented exception for the architect (KOORDINACIA): existence of a vendor transcript only.
             "return any(path.is_file() for path in profile.config.glob('projects/*/' + session + '.jsonl'))",
+            # Quota callback: the path is only compared with CLAUDE_CONFIG_DIR of the running process.
+            "if (os.environ.get('CLAUDE_CONFIG_DIR')!=str(profile.config) or disconnected(profile)",
+            # Quota options: only whether settings files exist; nothing is opened or changed.
+            "if any(os.path.lexists(p) for p in (profile.config/'settings.json',profile.config/'settings.local.json',",
         ])
         shell = (FOUNDATION / "claude-personal.sh").read_text()
         uses = [line.strip() for line in shell.splitlines() if "config" in line and not line.lstrip().startswith("#")]
@@ -694,7 +698,10 @@ class Static(unittest.TestCase):
         for text in (source, (FOUNDATION / "claude-manager.sh").read_text(),
                      (FOUNDATION / "claude_manager_scope.py").read_text()):
             self.assertNotIn("mktemp", text)
-        self.assertEqual(source.count("os.environ"), 1)
+        # The same two reads test_claude_manager.py allows: TERM for the terminal, CLAUDE_CONFIG_DIR only compared
+        # by the quota callback with the profile path.
+        self.assertEqual(sorted(re.findall(r"os\.environ\.get\(['\"]([^'\"]+)", source)), ["CLAUDE_CONFIG_DIR", "TERM"])
+        self.assertEqual(source.count("os.environ"), 2)
 
 
 if __name__ == "__main__":
