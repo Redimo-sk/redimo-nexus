@@ -64,6 +64,7 @@ ip link set lo up
 db nexus < tools/fixtures/b1-grok-nexus.sql
 db nexus <<'SQL'
 CALL owner_change_setup_roster(UUID(),0,'managers','3','["codex","claude","grok"]');
+INSERT INTO k7_bot_principal(uid) VALUES (0);
 INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal)
 SELECT 1,i.instance_uuid,p.id,'unix:65534:nobody' FROM instance_identity i CROSS JOIN person p
 WHERE i.singleton=1 AND p.person_key='foundation-owner';

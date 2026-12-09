@@ -135,9 +135,15 @@ def start_services(stack, env, work, db, logs):
 
 def check(e, work, auth):
     status, listing, _ = api(OWNER[0], "/bot-connect", headers=auth)
-    ok("b0", "GET: typ grok-nexus v ponuke, brana bez verejnej adresy",
-       status == 200 and [t["id"] for t in listing["types"]] == ["grok-bot", "mcp", "grok-nexus"]
-       and listing["gateway"] == {"public": False} and listing["types"][2]["needs_public_address"] is False)
+    # doplnok 3: each part separately, and what the console answered when a part fails
+    seen = {"status": status, "gateway": listing.get("gateway"), "types": [t.get("id") for t in listing.get("types") or []],
+            "error": listing.get("error")} if isinstance(listing, dict) else {"status": status, "body": type(listing).__name__}
+    if status != 200 or seen.get("types") != ["grok-bot", "mcp", "grok-nexus"] or seen.get("gateway") != {"public": False}:
+        print("b0 konzola odpovedala:", json.dumps(seen, ensure_ascii=False), flush=True)
+    ok("b0a", "GET /bot-connect: 200", status == 200)
+    ok("b0b", "GET: typy grok-bot, mcp, grok-nexus", seen["types"] == ["grok-bot", "mcp", "grok-nexus"])
+    ok("b0c", "GET: brana bez verejnej adresy", listing["gateway"] == {"public": False})
+    ok("b0d", "GET: grok-nexus nepotrebuje verejnu adresu", listing["types"][2]["needs_public_address"] is False)
     level = listing["levels"][0]["level_id"]
     create = {"action": "create", "request_id": str(uuid.uuid4()), "type": "grok-nexus", "name": "iris", "level_id": level}
     status, iris, _ = api(OWNER[0], "/bot-connect", create, auth)

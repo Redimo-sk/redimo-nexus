@@ -615,15 +615,18 @@ class LauncherB1(unittest.TestCase):
             return answer
 
         def fake_spawn(entry, argv, env):
-            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     env=dict(env, PATH="/usr/bin:/bin"), bufsize=0)
+            # The bot refuses root (grok_nexus_bot_identity). As root (QA container) the child gets an unprivileged
+            # uid as the real launcher gives it the holder's uid; stderr is a pipe as in launcher.spawn.
+            drop = dict(user=65534, group=65534, extra_groups=[]) if os.getuid() == 0 else {}
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     env=dict(env, PATH="/usr/bin:/bin"), bufsize=0, cwd="/", **drop)
             return child
 
         for name, value in (("gateway", fake_gateway),):
             patcher = mock.patch.object(spustac, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name, value in (("spawn", fake_spawn), ("stop", lambda child: (child.wait(10), child.stdin.close(), child.stdout.close()))):
+        for name, value in (("spawn", fake_spawn), ("stop", lambda child: (child.wait(10), child.stdin.close(), child.stdout.close(), child.stderr.close()))):
             patcher = mock.patch.object(spustac.launcher, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -666,6 +669,24 @@ class LauncherB1(unittest.TestCase):
         self.assertTrue(all(a[4] == 1 for a in usage))
         loaded = [args for sql, args in self.db.calls if sql.startswith("CALL b1_bot_profile_loaded")]
         self.assertEqual(sorted((a[0], a[1], a[2]) for a in loaded), [("idt_a", 1, PROFILE["sha256"]), ("idt_b", 1, PROFILE["sha256"])])
+
+    def test_early_bot_end_keeps_the_reason_as_code(self):
+        """Doplnok 3: a bot that ends before its first line leaves a code from its stderr, never its text."""
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        cases = (("import sys\nsys.stderr.write('grok_nexus_bot_identity\\n')\nsys.exit(75)", "grok_nexus_bot_identity"),
+                 ("import modul_ktory_neexistuje_b1", "bot_exc_ModuleNotFoundError"),
+                 ("import os\nos._exit(3)", "bot_exit_3"))
+        for code, expected in cases:
+            with self.subTest(expected=expected):
+                work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                                 lambda r: {"ok": True, "pripojenia": live} if r["op"] == "zoznam" else {"ok": True, "token": "t"})
+                work.runner = [sys.executable, "-I", "-B", "-c", code]
+                out = io.StringIO()
+                with mock.patch("sys.stdout", out):
+                    self.assertTrue(work.cycle())
+                finished = [json.loads(x) for x in out.getvalue().splitlines() if '"bot_finished"' in x]
+                self.assertEqual([f["code"] for f in finished], [expected])
+                self.assertNotIn("Traceback", out.getvalue())
 
     def test_limit_refusal_starts_no_bot(self):
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]

@@ -24,6 +24,7 @@ One bot runs at a time: all bots share one Grok profile and its lock. Logs carry
 import json
 import os
 import pwd
+import re
 import select
 import signal
 import socket
@@ -138,6 +139,46 @@ def read_line(child, deadline):
     return json.loads(line)
 
 
+STDERR_LIMIT = 16 * 1024
+CODE_RE = re.compile(r"[a-z][a-z0-9_]{2,63}")
+EXCEPTION_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3})(?::|$)")
+
+
+def child_code(child, problem):
+    """Stable code why a bot run ended without its last line (stdout EOF, timeout or a broken line).
+
+    The bot's stderr goes only into a code, never into the log: a code line the bot writes itself
+    (for example grok_nexus_bot_identity), else the exception name of a Python traceback
+    (bot_exc_<Name>), else the exit status (bot_exit_<n> or bot_signal_<n>), else bot_<problem>."""
+    try:
+        child.wait(3)
+    except Exception:   # still running (timeout or a broken line): the caller stops it
+        pass
+    data = b""
+    stream = getattr(child, "stderr", None)
+    if stream is not None and child.returncode is not None:
+        try:
+            fd = stream.fileno()
+            while len(data) < STDERR_LIMIT and select.select([fd], [], [], 0.2)[0]:
+                piece = os.read(fd, STDERR_LIMIT - len(data))
+                if not piece:
+                    break
+                data += piece
+        except (OSError, ValueError):
+            pass
+    lines = [x.strip() for x in data.decode("utf-8", "replace").splitlines() if x.strip()]
+    for line in lines:
+        if CODE_RE.fullmatch(line):
+            return line
+    if lines and lines[0].startswith("Traceback"):
+        found = EXCEPTION_RE.match(lines[-1])
+        if found:
+            return "bot_exc_" + found.group(1).rsplit(".", 1)[-1]
+    if child.returncode is not None and child.returncode != 0:
+        return ("bot_signal_%d" % -child.returncode) if child.returncode < 0 else ("bot_exit_%d" % child.returncode)
+    return "bot_" + type(problem).__name__
+
+
 def send(child, value, deadline):
     launcher.write_all(child.stdin, json.dumps(value, ensure_ascii=False).encode("utf-8") + b"\n", deadline)
 
@@ -232,7 +273,8 @@ class Launcher:
                     if problem.code in ("grant-neplati", "cudzi-grant"):
                         outcome = problem.code
         except (TimeoutError, EOFError, ValueError, OSError) as problem:
-            outcome = "bot_" + type(problem).__name__
+            # why the bot ended early (doplnok 3): its own code line, exception name or exit status, never its text
+            outcome = child_code(child, problem)
         finally:
             launcher.stop(child)
             token = None
