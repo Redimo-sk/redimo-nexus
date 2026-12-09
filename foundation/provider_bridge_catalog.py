@@ -8,6 +8,7 @@ import os
 import tempfile
 import time
 
+import codex_adapter
 import deepseek_native
 import grok_acp
 import grok_native
@@ -63,6 +64,49 @@ def _grok_acp_turn(binary: Path, profile: Path, env: dict[str, str], prompt: str
     except grok_acp.AcpFailure as failure:
         raise ProviderFailure(str(failure)) from None
     return answer
+
+
+# Codex for the manager bridge (R6a): the pinned official client of codex_adapter, subscription only,
+# text only. The profile is the holder's persistent one (er 121), not the console's tmpfs home.
+CODEX_ROUTE = tuple(value for setting in codex_adapter._route_settings("chatgpt") for value in ("-c", setting))
+CODEX_DISABLED = ("goals", "shell_tool", "unified_exec", "apply_patch_freeform", "view_image", "image_generation",
+                  "apps", "plugins", "multi_agent", "multi_agent_v2", "js_repl", "computer_use", "code_mode")
+CODEX_TURN = (*CODEX_ROUTE,
+              *(value for setting in ('mcp_servers={}', 'approval_policy="never"', 'web_search="disabled"',
+                                      'tools.experimental_request_user_input.enabled=false',
+                                      'history.persistence="none"',
+                                      'hooks.PreToolUse=[{hooks=[{type="command",command="exit 2",onFailure="block"}]}]')
+                # ProviderApplication formats each argument ({prompt_file}, {profile}): keep TOML braces literal.
+                for value in ("-c", setting.replace("{", "{{").replace("}", "}}"))),
+              *(value for feature in CODEX_DISABLED for value in ("--disable", feature)),
+              "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
+              "--sandbox", "read-only", "--json", "-")
+
+
+def _codex_environment(profile: Path) -> dict[str, str]:
+    return {"HOME": str(profile), "CODEX_HOME": str(profile / ".codex"), "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8", "RUST_LOG": "off"}
+
+
+def _codex_reply(output: bytes) -> str:
+    """The last completed agent message of one finished text-only turn; anything else is invalid."""
+    answer, completed = None, False
+    for line in output.splitlines():
+        event = json.loads(line)
+        item = event.get("item") or {}
+        if event.get("type") in ("turn.failed", "error"):
+            raise ValueError()
+        if item and item.get("type") not in {"agent_message", "reasoning"}:
+            raise ValueError()
+        if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+            if not isinstance(item.get("text"), str):
+                raise ValueError()
+            answer = item["text"]
+        if event.get("type") == "turn.completed":
+            completed = True
+    if not completed or answer is None or not answer.strip() or len(answer) > 16000:
+        raise ValueError()
+    return answer.strip()
 
 
 def _qwen_environment(profile: Path) -> dict[str, str]:
@@ -140,6 +184,24 @@ PROVIDERS = {
                 environment={"GROK_XAI_API_BASE_URL": grok_native.ENDPOINT},
             ),
         },
+    ),
+    "codex": Provider(
+        key="codex",
+        binary=Path(codex_adapter.BINARY),
+        available=codex_adapter.available,
+        command=CODEX_TURN,
+        environment=_codex_environment,
+        profile_directories=(".codex",),
+        decode_reply=_codex_reply,
+        login_methods={
+            # Subscription only (ChatGPT login); an API route for Nexus users stays with the K9 broker.
+            "subscription": LoginMethod(
+                command=(*CODEX_ROUTE, "login", "--device-auth"),
+                probe=("Reply only with the word OK.", "OK"),
+                status=((*CODEX_ROUTE, "login", "status"), b"Not logged in"),
+            ),
+        },
+        prompt_stdin=True,
     ),
     "qwen": Provider(
         key="qwen",
