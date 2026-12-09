@@ -71,11 +71,47 @@ class Coverage(unittest.TestCase):
                 info={"LoadState":"loaded","ActiveState":"active","SubState":"running","User":"redimo-nexus-brana",
                       "FragmentPath":str(unit),"NeedDaemonReload":"no","DropInPaths":"","MainPID":str(process.pid)}
                 expected=d/"expected";expected.write_bytes(src.read_bytes())
-                with patch.object(bridge,"pairs",return_value=[(unit,unit),(src,expected)]), patch.object(bridge,"procs",return_value=procs), patch.object(bridge,"service_state",return_value=info):
+                rel=d/"release";rel.mkdir(mode=0o755);sums=rel/"SHA256SUMS"
+                def pin():
+                    sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (unit,expected)))
+                    os.chmod(sums,0o644)
+                pin()
+                with patch.object(bridge,"pairs",return_value=[(unit,unit),(src,expected)]), patch.object(bridge,"procs",return_value=procs), patch.object(bridge,"service_state",return_value=info), patch.object(bridge,"SOURCE",rel):
                     self.assertTrue(bridge.verified())
                     info["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
                     info["ActiveState"]="active"; info["MainPID"]="2"; self.assertFalse(bridge.verified())
                     info["MainPID"]=str(process.pid); self.assertTrue(bridge.verified())
+                    # Each refusal below is isolated from the effective-version check; a positive control follows each.
+                    with patch.object(bridge,"current",return_value=True):
+                        # Pins come from the release SHA256SUMS, not only from the template next to it.
+                        sums.write_text(f"{'0'*64}  expected\n{hashlib.sha256(unit.read_bytes()).hexdigest()}  bridge.service\n")
+                        self.assertFalse(bridge.verified()); pin(); self.assertTrue(bridge.verified())
+                        os.chmod(sums,0o666); self.assertFalse(bridge.verified()); os.chmod(sums,0o644); self.assertTrue(bridge.verified())
+                        # A link on the path that leads out of the sealed root-owned tree, here into a directory any user can write.
+                        open_dir=d/"open";open_dir.mkdir();os.chmod(open_dir,0o777)
+                        (open_dir/"bridge.py").write_bytes(src.read_bytes())
+                        link=d/"aktivna";link.symlink_to(open_dir)
+                        with patch.object(bridge,"pairs",return_value=[(unit,unit),(link/"bridge.py",expected)]):
+                            self.assertFalse(bridge.verified())
+                            self.assertIsNone(bridge.generation())
+                        # The same when the link points to a root-owned directory: no link is accepted on the path.
+                        sealed=d/"r-0123456789ab";sealed.mkdir(mode=0o755);(sealed/"bridge.py").write_bytes(src.read_bytes())
+                        link.unlink();link.symlink_to(sealed)
+                        with patch.object(bridge,"pairs",return_value=[(unit,unit),(link/"bridge.py",expected)]):
+                            self.assertFalse(bridge.verified())
+                        with patch.object(bridge,"pairs",return_value=[(unit,unit),(sealed/"bridge.py",expected)]):
+                            self.assertTrue(bridge.verified())
+                        # The file itself replaced by a link to a user-writable copy.
+                        saved=src.read_bytes();src.unlink();src.symlink_to(open_dir/"bridge.py")
+                        self.assertFalse(bridge.verified())
+                        src.unlink();src.write_bytes(saved);self.assertTrue(bridge.verified())
+                        # A parent directory writable by others.
+                        mode=d.stat().st_mode & 0o777;os.chmod(d,0o777);self.assertFalse(bridge.verified())
+                        os.chmod(d,mode);self.assertTrue(bridge.verified())
+                    # Restore an effective version for the stale-version case below.
+                    process.terminate();process.wait()
+                    process=subprocess.Popen(["sleep","30"]);procs.write_text(str(process.pid));info["MainPID"]=str(process.pid)
+                    self.assertTrue(bridge.verified())
                     # Same bytes rewritten after the process started: the running version is stale until a restart.
                     time.sleep(1.5); src.write_bytes(src.read_bytes()); self.assertFalse(bridge.verified())
                     src.write_bytes(b"changed"); self.assertFalse(bridge.verified())

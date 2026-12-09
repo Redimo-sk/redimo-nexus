@@ -56,7 +56,9 @@ def service_state(unit):
 def verified(key=BRIDGE):
     try:
         before=generation(key)
-        if not before or any(p.read_bytes()!=expected.read_bytes() for p,expected in pairs(key)):
+        pins=_pins()
+        if not before or any(hashlib.sha256(p.read_bytes()).hexdigest()!=pins.get(expected.name) or
+                             p.read_bytes()!=expected.read_bytes() for p,expected in pairs(key)):
             return False
         unit=UNITS[key][0]
         s=service_state(unit)
@@ -68,6 +70,16 @@ def verified(key=BRIDGE):
                 main in members and current(members[main],pairs(key)) and before==generation(key))
     except (OSError,ValueError,IndexError,KeyError,subprocess.SubprocessError):
         return False
+def _pins():
+    """Pins of the active release: SHA256SUMS next to this probe (root-owned, not writable by others)."""
+    sums=SOURCE/"SHA256SUMS"
+    _owned(sums)
+    pins={}
+    for line in sums.read_text(encoding="ascii").splitlines():
+        digest,sep,name=line.partition("  ")
+        if sep and len(digest)==64:
+            pins[name]=digest
+    return pins
 def _boot():
     for line in Path("/proc/stat").read_text(encoding="ascii").splitlines():
         if line.startswith("btime "):
