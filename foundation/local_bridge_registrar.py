@@ -85,9 +85,20 @@ def _connect(sock, user=REGISTRAR):
                            connect_timeout=3,read_timeout=4,write_timeout=4)
 
 
+def binding_key(provider, holder):
+    """DB binding login of a bridged provider: one Unix holder, one binding per provider.
+
+    task_agent_binding.login_name is the primary key, so the holder's own Claude seat keeps the
+    bare Unix login while a bridged provider of the same holder binds `<holder>-<provider>`.
+    The Unix identity checks below always use the real holder account."""
+    if provider not in ("grok",) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", holder):
+        unavailable()
+    return f"{holder}-{provider}"
+
+
 def grok_context(holder, connection, thread):
     with _connect(DB_SOCKET, GROK_REGISTRAR) as db, db.cursor() as cur:
-        cur.execute("CALL bridge_grok_context(%s,%s,%s)", (holder, connection, thread))
+        cur.execute("CALL bridge_grok_context(%s,%s,%s)", (binding_key("grok", holder), connection, thread))
         rows = cur.fetchmany(2)
         while cur.nextset():
             pass
@@ -139,7 +150,8 @@ def registered(start,provider,worker,*,_socket=DB_SOCKET,discard_worker_stderr=F
         with db.cursor() as cur:
             cur.execute(f"CALL {procedure}(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (start.session,start.connection,start.generation,start.owner,start.project,start.thread,
-                         start.holder,start.worker,peer,inc))
+                         binding_key("grok",start.holder) if registrar==GROK_REGISTRAR else start.holder,
+                         start.worker,peer,inc))
             while cur.nextset(): pass
         if select.select(fds,[],[],0)[0]: unavailable()
         # The only channel holding the issuer lock belongs to this watch. No reconnection.

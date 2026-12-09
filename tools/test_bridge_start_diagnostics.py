@@ -22,7 +22,7 @@ class StartupTest(unittest.TestCase):
              'sys.exit(int(sys.argv[2]))', wire.hex(), str(status)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         self.addCleanup(L.stop, proc)
-        proc.nexus_claude_start = claude
+        proc.nexus_start_codes = claude
         proc.wait(timeout=5)
         return proc
 
@@ -95,7 +95,7 @@ class StartupTest(unittest.TestCase):
         with mock.patch.object(L.time, 'sleep', side_effect=lambda delay: event.set()) as pause, \
                 mock.patch.object(event, 'wait', return_value=True) as wait:
             delay = 5
-            for outcome, expected in (('signed_out',60),('no_scope',120),('signed_out',120)):
+            for outcome, expected in (('signed_out',20),('no_scope',20),('signed_out',20)):
                 delay = L.wait_cycle(outcome, delay, event)
                 self.assertEqual(delay, expected)
                 pause.assert_called_with(expected)

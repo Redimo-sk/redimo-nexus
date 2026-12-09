@@ -31,6 +31,10 @@ class Connection:
 class LoginMethod:
     command: tuple[str, ...] = ()
     probe: tuple[str, str] | None = None
+    # Official CLI arguments that report the local sign-in state without a model turn,
+    # and the exact output that means signed out. Unknown output is treated as signed in;
+    # the turn itself still fails closed.
+    status: tuple[tuple[str, ...], bytes] | None = None
     api_key_env: str | None = None
     environment: Mapping[str, str] = field(default_factory=dict)
 
@@ -265,6 +269,16 @@ class ProviderApplication:
         with self.locked_profile():
             argv = [str(self.provider.binary), *self.method.command]
             _execute(argv, self._environment(), self.profile, timeout, on_output=on_output)
+
+    def signed_in(self) -> bool:
+        """Read the official CLI's local sign-in state; no prompt, no model turn."""
+        if self.method.status is None or self.method.api_key_env is not None:
+            raise ProviderFailure("provider_status_unavailable")
+        args, signed_out = self.method.status
+        with self.locked_profile():
+            output = _execute([str(self.provider.binary), *args], self._environment(), self.profile, 30,
+                              on_output=lambda _chunk: None)
+        return signed_out not in output
 
     def check_login(self) -> bool:
         """Check subscription access through a CLI turn configured by the provider."""
