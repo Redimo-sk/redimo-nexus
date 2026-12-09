@@ -1,3 +1,19 @@
+/* Offline consumers may also load an older compiled Studio theme. Match the
+   actual main fields, preserving textarea rows and excluding choice controls. */
+html body.redimo-studio:not(.redimo-home) main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]):is(.rd-form-input,.rd-agenda-search,rd-header-search input),
+html body.redimo-studio:not(.redimo-home) main select.rd-form-input,
+dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea).rd-form-input {
+  min-block-size: var(--rd-input-min-height);
+  border-radius: var(--rd-radius-md);
+}
+html body.redimo-studio:not(.redimo-home) main textarea:is(.rd-form-input,.rd-form-textarea) {
+  border-radius: var(--rd-radius-md);
+}
+html body.redimo-studio:not(.redimo-home) main form button:is(.rd-btn,.rd-btn-brand),
+dialog[data-rd-studio-form] button.rd-btn {
+  min-block-size: var(--rd-button-min-height);
+}
+
 /* Only native dialogs explicitly participating in Studio form materials.
    The host retains its layout, validation, disabled state and dialog lifecycle. */
 dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea).rd-form-input {
@@ -5,11 +21,9 @@ dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]
   inline-size: 100%;
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
-  padding: .35em .65em;
+  padding: var(--rd-space-xs) var(--rd-space-sm);
   font: inherit;
-  border: 1px solid var(--rd-border-strong, var(--edge, FieldText));
-  border-radius: 7px;
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, FieldText));
   background: var(--rd-pane-face, var(--rd-surface, var(--sheet, Field)));
   color: var(--rd-pane-ink, var(--rd-text, var(--ink, FieldText)));
 }
@@ -18,13 +32,12 @@ dialog[data-rd-studio-form] button.rd-btn {
   isolation: isolate;
   box-sizing: border-box;
   max-inline-size: 100%;
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
   padding: .45em max(1.25em, 12px);
   overflow-wrap: anywhere;
   white-space: normal;
   font: inherit;
   font-weight: 600;
-  border: 1px solid var(--rd-border-strong, var(--edge, ButtonText));
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, ButtonText));
   border-radius: 1.5em;
   background: var(--rd-pane-face, var(--rd-surface, var(--sheet, ButtonFace)));
   color: var(--rd-lens-ink, var(--rd-text, var(--ink, ButtonText)));
@@ -49,14 +62,15 @@ dialog[data-rd-studio-form] button.rd-btn::after {
   position: absolute;
   z-index: 0;
   inset: 3px;
-  border: 1px solid currentColor;
+  border: var(--rd-control-border) solid currentColor;
   border-radius: inherit;
   background: none;
   opacity: 1;
 }
+html body.redimo-studio main :is(.rd-form-input,.rd-form-textarea,button.rd-btn,button.rd-btn-brand):focus-visible,
 dialog[data-rd-studio-form] :is(.rd-form-input, button.rd-btn):focus-visible {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
-  outline-offset: 2px;
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 dialog[data-rd-studio-form] :is(.rd-form-input, button.rd-btn):disabled {
   border-style: dashed;

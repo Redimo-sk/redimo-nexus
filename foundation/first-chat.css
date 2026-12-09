@@ -255,7 +255,7 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
 .nx-workspace .first-workspace > .rd-agenda-box {
   border: var(--rd-agenda-border-width) solid var(--rd-border, var(--line));
   border-radius: var(--rd-agenda-radius);
-  background: color-mix(in srgb, var(--sheet) 88%, transparent);
+  background: var(--nx-reading-face,color-mix(in srgb, var(--sheet) 88%, transparent));
   padding-block: var(--rd-agenda-padding);
   padding-inline-start: var(--rd-agenda-padding);
 }

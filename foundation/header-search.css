@@ -3,7 +3,7 @@ rd-header-search {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .35rem;
+  gap: var(--rd-space-xs);
   max-inline-size: 100%;
   min-inline-size: 0;
 }
@@ -18,20 +18,20 @@ rd-header-search[data-rd-search-ready] [data-rd-search-panel] {
   left: 0;
   box-sizing: border-box;
   inline-size: min(21rem, calc(100vw - 1rem));
-  padding: .65rem;
-  border: 1px solid var(--edge, currentColor);
-  border-radius: .6rem;
+  padding: var(--rd-space-sm);
+  border: var(--rd-control-border) solid var(--edge, currentColor);
+  border-radius: var(--rd-radius-lg);
   color: var(--ink, CanvasText);
   background: var(--rd-surface, var(--sheet, Canvas));
 }
 rd-header-search input[type="search"] {
   box-sizing: border-box;
   inline-size: min(100%, 22rem);
-  min-inline-size: min(44px, 100%);
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
-  padding-inline: var(--rd-space-sm, 8px);
-  border: 1px solid var(--rd-border-strong, var(--edge, currentColor));
-  border-radius: var(--rd-radius-md, 12px);
+  min-inline-size: min(var(--rd-control-height), 100%);
+  min-block-size: var(--rd-input-min-height);
+  padding-inline: var(--rd-space-sm);
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, currentColor));
+  border-radius: var(--rd-radius-md);
   background-color: var(--rd-surface, var(--sheet, Field));
   color: var(--rd-text, var(--ink, FieldText));
   font: inherit;
@@ -39,18 +39,19 @@ rd-header-search input[type="search"] {
 rd-header-search button[aria-controls] {
   display: inline-grid;
   place-items: center;
-  inline-size: 44px;
-  block-size: 44px;
+  inline-size: var(--rd-control-height);
+  block-size: var(--rd-control-height);
+  min-block-size: var(--rd-control-height);
   flex: none;
-  border: 1px solid currentColor;
+  border: var(--rd-control-border) solid currentColor;
   border-radius: 50%;
   color: inherit;
   background: var(--rd-lens-compact, none) center / 100% 100% no-repeat;
   cursor: pointer;
 }
 rd-header-search :is(button,input):focus-visible {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, currentColor));
-  outline-offset: 2px;
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, currentColor));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 rd-header-search [hidden] { display: none; }
 @media (forced-colors: active) {

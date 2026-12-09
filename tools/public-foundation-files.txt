@@ -508,3 +508,8 @@ provider-limits-v2.schema.json
 provider-limits-v3.schema.json
 provider-limits.css
 provider-limits.js
+geometry.css
+site-theme.js
+theme-lens-light.js
+theme-lens.css
+typography.css

@@ -1,0 +1,46 @@
+/* Shared geometry for Redimo Studio controls and surfaces.
+   Load this stylesheet before Studio components in offline consumers.
+   A compact optical button, a text action and a form field have distinct sizes. */
+:root {
+  /* Spacing (UKS 1:1, 4px baseline) */
+  --rd-space-xs: 4px;
+  --rd-space-sm: 8px;
+  --rd-space-md: 16px;
+  --rd-space-lg: 24px;
+  --rd-space-xl: 32px;
+  --rd-space-xxl: 48px;
+  --rd-space-xxxl: 64px;
+
+  /* Standard rounded controls and surfaces. Optical lenses keep their own shape. */
+  --rd-radius-xs: 6px;
+  --rd-radius-sm: 8px;
+  --rd-radius-md: 12px;
+  --rd-radius-lg: 16px;
+  --rd-radius-xl: 24px;
+  --rd-radius-pill: 999px;
+
+  /* Default form controls and keyboard focus. */
+  --rd-button-min-height: 48px;
+  --rd-button-lg-min-height: 56px;
+  --rd-input-min-height: 56px;
+  --rd-focus-ring-width: 3px;
+  --rd-focus-ring-offset: 2px;
+  --rd-tap-target-min: 48px;
+
+  --rd-control-height: 44px;
+  --rd-control-radius: 8px;
+  --rd-control-icon: 17px;
+  --rd-control-gap: 6px;
+  --rd-control-stroke: 1.6px;
+  --rd-control-border: 1px;
+}
+[data-theme="hc"] {
+  --rd-focus-ring-width: 4px;
+  --rd-focus-ring-offset: 3px;
+}
+@media (prefers-contrast: more) {
+  :root:not([data-theme]) {
+    --rd-focus-ring-width: 4px;
+    --rd-focus-ring-offset: 3px;
+  }
+}
