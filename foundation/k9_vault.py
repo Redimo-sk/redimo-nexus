@@ -140,7 +140,7 @@ def provision(admin, methods, period=PERIOD, expect_cluster=None, report=None):
     """Check the vault identity, configure, create a new periodic orphan broker token, revoke every earlier broker
     token and check that the new token is the only broker token left (Codex, posudok 24.6 v2).
 
-    expect_cluster is the cluster_id kept outside the vault and MariaDB being restored (the credential in the .230
+    expect_cluster is the cluster_id kept outside the vault and MariaDB being restored (an entry in an external
     vault, the owner's record): another identity stops the provision before any change. None is the first provision
     of an installation and stops while a broker token exists. report (a dict) receives the evidence {'cluster_id',
     'revoked', 'broker_tokens'}. Returns the credential document {'token', 'accessor', 'cluster_id'} (the

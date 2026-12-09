@@ -185,7 +185,8 @@ installed 'a fresh installation'
 refused 1 --ecosystem
 [[ ! -s $K9_TEST_CALLS ]] || fail 'external option reached a service tool'
 run --product; expect product 'explicit product'
-grep -qxF "systemd-analyze verify --man=no -- ${plain[*]/#/$units/} redimo-nexus-k9-worker@k9.socket redimo-nexus-k9-worker@k9.service" "$K9_TEST_CALLS" \
+worker_units='redimo-nexus-k9-worker@k9.socket redimo-nexus-k9-worker@k9.service'  # check-public: allow email (systemd template unit names)
+grep -qxF "systemd-analyze verify --man=no -- ${plain[*]/#/$units/} $worker_units" "$K9_TEST_CALLS" \
     || grep -q '^systemd-analyze verify --man=no -- .*redimo-nexus-k9-worker@[a-z0-9_-]*\.socket' "$K9_TEST_CALLS" \
     || fail 'systemd-analyze verify did not check the installed units and a worker instance'
 [[ $(grep -n -m1 '^systemd-analyze verify' "$K9_TEST_CALLS" | cut -d: -f1) -lt $(grep -n -m1 '^systemctl daemon-reload' "$K9_TEST_CALLS" | cut -d: -f1) ]] \

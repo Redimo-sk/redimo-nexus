@@ -673,7 +673,7 @@ class Scenario:
         root or recovery token; the broker and reader policies have no sys/ path and no sudo; the broker token and a
         reader token are refused every seal, step-down, key rotation, raft snapshot or peer change, policy, audit,
         mount, auth, orphan token, role and identity operation. Unsealing stays with the owner (PGP handoff of the
-        initialisation, test-local-vault) and needs neither K9 nor a delivery from .230."""
+        initialisation, test-local-vault) and needs neither K9 nor a delivery from an external host."""
         call, broker = self.vault.call, self.doc['token']
         assert set(self.doc) <= {'token', 'accessor', 'cluster_id'}, sorted(self.doc)
         names = ['k9-broker'] + ['k9-reader-' + method for method, _ in OVERLAY.values()]

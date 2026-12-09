@@ -9,7 +9,7 @@ the K9 units under their own Linux UIDs, a mock provider on loopback and synthet
 
 A copy is a cold copy of the whole MariaDB data directory and the whole OpenBao storage, taken while every service,
 OpenBao and MariaDB are stopped, the same moment for both (as a snapshot of the whole disk). A restore puts one or
-both directories back and boots in the order of VM 119: MariaDB, OpenBao sealed, the units with a fresh credential
+both directories back and boots in start order: MariaDB, OpenBao sealed, the units with a fresh credential
 (the broker starts with the vault sealed), the restore procedure's step when the case needs it
 (k9-admin.py after-restore), unseal. The broker is not restarted: it reconciles MariaDB and OpenBao by itself when
 the vault becomes ready, and the boot ends when its reconcile line (counts only) is in its journal.
@@ -132,7 +132,7 @@ class Restore(qa.Scenario):
         return log.read_bytes().count(b'k9-broker: reconcile held=') if log.exists() else 0
 
     def machine_start(self, before_unseal=None):
-        """Boot order of VM 119: MariaDB, OpenBao (sealed), the units with a fresh credential (the broker starts with
+        """Boot order of the machine: MariaDB, OpenBao (sealed), the units with a fresh credential (the broker starts with
         the vault sealed), the restore procedure's step if any, unseal; no broker restart. The broker reconciles by
         itself when the vault becomes ready; returns the step's output (counts) or None."""
         self.db_start()

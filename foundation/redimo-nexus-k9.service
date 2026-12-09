@@ -12,7 +12,7 @@ After=redimo-nexus-vault.service mariadb.service redimo-nexus-k9-lease-files.soc
 PartOf=redimo-nexus-vault.service
 # The broker credential fails in three different ways (R7 of 1ff6e37, finding N5):
 # - Missing or empty: the start is skipped (ConditionResult=no), with no exit status and no restart, and the sockets
-#   stay active (architect 8. 12. 2026: on the cold start of VM 119 with release 1 the broker restarted every 5
+#   stay active (architect 8. 12. 2026: on a cold start with release 1 the broker restarted every 5
 #   seconds, NRestarts 22 in about 3 minutes; K9 QA T8). A client that connects before the provision stops the
 #   socket it used by its trigger limit (K9 QA T9). The condition is read only at a start, so it never stops a broker
 #   that is already running.

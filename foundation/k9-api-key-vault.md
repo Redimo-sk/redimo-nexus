@@ -166,7 +166,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
    and the cluster id; the broker and reader policies have no `sys/` path and no `sudo`; their tokens are refused
    seal, step-down, rotation, raft snapshot and peers, policies, audit, mounts, auth, orphan tokens, roles and
    identity; no K9 file calls unseal, rekey, root or recovery generation or snapshot endpoints. The ceremony of
-   the first initialisation (Infra, VM 119) gives the unseal and recovery shares to the owner (PGP handoff) and
+   the first initialisation (Infra) gives the unseal and recovery shares to the owner (PGP handoff) and
    keeps a recovery record independent of the installation. The local broker has no recovery right.
 3. Recovery after an outage: restarts of the broker, the workers, the lease helper and OpenBao, a sealed start
    and a reboot with an empty /run are proven by the integration test (scenarios 5 and 10); the vault itself is
@@ -178,7 +178,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
    restore lost is removed through the route. A restore loses only what owners changed after the snapshot, so the
    snapshot schedule of the ceremony (Infra) sets that window; the owner sees `failed` with `vault_unavailable`
    as soon as the broker has reconciled (Operations) and enters the key again. `tools/test-k9-restore.sh` restores
-   cold copies of MariaDB and OpenBao, separately and together, and boots them in the order of VM 119.
+   cold copies of MariaDB and OpenBao, separately and together, and boots them in the order of a machine start.
 
 ## Operations
 
@@ -341,7 +341,7 @@ Codex conditions before K9 is switched on (msg_15d9e80d, 7. 12. 2026):
   process argv during the run and scans the service logs, the HTTP answers, a full MariaDB dump, the OpenBao audit
   and every file of the container for the canaries.
 * `bash tools/test-k9-restore.sh /usr/local/bin/bao` in the same kind of container: cold copies of MariaDB and
-  OpenBao restored separately and together, the boot order of VM 119 with the broker started sealed, reconcile,
+  OpenBao restored separately and together, the machine boot order with the broker started sealed, reconcile,
   `after-restore`, a rotation cut after the vault write, the whole restore order (phase i: an account caught in
   verification held, identity, provision ending the restored broker token, `skipped=0`, the owner's decisions before
   any provider call) and the same canary scans. Output is metadata only.
@@ -376,5 +376,5 @@ is stored, so this adds no new key; the exposure stays within its method bases, 
   stored at the fixed local encrypted path. Provision is a distinct credential-rotation operation.
   For an existing historical source follow K9-PRODUCT-MIGRATION.md before enabling K9.
 * Alerts are outside K9: Infra monitors `sys/seal-status` and the reconcile journal line (`held` or `skipped` above 0).
-* The restore procedure of VM 119 (Infra) gets the order above (`after-restore`, identity, provision, `skipped=0`,
+* The restore procedure of the installation (Infra) gets the order above (`after-restore`, identity, provision, `skipped=0`,
   owner decisions) and the MariaDB-not-older-than-OpenBao rule.
