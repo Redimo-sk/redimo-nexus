@@ -158,7 +158,21 @@ class Host:
 
     def backup_tool(self, rev, cmd, *args):
         self.events.append(("db", cmd))
-        return {"id": "test", "result": "ok", "quiescent": True, "check": {"result": "ok"}}
+        opts = dict(zip(args[::2], args[1::2]))
+        out = {"id": "test", "result": "ok", "quiescent": True, "check": {"result": "ok"}}
+        if cmd == "restore":
+            out["completion"] = opts.get("--attempt")  # nexus_backup.py writes the record after its check
+        elif cmd == "restored":
+            out["attempt"] = opts.get("--attempt")
+        return out
+
+    def caps(self, rev):
+        return {"fence_owner": 1, "fence_held_owner": 1, "restore_attempt": 1}
+
+    def git_probe(self):
+        # boundary double: an active socket accepts and its worker answers (tools/test_upgrade_r382.py runs the
+        # real probe against real sockets)
+        return {"listening": self.active, "worker": self.active}
 
 
 class Transitions(unittest.TestCase):

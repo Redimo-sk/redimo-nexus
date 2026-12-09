@@ -525,12 +525,20 @@ def fence(db, owner=None):
     return accounts
 
 
-def fence_held(db):
-    """The caller (nexus_upgrade.py) fenced this instance before its backup: the record exists and no session of an
-    application account is open. Such a run neither locks nor unlocks."""
+def fence_held(db, owner=None):
+    """The caller (nexus_upgrade.py) fenced this instance before its backup and did not hold the command lock in
+    between: the record exists and, with an owner, it is that owner's record and no legacy record exists; every
+    application account is locked now and no session of one is open. Such a run neither locks nor unlocks."""
     path, _ = fence_path(db)
     if not path.exists():
         raise Refused("no fence is held for this database instance")
+    if owner is not None:
+        doc = json.loads(path.read_text(encoding="ascii"))
+        if not (isinstance(doc, dict) and doc.get("owner") == owner) or os.path.exists(LEGACY_FENCE):
+            raise Refused("the fence of this database instance is not held by this run")
+    unlocked = [(u, h) for u, h, locked in application_accounts(db) if locked != "true"]
+    if unlocked:
+        raise Refused("%d application accounts are not locked under the fence" % len(unlocked))
     sessions = open_sessions(db)
     if sessions:
         raise Refused("%d sessions of application accounts are still open under the fence" % len(sessions))
@@ -562,7 +570,8 @@ def lift(db, extra=(), owner=None):
     for _, doc in records:
         wanted += listed(doc)
     held = {a for _, doc in kept for a in listed(doc)}
-    wanted += [tuple(a) for a in extra if tuple(a) not in held]
+    # an account a kept record holds stays locked, also when this owner's record or extra names it as well
+    wanted = [a for a in wanted if a not in held] + [tuple(a) for a in extra if tuple(a) not in held]
     for user, host in wanted:
         if not (re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", user) and re.fullmatch(r"[A-Za-z0-9_.%:-]{1,255}", host)):
             raise Refused("unexpected account name")
@@ -716,14 +725,15 @@ def take_lock():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("status", "apply", "adopt", "check", "fingerprint", "classes", "fence",
-                                            "unfence"))
+                                            "unfence", "capabilities"))
     parser.add_argument("--fence-held", action="store_true",
                         help="apply or adopt while the caller holds the fence it took before its backup "
                              "(nexus_upgrade.py): checks the fence, neither locks nor unlocks")
     parser.add_argument("--accounts", help="unfence: also unlock these [user, host] pairs (JSON list) recorded by "
                                            "the caller when it fenced")
-    parser.add_argument("--owner", help="fence, unfence: the run that holds the fence (32 lower-case hex digits); "
-                                        "unfence lifts only its record")
+    parser.add_argument("--owner", help="fence, unfence, apply/adopt --fence-held: the run that holds the fence (32 "
+                                        "lower-case hex digits); unfence lifts only its record, --fence-held "
+                                        "requires it")
     parser.add_argument("--socket")
     parser.add_argument("--clean", action="store_true")
     parser.add_argument("--fenced", action="store_true",
@@ -747,6 +757,9 @@ def main(argv=None):
                 print("FAIL " + p)
             print("OK" if not problems else "REFUSED %d" % len(problems))
             return 0 if not problems else 1
+        if args.command == "capabilities":  # nexus_upgrade.py asks before it relies on --owner
+            print(json.dumps({"fence_owner": 1, "fence_held_owner": 1}, sort_keys=True))
+            return 0
         if not args.socket:
             parser.error("--socket is required")
         db = Database(args.socket, args.client)
@@ -778,7 +791,7 @@ def main(argv=None):
             own = args.fenced and not args.fence_held
             owner = os.urandom(16).hex() if own else None
             if args.fence_held:
-                fence_held(db)
+                fence_held(db, args.owner)
             if own:
                 fence(db, owner)
             fenced = args.fenced  # contract units still need --fenced; --fence-held only says who holds the locks
