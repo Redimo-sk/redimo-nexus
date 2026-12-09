@@ -159,6 +159,19 @@ class AgentDispatch:
                             raise
                         # Installations without terminal recovery must require a new personal login.
                         agent_readiness.transition(cur, provider, mode, method, None)
+                elif on_restart and (provider, mode, method) == ("grok", "subscription", "grok_device"):
+                    # R6a.1: the manager bridge answers from the holder's persistent profile and checks its
+                    # sign-in before every message. While it serves exactly this connection, a console restart
+                    # only suspends it; otherwise (or on an older schema) the selection goes as before.
+                    try:
+                        cur.execute("CALL owner_grok_bridge_readiness(%s)", (generation,))
+                        result = cur.fetchone()
+                    except Exception as exc:
+                        if not exc.args or exc.args[0] not in (1305, 1370):
+                            raise
+                        result = None
+                    if not result or result["changed"] != 1:
+                        agent_readiness.transition(cur, provider, mode, method, None)
                 else:
                     agent_readiness.transition(cur, provider, mode, method, None)
             session = self.sessions.get(provider)

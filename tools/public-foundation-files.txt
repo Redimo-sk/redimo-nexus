@@ -171,6 +171,7 @@ gemini-code-assist-limits.mjs
 gemini-provider-catalog.sql
 gemini_limits.py
 gemini_native.py
+grok-bridge-readiness.sql
 grok-k1-pilot.sql
 grok-readiness-window.sql
 grok_account.py
