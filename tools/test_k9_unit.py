@@ -6,6 +6,7 @@
   python3 -m unittest tools/test_k9_unit.py      (also runs under pytest)"""
 import contextlib
 import datetime
+import errno
 import hashlib
 import io
 import json
@@ -590,7 +591,7 @@ class AdapterGuard(unittest.TestCase):
     unsupported_method before the handler runs: no vault call, no request, account or consent row. Every other
     outcome of the check (an adapter the worker would refuse, a path the broker may not read), every other action, a
     malformed request, a method outside the table or of another provider, an account that is unknown, removed or
-    storing, and a database fault go to the handler unchanged."""
+    storing, and a database fault go to the handler unchanged; the journal records an error of the check itself."""
 
     TABLE = {'groq_vault_api': {'provider': 'groq', 'env': 'GROQ_API_KEY'},
              'kimi_vault_api': {'provider': 'kimi', 'env': None}}
@@ -651,7 +652,10 @@ class AdapterGuard(unittest.TestCase):
                      {'action': 'verify', 'account_id': self.account('kimi', kimi, 'removed')},
                      {'action': 'verify', 'account_id': self.account('kimi', kimi, 'storing')},
                      {'action': 'rotate', 'account_id': self.account('kimi', kimi)}):
-            self.assertEqual(self.ask(data), data['action'], data)
+            journal = io.StringIO()
+            with contextlib.redirect_stderr(journal):
+                self.assertEqual(self.ask(data), data['action'], data)
+            self.assertEqual(journal.getvalue(), '', data)  # the handler's own judgement is no error of the check
 
         class Down:
             @contextlib.contextmanager
@@ -660,7 +664,11 @@ class AdapterGuard(unittest.TestCase):
                 yield  # pragma: no cover
 
         self.broker.db = Down()
-        self.assertEqual(self.ask({'action': 'verify', 'account_id': str(uuid.uuid4())}), 'verify')
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            self.assertEqual(self.ask({'action': 'verify', 'account_id': str(uuid.uuid4())}), 'verify')
+        # A database that does not answer the check is an error of the check, which the journal records.
+        self.assertEqual(journal.getvalue(), 'k9-broker: adapter check skipped action=verify code=unavailable\n')
 
     def test_only_a_missing_adapter_file_refuses(self):
         """The broker refuses only where the worker's own check (k9_runtime.Worker.adapter) would find no file at all;
@@ -711,55 +719,118 @@ class AdapterGuard(unittest.TestCase):
             'folder is a file': lambda r, a: a.write_text('x', encoding='utf-8'),
             'folder is a link': lambda r, a: (folder(r / 'real'), adapter(r / 'real'), a.symlink_to(r / 'real')),
         }
-        for name, prepare in worker_judges.items():
-            self.assertEqual(case(name, prepare), (False, False), name)
+        journal = io.StringIO()
+        with contextlib.redirect_stderr(journal):
+            for name, prepare in worker_judges.items():
+                self.assertEqual(case(name, prepare), (False, False), name)
+        # Only a folder that is a file makes the check itself fail (ENOTDIR): the journal records it, here twice.
+        line = 'k9-broker: adapter check method=kimi_vault_api errno=%d, the worker judges the request as before'
+        self.assertEqual(journal.getvalue().splitlines(), [line % errno.ENOTDIR] * 2)
         self.assertEqual(case('another owner', lambda r, a: (folder(a), adapter(a)), trusted=uid + 1), (False, False))
 
     def test_a_path_the_broker_may_not_read_is_left_to_the_worker(self):
         store = {'action': 'store', 'provider': 'kimi', 'access_method': 'kimi_vault_api'}
-        with mock.patch.object(type(self.broker.adapters), 'lstat', side_effect=PermissionError(13, 'denied')):
+        journal = io.StringIO()
+        with mock.patch.object(type(self.broker.adapters), 'lstat', side_effect=PermissionError(13, 'denied')), \
+                contextlib.redirect_stderr(journal):
             self.assertFalse(self.broker.adapter_missing('kimi_vault_api'))
             self.assertEqual(self.ask(store), 'store')
+        line = 'k9-broker: adapter check method=kimi_vault_api errno=13, the worker judges the request as before'
+        self.assertEqual(journal.getvalue().splitlines(), [line, line])
         self.assertEqual(self.ask(store), 'unsupported_method')
+
+    def test_an_error_of_the_check_leaves_the_request_to_its_handler(self):
+        """Any other error of the check itself changes nothing (variant A): the handler judges the request, and the
+        journal names the action and the error class, never a field of the request."""
+        store = {'action': 'store', 'provider': 'kimi', 'access_method': 'kimi_vault_api', 'credential': KEY}
+        journal = io.StringIO()
+        with mock.patch.object(k9_broker.Broker, 'adapter_missing', side_effect=RuntimeError(KEY)), \
+                contextlib.redirect_stderr(journal):
+            self.assertEqual(self.ask(store), 'store')
+        self.broker.methods = {'kimi_vault_api': {'env': None}}  # a table row without its provider
+        with contextlib.redirect_stderr(journal):
+            self.assertEqual(self.ask(store), 'store')
+        self.assertEqual(journal.getvalue().splitlines(), [
+            'k9-broker: adapter check failed action=store error=RuntimeError, the request goes on unchanged',
+            'k9-broker: adapter check failed action=store error=KeyError, the request goes on unchanged'])
+        self.assertNotIn(KEY, journal.getvalue())
 
     def test_every_method_of_k9_methods_json(self):
         """Each vault method of the released catalogue and k9-methods.json: refused without its adapter file, passed
-        to the handler with it, for store and for verify of an account of that method."""
+        to the handler with it, for store and for verify of an account of that method; the decision is the one
+        k9_runtime.Worker.adapter takes on the same directory (no file: unavailable, the installed file: runs)."""
         table = wire.load_methods()
         self.assertEqual(len(table), 11)
-        self.assertTrue({'kimi_vault_api', 'xai_vault_api', 'cerebras_vault_api'} <= set(table))
+        self.assertTrue({'kimi_vault_api', 'xai_vault_api', 'anthropic_vault_api', 'openai_vault_api',
+                         'cerebras_vault_api'} <= set(table))
         self.broker.methods = table
         self.broker.adapters = installed_adapters(self)
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+
+        def runs(method, provider):
+            worker = k9_runtime.Worker(provider, table=table, adapters=self.broker.adapters, trusted_uid=os.getuid(),
+                                       broker_uid=-1, run=Path(holder.name))
+            try:
+                worker.adapter(method)
+            except wire.Refused:
+                return False
+            return True
+
         for method, spec in sorted(table.items()):
             account = self.account(spec['provider'], method)
             store = {'action': 'store', 'provider': spec['provider'], 'access_method': method}
+            self.assertFalse(runs(method, spec['provider']), method)
             self.assertEqual(self.ask(store), 'unsupported_method', method)
             self.assertEqual(self.ask({'action': 'verify', 'account_id': account}), 'unsupported_method', method)
             path = self.broker.adapters / method
             path.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
             path.chmod(0o755)
+            self.assertTrue(runs(method, spec['provider']), method)
             self.assertEqual(self.ask(store), 'store', method)
             self.assertEqual(self.ask({'action': 'verify', 'account_id': account}), 'verify', method)
 
     def test_a_refused_store_writes_nothing_and_never_names_the_key(self):
+        """With the adapters this release installs (foundation/k9-adapter-<method>.py as <adapters>/<method>),
+        exactly the vault methods without one are refused; kimi, xai, anthropic and openai are among them. A refused
+        store or verify writes no vault leaf, request, account or consent row and never names the key."""
+        foundation = Path(__file__).resolve().parents[1] / 'foundation'
+        released = sorted(path.name[len('k9-adapter-'):-len('.py')] for path in foundation.glob('k9-adapter-*.py'))
+        table = wire.load_methods()
+        self.assertTrue(set(released) <= set(table))
+        self.assertIn('groq_vault_api', released)
         broker = k9_broker.Broker.__new__(k9_broker.Broker)
         broker.db, broker.vault = ConsentDatabase(), ConsentVault()
-        broker.methods = dict(self.TABLE)
+        broker.methods = table
         broker.worker_uids = {wire.principal('groq'): 1, wire.principal('kimi'): 2}
         broker.fences = [threading.RLock() for _ in range(64)]
-        broker.adapters = installed_adapters(self, 'groq_vault_api')
+        broker.adapters = installed_adapters(self, *released)
+        refused = sorted(method for method, spec in table.items()
+                         if broker.adapter_guard({'action': 'store', 'provider': spec['provider'],
+                                                  'access_method': method}))
+        self.assertEqual(refused, sorted(set(table) - set(released)))
+        four = ('kimi_vault_api', 'xai_vault_api', 'anthropic_vault_api', 'openai_vault_api')
+        self.assertTrue(set(four) <= set(refused))
         current = k9_broker.consent_text()
-        data = {'action': 'store', 'provider': 'kimi', 'access_method': 'kimi_vault_api', 'label': 'Kimi 1',
-                'credential': KEY, 'request_id': str(uuid.uuid4()), 'actor': 'unix:1000:owner-a',
+        data = {'action': 'store', 'label': 'Key 1', 'credential': KEY, 'actor': 'unix:1000:owner-a',
                 'api_consent': True, 'consent_version': current['version'], 'consent_lang': current['lang'],
                 'consent_sha256': current['sha256']}
-        with self.assertRaises(wire.Refused) as caught:
-            broker.console(0, dict(data))
-        self.assertEqual(caught.exception.code, 'unsupported_method')
-        self.assertNotIn(KEY, repr(caught.exception.args) + str(caught.exception))
+        for method in four:
+            provider = table[method]['provider']
+            with self.assertRaises(wire.Refused) as caught:
+                broker.console(0, dict(data, provider=provider, access_method=method, request_id=str(uuid.uuid4())))
+            self.assertEqual(caught.exception.code, 'unsupported_method', method)
+            self.assertNotIn(KEY, repr(caught.exception.args) + str(caught.exception))
+            account = str(uuid.uuid4())  # an account stored before the guard
+            broker.db.accounts[account] = {'account_id': account, 'provider': provider, 'access_method': method,
+                                           'state': 'failed', 'generation': 1}
+            with self.assertRaises(wire.Refused) as caught:
+                broker.console(0, {'action': 'verify', 'account_id': account})
+            self.assertEqual(caught.exception.code, 'unsupported_method', method)
+            del broker.db.accounts[account]
         self.assertEqual((broker.db.requests, broker.db.accounts, broker.db.consents, broker.vault.calls),
                          ({}, {}, [], []))
-        # The same request for a method with its adapter is stored as before.
+        # The same request for a released method is stored as before.
         answer = broker.console(0, dict(data, provider='groq', access_method='groq_vault_api', label='Groq 1',
                                         request_id=str(uuid.uuid4())))
         self.assertEqual(answer['state'], 'key_saved')
