@@ -5,6 +5,12 @@
 GET lists the bots and their connection state. POST {action: create | refresh | disconnect} creates a bot with its
 first connection, issues a new one-time address, or revokes the selected connection.
 
+B1 "Grok v Nexuse" (type grok-nexus) runs inside this Nexus on the holder's Grok subscription: no public address, no
+texts, its connection is live at once. For these bots GET adds the limit state (a catalog sentence with the reset time
+and one step) and the profile versions; POST limits | weight | profile | profile_read | profile_restore change the
+bots' share of the subscription, a bot's weight and its profile. Only the owner of this console can do that (core
+procedures owner_b1_*, uid checked again by the core). Managers have no path here.
+
 nexus.py calls handle() only for the owner of a verified console session (same guard as /setup: session, Origin and
 Host, risk consent). This module talks to the bot gateway over its control socket as the console service; the
 gateway accepts the owner uid (za_uid) only from that service, and the Nexus core checks it again against the owner
@@ -23,6 +29,8 @@ from maria_owner import DatabaseUnavailable, InactiveOwner, require_active_owner
 
 SOCKET = os.environ.get("NEXUS_BRANA_VLASTNIK_SOCK", "/run/redimo-nexus-brana-boti/vlastnik.sock")
 MAX_BODY = 4096
+MAX_BODY_PROFILE = 16384     # action profile only: up to 4000 characters of instructions
+B1_TYPE = "grok-nexus"
 MAX_ANSWER = 1024 * 1024
 LIMIT_PER_MIN = 20
 REQUEST_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
@@ -31,10 +39,70 @@ LEVEL_RE = re.compile(r"^lvl_[0-9a-f]{16}$")
 CONNECTION_RE = re.compile(r"^con_[0-9a-f]{16}$")
 LANGS = ("sk", "cs", "en")
 TYPES = {
-    "sk": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": True}, {"id": "mcp", "label": "Iný bot s MCP", "needs_texts": True}],
-    "cs": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": True}, {"id": "mcp", "label": "Jiný bot s MCP", "needs_texts": True}],
-    "en": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": True}, {"id": "mcp", "label": "Other MCP bot", "needs_texts": True}],
+    "sk": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": True}, {"id": "mcp", "label": "Iný bot s MCP", "needs_texts": True},
+           {"id": B1_TYPE, "label": "Grok v Nexuse", "needs_texts": False, "needs_public_address": False}],
+    "cs": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": True}, {"id": "mcp", "label": "Jiný bot s MCP", "needs_texts": True},
+           {"id": B1_TYPE, "label": "Grok v Nexusu", "needs_texts": False, "needs_public_address": False}],
+    "en": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": True}, {"id": "mcp", "label": "Other MCP bot", "needs_texts": True},
+           {"id": B1_TYPE, "label": "Grok in Nexus", "needs_texts": False, "needs_public_address": False}],
 }
+# B1 limit catalog (SK, CS, EN): one sentence with the reset time and one step. {reset} is UTC, {share} the bots' share.
+B1_LIMIT = {
+    "sk": {
+        "len_priame": ("Predplatné Groka je využité nad 80 %. Bot do {reset} odpovedá len na tvoje priame správy.",
+                       "Ak má bot odpovedať aj ostatným, počkaj na obnovu limitu."),
+        "zastavene": ("Predplatné Groka je využité nad 95 %. Boti sú zastavení do {reset}, zvyšok patrí manažérovi.",
+                      "Počkaj na obnovu limitu."),
+        "vypnute": ("Podiel botov na predplatnom Groka je 0 %, bot sa nespustí.",
+                    "Nastav podiel botov vyšší ako 0 %."),
+        "strop_botov": ("Boti spolu vyčerpali svoj podiel {share} % do {reset}.",
+                        "Zvýš podiel botov (najviac 80 %) alebo počkaj na obnovu."),
+        "strop_bota": ("Tento bot vyčerpal svoju časť podielu botov do {reset}.",
+                       "Zvýš jeho váhu alebo podiel botov, alebo počkaj na obnovu."),
+        "bez_merania": ("Nexus nemá čerstvé meranie čerpania Groka, preto sa bot nespustí.",
+                        "Otvor limity poskytovateľov a obnov meranie Groka."),
+        "nedostupne": ("Stav limitu botov nie je dostupný, preto sa bot nespustí.",
+                       "Skús to o chvíľu znova."),
+        "stara_verzia": ("Bot beží s pokynmi verzie {loaded}; verzia {version} sa načíta pri ďalšej správe.", ""),
+    },
+    "cs": {
+        "len_priame": ("Předplatné Groku je využité nad 80 %. Bot do {reset} odpovídá jen na tvé přímé zprávy.",
+                       "Pokud má bot odpovídat i ostatním, počkej na obnovu limitu."),
+        "zastavene": ("Předplatné Groku je využité nad 95 %. Boti jsou zastaveni do {reset}, zbytek patří manažerovi.",
+                      "Počkej na obnovu limitu."),
+        "vypnute": ("Podíl botů na předplatném Groku je 0 %, bot se nespustí.",
+                    "Nastav podíl botů vyšší než 0 %."),
+        "strop_botov": ("Boti společně vyčerpali svůj podíl {share} % do {reset}.",
+                        "Zvyš podíl botů (nejvýše 80 %) nebo počkej na obnovu."),
+        "strop_bota": ("Tento bot vyčerpal svou část podílu botů do {reset}.",
+                       "Zvyš jeho váhu nebo podíl botů, nebo počkej na obnovu."),
+        "bez_merania": ("Nexus nemá čerstvé měření čerpání Groku, proto se bot nespustí.",
+                        "Otevři limity poskytovatelů a obnov měření Groku."),
+        "nedostupne": ("Stav limitu botů není dostupný, proto se bot nespustí.",
+                       "Zkus to za chvíli znovu."),
+        "stara_verzia": ("Bot běží s pokyny verze {loaded}; verze {version} se načte při další zprávě.", ""),
+    },
+    "en": {
+        "len_priame": ("The Grok subscription is over 80 % used. Until {reset} the bot answers only your direct messages.",
+                       "Wait for the limit reset if the bot should answer others too."),
+        "zastavene": ("The Grok subscription is over 95 % used. Bots are stopped until {reset}; the rest is the manager's.",
+                      "Wait for the limit reset."),
+        "vypnute": ("The bots' share of the Grok subscription is 0 %, so the bot does not start.",
+                    "Set the bots' share above 0 %."),
+        "strop_botov": ("The bots together used their {share} % share until {reset}.",
+                        "Raise the bots' share (at most 80 %) or wait for the reset."),
+        "strop_bota": ("This bot used its part of the bots' share until {reset}.",
+                       "Raise its weight or the bots' share, or wait for the reset."),
+        "bez_merania": ("Nexus has no fresh measurement of Grok usage, so the bot does not start.",
+                        "Open the provider limits and refresh the Grok measurement."),
+        "nedostupne": ("The bots' limit state is unavailable, so the bot does not start.",
+                       "Try again in a moment."),
+        "stara_verzia": ("The bot runs with instructions version {loaded}; version {version} loads with the next message.", ""),
+    },
+}
+B1_ERRORS = {"nepovolene_uid": (403, None), "zly_limit": (422, "invalid_limit"), "zla_vaha": (422, "invalid_weight"),
+             "neznamy_bot": (422, "invalid_name"), "stara_verzia": (409, "stale_version"), "zly_profil": (422, "invalid_profile"),
+             "neznama_verzia": (422, "invalid_version"), "b1_nedostupne": (503, "database_unavailable")}
 STATE = {"nove": "waiting", "spojene": "connected", "odvolane": "revoked", "vyprsane": "expired"}
 # gateway error -> (HTTP status, API error); anything else is 503 gateway_unavailable
 ERRORS = {
@@ -51,6 +119,7 @@ ERRORS = {
     "zla-uroven": (422, "invalid_level"),
     "cudzia-uroven": (403, None),
     "nepovolena-operacia": (403, None),
+    "bez-adresy": (409, "no_public_address"),
 }
 
 
@@ -60,6 +129,125 @@ class GatewayOff(Exception):
 
 class GatewayUnavailable(Exception):
     pass
+
+
+class _B1Error(Exception):
+    """A refusal of an owner_b1_* core procedure (SIGNAL text) or the unit 0083 missing."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _b1_call(store, sql, args):
+    """One owner_b1_* procedure for the owner of this console; rows of its first result set."""
+    driver = getattr(store, "driver", None)
+    errors = driver.MySQLError if driver is not None else ()
+    with store.cursor() as cur:
+        require_active_owner(cur)
+        try:
+            cur.execute(sql, args)
+            rows = list(cur.fetchall() or ())
+            while cur.nextset():
+                pass
+        except errors as err:
+            if len(err.args) > 1 and err.args[0] == 1644:
+                raise _B1Error(str(err.args[1])) from None
+            if err.args and err.args[0] in (1142, 1305, 1370):    # unit 0083 not installed or no grant
+                raise _B1Error("b1_nedostupne") from None
+            raise
+    return rows
+
+
+def _b1_time(value, lang):
+    if value is None:
+        return ""
+    from datetime import datetime
+    if not isinstance(value, datetime):
+        try:
+            value = datetime.fromisoformat(str(value))
+        except ValueError:
+            return ""
+    return value.strftime("%Y-%m-%d %H:%M UTC") if lang == "en" else value.strftime("%-d. %-m. %Y %H:%M UTC")
+
+
+def b1_status(store, uid, lang):
+    """{name: {limit, profile}} and the setting for grok-nexus bots; an unavailable state blocks every bot (safe side)."""
+    try:
+        rows = _b1_call(store, "CALL owner_b1_status(%s)", (uid,))
+    except _B1Error:
+        rows = None
+    if rows is None:
+        text, step = B1_LIMIT[lang]["nedostupne"]
+        return None, {"code": "nedostupne", "allowed": False, "message": text, "step": step}
+    setting = next((r for r in rows if r.get("name") is None), {})
+    out = {}
+    for r in rows:
+        if r.get("name") is None:
+            continue
+        code = r.get("code") or "nedostupne"
+        limit = {"code": code, "allowed": bool(r.get("allowed")), "direct_only": bool(r.get("direct_only"))}
+        if r.get("resets_at") is not None:
+            limit["resets_at"] = _utc(r["resets_at"].isoformat() + "+00:00") if hasattr(r["resets_at"], "isoformat") else None
+        if code in B1_LIMIT[lang]:
+            text, step = B1_LIMIT[lang][code]
+            limit["message"] = text.format(reset=_b1_time(r.get("resets_at"), lang), share=setting.get("share_pct", ""))
+            limit["step"] = step
+        profile = {"version": r.get("profile_version"), "loaded_version": r.get("loaded_version"), "weight": r.get("weight")}
+        if r.get("loaded_version") is not None and r.get("loaded_sha256") != r.get("profile_sha256"):
+            profile["message"] = B1_LIMIT[lang]["stara_verzia"][0].format(loaded=r["loaded_version"], version=r["profile_version"])
+        out[r["name"]] = {"limit": limit, "profile": profile}
+    b1 = {"share_pct": setting.get("share_pct"), "split_mode": setting.get("split_mode"),
+          "used_pct": float(setting["used_pct"]) if setting.get("used_pct") is not None else None,
+          "bots_used_pct": float(setting["bots_used"]) if setting.get("bots_used") is not None else None}
+    return b1, out
+
+
+def b1_post(store, uid, data):
+    """POST actions of grok-nexus bots (owner only; the core checks the uid again)."""
+    action = data["action"]
+    fields = {"limits": {"share_pct", "split_mode"}, "weight": {"name", "weight"},
+              "profile": {"name", "version", "role", "instructions"}, "profile_read": {"name"},
+              "profile_restore": {"name", "version", "restore_version"}}[action]
+    if set(data) - {"action", "request_id", "lang"} - fields or fields - set(data):
+        return 400, {}
+    def whole(value, low, high):
+        return not isinstance(value, bool) and isinstance(value, int) and low <= value <= high
+    if "name" in fields and not (isinstance(data["name"], str) and NAME_RE.match(data["name"])):
+        return 422, {"error": "invalid_name"}
+    try:
+        if action == "limits":
+            if not whole(data["share_pct"], 0, 80) or data["split_mode"] not in ("equal", "weight"):
+                return 422, {"error": "invalid_limit"}
+            _b1_call(store, "CALL owner_b1_set_limit(%s,%s,%s)", (uid, data["share_pct"], data["split_mode"]))
+            return 200, {"share_pct": data["share_pct"], "split_mode": data["split_mode"]}
+        if action == "weight":
+            if not whole(data["weight"], 1, 100):
+                return 422, {"error": "invalid_weight"}
+            _b1_call(store, "CALL owner_b1_set_weight(%s,%s,%s)", (uid, data["name"], data["weight"]))
+            return 200, {"name": data["name"], "weight": data["weight"]}
+        if action == "profile_read":
+            rows = _b1_call(store, "CALL owner_b1_profile(%s,%s)", (uid, data["name"]))
+            return 200, {"name": data["name"], "versions": [
+                {"version": r["version"], "role": r["role_text"], "instructions": r["instructions"], "sha256": r["sha256"],
+                 "changed_by": r["changed_by"], "restored_from": r["restored_from"], "current": bool(r["current"])} for r in rows]}
+        if not whole(data["version"], 1, 999999999):
+            return 422, {"error": "invalid_version"}
+        if action == "profile":
+            role, text = data["role"], data["instructions"]
+            if (not isinstance(role, str) or not 1 <= len(role.strip()) <= 400 or not isinstance(text, str) or len(text) > 4000
+                    or "\x00" in role + text):
+                return 422, {"error": "invalid_profile"}
+            rows = _b1_call(store, "CALL owner_b1_profile_set(%s,%s,%s,%s,%s,NULL)", (uid, data["name"], data["version"], role, text))
+        else:
+            if not whole(data["restore_version"], 1, 999999999):
+                return 422, {"error": "invalid_version"}
+            rows = _b1_call(store, "CALL owner_b1_profile_set(%s,%s,%s,NULL,NULL,%s)",
+                            (uid, data["name"], data["version"], data["restore_version"]))
+        return 200, {"name": data["name"], "version": rows[0]["version"], "sha256": rows[0]["sha256"]}
+    except _B1Error as err:
+        status, error = B1_ERRORS.get(err.code, (400, None))
+        return status, ({"error": error} if error else {})
 
 
 class _Limiter:
@@ -192,13 +380,16 @@ def _texts(value):
 
 def _read(handler):
     sizes = handler.headers.get_all("Content-Length", [])
-    if len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= MAX_BODY:
+    if len(sizes) != 1 or not sizes[0].isdecimal() or not 1 <= int(sizes[0]) <= MAX_BODY_PROFILE:
         raise ValueError("size")
     if handler.headers.get_content_type() != "application/json" or "Transfer-Encoding" in handler.headers:
         raise ValueError("type")
     data = json.loads(handler.rfile.read(int(sizes[0])))
     if not isinstance(data, dict):
         raise ValueError("body")
+    # the larger body is only for a bot profile; every other request keeps the 4096 B limit
+    if int(sizes[0]) > MAX_BODY and data.get("action") != "profile":
+        raise ValueError("size")
     return data
 
 
@@ -227,13 +418,20 @@ def get(store, uid, query=""):
         if prior is None or str(row.get("zalozene") or "") > str(prior.get("zalozene") or ""):
             latest[row["identita"]] = row
     bots = [_connection(latest[name], kinds[name], level["level_id"]) for name in sorted(latest)]
-    return 200, {"version": 1, "gateway": {"public": public}, "types": TYPES[lang],
-                 "levels": [{"level_id": level["level_id"], "name": level["level_name"], "default": True}], "bots": bots}
+    body = {"version": 1, "gateway": {"public": public}, "types": TYPES[lang],
+            "levels": [{"level_id": level["level_id"], "name": level["level_name"], "default": True}], "bots": bots}
+    if any(kind == B1_TYPE for kind in kinds.values()):
+        b1, states = b1_status(store, uid, lang)
+        body["b1"] = b1 if b1 is not None else {"share_pct": None, "split_mode": None, "used_pct": None, "bots_used_pct": None}
+        for bot in bots:
+            if bot["type"] == B1_TYPE:
+                bot.update(states.get(bot["name"], {}) if b1 is not None else {"limit": states})
+    return 200, body
 
 
 def post(store, uid, data):
     action = data.get("action")
-    if action not in ("create", "refresh", "disconnect"):
+    if action not in ("create", "refresh", "disconnect", "limits", "weight", "profile", "profile_read", "profile_restore"):
         return 400, {}
     if not isinstance(data.get("request_id"), str) or not REQUEST_RE.match(data["request_id"]):
         return 400, {}
@@ -241,20 +439,27 @@ def post(store, uid, data):
     level, kinds = directory(store)
     if level is None:
         return 404, {}
+    if action in ("limits", "weight", "profile", "profile_read", "profile_restore"):
+        if "name" in data and kinds.get(data["name"]) != B1_TYPE:
+            return 422, {"error": "invalid_name"}
+        return b1_post(store, uid, data)
     if action == "create":
         if set(data) - {"action", "request_id", "type", "name", "level_id", "lang"}:
             return 400, {}
-        if data.get("type") not in ("grok-bot", "mcp"):
+        if data.get("type") not in ("grok-bot", "mcp", B1_TYPE):
             return 422, {"error": "invalid_type"}
         if not isinstance(data.get("name"), str) or not NAME_RE.match(data["name"]):
             return 422, {"error": "invalid_name"}
         if not isinstance(data.get("level_id"), str) or not LEVEL_RE.match(data["level_id"]):
             return 422, {"error": "invalid_level"}
-        public, _ = _status(uid)
-        if not public:
-            return 409, {"error": "no_public_address"}
+        inside = data["type"] == B1_TYPE
+        if not inside:
+            # a bot in Nexus needs no public address (no_public_address applies only to bots that connect from outside)
+            public, _ = _status(uid)
+            if not public:
+                return 409, {"error": "no_public_address"}
         answer = gateway({"op": "zaloz", "za_uid": uid, "poziadavka": data["request_id"], "meno": data["name"],
-                          "typ": data["type"], "uroven_id": data["level_id"], "texty": lang,
+                          "typ": data["type"], "uroven_id": data["level_id"], "texty": None if inside else lang,
                           "verejny_klient": data["type"] == "grok-bot"})
         if not answer["ok"]:
             return _error(answer.get("chyba"))
@@ -267,8 +472,14 @@ def post(store, uid, data):
             base["state"] = STATE.get(answer.get("stav"), "revoked")
             if base["state"] in ("waiting", "expired"):
                 base["expires_at"] = _utc(answer.get("plati_do"))
-            base["texts_already_issued"] = True
+            if not inside:
+                base["texts_already_issued"] = True
             return 200, base
+        if inside:
+            if answer.get("stav") != "spojene" or answer.get("vnutorne") is not True:
+                raise GatewayUnavailable()
+            base.update(state="connected")
+            return 201, base
         base.update(state="waiting", expires_at=_utc(answer.get("plati_do")), texts=_texts(answer.get("texty")))
         return 201, base
 
@@ -282,16 +493,17 @@ def post(store, uid, data):
     row = next((r for r in rows if isinstance(r, dict) and r.get("pripojenie") == cid and r.get("identita") in kinds), None)
     if row is None:
         return 409, {"error": "stale_generation"}
-    if action == "refresh" and not public:
-        return 409, {"error": "no_public_address"}
     kind = kinds[row["identita"]]
+    if action == "refresh" and not public and kind != B1_TYPE:
+        return 409, {"error": "no_public_address"}
     request = {"za_uid": uid, "uroven": row.get("uroven"), "identita": row["identita"], "pripojenie": cid, "generacia": gen}
     if action == "disconnect":
         answer = gateway(dict(request, op="odvolaj"))
         if not answer["ok"]:
             return _error(answer.get("chyba"))
         return 200, {"connection_id": cid, "state": "revoked", "core": "notified" if answer.get("jadro") == "oznamene" else "pending"}
-    answer = gateway(dict(request, op="obnov", texty=lang, typ=kind, verejny_klient=kind == "grok-bot"))
+    answer = gateway(dict(request, op="obnov", texty=None if kind == B1_TYPE else lang, typ=kind,
+                          verejny_klient=kind == "grok-bot"))
     if not answer["ok"]:
         return _error(answer.get("chyba"))
     new = answer.get("nove")
@@ -300,6 +512,11 @@ def post(store, uid, data):
     n = new[0]
     if not CONNECTION_RE.match(str(n.get("pripojenie") or "")) or not isinstance(n.get("generacia"), int):
         raise GatewayUnavailable()
+    if kind == B1_TYPE:
+        if n.get("vnutorne") is not True:
+            raise GatewayUnavailable()
+        return 201, {"connection_id": n["pripojenie"], "generation": n["generacia"], "replaces": cid, "name": row["identita"],
+                     "type": kind, "state": "connected"}
     return 201, {"connection_id": n["pripojenie"], "generation": n["generacia"], "replaces": cid, "name": row["identita"],
                  "type": kind, "state": "waiting", "expires_at": _utc(n.get("plati_do")), "texts": _texts(n.get("texty"))}
 

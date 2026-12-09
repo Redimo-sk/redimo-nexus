@@ -38,6 +38,28 @@ function apiLang() {
   return ['sk', 'cs', 'en'].includes(lang) ? lang : 'en';
 }
 
+// B1 "Grok v Nexuse": labels of the bots' share and of a bot's instructions (Slovak, Czech, English).
+const b1Labels = {
+  sk: {share: 'Podiel botov na predplatnom Groka (%)', split: 'Delenie medzi botov', equal: 'Rovnomerne',
+    weight: 'Podľa váhy', save: 'Uložiť podiel', saved: 'Podiel botov je uložený.', used: 'Využitie predplatného',
+    limit: 'Limit', step: 'Ďalší krok', reset: 'Obnova', profile: 'Pokyny', role: 'Rola', instructions: 'Pokyny bota',
+    saveProfile: 'Uložiť pokyny', profileSaved: 'Pokyny sú uložené ako nová verzia.', version: 'Verzia',
+    staleVersion: 'Pokyny sa medzitým zmenili. Načítaj ich znova.', invalidProfile: 'Skontroluj rolu a pokyny (najviac 4000 znakov).',
+    invalidLimit: 'Podiel botov musí byť 0 až 80 %.'},
+  cs: {share: 'Podíl botů na předplatném Groku (%)', split: 'Dělení mezi boty', equal: 'Rovnoměrně',
+    weight: 'Podle váhy', save: 'Uložit podíl', saved: 'Podíl botů je uložen.', used: 'Využití předplatného',
+    limit: 'Limit', step: 'Další krok', reset: 'Obnova', profile: 'Pokyny', role: 'Role', instructions: 'Pokyny bota',
+    saveProfile: 'Uložit pokyny', profileSaved: 'Pokyny jsou uloženy jako nová verze.', version: 'Verze',
+    staleVersion: 'Pokyny se mezitím změnily. Načti je znovu.', invalidProfile: 'Zkontroluj roli a pokyny (nejvýše 4000 znaků).',
+    invalidLimit: 'Podíl botů musí být 0 až 80 %.'},
+  en: {share: "Bots' share of the Grok subscription (%)", split: 'Split between bots', equal: 'Equally',
+    weight: 'By weight', save: 'Save share', saved: "The bots' share is saved.", used: 'Subscription usage',
+    limit: 'Limit', step: 'Next step', reset: 'Reset', profile: 'Instructions', role: 'Role', instructions: 'Bot instructions',
+    saveProfile: 'Save instructions', profileSaved: 'The instructions are saved as a new version.', version: 'Version',
+    staleVersion: 'The instructions changed meanwhile. Load them again.', invalidProfile: 'Check the role and instructions (at most 4000 characters).',
+    invalidLimit: "The bots' share must be 0 to 80 %."}
+};
+
 export function openBotConnect({opener, request}) {
   const dialog = add(document.body, 'dialog');
   dialog.className = 'nx-wizard nx-bot-connect';
@@ -108,6 +130,43 @@ export function openBotConnect({opener, request}) {
   const texts = add(issueSection, 'dl');
   texts.className = 'nx-wizard-accounts';
 
+  const t = b1Labels[apiLang()];
+  // B1: the bots' share of the Grok subscription; shown only when a bot in Nexus exists.
+  const shareForm = add(body, 'form');
+  shareForm.className = 'nx-bot-connect-form';
+  shareForm.hidden = true;
+  const shareFields = add(shareForm, 'fieldset');
+  const shareLabel = add(shareFields, 'label');
+  add(shareLabel, 'span', t.share);
+  const share = add(shareLabel, 'input');
+  share.className = 'rd-form-input';
+  share.type = 'number';
+  share.min = '0';
+  share.max = '80';
+  share.step = '1';
+  share.required = true;
+  const splitLabel = add(shareFields, 'label');
+  add(splitLabel, 'span', t.split);
+  const split = add(splitLabel, 'select');
+  split.className = 'rd-form-input';
+  add(split, 'option', t.equal).value = 'equal';
+  add(split, 'option', t.weight).value = 'weight';
+  const usage = add(shareFields, 'p');
+  const shareSubmit = button(shareFields, t.save);
+  shareSubmit.type = 'submit';
+  let shareEdited = false;
+  share.addEventListener('input', () => { shareEdited = true; });
+  split.addEventListener('change', () => { shareEdited = true; });
+  shareForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const value = Number(share.value);
+    if (busy || !Number.isInteger(value) || value < 0 || value > 80) {
+      announce(t.invalidLimit);
+      return;
+    }
+    void act({action: 'limits', share_pct: value, split_mode: split.value}, shareSubmit);
+  });
+
   const roster = add(body, 'section');
   roster.hidden = true;
   add(roster, 'h3', 'Pripojenia botov');
@@ -118,7 +177,7 @@ export function openBotConnect({opener, request}) {
   const controller = new AbortController();
   const requestIds = new Map();
   const rows = new Map();
-  let nextRow = 0, bots = [], catalog = '', gatewayPublic = false;
+  let nextRow = 0, bots = [], catalog = '', gatewayPublic = false, typeInfo = new Map();
   let busy = false, reading = false, denied = false, revision = 0;
   let issued = null, issueVersion = 0, expiryTimer, deadline = 0;
   let statusSource = 'poll';
@@ -244,23 +303,37 @@ export function openBotConnect({opener, request}) {
     }
   });
 
+  // A bot in Nexus (needs_public_address false) needs no public address of the gateway.
+  function addressReady() {
+    const selected = types.querySelector('input:checked')?.value;
+    return gatewayPublic || typeInfo.get(selected)?.needs_public_address === false;
+  }
+
   function showGatewayError(text = '') {
     addressError.textContent = text;
-    gatewayStep.hidden = gatewayPublic;
-    if (gatewayPublic) submit.removeAttribute('aria-describedby');
+    const ready = addressReady();
+    gatewayStep.hidden = ready;
+    if (ready) submit.removeAttribute('aria-describedby');
     else submit.setAttribute('aria-describedby', addressHint.id + (text ? ' ' + addressError.id : ''));
   }
+  types.addEventListener('change', () => {
+    showGatewayError();
+    updateButtons();
+  });
 
   function updateButtons() {
     fields.disabled = busy || denied;
-    submit.disabled = busy || denied || !gatewayPublic || !types.querySelector('input:checked') || !level.value;
+    shareFields.disabled = busy || denied;
+    submit.disabled = busy || denied || !addressReady() || !types.querySelector('input:checked') || !level.value;
     for (const row of rows.values()) {
       row.refresh.disabled = busy || denied;
       row.disconnect.disabled = busy || denied;
+      if (row.profileButton) row.profileButton.disabled = busy || denied;
     }
   }
 
   function updateCatalog(data) {
+    typeInfo = new Map(data.types.map(item => [item.id, item]));
     const signature = JSON.stringify([data.types, data.levels]);
     if (signature !== catalog) {
       catalog = signature;
@@ -287,8 +360,15 @@ export function openBotConnect({opener, request}) {
         data.levels.find(item => item.default === true)?.level_id ?? data.levels[0]?.level_id ?? '';
     }
     gatewayPublic = data.gateway.public === true;
-    if (gatewayPublic || gatewayStep.hidden) showGatewayError();
+    if (addressReady() || gatewayStep.hidden) showGatewayError();
     form.hidden = false;
+    const b1 = data.b1;
+    shareForm.hidden = !b1;
+    if (b1) {
+      if (!shareEdited && document.activeElement !== share && Number.isInteger(b1.share_pct)) share.value = String(b1.share_pct);
+      if (!shareEdited && document.activeElement !== split && b1.split_mode) split.value = b1.split_mode;
+      usage.textContent = typeof b1.used_pct === 'number' ? t.used + ': ' + b1.used_pct + ' %' : '';
+    }
   }
 
   function addRow() {
@@ -307,7 +387,7 @@ export function openBotConnect({opener, request}) {
     actions.className = 'nx-wizard-actions';
     actions.setAttribute('role', 'group');
     actions.setAttribute('aria-labelledby', name.id);
-    const row = {line, heading, name, state, details, confirming: false};
+    const row = {line, heading, name, state, details, actions, confirming: false};
     row.refresh = button(actions, 'Obnoviť', () => changeBot('refresh', row));
     row.disconnect = button(actions, 'Odpojiť', () => {
       if (row.confirming) void changeBot('disconnect', row);
@@ -357,10 +437,85 @@ export function openBotConnect({opener, request}) {
           new Date(bot.last_seen).toLocaleString(document.documentElement.lang || 'sk', {dateStyle: 'short', timeStyle: 'short'}));
         time.dateTime = bot.last_seen;
       }
+      // B1: the limit sentence from the catalog (with its reset time) and one step; the profile version note.
+      if (bot.limit?.message) {
+        add(row.details, 'dt', t.limit);
+        add(row.details, 'dd', bot.limit.message);
+        if (bot.limit.step) {
+          add(row.details, 'dt', t.step);
+          add(row.details, 'dd', bot.limit.step);
+        }
+      }
+      if (bot.profile?.message) {
+        add(row.details, 'dt', t.profile);
+        add(row.details, 'dd', bot.profile.message);
+      }
+      if (bot.type === 'grok-nexus' && !row.profileButton) {
+        row.profileButton = button(row.actions, t.profile, () => void openProfile(row));
+        row.profileButton.setAttribute('aria-expanded', 'false');
+      }
       row.details.hidden = !row.details.hasChildNodes();
     }
     empty.hidden = bots.length > 0;
     updateButtons();
+  }
+
+  // B1: the owner edits a bot's role and instructions; each save is a new version in the core (never a file).
+  async function openProfile(row) {
+    if (busy || !live()) return;
+    if (row.profile) {
+      row.profile.remove();
+      row.profile = null;
+      row.profileButton.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    let data;
+    try {
+      data = await request('/bot-connect', {action: 'profile_read', request_id: crypto.randomUUID(), name: row.bot.name},
+        {signal: controller.signal});
+    } catch (error) {
+      if (live()) handleError(error);
+      return;
+    }
+    if (!live() || row.profile) return;
+    const current = data.versions.find(item => item.current);
+    if (!current) return;
+    const editor = add(row.line, 'form');
+    editor.className = 'nx-bot-connect-form';
+    editor.id = 'nx-bot-connect-profile-' + nextRow + '-' + current.version;
+    row.profileButton.setAttribute('aria-controls', editor.id);
+    row.profileButton.setAttribute('aria-expanded', 'true');
+    const group = add(editor, 'fieldset');
+    add(group, 'legend', t.instructions + ' – ' + t.version + ' ' + current.version);
+    const roleLabel = add(group, 'label');
+    add(roleLabel, 'span', t.role);
+    const role = add(roleLabel, 'input');
+    role.className = 'rd-form-input';
+    role.maxLength = 400;
+    role.required = true;
+    role.value = current.role;
+    const textLabel = add(group, 'label');
+    add(textLabel, 'span', t.instructions);
+    const text = add(textLabel, 'textarea');
+    text.className = 'rd-form-input';
+    text.maxLength = 4000;
+    text.rows = 6;
+    text.value = current.instructions;
+    const save = button(group, t.saveProfile);
+    save.type = 'submit';
+    editor.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (busy) return;
+      await act({action: 'profile', name: row.bot.name, version: current.version, role: role.value.trim(),
+        instructions: text.value}, save);
+      if (live() && row.profile === editor && statusSource === 'profile') {
+        editor.remove();
+        row.profile = null;
+        row.profileButton.setAttribute('aria-expanded', 'false');
+      }
+    });
+    row.profile = editor;
+    role.focus();
   }
 
   function hideBots() {
@@ -386,6 +541,12 @@ export function openBotConnect({opener, request}) {
       name.setAttribute('aria-invalid', 'true');
       name.setAttribute('aria-describedby', nameError.id);
       name.focus();
+    } else if (error.code === 'stale_version') {
+      announce(t.staleVersion, source);
+    } else if (error.code === 'invalid_profile') {
+      announce(t.invalidProfile, source);
+    } else if (error.code === 'invalid_limit') {
+      announce(t.invalidLimit, source);
     } else if (error.code === 'no_public_address') {
       gatewayPublic = false;
       showGatewayError('Brána nemá verejnú adresu.');
@@ -479,6 +640,16 @@ export function openBotConnect({opener, request}) {
       const data = await request('/bot-connect', {...payload, request_id: requestIds.get(key)}, {signal: controller.signal});
       if (!live()) return;
       announce('');
+      if (payload.action === 'limits') {
+        shareEdited = false;
+        announce(t.saved);
+        return;
+      }
+      if (payload.action === 'profile') {
+        announce(t.profileSaved, 'profile');
+        void poll();
+        return;
+      }
       applyResult(data, payload);
       if (data.texts_already_issued) announce('Texty už boli vydané. Ak ich nemáš, použi Obnoviť.');
       else if (Array.isArray(data.texts) && data.texts.length) hasTexts = showTexts(data.texts, data.expires_at);

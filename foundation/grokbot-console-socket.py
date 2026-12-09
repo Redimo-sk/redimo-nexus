@@ -27,3 +27,21 @@ else:
 subprocess.run(["/usr/bin/setfacl", "-m", "u:nexus-console:--x", str(base)], check=True)
 subprocess.run(["/usr/bin/setfacl", "-m", "u:nexus-console:rw-", str(sock)], check=True)
 
+# B1: the grok-nexus launcher (account nexus-grok-nexus, only if installed) traverses the directory and uses only b1.sock.
+# The gateway opens b1.sock only for that account; without it nothing changes.
+import pwd
+try:
+    pwd.getpwnam("nexus-grok-nexus")
+except KeyError:
+    pass
+else:
+    b1 = base / "b1.sock"
+    for _ in range(50):
+        try:
+            if stat.S_ISSOCK(b1.lstat().st_mode) and b1.lstat().st_uid == os.getuid():
+                subprocess.run(["/usr/bin/setfacl", "-m", "u:nexus-grok-nexus:--x", str(base)], check=True)
+                subprocess.run(["/usr/bin/setfacl", "-m", "u:nexus-grok-nexus:rw-", str(b1)], check=True)
+                break
+        except FileNotFoundError:
+            pass
+        time.sleep(.1)
