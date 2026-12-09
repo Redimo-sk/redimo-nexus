@@ -170,11 +170,14 @@ class Broker:
     # frozenset replaces it at each reconcile, so a reader never sees it change under its hands.
     unreconciled = frozenset()
 
-    def __init__(self, db, vault, table=None, run=None):
+    def __init__(self, db, vault, table=None, run=None, adapters=None):
         self.db = db
         self.vault = vault
         self.methods = wire.methods() if table is None else table
         self.run_dir = Path(run or wire.RUN)
+        # The adapters the workers run (k9_runtime.Worker.adapter): the console takes no key for a vault method whose
+        # adapter file this installation does not have.
+        self.adapters = Path(adapters or wire.ADAPTERS)
         self.workers = {}
         for provider in sorted({spec['provider'] for spec in self.methods.values()}):
             try:
@@ -354,7 +357,45 @@ class Broker:
                    'rotate': self.rotate, 'verify': self.verify, 'remove': self.remove, 'result': self.result,
                    'work': self.work}.get(data.get('action'))
         wire.require(handler is not None)
+        # A vault method without its adapter would take the key and end as failed/provider_unreachable ("Poskytovateľ
+        # nie je dostupný."): store and verify answer unsupported_method before the key reaches the vault and before
+        # a worker is asked (architect 9. 12. 05:07Z, variant A). The handler is not called, so no request, account or
+        # consent row is written.
+        method = self.console_method(data)
+        wire.require(method is None or not self.adapter_missing(method), 'unsupported_method')
         return handler(data)
+
+    def console_method(self, data):
+        """The vault method a console store or verify would use, or None where the handler judges the request on its
+        own: any other action, a malformed field, a method outside the table or of another provider, an account that
+        is unknown, removed or still storing, and a database fault."""
+        action = data.get('action')
+        if action == 'store':
+            provider, method = data.get('provider'), data.get('access_method')
+        elif action == 'verify':
+            try:
+                account = wire.identifier(data.get('account_id'))
+                with self.db.transaction() as cur:
+                    row = self.account(cur, account)
+            except wire.Refused:
+                return None
+            provider, method = row['provider'], row['access_method']
+        else:
+            return None
+        spec = self.methods.get(method) if isinstance(method, str) else None
+        return method if spec is not None and spec['provider'] == provider else None
+
+    def adapter_missing(self, method):
+        """True only when the adapter file the worker would run (k9_runtime.Worker.adapter: <adapters>/<method>) does
+        not exist. Any other outcome of the check (an adapter the worker would refuse, a path the broker may not read)
+        changes nothing: the worker judges it as before."""
+        try:
+            (self.adapters / method).lstat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
 
     @staticmethod
     def consent_text(data):
