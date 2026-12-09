@@ -122,7 +122,7 @@ def main():
         runtime.mkdir(mode=0o700)
         with fixture(base) as srv:
             profiles, apps, bridges, links, grants = [], [], [], [], {}
-            for i, method in enumerate([mode, mode, "kimi_membership_key"], 1):
+            for i, method in enumerate([mode, mode, mode], 1):
                 c = Connection(str(uuid.uuid4()), "kimi", method, i, "L0+")
                 sel = acp.Selection(c, 1, "kimi-k2.5" if method == mode else "kimi-for-coding")
                 grant = acp.KeyGrant(sel, "sk-" + secrets.token_urlsafe(24))
@@ -137,6 +137,16 @@ def main():
                 bridges.append(bridge)
                 links.append(ProviderLink(bridge, app))
             assert len(set(profiles)) == 3
+            # The membership key route is closed (endpoint unverified): no application can be built for it.
+            closed = acp.Selection(Connection(str(uuid.uuid4()), "kimi", "kimi_membership_key", 9, "L0+"), 1,
+                                   "kimi-for-coding")
+            try:
+                acp.KimiAcpApplication(closed, Path(owner), resolve=grants.get, is_current=lambda s: True,
+                                       runtime_root=runtime)
+            except ValueError as exc:
+                assert str(exc) == "invalid_provider_connection", exc
+            else:
+                raise AssertionError("kimi_membership_key accepted by the ACP adapter")
             # One jointly addressed text, two distinct replies, plus a unique second message to B.
             group = 'Spoločná otázka „žltý kôň“ 🐴\nSecond line: "--flag" | $HOME.'
             for i in [0, 1]:
@@ -186,7 +196,7 @@ def main():
             assert not srv.expected and not srv.failures
             assert not list(runtime.iterdir())
             print("PASS Kimi ACP 2.8.1: 4 exact messages/4 bound replies; concurrent same-method "
-                  "accounts, separate membership route, zero tools, HTTP 401, stale/wrong grants and commands "
+                  "accounts, closed membership route refused, zero tools, HTTP 401, stale/wrong grants and commands "
                   "refused, no fallback after disconnect, temporary homes removed.")
 
 

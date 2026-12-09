@@ -13,7 +13,7 @@ import time
 import kimi_native as native
 from provider_application import Connection, LoginMethod, Provider, ProviderApplication, ProviderFailure
 
-_ENDPOINT = {"moonshot_api": native.API, "kimi_membership_key": native.MEMBERSHIP}
+_ENDPOINT = {"moonshot_api": native.API}
 _PROVIDER = Provider("kimi", native.BINARY, (), native._environment,
                      {name: LoginMethod() for name in _ENDPOINT})
 # In 2.8.1 --agent-file alone does not restrict ACP. The denylist is applied
@@ -111,7 +111,7 @@ class KimiAcpApplication(ProviderApplication):
         if self.is_current(self.selection) is not True:
             raise ProviderFailure("provider_connection_changed")
 
-    def _turn(self, prompt, provider_session_id):
+    def _turn(self, prompt, provider_session_id, on_started=None):
         if provider_session_id is not None:
             raise ProviderFailure("provider_resume_unavailable")
         if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 32768
@@ -158,6 +158,8 @@ class KimiAcpApplication(ProviderApplication):
                                        for m in models[0].get("options", []))):
                         raise ProviderFailure("provider_model_changed")
                     self._current()
+                    if on_started is not None:
+                        on_started()  # the prompt is about to reach the provider; outcome unknown from here
                     chunks = []
                     done = wire.request(3, "session/prompt", {
                         "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}, sid, chunks)
