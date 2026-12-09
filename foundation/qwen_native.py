@@ -19,11 +19,12 @@ VERSION = '0.29.2'
 ROOT = Path('/opt/redimo-nexus-qwen') / VERSION
 TREE_HASH = '0649097238b84707755af0a2adf209b0dc7f304ec8eeaaaf3bbe578796b5f50c'
 DEFAULT_METHOD = 'qwen_cloud_intl_standard'
+UNSUPPORTED_TOKEN_METHOD = 'qwen_cloud_cn_token'
+TOKEN_REGION_ERROR = 'qwen_cn_token_unavailable'
 CLOUD_ENDPOINTS = {
     DEFAULT_METHOD: 'https://maas.qwencloudapi.com/compatible-mode/v1',
-    'qwen_cloud_cn_standard': 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    'qwen_cloud_cn_standard': 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1',
     'qwen_cloud_intl_token': 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
-    'qwen_cloud_cn_token': 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
 }
 KEYS = 'https://docs.qwencloud.com/developer-guides/administration/api-keys'
 RUNTIME = Path('/run/redimo-nexus')
@@ -88,7 +89,8 @@ def cloud_mode(method):
 
 def ready(method=None):
     with _lock:
-        return _session is not None and (method is None or _session[2] == method) and available()
+        return (_session is not None and _session[2] in CLOUD_ENDPOINTS
+                and (method is None or _session[2] == method) and available())
 
 
 def _stop(process):
@@ -224,6 +226,8 @@ def _run(key, model, prompt, epoch, subscription_home=None, *, method=DEFAULT_ME
 
 def connect(key, model, method=DEFAULT_METHOD):
     global _session
+    if method == UNSUPPORTED_TOKEN_METHOD:
+        raise ProviderError(TOKEN_REGION_ERROR)
     mode = cloud_mode(method)
     if not mode:
         raise ProviderError('Neznámy spôsob pripojenia QwenCloud.')
@@ -245,6 +249,8 @@ def connect(key, model, method=DEFAULT_METHOD):
 
 
 def plan(prompt, method=DEFAULT_METHOD):
+    if method == UNSUPPORTED_TOKEN_METHOD:
+        raise ProviderError(TOKEN_REGION_ERROR)
     from onboarding import BRIEF
     from manager_bootstrap import is_public_brief
     if prompt != BRIEF and not is_public_brief(prompt):

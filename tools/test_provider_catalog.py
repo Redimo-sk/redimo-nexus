@@ -11,6 +11,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"foundation"))
+from l0_catalog import access_catalogue
 from maria_owner import OwnerStore
 from onboarding import Onboarding
 from owner_setup import OwnerSetup, SetupConflict
@@ -55,6 +56,39 @@ def check_vault_api_choice(service):
             ready.assert_not_called()
             for guard in forbidden: guard.assert_not_called()
     print("PASS two explicit vault API catalogue choices, legacy IDs distinct, no secret input, no lease, no login, no generation, no send")
+
+
+def check_provider_updates(service):
+    providers = access_catalogue()
+    for provider, method, model in (
+        ("groq", "groq_mcp_api", "llama-3.3-70b-versatile"),
+        ("mistral", "mistral_agents_api", "mistral-large-4-0"),
+        ("grok", "xai_api", "grok-4.7"),
+    ):
+        entry = next(m for m in providers[provider]["methods"] if m["id"] == method)
+        assert entry["model_example"] == model
+
+    with ExitStack() as stack:
+        for adapter in ("kimi_native", "qwen_native"):
+            stack.enter_context(patch(f"{adapter}.available", return_value=True))
+            stack.enter_context(patch(f"{adapter}.connect", side_effect=AssertionError(adapter)))
+        kimi = service.invoke(dict(provider="kimi", action="access"))["access"]
+        assert {m["id"] for m in kimi["methods"]} == {"kimi_device", "moonshot_api", "kimi_vault_api"}
+        assert "not verified in the provider documentation as of 2026-12-08" in kimi["note_en"]
+        qwen = service.invoke(dict(provider="qwen", action="access"))["access"]
+        assert {m["id"] for m in qwen["methods"]} == {
+            "qwen_account", "qwen_cloud_intl_standard", "qwen_cloud_cn_standard", "qwen_cloud_intl_token", "qwen_vault_api",
+        }
+        for provider, method in (("kimi", "kimi_membership_key"), ("qwen", "qwen_cloud_cn_token")):
+            assert not service.ready(provider, "subscription", method)
+            for action in ("status", "connect"):
+                try:
+                    service.invoke(dict(provider=provider, mode="subscription", access_method=method,
+                                        action=action, api_consent=True, credential="fixture", model="fixture"))
+                except ValueError as exc:
+                    assert str(exc) == "select_access_method"
+                else:
+                    raise AssertionError((provider, method, action))
 
 
 def check_retired_cleanup(service, setup):
@@ -105,6 +139,7 @@ def check_retired_cleanup(service, setup):
 def main():
     owner = OwnerStore(sys.argv[1])
     service, setup = Onboarding(owner), OwnerSetup(owner)
+    check_provider_updates(service)
     with patch("codex_adapter.available",return_value=False), patch("claude_native.installed",return_value=False):
         slots = owner.state()["l0_providers"]
         assert {slot["provider_key"] for slot in slots} == {
@@ -233,28 +268,27 @@ def main():
         for adapter in blocked:
             adapter.assert_not_called()
 
-    # Two Kimi membership methods share a billing type but never share account state.
+    # Kimi device sign-in and Moonshot API keys keep separate billing routes.
     with ExitStack() as stack:
         stack.enter_context(patch('kimi_native.available',return_value=True))
         stack.enter_context(patch('kimi_native.ready',return_value=True))
         connect=stack.enter_context(patch('kimi_native.connect'))
         login=stack.enter_context(patch('kimi_native.begin',return_value={"code":"fixture"}))
-        for mode,method in [('api','moonshot_api'),('subscription','kimi_membership_key')]:
-            data=dict(action='connect',provider='kimi',mode=mode,access_method=method,
-                      api_consent=True,credential='synthetic',model='fixture')
-            assert service.invoke(data)['ready']
-            connect.assert_called_with('synthetic','fixture',method)
-        assert service.invoke(dict(provider='kimi',action='login',mode='subscription',access_method='kimi_device'))=={'code':'fixture'}
-        login.assert_called_once()
-        for data in [dict(action='login',mode='subscription'),dict(action='connect',mode='subscription',
+        data=dict(action='connect',provider='kimi',mode='api',access_method='moonshot_api',
+                  api_consent=True,credential='synthetic',model='fixture')
+        assert service.invoke(data)['ready']
+        connect.assert_called_once_with('synthetic','fixture','moonshot_api')
+        for selection in ({'access_method':'kimi_device'}, {}):
+            assert service.invoke(dict(provider='kimi',action='login',mode='subscription',**selection))=={'code':'fixture'}
+        for data in [dict(action='connect',mode='subscription',
                 access_method='moonshot_api',api_consent=True),dict(action='login',mode='api',access_method='moonshot_api')]:
             try:
                 service.invoke(dict(provider='kimi',**data))
             except ValueError:
                 pass
             else:
-                raise AssertionError('Ambiguous or cross-account request was accepted')
-        assert connect.call_count==2 and login.call_count==1
+                raise AssertionError('Cross-account request was accepted')
+        assert connect.call_count==1 and login.call_count==2
     # Verify the same method travels from the real owner route through DB
     # selection to the native client. Missing method retains the legacy route.
     import qwen_native

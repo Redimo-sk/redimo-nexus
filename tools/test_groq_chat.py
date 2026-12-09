@@ -75,6 +75,13 @@ def serve():
 
 
 class GroqTest(unittest.TestCase):
+    def test_supported_model(self):
+        self.assertEqual(chat.MODELS, ('llama-3.3-70b-versatile',))
+        with patch.object(chat, '_request', side_effect=AssertionError('Unsupported model reached Groq MCP')) as request:
+            with self.assertRaisesRegex(ValueError, '^unsupported_groq_model$'):
+                chat.connect('gsk_syntheticfixture', 'meta-llama/llama-4-scout-17b-16e-instruct')
+            request.assert_not_called()
+
     def test_protocol_rejects_bad_frames(self):
         for frame in ('unexpected banner', 'duplicate', 'oversized'):
             with self.subTest(frame=frame):

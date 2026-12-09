@@ -76,7 +76,17 @@ def rejected(f,*args):
     raise AssertionError("Operation unexpectedly succeeded")
 
 
+def check_model():
+    model = "mistral-large-4-0"
+    assert app.MODEL == model
+    assert app.declaration(64).count(f"model={model!r}") == 2
+    with patch.object(app, "_run", side_effect=AssertionError("Unsupported model reached Mistral CLI")) as run:
+        rejected(app.connect, "disposable-fixture", "mistral-large-4")
+        run.assert_not_called()
+
+
 def test(root):
+    check_model()
     assert set(name for _,name in socket.if_nameindex())=={"lo"}
     assert app.available() and not app.ready()
     cert,key=root/"cert",root/"key"
