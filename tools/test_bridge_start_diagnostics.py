@@ -22,7 +22,7 @@ class StartupTest(unittest.TestCase):
              'sys.exit(int(sys.argv[2]))', wire.hex(), str(status)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         self.addCleanup(L.stop, proc)
-        proc.nexus_claude_start = claude
+        proc.nexus_start_codes = claude
         proc.wait(timeout=5)
         return proc
 

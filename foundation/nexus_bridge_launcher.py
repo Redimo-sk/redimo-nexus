@@ -57,7 +57,7 @@ def log(event, **fields):
     print(json.dumps({'event': event, **fields}, separators=(',', ':'), sort_keys=True), flush=True)
 
 
-# The Claude starter exits with 75 after emitting exactly one of these complete lines.
+# The Claude and Grok starters exit with 75 after emitting exactly one of these complete lines.
 # Nothing from model stderr or other programs is a launcher diagnostic.
 START_CODES = {
     b'provider_start_identity\n': 'provider_start_identity',
@@ -77,7 +77,7 @@ class ProviderStartError(Exception):
 
 
 def startup_code(child):
-    if not getattr(child, 'nexus_claude_start', False):
+    if not getattr(child, 'nexus_start_codes', False):
         return None
     try:
         # EOF of stdout can narrowly precede process exit. Do not wait on an inherited writer.
@@ -158,7 +158,8 @@ def spawn(entry, argv, env):
         raise
     finally:
         os.close(life_r)
-    child.nexus_claude_start = argv == [PYTHON, '-I', '-B', str(HERE / 'bridge_provider_start.py')]
+    child.nexus_start_codes = argv in ([PYTHON, '-I', '-B', str(HERE / 'bridge_provider_start.py')],
+                                       [PYTHON, '-I', '-B', str(HERE / 'bridge_grok_start.py')])
     child.nexus_entry = entry
     child.nexus_life = life_w
     # A pidfd names this process, never a later one with the same pid (setpriv and the guard exec in place).

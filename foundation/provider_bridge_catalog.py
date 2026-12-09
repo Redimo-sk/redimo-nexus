@@ -133,6 +133,7 @@ PROVIDERS = {
             "subscription": LoginMethod(
                 command=("login", "--device-auth"),
                 probe=("Reply only with the word OK.", "OK"),
+                status=(("models",), b"You are not authenticated."),
             ),
             "api": LoginMethod(
                 api_key_env="XAI_API_KEY",

@@ -116,6 +116,13 @@ class RegisteredGrokTest(unittest.TestCase):
         self.binary = base / "fake-grok"
         key_observation = 'note("key_absent", "XAI_API_KEY" not in os.environ)'
         agent = AGENT.replace('note("pid", os.getpid())', 'note("pid", os.getpid())\n' + key_observation)
+        # `grok models` reports the local sign-in state of the profile without a model turn.
+        agent = agent.replace('log = open(os.environ["FAKE_LOG"], "a")',
+                              'if sys.argv[1:] == ["models"]:\n'
+                              '    print("You are not authenticated." if os.environ.get("FAKE_MODE") == "signed_out"'
+                              ' else "Default model: grok-build")\n'
+                              '    sys.exit(0)\n'
+                              'log = open(os.environ["FAKE_LOG"], "a")')
         self.binary.write_text(f"#!{sys.executable}\n" + agent, encoding="utf-8")
         self.binary.chmod(0o700)
         with patch.object(launcher.pwd, "getpwnam", return_value=HOLDER):
@@ -145,6 +152,7 @@ class RegisteredGrokTest(unittest.TestCase):
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env={**env, "XAI_API_KEY": "ignored-inherited-key"}, bufsize=0)
             child.nexus_pidfd = os.pidfd_open(child.pid)
+            child.nexus_start_codes = True
             return child
 
         @contextmanager
@@ -214,6 +222,26 @@ class RegisteredGrokTest(unittest.TestCase):
         self.cycle()
         self.cycle()
         self.assertEqual(self.link.replies, {})
+        self.assertEqual(len(self.prompts()), 1)
+
+    def test_signed_out_holder_is_not_acknowledged(self):
+        setup = dict(context=dict(connection=CONNECTION, mode="subscription"),
+                     account=2, owner_state=str(self.state))
+        child = subprocess.run(self.driver_command("signed_out"), input=json.dumps(setup) + "\n",
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(child.returncode, 75)
+        self.assertEqual(child.stdout, "")
+        self.assertEqual(child.stderr, "provider_start_signed_out\n")
+
+        outcome, logs = self.cycle("signed_out")
+        self.assertEqual(outcome, "signed_out")
+        self.assertIn("signed_out", [entry.get("code") for entry in logs])
+        self.assertEqual(self.link.acked, {})
+        self.assertEqual(self.link.replies, {})
+        self.assertEqual(self.prompts(), [])
+        # After the holder signs in, the same unread message is answered exactly once.
+        self.cycle()
+        self.assertEqual(self.link.replies, {"10": "Hello world"})
         self.assertEqual(len(self.prompts()), 1)
 
     def test_api_is_rejected_before_launch_context_and_ack(self):
