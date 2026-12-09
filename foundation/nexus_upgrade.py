@@ -39,7 +39,12 @@ The vault (OpenBao: program and storage outside the release) is never stopped or
 sealed until its owner unseals it, and the K9 broker cannot start without it. apply and rollback are refused unless
 the vault unit is absent or the vault is ready: sys/health answers 200 (initialized, unsealed, the active node, not
 a standby whose storage is still read only) and the KV v2 mount "nexus/" exists, read without a token. A standby
-(429, 473) is waited for up to 60 seconds; sealed or not initialized (503, 501) refuses at once. Before the services
+(429, 473) is waited for up to 60 seconds; sealed (503) refuses at once. A vault not initialized yet (501,
+awaiting_owner) refuses too, except for a low-risk change (awaiting_owner_risk: class 1 in both directions and no
+changed vault, unit, system or SQL file), the same rule for plan, apply, the check after the switch and rollback.
+Under that exception the release record is appended to releases.jsonl as awaiting its seal and made durable before
+the switch; the receipt carries the vault state, and the first run once the vault is ready (any mode but plan, or
+`seal`) adds exactly one durable seal line for it. Before the services
 start the vault must be ready within the same 60 seconds. The services
 start in one systemctl call, so systemd keeps their After= order, and the main service starts last; they stop the
 other way round.
@@ -176,6 +181,28 @@ def release_class(old_sums, new_sums, old_units, new_units):
     elif cls == 1:
         reasons.append("%d files changed, none of them schema or system files" % len(changed))
     return {"class": cls, "reasons": reasons, "refused": refused}
+
+
+def awaiting_owner_risk(old_sums, new_sums, old_units, new_units):
+    """None when a switch between the two releases may run while the vault awaits its owner (sys/health 501):
+    class 1 in BOTH directions and no changed vault file (name contains "vault"), unit or system file (.service,
+    .timer, .socket, .unit, .conf, redimo-nexus*, the files setup-ubuntu.sh installs) or SQL (.sql, the unit
+    manifest). Otherwise the reason the exception does not apply. Pure: plan, apply, the check after the switch and
+    rollback all derive it from the same two manifests."""
+    reasons = []
+    for label, there in (("forward", release_class(old_sums, new_sums, old_units, new_units or [])),
+                         ("back", release_class(new_sums, old_sums, new_units, old_units or []))):
+        if there["class"] != 1 or there["refused"]:
+            reasons.append("class %d %s" % (there["class"], label))
+    changed = sorted(n for n in set(old_sums) | set(new_sums) if old_sums.get(n) != new_sums.get(n))
+    vault = [n for n in changed if "vault" in n.lower()]
+    units = [n for n in changed if n.endswith(SYSTEM_SUFFIXES + (".unit", ".conf")) or n in SYSTEM_FILES
+             or n.startswith("redimo-nexus")]
+    sql = [n for n in changed if n.endswith(".sql") or n == UNITS]
+    for label, names in (("vault files", vault), ("unit or system files", units), ("SQL", sql)):
+        if names:
+            reasons.append("%s changed: %s" % (label, ", ".join(names)))
+    return "; ".join(reasons) or None
 
 
 def system_changes(old_sums, new_sums):
@@ -644,11 +671,7 @@ class Report:
         self.doc["result"] = result
         self.doc["finished_at"] = now()
         text = json.dumps(self.doc, sort_keys=True, ensure_ascii=False)
-        with open(node.state / "releases.jsonl", "a", encoding="utf-8") as log:
-            log.write(text + "\n")
-            log.flush()
-            os.fsync(log.fileno())
-        sync_dir(node.state)
+        append_durable(node, text)
         self.recorded = text
 
     def finish(self, result, node=None):
@@ -665,6 +688,15 @@ class Report:
                 log.flush()
                 os.fsync(log.fileno())
         print(text)
+
+
+def append_durable(node, text):
+    """One line appended to releases.jsonl, the file and its directory synced before this returns."""
+    with open(node.state / "releases.jsonl", "a", encoding="utf-8") as log:
+        log.write(text + "\n")
+        log.flush()
+        os.fsync(log.fileno())
+    sync_dir(node.state)
 
 
 def now():
@@ -689,13 +721,85 @@ def locked(path):
 
 # ---------------------------------------------------------------- modes
 
-def switch_and_verify(node, report, target, services):
+def switch_and_verify(node, report, target, services, awaiting_owner=False):
     node.point(target)
     report.step("switch", target)
     node.restart(services)
     report.step("restart", services)
     report.doc["health"] = node.health(target, services)
+    if awaiting_owner:
+        # the check after the switch derives from the same rule as the gate before it: under the exception the
+        # vault may still await its owner (or have become ready); any other state ends the exception
+        state = report.doc["health"]["vault"] = node.vault_settle()
+        require(state in ("awaiting_owner", "ready"), "the vault is %s after the switch: the awaiting_owner "
+                "exception no longer holds" % state, Failed)
     report.step("health", target)
+
+
+VAULT_REFUSAL = "the vault is %s: its owner starts and unseals it first; this tool never restarts the vault"
+
+
+def vault_verdict(node, report, risk):
+    """(awaiting_owner exception, refusal or None) before a switch. absent and ready pass as before; awaiting_owner
+    passes only when risk (awaiting_owner_risk of the change) is None; every other state is refused."""
+    state = report.doc["vault"] = node.vault_settle()
+    if state in ("absent", "ready"):
+        return False, None
+    if state == "awaiting_owner" and risk is None:
+        report.doc["vault_exception"] = {"vault": state, "low_risk": True, "seal": "planned"}
+        return True, None
+    refusal = VAULT_REFUSAL % state
+    if state == "awaiting_owner":
+        refusal += " (awaiting_owner allows only a low-risk change: %s)" % risk
+    return False, refusal
+
+
+def vault_pending(node, report, prev, new):
+    """Under the awaiting_owner exception, BEFORE the switch: the release record that waits for its seal is appended
+    to releases.jsonl and made durable (file and directory synced). vault_seals() seals it once the vault is ready.
+    A record that cannot be made durable refuses: nothing was switched."""
+    doc = {"tool": "nexus_upgrade", "version": 1, "mode": "vault_pending", "release_mode": report.doc["mode"],
+           "seal_id": os.urandom(16).hex(), "prev": prev, "new": new, "class": 1, "vault": "awaiting_owner",
+           "reasons": report.doc["reasons"], "started_at": report.doc["started_at"], "result": "pending_seal",
+           "finished_at": now()}
+    text = json.dumps(doc, sort_keys=True, ensure_ascii=False)
+    try:
+        append_durable(node, text)
+    except OSError as exc:
+        raise Refused("the release record awaiting its seal could not be made durable (%s): nothing was switched"
+                      % exc) from None
+    report.doc["vault_exception"].update(seal="pending", seal_id=doc["seal_id"],
+                                         pending_sha256=digest(text.encode("utf-8")))
+    report.step("vault_pending", doc["seal_id"])
+
+
+def vault_seals(node, report):
+    """Seals every release record still awaiting its seal, once: only when the vault is ready, each with one durable
+    vault_seal line naming its seal_id and the SHA-256 of the pending line. Called under the setup lock; a repeat
+    finds the seal and adds nothing, a pending record is never removed (releases.jsonl only grows)."""
+    entries = receipts(node)
+    sealed = {e.get("seals") for _, e in entries if e.get("mode") == "vault_seal" and e.get("result") == "sealed"}
+    waiting = []
+    for sha, entry in entries:
+        sid = entry.get("seal_id")
+        if entry.get("mode") == "vault_pending" and isinstance(sid, str) and RUN_ID.fullmatch(sid) \
+                and sid not in sealed and sid not in [w[1] for w in waiting]:
+            waiting.append((sha, sid))
+    if not waiting:
+        return []
+    state = node.vault_settle()
+    if state != "ready":
+        report.doc["vault_seal_waiting"] = [sid for _, sid in waiting]
+        return []
+    done = []
+    for sha, sid in waiting:
+        append_durable(node, json.dumps({"tool": "nexus_upgrade", "version": 1, "mode": "vault_seal", "seals": sid,
+                                         "pending_sha256": sha, "vault": state, "result": "sealed",
+                                         "finished_at": now()}, sort_keys=True, ensure_ascii=False))
+        done.append(sid)
+    report.doc["vault_sealed"] = done
+    report.step("vault_seal", done)
+    return done
 
 
 def back_to(node, report, prev, services):
@@ -709,14 +813,16 @@ def back_to(node, report, prev, services):
         return False
 
 
-def apply_class1(node, report, prev, new, files):
+def apply_class1(node, report, prev, new, files, awaiting_owner=False):
     journal = node.state / "upgrade-pending.json"
     node.stage(files, new)
     report.step("stage", new)
     services = node.services()
+    if awaiting_owner:
+        vault_pending(node, report, prev, new)
     atomic(journal, json.dumps({"prev": prev, "new": new, "class": 1, "services": services}).encode("ascii"))
     try:
-        switch_and_verify(node, report, new, services)
+        switch_and_verify(node, report, new, services, awaiting_owner)
     except (Failed, Refused, OSError, subprocess.SubprocessError) as exc:
         report.step("failed", str(exc))
         ok = back_to(node, report, prev, services)
@@ -1363,13 +1469,6 @@ def legacy_repeat(node, report, args):
     raise Refused("no interrupted upgrade")
 
 
-def vault_ready(node, report):
-    """Refuses (nothing changed) unless the vault is absent or runs unsealed."""
-    state = report.doc["vault"] = node.vault_settle()
-    require(state in ("absent", "ready"), "the vault is %s: its owner starts and unseals it first; this tool "
-            "never restarts the vault" % state)
-
-
 def last_receipt(node):
     path = node.state / "releases.jsonl"
     if not path.is_file():
@@ -1395,6 +1494,14 @@ def run(args, report):
         report.doc["prev"] = prev
         old_entries = check_release(node.base / "releases" / prev, prev)
         journal = node.state / "upgrade-pending.json"
+        if args.mode == "seal":
+            require(args.approve_manifest == prev, "seal runs on the running release %s: approve it" % prev[:12])
+        if args.mode != "plan":
+            # release records written under the awaiting_owner exception are sealed once the vault is ready
+            vault_seals(node, report)
+        if args.mode == "seal":
+            return "sealed" if report.doc.get("vault_sealed") else "unchanged"
+        awaiting_owner = False
         if args.mode in ("plan", "apply"):
             require(args.archive, "provide the release archive (--archive)")
             files, new = read_archive(args.archive)
@@ -1421,10 +1528,11 @@ def run(args, report):
             elif node.git_proof:
                 verdict["refused"].append("no Git panel unit transition in this release")
             if new != prev:
-                vault = report.doc["vault"] = node.vault_settle()
-                if vault not in ("absent", "ready"):
-                    verdict["refused"].append("the vault is %s: its owner starts and unseals it first; this tool "
-                                              "never restarts the vault" % vault)
+                risk = awaiting_owner_risk(old_entries, new_entries, units_of(node.base / "releases" / prev),
+                                           units_of(files))
+                awaiting_owner, refusal = vault_verdict(node, report, risk)
+                if refusal:
+                    verdict["refused"].append(refusal)
             refusal = system_refusal(getattr(args, "system_root", "/"), old_other, new_other, installed)
             if refusal:
                 verdict["refused"].append(refusal)
@@ -1441,7 +1549,8 @@ def run(args, report):
                 report.step("health", prev)
                 return "unchanged"
             if verdict["class"] == 1:
-                return apply_class1(node, report, prev, new, files)
+                return apply_class1(node, report, prev, new, files, awaiting_owner)
+            require(not awaiting_owner, "the awaiting_owner exception covers class 1 only")
             require(verdict["class"] == 2 or args.fenced, "class 3 runs only with --fenced: the writers are stopped "
                     "and the application accounts locked for the runner")
             return apply_db(node, report, prev, new, files, verdict["class"], verdict["class"] == 3)
@@ -1496,8 +1605,13 @@ def run(args, report):
         require(receipt is not None and receipt["new"] == prev, "the running release was not installed by this tool")
         require(args.approve_manifest == receipt["prev"], "rollback returns to %s: approve that release"
                 % receipt["prev"][:12])
-        vault_ready(node, report)
         previous = check_release(node.base / "releases" / receipt["prev"], receipt["prev"])
+        # the same rule as apply, from the change back (awaiting_owner_risk checks both directions)
+        risk = awaiting_owner_risk(old_entries, previous, units_of(node.base / "releases" / prev),
+                                   units_of(node.base / "releases" / receipt["prev"]))
+        awaiting_owner, refusal = vault_verdict(node, report, risk)
+        require(refusal is None, refusal)
+        require(not awaiting_owner or receipt["class"] == 1, "the awaiting_owner exception covers class 1 only")
         if git_unit_change(previous, old_entries):
             require(receipt.get("git_units"), "no recorded pre-prepare Git units; use the verified separate restore")
         if receipt["class"] != 1:
@@ -1527,9 +1641,11 @@ def run(args, report):
             return "ok"
         report.doc.update({"new": receipt["prev"], "class": 1})
         services = node.services()
+        if awaiting_owner:
+            vault_pending(node, report, prev, receipt["prev"])
         atomic(journal, json.dumps({"prev": prev, "new": receipt["prev"], "class": 1, "services": services}).encode("ascii"))
         try:
-            switch_and_verify(node, report, receipt["prev"], services)
+            switch_and_verify(node, report, receipt["prev"], services, awaiting_owner)
         except (Failed, Refused, OSError, subprocess.SubprocessError) as exc:
             report.step("failed", str(exc))
             ok = back_to(node, report, prev, services)
@@ -1543,7 +1659,7 @@ def run(args, report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("plan", "apply", "rollback", "recover"))
+    parser.add_argument("mode", choices=("plan", "apply", "rollback", "recover", "seal"))
     parser.add_argument("--archive", type=Path, help="release ZIP (plan, apply)")
     parser.add_argument("--approve-manifest", required=True, help="SHA-256 of the target release's SHA256SUMS")
     parser.add_argument("--fenced", action="store_true",
@@ -1590,7 +1706,7 @@ def main(argv=None):
         report.finish("failed", node)
         return 3
     report.finish(result, node)
-    return {"ok": 0, "planned": 0, "unchanged": 0, "attested": 0, "refused": 1, "failed_rolled_back": 2}.get(result, 3)
+    return {"ok": 0, "planned": 0, "unchanged": 0, "attested": 0, "sealed": 0, "refused": 1, "failed_rolled_back": 2}.get(result, 3)
 
 
 if __name__ == "__main__":
