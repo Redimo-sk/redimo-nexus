@@ -84,7 +84,7 @@ def private_directory(path: Path) -> Path:
     return path
 
 
-def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_started=None):
+def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_started=None, check=True):
     deadline = time.monotonic() + timeout
     output = bytearray()
     source = None
@@ -114,7 +114,7 @@ def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_sta
                             raise ProviderFailure("provider_output_too_large")
                         if on_output is not None:
                             on_output(chunk)
-                if process.wait(timeout=max(0, deadline - time.monotonic())):
+                if process.wait(timeout=max(0, deadline - time.monotonic())) and check:
                     raise ProviderFailure("provider_failed")
                 return bytes(output)
             finally:
@@ -276,8 +276,9 @@ class ProviderApplication:
             raise ProviderFailure("provider_status_unavailable")
         args, signed_out = self.method.status
         with self.locked_profile():
+            # A signed-out CLI may exit non-zero (Codex: 1, "Not logged in"); its output decides.
             output = _execute([str(self.provider.binary), *args], self._environment(), self.profile, 30,
-                              on_output=lambda _chunk: None)
+                              on_output=lambda _chunk: None, check=False)
         return signed_out not in output
 
     def check_login(self) -> bool:
