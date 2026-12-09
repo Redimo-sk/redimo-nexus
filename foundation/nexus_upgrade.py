@@ -960,8 +960,9 @@ def apply_db(node, report, prev, new, files, cls, fenced):
     for name in DB_TOOLS:
         require((node.base / "releases" / new / name).is_file(), "the new release carries no " + name)
     caps = node.caps(new)
-    require(caps.get("fence_owner") == 1 and caps.get("restore_attempt") == 1,
-            "the database tools of the new release cannot fence by owner or record a restore")
+    require(caps.get("fence_owner") == 1 and caps.get("fence_held_owner") == 1 and caps.get("restore_attempt") == 1,
+            "the database tools of the new release cannot fence by owner, check a held fence by owner (--fence-held "
+            "--owner) or record a restore")
     services = node.services()
     pending = {"prev": prev, "new": new, "class": cls, "services": services, "phase": "stopping",
                "backup_id": None, "fenced": fenced, "fence": False, "fence_accounts": [],

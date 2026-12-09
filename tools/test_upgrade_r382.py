@@ -3,9 +3,11 @@
 """Codex R382 and R386 findings on the R5 controller, each isolated:
 a) only the fence of this run is lifted (nexus_migrate.py --owner); an account another record holds stays locked;
    a return without an owner id or with tools that cannot lift by owner stops before anything is stopped;
-   apply --fence-held checks the owner and the effective locks;
+   apply --fence-held checks the owner and the effective locks, and an apply whose runner cannot check a held
+   fence by owner stops before its journal;
 b) an interrupted physical restore moves on only with the completion record of the same attempt and backup, is
-   never run a second time, and without the record the fence stays;
+   never run a second time, and without the record the fence stays; the record is published only after the
+   put-back decision is final, appears whole or not at all, and a torn record is never ok (R386/2);
 c) an active Git socket is confirmed by a real connection and the read-only answer of the worker; a socket bound
    without listen() and a wrong answer fail the return.
 The database and systemd are doubles; the Git panel host is the one of test_git_panel_upgrade.py. Sockets are real."""
@@ -179,6 +181,11 @@ class RecordingHost(panel.Host):
         return {} if self.old_tools else super().caps(rev)
 
 
+class NoHeldOwnerHost(RecordingHost):
+    def caps(self, rev):  # an earlier runner: fences by owner, cannot check a held fence by owner
+        return {"fence_owner": 1, "restore_attempt": 1}
+
+
 class RefusedFenceHost(RecordingHost):
     def runner(self, rev, cmd, *args):
         self.events.append(("db", cmd) + tuple(args))
@@ -252,6 +259,16 @@ class OwnerGate(unittest.TestCase):
         before = self.observe(n)
         n.old_tools = True
         with self.assertRaisesRegex(u.Refused, "cannot fence by owner"):
+            self.apply(n)
+        self.assertEqual(self.observe(n), before)
+        self.assertFalse((n.state / "upgrade-pending.json").exists())
+        self.assertFalse([e for e in n.events if e[0] in ("db", "portal", "point")])
+
+
+    def test_apply_with_a_runner_that_cannot_check_a_held_fence_by_owner_is_refused_first(self):
+        n = NoHeldOwnerHost(self.root, True, True, True)
+        before = self.observe(n)
+        with self.assertRaisesRegex(u.Refused, "check a held fence by owner"):
             self.apply(n)
         self.assertEqual(self.observe(n), before)
         self.assertFalse((n.state / "upgrade-pending.json").exists())
@@ -339,6 +356,132 @@ class InterruptedRestore(unittest.TestCase):
         self.assertEqual(self.command(n, "recover"), "failed")
         self.assertEqual(len(self.db(n, "restore")), 1)
         self.assertFalse(self.db(n, "restored"))
+
+
+class BoundaryHost(RestoreHost):
+    """The completion record recover reads is the one the real nexus_backup.py published (or did not)."""
+    real = None  # (root, backup id) of the real restore
+
+    def backup_tool(self, rev, cmd, *args):
+        if cmd != "restored" or self.real is None:
+            return super().backup_tool(rev, cmd, *args)
+        opts = dict(zip(args[::2], args[1::2]))
+        self.events.append(("db", cmd, opts.get("--attempt")))
+        return dict(nb.restored(self.real[0], self.real[1], opts["--attempt"]), id="test")  # the journal's id
+
+
+class PublishBoundary(unittest.TestCase):
+    """R386/2 b): the real nexus_backup.restore, stopped around the publication of its completion record. Two
+    content markers tell the original data from the backup; recover runs on the journal of a controller that
+    stopped during that restore."""
+    apply, command, observe = panel.Transitions.apply, panel.Transitions.command, panel.Transitions.observe
+    db = InterruptedRestore.db
+
+    def setUp(self):
+        panel.Transitions.setUp(self)
+        self.nbroot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.copy = self.nbroot / "20261209T080000Z"
+        (self.copy / "data").mkdir(parents=True)
+        (self.copy / "data" / "marker").write_bytes(b"backup")
+        (self.copy / "files.sha256").write_bytes(b"x  y\n")
+        (self.copy / "backup.json").write_text(json.dumps({"datadir": str(self.nbroot / "mysql")}), encoding="utf-8")
+        (self.nbroot / "mysql").mkdir()
+        (self.nbroot / "mysql" / "marker").write_bytes(b"original")
+        s = self.enterContext(contextlib.ExitStack())
+        s.enter_context(mock.patch.object(nb, "verified", lambda c: True))
+        s.enter_context(mock.patch.object(nb, "check_files", lambda c: None))
+        s.enter_context(mock.patch.object(nb, "server", lambda *a: None))
+        s.enter_context(mock.patch.object(nb.os, "chown", lambda *a, **k: None))
+        self.checked = {"id": "x", "result": "ok", "checks": {}}
+        s.enter_context(mock.patch.object(nb, "check", lambda r, i, so: self.checked))
+
+    def controller_stopped(self):
+        n = BoundaryHost(self.root, True, True, True)
+        n.bad_health = n.interrupt = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply(n)
+        n.interrupt = False
+        n.real = (str(self.nbroot), self.copy.name)
+        self.assertEqual(journal(n)["phase"], "restoring")
+        return n, journal(n)["restore_attempt"], len(self.db(n, "unfence"))
+
+    def restore_stopped(self, attempt, when):
+        real = nb.publish_record
+
+        def publish(path, data):
+            if when == "before":
+                raise KeyboardInterrupt("stopped just before publication")
+            if when == "rename":  # whole and synced under the temporary name, the rename never happened
+                with mock.patch.object(nb.os, "replace", side_effect=KeyboardInterrupt("stopped at the rename")):
+                    real(path, data)
+            real(path, data)
+            raise KeyboardInterrupt("stopped just after publication")
+        with mock.patch.object(nb, "publish_record", publish), self.assertRaises(KeyboardInterrupt):
+            nb.restore(str(self.nbroot), self.copy.name, "/s", attempt=attempt)
+
+    def state(self, attempt):
+        return ((self.nbroot / "mysql" / "marker").read_bytes(),
+                (self.copy / ("restored-" + attempt + ".json")).exists(),
+                nb.restored(str(self.nbroot), self.copy.name, attempt)["result"])
+
+    def left_to_operator(self, n, attempt, unfenced):
+        self.assertEqual(self.command(n, "recover"), "failed")
+        self.assertEqual(len(self.db(n, "restore")), 1)  # never a second physical restore
+        self.assertEqual(len(self.db(n, "unfence")), unfenced)  # the fence stays
+        self.assertEqual((journal(n)["phase"], journal(n)["restore_attempt"]), ("restoring", attempt))
+
+    def test_stopped_during_the_check_puts_the_original_back_and_publishes_nothing(self):
+        n, attempt, unfenced = self.controller_stopped()
+        with mock.patch.object(nb, "check", side_effect=KeyboardInterrupt("stopped during the check")), \
+                self.assertRaises(KeyboardInterrupt):
+            nb.restore(str(self.nbroot), self.copy.name, "/s", attempt=attempt)
+        self.assertEqual(self.state(attempt), (b"original", False, "absent"))
+        self.assertEqual(len(list(self.nbroot.glob("mysql.failed-restore-*"))), 1)  # the partial copy, kept aside
+        self.left_to_operator(n, attempt, unfenced)
+
+    def test_stopped_just_before_publication_keeps_the_restored_data_and_no_record(self):
+        n, attempt, unfenced = self.controller_stopped()
+        self.restore_stopped(attempt, "before")
+        self.assertEqual(self.state(attempt), (b"backup", False, "absent"))
+        self.assertFalse(list(self.nbroot.glob("mysql.failed-restore-*")))  # nothing was put back
+        self.left_to_operator(n, attempt, unfenced)
+
+    def test_stopped_at_the_rename_leaves_only_the_temporary_file(self):
+        n, attempt, unfenced = self.controller_stopped()
+        self.restore_stopped(attempt, "rename")
+        self.assertEqual(self.state(attempt), (b"backup", False, "absent"))
+        self.assertTrue((self.copy / ("restored-" + attempt + ".json.partial")).is_file())
+        self.left_to_operator(n, attempt, unfenced)
+
+    def test_stopped_just_after_publication_keeps_the_restored_data_and_its_record(self):
+        n, attempt, unfenced = self.controller_stopped()
+        self.restore_stopped(attempt, "after")
+        self.assertEqual(self.state(attempt), (b"backup", True, "ok"))
+        self.assertFalse(list(self.nbroot.glob("mysql.failed-restore-*")))
+        self.assertEqual(self.command(n, "recover"), "ok")
+        self.assertEqual(len(self.db(n, "restore")), 1)
+        self.assertEqual(self.db(n, "restored"), [("db", "restored", attempt)])
+        self.assertEqual(len(self.db(n, "unfence")), unfenced + 1)
+        self.assertFalse((n.state / "upgrade-pending.json").exists())
+
+    def test_a_torn_record_is_never_ok(self):
+        n, attempt, unfenced = self.controller_stopped()
+        out = nb.restore(str(self.nbroot), self.copy.name, "/s", attempt=attempt)
+        path = self.copy / ("restored-" + attempt + ".json")
+        whole = path.read_bytes()
+        for torn in (whole[:len(whole) // 2], b"", whole[:-1], b"\xff" + whole[1:]):
+            with self.subTest(torn=torn[:12]):
+                path.write_bytes(torn)
+                self.assertEqual(nb.restored(str(self.nbroot), self.copy.name, attempt)["result"], "mismatch")
+        self.left_to_operator(n, attempt, unfenced)
+        self.assertEqual(out["completion"], attempt)
+
+    def test_an_existing_record_of_the_attempt_refuses_before_anything_stops(self):
+        attempt = A
+        (self.copy / ("restored-" + attempt + ".json")).write_bytes(b"{}")
+        with mock.patch.object(nb, "server", side_effect=AssertionError("stopped")), self.assertRaises(nb.Refused):
+            nb.restore(str(self.nbroot), self.copy.name, "/s", attempt=attempt)
+        self.assertEqual((self.nbroot / "mysql" / "marker").read_bytes(), b"original")
 
 
 class Worker:
