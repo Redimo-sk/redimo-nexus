@@ -212,7 +212,7 @@ html body.nexus-console main #content,
   padding:var(--rd-agenda-padding);
   border:var(--rd-agenda-border-width) solid var(--rd-border,var(--line));
   border-radius:var(--rd-agenda-radius);
-  background:color-mix(in srgb, var(--sheet) 88%, transparent);
+  background:var(--nx-reading-face,color-mix(in srgb, var(--sheet) 88%, transparent));
 }
 .nexus-console #content > section:has(select[name=mode]) {padding-inline:0;}
 html body.nexus-console main #content h1 {
@@ -347,6 +347,14 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
   body:is(.nx-guide,[data-risk-pending]) main > redimo-optics {opacity:.15}
 }
 @media(forced-colors:active){.nx-reading {color:CanvasText}}
+
+/* Desktop reading panes inherit Studio's shared surface. Reduced motion
+   stops animation in opticka-scena.css; it need not fade the static logo. */
+@media screen and (min-width:900px) and (forced-colors:none) and (prefers-contrast:no-preference) {
+  html:not([data-theme=hc]) body.nexus-console main > redimo-optics { opacity:1; }
+  html:not([data-theme=hc]) body.nx-workspace { --nx-reading-face:var(--rd-reading-pane); }
+}
+
 
 .nx-readiness-disclosure {min-width:0;}
 .nx-readiness-disclosure > summary {cursor:pointer;font-weight:650;}

@@ -70,6 +70,25 @@
 
 :root { --rd-reading-opacity: 76%; }
 
+/* Content surfaces share the same tint as the reference product pages. */
+@media screen and (forced-colors: none) {
+  html:not([data-theme=hc]) body.redimo-studio {
+    --rd-reading-pane: color-mix(in srgb, var(--rd-pane-face, var(--studio-sheet, var(--rd-surface, var(--sheet, Canvas)))) var(--rd-reading-opacity), transparent);
+  }
+}
+
+html[data-theme=hc] body.redimo-studio {
+  --rd-reading-pane: var(--rd-pane-face, var(--studio-sheet, var(--rd-surface, Canvas)));
+}
+@media (prefers-contrast: more) {
+  html:is(:not([data-theme]), [data-theme=system]) body.redimo-studio {
+    --rd-reading-pane: var(--rd-pane-face, var(--studio-sheet, var(--rd-surface, Canvas)));
+  }
+}
+@media (forced-colors: active) {
+  html:root body.redimo-studio { --rd-reading-pane: Canvas; }
+}
+
 /* Each line is a separate tile. Only its background fades. */
 .rd-text-underlay {
   --rd-underlay-surface: var(--studio-sheet, Canvas);
@@ -114,10 +133,10 @@ html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas);
    or network side effects. Keep the localized status visible beside the mark. */
 :root {
   --rd-agenda-width: var(--rd-container-wide, 1280px);
-  --rd-agenda-border-width: 1px;
-  --rd-agenda-radius: var(--rd-radius-lg, 16px);
-  --rd-agenda-padding: var(--rd-space-md, 16px);
-  --rd-agenda-control-size: max(44px, var(--rd-tap-target-min, 44px));
+  --rd-agenda-border-width: var(--rd-control-border);
+  --rd-agenda-radius: var(--rd-radius-lg);
+  --rd-agenda-padding: var(--rd-space-md);
+  --rd-agenda-control-size: var(--rd-control-height);
 }
 
 .rd-agenda-box {
@@ -132,6 +151,12 @@ html[data-theme=hc] .rd-text-underlay { background: var(--studio-sheet, Canvas);
   color: var(--rd-text, var(--ink, CanvasText));
   overflow-wrap: anywhere;
 }
+@media screen and (min-width: 900px) and (forced-colors: none) {
+  html:not([data-theme=hc]) .rd-agenda-box {
+    background-color: var(--rd-reading-pane, var(--rd-surface, var(--sheet, Canvas)));
+  }
+}
+
 .rd-agenda-heading {
   color: var(--rd-text, var(--ink, CanvasText));
   -webkit-text-fill-color: currentColor;
@@ -144,7 +169,7 @@ input[type="search"].rd-agenda-search {
   box-sizing: border-box;
   min-block-size: var(--rd-agenda-control-size);
   border: var(--rd-agenda-border-width) solid var(--rd-border-strong, var(--edge, CanvasText));
-  border-radius: var(--rd-radius-md, 12px);
+  border-radius: var(--rd-radius-md);
   color: var(--rd-text, var(--ink, CanvasText));
   background-color: var(--rd-surface, var(--sheet, Canvas));
   font: inherit;
@@ -163,18 +188,19 @@ button.rd-agenda-collapse > span[aria-hidden="true"] {
 }
 button.rd-agenda-collapse:dir(rtl) > span[aria-hidden="true"] { transform: scaleX(-1); }
 input[type="search"].rd-agenda-search {
+  min-block-size: var(--rd-input-min-height);
   display: inline-block;
   inline-size: 100%;
   min-inline-size: 0;
   max-inline-size: 100%;
-  padding-inline: var(--rd-space-sm, 8px);
+  padding-inline: var(--rd-space-sm);
 }
 .rd-agenda-search::placeholder { color: var(--rd-text-muted, var(--muted, currentColor)); opacity: 1; }
 button.rd-agenda-collapse:hover { background-color: var(--rd-surface-muted, var(--raised, ButtonFace)); }
 button.rd-agenda-collapse:focus-visible,
 input[type="search"].rd-agenda-search:focus {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
-  outline-offset: var(--rd-focus-ring-offset, 2px);
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 
 .rd-recipient-state {
@@ -378,7 +404,7 @@ rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-lab
 @media screen {
   body.nexus-console[data-rd-rail="combined"] {
     --rd-rail-ink: var(--rd-lens-ink, var(--ink, CanvasText));
-    --rd-rail-size: 44px;
+    --rd-rail-size: var(--rd-control-height);
   }
   html[data-theme="hc"] body.nexus-console[data-rd-rail="combined"] {
     --rd-rail-ink: CanvasText;
@@ -396,7 +422,7 @@ rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-lab
     display: flex;
     flex-flow: column nowrap;
     align-items: center;
-    gap: 4px;
+    gap: var(--rd-space-xs);
   }
   body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button[aria-pressed]) {
     box-sizing: border-box;
@@ -407,8 +433,8 @@ rd-recipient-list[data-rd-variant="index"] .rd-recipient-compact > .rd-state-lab
     color: var(--rd-rail-ink);
   }
   body.nexus-console[data-rd-rail="combined"] :is(.nx-terminal-tab, .nx-repo-tab, #nx-checklist-trigger, .nx-scene-rail .rd-trace button):focus-visible {
-    outline: 3px solid var(--rd-control-focus, var(--focus, Highlight));
-    outline-offset: -3px;
+    outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+    outline-offset: calc(-1 * var(--rd-focus-ring-width));
   }
   body.nexus-console[data-rd-rail="combined"] .nx-scene-rail button[data-nx-tip] {
     position: relative;
@@ -665,7 +691,7 @@ html body.nexus-console main #content,
   padding:var(--rd-agenda-padding);
   border:var(--rd-agenda-border-width) solid var(--rd-border,var(--line));
   border-radius:var(--rd-agenda-radius);
-  background:color-mix(in srgb, var(--sheet) 88%, transparent);
+  background:var(--nx-reading-face,color-mix(in srgb, var(--sheet) 88%, transparent));
 }
 .nexus-console #content > section:has(select[name=mode]) {padding-inline:0;}
 html body.nexus-console main #content h1 {
@@ -800,6 +826,14 @@ html body.nexus-console main .nx-reading::after { content:none; display:none; }
   body:is(.nx-guide,[data-risk-pending]) main > redimo-optics {opacity:.15}
 }
 @media(forced-colors:active){.nx-reading {color:CanvasText}}
+
+/* Desktop reading panes inherit Studio's shared surface. Reduced motion
+   stops animation in opticka-scena.css; it need not fade the static logo. */
+@media screen and (min-width:900px) and (forced-colors:none) and (prefers-contrast:no-preference) {
+  html:not([data-theme=hc]) body.nexus-console main > redimo-optics { opacity:1; }
+  html:not([data-theme=hc]) body.nx-workspace { --nx-reading-face:var(--rd-reading-pane); }
+}
+
 
 .nx-readiness-disclosure {min-width:0;}
 .nx-readiness-disclosure > summary {cursor:pointer;font-weight:650;}
@@ -1455,7 +1489,7 @@ html[data-theme=hc] body.nexus-console .nx-terminal-icon {background:Canvas;colo
 .nx-workspace .first-workspace > .rd-agenda-box {
   border: var(--rd-agenda-border-width) solid var(--rd-border, var(--line));
   border-radius: var(--rd-agenda-radius);
-  background: color-mix(in srgb, var(--sheet) 88%, transparent);
+  background: var(--nx-reading-face,color-mix(in srgb, var(--sheet) 88%, transparent));
   padding-block: var(--rd-agenda-padding);
   padding-inline-start: var(--rd-agenda-padding);
 }
@@ -2151,6 +2185,22 @@ dialog.nx-wizard::backdrop { background: rgb(4 12 18 / .55); }
   .nx-wizard-head, .nx-wizard-steps, .nx-wizard-body, .nx-wizard-leave { padding-inline: 14px; }
 }
 @media (forced-colors: active) { .nx-wizard-providers label:has(input:checked), .nx-wizard-ways label:has(input:checked) { outline-color: Highlight; } }
+/* Offline consumers may also load an older compiled Studio theme. Match the
+   actual main fields, preserving textarea rows and excluding choice controls. */
+html body.redimo-studio:not(.redimo-home) main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]):is(.rd-form-input,.rd-agenda-search,rd-header-search input),
+html body.redimo-studio:not(.redimo-home) main select.rd-form-input,
+dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea).rd-form-input {
+  min-block-size: var(--rd-input-min-height);
+  border-radius: var(--rd-radius-md);
+}
+html body.redimo-studio:not(.redimo-home) main textarea:is(.rd-form-input,.rd-form-textarea) {
+  border-radius: var(--rd-radius-md);
+}
+html body.redimo-studio:not(.redimo-home) main form button:is(.rd-btn,.rd-btn-brand),
+dialog[data-rd-studio-form] button.rd-btn {
+  min-block-size: var(--rd-button-min-height);
+}
+
 /* Only native dialogs explicitly participating in Studio form materials.
    The host retains its layout, validation, disabled state and dialog lifecycle. */
 dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea).rd-form-input {
@@ -2158,11 +2208,9 @@ dialog[data-rd-studio-form] :is(input:not([type="hidden"]):not([type="checkbox"]
   inline-size: 100%;
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
-  padding: .35em .65em;
+  padding: var(--rd-space-xs) var(--rd-space-sm);
   font: inherit;
-  border: 1px solid var(--rd-border-strong, var(--edge, FieldText));
-  border-radius: 7px;
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, FieldText));
   background: var(--rd-pane-face, var(--rd-surface, var(--sheet, Field)));
   color: var(--rd-pane-ink, var(--rd-text, var(--ink, FieldText)));
 }
@@ -2171,13 +2219,12 @@ dialog[data-rd-studio-form] button.rd-btn {
   isolation: isolate;
   box-sizing: border-box;
   max-inline-size: 100%;
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
   padding: .45em max(1.25em, 12px);
   overflow-wrap: anywhere;
   white-space: normal;
   font: inherit;
   font-weight: 600;
-  border: 1px solid var(--rd-border-strong, var(--edge, ButtonText));
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, ButtonText));
   border-radius: 1.5em;
   background: var(--rd-pane-face, var(--rd-surface, var(--sheet, ButtonFace)));
   color: var(--rd-lens-ink, var(--rd-text, var(--ink, ButtonText)));
@@ -2202,14 +2249,15 @@ dialog[data-rd-studio-form] button.rd-btn::after {
   position: absolute;
   z-index: 0;
   inset: 3px;
-  border: 1px solid currentColor;
+  border: var(--rd-control-border) solid currentColor;
   border-radius: inherit;
   background: none;
   opacity: 1;
 }
+html body.redimo-studio main :is(.rd-form-input,.rd-form-textarea,button.rd-btn,button.rd-btn-brand):focus-visible,
 dialog[data-rd-studio-form] :is(.rd-form-input, button.rd-btn):focus-visible {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, Highlight));
-  outline-offset: 2px;
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, Highlight));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 dialog[data-rd-studio-form] :is(.rd-form-input, button.rd-btn):disabled {
   border-style: dashed;
@@ -2245,7 +2293,7 @@ rd-header-search {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .35rem;
+  gap: var(--rd-space-xs);
   max-inline-size: 100%;
   min-inline-size: 0;
 }
@@ -2260,20 +2308,20 @@ rd-header-search[data-rd-search-ready] [data-rd-search-panel] {
   left: 0;
   box-sizing: border-box;
   inline-size: min(21rem, calc(100vw - 1rem));
-  padding: .65rem;
-  border: 1px solid var(--edge, currentColor);
-  border-radius: .6rem;
+  padding: var(--rd-space-sm);
+  border: var(--rd-control-border) solid var(--edge, currentColor);
+  border-radius: var(--rd-radius-lg);
   color: var(--ink, CanvasText);
   background: var(--rd-surface, var(--sheet, Canvas));
 }
 rd-header-search input[type="search"] {
   box-sizing: border-box;
   inline-size: min(100%, 22rem);
-  min-inline-size: min(44px, 100%);
-  min-block-size: max(44px, var(--rd-tap-target-min, 44px));
-  padding-inline: var(--rd-space-sm, 8px);
-  border: 1px solid var(--rd-border-strong, var(--edge, currentColor));
-  border-radius: var(--rd-radius-md, 12px);
+  min-inline-size: min(var(--rd-control-height), 100%);
+  min-block-size: var(--rd-input-min-height);
+  padding-inline: var(--rd-space-sm);
+  border: var(--rd-control-border) solid var(--rd-border-strong, var(--edge, currentColor));
+  border-radius: var(--rd-radius-md);
   background-color: var(--rd-surface, var(--sheet, Field));
   color: var(--rd-text, var(--ink, FieldText));
   font: inherit;
@@ -2281,18 +2329,19 @@ rd-header-search input[type="search"] {
 rd-header-search button[aria-controls] {
   display: inline-grid;
   place-items: center;
-  inline-size: 44px;
-  block-size: 44px;
+  inline-size: var(--rd-control-height);
+  block-size: var(--rd-control-height);
+  min-block-size: var(--rd-control-height);
   flex: none;
-  border: 1px solid currentColor;
+  border: var(--rd-control-border) solid currentColor;
   border-radius: 50%;
   color: inherit;
   background: var(--rd-lens-compact, none) center / 100% 100% no-repeat;
   cursor: pointer;
 }
 rd-header-search :is(button,input):focus-visible {
-  outline: var(--rd-focus-ring-width, 3px) solid var(--rd-control-focus, var(--focus, currentColor));
-  outline-offset: 2px;
+  outline: var(--rd-focus-ring-width) solid var(--rd-control-focus, var(--focus, currentColor));
+  outline-offset: var(--rd-focus-ring-offset);
 }
 rd-header-search [hidden] { display: none; }
 @media (forced-colors: active) {
