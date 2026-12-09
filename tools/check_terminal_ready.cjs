@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
 // Regression (CEO, grey terminal pane 9. 12. 2026): after the handoff the drawer cleared its status and hid
-// "Obnoviť stav", so a terminal page that never drew a prompt left an empty pane with no way out.
+// the retry button, so a terminal page that never drew a prompt left an empty pane with no way out.
 // The drawer now shows that the terminal is loading until the page reports nexus-terminal-ready, shows the
-// error and the retry button on nexus-terminal-not-ready (or after 30 s shown without any report), hides
+// error and "Skúsiť znova" on nexus-terminal-not-ready (or after 30 s shown without any report), hides
 // them again on a late ready, ignores the same messages from any other source, and a retry drops the
 // unready frame and its ticket before it opens the window again. Real drawer (first-chat.js), headless Chrome.
 const {chromium}=require('playwright');
@@ -49,7 +49,7 @@ async function scenario(browser,src){
   const wait=async(f,ms=6000)=>{const until=Date.now()+ms;while(Date.now()<until){if(await f())return true;await new Promise(r=>setTimeout(r,100));}return false;};
   const frame=()=>a.frames().find(f=>f.url().startsWith(term) && !f.isDetached());
   const status=()=>a.locator('.nx-terminal-view [role=status]').first().textContent();
-  const retry=a.locator('.nx-terminal-view button',{hasText:'Obnoviť stav'}).first();
+  const retry=a.locator('.nx-terminal-view button',{hasText:'Skúsiť znova'}).first();
   const say=type=>frame().evaluate(t=>window.say(t),type);
   const out={};
   assert.ok(await wait(()=>opens.length===1),'cold start opens the first window');
