@@ -7,6 +7,10 @@
 //   unsized - a prompt that arrived while the box had no size is painted and reported ready;
 //   waits   - a tmux that draws only after a size change gets one row less and back, then ready;
 //   never   - with no screen at all the console gets nexus-terminal-not-ready after 15 s;
+//   h3      - the prompt arrived but its glyphs were not painted (a missed refresh): the cell is
+//             measured again and repainted, then ready; a mutant without the repaint is caught;
+//   history - lines only in the scrollback (viewportY > 0) and an empty visible screen count as
+//             empty, so tmux gets the one-row nudge (review of 29ad88a7: the whole buffer was counted);
 // and a mutant without the watcher is caught in the waits case.
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib');
@@ -52,14 +56,44 @@ async function run(browser,source,mode){
    await p.waitForTimeout(400);
    await p.evaluate(()=>document.getElementById('p').removeAttribute('data-closed'));
   }
+  if(mode==='h3'){
+   // Glyph drawing on the text layer is suppressed while the prompt is written and allowed again
+   // afterwards; xterm itself does not paint again, so only a repaint shows the prompt.
+   await f.evaluate(()=>{
+    window.blockGlyphs=true;
+    for(const name of ['drawImage','fillText']){
+     const own=CanvasRenderingContext2D.prototype[name];
+     CanvasRenderingContext2D.prototype[name]=function(...a){if(window.blockGlyphs&&this.canvas.classList.contains('xterm-text-layer'))return;return own.apply(this,a);};
+    }
+   });
+   await p.waitForTimeout(300);
+   await f.evaluate(s=>window.printTest(s),'welcome'+CRLF+'owner@nexus:~$ ');
+   await p.waitForTimeout(500);
+   await f.evaluate(()=>{window.blockGlyphs=false;});
+  }
+  if(mode==='history'){
+   // Content scrolled into the history and nothing on the visible rows, as after a delayed resize.
+   // The stub is armed in the same step, so the redraw can only come from a size change after it.
+   await p.waitForTimeout(600);
+   await f.evaluate(([crlf])=>{
+    window.base=(window.sizes||[]).at(-1)||{rows:-1};window.armed=true;
+    let s='';for(let i=0;i<60;i++)s+='old '+i+crlf;for(let i=0;i<120;i++)s+=crlf;window.printTest(s);
+   },[CRLF]);
+  }
   if(mode==='waits'){await p.waitForTimeout(800);await f.evaluate(()=>{window.base=(window.sizes||[]).at(-1)||{rows:-1};window.armed=true;});}
-  await p.waitForTimeout(mode==='never'?17000:mode==='waits'?5000:2500);
+  await p.waitForTimeout(mode==='never'?17000:(mode==='waits'||mode==='history'||mode==='h3')?5000:2500);
   const got=await p.evaluate(()=>window.got);
   const sizes=await f.evaluate(()=>window.sizes||[]);
   const drawn=await f.evaluate(()=>Boolean(window.drawn));
+  // Counts only: painted pixels of the text layer and the viewport position, for failure messages.
+  const screen=await f.evaluate(()=>{
+   const layer=document.querySelector('#the-terminal canvas.xterm-text-layer');let ink=0;
+   if(layer&&layer.width){const d=layer.getContext('2d').getImageData(0,0,layer.width,layer.height).data;for(let i=3;i<d.length;i+=4)if(d[i])ink++;}
+   return {ink,layers:[...document.querySelectorAll('#the-terminal canvas')].map(c=>c.className)};
+  });
   const ready=got.find(m=>m.type==='nexus-terminal-ready'),late=got.find(m=>m.type==='nexus-terminal-not-ready');
   const rows=sizes.map(s=>s.rows),shrinks=rows.filter((r,i)=>i>0&&r===rows[i-1]-1).length;
-  return {ready:ready?Math.round(ready.at-t0):null,notReady:late?Math.round(late.at-t0):null,shrinks,drawn,last:sizes.at(-1)||null,count:got.length};
+  return {screen,ready:ready?Math.round(ready.at-t0):null,notReady:late?Math.round(late.at-t0):null,shrinks,drawn,last:sizes.at(-1)||null,count:got.length};
  }finally{await c.close();}
 }
 (async()=>{
@@ -74,10 +108,28 @@ async function run(browser,source,mode){
   assert.ok(waits.last&&waits.last.rows>2,'waits: the original size is restored');
   const never=await run(browser,script,'never');
   assert.ok(never.ready===null&&never.notReady!==null&&never.notReady>=14500&&never.shrinks===2,'never: '+JSON.stringify(never));
+  const h3=await run(browser,script,'h3');
+  assert.ok(h3.ready!==null&&h3.ready>=1100&&h3.notReady===null&&h3.shrinks===0,'h3: '+JSON.stringify(h3));
+  const repaintCall='        if (shown && elapsed >= REPAINT_AFTER && !repainted) { repainted = true; repaint(view); }';
+  assert.equal(script.split(repaintCall).length,2,'repaint anchor');
+  const noRepaint=await run(browser,script.replace(repaintCall,''),'h3');
+  assert.ok(noRepaint.ready===null,'mutant without the repaint must be caught: '+JSON.stringify(noRepaint));
+  const history=await run(browser,script,'history');
+  assert.ok(history.drawn&&history.shrinks>=1&&history.ready!==null&&history.notReady===null,'history: '+JSON.stringify(history));
   const call='    watchFirstDisplay();\n';
   assert.equal(script.split(call).length,2,'mutant anchor');
   const mutant=await run(browser,script.replace(call,''),'waits');
   assert.ok(!mutant.drawn&&mutant.ready===null,'mutant without the watcher must be caught: '+JSON.stringify(mutant));
-  console.log('PASS Chrome '+browser.version()+': ready after prompt '+prompt.ready+' ms, after unsized start '+unsized.ready+' ms, after one-row nudge '+waits.ready+' ms; not-ready after '+never.notReady+' ms with 2 nudges; mutant caught.');
+  // The first candidate (29ad88a7) counted the whole buffer, history included: it must fail here.
+  const prior=process.env.NEXUS_FIRST_DISPLAY_PRIOR;
+  let priorNote='';
+  if(prior){
+   const old=await run(browser,fs.readFileSync(prior,'utf8'),'history');
+   // Its screen stays empty (no redraw); it even reports ready, as its pixel test took the painted
+   // cell background for text.
+   assert.ok(!old.drawn,'the whole-buffer candidate must be caught: '+JSON.stringify(old));
+   priorNote=', whole-buffer candidate caught (no redraw'+(old.ready!==null?', false ready '+old.ready+' ms':'')+')';
+  }
+  console.log('PASS Chrome '+browser.version()+': missed paint -> repaint and ready '+h3.ready+' ms, mutant without repaint caught; history only -> nudge and ready '+history.ready+' ms'+priorNote+'; ready after prompt '+prompt.ready+' ms, after unsized start '+unsized.ready+' ms, after one-row nudge '+waits.ready+' ms; not-ready after '+never.notReady+' ms with 2 nudges; mutant caught.');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exit(1);});

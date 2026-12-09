@@ -364,11 +364,14 @@
         }
         return null;
       }
+      // Only the visible rows count: lines in the history (viewportY > 0) are not a screen.
       function lines(term) {
         if (!term) return null;
         const buffer = term.buffer.active;
         let count = 0;
-        for (let i = 0; i < buffer.length && count === 0; i++) {
+        const top = buffer.viewportY;
+        const end = Math.min(buffer.length, top + term.rows);
+        for (let i = top; i < end && count === 0; i++) {
           if (buffer.getLine(i)?.translateToString(true).trim()) count++;
         }
         return count;
@@ -381,7 +384,21 @@
         }
         if (!layer.width || !layer.height) return false;
         const data = layer.getContext('2d', {willReadFrequently: true}).getImageData(0, 0, layer.width, layer.height).data;
-        for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+        // The text layer also paints the cell background, so a glyph is a pixel that differs from
+        // the most frequent colour of the layer, not merely an opaque one.
+        const seen = new Map();
+        let ground = 0, most = 0;
+        for (let i = 0; i < data.length; i += 4 * 61) {
+          const key = ((data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3]) >>> 0;
+          const n = (seen.get(key) || 0) + 1;
+          seen.set(key, n);
+          if (n > most) { most = n; ground = key; }
+        }
+        const r = ground >>> 24, g = (ground >>> 16) & 255, b = (ground >>> 8) & 255, a = ground & 255;
+        for (let i = 0; i < data.length; i += 4) {
+          if (Math.abs(data[i] - r) > 24 || Math.abs(data[i + 1] - g) > 24 || Math.abs(data[i + 2] - b) > 24 ||
+              Math.abs(data[i + 3] - a) > 24) return true;
+        }
         return false;
       }
       function repaint(view) {
@@ -414,7 +431,7 @@
         }
         if (view && view.props?.channel && !view.props.channel.valid) return;
         if (shown && elapsed >= REPAINT_AFTER && !repainted) { repainted = true; repaint(view); }
-        if (shown && view && count === 0 && winched < WINCH_AFTER.length && elapsed >= WINCH_AFTER[winched]) {
+        if (shown && view && count === 0 && winched < WINCH_AFTER.length && (elapsed >= WINCH_AFTER[winched] || (winched === 0 && term.buffer.active.viewportY > 0 && term.buffer.active.viewportY === term.buffer.active.baseY))) {
           winched++; redraw(view);
         }
         if (shown && elapsed >= LIMIT && !late) {
