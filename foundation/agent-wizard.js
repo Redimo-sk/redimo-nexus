@@ -24,6 +24,16 @@ const k9Errors={invalid_request:'Údaje nie sú úplné. Skontroluj polia.',unsu
   not_found:'Účet sa nenašiel. Obnov zoznam.',conflict:'Nastavenie sa medzitým zmenilo. Obnov zoznam a skús znova.',
   busy:'Nexus práve mení tento účet. Skús to o chvíľu.',vault_locked:'Trezor je zamknutý. Odomkni ho a skús znova.',
   vault_unavailable:'Trezor nie je dostupný. Skús to neskôr.'};
+// Adapters of this release refuse an empty model, so the wizard asks for the exact ID before the key is sent.
+// The patterns are those of the adapters; Groq takes one ID only, which is filled in and cannot be changed.
+const modelRules={
+  qwen_vault_api:{label:'Presné ID modelu Qwen',re:/^qwen[a-z0-9._-]{1,100}$/,hint:'Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.'},
+  cerebras_vault_api:{label:'Presné ID modelu Cerebras',re:/^[A-Za-z0-9][A-Za-z0-9\/._-]{0,119}$/,
+    hint:'Zadaj presné ID svojho modelu Cerebras a znovu vlož kľúč.'},
+  mistral_vault_api:{label:'Presné ID modelu Mistral',re:/^[A-Za-z0-9._:\/@-]{1,120}$/,hint:'Zadaj presné ID svojho modelu Mistral a znovu vlož kľúč.'},
+  groq_vault_api:{label:'Model Groq (jediný podporovaný)',fixed:'llama-3.3-70b-versatile',re:/^llama-3\.3-70b-versatile$/,
+    hint:'Model Groq sa nedá zmeniť. Zatvor sprievodcu a skús to znova.'}
+};
 let hooks={},dlg=null,opener=null,run=0;
 let s=null; // {step,provider,way,accounts,k9,pending,notice,connected}
 
@@ -226,10 +236,17 @@ function keyForm(host){
   // A proposed label (provider and order); the owner may rewrite it.
   const providerName=names().get(s.provider) || s.provider;
   labelField.value=labelField.dataset.default=(providerName+' '+(mineAccounts.length+1)).slice(0,60);
-  const qwenModel=s.provider==='qwen';
-  const model=input(fields,qwenModel ? 'Presné ID modelu Qwen' : 'Model (nepovinné)','model','text');
+  const model=input(fields,'Model (nepovinné)','model','text');
   model.autocomplete='off';
-  if(qwenModel){model.required=true;model.pattern='qwen[a-z0-9._\\-]{1,100}';}
+  const modelName=model.previousElementSibling;
+  // The model field follows the chosen method (modelRules); a fixed ID is filled in and is not a change of the owner.
+  const modelFor=id=>{
+    const rule=modelRules[id] || null;
+    modelName.textContent=rule ? rule.label : 'Model (nepovinné)';
+    model.required=Boolean(rule);model.readOnly=Boolean(rule?.fixed);
+    if(rule?.fixed)model.value=model.dataset.default=rule.fixed;
+    else if('default' in model.dataset){if(model.value===model.dataset.default)model.value='';delete model.dataset.default;}
+  };
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
   // The click on "Pripojiť" is the consent; the sentence stands right above the button and describes it.
   const consent=add(fields,'p','Kliknutím na Pripojiť súhlasíš, aby Nexus týmto kľúčom volal poskytovateľa. Volania vrátane overenia môže poskytovateľ účtovať na tvoj účet. Kľúč sa uloží do trezoru a spojenie sa hneď overí.');
@@ -250,10 +267,12 @@ function keyForm(host){
       const only=add(methodsHost,'p');only.className='nx-wizard-method';only.append('Spôsob: ');
       add(only,'bdi',methods[0].label_sk || methods[0].id).dataset.userContent='';
       const hidden=add(methodsHost,'input');hidden.type='hidden';hidden.name='access_method';hidden.value=methods[0].id;
+      modelFor(methods[0].id);
     }else{
       const wrap=add(methodsHost,'label');add(wrap,'span','Spôsob');
       const select=add(wrap,'select');select.name='access_method';
       for(const method of methods){const option=add(select,'option',method.label_sk || method.id);option.value=method.id;}
+      modelFor(select.value);select.addEventListener('change',()=>modelFor(select.value));
     }
     why.textContent='';fields.disabled=false;
     // The cursor goes to the key unless the owner has already moved elsewhere in the form.
@@ -264,8 +283,9 @@ function keyForm(host){
     if(submit.disabled)return;
     // The key is read once and the field is emptied before anything else happens.
     let secret=key.value;key.value='';
-    if(qwenModel && !model.validity.valid){
-      secret='';note.setAttribute('role','alert');note.textContent='Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.';
+    const rule=fields.disabled ? null : modelRules[form.querySelector('[name=access_method]')?.value];
+    if(rule && !rule.re.test(model.value)){
+      secret='';note.setAttribute('role','alert');note.textContent=rule.hint;
       model.focus();return;
     }
     const name=labelField.value.trim();
@@ -292,7 +312,7 @@ function keyForm(host){
       return;
     }
     if(answer.error!=null || answer.status){note.setAttribute('role','alert');note.textContent=answer.error || 'Úkon sa nepodaril.';return;}
-    labelField.value='';model.value='';
+    labelField.value='';model.value=model.dataset.default || '';
     stored(answer.body,host);
   });
 }

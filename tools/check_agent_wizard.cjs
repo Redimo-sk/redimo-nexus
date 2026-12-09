@@ -503,6 +503,67 @@ async function runCleanInventory(browser,width){
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
   if(process.argv.includes("--clean-inventory")){try{for(const width of [320,1440])await runCleanInventory(browser,width);}finally{await browser.close();}return;}
+  if(process.argv.includes('--model-rules')){
+    // Cerebras and Mistral refuse an empty model: the exact ID is asked before the key goes out. Groq takes one ID,
+    // filled in read-only; another method of the same provider gets the optional field back.
+    const assert=require('node:assert/strict');
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
+    const of=(p,id)=>catalogue.providers[p].methods.find(m=>m.id===id);
+    const other={id:'test_vault_api',flow:'vault_worker_api',nexus_mode:null,label_sk:'Skúšobný spôsob'};
+    slots.push(slot('cerebras','Cerebras',[of('cerebras','cerebras_vault_api')]),slot('mistral','Mistral',[of('mistral','mistral_vault_api')]),
+      slot('groq','Groq',[of('groq','groq_vault_api'),other]));
+    const cases=[['cerebras','cerebras_vault_api','Presné ID modelu Cerebras',['','-x','a b'],'llama3.1-8b'],
+      ['mistral','mistral_vault_api','Presné ID modelu Mistral',['','a b'],'mistral-small-latest']];
+    try{
+      for(const [provider,method,label,invalid,good] of cases){
+        const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+        try{
+          await start(page);await choose(page,provider);
+          await page.locator('.nx-wizard-ways input[value="key"]').check();
+          const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+          const model=page.locator('.nx-wizard-k9 input[name=model]');
+          const submit=page.locator('.nx-wizard-k9 button[data-act=store]');
+          const stores=()=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+          await key.waitFor();
+          assert.equal(await model.evaluate(m=>m.previousElementSibling.textContent),label);
+          assert.equal(await model.evaluate(m=>m.required && !m.readOnly),true);
+          for(const bad of invalid){
+            await key.fill(KEY);await model.fill(bad);await submit.click();
+            assert.equal(await key.inputValue(),'');assert.equal(stores().length,0,provider+' sent with model '+JSON.stringify(bad));
+            assert.equal(await model.evaluate(m=>m===document.activeElement),true);
+            assert.match(await page.locator('.nx-wizard-k9 .nx-wizard-status').textContent(),/presné ID/);
+          }
+          await model.fill(good);await key.fill(KEY);await submit.click();
+          await page.waitForFunction(()=>(window.__connected || []).length>0);
+          const sent=stores();
+          assert.equal(sent.length,1);assert.equal(sent[0].access_method,method);assert.equal(sent[0].model,good);
+          assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        }finally{await ctx.close();}
+      }
+      const {ctx,page,posts,errors}=await open(browser,1440,{k9:happy});
+      try{
+        await start(page);await choose(page,'groq');
+        await page.locator('.nx-wizard-ways input[value="key"]').check();
+        const key=page.locator('.nx-wizard-k9 input[name=credential]:not(:disabled)');
+        const model=page.locator('.nx-wizard-k9 input[name=model]');
+        const select=page.locator('.nx-wizard-k9 select[name=access_method]');
+        const facts=()=>model.evaluate(m=>({label:m.previousElementSibling.textContent,value:m.value,readOnly:m.readOnly,required:m.required}));
+        await key.waitFor();
+        assert.deepEqual(await facts(),{label:'Model Groq (jediný podporovaný)',value:'llama-3.3-70b-versatile',readOnly:true,required:true});
+        await select.selectOption('test_vault_api');
+        assert.deepEqual(await facts(),{label:'Model (nepovinné)',value:'',readOnly:false,required:false});
+        await select.selectOption('groq_vault_api');
+        assert.deepEqual(await facts(),{label:'Model Groq (jediný podporovaný)',value:'llama-3.3-70b-versatile',readOnly:true,required:true});
+        await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
+        await page.waitForFunction(()=>(window.__connected || []).length>0);
+        const sent=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
+        assert.equal(sent.length,1);assert.equal(sent[0].access_method,'groq_vault_api');assert.equal(sent[0].model,'llama-3.3-70b-versatile');
+        assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+      }finally{await ctx.close();}
+      console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq fills its only ID read-only, gives the optional field back for another method and sends the ID');
+    }finally{await browser.close();}
+    return;
+  }
   if(process.argv.includes('--qwen')){
     const assert=require('node:assert/strict');
     const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
