@@ -488,3 +488,13 @@ redimo-nexus-github.socket
 release_source.py
 repository-panel.css
 repository-panel.js
+brana-runtime.lock
+brana.env.priklad
+brana_boti.py
+install-brana-botov.sh
+most.py
+nexus-bot
+redimo-nexus-brana-boti.service
+redimo-nexus-most.service
+texty.py
+ulozisko_brany.py

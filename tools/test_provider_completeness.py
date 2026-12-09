@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -45,34 +46,89 @@ class Coverage(unittest.TestCase):
         values.update(deepseek="failed",gemini="failed",claude="skipped")
         report = prep.assemble(values,"2026-01-01T00:00:00Z")
         c = report["coverage"]
-        self.assertEqual(c["verified"],9)
-        self.assertEqual(set(c["incomplete"]),{"claude","grokbot","gemini","deepseek"})
+        # A verified local probe covers the gateway with its public address, so Grok Bots count as verified.
+        self.assertEqual(c["verified"],10)
+        self.assertEqual(set(c["incomplete"]),{"claude","gemini","deepseek"})
         self.assertEqual(c["skipped"],["claude"])
-        self.assertEqual(report["providers"]["grokbot"]["state"],"partial")
-        self.assertEqual(report["providers"]["grokbot"]["reason"],"external_gateway_required")
+        self.assertEqual(report["providers"]["grokbot"]["state"],"verified")
+        self.assertIsNone(report["providers"]["grokbot"]["reason"])
         self.assertEqual(prep.outcome(report,()),4)
         self.assertEqual(prep.outcome(report,["deepseek"]),3)
+        for bridge_state, state in (("not_prepared","unavailable"),("failed","unavailable"),("skipped","unavailable")):
+            values[prep.LOCAL_BRIDGE] = bridge_state
+            row = prep.assemble(values,"2026-01-01T00:00:00Z")["providers"]["grokbot"]
+            self.assertEqual((row["state"],row["reason"]),(state,"external_gateway_required"))
 
     def test_local_bridge(self):
         self.assertTrue(os.geteuid()==0 and os.stat("/proc/self/ns/mnt").st_ino != os.stat("/proc/1/ns/mnt").st_ino)
         subprocess.run(["mount","--make-rprivate","/"],check=True)
         subprocess.run(["mount","-t","tmpfs","-o","size=4M,mode=755","tmpfs","/opt"],check=True)
-        with tempfile.TemporaryDirectory(dir="/opt") as tmp, subprocess.Popen(["sleep","30"]) as process:
+        with tempfile.TemporaryDirectory(dir="/opt") as tmp:
+            os.chmod(tmp,0o755)
+            d=Path(tmp); base=d/"brana"; systemd=d/"systemd"; cgroup=d/"cgroup"; env=d/"brana.env"; sums=d/"SHA256SUMS"
+            rev=base/"r-0123456789ab"; rev.mkdir(parents=True); systemd.mkdir()
+            content={n:("# synthetic %s\n" % n).encode() for n in bridge.FILES}
+            for n,data in content.items(): (rev/n).write_bytes(data)
+            # Files first, processes after them: the effective version is current.
+            processes={u:subprocess.Popen(["sleep","30"]) for u in bridge.UNITS}
             try:
-                d=Path(tmp); src=d/"bridge.py"; unit=d/"bridge.service"; procs=d/"cgroup.procs"
-                src.write_bytes(b"# synthetic code\n");unit.write_bytes(b"[Unit]\n");procs.write_text(str(process.pid))
-                info={"LoadState":"loaded","ActiveState":"active","SubState":"running","User":"redimo-nexus-brana",
-                      "FragmentPath":str(unit),"NeedDaemonReload":"no","DropInPaths":"","MainPID":str(process.pid)}
-                with patch.multiple(bridge,SCRIPT=src,SERVICE=unit,PROCS=procs,SCRIPT_SHA256=hashlib.sha256(src.read_bytes()).hexdigest(),
-                                    UNIT_SHA256=hashlib.sha256(unit.read_bytes()).hexdigest()), patch.object(bridge,"service_state",return_value=info):
+                for u,p in processes.items():
+                    (systemd/u).write_bytes(("[Unit]\nDescription=%s\n" % u).encode())
+                    (cgroup/u).mkdir(parents=True); (cgroup/u/"cgroup.procs").write_text(str(p.pid))
+                env.write_text("NEXUS_BRANA_PORT=8766\nNEXUS_BRANA_URL=https://bots.k7.test\n")
+                def write_sums():
+                    sums.write_text("".join("%s  %s\n" % (hashlib.sha256(data).hexdigest(),n) for n,data in content.items()) +
+                                    "".join("%s  %s\n" % (hashlib.sha256((systemd/u).read_bytes()).hexdigest(),u) for u in bridge.UNITS) +
+                                    "%s  other.py\n" % ("0"*64))
+                write_sums()
+                (base/"aktivna").symlink_to("r-0123456789ab")
+                for n in bridge.FILES: (base/n).symlink_to("aktivna/"+n)
+                info={u:{"LoadState":"loaded","ActiveState":"active","SubState":"running","User":"redimo-nexus-brana",
+                         "FragmentPath":str(systemd/u),"NeedDaemonReload":"no","DropInPaths":"","MainPID":str(p.pid)}
+                      for u,p in processes.items()}
+                with patch.multiple(bridge,BASE=base,SYSTEMD=systemd,CGROUP=cgroup,ENV=env,SUMS=sums), \
+                        patch.object(bridge,"service_state",side_effect=lambda u: dict(info[u])):
+                    # managed layout: fixed links -> aktivna -> sealed revision
                     self.assertTrue(bridge.verified())
-                    info["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
-                    info["ActiveState"]="active"; info["MainPID"]="2"; self.assertFalse(bridge.verified())
-                    info["MainPID"]=str(process.pid); src.write_bytes(b"changed"); self.assertFalse(bridge.verified())
+                    gate=info["redimo-nexus-brana-boti.service"]
+                    gate["ActiveState"]="inactive"; self.assertFalse(bridge.verified())
+                    gate["ActiveState"]="active"; gate["MainPID"]="2"; self.assertFalse(bridge.verified())
+                    gate["MainPID"]=str(processes["redimo-nexus-brana-boti.service"].pid); self.assertTrue(bridge.verified())
+                    # no public address: the gateway is off by design, Grok Bots stay behind the prerequisite
+                    env.write_text("NEXUS_BRANA_PORT=8766\n#NEXUS_BRANA_URL=https://...\n"); self.assertFalse(bridge.verified())
+                    env.write_text("NEXUS_BRANA_URL=https://brana.example.org\n"); self.assertFalse(bridge.verified())
+                    env.write_text("NEXUS_BRANA_URL=http://bots.k7.test\n"); self.assertFalse(bridge.verified())
+                    env.write_text("NEXUS_BRANA_URL=https://bots.k7.test/p\n"); self.assertFalse(bridge.verified())
+                    env.write_text("NEXUS_BRANA_URL=https://bots.k7.test\n"); self.assertTrue(bridge.verified())
+                    # a link with a foreign target or a foreign revision name
+                    (base/"texty.py").unlink(); (base/"texty.py").symlink_to(rev/"texty.py"); self.assertFalse(bridge.verified())
+                    (base/"texty.py").unlink(); (base/"texty.py").symlink_to("aktivna/texty.py"); self.assertTrue(bridge.verified())
+                    # a file that differs from the release pin
+                    (rev/"texty.py").write_bytes(b"changed"); self.assertFalse(bridge.verified())
+                    (rev/"texty.py").write_bytes(content["texty.py"]); self.assertTrue(bridge.verified())
+                    # a unit that differs from the release
+                    unit=systemd/"redimo-nexus-most.service"; good=unit.read_bytes()
+                    unit.write_bytes(good+b"#"); self.assertFalse(bridge.verified()); unit.write_bytes(good)
+                    # a release without gateway pins
+                    sums.write_text("%s  other.py\n" % ("0"*64)); self.assertFalse(bridge.verified()); write_sums()
+                    self.assertTrue(bridge.verified())
                     with patch.object(bridge,"service_state",side_effect=AssertionError):
                         self.assertIsNotNone(bridge.generation())
+                    # files written after the processes started: the running version is stale until a restart
+                    time.sleep(1.2); (rev/"most.py").write_bytes(content["most.py"]); time.sleep(1.2)
+                    self.assertFalse(bridge.verified())
+                    # manual layout: root-owned regular files at the fixed paths, processes started after them
+                    for n in bridge.FILES:
+                        (base/n).unlink(); (base/n).write_bytes(content[n])
+                    (base/"aktivna").unlink()
+                    for u,p in processes.items():
+                        p.terminate(); p.wait()
+                        processes[u]=subprocess.Popen(["sleep","30"]); info[u]["MainPID"]=str(processes[u].pid)
+                        (cgroup/u/"cgroup.procs").write_text(str(processes[u].pid))
+                    self.assertTrue(bridge.verified())
             finally:
-                process.terminate()
+                for p in processes.values():
+                    p.terminate()
 
     def test_ssh_receipt(self):
         with tempfile.TemporaryDirectory() as d:

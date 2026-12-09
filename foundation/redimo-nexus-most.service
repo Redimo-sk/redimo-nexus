@@ -1,0 +1,49 @@
+# Šablóna: most REDIMO Nexus pre bránu cloudových botov.
+# Predpoklady: systémový účet redimo-nexus-brana (useradd --system --no-create-home --shell /usr/sbin/nologin redimo-nexus-brana),
+# balík v /opt/redimo-nexus-brana-boti (most.py, brana_boti.py, texty.py, nexus-bot, venv/), nastavenie v /etc/redimo-nexus-brana-boti/brana.env.
+[Unit]
+Description=REDIMO Nexus - most pre bránu cloudových botov
+After=network.target
+
+[Service]
+Type=simple
+User=redimo-nexus-brana
+Group=redimo-nexus-brana
+EnvironmentFile=/etc/redimo-nexus-brana-boti/brana.env
+WorkingDirectory=/opt/redimo-nexus-brana-boti
+ExecStart=/opt/redimo-nexus-brana-boti/venv/bin/python /opt/redimo-nexus-brana-boti/most.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+# spoločný adresár v /run s bránou (token mosta, riadiaci socket); nesmie zmiznúť pri zastavení jednej zo služieb
+RuntimeDirectory=redimo-nexus-brana-boti
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+StateDirectory=redimo-nexus-most
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

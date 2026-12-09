@@ -99,8 +99,12 @@ def assemble(values, observed_at):
     for key, entry in CATALOG.items():
         states = {c: values[c] for c in entry["components"]}
         distinct = set(states.values())
-        if entry["prerequisite"]:
-            state, reason = ("partial" if "verified" in distinct else "unavailable"), entry["prerequisite"]
+        prerequisite = entry["prerequisite"]
+        # The local probe verifies the gateway with its public address together with the bridge; that meets it.
+        if prerequisite == "external_gateway_required" and states == {LOCAL_BRIDGE: "verified"}:
+            prerequisite = None
+        if prerequisite:
+            state, reason = ("partial" if "verified" in distinct else "unavailable"), prerequisite
         elif distinct == {"verified"}:
             state, reason = "verified", None
         elif "verified" in distinct:
