@@ -206,7 +206,7 @@ async function main(){
   let ctx;
   try{
     ctx=await chromium.launchPersistentContext(profile,{channel:o.channel==='chromium'?undefined:o.channel,headless:o.headless,
-      ignoreHTTPSErrors:o.insecure,viewport:null,args:['--no-first-run','--no-default-browser-check']});
+      ignoreHTTPSErrors:o.insecure,viewport:null,args:['--no-first-run','--no-default-browser-check',...(process.env.NEXUS_MEASURE_PROXY?['--proxy-server='+process.env.NEXUS_MEASURE_PROXY]:[])]});
     result.browser=ctx.browser()?.version()||null;
     const page=ctx.pages()[0]||await ctx.newPage();
     result.user_agent=await page.evaluate(()=>navigator.userAgent);
@@ -221,6 +221,10 @@ async function main(){
     });
     // Log in with the QA account (the console's own form; no other route).
     await page.goto(o.origin+'/',{waitUntil:'domcontentloaded'});
+    // The public start page first shows the risk notice; its Continue button reveals the login form.
+    const notice=page.locator('#public-risk-next');
+    await notice.waitFor({state:'visible',timeout:20000}).catch(()=>{});
+    if(await notice.isVisible().catch(()=>false)){await page.waitForFunction(()=>!document.querySelector('#public-risk-next').disabled,null,{timeout:20000}).catch(()=>{});await notice.click();}
     const form=page.locator('#ubuntu-login-form');
     await form.waitFor({state:'visible',timeout:20000});
     await form.locator('[autocomplete=username]').fill(user);
@@ -229,7 +233,19 @@ async function main(){
     await pass.press('Enter');
     const lr=await login;result.login_status=lr.status();
     if(lr.status()!==200){result.verdict='login_failed';return finish(result,o,assets);}
+    // A first login of the owner shows the risk consent of the workspace; the measurement accepts it
+    // (workshop trial owner) and records only that it was shown.
+    const consent=page.locator('#risk-accept');
+    await consent.waitFor({state:'visible',timeout:8000}).catch(()=>{});
+    if(await consent.isVisible().catch(()=>false)){
+      for(const box of await page.locator('input[type=checkbox]:visible').all())await box.check().catch(()=>{});
+      await page.waitForFunction(()=>!document.querySelector('#risk-accept').disabled,null,{timeout:20000}).catch(()=>{});
+      await consent.click();result.risk_consent_shown=true;
+      await page.waitForFunction(()=>!document.body.hasAttribute('data-risk-pending'),null,{timeout:20000}).catch(()=>{});
+    }
     const trigger=page.locator('[aria-controls="nx-terminal"]');
+    // The workspace opens the first conversation after /state; wait for it before navigating anywhere.
+    await trigger.waitFor({state:'visible',timeout:15000}).catch(()=>{});
     if(!await trigger.isVisible().catch(()=>false)){
       // The terminal toggle belongs to an open conversation.
       if(o.chat)await page.locator(o.chat).first().click();
@@ -285,9 +301,9 @@ async function main(){
       await action();
       let tabId=priorTab;
       if(bindNewTab){const until=performance.now()+5000;
-        while(performance.now()<until){const id=await selectedTabId();if(id&&id!==priorTab){tabId=id;break;}await page.waitForTimeout(50);}}
+        while(performance.now()<until){const id=await selectedTabId();if(id&&(id!==priorTab||(!prior.frame&&await frameOfTab(id)))){tabId=id;break;}await page.waitForTimeout(50);}}
       else if(!tabId)tabId=await selectedTabId();
-      rec.tab_bound=!!tabId&&(!bindNewTab||tabId!==priorTab);
+      rec.tab_bound=!!tabId&&(!bindNewTab||tabId!==priorTab||!prior.frame);
       const channelOf=()=>expectNew?(ptyChannels().filter(c=>!before.has(c.id)).at(-1)||null):(ptyChannels().filter(c=>!c.closeAt).at(-1)||null);
       const deadline=t+o.settle;let last=null;
       while(performance.now()<deadline){
