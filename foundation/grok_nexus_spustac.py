@@ -56,6 +56,32 @@ LINE_LIMIT = 256 * 1024
 CONVERSATION_NS = uuid.UUID("6f1d0b52-4c1b-5d3e-9a57-b1b1b1b1b100")
 
 
+# Binding key of B1 bots (doplnky 1 a 2). "A" (default, confirmed by Rozhranie 2): no task_agent_binding row; the
+# identity is the bot's identity in the core. "B": key <holder>-grok-<bot>. The owner SQL 2-clen-a-vazby.sql accepts
+# only keys ending in -grok (the Grok manager's <holder>-grok), so B fails closed until it has its own view and key
+# function. Never <holder>-grok: that login belongs to the Grok manager.
+BINDING_VARIANT = "A"
+
+
+class VariantError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def binding_key(holder_name, agent_key, variant=None):
+    """None for variant A (no binding row); variant B and unknown values refuse with a stable code."""
+    variant = BINDING_VARIANT if variant is None else variant
+    if variant == "A":
+        return None
+    if variant == "B":
+        if not holder_name or not agent_key:
+            raise VariantError("variant_b_kluc")
+        # the key would be holder_name + "-grok-" + agent_key; no view or key function accepts it yet
+        raise VariantError("variant_b_bez_pohladu")
+    raise VariantError("variant_neznamy")
+
+
 def log(event, **fields):
     print(json.dumps({"event": event, **fields}, separators=(",", ":"), sort_keys=True), flush=True)
 
@@ -220,7 +246,12 @@ class Launcher:
         self.turn += 1
         ready = ready[self.turn % len(ready):] + ready[:self.turn % len(ready)]   # round robin between bots
         for r in ready:
-            admission = self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))[0]
+            try:
+                binding_key(self.entry.pw_name, r["agent_key"])
+            except VariantError as problem:
+                log("bot_waits", agent=r["agent_key"], code=problem.code)
+                continue
+            admission =self.db.call("CALL b1_bot_admission(%s)", (r["identity_id"],))[0]
             if not admission["allowed"]:
                 log("bot_waits", agent=r["agent_key"], code=admission["code"])
                 continue

@@ -702,6 +702,33 @@ class LauncherB1(unittest.TestCase):
         self.assertEqual([(f["code"], f["answers"]) for f in finished], [("grok_nexus_bot_unix_socket", 0)])
         self.assertFalse(any(r.get("op") == "nastroj" for r in self.requests))
 
+    def variant_run(self, variant):
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                         lambda r: {"ok": True, "pripojenia": live} if r["op"] == "zoznam" else {"ok": True, "token": "t"})
+        out = io.StringIO()
+        with mock.patch.object(spustac, "BINDING_VARIANT", variant), mock.patch("sys.stdout", out):
+            ran = work.cycle()
+        return ran, [json.loads(x) for x in out.getvalue().splitlines()]
+
+    def test_variant_a_default_runs_without_binding_row(self):
+        self.assertEqual(spustac.BINDING_VARIANT, "A")
+        self.assertIsNone(spustac.binding_key("nx-holder", "iris"))
+        ran, events = self.variant_run("A")
+        self.assertTrue(ran)
+        self.assertIn("bot_started", [e["event"] for e in events])
+        self.assertIn({"op": "grant", "pripojenie": "con_00000000000000a1", "generacia": 1}, self.requests)
+
+    def test_variant_b_fails_closed_until_own_view(self):
+        ran, events = self.variant_run("B")
+        self.assertFalse(ran)
+        self.assertEqual(events, [{"event": "bot_waits", "agent": "iris", "code": "variant_b_bez_pohladu"}])
+        self.assertFalse(any(r.get("op") in ("grant", "nastroj") for r in self.requests))
+        self.assertFalse(any(sql.startswith("CALL b1_bot_admission") for sql, _ in self.db.calls))
+        with self.assertRaises(spustac.VariantError) as unknown:
+            spustac.binding_key("nx-holder", "iris", "C")
+        self.assertEqual(unknown.exception.code, "variant_neznamy")
+
     def test_limit_refusal_starts_no_bot(self):
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
         work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
