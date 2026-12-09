@@ -244,7 +244,11 @@ function renderFirstChat(item, heading, detail) {
   }
   let stateRead=0,appliedState=0;
   async function readState(){
-    const seq=++stateRead, state=await request('/state');
+    // The first read takes the /state answer app.js has just loaded (window.nexusFirstState, offered
+    // only while the first route is drawn) instead of asking /state a second time.
+    const seq=++stateRead, first=window.nexusFirstState;
+    if(first)delete window.nexusFirstState;
+    const state=await (first || request('/state'));
     if(alive() && seq>=appliedState){
       appliedState=seq;
       messageComposer.updateMembers(state);
