@@ -502,6 +502,49 @@ async function runCleanInventory(browser,width){
 (async()=>{
   if(shots)await fs.mkdir(shots,{recursive:true});
   const browser=await chromium.launch(process.env.NEXUS_CHROME?{executablePath:process.env.NEXUS_CHROME}:{channel:'chrome'});
+  if(process.argv.includes('--groq')){
+    const assert=require('node:assert/strict');
+    const catalogue=JSON.parse(await fs.readFile(path.join(assets,'provider-access.json'),'utf8'));
+    const method=catalogue.providers.groq.methods.find(m=>m.id==='groq_vault_api');
+    slots.push(slot('groq','Groq',[method]));
+    const rows=[3,8].map((generation,i)=>({provider:'groq',access_method:method.id,account_id:crypto.randomUUID(),
+      generation,label:'Fixture '+i,state:'ready'}));
+    const k9=(request,state)=>{
+      if(request.action==='list' && state.accounts.length===0)state.accounts=structuredClone(rows);
+      return happy(request,state);
+    };
+    try{
+      const {ctx,page,posts,errors}=await open(browser,1440,{k9});
+      try{
+        await start(page);await choose(page,'groq');
+        await page.locator('.nx-wizard-ways input[value="key"]').check();
+        const calls=action=>posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action===action);
+        const row=page.locator('.nx-wizard-accounts li').filter({hasText:rows[1].label});
+        await row.getByRole('button',{name:'Overiť spojenie'}).click();
+        assert.equal(calls('verify').length,0);
+        await row.getByRole('combobox').selectOption(method.model_example);
+        await row.getByRole('button',{name:'Overiť spojenie'}).click();
+        await page.waitForFunction(()=>window.__connected?.length===1);
+        const [checked]=calls('verify');
+        assert.deepEqual([checked.account_id,checked.expected_generation,checked.model],
+          [rows[1].account_id,8,'openai/gpt-oss-120b']);
+        assert.equal(calls('verify').length,1);assert.equal(calls('store').length,0);
+        const form=page.locator('.nx-wizard-k9 form');
+        const key=form.locator('input[name=credential]:not(:disabled)');
+        await key.fill(KEY);await form.locator('[data-act=store]').click();
+        assert.equal(await key.inputValue(),'');assert.equal(calls('store').length,0);
+        await form.getByRole('combobox').selectOption(method.model_example);
+        await key.fill(KEY);await form.locator('[data-act=store]').click();
+        await page.waitForFunction(()=>window.__connected?.length===2);
+        const [created]=calls('store');
+        assert.equal(calls('store').length,1);assert.equal(created.api_consent,true);
+        assert.deepEqual([created.provider,created.access_method,created.model],['groq',method.id,method.model_example]);
+        assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
+        console.log('PASS Groq wizard: explicit model, existing account B generation 8, empty selection blocked, billed consent for a new account.');
+      }finally{await ctx.close();}
+    }finally{await browser.close();}
+    return;
+  }
   if(process.argv.includes("--clean-inventory")){try{for(const width of [320,1440])await runCleanInventory(browser,width);}finally{await browser.close();}return;}
   if(process.argv.includes('--qwen')){
     const assert=require('node:assert/strict');

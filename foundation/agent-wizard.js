@@ -90,7 +90,7 @@ function close(){
 }
 function dirty(){
   if(!dlg)return false;
-  return [...dlg.querySelectorAll('.nx-wizard-k9 input[name=label], .nx-wizard-k9 input[name=credential], .nx-wizard-k9 input[name=model]')]
+  return [...dlg.querySelectorAll('.nx-wizard-k9 input[name=label], .nx-wizard-k9 input[name=credential], .nx-wizard-k9 [name=model]')]
     .some(node=>node.value.trim() && node.value!==(node.dataset.default || ''));
 }
 function askClose(){
@@ -226,7 +226,9 @@ function keyForm(host){
   const providerName=names().get(s.provider) || s.provider;
   labelField.value=labelField.dataset.default=(providerName+' '+(mineAccounts.length+1)).slice(0,60);
   const qwenModel=s.provider==='qwen';
-  const model=input(fields,qwenModel ? 'Presné ID modelu Qwen' : 'Model (nepovinné)','model','text');
+  const groqModel=s.provider==='groq';
+  const model=groqModel ? groqModelSelect(fields,'Model pre tento účet') :
+    input(fields,qwenModel ? 'Presné ID modelu Qwen' : 'Model (nepovinné)','model','text');
   model.autocomplete='off';
   if(qwenModel){model.required=true;model.pattern='qwen[a-z0-9._\\-]{1,100}';}
   const key=input(fields,'Kľúč API','credential','password');key.autocomplete='off';key.spellcheck=false;
@@ -263,6 +265,10 @@ function keyForm(host){
     if(submit.disabled)return;
     // The key is read once and the field is emptied before anything else happens.
     let secret=key.value;key.value='';
+    if(groqModel && !model.reportValidity()){
+      secret='';note.setAttribute('role','alert');note.textContent='Vyber model Groq a znovu vlož kľúč.';
+      return;
+    }
     if(qwenModel && !model.validity.valid){
       secret='';note.setAttribute('role','alert');note.textContent='Zadaj presné ID svojho modelu Qwen a znovu vlož kľúč.';
       model.focus();return;
@@ -299,6 +305,16 @@ function input(form,label,name,type){
   const wrap=add(form,'label');add(wrap,'span',label);
   const node=add(wrap,'input');node.type=type;node.name=name;return node;
 }
+function groqModelSelect(parent,title){
+  const label=add(parent,'label');
+  add(label,'span',title);
+  const select=add(label,'select');
+  select.name='model';select.required=true;
+  add(select,'option','Vyber model').value='';
+  add(select,'option','GPT-OSS 120B (openai/gpt-oss-120b)').value='openai/gpt-oss-120b';
+  add(select,'option','Llama 3.3 70B (zmluvný Enterprise)').value='llama-3.3-70b-versatile';
+  return select;
+}
 async function result(requestId,host){
   const mine=run;
   const answer=await k9({action:'result',request_id:requestId});
@@ -315,8 +331,10 @@ async function stored(item,host){
   await verify(item.account_id,item.generation,host,mine);
 }
 function keyFormRedraw(host){host.replaceChildren();keyForm(host);}
-async function verify(id,generation,host,mine){
-  const start=await k9({action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()});
+async function verify(id,generation,host,mine,model){
+  const data={action:'verify',account_id:id,expected_generation:generation,request_id:crypto.randomUUID()};
+  if(model)data.model=model;
+  const start=await k9(data);
   if(!live(mine))return;
   if(start.error!=null || start.status){status(host,start.error || 'Overenie sa nepodarilo spustiť.',true);return;}
   let answer=start.body,wait=2000;
@@ -358,10 +376,17 @@ function accountRow(list,item){
     time.dateTime=item[field];
   }
   if(item.reason && k9Reasons[item.reason])add(line,'span',k9Reasons[item.reason]).className='nx-wizard-reason';
-  if(item.state!=='verifying')btn(line,'Overiť spojenie',()=>{
+  if(item.state==='verifying')return;
+  const groq=item.provider==='groq' && item.access_method==='groq_vault_api';
+  const model=groq ? groqModelSelect(line,'Model na toto overenie') : null;
+  if(groq)add(line,'p','Groq môže overenie modelu účtovať na tento účet.');
+  const verifyButton=btn(line,'Overiť spojenie',()=>{
+    if(model && !model.reportValidity())return;
     const host=line.closest('.nx-wizard-way');
     status(host,'Overujem spojenie…',false);
-    void verify(item.account_id,item.generation,host,run);
+    if(model)verifyButton.disabled=true;
+    void verify(item.account_id,item.generation,host,run,model?.value)
+      .finally(()=>{if(model && verifyButton.isConnected)verifyButton.disabled=false;});
   });
 }
 

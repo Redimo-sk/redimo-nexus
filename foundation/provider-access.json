@@ -486,8 +486,8 @@
           "nexus_mode": "api",
           "label_sk": "Groq MCP · účtované API",
           "label_en": "Groq MCP · billed API",
-          "guide_sk": "Vyber vlastný API kľúč poskytovateľa. Overenie prístupu a prvé zadanie vykoná Groq MCP na tomto uzle.",
-          "guide_en": "Use your own provider API key. Groq MCP runs on this node to verify access and handle the first assignment.",
+          "guide_sk": "Tento MCP klient podporuje starší model Llama 3.3, pre ktorý Groq uvádza zmluvnú výnimku Enterprise. Vyber ho iba pri potvrdenom oprávnení projektu.",
+          "guide_en": "This MCP client supports legacy Llama 3.3, for which Groq documents a committed-spend enterprise exception. Select it only if your project is entitled.",
           "guide_url": "https://github.com/groq/groq-mcp-server",
           "console_url": "https://console.groq.com/keys",
           "model_example": "llama-3.3-70b-versatile"
@@ -498,10 +498,11 @@
           "flow": "vault_worker_api",
           "nexus_mode": "api",
           "label_sk": "Kľúč API Groq v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov.",
-          "guide_url": "https://github.com/build-with-groq/groq-code-cli",
+          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Zvoľ model pre toto pripojenie. Overenie aj ďalšie požiadavky používajú tento kľúč na GroqCloud API a môžu byť účtované.",
+          "guide_url": "https://console.groq.com/docs/quickstart",
+          "model_example": "openai/gpt-oss-120b",
           "label_en": "Groq API key in the Nexus vault",
-          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs.",
+          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. Select the model for this connection. Verification and subsequent requests use this key with the GroqCloud API and may incur charges.",
           "console_url": "https://console.groq.com/keys"
         }
       ],
