@@ -12,8 +12,8 @@ import sys
 
 HOST = "api.groq.com"
 ROUTE = "/openai/v1/chat/completions"
-# Explicit model selection, as qualified in the Groq provider branch b1e3b84.
-MODEL = "llama-3.3-70b-versatile"
+GPT_OSS = "openai/gpt-oss-120b"
+MODELS = (GPT_OSS, "llama-3.3-70b-versatile")
 WORKDIR = Path("/run/redimo-nexus-k9/work-groq")
 PROBE = "Reply with the single word OK."
 MAX_FILE = 8 * 1024 * 1024  # 600k JSON-escaped non-BMP prompt characters fit.
@@ -52,9 +52,16 @@ def read_request(path, action, model):
 def call(action, model, prompt, key):
     # The worker owns deadlines and per-account cancellation. No SDK retries,
     # env proxy, redirect following, secondary endpoint or credential discovery.
+    if model not in MODELS:
+        raise Refused("model_unavailable")
     connection = http.client.HTTPSConnection(HOST, timeout=45 if action == "probe" else 240)
-    body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
-                       "max_completion_tokens": 16 if action == "probe" else 1800, "stream": False})
+    params = {"model": model, "messages": [{"role": "user", "content": prompt}],
+              "max_completion_tokens": 16 if action == "probe" else 1800, "stream": False}
+    if model == GPT_OSS:
+        params.update(reasoning_effort="low", include_reasoning=False)
+        if action == "probe":
+            params["max_completion_tokens"] = 256
+    body = json.dumps(params)
     try:
         connection.request("POST", ROUTE, body=body, headers={"Authorization": "Bearer " + key,
                                                              "Content-Type": "application/json"})
@@ -100,7 +107,7 @@ def main():
         if len(sys.argv) != 3 or sys.argv[1] not in ("probe", "work"):
             raise Refused("provider_failed")
         action, model = sys.argv[1:]
-        if model != MODEL:
+        if model not in MODELS:
             raise Refused("model_unavailable")
         key = os.environ.pop("GROQ_API_KEY", "")
         if not re.fullmatch(r"gsk_[A-Za-z0-9]{12,256}", key):
