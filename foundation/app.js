@@ -223,7 +223,7 @@ function projectSearch(container, thread) {
   };
   return ()=>{if(panel.open)load().catch(e=>{results.textContent=e.message;});};
 }
-function openItem(id, openingState=null){
+function openItem(id){
   const item=db.item.find(x=>x.id===id);
   const heading=title(item.name), detail=add(pane,'p',item.detail);
   pane.dataset.itemId=String(id);
@@ -233,7 +233,7 @@ function openItem(id, openingState=null){
   if(item.parent)targets.add(item.parent);
   for(const child of db.item.filter(x=>x.parent===id))targets.add(child.id);
   if(item.kind==='chat' && db.onboarding && id===db.first){
-    renderFirstChat(item,heading,detail,openingState);
+    renderFirstChat(item,heading,detail);
   } else if(item.kind==='chat'){
     addStudioHeading(pane,'h2',db.mode==='qa'?'Testovací rozhovor':'Rozhovor CEO');
     const history=add(pane,'div');
@@ -813,11 +813,11 @@ function routeItem(item){
   commitRoute({l2,id:item.id,l3:entryFor(l2,item)?.slug},item.archived===false ? {managerThread:item.id} : null);
 }
 // Opens a route that came from the address (first load, link, Back or Forward): the address is replaced, not added.
-function go(next, openingState=null){
+function go(next){
   next=resolveRoute(next);
   pushRoute=false;
   try{
-    if(next.id!=null){route=next;openItem(next.id,openingState);return;}
+    if(next.id!=null){route=next;openItem(next.id);return;}
     commitRoute(next);
     const entry=menuGroups[next.l2].find(e=>e.slug===next.l3);
     if(entry)entry.open();
@@ -1039,8 +1039,13 @@ async function openWorkspace(){
     go(next);
   });
   routing=true;
-  // The address now open, not the one at load: Back or Forward may have changed it while /state loaded.
-  go(location.hash.startsWith('#/') ? parseRoute(location.hash) || landingRoute() : landingRoute(),db);
+  // The first /state answer, just loaded, is offered once to the view drawn now (the first conversation
+  // takes it instead of asking /state again). It exists only while the first route is drawn.
+  window.nexusFirstState=Promise.resolve(db);
+  try{
+    // The address now open, not the one at load: Back or Forward may have changed it while /state loaded.
+    go(location.hash.startsWith('#/') ? parseRoute(location.hash) || landingRoute() : landingRoute());
+  }finally{delete window.nexusFirstState;}
 }
 if(token || verifyingAccess()){
   publicRisk.hidden=true;publicChoices.hidden=true;
