@@ -28,7 +28,7 @@ echo 'nexus-update:x:51832:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/
 if [[ $2 = bridge-registrar-lifetime ]]; then
     printf '%s\n' 'nx-test-other:x:48126:65534:fixture:/nonexistent:/usr/sbin/nologin' 'nx-test-holder:x:48127:65534:fixture:/nonexistent:/usr/sbin/nologin' 'nexus-bridge-registrar:x:48128:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/passwd"
 fi
-if [[ $2 = k7-two-bots ]]; then
+if [[ $2 = k7-two-bots || $2 = k7-bot-connect ]]; then
     printf '%s\n' 'redimo-nexus-brana:x:48129:65534:fixture:/nonexistent:/usr/sbin/nologin' >> "$D/passwd"
 fi
 mount --bind "$D/passwd" /etc/passwd
@@ -151,7 +151,8 @@ if [[ $2 = k4-profile-upgrade ]]; then
 fi
 if [[ $2 = k7-two-bots ]]; then
     cp "$D/pkg/schema-migrations.json" "$D/full.json"
-    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));assert m["units"].pop()["id"]=="0076";open(p,"w").write(json.dumps(m))' "$D/pkg/schema-migrations.json"
+    # Install the units before 0076, then upgrade through the real runner (0076 and every later unit).
+    python3 -c 'import json,sys;p=sys.argv[1];m=json.load(open(p));i=[u["id"] for u in m["units"]].index("0076");m["units"]=m["units"][:i];open(p,"w").write(json.dumps(m))' "$D/pkg/schema-migrations.json"
     (cd "$D/pkg"; sha256sum *.sql *.sh *.py *.json > SHA256SUMS)
     sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
     chmod 0777 "$D/db.sock"
@@ -205,6 +206,40 @@ SQL
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='sprava' AND replayed=0") = 3 ]]
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='sprava' AND replayed=1") = 2 ]]
     [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_write_audit WHERE event='potvrdenie'") = 2 ]]
+    exit
+fi
+if [[ $2 = k7-bot-connect ]]; then
+    # /bot-connect: the whole manifest (0076 K7 scope, then 0082 console bots), the synthetic K7 fixture and the
+    # owner bound to the console (nobody, UID 65534). The test runs the console, the bridge and the whole gateway.
+    sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
+    chmod 0777 "$D/db.sock"
+    ip link set lo up
+    db nexus < tools/fixtures/k7-disposable-bots.sql
+    db nexus <<'SQL'
+CALL owner_change_setup_roster(UUID(),0,'managers','3','["codex","claude","grok"]');
+INSERT INTO k7_bot_principal(uid) VALUES (0);
+INSERT INTO risk_owner_install(singleton,instance_id,owner_id,principal)
+SELECT 1,i.instance_uuid,p.id,'unix:65534:nobody' FROM instance_identity i CROSS JOIN person p
+WHERE i.singleton=1 AND p.person_key='foundation-owner';
+SQL
+    python3 -B "$D/pkg/nexus_migrate.py" apply --socket "$D/db.sock" | grep "^applied 0 units"
+    python3 -B "$D/pkg/nexus_migrate.py" classes --socket "$D/db.sock"
+    # The console account reads only the two console views; the bridge account still reads no core table.
+    if runuser -u nobody -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" nexus \
+            -e 'SELECT * FROM k7_bot_console_identity' >"$D/console-grant" 2>&1; then
+        echo 'Console account can read the console bot table' >&2
+        exit 1
+    fi
+    if runuser -u redimo-nexus-brana -- "$B/bin/mariadb" --no-defaults --socket="$D/db.sock" \
+            -uredimo-nexus-brana nexus -e 'SELECT id FROM person' >"$D/wide-grant" 2>&1; then
+        echo 'K7 bridge account can read a core table' >&2
+        exit 1
+    fi
+    "${K7_PYTHON:-python3}" -B brana-botov/testy/skuska_bot_connect.py "$D/db.sock" "$B/bin/mariadb-dump"
+    # Audit and core rows: ids and times only. The bot created from the console has role bot-zakladny.
+    [[ $(db -Ns nexus -e "SELECT COUNT(*) FROM k7_bot_console_identity") = 2 ]]
+    [[ $(db -Ns nexus -e "SELECT GROUP_CONCAT(DISTINCT i.role_key) FROM k7_bot_identity i JOIN k7_bot_console_identity c ON c.identity_id=i.id") = bot-zakladny ]]
+    echo "PASS k7-bot-connect"
     exit
 fi
 sh "$D/pkg/init-owner-db.sh" "$D/db.sock" nobody
