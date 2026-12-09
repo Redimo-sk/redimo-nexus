@@ -532,11 +532,11 @@
           "flow": "vault_worker_api",
           "nexus_mode": "api",
           "label_sk": "Kľúč API Groq v trezore Nexusu",
-          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Zvoľ model pre toto pripojenie. Overenie aj ďalšie požiadavky používajú tento kľúč na GroqCloud API a môžu byť účtované.",
+          "guide_sk": "U poskytovateľa Groq vytvor kľúč API. V Konzole Nexusu ho vlož do trezoru Nexusu. Zvoľ model pre toto pripojenie. Manažér potom pracuje cez pracovníka trezoru; kľúč neopustí trezor a nejde do správ ani logov. Overenie aj ďalšie požiadavky používajú tento kľúč na GroqCloud API a môžu byť účtované.",
           "guide_url": "https://console.groq.com/docs/quickstart",
           "model_example": "openai/gpt-oss-120b",
           "label_en": "Groq API key in the Nexus vault",
-          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. Select the model for this connection. Verification and subsequent requests use this key with the GroqCloud API and may incur charges.",
+          "guide_en": "Create an API key with Groq. In the Nexus Console, put it into the Nexus vault. Select the model for this connection. The manager then works through the vault worker; the key never leaves the vault and never goes into messages or logs. Verification and subsequent requests use this key with the GroqCloud API and may incur charges.",
           "console_url": "https://console.groq.com/keys"
         }
       ],
