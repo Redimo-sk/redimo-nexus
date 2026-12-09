@@ -38,6 +38,9 @@ LockPersonality=yes
 # Grok reaches xAI over the network; the gateway and MariaDB are unix sockets.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
+# Database files are never needed (the launcher uses only its own unix_socket account). Every bot process and the
+# Grok CLI additionally run under grok_nexus_seccomp.py: no new AF_UNIX socket, so no mysqld.sock, MCP or bridge socket.
+InaccessiblePaths=-/var/lib/mysql
 # No shell inside this unit: the bot process and Grok run without one (the model has no tools at all).
 InaccessiblePaths=-/usr/bin/bash -/usr/bin/sh -/usr/bin/dash -/usr/bin/rbash -/bin/bash -/bin/sh -/bin/dash -/bin/rbash
 Restart=on-failure

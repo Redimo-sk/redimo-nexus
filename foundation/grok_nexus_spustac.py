@@ -43,7 +43,9 @@ GATEWAY = Path("/run/redimo-nexus-brana-boti/b1.sock")
 DB_SOCKET = "/run/mysqld/mysqld.sock"
 PYTHON = "/usr/bin/python3"
 # Isolated Python omits the script directory; the bot imports its siblings from the fixed release path.
-RUNNER = [PYTHON, "-I", "-B", "-c", "import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.dirname(script))\n"
+# grok_nexus_seccomp.py loads the bot's unix socket filter, then execs the bot (doplnok 2: no AF_UNIX socket).
+SECCOMP = [PYTHON, "-I", "-B", str(HERE / "grok_nexus_seccomp.py"), "--"]
+RUNNER = SECCOMP + [PYTHON, "-I", "-B", "-c", "import os,runpy,sys\nscript=sys.argv.pop(1)\nsys.path.insert(0,os.path.dirname(script))\n"
           "runpy.run_path(script,run_name='__main__')", str(HERE / "grok_nexus_bot.py")]
 TOOLS = ("hub_inbox", "hub_reply", "hub_ack", "bot_register")
 POLL_SECONDS = 2

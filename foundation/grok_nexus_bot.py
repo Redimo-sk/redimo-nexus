@@ -41,6 +41,16 @@ def nondumpable():
         raise OSError(ctypes.get_errno(), "prctl")
 
 
+def unix_sockets_closed():
+    """The launcher's filter is in force: a new AF_UNIX socket is refused (EACCES)."""
+    import socket
+    try:
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+    except PermissionError:
+        return True
+    return False
+
+
 class Launcher:
     """The pipe to the launcher (stdin/stdout of this process)."""
 
@@ -123,6 +133,10 @@ def main():
         return 75
     nondumpable()
     link = Launcher()
+    if not unix_sockets_closed():
+        # started without grok_nexus_seccomp.py: never run with access to the holder's unix sockets (doplnok 2)
+        print("grok_nexus_bot_unix_socket", file=sys.stderr)
+        return 75
     try:
         answered, code = serve(link)
     except ToolError as problem:

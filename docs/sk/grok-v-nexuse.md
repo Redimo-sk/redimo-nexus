@@ -13,6 +13,7 @@ kopírovanie textov. Vlastník ho založí v karte botov: otvorí kartu, vyberie
 | Brána | `brana-botov/brana_boti.py` (+ kópia `foundation/grokbot-k7-brana_boti.py`) | vnútorné pripojenie s generáciou, socket `b1.sock`, granty |
 | Spúšťač | `foundation/grok_nexus_spustac.py`, `foundation/redimo-nexus-grok-nexus.service` | budenie z DB fronty, prijatie limitu, beh bota pod UID držiteľa |
 | Proces bota | `foundation/grok_nexus_bot.py` | hub_inbox, hub_reply (kľúč idempotencie), hub_ack |
+| Izolácia bota | `foundation/grok_nexus_seccomp.py` | filter seccomp pred spustením bota: žiadny nový soket AF_UNIX (mysqld.sock, MCP a bridge sokety sú nedostupné), bot bez filtra odmietne bežať |
 | Hranica modelu | `foundation/grok_nexus_model.py` | jedna odpoveď Groka cez existujúci adaptér, bez nástrojov |
 
 ## Totožnosť a grant

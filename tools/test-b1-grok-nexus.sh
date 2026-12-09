@@ -24,6 +24,9 @@ PY=$2
 command -v setfacl >/dev/null
 command -v setpriv >/dev/null
 mount --make-rprivate /
+# Doplnok 2: the isolation check binds a synthetic /run/mysqld/mysqld.sock; a private tmpfs keeps the host's one untouched.
+mkdir -p /run/mysqld
+mount -t tmpfs -o mode=0755 tmpfs /run/mysqld
 export LD_LIBRARY_PATH=$B/lib/x86_64-linux-gnu
 export PATH="$B/bin:$PATH"
 D=$(mktemp -d)

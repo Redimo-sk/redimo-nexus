@@ -225,6 +225,70 @@ def check(e, work, auth):
     return level
 
 
+PROBE = r"""
+import errno, json, socket, sys
+out = {}
+for name in sys.argv[1:]:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(name)
+        out[name] = "connected"
+    except OSError as e:
+        out[name] = errno.errorcode.get(e.errno, str(e.errno))
+try:
+    a, b = socket.socketpair(); a.close(); b.close(); out["pair_stream"] = "ok"
+except OSError as e:
+    out["pair_stream"] = errno.errorcode.get(e.errno, str(e.errno))
+try:
+    out["dns"] = "ok" if socket.getaddrinfo("localhost", 443, type=socket.SOCK_STREAM) else "empty"
+except OSError as e:
+    out["dns"] = type(e).__name__
+print(json.dumps(out, sort_keys=True))
+"""
+
+
+def check_isolation(db, work):
+    """Doplnok 2: a bot process under the holder's uid reaches no unix socket (the real launcher setpriv options)."""
+    import grok_nexus_spustac as spustac
+    holder = pwd.getpwnam(HOLDER)
+    targets = [Path("/run/mysqld/mysqld.sock"), Path(holder.pw_dir) / ".nexus-mcp/mcp.sock"]
+    listeners = []
+    try:
+        for path, owner in zip(targets, (0, holder.pw_uid)):
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            os.chown(path.parent, owner, -1)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(path))
+            os.chmod(path, 0o777)
+            listener.listen(8)
+            listeners.append(listener)
+        names = [str(p) for p in targets] + [db]   # + the test's real MariaDB socket (mode 0777)
+
+        def probe(filtered):
+            cmd = ["/usr/bin/setpriv", "--reuid=%d" % holder.pw_uid, "--regid=%d" % holder.pw_gid, "--clear-groups",
+                   "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--no-new-privs", "--"]
+            cmd += (spustac.SECCOMP if filtered else []) + [spustac.PYTHON, "-I", "-B", "-c", PROBE] + names
+            done = subprocess.run(cmd, capture_output=True, timeout=30, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+            if done.returncode:
+                print(done.stderr.decode(errors="replace")[-400:], flush=True)
+            return json.loads(done.stdout) if done.returncode == 0 else {}
+
+        open_ = probe(False)
+        ok("i1", "kontrola: bez filtra sa UID drzitela pripoji na mysqld.sock, MCP soket aj DB skusky",
+           [open_.get(n) for n in names] == ["connected"] * 3)
+        closed = probe(True)
+        print("i2 vysledok:", json.dumps(closed, sort_keys=True), flush=True)
+        ok("i2", "proces bota pod UID drzitela: mysqld.sock, MCP soket aj DB skusky -> EACCES",
+           [closed.get(n) for n in names] == ["EACCES"] * 3)
+        ok("i3", "proces bota: socketpair(SOCK_STREAM) a getaddrinfo funguju", (closed.get("pair_stream"), closed.get("dns")) == ("ok", "ok"))
+    finally:
+        for listener in listeners:
+            listener.close()
+        for path in targets:
+            path.unlink(missing_ok=True)
+
+
 def check_after_restart(e, auth):
     e.measure(10)
     for name in ("iris", "grok-bot"):
@@ -330,6 +394,7 @@ def run(db, client, owner_state):
                 if (work / "owner/owner.sock").exists():
                     break
                 time.sleep(.1)
+            check_isolation(db, work)
             with ExitStack() as services:
                 start_services(services, env, work, db, logs)
                 auth = session(work)
@@ -363,7 +428,8 @@ if __name__ == "__main__":
         entry, grok = spustac.holder(Path(config))
         seccomp.install([entry.pw_uid], [entry.pw_gid])
         work = spustac.Launcher(entry, grok, spustac.Database(db), gateway_path=Path(gateway),
-                                runner=[spustac.PYTHON, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")])
+                                runner=spustac.SECCOMP + [spustac.PYTHON, "-I", "-B", "-c", STUB,
+                                                                        str(ROOT / "foundation/grok_nexus_bot.py")])
         spustac.log("launcher_ready", holder_uid=entry.pw_uid)
         while True:
             try:

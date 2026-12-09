@@ -535,4 +535,5 @@ b1-grok-nexus.sql
 grok_nexus_spustac.py
 grok_nexus_bot.py
 grok_nexus_model.py
+grok_nexus_seccomp.py
 redimo-nexus-grok-nexus.service

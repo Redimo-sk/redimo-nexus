@@ -631,7 +631,8 @@ class LauncherB1(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         entry = SimpleNamespace(pw_dir="/nonexistent", pw_name="holder", pw_uid=os.getuid(), pw_gid=os.getgid())
-        runner_argv = [sys.executable, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")]
+        runner_argv = [sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--",
+                       sys.executable, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")]
         self.db = FakeDb(queue, admission)
         return spustac.Launcher(entry, {"account": 1, "owner_state": "/nonexistent"}, self.db, runner=runner_argv)
 
@@ -688,6 +689,19 @@ class LauncherB1(unittest.TestCase):
                 self.assertEqual([f["code"] for f in finished], [expected])
                 self.assertNotIn("Traceback", out.getvalue())
 
+    def test_bot_without_unix_socket_filter_does_not_run(self):
+        """Doplnok 2: started without grok_nexus_seccomp.py the bot refuses to run (fail closed)."""
+        live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
+        work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")], {"idt_a": admitted()},
+                         lambda r: {"ok": True, "pripojenia": live} if r["op"] == "zoznam" else {"ok": True, "token": "t"})
+        work.runner = [sys.executable, "-I", "-B", "-c", STUB, str(ROOT / "foundation/grok_nexus_bot.py")]
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertTrue(work.cycle())
+        finished = [json.loads(x) for x in out.getvalue().splitlines() if '"bot_finished"' in x]
+        self.assertEqual([(f["code"], f["answers"]) for f in finished], [("grok_nexus_bot_unix_socket", 0)])
+        self.assertFalse(any(r.get("op") == "nastroj" for r in self.requests))
+
     def test_limit_refusal_starts_no_bot(self):
         live = [{"pripojenie": "con_00000000000000a1", "generacia": 1, "identita": "iris", "identita_id": "idt_a"}]
         work = self.make([queue_row("idt_a", "iris", "con_00000000000000a1")],
@@ -719,6 +733,88 @@ class LauncherB1(unittest.TestCase):
         self.assertTrue(work.cycle())
         self.assertIn("idt_a", work.backoff)
         self.assertFalse(work.cycle())   # not woken again at once
+
+
+PROBE = r"""
+import errno, json, socket, sys
+out = {}
+for name in sys.argv[1:]:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(name)
+        out[name] = "connected"
+    except OSError as e:
+        out[name] = errno.errorcode.get(e.errno, str(e.errno))
+for kind, label in ((socket.SOCK_STREAM, "pair_stream"), (socket.SOCK_DGRAM, "pair_dgram")):
+    try:
+        a, b = socket.socketpair(socket.AF_UNIX, kind); a.close(); b.close(); out[label] = "ok"
+    except OSError as e:
+        out[label] = errno.errorcode.get(e.errno, str(e.errno))
+try:
+    socket.socket(socket.AF_INET, socket.SOCK_STREAM).close(); out["inet"] = "ok"
+except OSError as e:
+    out["inet"] = errno.errorcode.get(e.errno, str(e.errno))
+try:
+    out["dns"] = "ok" if socket.getaddrinfo("localhost", 443, type=socket.SOCK_STREAM) else "empty"
+except OSError as e:
+    out["dns"] = type(e).__name__
+print(json.dumps(out, sort_keys=True))
+"""
+
+
+class IsolationB1(unittest.TestCase):
+    """Doplnok 2: the bot process (here the same uid as the listening sockets) reaches no unix socket."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="b1-izolacia-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        # paths shaped like the real ones: MariaDB and the holder's MCP socket (synthetic, in a temporary dir)
+        self.paths = [root / "run/mysqld/mysqld.sock", root / ("run/user/%d/redimo-nexus-mcp.sock" % os.getuid())]
+        for path in self.paths:
+            path.parent.mkdir(parents=True)
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(path))
+            listener.listen(8)
+            self.addCleanup(listener.close)
+
+    def probe(self, filtered):
+        wrap = [sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--"] if filtered else []
+        # as root (QA container) the probe runs unprivileged, as the bot does under the holder's uid
+        drop = dict(user=65534, group=65534, extra_groups=[]) if os.getuid() == 0 else {}
+        if drop:
+            for path in self.paths:
+                os.chmod(path, 0o777)
+                for folder in (path.parent, *path.parent.parents):
+                    if str(folder).startswith(tempfile.gettempdir() + "/b1-izolacia-"):
+                        os.chmod(folder, 0o755)
+        done = subprocess.run(wrap + [sys.executable, "-I", "-B", "-c", PROBE] + [str(p) for p in self.paths],
+                              capture_output=True, timeout=30, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                              cwd="/", **drop)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        return json.loads(done.stdout)
+
+    def test_without_filter_the_test_sockets_are_reachable(self):
+        seen = self.probe(False)
+        self.assertEqual([seen[str(p)] for p in self.paths], ["connected", "connected"])
+
+    def test_filter_refuses_db_and_mcp_sockets_and_keeps_network(self):
+        seen = self.probe(True)
+        self.assertEqual([seen[str(p)] for p in self.paths], ["EACCES", "EACCES"])
+        self.assertEqual((seen["pair_stream"], seen["pair_dgram"]), ("ok", "EACCES"))
+        self.assertEqual((seen["inet"], seen["dns"]), ("ok", "ok"))
+
+    def test_filter_program_and_wrapper_usage(self):
+        import grok_nexus_seccomp as sc
+        raw = sc.program()
+        self.assertEqual(len(raw) % 8, 0)
+        self.assertLess(len(raw) // 8, 64)
+        done = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "foundation/grok_nexus_seccomp.py"), "--", "relative"],
+                              capture_output=True, timeout=30)
+        self.assertEqual((done.returncode, done.stderr.strip()), (64, b"grok_nexus_seccomp_usage"))
+        self.assertEqual(spustac.RUNNER[:len(spustac.SECCOMP)], spustac.SECCOMP)
+        self.assertEqual(spustac.SECCOMP[3], str(ROOT / "foundation/grok_nexus_seccomp.py"))
 
 
 class Static(unittest.TestCase):
@@ -758,7 +854,11 @@ class Static(unittest.TestCase):
                      "SecureBits=noroot noroot-locked", "UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP XAI_API_KEY",
                      "RestrictSUIDSGID=yes", "PrivateTmp=yes", "User=nexus-grok-nexus"):
             self.assertIn(line, unit)
-        self.assertIn("/usr/bin/sh", unit.split("InaccessiblePaths=", 1)[1].splitlines()[0])
+        hidden = " ".join(x.split("=", 1)[1] for x in unit.splitlines() if x.startswith("InaccessiblePaths="))
+        self.assertIn("-/usr/bin/sh", hidden.split())
+        self.assertIn("-/var/lib/mysql", hidden.split())   # doplnok 2: no database files
+        for line in ("RestrictNamespaces=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"):
+            self.assertIn(line, unit)   # the seccomp filter adds to the unit, it weakens nothing
 
 
 if __name__ == "__main__":
