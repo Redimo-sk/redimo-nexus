@@ -548,19 +548,25 @@ async function runCleanInventory(browser,width){
         const model=page.locator('.nx-wizard-k9 input[name=model]');
         const select=page.locator('.nx-wizard-k9 select[name=access_method]');
         const facts=()=>model.evaluate(m=>({label:m.previousElementSibling.textContent,value:m.value,readOnly:m.readOnly,required:m.required}));
+        // The filled-in ID must be the one the K9 Groq adapter accepts and one the Groq chat allows.
+        const adapter=await fs.readFile(path.join(assets,'k9-adapter-groq_vault_api.py'),'utf8');
+        const chat=await fs.readFile(path.join(assets,'groq_chat.py'),'utf8');
+        const fixed=adapter.match(/^MODEL = "([^"]+)"$/m)?.[1];
+        assert.ok(fixed,'Groq adapter has no MODEL constant');
+        assert.ok((chat.match(/^MODELS = \(([^)]*)\)/m)?.[1] || '').includes("'"+fixed+"'"),'Groq chat does not allow '+fixed);
         await key.waitFor();
-        assert.deepEqual(await facts(),{label:'Model Groq (jediný podporovaný)',value:'llama-3.3-70b-versatile',readOnly:true,required:true});
+        assert.deepEqual(await facts(),{label:'Model Groq (jediný podporovaný)',value:fixed,readOnly:true,required:true});
         await select.selectOption('test_vault_api');
         assert.deepEqual(await facts(),{label:'Model (nepovinné)',value:'',readOnly:false,required:false});
         await select.selectOption('groq_vault_api');
-        assert.deepEqual(await facts(),{label:'Model Groq (jediný podporovaný)',value:'llama-3.3-70b-versatile',readOnly:true,required:true});
+        assert.deepEqual(await facts(),{label:'Model Groq (jediný podporovaný)',value:fixed,readOnly:true,required:true});
         await key.fill(KEY);await page.locator('.nx-wizard-k9 button[data-act=store]').click();
         await page.waitForFunction(()=>(window.__connected || []).length>0);
         const sent=posts.filter(p=>p.path==='/api-key-account').map(p=>JSON.parse(p.body)).filter(p=>p.action==='store');
-        assert.equal(sent.length,1);assert.equal(sent[0].access_method,'groq_vault_api');assert.equal(sent[0].model,'llama-3.3-70b-versatile');
+        assert.equal(sent.length,1);assert.equal(sent[0].access_method,'groq_vault_api');assert.equal(sent[0].model,fixed);
         assert.equal(await secretSeen(page,KEY),false);assert.equal(errors.length,0);
       }finally{await ctx.close();}
-      console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq fills its only ID read-only, gives the optional field back for another method and sends the ID');
+      console.log('PASS model rules: Cerebras and Mistral stop locally without a valid exact ID (key cleared, nothing sent) and send the typed ID; Groq fills its only ID (the K9 adapter constant, allowed by the Groq chat) read-only, gives the optional field back for another method and sends the ID');
     }finally{await browser.close();}
     return;
   }
