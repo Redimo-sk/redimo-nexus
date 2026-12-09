@@ -161,6 +161,10 @@ bash "$target/install-task-core.sh" "$socket"
 bash "$target/install-k9.sh" "$socket"
 # The project "REDIMO Nexus", its system thread and their permanent binding exist from installation.
 sh "$target/install-canonical-thread.sh" "$socket" "$state"
+# The bot gateway and its bridge (Grok Bots and other MCP bots): sealed revision, the bridge runs, the gateway stays
+# off until the owner sets its public address. Exit 3 = a manual gateway is kept untouched (its owner step is printed).
+brana_rc=0; bash "$target/install-brana-botov.sh" || brana_rc=$?
+[[ $brana_rc = 0 || $brana_rc = 3 ]]
 echo "4/4  Vektorové vyhľadávanie a prvý vstup"
 bash "$target/install-vector.sh"
 if [[ $dictation = 1 ]]; then bash "$target/install-dictation.sh" --enable; fi
