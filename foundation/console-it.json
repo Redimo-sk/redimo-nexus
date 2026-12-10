@@ -28,6 +28,7 @@
   "Relácia je pripravená.": "Sessione pronta.",
   "Poskytovateľ čaká na pripojenie.": "In attesa della connessione al fornitore.",
   "Odpojiť účet": "Disconnetti l'account",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "Disconnettere questo account? L’agente smetterà di rispondere tramite questo account finché non lo riconnetti.",
   "Prihlásiť cez ChatGPT": "Accedi con ChatGPT",
   "Otvoriť prihlásenie OpenAI": "Apri l'accesso a OpenAI",
   "Otvoriť konzolu poskytovateľa": "Apri la console del fornitore",

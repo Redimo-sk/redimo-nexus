@@ -28,6 +28,7 @@
   "Relácia je pripravená.": "会话已就绪。",
   "Poskytovateľ čaká na pripojenie.": "正在等待连接服务提供商。",
   "Odpojiť účet": "断开账户连接",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "断开此账户的连接？在你重新连接之前，智能体将停止通过此账户回复。",
   "Prihlásiť cez ChatGPT": "使用 ChatGPT 登录",
   "Otvoriť prihlásenie OpenAI": "打开 OpenAI 登录页面",
   "Otvoriť konzolu poskytovateľa": "打开服务提供商控制台",

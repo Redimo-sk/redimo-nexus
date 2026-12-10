@@ -28,6 +28,7 @@
   "Relácia je pripravená.": "A munkamenet készen áll.",
   "Poskytovateľ čaká na pripojenie.": "Várakozás a szolgáltatóhoz való csatlakozásra.",
   "Odpojiť účet": "Fiók leválasztása",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "Leválasztod ezt a fiókot? Az ügynök ezen a fiókon keresztül csak akkor válaszol újra, ha ismét csatlakoztatod.",
   "Prihlásiť cez ChatGPT": "Bejelentkezés ChatGPT-fiókkal",
   "Otvoriť prihlásenie OpenAI": "Az OpenAI bejelentkezési oldalának megnyitása",
   "Otvoriť konzolu poskytovateľa": "A szolgáltatói konzol megnyitása",

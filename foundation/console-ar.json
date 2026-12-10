@@ -28,6 +28,7 @@
   "Relácia je pripravená.": "الجلسة جاهزة.",
   "Poskytovateľ čaká na pripojenie.": "في انتظار الاتصال بالمزوّد.",
   "Odpojiť účet": "افصل الحساب",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "هل تريد قطع اتصال هذا الحساب؟ سيتوقف الوكيل عن الرد عبر هذا الحساب إلى أن تعيد توصيله.",
   "Prihlásiť cez ChatGPT": "سجّل الدخول باستخدام ChatGPT",
   "Otvoriť prihlásenie OpenAI": "افتح صفحة تسجيل الدخول إلى OpenAI",
   "Otvoriť konzolu poskytovateľa": "افتح وحدة تحكم المزوّد",

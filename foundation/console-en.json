@@ -28,6 +28,7 @@
   "Relácia je pripravená.": "Session ready.",
   "Poskytovateľ čaká na pripojenie.": "Waiting for the provider connection.",
   "Odpojiť účet": "Disconnect account",
+  "Odpojiť tento účet? Agent cez tento účet prestane odpovedať, kým ho znova nepripojíš.": "Disconnect this account? The agent will stop replying through this account until you reconnect it.",
   "Prihlásiť cez ChatGPT": "Sign in with ChatGPT",
   "Otvoriť prihlásenie OpenAI": "Open OpenAI sign-in",
   "Otvoriť konzolu poskytovateľa": "Open provider console",
