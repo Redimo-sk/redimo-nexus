@@ -37,7 +37,12 @@ REJECT_KINDS = ("reject_once", "reject_always")
 
 
 class AcpFailure(Exception):
-    """A fixed failure code; never carries provider text."""
+    """A fixed failure code; never carries provider text. step names the ACP request in progress."""
+    step = None
+
+
+STEPS = {"initialize": "initialize", "session/load": "session_load", "session/new": "session_new",
+         "session/prompt": "prompt"}
 
 
 def agent_profile(model: str, denied: str) -> str:
@@ -152,6 +157,7 @@ class _Agent:
                     raise AcpFailure("provider_output_too_large")
 
     def call(self, method, params):
+        self.step = STEPS[method]
         self.next_id += 1
         number = self.next_id
         self.send({"jsonrpc": "2.0", "id": number, "method": method, "params": params})
@@ -173,6 +179,7 @@ def turn(argv, env, cwd, prompt, *, deadline, session_file=None, on_started=None
     env = {**env, "GROK_MEMORY": "0"}   # the profile cannot carry memory off for Grok CLI 1.0.98
     with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077) as process:
+        agent = None
         try:
             if on_started is not None:
                 on_started()
@@ -210,6 +217,9 @@ def turn(argv, env, cwd, prompt, *, deadline, session_file=None, on_started=None
             if not 1 <= len(answer) <= ANSWER_LIMIT:
                 raise AcpFailure("provider_invalid_output")
             return answer, session, result
+        except AcpFailure as failure:
+            failure.step = agent.step if agent is not None and hasattr(agent, "step") else "initialize"
+            raise
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)

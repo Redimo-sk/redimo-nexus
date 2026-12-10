@@ -216,8 +216,9 @@ class GrokAcpTest(unittest.TestCase):
     def test_bad_turns_fail_with_fixed_codes(self):
         for mode, code in (("cancel", "provider_invalid_output"), ("empty", "provider_invalid_output"),
                            ("huge", "provider_output_too_large"), ("badproto", "provider_failed")):
-            with self.subTest(mode=mode), self.assertRaisesRegex(ProviderFailure, code):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ProviderFailure, code) as caught:
                 self.ask(mode=mode)
+            self.assertEqual(caught.exception.acp_step, "initialize" if mode == "badproto" else "prompt")
 
     def test_native_resume_id_is_refused_before_start(self):
         application = self.app()

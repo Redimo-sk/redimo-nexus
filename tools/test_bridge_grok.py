@@ -200,10 +200,18 @@ class RegisteredGrokTest(unittest.TestCase):
         outcome, logs = self.cycle("silent")
         self.assertEqual(outcome, "provider")
         self.assertIn("provider_outcome_unknown", [entry.get("code") for entry in logs])
+        self.assertIn("acp_prompt:provider_timeout", [entry.get("detail") for entry in logs])
         self.cycle()
         self.assertEqual(self.link.replies, {})
         self.assertEqual(set(self.link.acked), {"10"})
         self.assertEqual(len(self.prompts()), 1)
+
+    def test_failure_detail_is_logged_only_from_the_closed_lists(self):
+        self.assertEqual(launcher.GrokResultError("provider_failed", "acp_session_new:provider_failed").fields,
+                         {"detail": "acp_session_new:provider_failed"})
+        for detail in ("acp_session_new:Authentication required", "acp_x:provider_failed", None, 7,
+                       "acp_prompt:provider_failed\nmore"):
+            self.assertEqual(launcher.GrokResultError("provider_failed", detail).fields, {})
 
     def test_tool_call_and_permission_have_no_reply(self):
         for mid, behavior in ((10, "toolcall"), (11, "perm")):
