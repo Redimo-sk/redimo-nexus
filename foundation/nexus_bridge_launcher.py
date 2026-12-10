@@ -19,7 +19,18 @@ made at installation, see setup-ubuntu.sh --with-bridge-launcher):
    text to the provider application once and record its non-empty answer at the same message.
 An uncertain outcome is never retried by sending the text again. Logs carry codes, ids and lengths.
 The unix socket only wakes the loop of a configured holder (SO_PEERCRED); it never carries a decision.
+
+Exception (R6a.2, Grok launcher only): a separate socket LOGIN_SOCKET (0660, group LOGIN_GROUP: the console
+service and this registrar) serves the console's Grok device login and sign-in state of the configured holder's
+persistent profile. Before anything is read, the peer must have exactly the uid of CONSOLE_ACCOUNT, resolved once
+at start. One request per connection: one JSON line of at most 512 B within about 2 s, exactly {"op", "connection"}
+with op "login" or "stav"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
+only from this configuration; the request only has to name the configured connection exactly. The helper
+grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
+process. This path uses no database, no transition and writes nothing. The wake socket above is unchanged.
+A Grok holder with "work": false serves only this login path: no bridge cycle starts and no message is taken.
 """
+import grp
 import json
 import os
 import pwd
@@ -42,6 +53,12 @@ import local_bridge_registrar as reg  # noqa: E402
 CONFIG = Path('/etc/redimo-nexus/bridge-launcher.json')
 SOCKET = Path('/run/redimo-nexus-bridge/launch.sock')
 GROK_SOCKET = Path('/run/redimo-nexus-grok-bridge/launch.sock')
+LOGIN_SOCKET = Path('/run/redimo-nexus-grok-bridge/login.sock')
+LOGIN_GROUP = 'nexus-grok-login'
+CONSOLE_ACCOUNT = 'nexus-console'  # User= of redimo-nexus.service
+LOGIN_REQUEST = 512
+LOGIN_READ_SECONDS = 2
+STATE_CACHE_SECONDS = 5
 REGISTRAR = reg.REGISTRAR
 SETPRIV = '/usr/bin/setpriv'
 PYTHON = '/usr/bin/python3'
@@ -104,6 +121,8 @@ class Config:
         self.range = (lo, hi)
         self.holders = {}
         self.grok = {}
+        self.work = {}
+        self.provider = provider
         self.socket = GROK_SOCKET if provider == 'grok' else SOCKET
         for item in raw['holders']:
             if isinstance(item, str):
@@ -114,7 +133,8 @@ class Config:
                 if provider != 'grok':
                     continue
                 name = item.get('name')
-                if (set(item) != {'name', 'provider', 'connection', 'thread', 'account', 'owner_state'}
+                if (set(item) - {'work'} != {'name', 'provider', 'connection', 'thread', 'account', 'owner_state'}
+                        or type(item.get('work', True)) is not bool
                         or not isinstance(name, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', name)
                         or not reg.valid_uuid(item['connection'])
                         or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1
@@ -132,6 +152,8 @@ class Config:
                                        or any(e.pw_uid == entry.pw_uid for e in self.holders.values())):
                 raise ValueError('config_grok_holder')
             self.holders[name] = entry
+            # A missing flag keeps existing installations working (work = true).
+            self.work[name] = item.get('work', True) if isinstance(item, dict) else True
         if not self.holders:
             raise ValueError('config_empty')
 
@@ -434,6 +456,206 @@ def listener(cfg, wake, path=None):
             log('wake' if name else 'wake_denied')
 
 
+class LoginRefused(Exception):
+    """A fixed code for the console; nothing else is ever sent back."""
+
+
+def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
+    """One JSON line, at most limit bytes, exactly {"op", "connection"}; any deviation is denied."""
+    data, deadline = b'', time.monotonic() + seconds
+    while b'\n' not in data:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([conn], [], [], left)[0]:
+            raise LoginRefused('denied')
+        piece = conn.recv(limit + 1 - len(data))
+        if not piece:
+            raise LoginRefused('denied')
+        data += piece
+        if len(data) > limit:
+            raise LoginRefused('denied')
+    line, rest = data.split(b'\n', 1)
+    try:
+        request = json.loads(line.decode('ascii'))
+    except (UnicodeError, ValueError):
+        raise LoginRefused('denied') from None
+    if (rest or not isinstance(request, dict) or set(request) != {'op', 'connection'}
+            or request['op'] not in ('login', 'stav') or not isinstance(request['connection'], str)
+            or not reg.valid_uuid(request['connection'])):
+        raise LoginRefused('denied')
+    return request['op'], request['connection']
+
+
+def helper_line(child, seconds, conn=None):
+    """One JSON object from the helper; a readable console connection (EOF) cancels the attempt."""
+    buf, deadline, fd = b'', time.monotonic() + seconds, child.stdout.fileno()
+    watch = [fd] + ([conn] if conn is not None else [])
+    while b'\n' not in buf:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise LoginRefused('vyprsalo')
+        ready = select.select(watch, [], [], left)[0]
+        if conn is not None and conn in ready:
+            raise LoginRefused('zrusene')
+        if not ready:
+            continue
+        piece = os.read(fd, 1024)
+        if not piece:
+            raise LoginRefused('pomocnik_skoncil')
+        buf += piece
+        if len(buf) > 1024:
+            raise LoginRefused('pomocnik_vystup')
+    try:
+        event = json.loads(buf.split(b'\n', 1)[0])
+    except ValueError:
+        raise LoginRefused('pomocnik_vystup') from None
+    if not isinstance(event, dict):
+        raise LoginRefused('pomocnik_vystup')
+    return event
+
+
+class HolderLogin:
+    """Grok device login and sign-in state for the console (see module docstring)."""
+    HELPER = 'grok_profile_login.py'
+    CHALLENGE_SECONDS = 25  # helper limit of 18 s plus process start
+    STATE_SECONDS = 45
+
+    def __init__(self, cfg, wake, console_uid):
+        self.cfg, self.wake, self.console_uid = cfg, wake, console_uid
+        self.lock = threading.Lock()
+        self.helpers = {}   # holder -> running helper; at most one attempt per holder
+        self.states = {}    # holder -> (monotonic time, reply)
+
+    def holder(self, cid):
+        if self.cfg.provider != 'grok':
+            raise LoginRefused('denied')  # the Claude launcher knows neither login nor state
+        names = [name for name, item in self.cfg.grok.items() if item['connection'] == cid]
+        if len(names) != 1:
+            raise LoginRefused('nepripravene')
+        name = names[0]
+        if self.console_uid is None or self.cfg.holders[name].pw_uid == self.console_uid:
+            raise LoginRefused('nepripravene_spolocne_uid')
+        return name
+
+    def start(self, name, op):
+        item, entry = self.cfg.grok[name], self.cfg.holders[name]
+        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=name, LOGNAME=name)
+        child = spawn(entry, [PYTHON, '-I', '-B', str(HERE / self.HELPER)], env)
+        setup = dict(op=op, connection=item['connection'], account=item['account'], owner_state=item['owner_state'])
+        write_all(child.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + 5)
+        return child
+
+    def replace(self, name, child):
+        with self.lock:
+            previous = self.helpers.get(name)
+            self.helpers[name] = child
+        return previous
+
+    def release(self, name, child):
+        with self.lock:
+            if self.helpers.get(name) is child:
+                del self.helpers[name]
+        stop(child)
+
+    def state(self, name):
+        with self.lock:
+            cached = self.states.get(name)
+            if cached and time.monotonic() - cached[0] < STATE_CACHE_SECONDS:
+                return cached[1]
+        child = self.start(name, 'stav')
+        try:
+            event = helper_line(child, self.STATE_SECONDS)
+        finally:
+            stop(child)
+        reply = self.verdict(event)
+        with self.lock:
+            self.states[name] = (time.monotonic(), reply)
+        return reply
+
+    @staticmethod
+    def verdict(event):
+        if set(event) == {'stav', 'dovod'} and event['stav'] in ('OVERENE', 'NEOVERENE') \
+                and isinstance(event['dovod'], str) and re.fullmatch(r'[a-z_]{1,32}', event['dovod']):
+            return {'stav': event['stav'], 'dovod': event['dovod']}
+        if set(event) == {'error'} and isinstance(event['error'], str) and re.fullmatch(r'[a-z_]{1,32}', event['error']):
+            raise LoginRefused(event['error'])
+        raise LoginRefused('pomocnik_vystup')
+
+    def login(self, name, conn):
+        import grok_device_challenge as gdc
+        with self.lock:
+            previous = self.helpers.pop(name, None)
+            self.states.pop(name, None)
+        stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
+        child = self.start(name, 'login')
+        stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
+        try:
+            event = helper_line(child, self.CHALLENGE_SECONDS, conn)
+            if set(event) == {'error'}:
+                self.verdict(event)
+            found = gdc.challenge((event.get('url') or '').encode('ascii', 'replace'))
+            seconds = event.get('seconds')
+            if (set(event) != {'url', 'code', 'seconds'} or found != {'url': event['url'], 'code': event['code']}
+                    or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+                raise LoginRefused('challenge_neplatny')
+            conn.sendall((json.dumps(dict(found, seconds=seconds)) + '\n').encode('ascii'))
+            log('holder_login_challenge', holder=name, seconds=seconds)
+            reply = self.verdict(helper_line(child, seconds + 45, conn))
+        finally:
+            self.release(name, child)
+        with self.lock:
+            self.states[name] = (time.monotonic(), reply)
+        if reply['stav'] == 'OVERENE':
+            self.wake[name].set()
+        return reply
+
+    def serve(self, conn):
+        with conn:
+            op = name = None
+            try:
+                if peer_uid(conn) != self.console_uid:
+                    raise LoginRefused('denied')
+                op, cid = read_request(conn)
+                name = self.holder(cid)
+                reply = self.login(name, conn) if op == 'login' else self.state(name)
+            except LoginRefused as refused:
+                reply = {'error': str(refused)}
+            except (ProviderStartError, RuntimeError, OSError, ValueError, KeyError) as problem:
+                reply = {'error': 'nedostupne'}
+                log('holder_login_unavailable', code=type(problem).__name__)
+            # Codes and lengths only: never the link or the code.
+            log('holder_login', op=op, holder=name, result=reply.get('stav') or reply.get('error'))
+            try:
+                conn.sendall((json.dumps(reply) + '\n').encode('ascii'))
+            except OSError:
+                pass
+
+
+def login_server(path=LOGIN_SOCKET, group=LOGIN_GROUP):
+    """Bind the login socket 0660 for one group before any thread starts (the umask is process-wide)."""
+    gid = grp.getgrnam(group).gr_gid
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        srv.bind(str(path))
+    finally:
+        os.umask(old)
+    os.chown(path, -1, gid)
+    os.chmod(path, 0o660)
+    srv.listen(8)
+    return srv
+
+
+def login_listener(handler, srv):
+    """Each console connection runs in its own thread; accepting never waits for a login."""
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=handler.serve, args=(conn,), daemon=True).start()
+
+
 def wait_cycle(outcome, delay, wake):
     if outcome in AUTH_BLOCKED:
         # Each holder has its own loop. Repeated wake notifications are coalesced during this pause.
@@ -460,7 +682,17 @@ def main():
                     [(lo, hi)], [(lo, hi)])
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     wake = {name: threading.Event() for name in cfg.holders}
+    login = None
+    if cfg.provider == 'grok':
+        try:
+            # Resolved once from the fixed service account, never from configuration or a request.
+            console_uid = pwd.getpwnam(CONSOLE_ACCOUNT).pw_uid
+            login = (HolderLogin(cfg, wake, console_uid), login_server())
+        except (KeyError, OSError) as problem:
+            log('holder_login_unavailable', code=type(problem).__name__)
     threading.Thread(target=listener, args=(cfg, wake, cfg.socket), daemon=True).start()
+    if login is not None:
+        threading.Thread(target=login_listener, args=login, daemon=True).start()
     log('launcher_ready', holders=len(cfg.holders))
 
     def loop(name):
@@ -468,12 +700,19 @@ def main():
         while True:
             outcome = cycle(cfg, name)
             delay = wait_cycle(outcome, delay, wake[name])
-    workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders]
+    workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders if cfg.work[n]]
     for t in workers:
         t.start()
     for t in workers:
         t.join()
+    if login is not None:  # "work": false for every holder: keep serving the login socket
+        serve_forever()
     return 0
+
+
+def serve_forever():
+    while True:
+        time.sleep(3600)
 
 
 if __name__ == '__main__':
