@@ -8,6 +8,7 @@ from owner_setup import SetupConflict
 import json
 import re
 import uuid
+import sys
 import threading
 import time
 
@@ -35,10 +36,24 @@ BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
 # R6a.3: the Grok card state without a usable holder login yet (card text 'idle').
 HOLDER_NOT_READY = {'provider': 'grok', 'mode': 'subscription', 'ready': False, 'login_state': 'idle',
                     'holder_verified': False}
+GROK_DEVICE = ('grok', 'subscription', 'grok_device')
+# The launcher caches the profile state for 5 s too; ready() runs on every roster/refresh/dispatch check.
+HOLDER_CACHE_SECONDS = 5
+_SAFE_CODE = re.compile(r'^[a-z0-9_]{1,64}$')
+
+
+def _log_code(where, exc):
+    """stderr gets the exception type and a fixed code only; never a message, CID or native output."""
+    code = exc.args[0] if exc.args else ''
+    if not (type(code) is int or (isinstance(code, str) and _SAFE_CODE.match(code))):
+        code = ''
+    print(f'{where}: {type(exc).__name__} {code}'.rstrip(), file=sys.stderr, flush=True)
 
 
 class Onboarding:
     task_title = f"Pripraviť {MIGRATION_SCOPE}."
+    # The console's live instance; ready() is a staticmethod and also called through the class.
+    _live = None
 
     def __init__(self, store):
         self.store = store
@@ -49,6 +64,8 @@ class Onboarding:
         self.activity_lock = threading.Lock()
         self.dispatch = agent_dispatch.AgentDispatch(store)
         self.holder_login = grok_holder_login.HolderLogin()
+        self._holder_cache = {}  # cid -> (monotonic, verified)
+        Onboarding._live = self
 
     # Presence of a pending migration alone never enables a team pilot.
     public_team_brief_only = True
@@ -100,6 +117,7 @@ class Onboarding:
             require_active_owner(cur)
         if self.lock.acquire(blocking=False):
             try:
+                self._adopt_grok()
                 for provider in list(self.dispatch.sessions):
                     if provider not in self.active:
                         with self.store.provider_lock(provider,optional=True) as acquired:
@@ -328,6 +346,13 @@ class Onboarding:
 
     @staticmethod
     def ready(name, mode, method=None):
+        if (name, mode, method) == GROK_DEVICE:
+            # The holder's persistent profile behind the bridge launcher, for the CID the console's dispatch
+            # session holds. No DB read here: callers may be inside an open transaction.
+            live = Onboarding._live
+            if live is not None and live._holder_ready():
+                return True
+            # Fallback (installations without the bridge): the console's own Grok account below.
         _, installed, modes = application(name, method)
         if not installed or mode not in modes:
             return False
@@ -348,6 +373,87 @@ class Onboarding:
         if mode == 'subscription' and name in SUBSCRIPTION_APPS:
             return SUBSCRIPTION_APPS[name].ready()
         return name in API_APPS and API_APPS[name].ready()
+
+    def holder_verified(self, cid):
+        """OVERENE of the holder's profile for this CID through the launcher's login.sock 'stav', cached 5 s.
+        Any failure is False; nothing is raised."""
+        if not cid:
+            return False
+        cache = getattr(self, '_holder_cache', None)
+        if cache is None:
+            cache = self._holder_cache = {}
+        now = time.monotonic()
+        hit = cache.get(cid)
+        if hit is not None and now - hit[0] < HOLDER_CACHE_SECONDS:
+            return hit[1]
+        try:
+            verified = self.holder_login.state(cid) is True
+        except (grok_holder_login.Unavailable, OSError, ValueError):
+            verified = False
+        cache.clear()  # only the current CID matters
+        cache[cid] = (now, verified)
+        return verified
+
+    def _holder_ready(self):
+        session = self.dispatch.sessions.get('grok')
+        if session is None or (session.mode, session.method) != GROK_DEVICE[1:]:
+            return False
+        return self.holder_verified(session.generation)
+
+    def _adopt_grok(self, verified_cid=None):
+        """Take over an existing Grok device selection whose holder profile is verified (OVERENE).
+
+        The caller holds self.lock. Same CID, no transition, no new CID, the selection does not change:
+        readiness_personal_transition refuses an existing CID (new_personal_connection_required), so the
+        session is created bound after a read-only check that the selection is exactly this CID, and refresh()
+        then checks the manager gate, reports readiness and binds the manager thread. Never raises."""
+        if 'grok' in self.active:
+            return
+        session = None
+        try:
+            with self.store.provider_lock('grok', optional=True) as acquired:
+                if not acquired or 'grok' in self.active:
+                    return
+                row = self.selection('grok')
+                if not row or (row['access_mode'], row['access_method']) != GROK_DEVICE[1:]:
+                    return
+                cid = str(uuid.UUID(row['connection_id']))
+                current = self.dispatch.sessions.get('grok')
+                if current is not None and current.confirmed_action and current.generation == cid:
+                    return
+                if verified_cid == cid:
+                    # The card's status has just read OVERENE for this CID; refresh's ready() reuses it.
+                    self._holder_cache = {cid: (time.monotonic(), True)}
+                elif not self.holder_verified(cid):
+                    return
+                session = agent_dispatch.Session('subscription', 'grok_device', cid, True)
+                session.confirmed_action = True
+                self.dispatch.sessions['grok'] = session
+                self.dispatch.refresh('grok', self.ready, required=True)
+                if not session.checked:
+                    # refresh did not accept it (no manager gate for this CID): nothing taken over.
+                    self._drop_adopted(session)
+        except Exception as exc:
+            if session is not None:
+                self._drop_adopted(session)
+            _log_code('grok_adopt', exc)
+
+    def _adopt_grok_from_card(self, cid):
+        """Best effort beside the card's status answer: without blocking, never raising into it."""
+        try:
+            if not self.lock.acquire(blocking=False):
+                return
+        except Exception as exc:
+            _log_code('grok_adopt', exc)
+            return
+        try:
+            self._adopt_grok(verified_cid=cid)
+        finally:
+            self.lock.release()
+
+    def _drop_adopted(self, session):
+        if self.dispatch.sessions.get('grok') is session:
+            self.dispatch.sessions.pop('grok', None)
 
     def selection(self, name):
         with self.store.cursor() as cur:
@@ -392,6 +498,9 @@ class Onboarding:
         cid, generation = binding
         if action == 'status':
             state = self.holder_login.status(owner_session, cid, generation)
+            if state.get('holder_verified') is True:
+                # The card shows "Relácia je pripravená." – the console takes the selection over the same way.
+                self._adopt_grok_from_card(cid)
         else:
             state = self.holder_login.begin(owner_session, cid, generation)
         return {'provider': 'grok', 'mode': 'subscription', **state, 'connection_id': cid}
