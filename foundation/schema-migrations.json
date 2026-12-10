@@ -725,7 +725,7 @@
    "id": "0087",
    "file": "holder-bridge-codex.sql",
    "kind": "expand",
-   "sha256": "ab87bb9875ae82b4296b4bb4b7223fa7107c179a75b60678ff0f0681345c661e",
+   "sha256": "7d6a4fdf529e27c9efed7d8c201f7a716f857e725dafab0fe7ddd83b722e2900",
    "rerunnable": true,
    "rollback": "Restore the previous application and re-apply 0075 and 0086 (their CREATE OR REPLACE bodies): the bridge then serves Grok only. The procedure owner_codex_bridge_bind stays (No-Delete); no row, membership, binding or grant is removed, and Codex bindings simply stop matching the Grok-only view."
   }

@@ -81,6 +81,7 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_bridge_history AS
  LEFT JOIN provider hp ON hp.id=hs.provider_id;
 
 -- grok_bridge_ready keeps its name (the console reads it) and now also marks a Codex member with a bridge row.
+-- Same three branches as 0084 (project and first thread, personal manager threads, canonical manager).
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS
     SELECT t.id AS thread_id,p.provider_key,p.display_name,
            p.provider_key IN ('grok','codex') AND (SELECT COUNT(*) FROM bridge_grok_launch a
@@ -91,7 +92,15 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS
     JOIN provider p ON p.id=m.provider_id AND p.is_active=1
     WHERE (t.thread_key='first' AND t.project_id IS NULL) OR EXISTS (
         SELECT 1 FROM owner_project_manager_members pm WHERE pm.thread_id=t.id AND pm.provider_id=p.id
-    );
+    )
+ UNION ALL SELECT e.thread_id,e.provider_key,p.display_name,
+           p.provider_key IN ('grok','codex') AND (SELECT COUNT(*) FROM bridge_grok_launch a
+               WHERE a.thread_id=e.thread_id AND a.provider_id=p.id)=1
+    FROM owner_manager_thread_live e JOIN provider p ON p.provider_key=e.provider_key
+ UNION ALL SELECT n.thread,n.provider_key,n.display_name,
+           n.provider_key IN ('grok','codex') AND (SELECT COUNT(*) FROM bridge_grok_launch a
+               WHERE a.thread_id=n.thread AND a.provider_id=n.provider_id)=1
+    FROM canonical_unique_manager n;
 
 DELIMITER //
 -- owner_codex_bridge_bind(expected_cid): the Codex counterpart of owner_grok_bridge_bind (0086, unchanged).
