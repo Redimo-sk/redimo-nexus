@@ -82,6 +82,11 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_bridge_history AS
 
 -- grok_bridge_ready keeps its name (the console reads it) and now also marks a Codex member with a bridge row.
 -- Same three branches as 0084 (project and first thread, personal manager threads, canonical manager).
+-- Fourth branch (R6a-CX): in the canonical thread of a clean install (project_id NULL) the bridged manager is a member
+-- through its bridge row alone. That row already proves the selection, the active agent and seat, the console's project
+-- membership, binding and task scope, the canonical thread of the same project and accepted terms. No manager_pair_scope
+-- (the opt-in export to the pair route) is created or needed; a manager already listed by the canonical branch is not
+-- repeated, so a recipient always counts once.
 CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS
     SELECT t.id AS thread_id,p.provider_key,p.display_name,
            p.provider_key IN ('grok','codex') AND (SELECT COUNT(*) FROM bridge_grok_launch a
@@ -100,7 +105,13 @@ CREATE OR REPLACE SQL SECURITY DEFINER VIEW owner_console_thread_members AS
  UNION ALL SELECT n.thread,n.provider_key,n.display_name,
            n.provider_key IN ('grok','codex') AND (SELECT COUNT(*) FROM bridge_grok_launch a
                WHERE a.thread_id=n.thread AND a.provider_id=n.provider_id)=1
-    FROM canonical_unique_manager n;
+    FROM canonical_unique_manager n
+ UNION ALL SELECT a.thread_id,p.provider_key,p.display_name,1
+    FROM bridge_grok_launch a JOIN owner_thread t ON t.id=a.thread_id AND t.project_id IS NULL AND t.thread_key<>'first'
+    JOIN owner_console_threads allowed ON allowed.id=t.id
+    JOIN provider p ON p.id=a.provider_id AND p.is_active
+    WHERE NOT EXISTS(SELECT 1 FROM canonical_unique_manager n WHERE n.thread=a.thread_id AND n.provider_id=a.provider_id)
+      AND (SELECT COUNT(*) FROM bridge_grok_launch o WHERE o.thread_id=a.thread_id AND o.provider_id=a.provider_id)=1;
 
 DELIMITER //
 -- owner_codex_bridge_bind(expected_cid): the Codex counterpart of owner_grok_bridge_bind (0086, unchanged).
