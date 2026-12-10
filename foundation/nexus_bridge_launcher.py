@@ -96,6 +96,8 @@ START_CODES = {
 }
 AUTH_BLOCKED = ('signed_out', 'no_scope')
 AUTH_WAIT = 20
+# R6a-CX: a registered Grok/Codex cycle checks its binding this often, also while waiting for an answer.
+REVOKE_CHECK_SECONDS = 5
 
 
 class ProviderStartError(Exception):
@@ -304,7 +306,7 @@ class Provider:
         self.child, self.buf = child, rest
         self.grok = grok
 
-    def ask(self, text, seconds=ANSWER_SECONDS):
+    def ask(self, text, seconds=ANSWER_SECONDS, alive=None):
         msg = {'type': 'user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
         payload = (json.dumps(msg, ensure_ascii=False) + '\n').encode()
         if self.grok:
@@ -316,8 +318,13 @@ class Provider:
         while True:
             while b'\n' not in self.buf:
                 left = deadline - time.monotonic()
-                if left <= 0 or not select.select([self.child.stdout.fileno()], [], [], left)[0]:
+                if left <= 0:
                     raise TimeoutError
+                if not select.select([self.child.stdout.fileno()], [], [],
+                                     min(left, REVOKE_CHECK_SECONDS) if alive else left)[0]:
+                    if alive and not alive():
+                        raise Revoked()
+                    continue
                 piece = os.read(self.child.stdout.fileno(), 65536)
                 if not piece:
                     raise EOFError
@@ -340,6 +347,19 @@ class Provider:
 
 class GrokResultError(ValueError):
     pass
+
+
+class Revoked(Exception):
+    """R6a-CX: the bridge binding of a registered cycle ended (selection, membership, binding or holder)."""
+
+
+def binding_alive(login, ctx, extra):
+    """The registered cycle's pinned context is still the database's one; any failure counts as ended."""
+    try:
+        now = reg.grok_context(login, ctx['connection'], ctx['thread'], *extra)
+    except Exception:  # registrar unavailable or the row is gone: fail closed
+        return False
+    return all(now.get(key) == ctx.get(key) for key in ('generation', 'owner', 'project', 'agent', 'mode'))
 
 
 def write_all(stream, payload, deadline):
@@ -424,7 +444,13 @@ def cycle(cfg, holder):
         with bridge_link.registered_stdio(start, provider, worker, timeout=30, discard_worker_stderr=True) as link:
             log('cycle_registered', connection=ctx['connection'])
             cursor, end = '0', time.monotonic() + GRANT_SECONDS
+            alive = (lambda: binding_alive(login, ctx, extra)) if grok else None
+            checked = time.monotonic()
             while time.monotonic() < end:
+                if alive and time.monotonic() - checked >= REVOKE_CHECK_SECONDS:
+                    if not alive():
+                        raise Revoked()
+                    checked = time.monotonic()
                 message, cursor = link.read(cursor)
                 if not message:
                     time.sleep(POLL_SECONDS)
@@ -436,7 +462,7 @@ def cycle(cfg, holder):
                 if receipt.get('state') not in ('received',):
                     continue  # already handled or not ours: never send the text a second time
                 try:
-                    answer = app.ask(message.get('text') or '')
+                    answer = app.ask(message.get('text') or '', alive=alive)
                 except (TimeoutError, EOFError, ValueError) as problem:
                     code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
                     log('provider_no_answer', message_id=mid, code=code)
@@ -447,6 +473,9 @@ def cycle(cfg, holder):
     except reg.HolderMismatch:
         log('holder_mismatch', holder=holder)
         return 'holder_mismatch'
+    except Revoked:
+        log('cycle_revoked', holder=holder)
+        return 'revoked'
     except ProviderStartError as problem:
         log('cycle_unavailable', holder=holder, code=problem.code)
         return problem.code if problem.code in AUTH_BLOCKED else 'unavailable'
@@ -718,7 +747,7 @@ def wait_cycle(outcome, delay, wake):
         # the card; wakes still cannot shorten it (contract 1.1, 9. 12. 2026).
         delay = AUTH_WAIT
         time.sleep(delay)
-    elif outcome == 'no_assignment':
+    elif outcome in ('no_assignment', 'revoked'):
         # R2-P132: no bound connection yet; look again after the same short pause (a sign-in wake shortens it).
         delay = AUTH_WAIT
         wake.wait(delay)

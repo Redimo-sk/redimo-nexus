@@ -501,5 +501,47 @@ class CodexSlotTest(unittest.TestCase):
         self.assertTrue(all(c in (mock.call("nobody"), mock.call("nobody", "codex")) for c in answer.call_args_list))
 
 
+class RevokeTest(unittest.TestCase):
+    """R6a-CX: a registered bridge cycle ends when its binding ends, also while waiting for an answer."""
+
+    def test_ask_ends_when_the_binding_ends(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        calls = []
+        def alive():
+            calls.append(1)
+            return len(calls) < 2
+        app = L.Provider(child, b"", grok=True)
+        start = time.monotonic()
+        with mock.patch.object(L, "REVOKE_CHECK_SECONDS", 0.2), self.assertRaises(L.Revoked):
+            app.ask("text", seconds=30, alive=alive)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(len(calls), 2)
+
+    def test_ask_without_check_keeps_the_plain_timeout(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        with self.assertRaises(TimeoutError):
+            L.Provider(child, b"", grok=True).ask("text", seconds=0.3)
+
+    def test_binding_alive_compares_the_pinned_context_and_fails_closed(self):
+        ctx = dict(v=1, session="s1", connection=CID, generation=CID, owner=1, project=1, thread=3, agent=2, mode="subscription")
+        same = dict(ctx, session="s2")
+        with mock.patch.object(L.reg, "grok_context", return_value=same) as call:
+            self.assertTrue(L.binding_alive("nobody", ctx, ("codex",)))
+        call.assert_called_once_with("nobody", CID, 3, "codex")
+        with mock.patch.object(L.reg, "grok_context", return_value=dict(same, agent=9)):
+            self.assertFalse(L.binding_alive("nobody", ctx, ()))
+        with mock.patch.object(L.reg, "grok_context", side_effect=RuntimeError("gone")):
+            self.assertFalse(L.binding_alive("nobody", ctx, ()))
+
+    def test_revoked_waits_like_no_assignment(self):
+        wake = threading.Event()
+        with mock.patch.object(L, "AUTH_WAIT", 0.01):
+            self.assertEqual(L.wait_cycle("revoked", 1, wake), 0.01)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
