@@ -653,6 +653,9 @@ class CodexSlotTest(unittest.TestCase):
         self.assertTrue(all(c in (mock.call("nobody"), mock.call("nobody", "codex")) for c in answer.call_args_list))
 
 
+WRITER = 'import sys, time\nwhile True:\n    sys.stdout.write("progress\\n"); sys.stdout.flush(); time.sleep(0.05)\n'
+
+
 class RevokeTest(unittest.TestCase):
     """R6a-CX: a registered bridge cycle ends when its binding ends, also while waiting for an answer."""
 
@@ -670,6 +673,18 @@ class RevokeTest(unittest.TestCase):
             app.ask("text", seconds=30, alive=alive)
         self.assertLess(time.monotonic() - start, 5)
         self.assertEqual(len(calls), 2)
+
+    def test_ask_ends_when_the_binding_ends_while_the_client_keeps_writing(self):
+        child = subprocess.Popen([sys.executable, "-c", WRITER], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        calls = []
+        def alive():
+            calls.append(1)
+            return len(calls) < 2
+        start = time.monotonic()
+        with mock.patch.object(L, "REVOKE_CHECK_SECONDS", 0.3), self.assertRaises(L.Revoked):
+            L.Provider(child, b"", grok=True).ask("text", seconds=30, alive=alive)
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_ask_without_check_keeps_the_plain_timeout(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],

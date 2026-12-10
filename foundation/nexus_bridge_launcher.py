@@ -324,15 +324,19 @@ class Provider:
         else:
             os.write(self.child.stdin.fileno(), payload)
             deadline = time.monotonic() + seconds
+        checked = time.monotonic()
         while True:
             while b'\n' not in self.buf:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise TimeoutError
+                # The binding is checked by time, also while the client keeps writing (R6a-CX, 10. 12.).
+                if alive and time.monotonic() - checked >= REVOKE_CHECK_SECONDS:
+                    if not alive():
+                        raise Revoked()
+                    checked = time.monotonic()
                 if not select.select([self.child.stdout.fileno()], [], [],
                                      min(left, REVOKE_CHECK_SECONDS) if alive else left)[0]:
-                    if alive and not alive():
-                        raise Revoked()
                     continue
                 piece = os.read(self.child.stdout.fileno(), 65536)
                 if not piece:
@@ -341,6 +345,10 @@ class Provider:
                 if self.grok and len(self.buf) > (1 << 20):
                     raise ValueError('provider_answer')
             line, self.buf = self.buf.split(b'\n', 1)
+            if alive and time.monotonic() - checked >= REVOKE_CHECK_SECONDS:
+                if not alive():
+                    raise Revoked()
+                checked = time.monotonic()
             try:
                 event = json.loads(line)
             except ValueError:
