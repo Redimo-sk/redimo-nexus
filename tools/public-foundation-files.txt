@@ -349,6 +349,7 @@ qa_receiver.py
 qa_workspace.py
 qwen_native.py
 qwen_subscription.py
+readiness-selection-change.sql
 recipient-list.js
 qwen_limits.py
 redimo-nazov-svetly.svg

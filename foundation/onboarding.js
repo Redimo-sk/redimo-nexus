@@ -472,9 +472,11 @@ function showOnboarding(parent,chat,providerKey) {
     }
     if (rev!==generation || !panel.isConnected) return;
     const state=loginState(session);
-    const challenge=sameChoice && state==='pending' ? controls.querySelector('[data-challenge]') : null;
+    let challenge=sameChoice && state==='pending' ? controls.querySelector('[data-challenge]') : null;
     shownChoice=name+'/'+choice;
     controls.replaceChildren();results.replaceChildren();
+    // R6a.3: a reloaded tab gets the pending code of its own owner session back from status.
+    if(!challenge && device && state==='pending' && session.url && session.code)challenge=challengeBlock(session);
     add(controls,'p',method.application || slot.application).dataset.userContent='';
 
     chat.connectionState(session.ready);
@@ -488,7 +490,7 @@ function showOnboarding(parent,chat,providerKey) {
     if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
     if(device && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     let continueLogin;
-    if (session.ready || session.account_verified || (device && state==='pending' && !challenge)) {
+    if (session.ready || session.account_verified || (device && state==='pending' && !challenge && method.id!=='grok_device')) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
     } else if (device && state!=='pending' && !session.holder_verified) {
       // R6a.2: a verified holder profile (OVERENE) never offers a second login.
@@ -503,15 +505,14 @@ function showOnboarding(parent,chat,providerKey) {
           throw e;
         }
         if (rev!==generation || !panel.isConnected) return;
+        // R6a.3: a just created selection (or a verified profile) has no code; show its state and the login again.
+        if (!auth.url || !auth.code) { await refresh(auth); return; }
         continueLogin.remove();
         message.dataset.loginState='pending';
         message.textContent=loginText.pending;
         showGuide('Potvrdenie zariadenia','Na stránke poskytovateľa skontroluj účet a potvrď kód z tejto konzoly. Stav sa obnoví automaticky.');
         controls.querySelector('[data-challenge]')?.remove();
-        const challenge=add(controls,'div');challenge.dataset.challenge='';
-        const link=add(challenge,'a','Otvoriť prihlásenie');
-        link.dataset.rdNavigation='managed';link.href=auth.url;link.target='_blank';link.rel='noopener noreferrer';
-        add(challenge,'p','Na stránke poskytovateľa potvrď kód '+auth.code+'.');
+        controls.append(challengeBlock(auth));
         watchLogin(rev,selected,'pending',message);
       });
     } else if (!device) {
@@ -537,6 +538,13 @@ function showOnboarding(parent,chat,providerKey) {
       loginAfterInstall=null;
       if(continueLogin && state==='idle' && !panel.closest('[hidden]'))continueLogin.click();
     }
+  }
+  function challengeBlock(auth) {
+    const challenge=document.createElement('div');challenge.dataset.challenge='';
+    const link=add(challenge,'a','Otvoriť prihlásenie');
+    link.dataset.rdNavigation='managed';link.href=auth.url;link.target='_blank';link.rel='noopener noreferrer';
+    add(challenge,'p','Na stránke poskytovateľa potvrď kód '+auth.code+'.');
+    return challenge;
   }
   function present(){
     if(!displayed || displayed.rev!==generation || !panel.isConnected)return;

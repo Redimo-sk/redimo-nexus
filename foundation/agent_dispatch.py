@@ -112,6 +112,10 @@ def first_plan_cluster(cur, provider, mode, method):
     raise ClusterDispatchUnavailable("cluster_dispatch_unavailable")
 
 
+# Legacy callers without an expected selection: the transition replaces whatever is selected.
+ANY = object()
+
+
 class AgentDispatch:
     def __init__(self,store):
         self.store = store
@@ -179,30 +183,41 @@ class AgentDispatch:
                 self.sessions.pop(provider, None)
             return True
 
-    def transition(self,provider,mode,method):
+    def transition(self,provider,mode,method,expected=ANY):
         # Called before any credential can be presented, removed or replaced.
-        self.sessions.pop(provider,None)
+        # R6a.3: with `expected` (a CID, or None for nothing selected) the selection changes only while it is
+        # still that one; otherwise SetupConflict and nothing changes, not even the in-memory session.
         cid = str(uuid4())
         with self.store.cursor() as cur:
             require_active_owner(cur)
-            bound = agent_readiness.transition(cur,provider,mode,method,cid)
+            bound = self._change(cur,provider,mode,method,expected,cid)
+        self.sessions.pop(provider,None)
         session = Session(mode,method,cid,bound)
         self.sessions[provider] = session
         return session
+
+    @staticmethod
+    def _change(cur,provider,mode,method,expected,cid):
+        if expected is ANY:
+            return agent_readiness.transition(cur,provider,mode,method,cid)
+        bound = agent_readiness.change_selection(cur,provider,mode,method,expected,cid)
+        if bound is None:
+            raise SetupConflict("agent_connection_changed")
+        return bound
 
     def confirmed_connection(self,provider,mode,method):
         session = self.sessions.get(provider)
         return bool(session and session.confirmed_action and (session.mode,session.method)==(mode,method))
 
-    def begin_action(self,provider,mode,method,action):
+    def begin_action(self,provider,mode,method,action,expected=ANY):
         if action in ("login","connect","disconnect"):
             if action == "disconnect":
-                self.sessions.pop(provider,None)
                 with self.store.cursor() as cur:
                     require_active_owner(cur)
-                    agent_readiness.transition(cur,provider,mode,method,None)
+                    self._change(cur,provider,mode,method,expected,None)
+                self.sessions.pop(provider,None)
                 return None
-            return self.transition(provider,mode,method)
+            return self.transition(provider,mode,method,expected)
         return None
 
     @staticmethod
