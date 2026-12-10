@@ -50,6 +50,12 @@ def collect(provider_key, mode, *, seat_id=None, connection_generation=None):
             windows = codex_adapter.read_subscription_windows()
             if windows:
                 result.update(status="observed", observed_at=int(time.time()), windows=windows)
+            else:
+                # The console profile has no Codex account: the bridge launcher measures the holder's profile.
+                sample = grok_holder_login.holder_quota("codex", connection_generation)
+                if sample and sample[0]:
+                    windows, observed_at = sample
+                    result.update(status="observed", observed_at=observed_at, windows=windows)
         elif provider_key == "grok":
             sample = grok_account.read_subscription_sample(connection_generation) or grok_holder_login.holder_quota("grok", connection_generation)
             if sample:
