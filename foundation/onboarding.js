@@ -490,7 +490,8 @@ function showOnboarding(parent,chat,providerKey) {
     let continueLogin;
     if (session.ready || session.account_verified || (device && state==='pending' && !challenge)) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
-    } else if (device && state!=='pending') {
+    } else if (device && state!=='pending' && !session.holder_verified) {
+      // R6a.2: a verified holder profile (OVERENE) never offers a second login.
       continueLogin=action(actions,loginLabel(),async()=>{
         stopWatching();
         let auth;

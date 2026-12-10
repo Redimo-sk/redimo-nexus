@@ -9,6 +9,8 @@ ConditionPathExists=/etc/redimo-nexus/bridge-launcher.json
 Type=simple
 User=nexus-grok-bridge-registrar
 Group=nexus-grok-bridge-registrar
+# R6a.2: owns login.sock (0660) with this group; only the console service and this registrar are members.
+SupplementaryGroups=nexus-grok-login
 ExecStart=/usr/bin/python3 -I -B /opt/redimo-nexus/current/nexus_bridge_launcher.py
 Environment=LANG=C.UTF-8
 UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONHOME PYTHONSTARTUP XAI_API_KEY
