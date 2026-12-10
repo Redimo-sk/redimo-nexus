@@ -13,6 +13,10 @@ from bridge_link import fit_reply
 from provider_application import Connection, ProviderApplication, ProviderOutcomeUnknown
 from provider_bridge_catalog import PROVIDERS
 
+# Closed lists for the failure detail sent to the launcher log; never provider text or stderr.
+ACP_STEPS = ("initialize", "session_load", "session_new", "prompt")
+ACP_CODES = ("provider_failed", "provider_invalid_output", "provider_timeout", "provider_output_too_large")
+
 
 MAX_FRAME = 1 << 20
 
@@ -65,7 +69,9 @@ def serve(source, sink):
                 answer = fit_reply(app.reply(prompt))
         except Exception as problem:
             code = "provider_outcome_unknown" if isinstance(problem, ProviderOutcomeUnknown) else "provider_failed"
-            send(sink, dict(type="result", is_error=True, code=code))
+            step, inner = getattr(problem, "acp_step", None), str(problem)
+            detail = {"detail": "acp_%s:%s" % (step, inner)} if step in ACP_STEPS and inner in ACP_CODES else {}
+            send(sink, dict(type="result", is_error=True, code=code, **detail))
             return 75
         send(sink, dict(type="result", result=answer))
     return 0

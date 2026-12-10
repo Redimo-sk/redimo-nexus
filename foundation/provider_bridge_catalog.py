@@ -16,12 +16,17 @@ from provider_application import LoginMethod, Provider, ProviderFailure, _write_
 import provider_prepare
 import qwen_native
 
-GROK_MODEL = "grok-build"
+GROK_MODEL = "grok-build"  # headless command of the native application only (pilot envelope), unchanged
+# TEMPORARY (10. 12. 2026): the Grok CLI 1.0.98 subscription catalog has no grok-build (grok-4.7 is the
+# account default; grok-build in the profile was ignored and the session summary failed with 404). The ACP
+# bridge path pins grok-4.7 until it reads the account's current model (current_model_id) at run time,
+# with this value as the fallback.
+GROK_ACP_MODEL = "grok-4.7"
 QWEN_MODEL = "qwen3.8-max"
 
 
 def _grok_environment(profile: Path) -> dict[str, str]:
-    return {**grok_native.environment(profile), "GROK_SESSION_SUMMARY_MODEL": GROK_MODEL}
+    return {**grok_native.environment(profile), "GROK_SESSION_SUMMARY_MODEL": GROK_ACP_MODEL}
 
 
 def _grok_prepare_turn(profile: Path) -> None:
@@ -30,7 +35,7 @@ def _grok_prepare_turn(profile: Path) -> None:
     # Keep the CLI's settings on this profile across turns and restarts.
     if not config.exists():
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config_dir) as stream:
-            stream.write(f'[models]\nsession_summary="{GROK_MODEL}"\n')
+            stream.write(f'[models]\nsession_summary="{GROK_ACP_MODEL}"\n')
             stream.flush()
             os.fsync(stream.fileno())
             try:
@@ -45,7 +50,7 @@ def _grok_acp_turn(binary: Path, profile: Path, env: dict[str, str], prompt: str
     state = private_directory(profile / ".grok-acp")
     work = private_directory(state / "work")      # stable cwd: Grok files sessions by working directory
     definition = state / "nexus-answer.md"
-    text = grok_acp.agent_profile(GROK_MODEL, grok_native.DENIED).encode("utf-8")
+    text = grok_acp.agent_profile(GROK_ACP_MODEL, grok_native.DENIED).encode("utf-8")
     try:
         current = definition.read_bytes() if not definition.is_symlink() else None
     except FileNotFoundError:
@@ -61,7 +66,9 @@ def _grok_acp_turn(binary: Path, profile: Path, env: dict[str, str], prompt: str
             argv, env, work, prompt, deadline=time.monotonic() + timeout,
             session_file=grok_acp.session_path(state, conversation), on_started=on_started)
     except grok_acp.AcpFailure as failure:
-        raise ProviderFailure(str(failure)) from None
+        problem = ProviderFailure(str(failure))
+        problem.acp_step = failure.step    # fixed step name only, for the launcher log
+        raise problem from None
     return answer
 
 

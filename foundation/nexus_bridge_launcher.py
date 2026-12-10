@@ -310,13 +310,20 @@ class Provider:
                 answer = event.get('result')
                 if event.get('is_error') or not isinstance(answer, str) or not answer.strip():
                     if self.grok and event.get('code') in ('provider_failed', 'provider_outcome_unknown'):
-                        raise GrokResultError(event['code'])
+                        raise GrokResultError(event['code'], event.get('detail'))
                     raise ValueError('provider_answer')
                 return answer
 
 
 class GrokResultError(ValueError):
-    pass
+    def __init__(self, code, detail=None):
+        super().__init__(code)
+        # Only a fixed "acp_<step>:<code>" from the closed lists of bridge_grok_start reaches the log.
+        self.fields = {'detail': detail} if isinstance(detail, str) and ACP_DETAIL.fullmatch(detail) else {}
+
+
+ACP_DETAIL = re.compile(r'acp_(initialize|session_load|session_new|prompt):'
+                        r'provider_(failed|invalid_output|timeout|output_too_large)')
 
 
 def write_all(stream, payload, deadline):
@@ -408,7 +415,7 @@ def cycle(cfg, holder):
                     answer = app.ask(message.get('text') or '')
                 except (TimeoutError, EOFError, ValueError) as problem:
                     code = str(problem) if isinstance(problem, GrokResultError) else type(problem).__name__
-                    log('provider_no_answer', message_id=mid, code=code)
+                    log('provider_no_answer', message_id=mid, code=code, **getattr(problem, 'fields', {}))
                     return 'provider'
                 result = link.reply(mid, answer)
                 log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
