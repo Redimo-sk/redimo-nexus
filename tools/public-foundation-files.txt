@@ -317,6 +317,7 @@ owner-chat.sql
 owner-checklists.sql
 owner-limits-scope.sql
 owner-overview.js
+owner-roster-personal.sql
 owner-setup.sql
 owner_access.py
 owner_checklists.py
