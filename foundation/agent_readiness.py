@@ -164,6 +164,18 @@ def change_selection(cur,provider,mode,method,expected,cid):
     return bool(row["bound"])
 
 
+def bridge_bind(cur,cid):
+    """R2-P132: bind exactly the selected Grok device connection to the bridge holder (owner_grok_bridge_bind).
+    The procedure opens and commits its own transaction under owner_setup_lock; call it as the console account
+    (reporter = USER()) in its own cursor after the selection is committed. Returns 'bound', 'conflict',
+    'holder_missing' or 'thread_missing'; any other error is the driver's (1305: older schema)."""
+    cur.execute("CALL owner_grok_bridge_bind(%s)",(cid,))
+    row=cur.fetchone()
+    while cur.nextset():
+        pass
+    return row["result"] if row else None
+
+
 def report_local(cur,provider,mode,method,cid,measured_at,*,authenticated,availability,evidence,windows,
                  last_ack_at=None,last_reply_at=None):
     """Caller confirms a native result for this captured runtime generation. No HTTP self-report."""
