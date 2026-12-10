@@ -31,8 +31,13 @@ from unittest.mock import patch
 import uuid
 
 TOOLS = Path(__file__).resolve().parent
-FOUNDATION = TOOLS.parent / "foundation"
+ROOT = TOOLS.parent
+FOUNDATION = ROOT / "foundation"
 sys.path.insert(0, str(FOUNDATION))
+# Unit 0086 of Rozhranie 2: the Grok card calls owner_grok_bridge_bind since part D (4c271ddd). Without the unit
+# MariaDB answers 1370 (the grant is checked before existence) and the card answers 502 by design.
+ASSIGN_COMMIT = "cd5acd7f"
+ASSIGN_UNIT = "foundation/grok-bridge-assign.sql"
 CARD = dict(action="login", provider="grok", mode="subscription", access_method="grok_device")
 SLOT = {"provider_key": "grok", "app_installed": True, "modes": ["subscription", "api"],
         "access": {"methods": [{"id": "grok_device", "nexus_mode": "subscription", "flow": "device",
@@ -139,6 +144,11 @@ def run(prefix):
                                        str(sock), "--release", release, "--client", str(shim)], cwd=pkg,
                                       capture_output=True, text=True)
                 assert done.returncode == 0, (done.stdout[-1500:], done.stderr[-1500:])
+                # In a composed release the unit is part of the tree; before that it comes from git (as in
+                # test_grok_bridge_bind_card.py).
+                sql(((ROOT / ASSIGN_UNIT).read_bytes() if (ROOT / ASSIGN_UNIT).is_file() else
+                     subprocess.run(["git", "show", f"{ASSIGN_COMMIT}:{ASSIGN_UNIT}"], cwd=ROOT, check=True,
+                                    capture_output=True).stdout).decode())
                 sql(f"""CREATE USER '{console}'@'localhost' IDENTIFIED VIA unix_socket;
                         GRANT nexus_owner_console TO '{console}'@'localhost';
                         SET DEFAULT ROLE nexus_owner_console FOR '{console}'@'localhost';
