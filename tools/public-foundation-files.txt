@@ -96,6 +96,7 @@ browser-first.sql
 browser_owner.py
 canonical-project-thread.sql
 canonical-single-codex.sql
+install-grok-login.sh
 k9-adapter-mistral_vault_api.py
 mistral_limits.py
 provider_application.py

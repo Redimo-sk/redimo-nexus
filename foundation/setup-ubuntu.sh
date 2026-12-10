@@ -115,6 +115,8 @@ systemctl enable --now mariadb.service
 getent group nexus-owners >/dev/null || groupadd --system nexus-owners
 getent passwd nexus-console >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-owners nexus-console
 getent group nexus-update >/dev/null || groupadd --system nexus-update
+# R6a.2: redimo-nexus.service and the Grok launcher name this group in SupplementaryGroups=; without it they do not start.
+getent group nexus-grok-login >/dev/null || groupadd --system nexus-grok-login
 getent passwd nexus-update >/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid nexus-update nexus-update
 usermod -aG nexus-owners "$owner"
 echo "2/4  Inštalácia overených súborov"
