@@ -184,6 +184,8 @@ bash "$target/install-project-repository.sh"
 if [[ $with_bridge_launcher = 1 ]]; then
     [[ -n $owner && $owner != root ]] || { echo "Spúšťač mosta potrebuje vlastníka (sudo z jeho účtu)." >&2; exit 2; }
     bash "$target/bridge-accounts.sh" registrar
+    # R6a.2: the Grok launcher runs as its own registrar account (Grok context and registration only).
+    bash "$target/bridge-accounts.sh" grok-registrar
     if [[ ! -e $config/bridge-launcher.json ]]; then
         printf '{"holders":["%s"],"worker_uid_range":[61000,61999]}\n' "$owner" > "$config/bridge-launcher.json.new"
         chown root:root "$config/bridge-launcher.json.new"; chmod 0644 "$config/bridge-launcher.json.new"
@@ -191,6 +193,7 @@ if [[ $with_bridge_launcher = 1 ]]; then
     fi
     [[ ! -L $config/bridge-launcher.json && $(stat -c %u "$config/bridge-launcher.json") = 0 && $(( 8#$(stat -c %a "$config/bridge-launcher.json") & 022 )) = 0 ]] || exit 1
     install -m 0644 "$target/redimo-nexus-bridge-launcher.service" /etc/systemd/system/redimo-nexus-bridge-launcher.service
+    install -m 0644 "$target/redimo-nexus-grok-bridge-launcher.service" /etc/systemd/system/redimo-nexus-grok-bridge-launcher.service
 fi
 for file in updates.json publisher-ed25519.pem; do
     if [[ -e $config/$file || -L $config/$file ]]; then
@@ -225,7 +228,14 @@ if [[ $lan_mode != off ]]; then
     [[ -S /run/redimo-nexus-owner-password.sock ]] || exit 1
 fi
 systemctl enable --now redimo-nexus-prepare.socket redimo-nexus.service redimo-nexus-update.timer redimo-nexus-audit-seal.timer
-if [[ $with_bridge_launcher = 1 ]]; then systemctl enable --now redimo-nexus-bridge-launcher.service; fi
+if [[ $with_bridge_launcher = 1 ]]; then
+    systemctl enable --now redimo-nexus-bridge-launcher.service
+    # The Grok launcher has nothing to serve until a Grok holder (provider "grok") is configured: it stays
+    # installed and disabled until then (with no Grok holder it would stop with config_empty).
+    if python3 -I -c 'import json,sys;h=json.load(open(sys.argv[1])).get("holders",[]);sys.exit(0 if any(isinstance(x,dict) and x.get("provider")=="grok" for x in h) else 1)' "$config/bridge-launcher.json"; then
+        systemctl enable --now redimo-nexus-grok-bridge-launcher.service
+    fi
+fi
 for unused in {1..20}; do [[ -S /run/redimo-nexus/owner.sock ]] && break; sleep .5; done
 systemctl is-active --quiet redimo-nexus.service
 [[ -S /run/redimo-nexus/owner.sock ]] || { echo "Služba nevytvorila súkromný vstup."; exit 1; }
