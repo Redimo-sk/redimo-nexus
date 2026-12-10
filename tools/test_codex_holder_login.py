@@ -38,6 +38,25 @@ if args[-2:] == ["login", "status"]:
     if os.path.exists(home + "/auth.json"):
         print("Logged in using ChatGPT"); sys.exit(0)
     sys.stderr.write("Not logged in\n"); sys.exit(1)
+if args[-2:] == ["app-server", "--stdio"]:
+    import json
+    open(os.environ["HOME"] + "/../../../../../calls", "a").write("app-server\n")
+    for line in sys.stdin:
+        req = json.loads(line)
+        if "id" not in req:
+            continue
+        if req["method"] == "initialize":
+            result = {"userAgent": "fake"}
+        elif mode == "slow":
+            time.sleep(60); result = {}
+        else:
+            result = {"rateLimitsByLimitId": {"codex": {"limitId": "codex", "planType": "plus",
+                      "primary": {"usedPercent": 17, "windowDurationMins": 300, "resetsAt": 1999999999},
+                      "secondary": {"usedPercent": 4, "windowDurationMins": 10080, "resetsAt": 2000000999}},
+                      "other": {"limitId": "other", "primary": {"usedPercent": 99}}},
+                      "account": {"email": "ucet@example.invalid"}}
+        sys.stdout.write(json.dumps({"id": req["id"], "result": result}) + "\n"); sys.stdout.flush()
+    sys.exit(0)
 if args[-2:] == ["login", "--device-auth"]:
     sys.stdout.write(open(os.environ["HOME"] + "/../../../../../fake-device").read()); sys.stdout.flush()
     if mode == "approve":
@@ -118,6 +137,51 @@ class Helper(unittest.TestCase):
         self.assertTrue(cdc.valid(events[0]))
         self.assertTrue((self.state / "providers/codex/1/subscription/.codex/auth.json").exists())
         self.assertEqual(self.run_helper("stav"), [{"stav": "OVERENE", "dovod": "ok"}])
+
+    def test_quota_reads_only_the_codex_windows_and_keeps_the_login(self):
+        self.run_helper("login")
+        auth = self.state / "providers/codex/1/subscription/.codex/auth.json"
+        before = auth.stat()
+        events = self.run_helper("kvota")
+        self.assertEqual(len(events), 1)
+        reply = events[0]
+        self.assertEqual(set(reply), {"windows", "observed_at"})
+        self.assertEqual(reply["windows"], [
+            {"window_key": "primary", "used_percent": 17, "window_minutes": 300, "resets_at": 1999999999},
+            {"window_key": "secondary", "used_percent": 4, "window_minutes": 10080, "resets_at": 2000000999}])
+        self.assertNotIn("plus", json.dumps(reply))
+        self.assertNotIn("ucet@", json.dumps(reply))
+        after = auth.stat()
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns),
+                         (before.st_ino, before.st_size, before.st_mtime_ns))
+        from nexus_bridge_launcher import HolderLogin
+        self.assertEqual(HolderLogin.quota_reply(reply, "codex"), reply)
+
+    def test_quota_waits_for_the_holder_turn_and_then_fails_closed(self):
+        self.run_helper("login")
+        import provider_application
+        app = helper.application(dict(op="kvota", connection=CID, account=1, owner_state=str(self.state),
+                                      provider="codex"))
+        with mock.patch.object(helper, "BUSY_RETRY_SECONDS", 0.5), app.locked_profile():
+            with self.assertRaises(helper.Stop) as stop:
+                self.run_helper("kvota")
+        self.assertEqual(str(stop.exception), "profil_obsadeny")
+        calls = Path(self.tmp.name) / "calls"
+        self.assertFalse(calls.exists() and "app-server" in calls.read_text())
+
+    def test_quota_launcher_shape_refuses_anything_else(self):
+        from nexus_bridge_launcher import HolderLogin, LoginRefused
+        good = {"window_key": "primary", "used_percent": 1, "window_minutes": None, "resets_at": None}
+        for bad in ({"windows": [good], "observed_at": 5, "plan": "plus"},
+                    {"windows": [dict(good, email="x")], "observed_at": 5},
+                    {"windows": [good, good], "observed_at": 5},
+                    {"windows": [dict(good, used_percent=101)], "observed_at": 5},
+                    {"windows": [good], "observed_at": "5"},
+                    {"window": None, "observed_at_ms": 5, "end_ms": None}):
+            with self.subTest(bad=bad), self.assertRaises(LoginRefused):
+                HolderLogin.quota_reply(bad, "codex")
+        self.assertEqual(HolderLogin.quota_reply({"windows": [], "observed_at": 5}, "codex"),
+                         {"windows": [], "observed_at": 5})
 
     def test_foreign_link_sends_nothing(self):
         (Path(self.tmp.name) / "fake-device").write_text(DEVICE.replace("auth.openai.com", "evil.test"))

@@ -11,7 +11,12 @@ account, "manager"), owner_state), the same one bridge_grok_start.py and v3.2 gr
 
 stdout carries at most these JSON lines and nothing else:
   login: {"url", "code", "seconds"} or {"error": <fixed code>}, then {"stav", "dovod"};
-  stav:  {"stav": "OVERENE"|"NEOVERENE", "dovod": <fixed code>}.
+  stav:  {"stav": "OVERENE"|"NEOVERENE", "dovod": <fixed code>};
+  kvota: {"window": <included window or null>, "observed_at_ms": int, "end_ms": int|null} (R6a3c);
+         Codex: {"windows": [{"window_key", "used_percent", "window_minutes", "resets_at"}], "observed_at": int s},
+         read through a short app-server of the same profile (account/rateLimits/read) under the profile lock.
+The measurement reads only _x.ai/billing of the holder's profile under the profile lock, so it never runs beside the
+holder's own CLI turn or login; it never writes the profile. No tier, account ID or raw billing leaves this process.
 The CLI output stays in this process: at most 8 KiB or 18 s are searched for the challenge, the rest is dropped.
 SIGTERM, the alarm and the end of this process end the CLI (killpg in _execute, parent-death signal).
 """
@@ -32,6 +37,7 @@ from provider_application import (Connection, ProviderApplication, ProviderFailu
 MAX_SETUP = 1024
 STATE_SECONDS = 30
 BUSY_RETRY_SECONDS = 5
+QUOTA_SECONDS = 12  # inside the launcher's 20 s deadline, with the lock wait of at most BUSY_RETRY_SECONDS
 
 
 class Stop(Exception):
@@ -47,7 +53,7 @@ def application(setup):
     from provider_bridge_catalog import PROVIDERS
     if (not isinstance(setup, dict) or set(setup) - {"provider"} != {"op", "connection", "account", "owner_state"}
             or setup.get("provider", "grok") not in ("grok", "codex")
-            or setup["op"] not in ("login", "stav") or not isinstance(setup["owner_state"], str)):
+            or setup["op"] not in ("login", "stav", "kvota") or not isinstance(setup["owner_state"], str)):
         raise Stop("poziadavka")
     provider = setup.get("provider", "grok")
     owner_state = Path(setup["owner_state"])
@@ -88,6 +94,100 @@ def state(app):
             break
     verified, reason = checks(app).verdict(rc, out)
     return {"stav": "OVERENE" if verified else "NEOVERENE", "dovod": reason}
+
+
+def quota(app):
+    """R6a3c: the included window of the holder's own Grok profile, measured live through _x.ai/billing."""
+    import grok_billing
+    end = time.monotonic() + BUSY_RETRY_SECONDS
+    while True:
+        try:
+            with app.locked_profile(blocking=False):
+                return _codex_windows(app) if app.provider.key == "codex" else _billing(app, grok_billing)
+        except ProviderFailure as failure:
+            if str(failure) != "provider_profile_busy":
+                raise Stop("zlyhanie") from None
+            if time.monotonic() >= end:
+                raise Stop("profil_obsadeny") from None
+            time.sleep(0.5)
+
+
+def _billing(app, grok_billing):
+    deadline = time.monotonic() + QUOTA_SECONDS
+    with subprocess.Popen([str(app.provider.binary), "agent", "--no-leader", "stdio"], cwd=app.profile,
+                          env=app._environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077,
+                          preexec_fn=_die_with_parent) as process:
+        try:
+            buffer = bytearray()
+            hello = grok_billing._request(process, buffer, 1, "initialize", {
+                "protocolVersion": 1, "clientCapabilities": {},
+                "clientInfo": {"name": "redimo-nexus", "version": "1"}}, deadline)
+            if type(hello.get("protocolVersion")) is not int or hello["protocolVersion"] != 1:
+                raise Stop("zlyhanie")
+            result = grok_billing._request(process, buffer, 2, "_x.ai/billing", {}, deadline)
+        except TimeoutError:
+            raise Stop("vyprsalo") from None
+        except (EOFError, OSError, ValueError):
+            raise Stop("zlyhanie") from None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    now = time.time()
+    try:
+        window = grok_billing.included_window(result, now)
+    except (ValueError, OverflowError, OSError):
+        window = None
+    end_ms = grok_billing.billing_details(result, now).get("end_ms")
+    return {"window": window, "observed_at_ms": time.time_ns() // 1_000_000,
+            "end_ms": end_ms if type(end_ms) is int else None}
+
+
+def _codex_windows(app):
+    """R6a-CX: Codex usage windows of the holder's own profile; never a turn, a login or account metadata.
+
+    The holder's turns start a fresh client each time and hold the same profile lock, so this short app-server
+    never runs beside them and cannot race a token rotation of the holder."""
+    import codex_adapter
+    from provider_bridge_catalog import CODEX_ROUTE
+    with subprocess.Popen([str(app.provider.binary), *CODEX_ROUTE, "app-server", "--stdio"], cwd=app.profile,
+                          env=app._environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077, bufsize=0,
+                          preexec_fn=_die_with_parent) as process:
+        try:
+            rpc = codex_adapter._LoginAttempt(process)
+            rpc.send("initialize", {"clientInfo": {"name": "redimo_nexus", "title": "REDIMO Nexus", "version": "1"}}, 1)
+            rpc.send("initialized", {})
+            result = rpc.send("account/rateLimits/read", {}, 2)
+        except TimeoutError:
+            raise Stop("vyprsalo") from None
+        except (EOFError, OSError, ValueError):
+            raise Stop("zlyhanie") from None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    # The same selection as codex_adapter.read_subscription_windows: the codex bucket, two windows, nothing else.
+    buckets = result.get("rateLimitsByLimitId")
+    snapshot = buckets.get("codex") if isinstance(buckets, dict) and buckets else result.get("rateLimits")
+    if not isinstance(snapshot, dict) or snapshot.get("limitId") not in (None, "codex"):
+        raise Stop("zlyhanie")
+    windows = []
+    for name in ("primary", "secondary"):
+        window = snapshot.get(name)
+        if not isinstance(window, dict):
+            continue
+        used = window.get("usedPercent")
+        if type(used) is not int or not 0 <= used <= 100:
+            continue
+        minutes, reset = window.get("windowDurationMins"), window.get("resetsAt")
+        windows.append({"window_key": name, "used_percent": used,
+                        "window_minutes": minutes if type(minutes) is int and 0 < minutes <= 2147483647 else None,
+                        "resets_at": reset if type(reset) is int and 0 < reset < 253402300800 else None})
+    return {"windows": windows, "observed_at": int(time.time())}
 
 
 def login(app, sink):
@@ -141,6 +241,8 @@ def serve(source, sink):
     app = application(setup)
     if setup["op"] == "stav":
         emit(sink, state(app))
+    elif setup["op"] == "kvota":
+        emit(sink, quota(app))
     else:
         login(app, sink)
     return 0
