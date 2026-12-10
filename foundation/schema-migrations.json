@@ -712,6 +712,14 @@
    "sha256": "c328cfcc56ec327ed2ba7c03a9b9ffa1e747301dafc1ada52399c05e5729f8e9",
    "rerunnable": true,
    "rollback": "Re-create owner_console_thread_members with the 0075 definition (bridge-grok-launch.sql); personal manager threads then answer recipient_unavailable again. No table, row or grant changes."
+  },
+  {
+   "id": "0085",
+   "file": "readiness-selection-change.sql",
+   "kind": "expand",
+   "sha256": "4a11e75d0909b4876b6b09f75aa94dbb4653c434765397bad6dbc8ff1f448e75",
+   "rerunnable": true,
+   "rollback": "Restore the previous application; the console then calls readiness_personal_transition without the expected original connection again. The procedure readiness_selection_change stays (No-Delete); no table, row or existing grant changes."
   }
  ]
 }
