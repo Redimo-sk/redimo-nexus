@@ -84,7 +84,14 @@ def private_directory(path: Path) -> Path:
     return path
 
 
-def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_started=None):
+def _die_with_parent():
+    # PR_SET_PDEATHSIG(SIGKILL): the CLI leaves its own session, so the caller's killpg cannot reach it.
+    import ctypes
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0) != 0:
+        os._exit(127)
+
+
+def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_started=None, die_with_parent=False):
     deadline = time.monotonic() + timeout
     output = bytearray()
     source = None
@@ -95,7 +102,7 @@ def _execute(argv, env, cwd, timeout, *, on_output=None, stdin_path=None, on_sta
             argv, env=env, cwd=cwd, stdin=source if source is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL if on_output is None else subprocess.STDOUT,
-            start_new_session=True, umask=0o077,
+            start_new_session=True, umask=0o077, preexec_fn=_die_with_parent if die_with_parent else None,
         ) as process:
             try:
                 if on_started is not None:
@@ -165,13 +172,16 @@ class ProviderApplication:
         self.profile = self.owner_state.joinpath("providers", provider.key, str(connection.account), connection.login)
 
     @contextmanager
-    def locked_profile(self):
+    def locked_profile(self, *, blocking=True):
         path = self.owner_state
         for part in self.profile.relative_to(path).parts:
             path = private_directory(path / part)
         fd = os.open(path / ".nexus.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ProviderFailure("provider_profile_busy") from None
             for name in self.provider.profile_directories:
                 private_directory(path / name)
             yield
@@ -262,13 +272,17 @@ class ProviderApplication:
             failure = ProviderOutcomeUnknown if started else ProviderFailure
             raise failure("provider_failed") from None
 
-    def login(self, on_output: Callable[[bytes], None], *, timeout: float = 600):
-        """Pass the CLI device login output to the owner's approved UI and wait for its exit."""
+    def login(self, on_output: Callable[[bytes], None], *, timeout: float = 600, blocking: bool = True,
+              die_with_parent: bool = False):
+        """Pass the CLI device login output to the owner's approved UI and wait for its exit.
+        blocking=False fails with provider_profile_busy instead of waiting for a bridge turn;
+        die_with_parent ends the CLI when the calling process ends (holder login helper)."""
         if not self.method.command or self.method.api_key_env is not None:
             raise ProviderFailure("provider_login_unavailable")
-        with self.locked_profile():
+        with self.locked_profile(blocking=blocking):
             argv = [str(self.provider.binary), *self.method.command]
-            _execute(argv, self._environment(), self.profile, timeout, on_output=on_output)
+            _execute(argv, self._environment(), self.profile, timeout, on_output=on_output,
+                     die_with_parent=die_with_parent)
 
     def signed_in(self) -> bool:
         """Read the official CLI's local sign-in state; no prompt, no model turn."""

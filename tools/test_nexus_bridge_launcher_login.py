@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
+"""Unprivileged tests of the Grok launcher login socket (R6a.2). No root, DB, network or real Grok CLI.
+
+spawn() is replaced by the same helper under the test's own uid (setpriv needs root); the helper and a
+synthetic CLI run as real processes, so process ends, the profile lock and the profile path are real.
+"""
+import contextlib
+import dataclasses
+import grp
+import io
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+FOUNDATION = ROOT / "foundation"
+sys.path.insert(0, str(FOUNDATION))
+import nexus_bridge_launcher as L  # noqa: E402
+
+CID = "aaaaaaaa-bbbb-4ccc-8ddd-000000000075"
+MARKER = "MRKR-7Q2Z"
+URL = "https://accounts.x.ai/oauth2/device?user_code=" + MARKER
+
+CLI = r'''#!/usr/bin/python3 -I
+import json, os, sys, time
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+scen = json.load(open(os.path.join(here, "scenario.json")))
+home = os.environ["GROK_HOME"]
+auth = os.path.join(home, "auth.json")
+def note(name, value):
+    with open(os.path.join(here, name), "a") as f:
+        f.write(str(value) + "\n")
+if sys.argv[1:] == ["models"]:
+    note("calls", "models")
+    if os.path.exists(auth):
+        sys.stdout.write("Default model: grok-build\nAvailable models:\n  grok-build\n")
+    else:
+        sys.stdout.write("You are not authenticated.\nDefault model: grok-build\nAvailable models:\n")
+    sys.exit(scen.get("models_rc", 0))
+if sys.argv[1:] == ["login", "--device-auth"]:
+    note("calls", "login")
+    note("pids", os.getpid())
+    out = sys.stdout
+    out.write("Grok Build device login\n" + "x" * scen.get("noise", 0) + "\n"); out.flush()
+    url = scen["url"]
+    half = len(url) // 2
+    out.write("Open " + url[:half]); out.flush(); time.sleep(0.2)
+    out.write(url[half:] + "\n"); out.flush()
+    if scen.get("expires"):
+        out.write("The code expires in %d seconds\n" % scen["expires"]); out.flush()
+    if scen.get("approve") is not None:
+        time.sleep(scen["approve"])
+        if scen.get("write_auth", True):
+            with open(auth, "w") as f:
+                f.write("{}")
+            os.chmod(auth, 0o600)
+        sys.exit(0)
+    time.sleep(1000)
+sys.exit(2)
+'''
+
+WRAPPER = '''import dataclasses, sys
+from pathlib import Path
+sys.path.insert(0, {foundation!r})
+import provider_bridge_catalog as c
+c.PROVIDERS["grok"] = dataclasses.replace(c.PROVIDERS["grok"], binary=Path({cli!r}), available=None)
+import grok_profile_login
+sys.exit(grok_profile_login.main())
+'''
+
+
+def gone(pid, seconds=8):
+    """True when the process ended (missing or a zombie) within seconds."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return True
+        except FileNotFoundError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def wait_for(predicate, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class Fixture:
+    """Synthetic CLI, holder profile and a launcher login socket served under the test's uid."""
+
+    def __init__(self, console_uid=None, holder_uid=None, provider="grok", work=None):
+        self.dir = Path(tempfile.mkdtemp(prefix="grok-login-"))
+        os.chmod(self.dir, 0o700)
+        self.cli = self.dir / "grok"
+        self.cli.write_text(CLI)
+        self.cli.chmod(0o700)
+        self.scenario(url=URL, approve=0.5)
+        self.state = self.dir / "state"
+        self.state.mkdir(mode=0o700)
+        self.wrapper = self.dir / "helper.py"
+        self.wrapper.write_text(WRAPPER.format(foundation=str(FOUNDATION), cli=str(self.cli)))
+        self.helpers = []
+        self.stderr = []
+        item = dict(connection=CID, account=1, owner_state=str(self.state))
+        if work is not None:
+            item["work"] = work
+        holder = SimpleNamespace(pw_uid=os.getuid() + 1 if holder_uid is None else holder_uid,
+                                 pw_gid=os.getgid(), pw_dir=str(self.dir))
+        self.cfg = SimpleNamespace(provider=provider, grok={"holder": item}, holders={"holder": holder},
+                                   work={"holder": True if work is None else work})
+        self.wake = {"holder": threading.Event()}
+        self.handler = L.HolderLogin(self.cfg, self.wake, os.getuid() if console_uid is None else console_uid)
+        self.sock = self.dir / "login.sock"
+        self.patch = mock.patch.object(L, "spawn", self.spawn)
+        self.patch.start()
+        self.srv = L.login_server(self.sock, grp.getgrgid(os.getgid()).gr_name)
+        threading.Thread(target=L.login_listener, args=(self.handler, self.srv), daemon=True).start()
+
+    def scenario(self, **values):
+        (self.dir / "scenario.json").write_text(json.dumps(values))
+
+    def spawn(self, entry, argv, env):
+        assert argv == [L.PYTHON, "-I", "-B", str(FOUNDATION / "grok_profile_login.py")]
+        # The helper's stderr is the service journal here; it is kept for the marker check.
+        with open(self.dir / "helper-stderr", "ab") as journal:
+            child = subprocess.Popen([sys.executable, "-I", "-B", str(self.wrapper)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=journal, cwd="/", bufsize=0,
+                                     env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+        child.nexus_pidfd = os.pidfd_open(child.pid)
+        child.nexus_entry = None
+        child.nexus_life = None
+        self.helpers.append(child)
+        return child
+
+    def lines(self, name):
+        try:
+            return (self.dir / name).read_text().split()
+        except FileNotFoundError:
+            return []
+
+    def journal(self):
+        for child in self.helpers:
+            child.wait(10)
+        path = self.dir / "helper-stderr"
+        return path.read_bytes() if path.exists() else b""
+
+    def cli_pids(self):
+        return [int(x) for x in self.lines("pids")]
+
+    def auth(self):
+        return self.state / "providers" / "grok" / "1" / "subscription" / ".grok" / "auth.json"
+
+    def application(self):
+        import provider_bridge_catalog as c
+        from provider_application import Connection, ProviderApplication
+        provider = dataclasses.replace(c.PROVIDERS["grok"], binary=self.cli, available=None)
+        return ProviderApplication(provider, Connection(CID, "grok", "subscription", 1, "manager"), self.state)
+
+    def request(self, raw):
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.connect(str(self.sock))
+        conn.settimeout(60)
+        conn.sendall(raw)
+        return conn
+
+    def close(self):
+        self.patch.stop()
+        self.srv.close()
+        for child in self.helpers:
+            L.stop(child)
+        for pid in self.cli_pids():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, 9)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def read_json(conn):
+    data = b""
+    while b"\n" not in data:
+        piece = conn.recv(1024)
+        if not piece:
+            break
+        data += piece
+    return json.loads(data.split(b"\n", 1)[0])
+
+
+def ask(fx, op="login", cid=CID):
+    return fx.request((json.dumps({"op": op, "connection": cid}) + "\n").encode())
+
+
+class LoginSocketTest(unittest.TestCase):
+    def setUp(self):
+        self.out = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.out)
+        self.redirect.__enter__()
+
+    def tearDown(self):
+        self.redirect.__exit__(None, None, None)
+        if getattr(self, "fx", None):
+            self.fx.close()
+
+    def test_foreign_uid_is_denied_before_reading(self):
+        self.fx = Fixture(console_uid=os.getuid() + 7)
+        conn = ask(self.fx)
+        self.assertEqual(read_json(conn), {"error": "denied"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_oversized_or_invalid_request_is_denied(self):
+        self.fx = Fixture()
+        cases = [b"x" * 600 + b"\n", b"not json\n", b'{"op":"login"}\n',
+                 json.dumps({"op": "login", "connection": CID, "holder": "root"}).encode() + b"\n",
+                 json.dumps({"op": "logout", "connection": CID}).encode() + b"\n",
+                 json.dumps({"op": "login", "connection": CID}).encode() + b"\nextra"]
+        for raw in cases:
+            with self.subTest(raw=raw[:40]):
+                self.assertEqual(read_json(self.fx.request(raw)), {"error": "denied"})
+        started = time.monotonic()
+        self.assertEqual(read_json(self.fx.request(b'{"op":')), {"error": "denied"})  # no line: ~2 s limit
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_claude_launcher_knows_neither_login_nor_state(self):
+        self.fx = Fixture(provider="claude")
+        for op in ("login", "stav"):
+            self.assertEqual(read_json(ask(self.fx, op)), {"error": "denied"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_unknown_connection_is_not_ready_and_starts_nothing(self):
+        self.fx = Fixture()
+        other = "aaaaaaaa-bbbb-4ccc-8ddd-000000000076"
+        self.assertEqual(read_json(ask(self.fx, "login", other)), {"error": "nepripravene"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_shared_console_and_holder_uid_is_refused(self):
+        self.fx = Fixture(holder_uid=os.getuid())
+        for op in ("login", "stav"):
+            self.assertEqual(read_json(ask(self.fx, op)), {"error": "nepripravene_spolocne_uid"})
+        self.assertEqual(self.fx.helpers, [])
+        self.assertEqual(self.fx.lines("calls"), [])
+
+    def test_login_writes_the_holder_profile_and_wakes_the_holder(self):
+        self.fx = Fixture()
+        conn = ask(self.fx)
+        challenge = read_json(conn)
+        self.assertEqual(challenge, {"url": URL, "code": MARKER, "seconds": 600})
+        self.assertEqual(read_json(conn), {"stav": "OVERENE", "dovod": "ok"})
+        self.assertTrue(self.fx.auth().is_file())
+        self.assertTrue(self.fx.wake["holder"].is_set())
+        self.assertNotIn(MARKER, self.out.getvalue())
+        self.assertIn('"event":"holder_login"', self.out.getvalue())
+        self.assertNotIn(MARKER.encode(), self.fx.journal())
+
+    def test_wake_works_while_a_login_runs(self):
+        self.fx = Fixture()
+        self.fx.scenario(url=URL)  # never approved
+        conn = ask(self.fx)
+        self.assertEqual(read_json(conn)["code"], MARKER)
+        me = SimpleNamespace(pw_uid=os.getuid())
+        wake = {"me": threading.Event()}
+        path = self.fx.dir / "launch.sock"
+        threading.Thread(target=L.listener, args=(SimpleNamespace(holders={"me": me}), wake, path),
+                         daemon=True).start()
+        self.assertTrue(wait_for(path.exists))
+        waker = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        waker.connect(str(path))
+        self.assertEqual(waker.recv(16), b"ok\n")
+        self.assertTrue(wake["me"].wait(2))
+        conn.close()
+
+    def test_second_login_ends_the_first_helper_and_cli(self):
+        self.fx = Fixture()
+        self.fx.scenario(url=URL)
+        first = ask(self.fx)
+        self.assertEqual(read_json(first)["code"], MARKER)
+        pid = self.fx.cli_pids()[0]
+        second = ask(self.fx)
+        self.assertEqual(read_json(second)["code"], MARKER)
+        self.assertTrue(gone(pid))
+        self.assertEqual(self.fx.helpers[0].wait(10) is not None, True)
+        self.assertEqual(len(self.fx.cli_pids()), 2)
+        second.close()
+        self.assertTrue(gone(self.fx.cli_pids()[1]))
+
+    def test_state_is_cached_for_five_seconds(self):
+        self.fx = Fixture()
+        self.assertEqual(read_json(ask(self.fx, "stav")), {"stav": "NEOVERENE", "dovod": "odhlaseny"})
+        self.assertEqual(read_json(ask(self.fx, "stav")), {"stav": "NEOVERENE", "dovod": "odhlaseny"})
+        self.assertEqual(self.fx.lines("calls"), ["models"])
+
+    def test_busy_profile_returns_fixed_code(self):
+        self.fx = Fixture()
+        with self.fx.application().locked_profile():
+            conn = ask(self.fx)
+            self.assertEqual(read_json(conn), {"error": "profil_obsadeny"})
+        self.assertEqual(self.fx.lines("calls"), [])
+
+
+class WorkFlagTest(unittest.TestCase):
+    def test_flag_parsing_keeps_existing_configurations(self):
+        grok = pwd.struct_passwd(("grok-holder", "x", 4243, 4243, "", "/home/grok", "/usr/sbin/nologin"))
+        base = dict(name=grok.pw_name, provider="grok", connection=CID, thread=3, account=1,
+                    owner_state="/home/grok/state")
+        with mock.patch.object(pwd, "getpwnam", return_value=grok):
+            self.assertEqual(L.Config({"holders": [base]}, "grok").work, {"grok-holder": True})
+            self.assertEqual(L.Config({"holders": [dict(base, work=False)]}, "grok").work, {"grok-holder": False})
+            with self.assertRaises(ValueError):
+                L.Config({"holders": [dict(base, work="no")]}, "grok")
+
+    def test_work_false_serves_login_but_starts_no_cycle(self):
+        fx = Fixture(work=False)
+        out = io.StringIO()
+        try:
+            registrar = SimpleNamespace(pw_name=L.reg.GROK_REGISTRAR)
+            console = SimpleNamespace(pw_uid=os.getuid())
+
+            class Done(Exception):
+                pass
+
+            def serve_forever():
+                # The service now serves only login.sock: a full login works and no cycle ran.
+                conn = ask(fx)
+                self.assertEqual(read_json(conn)["code"], MARKER)
+                self.assertEqual(read_json(conn)["stav"], "OVERENE")
+                raise Done
+
+            with (contextlib.redirect_stdout(out),
+                  mock.patch.object(L.os, "getuid", return_value=4000), mock.patch.object(L.os, "geteuid", return_value=4000),
+                  mock.patch.object(L.pwd, "getpwuid", return_value=registrar),
+                  mock.patch.object(L.pwd, "getpwnam", return_value=console),
+                  mock.patch.object(L.Config, "load", return_value=fx.cfg),
+                  mock.patch.object(L.seccomp, "install"),
+                  mock.patch.object(L, "listener"),
+                  mock.patch.object(L, "login_server", return_value=fx.srv),
+                  mock.patch.object(L, "HolderLogin", return_value=fx.handler),
+                  mock.patch.object(L, "cycle") as cycle,
+                  mock.patch.object(L, "serve_forever", serve_forever),
+                  mock.patch.object(L.signal, "signal")):
+                fx.cfg.range = (61000, 61999)
+                fx.cfg.socket = fx.dir / "launch.sock"
+                with self.assertRaises(Done):
+                    L.main()
+            cycle.assert_not_called()
+            self.assertNotIn(MARKER, out.getvalue())
+        finally:
+            fx.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
