@@ -63,6 +63,9 @@ CONSOLE_ACCOUNT = 'nexus-console'  # User= of redimo-nexus.service
 LOGIN_REQUEST = 512
 LOGIN_READ_SECONDS = 2
 STATE_CACHE_SECONDS = 5
+# A holder's own turn holds the profile lock for up to ANSWER_SECONDS and needs the sign-in; meanwhile a busy profile
+# keeps the last verified state instead of reporting the holder as signed out (10. 12. 2026).
+BUSY_KEEPS_VERIFIED_SECONDS = 360
 QUOTA_SECONDS = 20
 QUOTA_ERRORS = ('nepripravene', 'neplatne_spojenie', 'prebieha', 'vyprsalo', 'zlyhanie')
 REGISTRAR = reg.REGISTRAR
@@ -530,6 +533,7 @@ class HolderLogin:
         self.lock = threading.Lock()
         self.helpers = {}   # holder -> running helper; at most one attempt per holder
         self.states = {}    # holder -> (monotonic time, reply)
+        self.verified = {}  # holder -> monotonic time of the last real OVERENE from the helper
         self.measuring = set()  # holders with a running quota measurement (R6a3c)
 
     def holder(self, cid):
@@ -574,8 +578,16 @@ class HolderLogin:
         finally:
             stop(child)
         reply = self.verdict(event)
+        now = time.monotonic()
         with self.lock:
-            self.states[name] = (time.monotonic(), reply)
+            if reply['stav'] == 'OVERENE':
+                self.verified[name] = now
+            elif (reply == {'stav': 'NEOVERENE', 'dovod': 'profil_obsadeny'}
+                  and now - self.verified.get(name, -BUSY_KEEPS_VERIFIED_SECONDS - 1) <= BUSY_KEEPS_VERIFIED_SECONDS):
+                reply = {'stav': 'OVERENE', 'dovod': 'ok'}
+            else:
+                self.verified.pop(name, None)
+            self.states[name] = (now, reply)
         return reply
 
     def quota(self, cid):
@@ -637,6 +649,7 @@ class HolderLogin:
         with self.lock:
             previous = self.helpers.pop(name, None)
             self.states.pop(name, None)
+            self.verified.pop(name, None)
         stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
         child = self.start(name, 'login')
         stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
