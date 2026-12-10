@@ -148,7 +148,7 @@ class QuotaTest(unittest.TestCase):
             raise OSError("no launcher")
         with mock.patch.object(console, "_ask", ask):
             self.assertIsNone(console.HolderLogin(str(self.sock)).quota(CID))
-        self.assertEqual(seen, [("kvota", CID, 25)])
+        self.assertEqual(seen, [("kvota", CID, 70)])
 
     def test_missing_socket(self):
         with self.assertNoLogs(level=logging.DEBUG):

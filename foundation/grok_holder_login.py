@@ -38,10 +38,11 @@ STATE_SECONDS = 50
 # The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
 # connection open for that whole window, because closing it cancels the attempt in the launcher.
 RESULT_GRACE_SECONDS = 45
-# Quota read through the launcher (op 'kvota'). The launcher's measurement deadline is 20 s; the console waits 25 s.
+# Quota read through the launcher (op 'kvota'). The launcher first confirms the sign-in (up to 45 s without its
+# cache), then measures (deadline 20 s); the console waits 70 s, as agreed with Rozhranie 2.
 # The wire shape is proposed and awaits confirmation by Rozhranie 2: every key is kept here, in one place.
 QUOTA_OP = 'kvota'
-QUOTA_SECONDS = 25
+QUOTA_SECONDS = 70
 QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
 QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
 # Codex answer to the same op (confirmed by Rozhranie 2, 21:07Z): {"windows": [...], "observed_at": <int s>}; every
