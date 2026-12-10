@@ -307,6 +307,31 @@ class LoginSocketTest(unittest.TestCase):
         self.assertEqual(read_json(ask(self.fx, "stav")), {"stav": "NEOVERENE", "dovod": "odhlaseny"})
         self.assertEqual(self.fx.lines("calls"), ["models"])
 
+    def test_busy_profile_keeps_a_recent_verified_state_only(self):
+        self.fx = Fixture()
+        auth = self.fx.auth()
+        auth.parent.mkdir(parents=True, mode=0o700)
+        for part in auth.parents:
+            if part == self.fx.state:
+                break
+            part.chmod(0o700)
+        auth.write_text("{}")
+        cid = (CID,) if "cid" in L.HolderLogin.state.__code__.co_varnames else ()
+        state = lambda: self.fx.handler.state("holder", *cid)
+        with self.fx.application().locked_profile(), mock.patch.object(L, "STATE_CACHE_SECONDS", 0):
+            self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "profil_obsadeny"})  # never verified yet
+        with mock.patch.object(L, "STATE_CACHE_SECONDS", 0):
+            self.assertEqual(state(), {"stav": "OVERENE", "dovod": "ok"})
+            with self.fx.application().locked_profile():
+                # The holder's own turn holds the profile and needs the sign-in: the last verdict stays.
+                self.assertEqual(state(), {"stav": "OVERENE", "dovod": "ok"})
+                with mock.patch.object(L, "BUSY_KEEPS_VERIFIED_SECONDS", 0):
+                    self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "profil_obsadeny"})
+            auth.unlink()
+            self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "odhlaseny"})
+            with self.fx.application().locked_profile():
+                self.assertEqual(state(), {"stav": "NEOVERENE", "dovod": "profil_obsadeny"})
+
     def test_busy_profile_returns_fixed_code(self):
         self.fx = Fixture()
         with self.fx.application().locked_profile():
