@@ -400,10 +400,21 @@ class Onboarding:
         """R6a.3: without any Grok selection the card creates and selects the device connection the way it did
         before R6a.2 (begin_action, one transition, one new CID), but signs nothing in: no account flow, no
         launcher, no CLI, no temporary profile. The expected-CID change makes a selection made elsewhere in
-        the meantime a conflict. None when a selection exists: the R6a.2 login then applies unchanged."""
+        the meantime a conflict. None when a selection exists: the R6a.2 login then applies unchanged.
+        R2-P132: on every login with an existing or a just created grok_device selection the selected CID is
+        bound to the bridge holder (owner_grok_bridge_bind) in its own cursor after the selection's commit,
+        still under both locks. Without a holder or thread the card stays 'not ready' and no launcher is asked."""
         with self.lock, self.store.provider_lock('grok'):
-            if self.selection('grok') is not None:
-                return None
+            row = self.selection('grok')
+            if row is not None:
+                if (row['access_mode'], row['access_method']) != ('subscription', 'grok_device'):
+                    return None  # holder_binding answers the conflict as before
+                cid = str(uuid.UUID(row['connection_id']))
+                if data.get('connection_id') not in (None, cid):
+                    return None  # likewise
+                if self.bridge_bind(cid) in (None, 'bound'):
+                    return None
+                return dict(HOLDER_NOT_READY, connection_id=cid)
             if data.get('connection_id') is not None:
                 raise SetupConflict('agent_connection_changed')
             session = self.dispatch.begin_action('grok', 'subscription', 'grok_device', 'login', expected=None)
@@ -411,7 +422,29 @@ class Onboarding:
                 # No personal Grok slot: nothing was stored, so no CID is offered to the card.
                 self.dispatch.sessions.pop('grok', None)
                 raise SetupConflict('agent_connection_changed')
+            self.bridge_bind(session.generation)
             return dict(HOLDER_NOT_READY, connection_id=session.generation)
+
+    def bridge_bind(self, cid):
+        """R2-P132: owner_grok_bridge_bind for the selected CID in a separate statement and cursor. Returns
+        'bound', 'holder_missing' or 'thread_missing', or None on an older schema without the procedure (1305).
+        'conflict' is 409; any other database error is the unavailable holder (502)."""
+        from maria_owner import DatabaseUnavailable
+        try:
+            with self.store.cursor() as cur:
+                try:
+                    result = agent_readiness.bridge_bind(cur, cid)
+                except self.store.driver.MySQLError as err:
+                    if err.args and err.args[0] == 1305:
+                        return None
+                    raise grok_holder_login.Unavailable('grok_holder_unavailable') from None
+        except DatabaseUnavailable:
+            raise grok_holder_login.Unavailable('grok_holder_unavailable') from None
+        if result == 'conflict':
+            raise SetupConflict('agent_connection_changed')
+        if result not in ('bound', 'holder_missing', 'thread_missing'):
+            raise grok_holder_login.Unavailable('grok_holder_unavailable')
+        return result
 
     def codex_select(self):
         """R6a.3c: the Codex card creates a missing chatgpt_device selection the way holder_select does for Grok,

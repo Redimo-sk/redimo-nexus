@@ -42,11 +42,25 @@ class FakeDb:
         self.bound = bound
         self.setup_lock = threading.Lock()
         self.changes = []
+        self.events = []
+        self.binds = []
+        self.bind_answer = "bound"  # a result string, or an exception to raise
+
+    def bind(self, cur, cid):
+        """owner_grok_bridge_bind: answers only for the still selected grok_device CID."""
+        self.events.append(("bind", cur))
+        self.binds.append(cid)
+        if isinstance(self.bind_answer, Exception):
+            raise self.bind_answer
+        if not self.selected or self.selected["connection_id"] != cid:
+            return "conflict"
+        return self.bind_answer
 
     def rows(self, cur):
         return {"grok": dict(self.selected)} if self.selected else {}
 
     def change(self, cur, provider, mode, method, expected, cid):
+        self.events.append(("change", cur))
         with self.setup_lock:
             current = self.selected["connection_id"] if self.selected else None
             if current != expected:
@@ -59,13 +73,27 @@ class FakeDb:
             return cid is not None
 
 
+class MySQLError(Exception):
+    pass
+
+
 class Store:
+    driver = type("Driver", (), {"MySQLError": MySQLError})
+    events = None  # a list to record cursor opening and closing
+
     def __init__(self):
         self.locks = {}
 
     @contextmanager
     def cursor(self):
-        yield object()
+        cur = object()
+        if self.events is not None:
+            self.events.append(("open", cur))
+        try:
+            yield cur
+        finally:
+            if self.events is not None:
+                self.events.append(("close", cur))
 
     @contextmanager
     def provider_lock(self, name, optional=False):
@@ -105,6 +133,7 @@ class Base(unittest.TestCase):
         patch(onboarding, "application", lambda name, method=None: ("Grok", True, ["subscription", "api"]))
         patch(agent_dispatch.agent_readiness, "change_selection", self.db.change)
         patch(agent_dispatch.agent_readiness, "transition", side_effect=AssertionError("unconditional transition"))
+        patch(onboarding.agent_readiness, "bridge_bind", self.db.bind)
         self.native = mock.Mock(**{"begin.side_effect": AssertionError("console login"),
                                    "status.side_effect": AssertionError("console status"),
                                    "disconnect.side_effect": AssertionError("console disconnect")})
@@ -373,6 +402,153 @@ class ExpectedTransitionTest(Base):
             ob.invoke(dict(self.API, action="disconnect", connection_id=CID))
         self.assertIsNone(self.db.selected)
         self.assertEqual(self.db.changes, [("grok", "api", "fixture_api", CID, None)])
+
+
+class BridgeBindTest(Base):
+    """R2-P132: every grok_device login binds the selected CID to the bridge holder (owner_grok_bridge_bind)."""
+
+    def login(self, ob, **extra):
+        return ob.invoke(dict(GROK, action="login", **extra), owner_session="owner-a")
+
+    def no_launcher(self):
+        return mock.patch.object(console, "_ask", side_effect=AssertionError("launcher"))
+
+    def test_bind_after_the_selection_is_created(self):
+        ob = card(self.db)
+        with self.no_launcher():
+            result = self.login(ob)
+        cid = self.db.selected["connection_id"]
+        self.assertEqual(self.db.binds, [cid])
+        self.assertEqual(result, dict(onboarding.HOLDER_NOT_READY, connection_id=cid))
+
+    def test_order_selection_committed_then_bind_in_its_own_cursor(self):
+        ob = card(self.db)
+        ob.store.events = self.db.events
+        held = []
+        real = self.db.bind
+
+        def bind(cur, cid):
+            held.append((ob.lock.locked(), ob.store.locks["grok"].locked()))
+            return real(cur, cid)
+        with self.no_launcher(), mock.patch.object(onboarding.agent_readiness, "bridge_bind", bind):
+            self.login(ob)
+        kinds = [kind for kind, _ in self.db.events]
+        change_cur = next(cur for kind, cur in self.db.events if kind == "change")
+        bind_cur = next(cur for kind, cur in self.db.events if kind == "bind")
+        self.assertIsNot(change_cur, bind_cur)
+        self.assertLess(self.db.events.index(("close", change_cur)), self.db.events.index(("open", bind_cur)))
+        self.assertLess(kinds.index("change"), kinds.index("bind"))
+        self.assertEqual(held, [(True, True)])
+
+    def test_conflict_is_409_and_no_launcher(self):
+        self.db.bind_answer = "conflict"
+        ob = card(self.db)
+        with self.no_launcher(), self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.login(ob)
+        self.assertEqual(len(self.db.binds), 1)
+
+    def test_older_schema_without_the_procedure_behaves_as_before(self):
+        self.db.bind_answer = MySQLError(1305, "PROCEDURE nexus.owner_grok_bridge_bind does not exist")
+        ob = card(self.db)
+        with self.no_launcher():
+            result = self.login(ob)
+        cid = self.db.selected["connection_id"]
+        self.assertEqual(result, dict(onboarding.HOLDER_NOT_READY, connection_id=cid))
+        with self.assertRaises(console.Unavailable):  # R6a.2 with an unreachable launcher, as today
+            self.login(ob)
+        self.assertEqual(self.db.binds, [cid, cid])
+        self.assertEqual(len(self.db.changes), 1)
+
+    def test_other_database_error_is_502(self):
+        for err in (MySQLError(1644, "login_bound_to_another_agent"), MySQLError(2013, "lost")):
+            with self.subTest(err=err.args[0]):
+                self.db.selected, self.db.binds, self.db.changes = None, [], []
+                self.db.bind_answer = err
+                ob = card(self.db)
+                with self.no_launcher(), self.assertRaises(console.Unavailable):
+                    self.login(ob)
+                self.assertEqual(len(self.db.binds), 1)
+
+
+class BridgeBindExistingTest(Base):
+    selected = dict(DEVICE, connection_id=CID)
+
+    def login(self, ob, **extra):
+        return ob.invoke(dict(GROK, action="login", **extra), owner_session="owner-a")
+
+    def test_bind_before_the_login_of_an_existing_selection(self):
+        fx = Fixture()
+        self.addCleanup(fx.close)
+        fx.scenario(url=URL)
+        ob = card(self.db, str(fx.sock))
+        asked = []
+        real = self.db.bind
+
+        def bind(cur, cid):
+            asked.append(("bind", fx.lines("calls").count("login")))
+            return real(cur, cid)
+        with mock.patch.object(onboarding.agent_readiness, "bridge_bind", bind):
+            result = self.login(ob, connection_id=CID)
+        self.assertEqual(asked, [("bind", 0)])
+        self.assertEqual(self.db.binds, [CID])
+        self.assertEqual((result["login_state"], result["connection_id"]), ("pending", CID))
+        self.assertEqual(fx.lines("calls").count("login"), 1)
+        self.assertEqual(self.db.changes, [])
+        ob.holder_login.cancel()
+
+    def test_repeated_bind_on_every_login(self):
+        ob = card(self.db)
+        before = self.snapshot(ob)
+        for _ in range(3):
+            with self.assertRaises(console.Unavailable):  # bound, then R6a.2 without a launcher
+                self.login(ob)
+        self.assertEqual(self.db.binds, [CID] * 3)
+        self.assertEqual(self.snapshot(ob), before)
+        self.assertEqual(self.db.changes, [])
+
+    def test_conflict_is_409_and_no_launcher(self):
+        self.db.bind_answer = "conflict"
+        ob = card(self.db)
+        with mock.patch.object(console, "_ask", side_effect=AssertionError("launcher")), \
+                self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.login(ob)
+        self.assertEqual(self.db.binds, [CID])
+        self.assertIsNone(ob.holder_login.attempt)
+
+    def test_holder_or_thread_missing_is_idle_with_the_cid_and_no_launcher(self):
+        for answer in ("holder_missing", "thread_missing"):
+            with self.subTest(answer=answer):
+                self.db.bind_answer, self.db.binds = answer, []
+                ob = card(self.db)
+                with mock.patch.object(console, "_ask", side_effect=AssertionError("launcher")):
+                    result = self.login(ob)
+                self.assertEqual(result, {"provider": "grok", "mode": "subscription", "ready": False,
+                                          "login_state": "idle", "holder_verified": False, "connection_id": CID})
+                self.assertEqual(self.db.binds, [CID])
+                self.assertIsNone(ob.holder_login.attempt)
+                self.assertEqual(self.db.changes, [])
+
+    def test_other_database_error_is_502_and_no_launcher(self):
+        self.db.bind_answer = MySQLError(1213, "deadlock")
+        ob = card(self.db)
+        with mock.patch.object(console, "_ask", side_effect=AssertionError("launcher")), \
+                self.assertRaisesRegex(console.Unavailable, "grok_holder_unavailable"):
+            self.login(ob)
+
+    def test_addressed_foreign_cid_conflicts_without_bind(self):
+        ob = card(self.db)
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.login(ob, connection_id=OTHER)
+        self.assertEqual(self.db.binds, [])
+
+    def test_disconnect_and_status_do_not_bind(self):
+        ob = card(self.db)
+        ob.holder_login.cancel = mock.Mock()
+        with self.assertRaises(console.Unavailable):
+            ob.invoke(dict(GROK, action="status"), owner_session="owner-a")
+        ob.invoke(dict(GROK, action="disconnect", connection_id=CID), owner_session="owner-a")
+        self.assertIsNone(self.db.selected)
+        self.assertEqual(self.db.binds, [])
 
 
 class CardSourceTest(unittest.TestCase):
