@@ -266,7 +266,9 @@ class ProviderApplication:
             return self._turn(prompt, provider_session_id, mark_started)
         except ProviderFailure as exc:
             if started:
-                raise ProviderOutcomeUnknown(str(exc)) from None
+                unknown = ProviderOutcomeUnknown(str(exc))
+                unknown.acp_step = getattr(exc, "acp_step", None)
+                raise unknown from None
             raise
         except Exception:
             failure = ProviderOutcomeUnknown if started else ProviderFailure

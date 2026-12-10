@@ -61,7 +61,9 @@ def _grok_acp_turn(binary: Path, profile: Path, env: dict[str, str], prompt: str
             argv, env, work, prompt, deadline=time.monotonic() + timeout,
             session_file=grok_acp.session_path(state, conversation), on_started=on_started)
     except grok_acp.AcpFailure as failure:
-        raise ProviderFailure(str(failure)) from None
+        problem = ProviderFailure(str(failure))
+        problem.acp_step = failure.step    # fixed step name only, for the launcher log
+        raise problem from None
     return answer
 
 
