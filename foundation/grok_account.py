@@ -3,15 +3,14 @@
 """The owner's Grok Build device login in the official CLI, isolated from API-key billing."""
 import os
 from pathlib import Path
-import re
 import selectors
 import signal
 import stat
 import subprocess
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
 
+import grok_device_challenge
 import grok_native as grok
 
 _lock = threading.RLock()
@@ -20,18 +19,8 @@ _state = 'idle'
 LOGIN_TIMEOUT = 600
 
 
-def _challenge(raw):
-    for match in re.finditer(rb'https://[^\s<>"\x1b]+',raw):
-        url = match.group().decode('ascii','strict')
-        address = urlsplit(url)
-        if (address.scheme != 'https' or address.netloc != 'accounts.x.ai' or
-                address.path != '/oauth2/device' or address.fragment):
-            continue
-        params = parse_qs(address.query,strict_parsing=True)
-        codes = params.get('user_code',[])
-        if set(params)=={'user_code'} and len(codes)==1 and re.fullmatch(r'[A-Z0-9]{4}-[A-Z0-9]{4}',codes[0]):
-            return {'url':url,'code':codes[0]}
-    return None
+# Shared with the holder's profile helper (grok_profile_login.py).
+_challenge = grok_device_challenge.challenge
 
 
 class Account:

@@ -175,10 +175,13 @@ grok-bridge-readiness.sql
 grok-k1-pilot.sql
 grok-readiness-window.sql
 grok_account.py
+grok_device_challenge.py
 grok_acp.py
 grok_billing.py
 grok_limits.py
 grok_native.py
+grok_holder_login.py
+grok_profile_login.py
 grokbot_bridge_probe.py
 groq-chat-lock.json
 groq_chat.py

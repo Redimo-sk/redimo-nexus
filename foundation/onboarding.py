@@ -21,6 +21,8 @@ from maria_owner import require_active_owner
 import qwen_native
 import agent_dispatch
 import agent_readiness
+import grok_holder_login
+from l0_catalog import selected_local_connections
 
 MIGRATION_SCOPE = "plán migrácie existujúceho ekosystému do Redimo Nexus"
 BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
@@ -41,6 +43,7 @@ class Onboarding:
         self.lock = threading.Lock()
         self.activity_lock = threading.Lock()
         self.dispatch = agent_dispatch.AgentDispatch(store)
+        self.holder_login = grok_holder_login.HolderLogin()
 
     # Presence of a pending migration alone never enables a team pilot.
     public_team_brief_only = True
@@ -341,7 +344,34 @@ class Onboarding:
             return SUBSCRIPTION_APPS[name].ready()
         return name in API_APPS and API_APPS[name].ready()
 
-    def invoke(self, data):
+    def holder_binding(self, data):
+        """R6a.2: the selected Grok device connection the bridge launcher is configured with.
+        Read only; no transition, no new CID, the selection and generation stay as they are."""
+        with self.store.cursor() as cur:
+            require_active_owner(cur)
+            row = selected_local_connections(cur).get('grok')
+        if not row or (row['access_mode'], row['access_method']) != ('subscription', 'grok_device'):
+            raise SetupConflict('agent_connection_changed')
+        cid = str(uuid.UUID(row['connection_id']))
+        current = self.dispatch.sessions.get('grok')
+        generation = current.generation if current and (current.mode, current.method) == ('subscription', 'grok_device') else cid
+        expected = data.get('connection_id')
+        if expected is not None and expected != cid:
+            raise SetupConflict('agent_connection_changed')
+        return cid, generation
+
+    def holder_device(self, action, data, owner_session):
+        """Grok device login and state of the holder's persistent profile through the bridge launcher."""
+        if not isinstance(owner_session, str) or not owner_session:
+            raise SetupConflict('agent_connection_changed')
+        cid, generation = self.holder_binding(data)
+        if action == 'status':
+            state = self.holder_login.status(owner_session, cid, generation)
+        else:
+            state = self.holder_login.begin(owner_session, cid, generation)
+        return {'provider': 'grok', 'mode': 'subscription', **state, 'connection_id': cid}
+
+    def invoke(self, data, owner_session=None):
         name = data['provider']
         with self.store.cursor() as cur:
             require_active_owner(cur)
@@ -452,14 +482,14 @@ class Onboarding:
                 return {'provider': name, 'mode': mode, **(handle.status() if handle else {'ready': False, 'login_state': 'idle'})}
             if mode == 'subscription' and selected['flow'] != 'api_key' and name in SUBSCRIPTION_APPS:
                 if (name,method) == ('grok','grok_device'):
-                    with self.lock:
-                        session = self.dispatch.sessions.get(name)
-                        state = SUBSCRIPTION_APPS[name].status()
-                        if session and (session.mode,session.method)==(mode,method):
-                            state['connection_id'] = session.generation
-                        return {'provider': name, 'mode': mode, **state}
+                    # R6a.2: only the holder's persistent profile; no temporary console login.
+                    return self.holder_device('status', data, owner_session)
                 return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}
             return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
+        if action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
+            if name in self.active:
+                raise ValueError('busy')
+            return self.holder_device('login', data, owner_session)
         with self.lock, self.store.provider_lock(name):
             if action == 'assign' and data.get('send_brief') is True:
                 with self.activity_lock:

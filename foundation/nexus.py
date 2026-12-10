@@ -770,7 +770,9 @@ def main():
                     if not onboarding or not isinstance(payload,dict):
                         return self.respond(403,b"{}")
                     try:
-                        result = onboarding.invoke(payload)
+                        # The Grok device challenge is bound to this owner session (digest of its key, memory only).
+                        owner_session = hashlib.sha256(self.headers.get("X-Nexus-Key","").encode()).hexdigest()
+                        result = onboarding.invoke(payload, owner_session=owner_session)
                     except provider_requests.InactiveOwner:
                         return self.respond(403,b'{}')
                     except (RuntimeError, OSError):

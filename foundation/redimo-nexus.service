@@ -6,6 +6,8 @@ Wants=mariadb.service
 [Service]
 User=nexus-console
 Group=nexus-owners
+# R6a.2: may connect to /run/redimo-nexus-grok-bridge/login.sock (0660, group nexus-grok-login).
+SupplementaryGroups=nexus-grok-login
 RuntimeDirectory=redimo-nexus
 RuntimeDirectoryMode=0750
 StateDirectory=redimo-nexus-repositories
