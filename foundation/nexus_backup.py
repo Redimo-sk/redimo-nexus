@@ -87,17 +87,35 @@ def tools():
     return {"result": "ok", "tools": found}
 
 
-def counts(db):
-    """Rows of every stored base table of the schema (counts only, never content). A MEMORY table (the volatile
-    bridge_live_peer map of the registrar) keeps its rows only in the running server: a physical copy and a restart
-    both bring it back empty, so its rows are neither part of a backup nor compared after a restore."""
-    tables = [r[0] for r in db.rows("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' "
-                                    "AND TABLE_TYPE='BASE TABLE' AND UPPER(ENGINE) <> 'MEMORY' ORDER BY 1"
-                                    % nexus_migrate.SCHEMA)]
-    out = {}
-    for table in tables:
+# Tables whose rows live only in the running server (ENGINE=MEMORY): a physical copy and a server restart both bring
+# them back empty. bridge_live_peer is the registrar's live map of the bridge. Only a table declared here is left out
+# of the row counts; any other MEMORY table refuses the backup and fails the check, so a table created as MEMORY by
+# mistake never silently drops out of it. A declared table must still exist in the restored copy.
+VOLATILE = frozenset({"bridge_live_peer"})
+
+
+def base_tables(db):
+    rows = db.rows("SELECT TABLE_NAME, UPPER(ENGINE) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' "
+                   "AND TABLE_TYPE='BASE TABLE' ORDER BY 1" % nexus_migrate.SCHEMA)
+    for table, _ in rows:
         if not re.fullmatch(r"[A-Za-z0-9_]+", table):
             raise Refused("unexpected table name")
+    return rows
+
+
+def volatile(db):
+    """(declared volatile tables present as MEMORY, MEMORY tables nobody declared, every base table)."""
+    rows = base_tables(db)
+    return ({t for t, e in rows if e == "MEMORY" and t in VOLATILE},
+            {t for t, e in rows if e == "MEMORY" and t not in VOLATILE}, {t for t, _ in rows})
+
+
+def counts(db):
+    """Rows of every base table of the schema (counts only, never content), except the declared volatile tables."""
+    out = {}
+    for table, engine in base_tables(db):
+        if engine == "MEMORY" and table in VOLATILE:
+            continue
         out[table] = int(db.value("SELECT COUNT(*) FROM %s.`%s`" % (nexus_migrate.SCHEMA, table)))
     return out
 
@@ -169,6 +187,10 @@ def backup(socket, root, release=None):
         datadir = db.value("SELECT @@datadir").rstrip("/")
         version = db.value("SELECT VERSION()")
         state = nexus_migrate.schema_state(db) if db.schema_exists() else {"state": "no_schema", "reasons": []}
+        skipped, undeclared, _ = volatile(db)
+        if undeclared:
+            raise Refused("MEMORY tables not declared volatile: %s (their rows would not survive the copy)"
+                          % ", ".join(sorted(undeclared)))
         before_fp = nexus_migrate.fingerprint(db)
         before = counts(db)
         mb = tool("mariadb-backup")
@@ -199,12 +221,13 @@ def backup(socket, root, release=None):
            "finished_at": now().isoformat(timespec="seconds").replace("+00:00", "Z"),
            "server": version, "datadir": datadir, "release": release, "runner_state": state,
            "fingerprint": before_fp, "counts_before": before, "counts_after": after,
-           "quiescent": before == after, "binlog": binlog, "tool_sha256": sha_file(__file__)}
+           "quiescent": before == after, "volatile": sorted(skipped), "binlog": binlog,
+           "tool_sha256": sha_file(__file__)}
     (partial / "files.sha256").write_text(files_manifest(partial / "data"), encoding="utf-8")
     (partial / "backup.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     partial.rename(root / name)
     return {"id": name, "quiescent": doc["quiescent"], "runner_state": state["state"],
-            "fingerprint": before_fp["sha256"], "tables": len(before)}
+            "fingerprint": before_fp["sha256"], "tables": len(before), "volatile_skipped": sorted(skipped)}
 
 
 # ---------------------------------------------------------------- temporary server
@@ -269,6 +292,10 @@ def compare(doc, db):
                                                      <= max(before.get(t, 0), after.get(t, 0))))
         mode = "within_copy_window"
     checks["rows"] = {"ok": not bad, "mode": mode, "tables": len(got), "differ": bad[:20]}
+    skipped, undeclared, present = volatile(db)
+    missing = sorted(set(doc.get("volatile", [])) - present)
+    checks["volatile"] = {"ok": not undeclared and not missing, "skipped": sorted(skipped),
+                          "undeclared_memory": sorted(undeclared), "missing": missing}
     checks["audit"] = audit(db)
     checks["audit"]["ok"] = checks["audit"]["state"] in ("ok", "absent")
     return checks
