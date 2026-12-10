@@ -11,7 +11,9 @@ Ported from the ecosystem client grok-acp-client.py (.230), which carries the Gr
 
 Nexus keeps the answer path tool-free, as with the headless route:
 - the agent profile written next to the session allows no tool, removes the listed built-ins, keeps
-  MCP, memory, subagents and plan mode off and pins the model;
+  MCP, subagents and plan mode off and pins the model; Grok CLI 1.0.98 rejects `memory: false` and
+  `mcpServers: {}` in a profile (the agent then exits at session/new), so the profile lists no MCP
+  server (`mcpServers: []`) and cross-session memory is switched off with GROK_MEMORY=0 instead;
 - the client advertises no file system or terminal capability;
 - every permission request is refused, any other agent request gets -32601;
 - a tool call in the turn makes the answer invalid, so it is never returned.
@@ -47,10 +49,10 @@ def agent_profile(model: str, denied: str) -> str:
         raise ValueError("invalid_grok_tool")
     lines = ["---", "name: nexus-answer", "description: Plain-text answer for the Nexus bridge.",
              "model: " + model, "permissionMode: dontAsk", "injectDefaultTools: false",
-             "discoverSkills: false", "inheritSkills: false", "memory: false", "tools: []",
+             "discoverSkills: false", "inheritSkills: false", "tools: []",
              "disallowedTools:"]
     lines += ["  - " + name for name in names]
-    lines += ["mcpServers: {}", "---", "Answer in plain text.", ""]
+    lines += ["mcpServers: []", "---", "Answer in plain text.", ""]
     return "\n".join(lines)
 
 
@@ -168,6 +170,7 @@ class _Agent:
 
 def turn(argv, env, cwd, prompt, *, deadline, session_file=None, on_started=None):
     """Run one prompt. Returns (answer, session_id, final_result). Raises AcpFailure(code)."""
+    env = {**env, "GROK_MEMORY": "0"}   # the profile cannot carry memory off for Grok CLI 1.0.98
     with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077) as process:
         try:
