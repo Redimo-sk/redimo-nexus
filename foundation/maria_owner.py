@@ -44,9 +44,12 @@ class OwnerChatInput:
     source_sha: bytes
 
     @classmethod
-    def from_request(cls, principal, data, *, grok=False):
+    def from_request(cls, principal, data, *, grok=False, bridge=None):
+        # bridge="codex" (R6a-CX): like grok=True for the Codex holder bridge (primary preference allowed).
+        if bridge not in (None, "codex") or (grok and bridge):
+            return None
         fields = {"action", "thread", "request_id", "recipients", "body", "attachments"}
-        if grok:
+        if grok or bridge:
             fields.add("primary_preference")
         if (not principal or principal != AUDIT_ACTOR.get() or data.get("action") != "message"
                 or set(data) - fields
@@ -60,8 +63,8 @@ class OwnerChatInput:
                 or any(not isinstance(k, str) or not re.fullmatch(r"[a-z][a-z0-9]{0,15}", k) for k in targets)
                 or len(set(targets)) != len(targets)):
             return None
-        if grok:
-            if "grok" not in targets:
+        if grok or bridge:
+            if (bridge or "grok") not in targets:
                 return None
         elif set(targets) - {"claude", "codex", "grok"} or not {"claude", "codex"}.intersection(targets):
             return None
@@ -413,6 +416,7 @@ class OwnerStore:
                 rows_by_thread = cur.fetchall()
                 eligible = {entry["provider_key"] for entry in rows_by_thread}
                 grok_threads = self.grok_bridge_threads(cur) if "grok" in eligible else set()
+                codex_threads = self.grok_bridge_threads(cur, "codex") if "codex" in eligible else set()
                 connected = connected_recipients([slot for slot in slots if slot["provider_key"] in eligible])
                 terminal_id = self.terminal_address(cur, first)[0] if "claude" in eligible else None
                 for entry in rows_by_thread:
@@ -420,7 +424,8 @@ class OwnerStore:
                         if terminal_id is None:
                             continue
                     elif (entry["provider_key"] not in connected
-                          and not (entry["provider_key"] == "grok" and entry["thread_id"] in grok_threads)):
+                          and not (entry["provider_key"] == "grok" and entry["thread_id"] in grok_threads)
+                          and not (entry["provider_key"] == "codex" and entry["thread_id"] in codex_threads)):
                         continue
                     members.setdefault(entry["thread_id"], []).append(
                         {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
@@ -528,9 +533,14 @@ class OwnerStore:
             raise ValueError("invalid_connection")
         return provider,str(uuid.UUID(target["connection_id"]))
 
-    def grok_bridge_threads(self, cur):
+    def grok_bridge_threads(self, cur, provider="grok"):
+        """Threads where the provider answers through the holder bridge (Grok 0075; Codex R6a-CX, same column)."""
         try:
-            cur.execute("SELECT thread_id FROM owner_console_thread_members WHERE provider_key='grok' AND grok_bridge_ready")
+            if provider == "grok":
+                cur.execute("SELECT thread_id FROM owner_console_thread_members WHERE provider_key='grok' AND grok_bridge_ready")
+            else:
+                cur.execute("SELECT thread_id FROM owner_console_thread_members WHERE provider_key=%s AND grok_bridge_ready",
+                            (provider,))
             return {row["thread_id"] for row in cur.fetchall()}
         except self.driver.OperationalError as err:
             if err.args[0] != 1054 or "grok_bridge_ready" not in str(err.args[1]):
@@ -566,11 +576,19 @@ class OwnerStore:
                            and owner_input == OwnerChatInput.from_request(AUDIT_ACTOR.get(), data, grok=True)
                            and body == data["body"].strip())
             grok_bridge = grok_direct and dest in self.grok_bridge_threads(cur)
+            # R6a-CX: Codex through the same holder bridge. One bridged answer per message (0075 key), so Codex
+            # takes the bridge only when Grok does not; otherwise it keeps its existing route.
+            codex_bridge = (not grok_bridge and "codex" in targets and type(owner_input) is OwnerChatInput
+                            and owner_input == OwnerChatInput.from_request(AUDIT_ACTOR.get(), data, bridge="codex")
+                            and body == data["body"].strip() and dest in self.grok_bridge_threads(cur, "codex"))
+            bridged = "grok" if grok_bridge else "codex" if codex_bridge else None
             online = sorted(connected_recipients([slot for slot in slots
-                                                 if not (grok_bridge and slot["provider_key"] == "grok")]))
-            if grok_bridge:
-                online.append("grok")
-            cur.execute("SET @p4_direct_request=%s",(rid if direct else None,))
+                                                 if not (bridged and slot["provider_key"] == bridged)]))
+            if bridged:
+                online.append(bridged)
+            # A Codex message through the holder bridge is never also captured for the reviewed route A.
+            p4 = direct and not (codex_bridge and "claude" not in targets)
+            cur.execute("SET @p4_direct_request=%s",(rid if p4 else None,))
             if direct and "claude" in targets and "claude" not in online and self.terminal_address(cur,dest)[0]:
                 online.append("claude")
             if "primary_preference" in data:
@@ -584,12 +602,12 @@ class OwnerStore:
                 # The confirmed terminal account is checked inside the INSERT transaction by thread-primary (0054).
                 if provider=="claude":
                     online=[provider]
-                if grok_bridge:
+                if bridged:
                     cur.execute("SET @nexus_grok_request=%s, @nexus_grok_connection=%s", (rid, cid))
                 cur.execute("CALL owner_post_primary(%s,%s,%s,%s,%s,%s,%s,%s)",
                             (dest,rid,body,files,provider,cid,rev,json.dumps(online)))
             else:
-                if grok_bridge:
+                if bridged:
                     cur.execute("SET @nexus_grok_request=%s", (rid,))
                 cur.execute("CALL owner_post_addressed(%s,%s,%s,%s,%s,%s)",
                             (dest,rid,body,files,json.dumps(sorted(targets)),json.dumps(online)))

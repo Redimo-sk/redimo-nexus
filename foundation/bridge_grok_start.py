@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Run the registered Grok provider under the configured holder's Unix identity."""
+"""Run the registered Grok or Codex provider (R6a-CX) under the configured holder's Unix identity."""
 import json
 import os
 from pathlib import Path
@@ -34,15 +34,18 @@ def send(sink, event):
 def serve(source, sink):
     setup = frame(source)
     ctx = setup["context"]
+    provider = setup.get("provider", "grok")
+    if provider not in ("grok", "codex") or set(setup) - {"context", "account", "owner_state", "provider"}:
+        raise ValueError("provider_input")
     if ctx["mode"] != "subscription":
         print("provider_api_via_k9", file=sys.stderr)
         return 75
-    connection = Connection(ctx["connection"], "grok", ctx["mode"], setup["account"], "manager")
+    connection = Connection(ctx["connection"], provider, ctx["mode"], setup["account"], "manager")
     owner_state = Path(setup["owner_state"])
     state = owner_state.stat()
     if state.st_uid != os.geteuid() or state.st_mode & 0o022:
         raise ValueError("provider_profile_unavailable")
-    app = ProviderApplication(PROVIDERS["grok"], connection, owner_state)
+    app = ProviderApplication(PROVIDERS[provider], connection, owner_state)
     if app.provider.available is not None and not app.provider.available():
         raise ValueError("provider_unavailable")
     with app.locked_profile():

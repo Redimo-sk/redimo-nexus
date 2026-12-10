@@ -91,14 +91,14 @@ def binding_key(provider, holder):
     task_agent_binding.login_name is the primary key, so the holder's own Claude seat keeps the
     bare Unix login while a bridged provider of the same holder binds `<holder>-<provider>`.
     The Unix identity checks below always use the real holder account."""
-    if provider not in ("grok",) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", holder):
+    if provider not in ("grok", "codex") or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", holder):
         unavailable()
     return f"{holder}-{provider}"
 
 
-def grok_context(holder, connection, thread):
+def grok_context(holder, connection, thread, provider="grok"):
     with _connect(DB_SOCKET, GROK_REGISTRAR) as db, db.cursor() as cur:
-        cur.execute("CALL bridge_grok_context(%s,%s,%s)", (binding_key("grok", holder), connection, thread))
+        cur.execute("CALL bridge_grok_context(%s,%s,%s)", (binding_key(provider, holder), connection, thread))
         rows = cur.fetchmany(2)
         while cur.nextset():
             pass
@@ -113,7 +113,7 @@ class HolderMismatch(Unavailable):
     """bridge_grok_holder names another holder (or none) than this launcher's /etc configuration."""
 
 
-def grok_assignment(holder):
+def grok_assignment(holder, provider="grok"):
     """R2-P132: the one current assignment of a holder without a pinned connection, or None.
 
     The holder itself always comes from the root-owned launcher configuration; the database only names the
@@ -121,7 +121,7 @@ def grok_assignment(holder):
     import pymysql
     try:
         with _connect(DB_SOCKET, GROK_REGISTRAR) as db, db.cursor() as cur:
-            cur.execute("CALL bridge_grok_context(%s,NULL,NULL)", (binding_key("grok", holder),))
+            cur.execute("CALL bridge_grok_context(%s,NULL,NULL)", (binding_key(provider, holder),))
             rows = cur.fetchmany(2)
             while cur.nextset():
                 pass
@@ -147,7 +147,7 @@ def registered(start,provider,worker,*,_socket=DB_SOCKET,discard_worker_stderr=F
         unavailable()
     if start.provider == "claude" and start.authority == "confirmed-project-lease":
         registrar, procedure = REGISTRAR, "bridge_register_local"
-    elif start.provider == "grok" and start.authority == GROK_AUTHORITY:
+    elif start.provider in ("grok", "codex") and start.authority == GROK_AUTHORITY:
         registrar, procedure = GROK_REGISTRAR, "bridge_register_grok"
     else:
         unavailable()
@@ -181,7 +181,7 @@ def registered(start,provider,worker,*,_socket=DB_SOCKET,discard_worker_stderr=F
         with db.cursor() as cur:
             cur.execute(f"CALL {procedure}(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         (start.session,start.connection,start.generation,start.owner,start.project,start.thread,
-                         binding_key("grok",start.holder) if registrar==GROK_REGISTRAR else start.holder,
+                         binding_key(start.provider,start.holder) if registrar==GROK_REGISTRAR else start.holder,
                          start.worker,peer,inc))
             while cur.nextset(): pass
         if select.select(fds,[],[],0)[0]: unavailable()

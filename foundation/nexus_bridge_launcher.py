@@ -26,7 +26,9 @@ persistent profile. Before anything is read, the peer must have exactly the uid 
 at start. One request per connection: one JSON line of at most 512 B within about 2 s, exactly {"op", "connection"}
 with op "login" or "stav"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
 only from this configuration; the request only has to name the configured connection exactly. The helper
-grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
+R6a-CX: a holder object with "provider": "codex" is the Codex profile of the same holder (slot "<name>+codex"); it uses
+the same registrar, starter (bridge_grok_start.py) and helper with the provider in their setup, and the database
+binding "<holder>-codex". grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
 process. This path uses no database, no transition and writes nothing. The wake socket above is unchanged.
 A Grok holder with "work": false serves only this login path: no bridge cycle starts and no message is taken.
 
@@ -119,6 +121,11 @@ def startup_code(child):
     return None
 
 
+def unix_login(slot):
+    """The Unix login of a holder slot: the slot itself, or "<name>" of a Codex slot "<name>+codex" (R6a-CX)."""
+    return slot.split('+', 1)[0]
+
+
 class Config:
     def __init__(self, raw, provider='claude'):
         if not isinstance(raw, dict) or not isinstance(raw.get('holders'), list):
@@ -136,11 +143,14 @@ class Config:
             if isinstance(item, str):
                 if provider != 'claude':
                     continue
-                name = item
-            elif isinstance(item, dict) and item.get('provider') == 'grok':
+                name = slot = item
+            elif isinstance(item, dict) and item.get('provider') in ('grok', 'codex'):
                 if provider != 'grok':
                     continue
                 name = item.get('name')
+                # R6a-CX: one Unix holder may hold one Grok and one Codex profile. The Grok entry keeps the bare
+                # name as its slot; the Codex entry is "<name>+codex" ('+' never occurs in a Unix login).
+                slot = name if item['provider'] == 'grok' or not isinstance(name, str) else f'{name}+codex'
                 # Pinned (connection and thread written here) or assigned by the database (R2-P132: neither).
                 pinned = 'connection' in item or 'thread' in item
                 keys = {'name', 'provider', 'account', 'owner_state'} | ({'connection', 'thread'} if pinned else set())
@@ -151,20 +161,21 @@ class Config:
                                         or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1))
                         or type(item.get('account')) is not int or item['account'] < 1
                         or not isinstance(item['owner_state'], str) or not Path(item['owner_state']).is_absolute()
-                        or name in self.grok):
+                        or slot in self.grok):
                     raise ValueError('config_grok_holder')
-                self.grok[name] = dict(item, connection=item.get('connection'), thread=item.get('thread'))
+                self.grok[slot] = dict(item, connection=item.get('connection'), thread=item.get('thread'))
             else:
                 raise ValueError('config_holder')
             entry = pwd.getpwnam(name)
             if entry.pw_uid in (0, os.getuid()) or lo <= entry.pw_uid <= hi:
                 raise ValueError('config_holder')
             if provider == 'grok' and (not entry.pw_gid or name in (reg.REGISTRAR, reg.GROK_REGISTRAR)
-                                       or any(e.pw_uid == entry.pw_uid for e in self.holders.values())):
+                                       or any(e.pw_uid == entry.pw_uid and unix_login(s) != name
+                                              for s, e in self.holders.items())):
                 raise ValueError('config_grok_holder')
-            self.holders[name] = entry
+            self.holders[slot] = entry
             # A missing flag keeps existing installations working (work = true).
-            self.work[name] = item.get('work', True) if isinstance(item, dict) else True
+            self.work[slot] = item.get('work', True) if isinstance(item, dict) else True
         # A Grok launcher without a Grok holder waits idle (main); every other empty configuration is an error.
         if not self.holders and provider != 'grok':
             raise ValueError('config_empty')
@@ -368,17 +379,21 @@ def cycle(cfg, holder):
                     return 'personal_terminal_only'
             except (seats.Unavailable,OSError):
                 return 'unavailable'
-        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=holder, LOGNAME=holder)
+        login = unix_login(holder)
+        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=login, LOGNAME=login)
         program = 'bridge_grok_start.py' if grok else 'bridge_provider_start.py'
+        # Codex (R6a-CX) adds its provider to the registrar calls and the starter's setup; Grok calls stay as before.
+        extra = () if not grok or grok.get('provider', 'grok') == 'grok' else (grok.get('provider', 'grok'),)
         if grok and grok['connection'] is None:
-            expected = reg.grok_assignment(holder)
+            expected = reg.grok_assignment(login, *extra)
             if expected is None:
                 return 'no_assignment'
         elif grok:
-            expected = reg.grok_context(holder, grok['connection'], grok['thread'])
+            expected = reg.grok_context(login, grok['connection'], grok['thread'], *extra)
         provider = spawn(entry, [PYTHON, '-I', '-B', str(HERE / program)], env)
         if grok:
-            setup = dict(context=expected, account=grok['account'], owner_state=grok['owner_state'])
+            setup = dict(context=expected, account=grok['account'], owner_state=grok['owner_state'],
+                         **({'provider': extra[0]} if extra else {}))
             write_all(provider.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + CONTEXT_SECONDS)
         try:
             line, rest = read_line(provider.stdout, CONTEXT_SECONDS)
@@ -399,9 +414,9 @@ def cycle(cfg, holder):
             raise ValueError('worker_range')
         wenv = dict(ENV_KEEP, HOME='/nonexistent', NEXUS_LEASE_SESSION=ctx['session'])
         worker = spawn(wentry, [*worker_command(grok), '--connection-id', ctx['connection']], wenv)
-        source = ('grok', reg.GROK_AUTHORITY) if grok else ('claude', 'confirmed-project-lease')
+        source = (grok.get('provider', 'grok'), reg.GROK_AUTHORITY) if grok else ('claude', 'confirmed-project-lease')
         start = reg.ApprovedStart(*source, ctx['owner'], ctx['connection'],
-                                  ctx['generation'], ctx['project'], ctx['thread'], holder, wentry.pw_name,
+                                  ctx['generation'], ctx['project'], ctx['thread'], login, wentry.pw_name,
                                   ctx['session'])
         app = Provider(provider, rest, grok=bool(grok))
         log('cycle_registering', holder=holder, connection=ctx['connection'], project=ctx['project'],
@@ -461,7 +476,9 @@ def listener(cfg, wake, path=None):
         pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(str(path)); os.chmod(path, 0o666); srv.listen(8)
-    by_uid = {e.pw_uid: name for name, e in cfg.holders.items()}
+    by_uid = {}
+    for slot, e in cfg.holders.items():
+        by_uid.setdefault(e.pw_uid, []).append(slot)  # Grok and Codex slots of one holder wake together
     while True:
         conn, _ = srv.accept()
         with conn:
@@ -470,8 +487,8 @@ def listener(cfg, wake, path=None):
                 conn.sendall(b'ok\n' if name else b'denied\n')
             except OSError:
                 pass
-            if name:
-                wake[name].set()
+            for slot in name or ():
+                wake[slot].set()
             log('wake' if name else 'wake_denied')
 
 
@@ -551,7 +568,9 @@ class HolderLogin:
         for name, item in self.cfg.grok.items():
             if item['connection'] is None:
                 try:
-                    assigned = reg.grok_assignment(name)
+                    login = unix_login(name)
+                    assigned = (reg.grok_assignment(login) if item.get('provider', 'grok') == 'grok'
+                                else reg.grok_assignment(login, item.get('provider', 'grok')))
                 except Exception:  # no database, holder_mismatch: not prepared, never another connection
                     assigned = None
                 if assigned is not None and assigned['connection'] == cid:
@@ -565,9 +584,11 @@ class HolderLogin:
 
     def start(self, name, op, cid):
         item, entry = self.cfg.grok[name], self.cfg.holders[name]
-        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=name, LOGNAME=name)
+        env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=unix_login(name), LOGNAME=unix_login(name))
         child = spawn(entry, [PYTHON, '-I', '-B', str(HERE / self.HELPER)], env)
         setup = dict(op=op, connection=cid, account=item['account'], owner_state=item['owner_state'])
+        if item.get('provider', 'grok') != 'grok':
+            setup['provider'] = item.get('provider', 'grok')
         write_all(child.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + 5)
         return child
 
@@ -620,11 +641,17 @@ class HolderLogin:
             event = helper_line(child, self.CHALLENGE_SECONDS, conn)
             if set(event) == {'error'}:
                 self.verdict(event)
-            found = gdc.challenge((event.get('url') or '').encode('ascii', 'replace'))
-            seconds = event.get('seconds')
-            if (set(event) != {'url', 'code', 'seconds'} or found != {'url': event['url'], 'code': event['code']}
-                    or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
-                raise LoginRefused('challenge_neplatny')
+            if self.cfg.grok[name].get('provider', 'grok') == 'codex':
+                import codex_device_challenge as cdc
+                if not cdc.valid(event):
+                    raise LoginRefused('challenge_neplatny')
+                found, seconds = {'url': event['url'], 'code': event['code']}, event['seconds']
+            else:
+                found = gdc.challenge((event.get('url') or '').encode('ascii', 'replace'))
+                seconds = event.get('seconds')
+                if (set(event) != {'url', 'code', 'seconds'} or found != {'url': event['url'], 'code': event['code']}
+                        or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+                    raise LoginRefused('challenge_neplatny')
             conn.sendall((json.dumps(dict(found, seconds=seconds)) + '\n').encode('ascii'))
             log('holder_login_challenge', holder=name, seconds=seconds)
             reply = self.verdict(helper_line(child, seconds + 45, conn))
@@ -718,7 +745,7 @@ def main():
         log('launcher_idle', holders=0)
         serve_forever()
     lo, hi = cfg.range
-    seccomp.install([e.pw_uid for e in cfg.holders.values()], sorted({e.pw_gid for e in cfg.holders.values()}),
+    seccomp.install(sorted({e.pw_uid for e in cfg.holders.values()}), sorted({e.pw_gid for e in cfg.holders.values()}),
                     [(lo, hi)], [(lo, hi)])
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     wake = {name: threading.Event() for name in cfg.holders}

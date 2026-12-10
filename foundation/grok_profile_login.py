@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Additional terms under AGPL-3.0 section 7: see ADDITIONAL-TERMS.md
-"""Grok device login and sign-in state of the holder's persistent profile (R6a.2).
+"""Grok or Codex (R6a-CX) device login and sign-in state of the holder's persistent profile (R6a.2).
 
 Started only by nexus_bridge_launcher.spawn() under the configured holder (setpriv, no capabilities or groups).
 stdin carries one line from the launcher's own configuration: {"op": "login"|"stav", "connection", "account",
-"owner_state"}. The profile is ProviderApplication(PROVIDERS["grok"], Connection(cid, "grok", "subscription",
+"owner_state"} and, for Codex, "provider": "codex" (codex_device_challenge decides the challenge and the verdict;
+the state is `codex login status` of the same persistent profile). The profile is ProviderApplication(PROVIDERS["grok"], Connection(cid, "grok", "subscription",
 account, "manager"), owner_state), the same one bridge_grok_start.py and v3.2 grok-profil.py read.
 
 stdout carries at most these JSON lines and nothing else:
@@ -23,6 +24,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_device_challenge as cdc  # noqa: E402
 import grok_device_challenge as gdc  # noqa: E402
 from provider_application import (Connection, ProviderApplication, ProviderFailure,  # noqa: E402
                                   _die_with_parent)
@@ -43,28 +45,35 @@ def emit(sink, event):
 
 def application(setup):
     from provider_bridge_catalog import PROVIDERS
-    if (not isinstance(setup, dict) or set(setup) != {"op", "connection", "account", "owner_state"}
+    if (not isinstance(setup, dict) or set(setup) - {"provider"} != {"op", "connection", "account", "owner_state"}
+            or setup.get("provider", "grok") not in ("grok", "codex")
             or setup["op"] not in ("login", "stav") or not isinstance(setup["owner_state"], str)):
         raise Stop("poziadavka")
+    provider = setup.get("provider", "grok")
     owner_state = Path(setup["owner_state"])
     info = owner_state.stat()
     if info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise Stop("profil_nedostupny")
-    connection = Connection(setup["connection"], "grok", "subscription", setup["account"], "manager")
-    app = ProviderApplication(PROVIDERS["grok"], connection, owner_state)
+    connection = Connection(setup["connection"], provider, "subscription", setup["account"], "manager")
+    app = ProviderApplication(PROVIDERS[provider], connection, owner_state)
     if app.provider.available is not None and not app.provider.available():
         raise Stop("aplikacia_nedostupna")
     return app
 
 
+def checks(app):
+    return cdc if app.provider.key == "codex" else gdc
+
+
 def state(app):
-    """grok-profil.py stav under the profile lock; only the verdict leaves this function."""
+    """grok-profil.py stav (Codex: login status) under the profile lock; only the verdict leaves this function."""
+    args = [*app.method.status[0]] if app.provider.key == "codex" else ["models"]
     rc = out = None
     end = time.monotonic() + BUSY_RETRY_SECONDS
     while True:
         try:
             with app.locked_profile(blocking=False):
-                done = subprocess.run([str(app.provider.binary), "models"], env=app._environment(),
+                done = subprocess.run([str(app.provider.binary), *args], env=app._environment(),
                                       cwd=app.profile, stdin=subprocess.DEVNULL, capture_output=True,
                                       timeout=STATE_SECONDS, preexec_fn=_die_with_parent)
             rc, out = done.returncode, done.stdout + done.stderr
@@ -77,11 +86,12 @@ def state(app):
             time.sleep(0.5)
         except (OSError, subprocess.SubprocessError, ValueError):
             break
-    verified, reason = gdc.verdict(rc, out)
+    verified, reason = checks(app).verdict(rc, out)
     return {"stav": "OVERENE" if verified else "NEOVERENE", "dovod": reason}
 
 
 def login(app, sink):
+    gdc = checks(app)  # the provider's fixed checks; same names in both modules
     raw = bytearray()
     sent = False
 

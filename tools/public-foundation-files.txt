@@ -178,6 +178,7 @@ grok-bridge-readiness.sql
 grok-k1-pilot.sql
 grok-readiness-window.sql
 grok_account.py
+codex_device_challenge.py
 grok_device_challenge.py
 grok_acp.py
 grok_billing.py
@@ -325,6 +326,7 @@ owner-limits-scope.sql
 owner-overview.js
 owner-roster-personal.sql
 grok-bridge-assign.sql
+holder-bridge-codex.sql
 owner-setup.sql
 owner_access.py
 owner_checklists.py

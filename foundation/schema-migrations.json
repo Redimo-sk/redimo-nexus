@@ -720,6 +720,14 @@
    "sha256": "290e0a11ef33d2a8b2734ad6450fecec6076febd8d90cc57b9fcd46f4e44389f",
    "rerunnable": true,
    "rollback": "Restore the previous application: the launcher then needs a pinned Grok holder in bridge-launcher.json again and the console no longer binds. bridge_grok_context keeps answering the pinned call with the same five columns. The table bridge_grok_holder and the procedure owner_grok_bridge_bind stay (No-Delete); no row, membership or grant is removed."
+  },
+  {
+   "id": "0087",
+   "file": "holder-bridge-codex.sql",
+   "kind": "expand",
+   "sha256": "ab87bb9875ae82b4296b4bb4b7223fa7107c179a75b60678ff0f0681345c661e",
+   "rerunnable": true,
+   "rollback": "Restore the previous application and re-apply 0075 and 0086 (their CREATE OR REPLACE bodies): the bridge then serves Grok only. The procedure owner_codex_bridge_bind stays (No-Delete); no row, membership, binding or grant is removed, and Codex bindings simply stop matching the Grok-only view."
   }
  ]
 }

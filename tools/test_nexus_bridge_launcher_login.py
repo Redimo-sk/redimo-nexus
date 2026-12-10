@@ -463,5 +463,43 @@ class AssignedHolderTest(unittest.TestCase):
         self.assertIn('"event":"launcher_idle"', self.out.getvalue())
 
 
+class CodexSlotTest(unittest.TestCase):
+    """R6a-CX: the Codex profile of the same holder is the slot "<name>+codex"; Grok calls keep their arguments."""
+
+    def config(self, *items):
+        nobody = pwd.getpwnam("nobody")
+        with mock.patch.object(L.pwd, "getpwnam", return_value=nobody):
+            return L.Config({"holders": list(items)}, "grok")
+
+    def item(self, provider, **extra):
+        return dict(name="nobody", provider=provider, account=1, owner_state="/home/x/.local/state/redimo-nexus", **extra)
+
+    def test_one_grok_and_one_codex_slot_per_holder(self):
+        cfg = self.config(self.item("grok"), self.item("codex"))
+        self.assertEqual(sorted(cfg.holders), ["nobody", "nobody+codex"])
+        self.assertEqual(cfg.grok["nobody+codex"]["provider"], "codex")
+        self.assertEqual(L.unix_login("nobody+codex"), "nobody")
+        self.assertEqual(L.unix_login("nobody"), "nobody")
+        for bad in ((self.item("codex"), self.item("codex")), (self.item("grok"), self.item("grok")),
+                    (self.item("codex", connection=CID),)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.config(*bad)
+        # Another login with the same uid stays refused.
+        with self.assertRaises(ValueError):
+            self.config(self.item("grok"), dict(self.item("codex"), name="daemon"))
+
+    def test_login_socket_finds_the_codex_slot_and_grok_keeps_its_call(self):
+        cfg = self.config(self.item("grok"), self.item("codex"))
+        other = "aaaaaaaa-bbbb-4ccc-8ddd-000000000099"
+        answer = mock.Mock(side_effect=lambda login, *provider: assigned(CID if provider == ("codex",) else other))
+        with mock.patch.object(L.reg, "grok_assignment", answer):
+            login = L.HolderLogin(cfg, {}, console_uid=0)
+            self.assertEqual(login.holder(CID), "nobody+codex")
+            self.assertEqual(login.holder(other), "nobody")
+        self.assertIn(mock.call("nobody"), answer.call_args_list)
+        self.assertIn(mock.call("nobody", "codex"), answer.call_args_list)
+        self.assertTrue(all(c in (mock.call("nobody"), mock.call("nobody", "codex")) for c in answer.call_args_list))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
