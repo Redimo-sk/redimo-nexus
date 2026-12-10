@@ -8,8 +8,8 @@
 # --prepare, with --project-repository-proof) and puts the prior one back on a rollback, so this step leaves it to
 # the controller. The first version of this step installed it as well; when the installed copy is this release's
 # and differs from the current release's, the current release's copy (checked against that release's SHA256SUMS)
-# is put back, so the controller finds the units of the prior release. Any other copy is left as it is (the
-# controller refuses it). It reloads systemd and restarts nothing; the controller starts the services.
+# is put back, so the controller finds the units of the prior release. Any other copy is refused before anything
+# changes. It reloads systemd and restarts nothing; the controller starts the services.
 set -euo pipefail
 [[ $EUID = 0 ]] || { echo "Run as root." >&2; exit 2; }
 cd -- "$(dirname -- "$(readlink -f -- "$0")")"
@@ -25,13 +25,18 @@ verify() {  # verify DIR NAME: the file is listed in DIR/SHA256SUMS and matches 
 }
 verify "$here" "$launcher"
 verify "$here" "$main"
+# Every check comes before the first change: a refusal changes nothing.
+[[ -f $units/$main && ! -L $units/$main ]] || { echo "$units/$main is missing or not a regular file." >&2; exit 4; }
+current=$(readlink -f -- /opt/redimo-nexus/current || true)
+[[ -n $current && -d $current && -f $current/SHA256SUMS ]] || { echo "No current release under /opt/redimo-nexus." >&2; exit 4; }
+verify "$current" "$main"
 restore=
-if [[ -f $units/$main && ! -L $units/$main ]] && cmp -s -- "$main" "$units/$main"; then
-    current=$(readlink -f -- /opt/redimo-nexus/current || true)
-    if [[ -n $current && -d $current && $current != "$here" ]]; then
-        verify "$current" "$main"
-        cmp -s -- "$current/$main" "$units/$main" || restore=$current/$main
-    fi
+if cmp -s -- "$current/$main" "$units/$main"; then
+    :   # the current release's unit: the state the controller expects
+elif cmp -s -- "$main" "$units/$main"; then
+    restore=$current/$main   # this release's unit, installed by the first version of this step
+else
+    echo "$units/$main is neither this release's nor the current release's copy: nothing changed." >&2; exit 4
 fi
 getent group nexus-grok-login >/dev/null || groupadd --system nexus-grok-login
 install -m 0644 -o root -g root -- "$launcher" "$units/$launcher"
