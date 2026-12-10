@@ -77,7 +77,9 @@ def run(prefix):
         bindir.mkdir()
         (bindir / "mariadb").symlink_to(shim)
         assign = root / "grok-bridge-assign.sql"
-        assign.write_bytes(subprocess.run(["git", "show", f"{ASSIGN_COMMIT}:{ASSIGN_UNIT}"], cwd=ROOT, check=True,
+        # In a composed release the unit is part of the tree (Integrator); before that it came from git.
+        assign.write_bytes((ROOT / ASSIGN_UNIT).read_bytes() if (ROOT / ASSIGN_UNIT).is_file() else
+                           subprocess.run(["git", "show", f"{ASSIGN_COMMIT}:{ASSIGN_UNIT}"], cwd=ROOT, check=True,
                                           capture_output=True).stdout)
         with (root / "db.log").open("wb") as log:
             subprocess.run([binary(prefix, "bin/mariadb-install-db", "bin/mysql_install_db"), "--no-defaults",
