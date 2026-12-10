@@ -24,11 +24,15 @@ Exception (R6a.2, Grok launcher only): a separate socket LOGIN_SOCKET (0660, gro
 service and this registrar) serves the console's Grok device login and sign-in state of the configured holder's
 persistent profile. Before anything is read, the peer must have exactly the uid of CONSOLE_ACCOUNT, resolved once
 at start. One request per connection: one JSON line of at most 512 B within about 2 s, exactly {"op", "connection"}
-with op "login" or "stav"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
+with op "login", "stav" or (R6a3c) "kvota"; anything else ends with {"error": "denied"}. The holder, account and owner_state come
 only from this configuration; the request only has to name the configured connection exactly. The helper
 grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
 process. This path uses no database, no transition and writes nothing. The wake socket above is unchanged.
 A Grok holder with "work": false serves only this login path: no bridge cycle starts and no message is taken.
+R6a3c "kvota": only for the configured connection and only while its holder is OVERENE; at most one measurement
+per holder (a concurrent request gets "prebieha"); the helper ends after QUOTA_SECONDS. The reply is exactly
+{"window", "observed_at_ms", "end_ms"} or {"error": "nepripravene"|"neplatne_spojenie"|"prebieha"|"vyprsalo"|
+"zlyhanie"}; the journal gets the code only, never a value.
 """
 import grp
 import json
@@ -59,6 +63,8 @@ CONSOLE_ACCOUNT = 'nexus-console'  # User= of redimo-nexus.service
 LOGIN_REQUEST = 512
 LOGIN_READ_SECONDS = 2
 STATE_CACHE_SECONDS = 5
+QUOTA_SECONDS = 20
+QUOTA_ERRORS = ('nepripravene', 'neplatne_spojenie', 'prebieha', 'vyprsalo', 'zlyhanie')
 REGISTRAR = reg.REGISTRAR
 SETPRIV = '/usr/bin/setpriv'
 PYTHON = '/usr/bin/python3'
@@ -479,7 +485,7 @@ def read_request(conn, seconds=LOGIN_READ_SECONDS, limit=LOGIN_REQUEST):
     except (UnicodeError, ValueError):
         raise LoginRefused('denied') from None
     if (rest or not isinstance(request, dict) or set(request) != {'op', 'connection'}
-            or request['op'] not in ('login', 'stav') or not isinstance(request['connection'], str)
+            or request['op'] not in ('login', 'stav', 'kvota') or not isinstance(request['connection'], str)
             or not reg.valid_uuid(request['connection'])):
         raise LoginRefused('denied')
     return request['op'], request['connection']
@@ -524,6 +530,7 @@ class HolderLogin:
         self.lock = threading.Lock()
         self.helpers = {}   # holder -> running helper; at most one attempt per holder
         self.states = {}    # holder -> (monotonic time, reply)
+        self.measuring = set()  # holders with a running quota measurement (R6a3c)
 
     def holder(self, cid):
         if self.cfg.provider != 'grok':
@@ -571,6 +578,51 @@ class HolderLogin:
             self.states[name] = (time.monotonic(), reply)
         return reply
 
+    def quota(self, cid):
+        """R6a3c: one live measurement of the holder's included Grok window; only allowlisted values leave."""
+        try:
+            name = self.holder(cid)
+        except LoginRefused as refused:
+            raise LoginRefused('neplatne_spojenie' if str(refused) == 'nepripravene' else str(refused)) from None
+        try:
+            signed_in = self.state(name)['stav'] == 'OVERENE'
+        except LoginRefused:
+            signed_in = False
+        if not signed_in:
+            raise LoginRefused('nepripravene')
+        with self.lock:
+            if name in self.measuring:
+                raise LoginRefused('prebieha')
+            self.measuring.add(name)
+        child = None
+        try:
+            child = self.start(name, 'kvota')
+            try:
+                event = helper_line(child, QUOTA_SECONDS)
+            except LoginRefused as refused:
+                raise LoginRefused('vyprsalo' if str(refused) == 'vyprsalo' else 'zlyhanie') from None
+        finally:
+            stop(child)
+            with self.lock:
+                self.measuring.discard(name)
+        return self.quota_reply(event)
+
+    @staticmethod
+    def quota_reply(event):
+        if set(event) == {'error'}:
+            raise LoginRefused('vyprsalo' if event['error'] == 'vyprsalo' else 'zlyhanie')
+        window, ms, end = event.get('window'), event.get('observed_at_ms'), event.get('end_ms')
+        good_window = window is None or (
+            isinstance(window, dict) and set(window) == {'kind', 'used_pct', 'resets_at', 'source'}
+            and window['kind'] == 'credits' and window['source'] == 'device_app'
+            and type(window['used_pct']) in (int, float) and 0 <= window['used_pct'] <= 100
+            and type(window['resets_at']) is int and 0 < window['resets_at'] < 253402300800)
+        if (set(event) != {'window', 'observed_at_ms', 'end_ms'} or not good_window
+                or type(ms) is not int or not 0 < ms < 253402300800000
+                or not (end is None or (type(end) is int and 0 < end < 253402300800000))):
+            raise LoginRefused('zlyhanie')
+        return {'window': window, 'observed_at_ms': ms, 'end_ms': end}
+
     @staticmethod
     def verdict(event):
         if set(event) == {'stav', 'dovod'} and event['stav'] in ('OVERENE', 'NEOVERENE') \
@@ -615,15 +667,19 @@ class HolderLogin:
                 if peer_uid(conn) != self.console_uid:
                     raise LoginRefused('denied')
                 op, cid = read_request(conn)
-                name = self.holder(cid)
-                reply = self.login(name, conn) if op == 'login' else self.state(name)
+                if op == 'kvota':
+                    reply = self.quota(cid)
+                else:
+                    name = self.holder(cid)
+                    reply = self.login(name, conn) if op == 'login' else self.state(name)
             except LoginRefused as refused:
                 reply = {'error': str(refused)}
             except (ProviderStartError, RuntimeError, OSError, ValueError, KeyError) as problem:
-                reply = {'error': 'nedostupne'}
+                reply = {'error': 'zlyhanie' if op == 'kvota' else 'nedostupne'}
                 log('holder_login_unavailable', code=type(problem).__name__)
             # Codes and lengths only: never the link or the code.
-            log('holder_login', op=op, holder=name, result=reply.get('stav') or reply.get('error'))
+            log('holder_login', op=op, holder=name,
+                result=reply.get('stav') or reply.get('error') or ('ok' if op == 'kvota' else None))
             try:
                 conn.sendall((json.dumps(reply) + '\n').encode('ascii'))
             except OSError:

@@ -10,7 +10,10 @@ account, "manager"), owner_state), the same one bridge_grok_start.py and v3.2 gr
 
 stdout carries at most these JSON lines and nothing else:
   login: {"url", "code", "seconds"} or {"error": <fixed code>}, then {"stav", "dovod"};
-  stav:  {"stav": "OVERENE"|"NEOVERENE", "dovod": <fixed code>}.
+  stav:  {"stav": "OVERENE"|"NEOVERENE", "dovod": <fixed code>};
+  kvota: {"window": <included window or null>, "observed_at_ms": int, "end_ms": int|null} (R6a3c).
+The measurement reads only _x.ai/billing of the holder's profile under the profile lock, so it never runs beside the
+holder's own CLI turn or login; it never writes the profile. No tier, account ID or raw billing leaves this process.
 The CLI output stays in this process: at most 8 KiB or 18 s are searched for the challenge, the rest is dropped.
 SIGTERM, the alarm and the end of this process end the CLI (killpg in _execute, parent-death signal).
 """
@@ -30,6 +33,7 @@ from provider_application import (Connection, ProviderApplication, ProviderFailu
 MAX_SETUP = 1024
 STATE_SECONDS = 30
 BUSY_RETRY_SECONDS = 5
+QUOTA_SECONDS = 12  # inside the launcher's 20 s deadline, with the lock wait of at most BUSY_RETRY_SECONDS
 
 
 class Stop(Exception):
@@ -44,7 +48,7 @@ def emit(sink, event):
 def application(setup):
     from provider_bridge_catalog import PROVIDERS
     if (not isinstance(setup, dict) or set(setup) != {"op", "connection", "account", "owner_state"}
-            or setup["op"] not in ("login", "stav") or not isinstance(setup["owner_state"], str)):
+            or setup["op"] not in ("login", "stav", "kvota") or not isinstance(setup["owner_state"], str)):
         raise Stop("poziadavka")
     owner_state = Path(setup["owner_state"])
     info = owner_state.stat()
@@ -79,6 +83,55 @@ def state(app):
             break
     verified, reason = gdc.verdict(rc, out)
     return {"stav": "OVERENE" if verified else "NEOVERENE", "dovod": reason}
+
+
+def quota(app):
+    """R6a3c: the included window of the holder's own Grok profile, measured live through _x.ai/billing."""
+    import grok_billing
+    end = time.monotonic() + BUSY_RETRY_SECONDS
+    while True:
+        try:
+            with app.locked_profile(blocking=False):
+                return _billing(app, grok_billing)
+        except ProviderFailure as failure:
+            if str(failure) != "provider_profile_busy":
+                raise Stop("zlyhanie") from None
+            if time.monotonic() >= end:
+                raise Stop("profil_obsadeny") from None
+            time.sleep(0.5)
+
+
+def _billing(app, grok_billing):
+    deadline = time.monotonic() + QUOTA_SECONDS
+    with subprocess.Popen([str(app.provider.binary), "agent", "--no-leader", "stdio"], cwd=app.profile,
+                          env=app._environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, umask=0o077,
+                          preexec_fn=_die_with_parent) as process:
+        try:
+            buffer = bytearray()
+            hello = grok_billing._request(process, buffer, 1, "initialize", {
+                "protocolVersion": 1, "clientCapabilities": {},
+                "clientInfo": {"name": "redimo-nexus", "version": "1"}}, deadline)
+            if type(hello.get("protocolVersion")) is not int or hello["protocolVersion"] != 1:
+                raise Stop("zlyhanie")
+            result = grok_billing._request(process, buffer, 2, "_x.ai/billing", {}, deadline)
+        except TimeoutError:
+            raise Stop("vyprsalo") from None
+        except (EOFError, OSError, ValueError):
+            raise Stop("zlyhanie") from None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    now = time.time()
+    try:
+        window = grok_billing.included_window(result, now)
+    except (ValueError, OverflowError, OSError):
+        window = None
+    end_ms = grok_billing.billing_details(result, now).get("end_ms")
+    return {"window": window, "observed_at_ms": time.time_ns() // 1_000_000,
+            "end_ms": end_ms if type(end_ms) is int else None}
 
 
 def login(app, sink):
@@ -131,6 +184,8 @@ def serve(source, sink):
     app = application(setup)
     if setup["op"] == "stav":
         emit(sink, state(app))
+    elif setup["op"] == "kvota":
+        emit(sink, quota(app))
     else:
         login(app, sink)
     return 0

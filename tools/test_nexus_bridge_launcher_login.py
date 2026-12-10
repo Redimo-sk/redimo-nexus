@@ -69,6 +69,20 @@ if sys.argv[1:] == ["login", "--device-auth"]:
             os.chmod(auth, 0o600)
         sys.exit(0)
     time.sleep(1000)
+if sys.argv[1:] == ["agent", "--no-leader", "stdio"]:
+    note("calls", "agent")
+    note("pids", os.getpid())
+    note("agent_home", os.environ.get("HOME"))
+    for line in sys.stdin:
+        req = json.loads(line)
+        if req["method"] == "initialize":
+            result = {"protocolVersion": 1}
+        else:
+            time.sleep(scen.get("billing_sleep", 0))
+            result = scen["billing"]
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}) + "\n")
+        sys.stdout.flush()
+    sys.exit(0)
 sys.exit(2)
 '''
 
@@ -313,6 +327,119 @@ class LoginSocketTest(unittest.TestCase):
             conn = ask(self.fx)
             self.assertEqual(read_json(conn), {"error": "profil_obsadeny"})
         self.assertEqual(self.fx.lines("calls"), [])
+
+
+def billing(used=12.3):
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    return {"config": {"currentPeriod": {"start": (now - timedelta(days=3)).isoformat(),
+                                         "end": (now + timedelta(days=20)).isoformat(),
+                                         "type": "USAGE_PERIOD_TYPE_MONTHLY"},
+                       "creditUsagePercent": used, "monthlyLimit": {"val": 1000}, "used": {"val": 123},
+                       "userId": "ucet-7Q2Z-tajne"},
+            "subscription_tier": "SuperGrok", "on_demand_enabled": False}
+
+
+class QuotaTest(unittest.TestCase):
+    """R6a3c op "kvota": only the configured, signed-in holder; one measurement; allowlisted reply only."""
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.out)
+        self.redirect.__enter__()
+
+    def tearDown(self):
+        self.redirect.__exit__(None, None, None)
+        if getattr(self, "fx", None):
+            self.fx.close()
+
+    def signed_in(self, **scenario):
+        self.fx = Fixture()
+        self.fx.scenario(url=URL, billing=billing(), **scenario)
+        auth = self.fx.auth()
+        auth.parent.mkdir(parents=True, mode=0o700)
+        for part in auth.parents:
+            if part == self.fx.state:
+                break
+            part.chmod(0o700)  # private_directory() refuses group-writable profile directories
+        auth.write_text('{"token":"x"}')
+        auth.chmod(0o600)
+        return auth
+
+    def test_quota_reply_has_only_the_allowed_keys_and_keeps_the_login(self):
+        auth = self.signed_in()
+        before = auth.stat()
+        reply = read_json(ask(self.fx, "kvota"))
+        self.assertEqual(set(reply), {"window", "observed_at_ms", "end_ms"})
+        self.assertEqual(reply["window"]["used_pct"], 12.3)
+        self.assertEqual(set(reply["window"]), {"kind", "used_pct", "resets_at", "source"})
+        self.assertIsInstance(reply["end_ms"], int)
+        self.assertLess(abs(reply["observed_at_ms"] - time.time() * 1000), 60000)
+        self.assertEqual(self.fx.lines("calls"), ["models", "agent"])
+        profile = str(self.fx.auth().parent.parent)
+        self.assertEqual(self.fx.lines("agent_home"), [profile])  # the holder's own profile, not the console's
+        after = auth.stat()
+        self.assertEqual((after.st_ino, after.st_size, after.st_mtime_ns), (before.st_ino, before.st_size, before.st_mtime_ns))
+        log = self.out.getvalue()
+        self.assertIn('"op":"kvota"', log)
+        self.assertIn('"result":"ok"', log)
+        for secret in ("SuperGrok", "ucet-7Q2Z", "12.3", "1000"):
+            self.assertNotIn(secret, log)
+            self.assertNotIn(secret, json.dumps({k: v for k, v in reply.items() if k != "window"}))
+        self.assertNotIn(b"ucet-7Q2Z", self.fx.journal())
+        self.assertTrue(gone(self.fx.cli_pids()[0]))
+
+    def test_foreign_connection_is_refused_and_starts_nothing(self):
+        self.signed_in()
+        other = "aaaaaaaa-bbbb-4ccc-8ddd-000000000076"
+        self.assertEqual(read_json(ask(self.fx, "kvota", other)), {"error": "neplatne_spojenie"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_signed_out_holder_is_not_measured(self):
+        self.fx = Fixture()
+        self.fx.scenario(url=URL, billing=billing())
+        self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "nepripravene"})
+        self.assertEqual(self.fx.lines("calls"), ["models"])
+
+    def test_timeout_ends_the_measurement_and_the_cli(self):
+        self.signed_in(billing_sleep=60)
+        with mock.patch.object(L, "QUOTA_SECONDS", 2):
+            started = time.monotonic()
+            self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "vyprsalo"})
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertTrue(gone(self.fx.cli_pids()[0]))
+        self.assertEqual(self.fx.handler.measuring, set())
+
+    def test_concurrent_request_gets_prebieha(self):
+        self.signed_in(billing_sleep=3)
+        first = ask(self.fx, "kvota")
+        self.assertTrue(wait_for(lambda: "agent" in self.fx.lines("calls")))
+        self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "prebieha"})
+        self.assertEqual(set(read_json(first)), {"window", "observed_at_ms", "end_ms"})
+        self.assertEqual(self.fx.lines("calls").count("agent"), 1)
+
+    def test_busy_profile_is_an_error_not_a_window(self):
+        self.signed_in()
+        read_json(ask(self.fx, "stav"))  # cache the sign-in, then hold the profile like a running turn
+        with self.fx.application().locked_profile():
+            self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "zlyhanie"})
+        self.assertNotIn("agent", self.fx.lines("calls"))
+
+    def test_helper_values_outside_the_allowlist_are_refused(self):
+        bad = [{"window": None, "observed_at_ms": 1, "end_ms": None, "plan": "SuperGrok"},
+               {"window": {"kind": "credits", "used_pct": 1.0, "resets_at": 5, "source": "device_app", "x": 1},
+                "observed_at_ms": 1, "end_ms": None},
+               {"window": None, "observed_at_ms": "1", "end_ms": None}]
+        for event in bad:
+            with self.subTest(event=event), self.assertRaises(L.LoginRefused):
+                L.HolderLogin.quota_reply(event)
+        self.assertEqual(L.HolderLogin.quota_reply({"window": None, "observed_at_ms": 5, "end_ms": None}),
+                         {"window": None, "observed_at_ms": 5, "end_ms": None})
+
+    def test_claude_launcher_has_no_quota(self):
+        self.fx = Fixture(provider="claude")
+        self.assertEqual(read_json(ask(self.fx, "kvota")), {"error": "denied"})
+        self.assertEqual(self.fx.helpers, [])
 
 
 class WorkFlagTest(unittest.TestCase):
