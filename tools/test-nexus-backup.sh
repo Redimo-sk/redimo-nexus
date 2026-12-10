@@ -31,11 +31,17 @@ echo "utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) server=$(mariadbd --version | cut -d' '
 start_db main init || exit 1; S=$W/main/db.sock
 (cd "$NEW" && sh ./init-owner-db.sh "$S" nexus-console >/dev/null) && ok "clean installation" || bad "install"
 q "SET @nexus_actor='fixture-owner', @nexus_origin='console'; UPDATE owner_thread SET title='before the backup' WHERE thread_key='first'; CALL audit_seal()" >/dev/null
+# The registrar's volatile map (ENGINE=MEMORY) holds live rows while the bridge runs; a physical copy never carries them.
+q "INSERT INTO bridge_live_peer(session_id, peer_connection_id, peer_incarnation) VALUES (UUID(), 4242, UUID())"
+[[ $(q "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA='nexus' AND TABLE_NAME='bridge_live_peer'") = MEMORY && $(q "SELECT COUNT(*) FROM bridge_live_peer") = 1 ]] && ok "a live row in the MEMORY table bridge_live_peer" || bad "memory row"
 out=$(bk backup --release "$(printf 'a%.0s' $(seq 64))"); id=$(j 'id')
 [[ $? = 0 && -n $id && $(j 'quiescent') = True && $(j 'runner_state') = ok ]] && ok "backup $id of a quiet database, runner state ok" || bad "backup: $out"
 [[ $(stat -c %a "$W/backups") = 700 && -f "$W/backups/$id/files.sha256" && ! -e "$W/backups/.partial-$id" ]] && ok "the copy is complete, root only, with a file manifest" || bad "backup layout"
 out=$(bk verify --id "$id")
 [[ $(j 'result') = ok && $(j 'checks["schema"]["ok"]') = True && $(j 'checks["rows"]["mode"]') = exact && $(j 'checks["audit"]["state"]') = ok && $(j 'checks["runner_state"]["value"]') = ok ]] && ok "verify: the copy starts on a private socket; runner ok, schema, row counts exact, audit chain ok" || bad "verify: $out"
+python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if "bridge_live_peer" not in d["counts_before"] and "owner_thread" in d["counts_before"] else 1)' "$W/backups/$id/backup.json" && ok "row counts of the backup leave out the MEMORY table, keep the stored tables" || bad "counts with the MEMORY table"
+cp -a "$W/backups/$id" "$W/backups/$id-8"; python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["counts_before"]["owner_thread"]+=1;d["counts_after"]["owner_thread"]+=1;json.dump(d,open(p,"w"))' "$W/backups/$id-8/backup.json"
+out=$(bk verify --id "$id-8"); [[ $(j 'result') = failed && $(j 'checks["rows"]["differ"]') = "['owner_thread']" ]] && ok "a row difference in a stored table still fails the check" || bad "stored table difference: $out"
 cp -a "$W/backups/$id" "$W/backups/$id-9"; f=$(find "$W/backups/$id-9/data/nexus" -name '*.ibd' | head -1); printf 'x' >> "$f"
 out=$(bk verify --id "$id-9"); [[ $(j 'result') = refused && $(j 'error') = *"files differ"* ]] && ok "a damaged copy is refused before it starts" || bad "damaged copy: $out"
 mv "$W/backups/$id-9" "$W/damaged"  # keep it out of the retention test

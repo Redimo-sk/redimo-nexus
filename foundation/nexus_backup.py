@@ -88,9 +88,12 @@ def tools():
 
 
 def counts(db):
-    """Rows of every base table of the schema (counts only, never content)."""
+    """Rows of every stored base table of the schema (counts only, never content). A MEMORY table (the volatile
+    bridge_live_peer map of the registrar) keeps its rows only in the running server: a physical copy and a restart
+    both bring it back empty, so its rows are neither part of a backup nor compared after a restore."""
     tables = [r[0] for r in db.rows("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s' "
-                                    "AND TABLE_TYPE='BASE TABLE' ORDER BY 1" % nexus_migrate.SCHEMA)]
+                                    "AND TABLE_TYPE='BASE TABLE' AND UPPER(ENGINE) <> 'MEMORY' ORDER BY 1"
+                                    % nexus_migrate.SCHEMA)]
     out = {}
     for table in tables:
         if not re.fullmatch(r"[A-Za-z0-9_]+", table):
