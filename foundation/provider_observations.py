@@ -7,6 +7,7 @@ import time
 
 import codex_adapter
 import grok_account
+import grok_holder_login
 import meta_sessions
 from l0_catalog import access_catalogue
 
@@ -50,7 +51,7 @@ def collect(provider_key, mode, *, seat_id=None, connection_generation=None):
             if windows:
                 result.update(status="observed", observed_at=int(time.time()), windows=windows)
         elif provider_key == "grok":
-            sample = grok_account.read_subscription_sample(connection_generation)
+            sample = grok_account.read_subscription_sample(connection_generation) or grok_holder_login.holder_quota("grok", connection_generation)
             if sample:
                 window, ms, end_ms = sample
                 result.update(observed_at_ms=ms, grok_reset_ms=end_ms)
