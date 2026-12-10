@@ -365,5 +365,103 @@ class WorkFlagTest(unittest.TestCase):
             fx.close()
 
 
+OTHER = "aaaaaaaa-bbbb-4ccc-8ddd-000000000086"
+
+
+def assigned(cid):
+    return dict(v=1, session="s", connection=cid, generation=1, owner=1, project=1, thread=3, agent=7,
+                mode="subscription")
+
+
+class AssignedHolderTest(unittest.TestCase):
+    """R2-P132: a Grok holder without a pinned connection; the database names its one assignment."""
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.out)
+        self.redirect.__enter__()
+        self.fx = None
+
+    def tearDown(self):
+        self.redirect.__exit__(None, None, None)
+        if self.fx:
+            self.fx.close()
+
+    def dynamic(self, answer):
+        self.fx = Fixture()
+        self.fx.cfg.grok["holder"]["connection"] = None
+        patch = mock.patch.object(L.reg, "grok_assignment", side_effect=answer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_login_only_for_the_assigned_connection(self):
+        self.dynamic(lambda holder: assigned(CID))
+        conn = ask(self.fx)
+        self.assertEqual(read_json(conn)["code"], MARKER)
+        self.assertEqual(read_json(conn)["stav"], "OVERENE")
+        self.assertTrue(self.fx.wake["holder"].is_set())
+
+    def test_other_connection_is_not_prepared(self):
+        self.dynamic(lambda holder: assigned(OTHER))
+        self.assertEqual(read_json(ask(self.fx)), {"error": "nepripravene"})
+        self.assertEqual(self.fx.helpers, [])
+
+    def test_no_assignment_or_mismatch_is_not_prepared(self):
+        for answer in (lambda holder: None, L.reg.HolderMismatch(), RuntimeError("db")):
+            with self.subTest(answer=answer):
+                self.dynamic(answer if callable(answer) else mock.Mock(side_effect=answer))
+                self.assertEqual(read_json(ask(self.fx, op="stav")), {"error": "nepripravene"})
+                self.assertEqual(self.fx.helpers, [])
+                self.fx.close()
+                self.fx = None
+
+    def test_cycle_waits_without_assignment_and_stops_on_mismatch(self):
+        cfg = SimpleNamespace(holders={"h": SimpleNamespace(pw_uid=4000, pw_gid=4000, pw_dir="/nonexistent")},
+                              grok={"h": dict(connection=None, thread=None, account=1, owner_state="/x")},
+                              range=(61000, 61999))
+        with mock.patch.object(L, "spawn") as spawn:
+            with mock.patch.object(L.reg, "grok_assignment", return_value=None):
+                self.assertEqual(L.cycle(cfg, "h"), "no_assignment")
+            with mock.patch.object(L.reg, "grok_assignment", side_effect=L.reg.HolderMismatch()):
+                self.assertEqual(L.cycle(cfg, "h"), "holder_mismatch")
+            spawn.assert_not_called()
+        self.assertIn('"event":"holder_mismatch"', self.out.getvalue())
+        wake = threading.Event(); wake.set()
+        self.assertEqual(L.wait_cycle("no_assignment", 5, wake), L.AUTH_WAIT)
+        self.assertFalse(wake.is_set())
+
+    def test_config_shapes(self):
+        nobody = pwd.getpwnam("nobody")
+        base = dict(name="nobody", provider="grok", account=1, owner_state="/home/x/.local/state/redimo-nexus")
+        with mock.patch.object(L.pwd, "getpwnam", return_value=nobody):
+            cfg = L.Config({"holders": [base]}, "grok")
+            self.assertIsNone(cfg.grok["nobody"]["connection"])
+            self.assertTrue(cfg.work["nobody"])
+            pinned = L.Config({"holders": [dict(base, connection=CID, thread=3, work=False)]}, "grok")
+            self.assertEqual(pinned.grok["nobody"]["connection"], CID)
+            for bad in (dict(base, work=False), dict(base, connection=CID), dict(base, thread=3)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    L.Config({"holders": [bad]}, "grok")
+        # A Grok launcher with only the Claude holder string waits idle; the Claude launcher still refuses empty.
+        self.assertEqual(L.Config({"holders": ["root"]}, "grok").holders, {})
+        with self.assertRaisesRegex(ValueError, "config_empty"):
+            L.Config({"holders": []}, "claude")
+
+    def test_main_without_grok_holder_stays_idle(self):
+        class Done(Exception):
+            pass
+        registrar = SimpleNamespace(pw_name=L.reg.GROK_REGISTRAR)
+        cfg = SimpleNamespace(holders={}, grok={}, work={}, provider="grok", range=(61000, 61999))
+        with (mock.patch.object(L.os, "getuid", return_value=4000), mock.patch.object(L.os, "geteuid", return_value=4000),
+              mock.patch.object(L.pwd, "getpwuid", return_value=registrar),
+              mock.patch.object(L.Config, "load", return_value=cfg),
+              mock.patch.object(L.seccomp, "install") as install,
+              mock.patch.object(L, "serve_forever", side_effect=Done)):
+            with self.assertRaises(Done):
+                L.main()
+        install.assert_not_called()
+        self.assertIn('"event":"launcher_idle"', self.out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

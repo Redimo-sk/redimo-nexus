@@ -29,6 +29,14 @@ only from this configuration; the request only has to name the configured connec
 grok_profile_login.py runs under the holder through spawn(); only {url, code, seconds} or fixed codes reach this
 process. This path uses no database, no transition and writes nothing. The wake socket above is unchanged.
 A Grok holder with "work": false serves only this login path: no bridge cycle starts and no message is taken.
+
+R2-P132: a Grok holder object may omit "connection" and "thread" (written so by the installation). The holder (its
+uid, and with it the seccomp filter) still comes only from this root-owned file; each cycle asks the database for
+the holder's one current assignment (bridge_grok_context with NULL connection and thread): the connection the owner
+selected and bound in the console card, on the system thread "REDIMO Nexus". Without one the holder waits quietly
+(no_assignment, holder_waiting is logged once); when bridge_grok_holder names another holder it takes no work and
+logs holder_mismatch. The login path accepts only the connection currently assigned to that holder. A Grok launcher
+with no Grok holder at all stays idle (launcher_idle) instead of exiting with config_empty.
 """
 import grp
 import json
@@ -133,16 +141,19 @@ class Config:
                 if provider != 'grok':
                     continue
                 name = item.get('name')
-                if (set(item) - {'work'} != {'name', 'provider', 'connection', 'thread', 'account', 'owner_state'}
+                # Pinned (connection and thread written here) or assigned by the database (R2-P132: neither).
+                pinned = 'connection' in item or 'thread' in item
+                keys = {'name', 'provider', 'account', 'owner_state'} | ({'connection', 'thread'} if pinned else set())
+                if (set(item) - {'work'} != keys or (not pinned and 'work' in item)
                         or type(item.get('work', True)) is not bool
                         or not isinstance(name, str) or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', name)
-                        or not reg.valid_uuid(item['connection'])
-                        or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1
-                        or type(item['account']) is not int or item['account'] < 1
+                        or (pinned and (not reg.valid_uuid(item['connection'])
+                                        or type(item['thread']) is not int or not 1 <= item['thread'] <= 2**32-1))
+                        or type(item.get('account')) is not int or item['account'] < 1
                         or not isinstance(item['owner_state'], str) or not Path(item['owner_state']).is_absolute()
                         or name in self.grok):
                     raise ValueError('config_grok_holder')
-                self.grok[name] = item
+                self.grok[name] = dict(item, connection=item.get('connection'), thread=item.get('thread'))
             else:
                 raise ValueError('config_holder')
             entry = pwd.getpwnam(name)
@@ -154,7 +165,8 @@ class Config:
             self.holders[name] = entry
             # A missing flag keeps existing installations working (work = true).
             self.work[name] = item.get('work', True) if isinstance(item, dict) else True
-        if not self.holders:
+        # A Grok launcher without a Grok holder waits idle (main); every other empty configuration is an error.
+        if not self.holders and provider != 'grok':
             raise ValueError('config_empty')
 
     @classmethod
@@ -358,7 +370,11 @@ def cycle(cfg, holder):
                 return 'unavailable'
         env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=holder, LOGNAME=holder)
         program = 'bridge_grok_start.py' if grok else 'bridge_provider_start.py'
-        if grok:
+        if grok and grok['connection'] is None:
+            expected = reg.grok_assignment(holder)
+            if expected is None:
+                return 'no_assignment'
+        elif grok:
             expected = reg.grok_context(holder, grok['connection'], grok['thread'])
         provider = spawn(entry, [PYTHON, '-I', '-B', str(HERE / program)], env)
         if grok:
@@ -413,6 +429,9 @@ def cycle(cfg, holder):
                 result = link.reply(mid, answer)
                 log('message_answered', message_id=mid, state=result.get('state'), length=len(answer))
         return 'ok'
+    except reg.HolderMismatch:
+        log('holder_mismatch', holder=holder)
+        return 'holder_mismatch'
     except ProviderStartError as problem:
         log('cycle_unavailable', holder=holder, code=problem.code)
         return problem.code if problem.code in AUTH_BLOCKED else 'unavailable'
@@ -529,6 +548,14 @@ class HolderLogin:
         if self.cfg.provider != 'grok':
             raise LoginRefused('denied')  # the Claude launcher knows neither login nor state
         names = [name for name, item in self.cfg.grok.items() if item['connection'] == cid]
+        for name, item in self.cfg.grok.items():
+            if item['connection'] is None:
+                try:
+                    assigned = reg.grok_assignment(name)
+                except Exception:  # no database, holder_mismatch: not prepared, never another connection
+                    assigned = None
+                if assigned is not None and assigned['connection'] == cid:
+                    names.append(name)
         if len(names) != 1:
             raise LoginRefused('nepripravene')
         name = names[0]
@@ -536,11 +563,11 @@ class HolderLogin:
             raise LoginRefused('nepripravene_spolocne_uid')
         return name
 
-    def start(self, name, op):
+    def start(self, name, op, cid):
         item, entry = self.cfg.grok[name], self.cfg.holders[name]
         env = dict(ENV_KEEP, HOME=entry.pw_dir, USER=name, LOGNAME=name)
         child = spawn(entry, [PYTHON, '-I', '-B', str(HERE / self.HELPER)], env)
-        setup = dict(op=op, connection=item['connection'], account=item['account'], owner_state=item['owner_state'])
+        setup = dict(op=op, connection=cid, account=item['account'], owner_state=item['owner_state'])
         write_all(child.stdin, (json.dumps(setup) + '\n').encode(), time.monotonic() + 5)
         return child
 
@@ -556,19 +583,19 @@ class HolderLogin:
                 del self.helpers[name]
         stop(child)
 
-    def state(self, name):
+    def state(self, name, cid):
         with self.lock:
-            cached = self.states.get(name)
+            cached = self.states.get((name, cid))
             if cached and time.monotonic() - cached[0] < STATE_CACHE_SECONDS:
                 return cached[1]
-        child = self.start(name, 'stav')
+        child = self.start(name, 'stav', cid)
         try:
             event = helper_line(child, self.STATE_SECONDS)
         finally:
             stop(child)
         reply = self.verdict(event)
         with self.lock:
-            self.states[name] = (time.monotonic(), reply)
+            self.states[(name, cid)] = (time.monotonic(), reply)
         return reply
 
     @staticmethod
@@ -580,13 +607,14 @@ class HolderLogin:
             raise LoginRefused(event['error'])
         raise LoginRefused('pomocnik_vystup')
 
-    def login(self, name, conn):
+    def login(self, name, cid, conn):
         import grok_device_challenge as gdc
         with self.lock:
             previous = self.helpers.pop(name, None)
-            self.states.pop(name, None)
+            for key in [k for k in self.states if k[0] == name]:
+                self.states.pop(key, None)
         stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
-        child = self.start(name, 'login')
+        child = self.start(name, 'login', cid)
         stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
         try:
             event = helper_line(child, self.CHALLENGE_SECONDS, conn)
@@ -603,7 +631,7 @@ class HolderLogin:
         finally:
             self.release(name, child)
         with self.lock:
-            self.states[name] = (time.monotonic(), reply)
+            self.states[(name, cid)] = (time.monotonic(), reply)
         if reply['stav'] == 'OVERENE':
             self.wake[name].set()
         return reply
@@ -616,7 +644,7 @@ class HolderLogin:
                     raise LoginRefused('denied')
                 op, cid = read_request(conn)
                 name = self.holder(cid)
-                reply = self.login(name, conn) if op == 'login' else self.state(name)
+                reply = self.login(name, cid, conn) if op == 'login' else self.state(name, cid)
             except LoginRefused as refused:
                 reply = {'error': str(refused)}
             except (ProviderStartError, RuntimeError, OSError, ValueError, KeyError) as problem:
@@ -663,6 +691,13 @@ def wait_cycle(outcome, delay, wake):
         # the card; wakes still cannot shorten it (contract 1.1, 9. 12. 2026).
         delay = AUTH_WAIT
         time.sleep(delay)
+    elif outcome == 'no_assignment':
+        # R2-P132: no bound connection yet; look again after the same short pause (a sign-in wake shortens it).
+        delay = AUTH_WAIT
+        wake.wait(delay)
+    elif outcome == 'holder_mismatch':
+        delay = 120
+        wake.wait(delay)
     else:
         delay = 1 if outcome == 'ok' else min(delay * 2, 120)
         wake.wait(delay)
@@ -677,6 +712,11 @@ def main():
     if login not in (REGISTRAR, reg.GROK_REGISTRAR):
         print('bridge_launcher_identity', file=sys.stderr); return 2
     cfg = Config.load(provider='grok' if login == reg.GROK_REGISTRAR else 'claude')
+    if not cfg.holders:
+        # R2-P132: Grok launcher installed before any Grok holder exists. It reads no input, binds no socket and
+        # starts no child, so it waits instead of exiting into a restart loop (Restart=on-failure).
+        log('launcher_idle', holders=0)
+        serve_forever()
     lo, hi = cfg.range
     seccomp.install([e.pw_uid for e in cfg.holders.values()], sorted({e.pw_gid for e in cfg.holders.values()}),
                     [(lo, hi)], [(lo, hi)])
@@ -696,9 +736,12 @@ def main():
     log('launcher_ready', holders=len(cfg.holders))
 
     def loop(name):
-        delay = 5
+        delay, last = 5, None
         while True:
             outcome = cycle(cfg, name)
+            if outcome == 'no_assignment' and last != outcome:
+                log('holder_waiting', holder=name)
+            last = outcome
             delay = wait_cycle(outcome, delay, wake[name])
     workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders if cfg.work[n]]
     for t in workers:

@@ -322,6 +322,7 @@ owner-checklists.sql
 owner-limits-scope.sql
 owner-overview.js
 owner-roster-personal.sql
+grok-bridge-assign.sql
 owner-setup.sql
 owner_access.py
 owner_checklists.py

@@ -712,6 +712,14 @@
    "sha256": "c328cfcc56ec327ed2ba7c03a9b9ffa1e747301dafc1ada52399c05e5729f8e9",
    "rerunnable": true,
    "rollback": "Re-create owner_console_thread_members with the 0075 definition (bridge-grok-launch.sql); personal manager threads then answer recipient_unavailable again. No table, row or grant changes."
+  },
+  {
+   "id": "0086",
+   "file": "grok-bridge-assign.sql",
+   "kind": "expand",
+   "sha256": "290e0a11ef33d2a8b2734ad6450fecec6076febd8d90cc57b9fcd46f4e44389f",
+   "rerunnable": true,
+   "rollback": "Restore the previous application: the launcher then needs a pinned Grok holder in bridge-launcher.json again and the console no longer binds. bridge_grok_context keeps answering the pinned call with the same five columns. The table bridge_grok_holder and the procedure owner_grok_bridge_bind stay (No-Delete); no row, membership or grant is removed."
   }
  ]
 }

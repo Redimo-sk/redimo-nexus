@@ -109,6 +109,37 @@ def grok_context(holder, connection, thread):
                 owner=owner, project=project, thread=thread, agent=agent, mode=mode)
 
 
+class HolderMismatch(Unavailable):
+    """bridge_grok_holder names another holder (or none) than this launcher's /etc configuration."""
+
+
+def grok_assignment(holder):
+    """R2-P132: the one current assignment of a holder without a pinned connection, or None.
+
+    The holder itself always comes from the root-owned launcher configuration; the database only names the
+    connection and the system thread. A different holder in bridge_grok_holder raises HolderMismatch."""
+    import pymysql
+    try:
+        with _connect(DB_SOCKET, GROK_REGISTRAR) as db, db.cursor() as cur:
+            cur.execute("CALL bridge_grok_context(%s,NULL,NULL)", (binding_key("grok", holder),))
+            rows = cur.fetchmany(2)
+            while cur.nextset():
+                pass
+    except pymysql.err.OperationalError as problem:  # SIGNAL SQLSTATE 45000 arrives as 1644
+        if problem.args[:2] == (1644, "holder_mismatch"):
+            raise HolderMismatch() from None
+        raise
+    if not rows:
+        return None
+    if len(rows) != 1:
+        unavailable()
+    generation, owner, project, agent, mode, connection, thread = rows[0]
+    if not valid_uuid(connection) or type(thread) is not int or thread < 1:
+        unavailable()
+    return dict(v=1, session=str(uuid.uuid4()), connection=connection, generation=generation,
+                owner=owner, project=project, thread=thread, agent=agent, mode=mode)
+
+
 @contextmanager
 def registered(start,provider,worker,*,_socket=DB_SOCKET,discard_worker_stderr=False):
     """Keep grant valid only inside the original issuer's lifetime and at most five minutes."""
