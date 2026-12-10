@@ -38,6 +38,12 @@ STATE_SECONDS = 50
 # The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
 # connection open for that whole window, because closing it cancels the attempt in the launcher.
 RESULT_GRACE_SECONDS = 45
+# Quota read through the launcher (op 'kvota'). The launcher's measurement deadline is 20 s; the console waits 25 s.
+# The wire shape is proposed and awaits confirmation by Rozhranie 2: every key is kept here, in one place.
+QUOTA_OP = 'kvota'
+QUOTA_SECONDS = 25
+QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
+QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
 
 # Codex challenge from the launcher (R6a-CX). Predbežné, potvrdí Rozhranie 2: the exact verification link
 # (no query, no fragment), the user code pattern used by codex_selected, and the longest validity accepted.
@@ -178,6 +184,26 @@ class HolderLogin:
             raise Unavailable(holder + 'unavailable')
         return event['stav'] == 'OVERENE'
 
+    def quota(self, cid):
+        """(window, observed_at_ms, end_ms) measured by the launcher for its configured profile, else None.
+
+        Exactly the allowed keys and types are accepted: window a dict or None (grok_billing.included_window),
+        observed_at_ms an int > 0, end_ms an int or None. Never raises and logs nothing.
+        """
+        try:
+            conn, event = _ask(self.path, QUOTA_OP, cid, QUOTA_SECONDS)
+            conn.close()
+        except Exception:
+            return None
+        if set(event) != QUOTA_KEYS:
+            return None
+        window, ms, end_ms = event[QUOTA_WINDOW], event[QUOTA_OBSERVED_MS], event[QUOTA_END_MS]
+        if window is not None and not isinstance(window, dict):
+            return None
+        if type(ms) is not int or ms <= 0 or (end_ms is not None and type(end_ms) is not int):
+            return None
+        return window, ms, end_ms
+
     def status(self, owner, cid, generation):
         with self.lock:
             self._expire()
@@ -252,3 +278,13 @@ class HolderLogin:
         left = max(0, int(attempt.deadline - time.monotonic()))
         return {'ready': False, 'login_state': 'pending', 'holder_verified': False,
                 'url': attempt.challenge['url'], 'code': attempt.challenge['code'], 'expires_in': left}
+
+
+def holder_quota(provider, cid):
+    """Quota sample of the holder's profile through the bridge launcher; only Grok for now (Codex comes separately)."""
+    if provider != 'grok':
+        return None
+    try:
+        return HolderLogin(LOGIN_SOCKET).quota(cid)  # the module path, read at call time
+    except Exception:
+        return None
