@@ -246,10 +246,14 @@ def run(prefix):
                     print("EVIDENCE after restart report|lease|app=" + after, flush=True)
                     check(after == "0:offline|revoked:console_restart|unknown:-",
                           "report and lease invalidated, app sign-in cleared", after)
-                    # The card answers with the same CID after the restart; no second CID.
-                    again = Onboarding(OwnerStore(str(sock))).invoke(dict(CARD))
-                    check(again.get("connection_id") == cid and selected() == selection_before,
-                          "card login after restart returns the same CID, no new selection", again)
+                    # The card answers with the same CID after the restart; no second CID. Since R6a-CX the card
+                    # reads an existing selection through the holder bridge, which needs the owner session that
+                    # nexus.py always passes; no launcher runs here, so the holder is 'idle' (not ready).
+                    again = Onboarding(OwnerStore(str(sock))).invoke(dict(CARD, action="status"),
+                                                                     owner_session="restart-test")
+                    check(again.get("connection_id") == cid and again.get("login_state") == "idle"
+                          and selected() == selection_before,
+                          "card status after restart returns the same CID, no new selection", again)
                     # Clean up through the card's own disconnect (revoke by CID).
                     gone = ob.invoke(dict(CARD, action="disconnect", connection_id=cid))
                     check(gone.get("removed") is True and selected() == "-", "card disconnect removes the selection",
