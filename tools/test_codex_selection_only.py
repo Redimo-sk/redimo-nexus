@@ -53,11 +53,27 @@ class FakeDb:
         self.setup_lock = threading.Lock()
         self.changes = []
         self.revokes = []
+        self.events = []
+        self.binds = []
+        self.bind_answer = "bound"  # a result string, or an exception to raise
+
+    def bind(self, cur, cid, provider="grok"):
+        """owner_codex_bridge_bind: answers only for the still selected chatgpt_device CID."""
+        if provider != "codex":
+            raise AssertionError("bridge bind for " + provider)
+        self.events.append(("bind", cur))
+        self.binds.append(cid)
+        if isinstance(self.bind_answer, Exception):
+            raise self.bind_answer
+        if not self.selected or self.selected != dict(DEVICE, connection_id=cid):
+            return "conflict"
+        return self.bind_answer
 
     def rows(self, cur):
         return {"codex": dict(self.selected)} if self.selected else {}
 
     def change(self, cur, provider, mode, method, expected, cid):
+        self.events.append(("change", cur))
         with self.setup_lock:
             current = self.selected["connection_id"] if self.selected else None
             if current != expected:
@@ -92,14 +108,28 @@ class Cursor:
         return self.result
 
 
+class MySQLError(Exception):
+    pass
+
+
 class Store:
+    driver = type("Driver", (), {"MySQLError": MySQLError})
+    events = None  # a list to record cursor opening and closing
+
     def __init__(self, db):
         self.db = db
         self.locks = {}
 
     @contextmanager
     def cursor(self):
-        yield Cursor(self.db)
+        cur = Cursor(self.db)
+        if self.events is not None:
+            self.events.append(("open", cur))
+        try:
+            yield cur
+        finally:
+            if self.events is not None:
+                self.events.append(("close", cur))
 
     @contextmanager
     def provider_lock(self, name, optional=False):
@@ -147,6 +177,7 @@ class Base(unittest.TestCase):
         patch(onboarding, "application", lambda name, method=None: ("Codex", True, ["subscription", "api"]))
         patch(agent_dispatch.agent_readiness, "change_selection", self.db.change)
         patch(agent_dispatch.agent_readiness, "transition", side_effect=AssertionError("unconditional transition"))
+        patch(onboarding.agent_readiness, "bridge_bind", self.db.bind)
         patch(onboarding, "codex_adapter", Forbidden())
         patch(onboarding, "SUBSCRIPTION_APPS", {})
         patch(onboarding, "API_APPS", {})

@@ -427,31 +427,42 @@ class Onboarding:
             self.bridge_bind(session.generation)
             return dict(HOLDER_NOT_READY, connection_id=session.generation)
 
-    def bridge_bind(self, cid):
-        """R2-P132: owner_grok_bridge_bind for the selected CID in a separate statement and cursor. Returns
-        'bound', 'holder_missing' or 'thread_missing', or None on an older schema without the procedure (1305).
-        'conflict' is 409; any other database error is the unavailable holder (502)."""
+    def bridge_bind(self, cid, provider='grok'):
+        """R2-P132: owner_<provider>_bridge_bind (grok, codex) for the selected CID in a separate statement and
+        cursor. Returns 'bound', 'holder_missing' or 'thread_missing', or None on an older schema without the
+        procedure (1305). 'conflict' is 409; any other database error is the unavailable holder (502,
+        '<provider>_holder_unavailable' as in the holder login)."""
         from maria_owner import DatabaseUnavailable
+        unavailable = provider + '_holder_unavailable'
         try:
             with self.store.cursor() as cur:
                 try:
-                    result = agent_readiness.bridge_bind(cur, cid)
+                    # Grok keeps its R2-P132 call unchanged; Codex names the provider.
+                    result = (agent_readiness.bridge_bind(cur, cid) if provider == 'grok'
+                              else agent_readiness.bridge_bind(cur, cid, provider))
                 except self.store.driver.MySQLError as err:
                     if err.args and err.args[0] == 1305:
                         return None
-                    raise grok_holder_login.Unavailable('grok_holder_unavailable') from None
+                    # Codex: the console role has no EXECUTE on a routine its schema does not have yet, and
+                    # MariaDB checks that grant first (1370 naming exactly this routine): an older schema too.
+                    if (provider != 'grok' and len(err.args) > 1 and err.args[0] == 1370
+                            and "'nexus." + agent_readiness.BRIDGE_BIND[provider] + "'" in str(err.args[1])):
+                        return None
+                    raise grok_holder_login.Unavailable(unavailable) from None
         except DatabaseUnavailable:
-            raise grok_holder_login.Unavailable('grok_holder_unavailable') from None
+            raise grok_holder_login.Unavailable(unavailable) from None
         if result == 'conflict':
             raise SetupConflict('agent_connection_changed')
         if result not in ('bound', 'holder_missing', 'thread_missing'):
-            raise grok_holder_login.Unavailable('grok_holder_unavailable')
+            raise grok_holder_login.Unavailable(unavailable)
         return result
 
     def codex_select(self):
         """R6a.3c: the Codex card creates a missing chatgpt_device selection the way holder_select does for Grok,
         and signs nothing in: no codex_adapter, no terminal, no /codex-profile enrollment. An existing
-        chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID."""
+        chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID.
+        R2-P132: a just created selection is bound to the bridge holder (owner_codex_bridge_bind) in its own
+        cursor after the selection's commit, still under both locks; only 'conflict' changes the answer (409)."""
         with self.lock, self.store.provider_lock('codex'):
             row = self.selection('codex')
             if row is not None:
@@ -463,7 +474,24 @@ class Onboarding:
                 # No personal Codex slot: nothing was stored, so no CID is offered to the card.
                 self.dispatch.sessions.pop('codex', None)
                 raise SetupConflict('agent_connection_changed')
+            self.bridge_bind(session.generation, 'codex')
             return session.generation
+
+    def codex_bind(self):
+        """R2-P132: before the holder login of an existing chatgpt_device selection, bind its CID to the bridge
+        holder (owner_codex_bridge_bind) under self.lock and the Codex provider lock (both non-reentrant, taken
+        once here; codex_select is not called on this path). None: log in as before ('bound', or an older
+        schema without the procedure, or another Codex method, which codex_binding answers with 409).
+        Otherwise the card stays 'not ready' with the CID and no launcher is asked; 'conflict' is 409."""
+        with self.lock, self.store.provider_lock('codex'):
+            row = self.selection('codex')
+            if not row or (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+                return None
+            cid = str(uuid.UUID(row['connection_id']))
+            if self.bridge_bind(cid, 'codex') in (None, 'bound'):
+                return None
+            return {'provider': 'codex', 'mode': 'subscription', 'ready': False, 'login_state': 'idle',
+                    'holder_verified': False, 'connection_id': cid}
 
     def codex_binding(self):
         """R6a-CX: the selected Codex chatgpt_device connection and its generation, read only (no transition)."""
@@ -615,7 +643,8 @@ class Onboarding:
                     if row is None:
                         return dict(state, connection_id=self.codex_select())  # R6a.3c: selection only
                     # R6a-CX: with a selection, the holder login through the launcher (another method: 409).
-                    return self.codex_device('login', owner_session)
+                    # R2-P132: the selected CID is bound to the bridge holder first; without one, no launcher.
+                    return self.codex_bind() or self.codex_device('login', owner_session)
                 if action == 'status' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
                     return self.codex_device('status', owner_session)
                 if action == 'disconnect' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):

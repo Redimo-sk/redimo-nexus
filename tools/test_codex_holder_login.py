@@ -365,6 +365,160 @@ class ProtocolTest(CardBase):
                                             {"op": "login", "connection": CID}])
 
 
+class BridgeBindNewSelectionTest(CardBase):
+    """R2-P132: a login that creates the Codex selection binds the new CID (owner_codex_bridge_bind)."""
+    selected = None
+
+    def test_bind_after_the_selection_is_created(self):
+        result = self.call("login")
+        cid = self.db.selected["connection_id"]
+        self.assertEqual(self.db.binds, [cid])
+        self.assertEqual(result, dict(base.PROFILE, connection_id=cid))
+        self.assertEqual(self.fx.requests, [])
+
+    def test_order_selection_committed_then_bind_in_its_own_cursor(self):
+        self.ob.store.events = self.db.events
+        held = []
+        real = self.db.bind
+
+        def bind(cur, cid, provider="grok"):
+            held.append((provider, self.ob.lock.locked(), self.ob.store.locks["codex"].locked()))
+            return real(cur, cid, provider)
+        with base.mock.patch.object(onboarding.agent_readiness, "bridge_bind", bind):
+            self.call("login")
+        kinds = [kind for kind, _ in self.db.events]
+        change_cur = next(cur for kind, cur in self.db.events if kind == "change")
+        bind_cur = next(cur for kind, cur in self.db.events if kind == "bind")
+        self.assertIsNot(change_cur, bind_cur)
+        self.assertLess(self.db.events.index(("close", change_cur)), self.db.events.index(("open", bind_cur)))
+        self.assertLess(kinds.index("change"), kinds.index("bind"))
+        self.assertEqual(held, [("codex", True, True)])
+
+    def test_holder_or_thread_missing_answers_as_before(self):
+        for answer in ("holder_missing", "thread_missing"):
+            with self.subTest(answer=answer):
+                self.db.selected, self.db.binds, self.db.changes = None, [], []
+                self.db.bind_answer = answer
+                result = self.call("login")
+                cid = self.db.selected["connection_id"]
+                self.assertEqual(result, dict(base.PROFILE, connection_id=cid))
+                self.assertEqual(self.db.binds, [cid])
+        self.assertEqual(self.fx.requests, [])
+
+    def test_conflict_is_409(self):
+        self.db.bind_answer = "conflict"
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.call("login")
+        self.assertEqual(len(self.db.binds), 1)
+        self.assertEqual(self.fx.requests, [])
+
+    def test_older_schema_without_the_procedure_behaves_as_before(self):
+        self.db.bind_answer = base.MySQLError(1305, "PROCEDURE nexus.owner_codex_bridge_bind does not exist")
+        result = self.call("login")
+        cid = self.db.selected["connection_id"]
+        self.assertEqual(result, dict(base.PROFILE, connection_id=cid))
+        self.assertEqual(self.db.binds, [cid])
+        self.assertEqual(len(self.db.changes), 1)
+
+    def test_other_database_error_is_502(self):
+        for err in (base.MySQLError(1644, "login_bound_to_another_agent"), base.MySQLError(2013, "lost")):
+            with self.subTest(err=err.args[0]):
+                self.db.selected, self.db.binds, self.db.changes = None, [], []
+                self.db.bind_answer = err
+                with self.assertRaisesRegex(console.Unavailable, "^codex_holder_unavailable$"):
+                    self.call("login")
+                self.assertEqual(len(self.db.binds), 1)
+        self.assertEqual(self.fx.requests, [])
+
+
+class BridgeBindExistingTest(CardBase):
+    """R2-P132: with an existing chatgpt_device selection every login binds it before the launcher is asked."""
+
+    def test_bind_before_the_login_of_an_existing_selection(self):
+        asked = []
+        real = self.db.bind
+
+        def bind(cur, cid, provider="grok"):
+            asked.append((provider, self.ob.lock.locked(), self.ob.store.locks["codex"].locked(), self.fx.logins()))
+            return real(cur, cid, provider)
+        with base.mock.patch.object(onboarding.agent_readiness, "bridge_bind", bind):
+            result = self.call("login")
+        self.assertEqual(asked, [("codex", True, True, 0)])
+        self.assertEqual(self.db.binds, [CID])
+        self.assertEqual((result["login_state"], result["connection_id"]), ("pending", CID))
+        self.assertEqual(self.fx.logins(), 1)
+        self.assertEqual(self.db.changes, [])
+        self.assertFalse(self.ob.lock.locked())
+
+    def test_repeated_bind_on_every_login(self):
+        self.fx.scenario(not_ready=True)
+        for _ in range(3):
+            with self.assertRaises(console.Unavailable):  # bound, then the launcher is not ready, as today
+                self.call("login")
+        self.assertEqual(self.db.binds, [CID] * 3)
+        self.assertEqual((self.db.changes, self.db.revokes), ([], []))
+        self.assertEqual(len(self.fx.requests), 3)  # each login still went to the launcher after its bind
+
+    def test_conflict_is_409_and_no_launcher(self):
+        self.db.bind_answer = "conflict"
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.call("login")
+        self.assertEqual(self.db.binds, [CID])
+        self.assertEqual(self.fx.requests, [])
+        self.assertIsNone(self.login.attempt)
+
+    def test_holder_or_thread_missing_is_idle_with_the_cid_and_no_launcher(self):
+        for answer in ("holder_missing", "thread_missing"):
+            with self.subTest(answer=answer):
+                self.db.bind_answer, self.db.binds = answer, []
+                result = self.call("login")
+                self.assertEqual(result, dict(base.IDLE, connection_id=CID))
+                self.assertEqual(self.db.binds, [CID])
+                self.assertIsNone(self.login.attempt)
+        self.assertEqual(self.fx.requests, [])
+        self.assertEqual(self.db.changes, [])
+
+    def test_older_schema_without_the_procedure_logs_in_as_before(self):
+        self.db.bind_answer = base.MySQLError(1305, "PROCEDURE nexus.owner_codex_bridge_bind does not exist")
+        result = self.call("login")
+        self.assertEqual((result["login_state"], result["code"], result["connection_id"]), ("pending", MARKER, CID))
+        self.assertEqual(self.db.binds, [CID])
+        self.assertEqual(self.fx.logins(), 1)
+
+    def test_console_without_the_routine_grant_logs_in_as_before(self):
+        # MariaDB answers the console role 1370 for a routine its schema does not have yet.
+        self.db.bind_answer = base.MySQLError(
+            1370, "execute command denied to user 'nexus'@'localhost' for routine 'nexus.owner_codex_bridge_bind'")
+        result = self.call("login")
+        self.assertEqual((result["login_state"], result["connection_id"]), ("pending", CID))
+        self.assertEqual(self.db.binds, [CID])
+        for other in ("'nexus.owner_grok_bridge_bind'", "'nexus.owner_codex_readiness'"):
+            with self.subTest(other=other):
+                self.db.bind_answer = base.MySQLError(1370, "execute command denied for routine " + other)
+                with self.assertRaisesRegex(console.Unavailable, "^codex_holder_unavailable$"):
+                    self.call("login")
+
+    def test_other_database_error_is_502_and_no_launcher(self):
+        self.db.bind_answer = base.MySQLError(1213, "deadlock")
+        with self.assertRaisesRegex(console.Unavailable, "^codex_holder_unavailable$"):
+            self.call("login")
+        self.assertEqual(self.fx.requests, [])
+
+    def test_another_codex_method_conflicts_without_bind(self):
+        self.db.selected = {"access_mode": "api", "access_method": "fixture_api", "connection_id": CID}
+        with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
+            self.call("login")
+        self.assertEqual(self.db.binds, [])
+
+    def test_disconnect_and_status_do_not_bind(self):
+        self.call("status")
+        self.call("disconnect", connection_id=CID)
+        self.db.selected = dict(DEVICE, connection_id=CID)
+        self.call("disconnect")
+        self.assertIsNone(self.db.selected)
+        self.assertEqual(self.db.binds, [])
+
+
 class GrokSourceUnchangedTest(unittest.TestCase):
     def test_one_instance_per_provider(self):
         source = (TOOLS.parent / "foundation" / "onboarding.py").read_text(encoding="utf-8")
