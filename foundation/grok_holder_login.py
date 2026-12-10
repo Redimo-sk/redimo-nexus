@@ -25,6 +25,9 @@ LOGIN_SOCKET = '/run/redimo-nexus-grok-bridge/login.sock'
 CONNECT_SECONDS = 5
 CHALLENGE_SECONDS = 30
 STATE_SECONDS = 50
+# The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
+# connection open for that whole window, because closing it cancels the attempt in the launcher.
+RESULT_GRACE_SECONDS = 45
 
 
 class Unavailable(RuntimeError):
@@ -90,14 +93,17 @@ class HolderLogin:
         self.attempt = None
         self.verified = None  # (cid, generation, attempt id) of the last OVERENE seen by this attempt
         self.last = None      # the last finished attempt (its fixed result only)
+        self.result_grace = RESULT_GRACE_SECONDS
 
     def _expire(self):
         attempt = self.attempt
         if attempt is not None and attempt.result is None and time.monotonic() >= attempt.deadline:
             self.attempt = self.last = None
-            attempt.close()
+            attempt.challenge = None
             attempt.result = {'stav': 'NEOVERENE', 'dovod': 'vyprsalo'}
             self.last = attempt
+            if time.monotonic() >= attempt.deadline + self.result_grace:
+                attempt.close()
             return attempt
         return None
 
@@ -142,7 +148,7 @@ class HolderLogin:
             self._expire()
             attempt = self.attempt
             if attempt is not None and attempt.result is None:
-                if attempt.matches(owner, cid, generation):
+                if attempt.matches(owner, cid, generation) and attempt.challenge is not None:
                     return self._public(attempt)
                 if attempt.cid == cid and attempt.generation == generation:
                     raise SetupConflict('grok_login_pending')  # another owner session
@@ -170,7 +176,7 @@ class HolderLogin:
     def _finish(self, attempt):
         conn = attempt.conn
         try:
-            conn.settimeout(max(1, attempt.deadline - time.monotonic()) + 60)
+            conn.settimeout(max(1, attempt.deadline + self.result_grace - time.monotonic()))
             event = _line(conn)
             if set(event) == {'stav', 'dovod'} and event['stav'] in ('OVERENE', 'NEOVERENE'):
                 result = {'stav': event['stav'], 'dovod': str(event['dovod'])}
@@ -180,7 +186,8 @@ class HolderLogin:
             result = {'stav': 'NEOVERENE', 'dovod': 'zlyhanie'}
         with self.lock:
             if self.attempt is not attempt:
-                return  # cancelled or replaced: a late result is never recorded
+                attempt.close()
+                return  # cancelled, replaced or expired: a late result is never recorded
             self.attempt = None
             self.last = attempt
             attempt.result = result
