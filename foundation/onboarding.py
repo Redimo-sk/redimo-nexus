@@ -413,6 +413,23 @@ class Onboarding:
                 raise SetupConflict('agent_connection_changed')
             return dict(HOLDER_NOT_READY, connection_id=session.generation)
 
+    def codex_select(self):
+        """R6a.3c: the Codex card creates a missing chatgpt_device selection the way holder_select does for Grok,
+        and signs nothing in: no codex_adapter, no terminal, no /codex-profile enrollment. An existing
+        chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID."""
+        with self.lock, self.store.provider_lock('codex'):
+            row = self.selection('codex')
+            if row is not None:
+                if (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+                    raise SetupConflict('agent_connection_changed')
+                return str(uuid.UUID(row['connection_id']))
+            session = self.dispatch.begin_action('codex', 'subscription', 'chatgpt_device', 'login', expected=None)
+            if not session.bound:
+                # No personal Codex slot: nothing was stored, so no CID is offered to the card.
+                self.dispatch.sessions.pop('codex', None)
+                raise SetupConflict('agent_connection_changed')
+            return session.generation
+
     def holder_disconnect(self, data):
         """R6a.3: "Odpojiť účet" for the Grok device connection. The active login attempt ends first, then the
         selection goes through the expected-CID change; another selection stays untouched (conflict).
@@ -527,8 +544,15 @@ class Onboarding:
                 removed = self.dispatch.revoke_local(name, mode, method, cid)
                 return {'provider': name, 'ready': False, 'removed': removed}
             if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
-                return {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
-                        'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+                state = {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
+                         'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+                if action == 'login':
+                    return dict(state, connection_id=self.codex_select())
+                if action == 'status':
+                    row = self.selection('codex')
+                    if row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
+                        state['connection_id'] = str(uuid.UUID(row['connection_id']))
+                return state
             if action != 'assign':
                 raise ValueError('personal_profile_required')
         if action == 'status':
