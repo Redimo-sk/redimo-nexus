@@ -174,9 +174,17 @@ function recipientKey(row){
   if(typeof row==='string')return row;
   return botRecipient(row)?row.agent_id+':'+row.connection_id:row?.agent_id || row?.recipient_id || row?.provider_key;
 }
+// R6a-CX: the single addressee is a manager reached over the holder's bridge in this thread (/state marks it).
+// Its real states and its answer come from the bridge history (team_targets), never from the old delivery receipt.
+function bridgedAddressee(item,row){
+  const keys=Array.isArray(row?.recipients)?row.recipients:[];
+  return keys.length===1 && typeof keys[0]==='string' &&
+    !!item?.recipients?.some(person=>person?.provider_key===keys[0] && person.bridge===true);
+}
 function displayLocalRecipients(parent,row){
   const keys=Array.isArray(row.recipients)?row.recipients:[];
   if(!keys.length)return;
+  const bridged=!row.manager_delivery && bridgedAddressee((db.item || []).find(entry=>entry.id===row.thread),row);
   const line=add(parent,'p');line.className='nx-message-address';
   add(line,'span','Adresát');line.append(' · ');
   const names=new Map((db.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name]));
@@ -198,7 +206,7 @@ function displayLocalRecipients(parent,row){
     add(parent,'small',row.qa_delivery?.state==='received'?'Prevzatie potvrdené adresátom.':'Uložená. Čaká na potvrdenie adresáta.');
     return;
   }
-  if(keys.length>1){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
+  if(keys.length>1 || bridged){add(parent,'small','Správa zostáva uložená vo vlákne.');return;}
   if(delivery?.state==='sent'){
     add(parent,'small','Doručenie potvrdené');
     if(typeof delivery.reply==='string' && delivery.reply){
@@ -216,7 +224,8 @@ function managerMessageAction(parent,item,row,onRefresh,latest=false){
   if(db.mode==='qa')return;
   if(!item || item.archived || !Array.isArray(row.recipients) || row.recipients.some(botRecipient))return;
   const scope={thread:item.id,message:row.id};
-  if(row.recipients.length>1 || (item.id===db.first && row.recipients[0]==='claude')){
+  if(row.recipients.length>1 || (item.id===db.first && row.recipients[0]==='claude') ||
+     (!row.manager_delivery && bridgedAddressee(item,row))){
     teamMessageActions(parent,scope,row.recipients,latest);
   }else if(onRefresh && item.archived===false && !row.manager_delivery && row.recipients.length===1 &&
     row.recipients[0]==='codex' && row.body && !row.attachments?.length &&

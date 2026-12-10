@@ -427,8 +427,12 @@ class OwnerStore:
                           and not (entry["provider_key"] == "grok" and entry["thread_id"] in grok_threads)
                           and not (entry["provider_key"] == "codex" and entry["thread_id"] in codex_threads)):
                         continue
-                    members.setdefault(entry["thread_id"], []).append(
-                        {"provider_key":entry["provider_key"],"display_name":entry["display_name"]})
+                    member = {"provider_key":entry["provider_key"],"display_name":entry["display_name"]}
+                    # R6a-CX: the history of a message to this manager shows the bridge's own states and answer.
+                    if ((entry["provider_key"] == "grok" and entry["thread_id"] in grok_threads)
+                            or (entry["provider_key"] == "codex" and entry["thread_id"] in codex_threads)):
+                        member["bridge"] = True
+                    members.setdefault(entry["thread_id"], []).append(member)
                 cur.execute("SELECT message_id,provider_key FROM owner_console_message_recipients ORDER BY message_id,provider_key")
                 for row in cur.fetchall():
                     receipts.setdefault(row["message_id"], []).append(row["provider_key"])
