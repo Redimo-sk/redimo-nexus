@@ -53,7 +53,7 @@ assert Path(os.environ["GROK_HOME"]) == profile / ".grok"
 assert Path(os.environ["TMPDIR"]) == Path.cwd().parent
 assert Path.cwd() != profile
 assert os.environ["GROK_TELEMETRY_ENABLED"] == "0"
-assert os.environ["GROK_SESSION_SUMMARY_MODEL"] == "grok-build"
+assert os.environ["GROK_SESSION_SUMMARY_MODEL"] == "grok-4.7"
 if args[-2:-1] == ["--prompt-file"]:
     assert not stdin
     source = Path(args[-1])
