@@ -6,7 +6,9 @@
 Synthetic store: FakeDb emulates readiness_selection_change (check and write under one lock, the role of
 owner_setup_lock) and owner_codex_readiness (removes only readiness_selected with exactly that CID).
 Both procedures run against MariaDB in test_readiness_selection_change.py (--codex part included).
-No network, no CLI, no terminal: codex_adapter, subprocess and the enrollment route fail the test if touched."""
+No network, no CLI, no terminal: codex_adapter, subprocess and the enrollment route fail the test if touched.
+R6a-CX: with a selection, login and status go to the holder login socket; here no launcher listens on it
+(status: idle, login: provider unavailable). The launcher path itself is in test_codex_holder_login.py."""
 import contextlib
 import io
 import subprocess
@@ -24,6 +26,7 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "foundation"))
 import agent_dispatch  # noqa: E402
 import codex_enrollment  # noqa: E402
+import grok_holder_login  # noqa: E402
 import onboarding  # noqa: E402
 from owner_setup import SetupConflict  # noqa: E402
 
@@ -36,6 +39,9 @@ SLOT = {"provider_key": "codex", "app_installed": True, "modes": ["subscription"
 CODEX = {"provider": "codex", "mode": "subscription", "access_method": "chatgpt_device"}
 PROFILE = {"provider": "codex", "mode": "subscription", "ready": False, "native_status": "unverified",
            "login_state": "personal_profile_required", "profile_endpoint": "/codex-profile"}
+IDLE = {"provider": "codex", "mode": "subscription", "ready": False, "login_state": "idle", "holder_verified": False}
+OWNER = "owner-a"
+NO_LAUNCHER = "/nonexistent/redimo-nexus-test/login.sock"
 
 
 class FakeDb:
@@ -121,6 +127,7 @@ def card(db):
     ob.activity_lock = threading.Lock()
     ob.run_id = "fixture"
     ob.dispatch = agent_dispatch.AgentDispatch(ob.store)
+    ob.codex_holder_login = grok_holder_login.HolderLogin(NO_LAUNCHER, provider="codex")
     return ob
 
 
@@ -169,10 +176,11 @@ class NoSelectionTest(Base):
 
     def test_second_login_makes_no_further_cid(self):
         ob = card(self.db)
-        first = ob.invoke(dict(CODEX, action="login"))
+        ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         before = self.snapshot(ob)
-        second = ob.invoke(dict(CODEX, action="login"))
-        self.assertEqual(second, first)
+        # R6a-CX: with the selection the second login goes to the launcher (none here); no CID either way.
+        with self.assertRaises(grok_holder_login.Unavailable):
+            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual(len(self.db.changes), 1)
 
@@ -182,8 +190,8 @@ class NoSelectionTest(Base):
 
         def click():
             try:
-                results.append(ob.invoke(dict(CODEX, action="login")))
-            except SetupConflict as exc:
+                results.append(ob.invoke(dict(CODEX, action="login"), owner_session=OWNER))
+            except (SetupConflict, grok_holder_login.Unavailable) as exc:
                 errors.append(exc)
         threads = [threading.Thread(target=click) for _ in range(2)]
         for t in threads:
@@ -225,7 +233,8 @@ class NoSelectionTest(Base):
     def test_status_after_login_names_the_selection(self):
         ob = card(self.db)
         cid = ob.invoke(dict(CODEX, action="login"))["connection_id"]
-        self.assertEqual(ob.invoke(dict(CODEX, action="status")), dict(PROFILE, connection_id=cid))
+        # R6a-CX: the holder profile state through the launcher; a launcher not ready is idle, not an error.
+        self.assertEqual(ob.invoke(dict(CODEX, action="status"), owner_session=OWNER), dict(IDLE, connection_id=cid))
         self.assertEqual(len(self.db.changes), 1)
 
     def test_plain_disconnect_writes_nothing(self):
@@ -259,9 +268,9 @@ class ExistingSelectionTest(Base):
         ob = card(self.db)
         ob.dispatch.sessions["codex"] = agent_dispatch.Session("subscription", "chatgpt_device", CID, True)
         before = self.snapshot(ob)
-        for action in ("status", "login"):
-            with self.subTest(action=action):
-                self.assertEqual(ob.invoke(dict(CODEX, action=action)), dict(PROFILE, connection_id=CID))
+        self.assertEqual(ob.invoke(dict(CODEX, action="status"), owner_session=OWNER), dict(IDLE, connection_id=CID))
+        with self.assertRaises(grok_holder_login.Unavailable):  # R6a-CX: holder login, no launcher here
+            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertIs(ob.dispatch.sessions["codex"], before[1]["codex"])
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
@@ -304,7 +313,7 @@ class OtherCodexMethodTest(Base):
         ob = card(self.db)
         before = self.snapshot(ob)
         with self.assertRaisesRegex(SetupConflict, "agent_connection_changed"):
-            ob.invoke(dict(CODEX, action="login"))
+            ob.invoke(dict(CODEX, action="login"), owner_session=OWNER)
         self.assertEqual(self.snapshot(ob), before)
         self.assertEqual((self.db.changes, self.db.revokes), ([], []))
 

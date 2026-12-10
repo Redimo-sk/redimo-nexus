@@ -49,6 +49,8 @@ class Onboarding:
         self.activity_lock = threading.Lock()
         self.dispatch = agent_dispatch.AgentDispatch(store)
         self.holder_login = grok_holder_login.HolderLogin()
+        # R6a-CX: the Codex card signs the holder's persistent profile in through the same login socket.
+        self.codex_holder_login = grok_holder_login.HolderLogin(provider='codex')
 
     # Presence of a pending migration alone never enables a team pilot.
     public_team_brief_only = True
@@ -430,6 +432,34 @@ class Onboarding:
                 raise SetupConflict('agent_connection_changed')
             return session.generation
 
+    def codex_binding(self):
+        """R6a-CX: the selected Codex chatgpt_device connection and its generation, read only (no transition)."""
+        row = self.selection('codex')
+        if not row or (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+            raise SetupConflict('agent_connection_changed')
+        cid = str(uuid.UUID(row['connection_id']))
+        current = self.dispatch.sessions.get('codex')
+        generation = (current.generation if current and (current.mode, current.method) == ('subscription', 'chatgpt_device')
+                      else cid)
+        return cid, generation
+
+    def codex_device(self, action, owner_session):
+        """R6a-CX: Codex login and state of the holder's persistent profile through the bridge launcher, the way
+        holder_device does it for Grok. A launcher not ready for Codex is 'idle' in status, not an error."""
+        if not isinstance(owner_session, str) or not owner_session:
+            raise SetupConflict('agent_connection_changed')
+        cid, generation = self.codex_binding()
+        if action == 'status':
+            try:
+                state = self.codex_holder_login.status(owner_session, cid, generation)
+            except grok_holder_login.Unavailable as problem:
+                if not str(problem).endswith('_not_ready'):
+                    raise
+                state = {'ready': False, 'login_state': 'idle', 'holder_verified': False}
+        else:
+            state = self.codex_holder_login.begin(owner_session, cid, generation)
+        return {'provider': 'codex', 'mode': 'subscription', **state, 'connection_id': cid}
+
     def holder_disconnect(self, data):
         """R6a.3: "Odpojiť účet" for the Grok device connection. The active login attempt ends first, then the
         selection goes through the expected-CID change; another selection stays untouched (conflict).
@@ -541,17 +571,27 @@ class Onboarding:
                 cid = data['connection_id']
                 if not isinstance(cid, str) or str(uuid.UUID(cid)) != cid:
                     raise ValueError('invalid_connection_id')
+                self.codex_holder_login.cancel(cid)  # R6a-CX: an active attempt for this CID ends first
                 removed = self.dispatch.revoke_local(name, mode, method, cid)
                 return {'provider': name, 'ready': False, 'removed': removed}
             if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
                 state = {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
                          'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+                row = self.selection('codex')
                 if action == 'login':
-                    return dict(state, connection_id=self.codex_select())
-                if action == 'status':
-                    row = self.selection('codex')
-                    if row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
-                        state['connection_id'] = str(uuid.UUID(row['connection_id']))
+                    if row is None:
+                        return dict(state, connection_id=self.codex_select())  # R6a.3c: selection only
+                    # R6a-CX: with a selection, the holder login through the launcher (another method: 409).
+                    return self.codex_device('login', owner_session)
+                if action == 'status' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
+                    return self.codex_device('status', owner_session)
+                if action == 'disconnect' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
+                    # "Odpojiť účet" on the card names no connection: the current selection is the expected one.
+                    # owner_codex_readiness('revoke') removes only exactly this CID under owner_setup_lock.
+                    cid = str(uuid.UUID(row['connection_id']))
+                    self.codex_holder_login.cancel(cid)
+                    removed = self.dispatch.revoke_local(name, mode, method, cid)
+                    return {'provider': name, 'ready': False, 'removed': removed}
                 return state
             if action != 'assign':
                 raise ValueError('personal_profile_required')

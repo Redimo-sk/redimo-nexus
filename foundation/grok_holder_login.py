@@ -11,8 +11,13 @@ The challenge {url, code} lives only in this process's memory, bound to the owne
 the generation and a random attempt, for at most 600 s (a shorter validity from the provider wins). Nothing of
 it is logged, stored, audited or sent anywhere except in the /provider answer of that same owner session.
 The verified state (OVERENE) is read again from the profile through the launcher after a console restart.
+
+R6a-CX: the same class serves the Codex card (chatgpt_device) with its own challenge check; one instance per
+provider, the same login socket and the same {op, connection} protocol (the launcher picks the provider by CID).
+The Grok path is unchanged.
 """
 import json
+import re
 import secrets
 import socket
 import threading
@@ -21,6 +26,11 @@ import time
 import grok_device_challenge as gdc
 from owner_setup import SetupConflict
 
+try:
+    from codex_adapter import VERIFY_URL as _CODEX_VERIFY_URL
+except (ImportError, AttributeError):  # pragma: no cover - the console always ships codex_adapter
+    _CODEX_VERIFY_URL = 'https://auth.openai.com/codex/device'
+
 LOGIN_SOCKET = '/run/redimo-nexus-grok-bridge/login.sock'
 CONNECT_SECONDS = 5
 CHALLENGE_SECONDS = 30
@@ -28,6 +38,37 @@ STATE_SECONDS = 50
 # The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
 # connection open for that whole window, because closing it cancels the attempt in the launcher.
 RESULT_GRACE_SECONDS = 45
+
+# Codex challenge from the launcher (R6a-CX). Predbežné, potvrdí Rozhranie 2: the exact verification link
+# (no query, no fragment), the user code pattern used by codex_selected, and the longest validity accepted.
+CODEX_VERIFY_URL = _CODEX_VERIFY_URL
+CODEX_CODE_PATTERN = r'[A-Za-z0-9-]{4,24}'
+CODEX_MAX_SECONDS = 900
+
+
+def grok_challenge(event):
+    """{url, code} of a valid Grok challenge event, else None (R6a.2 check, unchanged)."""
+    found = gdc.challenge(str(event.get('url', '')).encode('ascii', 'replace'))
+    seconds = event.get('seconds')
+    if (set(event) != {'url', 'code', 'seconds'} or found is None or found['code'] != event['code']
+            or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+        return None
+    return found
+
+
+def codex_challenge(event):
+    """{url, code} only for exactly {url: CODEX_VERIFY_URL, code, seconds 1..CODEX_MAX_SECONDS}, else None."""
+    if set(event) != {'url', 'code', 'seconds'}:
+        return None
+    url, code, seconds = event['url'], event['code'], event['seconds']
+    if (type(url) is not str or url != CODEX_VERIFY_URL or type(code) is not str
+            or not re.fullmatch(CODEX_CODE_PATTERN, code) or type(seconds) is not int
+            or not 1 <= seconds <= CODEX_MAX_SECONDS):
+        return None
+    return {'url': CODEX_VERIFY_URL, 'code': code}
+
+
+CHALLENGES = {'grok': grok_challenge, 'codex': codex_challenge}
 
 
 class Unavailable(RuntimeError):
@@ -87,8 +128,11 @@ class Attempt:
 class HolderLogin:
     """One attempt per profile; the same owner session continues it, another session gets 409."""
 
-    def __init__(self, path=LOGIN_SOCKET):
+    def __init__(self, path=LOGIN_SOCKET, provider='grok'):
         self.path = path
+        self.provider = provider
+        self.check = CHALLENGES[provider]
+        self.prefix = provider + '_'  # fixed internal codes only; nexus.py maps every Unavailable to 502
         self.lock = threading.Lock()
         self.attempt = None
         self.verified = None  # (cid, generation, attempt id) of the last OVERENE seen by this attempt
@@ -107,24 +151,31 @@ class HolderLogin:
             return attempt
         return None
 
-    def cancel(self):
+    def cancel(self, cid=None):
+        """End the active attempt; with cid only an attempt for exactly that connection."""
         with self.lock:
+            if cid is not None and (self.attempt is None or self.attempt.cid != cid):
+                return
             attempt, self.attempt = self.attempt, None
         if attempt is not None:
             attempt.close()
 
     def state(self, cid):
         """grok-profil.py stav of the configured profile, through the launcher (cached there for 5 s)."""
+        holder = self.prefix + 'holder_'
         try:
             conn, event = _ask(self.path, 'stav', cid, STATE_SECONDS)
             conn.close()
+        except (FileNotFoundError, ConnectionRefusedError):
+            # R6a-CX: no launcher on the socket is "not ready" for Codex; Grok keeps its R6a.2 answer.
+            raise Unavailable(holder + ('not_ready' if self.provider != 'grok' else 'unavailable')) from None
         except (OSError, ValueError):
-            raise Unavailable('grok_holder_unavailable') from None
+            raise Unavailable(holder + 'unavailable') from None
         if set(event) == {'error'}:
-            raise Unavailable('grok_holder_' + ('not_ready' if str(event['error']).startswith('nepripravene')
-                                                else 'unavailable'))
+            raise Unavailable(holder + ('not_ready' if str(event['error']).startswith('nepripravene')
+                                        else 'unavailable'))
         if set(event) != {'stav', 'dovod'}:
-            raise Unavailable('grok_holder_unavailable')
+            raise Unavailable(holder + 'unavailable')
         return event['stav'] == 'OVERENE'
 
     def status(self, owner, cid, generation):
@@ -162,16 +213,14 @@ class HolderLogin:
             try:
                 conn, event = _ask(self.path, 'login', cid, CHALLENGE_SECONDS)
             except (OSError, ValueError):
-                raise Unavailable('grok_device_login_failed') from None
-            found = gdc.challenge(str(event.get('url', '')).encode('ascii', 'replace'))
-            seconds = event.get('seconds')
-            if (set(event) != {'url', 'code', 'seconds'} or found is None or found['code'] != event['code']
-                    or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+                raise Unavailable(self.prefix + 'device_login_failed') from None
+            found = self.check(event)
+            if found is None:
                 conn.close()
                 if set(event) == {'error'} and str(event['error']).startswith('nepripravene'):
-                    raise Unavailable('grok_holder_not_ready')
-                raise Unavailable('grok_device_login_failed')
-            attempt = Attempt(owner, cid, generation, conn, found, seconds)
+                    raise Unavailable(self.prefix + 'holder_not_ready')
+                raise Unavailable(self.prefix + 'device_login_failed')
+            attempt = Attempt(owner, cid, generation, conn, found, event['seconds'])
             self.attempt = attempt
             threading.Thread(target=self._finish, args=(attempt,), daemon=True).start()
             return self._public(attempt)
