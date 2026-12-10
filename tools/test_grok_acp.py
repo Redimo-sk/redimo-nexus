@@ -17,7 +17,7 @@ import grok_acp
 import grok_native
 from provider_application import Connection, ProviderApplication, ProviderFailure, ProviderOutcomeUnknown
 from provider_bridge import ProviderLink
-from provider_bridge_catalog import GROK_MODEL, PROVIDERS
+from provider_bridge_catalog import GROK_ACP_MODEL, PROVIDERS
 
 SESSION = "11111111-2222-4333-8444-555555555555"
 
@@ -28,7 +28,8 @@ mode = os.environ.get("FAKE_MODE", "ok")
 def note(kind, value):
     log.write(json.dumps({"k": kind, "v": value}) + "\n"); log.flush()
 note("argv", sys.argv[1:])
-note("env", {k: os.environ.get(k) for k in ("GROK_SUBAGENTS", "GROK_WEB_FETCH", "GROK_MEMORY", "HOME", "GROK_HOME")})
+note("env", {k: os.environ.get(k) for k in ("GROK_SUBAGENTS", "GROK_WEB_FETCH", "GROK_MEMORY",
+                                            "GROK_SESSION_SUMMARY_MODEL", "HOME", "GROK_HOME")})
 note("pid", os.getpid())
 def out(frame):
     line = frame if isinstance(frame, str) else json.dumps(frame)
@@ -137,12 +138,14 @@ class GrokAcpTest(unittest.TestCase):
         text = definition.read_text()
         self.assertIn("tools: []\n", text)
         self.assertIn("injectDefaultTools: false\n", text)
-        self.assertIn("model: " + GROK_MODEL + "\n", text)
+        self.assertIn("model: grok-4.7\n", text)
+        self.assertEqual(GROK_ACP_MODEL, "grok-4.7")
         for name in grok_native.DENIED.split(","):
             self.assertIn("  - " + name + "\n", text)
         self.assertEqual(stat.S_IMODE(definition.stat().st_mode), 0o600)
         env = self.entries("env")[0]
         self.assertEqual((env["GROK_SUBAGENTS"], env["GROK_WEB_FETCH"], env["GROK_MEMORY"]), ("0", "0", "0"))
+        self.assertEqual(env["GROK_SESSION_SUMMARY_MODEL"], "grok-4.7")
         self.assertEqual(env["GROK_HOME"], str(profile / ".grok"))
         hello, created, prompt = [f for f in self.entries("in") if f.get("method")]
         self.assertEqual(hello["params"]["clientCapabilities"],
@@ -165,11 +168,11 @@ class GrokAcpTest(unittest.TestCase):
         # Exact text accepted by Grok CLI 1.0.98 at session/new (VM 119, 10. 12. 2026): no `memory` key and
         # `mcpServers: []`; `memory: false` and `mcpServers: {}` make the CLI reject the profile.
         expected = "\n".join(["---", "name: nexus-answer", "description: Plain-text answer for the Nexus bridge.",
-                              "model: grok-build", "permissionMode: dontAsk", "injectDefaultTools: false",
+                              "model: grok-4.7", "permissionMode: dontAsk", "injectDefaultTools: false",
                               "discoverSkills: false", "inheritSkills: false", "tools: []", "disallowedTools:"]
                              + ["  - " + name for name in grok_native.DENIED.split(",")]
                              + ["mcpServers: []", "---", "Answer in plain text.", ""])
-        self.assertEqual(grok_acp.agent_profile("grok-build", grok_native.DENIED), expected)
+        self.assertEqual(grok_acp.agent_profile(GROK_ACP_MODEL, grok_native.DENIED), expected)
         self.assertNotIn("memory", expected)
 
     def test_failed_load_starts_a_new_session(self):
