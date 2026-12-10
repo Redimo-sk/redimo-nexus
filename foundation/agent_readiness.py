@@ -154,6 +154,16 @@ def transition(cur,provider,mode,method,cid):
     return bool(row and row["bound"])
 
 
+def change_selection(cur,provider,mode,method,expected,cid):
+    """R6a.3: transition only while the selection is still `expected` (None = nothing selected).
+    The check and the write run in one transaction under owner_setup_lock; None means it moved, nothing changed."""
+    cur.execute("CALL readiness_selection_change(%s,%s,%s,%s,%s)",(provider,mode,method,expected,cid))
+    row=cur.fetchone()
+    if not row or row.get("conflict"):
+        return None
+    return bool(row["bound"])
+
+
 def report_local(cur,provider,mode,method,cid,measured_at,*,authenticated,availability,evidence,windows,
                  last_ack_at=None,last_reply_at=None):
     """Caller confirms a native result for this captured runtime generation. No HTTP self-report."""

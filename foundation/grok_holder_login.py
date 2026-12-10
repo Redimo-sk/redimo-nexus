@@ -133,6 +133,9 @@ class HolderLogin:
             attempt = self.attempt
             if attempt is not None and attempt.result is None:
                 if attempt.cid == cid and attempt.generation == generation:
+                    # R6a.3: a reload in the same owner session gets its code back; another session only 'pending'.
+                    if attempt.matches(owner, cid, generation) and attempt.challenge is not None:
+                        return self._public(attempt)
                     return {'ready': False, 'login_state': 'pending', 'holder_verified': False}
                 self.attempt = None
                 attempt.close()  # the generation changed: the attempt ends

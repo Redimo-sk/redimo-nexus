@@ -32,6 +32,11 @@ BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
          "Na konci uveď prvú otázku pre vlastníka. Máš iba toto zadanie, bez údajov zdroja.")
 
 
+# R6a.3: the Grok card state without a usable holder login yet (card text 'idle').
+HOLDER_NOT_READY = {'provider': 'grok', 'mode': 'subscription', 'ready': False, 'login_state': 'idle',
+                    'holder_verified': False}
+
+
 class Onboarding:
     task_title = f"Pripraviť {MIGRATION_SCOPE}."
 
@@ -344,12 +349,28 @@ class Onboarding:
             return SUBSCRIPTION_APPS[name].ready()
         return name in API_APPS and API_APPS[name].ready()
 
-    def holder_binding(self, data):
-        """R6a.2: the selected Grok device connection the bridge launcher is configured with.
-        Read only; no transition, no new CID, the selection and generation stay as they are."""
+    def selection(self, name):
         with self.store.cursor() as cur:
             require_active_owner(cur)
-            row = selected_local_connections(cur).get('grok')
+            return selected_local_connections(cur).get(name)
+
+    @staticmethod
+    def addressed(data):
+        """The connection a request names, canonical, or None."""
+        cid = data.get('connection_id')
+        if cid is None:
+            return None
+        if not isinstance(cid, str):
+            raise ValueError('invalid_connection_id')
+        return str(uuid.UUID(cid))
+
+    def holder_binding(self, data, *, optional=False):
+        """R6a.2: the selected Grok device connection the bridge launcher is configured with.
+        Read only; no transition, no new CID, the selection and generation stay as they are.
+        optional (R6a.3): no Grok selection at all and none addressed gives None instead of a conflict."""
+        row = self.selection('grok')
+        if row is None and optional and data.get('connection_id') is None:
+            return None
         if not row or (row['access_mode'], row['access_method']) != ('subscription', 'grok_device'):
             raise SetupConflict('agent_connection_changed')
         cid = str(uuid.UUID(row['connection_id']))
@@ -364,12 +385,69 @@ class Onboarding:
         """Grok device login and state of the holder's persistent profile through the bridge launcher."""
         if not isinstance(owner_session, str) or not owner_session:
             raise SetupConflict('agent_connection_changed')
-        cid, generation = self.holder_binding(data)
+        binding = self.holder_binding(data, optional=action == 'status')
+        if binding is None:
+            # R6a.3: nothing selected yet; a harmless "not ready" that writes and creates nothing.
+            return dict(HOLDER_NOT_READY)
+        cid, generation = binding
         if action == 'status':
             state = self.holder_login.status(owner_session, cid, generation)
         else:
             state = self.holder_login.begin(owner_session, cid, generation)
         return {'provider': 'grok', 'mode': 'subscription', **state, 'connection_id': cid}
+
+    def holder_select(self, data):
+        """R6a.3: without any Grok selection the card creates and selects the device connection the way it did
+        before R6a.2 (begin_action, one transition, one new CID), but signs nothing in: no account flow, no
+        launcher, no CLI, no temporary profile. The expected-CID change makes a selection made elsewhere in
+        the meantime a conflict. None when a selection exists: the R6a.2 login then applies unchanged."""
+        with self.lock, self.store.provider_lock('grok'):
+            if self.selection('grok') is not None:
+                return None
+            if data.get('connection_id') is not None:
+                raise SetupConflict('agent_connection_changed')
+            session = self.dispatch.begin_action('grok', 'subscription', 'grok_device', 'login', expected=None)
+            if not session.bound:
+                # No personal Grok slot: nothing was stored, so no CID is offered to the card.
+                self.dispatch.sessions.pop('grok', None)
+                raise SetupConflict('agent_connection_changed')
+            return dict(HOLDER_NOT_READY, connection_id=session.generation)
+
+    def codex_select(self):
+        """R6a.3c: the Codex card creates a missing chatgpt_device selection the way holder_select does for Grok,
+        and signs nothing in: no codex_adapter, no terminal, no /codex-profile enrollment. An existing
+        chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID."""
+        with self.lock, self.store.provider_lock('codex'):
+            row = self.selection('codex')
+            if row is not None:
+                if (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+                    raise SetupConflict('agent_connection_changed')
+                return str(uuid.UUID(row['connection_id']))
+            session = self.dispatch.begin_action('codex', 'subscription', 'chatgpt_device', 'login', expected=None)
+            if not session.bound:
+                # No personal Codex slot: nothing was stored, so no CID is offered to the card.
+                self.dispatch.sessions.pop('codex', None)
+                raise SetupConflict('agent_connection_changed')
+            return session.generation
+
+    def holder_disconnect(self, data):
+        """R6a.3: "Odpojiť účet" for the Grok device connection. The active login attempt ends first, then the
+        selection goes through the expected-CID change; another selection stays untouched (conflict).
+        The holder's persistent profile is never touched from the console."""
+        expected = self.addressed(data)
+        with self.lock, self.store.provider_lock('grok'):
+            row = self.selection('grok')
+            if row is None:
+                if expected is not None:
+                    raise SetupConflict('agent_connection_changed')
+                return {'ready': False, 'provider': 'grok', 'mode': 'subscription'}
+            current = str(uuid.UUID(row['connection_id']))
+            if ((row['access_mode'], row['access_method']) != ('subscription', 'grok_device')
+                    or expected not in (None, current)):
+                raise SetupConflict('agent_connection_changed')
+            self.holder_login.cancel()
+            self.dispatch.begin_action('grok', 'subscription', 'grok_device', 'disconnect', expected=current)
+        return {'ready': False, 'provider': 'grok', 'mode': 'subscription'}
 
     def invoke(self, data, owner_session=None):
         name = data['provider']
@@ -466,8 +544,15 @@ class Onboarding:
                 removed = self.dispatch.revoke_local(name, mode, method, cid)
                 return {'provider': name, 'ready': False, 'removed': removed}
             if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
-                return {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
-                        'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+                state = {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
+                         'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+                if action == 'login':
+                    return dict(state, connection_id=self.codex_select())
+                if action == 'status':
+                    row = self.selection('codex')
+                    if row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
+                        state['connection_id'] = str(uuid.UUID(row['connection_id']))
+                return state
             if action != 'assign':
                 raise ValueError('personal_profile_required')
         if action == 'status':
@@ -486,10 +571,14 @@ class Onboarding:
                     return self.holder_device('status', data, owner_session)
                 return {'provider': name, 'mode': mode, **SUBSCRIPTION_APPS[name].status()}
             return {'ready': self.ready(name, mode, method), 'provider': name, 'mode': mode}
-        if action == 'login' and (name,mode,method) == ('grok','subscription','grok_device'):
+        if action in ('login', 'disconnect') and (name,mode,method) == ('grok','subscription','grok_device'):
             if name in self.active:
                 raise ValueError('busy')
-            return self.holder_device('login', data, owner_session)
+            if action == 'disconnect':
+                return self.holder_disconnect(data)
+            if not isinstance(owner_session, str) or not owner_session:
+                raise SetupConflict('agent_connection_changed')
+            return self.holder_select(data) or self.holder_device('login', data, owner_session)
         with self.lock, self.store.provider_lock(name):
             if action == 'assign' and data.get('send_brief') is True:
                 with self.activity_lock:
@@ -533,7 +622,13 @@ class Onboarding:
                 if previous.bound and not removed:
                     raise SetupConflict('agent_connection_changed')
                 return {'ready': False, 'provider': name, 'mode': mode}
-            session=self.dispatch.begin_action(name,mode,method,action)
+            # R6a.3: the selection changes only from the one read here (the addressed one for a disconnect);
+            # check and write run in one transaction under owner_setup_lock, a change elsewhere is a conflict.
+            row = self.selection(name) if action in ('login','connect','disconnect') else None
+            expected = str(uuid.UUID(row['connection_id'])) if row else None
+            if action == 'disconnect' and self.addressed(data) not in (None, expected):
+                raise SetupConflict('agent_connection_changed')
+            session=self.dispatch.begin_action(name,mode,method,action,expected)
             if action == 'disconnect':
                 if name == 'kimi':
                     kimi_native.disconnect(method)
