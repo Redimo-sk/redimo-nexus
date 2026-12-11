@@ -13,7 +13,8 @@ async function scenario(outcomes,opts={}){
   const clock={performance:{now:()=>simulated},Math:Object.assign(Object.create(Math),{random:()=>0.5}),DOMException,
     clearTimeout(){},setTimeout(fn,delay){
       // The 10 s bound of the whole read fires only when a read makes the simulated clock pass it (opts.late).
-      if(delay>=10000){deadlines.push(fn);return 2;}
+      // R7 R6c round 2: the bound is exactly 10 s, so a longer bound cannot pass unnoticed.
+      if(delay>=10000){assert.equal(delay,10000);deadlines.push(fn);return 2;}
       delays.push(delay);
       queueMicrotask(()=>{simulated+=delay+(opts.stall||0);if(opts.leave)active=false;
         if(opts.abort)controller.abort();else fn();});
