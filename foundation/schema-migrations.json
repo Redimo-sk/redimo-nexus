@@ -736,6 +736,14 @@
    "sha256": "5850bd3338f3af00232cb7cb893d738fe49b5a402432710290bf4ff060740cdb",
    "rerunnable": true,
    "rollback": "Restore the previous application and re-apply 0075 and 0086 (their CREATE OR REPLACE bodies): the bridge then serves Grok only. The procedure owner_codex_bridge_bind stays (No-Delete); no row, membership, binding or grant is removed, and Codex bindings simply stop matching the Grok-only view."
+  },
+  {
+   "id": "0088",
+   "file": "grok-device-restart-suspend.sql",
+   "kind": "expand",
+   "sha256": "857383f30d6fab37994318ccc12db02dd5d5f14f5726d150a113ba6c3a7a37c5",
+   "rerunnable": true,
+   "rollback": "Re-run 0083 grok-bridge-readiness.sql: a console restart then revokes a Grok device selection without a bridge launch row again. The procedure owner_grok_bridge_readiness stays (No-Delete); no table, row or existing grant changes."
   }
  ]
 }
