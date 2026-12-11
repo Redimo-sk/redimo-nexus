@@ -565,7 +565,12 @@ if [[ -f $credential && -s $credential ]]; then
         exit 1
     fi
     sockets_active || exit 1
-    echo 'K9: the broker keeps running and every K9 socket is active.'
+    # The restart is intended: the broker loads its credential again, so its main process changes (or starts).
+    if [[ -n $before && $before != 0 ]]; then
+        echo "K9: the broker was restarted with its credential (main process $before -> $(main_pid)) and keeps running; every K9 socket is active."
+    else
+        echo "K9: the broker was started with its credential (main process $(main_pid)) and keeps running; every K9 socket is active."
+    fi
 elif [[ $dropin_changed = yes ]] && systemctl is-active --quiet "$broker"; then
     # A broker still running with the credential of the previous mode stops; it starts once its credential exists.
     systemctl stop "$broker"

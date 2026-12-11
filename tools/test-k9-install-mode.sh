@@ -244,7 +244,16 @@ out=$(said) && fail 'a broker that kept its main process passed'
 : > "$K9_TEST_KEEP_PID"
 grep -q 'still runs the main process' <<< "$out" || fail 'a broker that kept its main process was not named'
 expect product 'a broker that kept its main process'
-run;              expect product 'a restart with a new main process'
+out=$(said) || fail 'a restart with a new main process failed'
+grep -Eq 'was restarted with its credential \(main process [0-9]+ -> [0-9]+\)' <<< "$out" \
+    || fail 'a restart did not name the main process before and after it'
+expect product 'a restart with a new main process'
+# A broker that did not run before the restart (main process 0) is said to be started, not restarted.
+echo 0 > "$K9_TEST_PID"
+out=$(said) || fail 'a start of a broker that did not run failed'
+grep -Eq 'was started with its credential \(main process [1-9][0-9]*\)' <<< "$out" \
+    || fail 'a start of a broker that did not run was called a restart'
+expect product 'a start of a broker that did not run'
 # A broker that does not keep running fails the run; the mode stays recorded.
 printf 'ActiveState=failed\nSubState=failed\nMainPID=0\nNRestarts=0\n' > "$K9_TEST_BROKER"
 refused 1
