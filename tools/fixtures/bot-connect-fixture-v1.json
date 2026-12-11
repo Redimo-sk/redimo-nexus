@@ -24,6 +24,10 @@
     "status": 200,
     "body": {"version": 1, "gateway": {"public": false}, "types": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": true}, {"id": "mcp", "label": "Iný bot s MCP", "needs_texts": true}], "levels": [{"level_id": "lvl_0123456789abcdef", "name": "Boti", "default": true}], "bots": []}
   },
+  "get_200_b1_grok_v_nexuse": {
+    "status": 200,
+    "body": {"version": 1, "gateway": {"public": true}, "types": [{"id": "grok-bot", "label": "Grok Bot", "needs_texts": true}, {"id": "mcp", "label": "Iný bot s MCP", "needs_texts": true}, {"id": "grok-nexus", "label": "Grok v Nexuse", "needs_texts": false, "needs_public_address": false}], "levels": [{"level_id": "lvl_0123456789abcdef", "name": "Boti", "default": true}], "bots": [{"connection_id": "con_00000000000000a1", "generation": 1, "name": "iris", "type": "grok-bot", "level_id": "lvl_0123456789abcdef", "state": "waiting", "expires_at": "2026-12-09T10:30:00Z"}, {"connection_id": "con_00000000000000b2", "generation": 2, "name": "eunomia", "type": "grok-bot", "level_id": "lvl_0123456789abcdef", "state": "connected", "last_seen": "2026-12-09T10:12:04Z", "client": "Grok"}, {"connection_id": "con_00000000000000c3", "generation": 3, "name": "pomocnik", "type": "mcp", "level_id": "lvl_0123456789abcdef", "state": "revoked"}, {"connection_id": "con_00000000000000d4", "generation": 1, "name": "skuska", "type": "mcp", "level_id": "lvl_0123456789abcdef", "state": "expired"}, {"connection_id": "con_00000000000000b1", "generation": 1, "name": "grok", "type": "grok-nexus", "level_id": "lvl_0123456789abcdef", "state": "connected", "expires_at": null}], "b1": {"share_pct": 37, "split_mode": "equal", "used_pct": 12, "bots_used_pct": 4}}
+  },
   "get_404_funkcia_nie_je": {"status": 404, "body": {}},
   "create_poziadavka": {"action": "create", "request_id": "6f1c2a3b-0000-4000-8000-000000000001", "type": "grok-bot", "name": "iris", "level_id": "lvl_0123456789abcdef"},
   "create_201": {

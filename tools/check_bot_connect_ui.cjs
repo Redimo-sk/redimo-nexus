@@ -10,8 +10,8 @@
 // Pripojiť inactive with the public address step; name_taken is said at the name; 409, 503 and 403 hide
 // the data; polling runs only while the panel is open; Tab stays in the panel and Escape returns focus
 // to the entry; the AX tree names the buttons and the states in words; dark theme and forced colours
-// reach 4.5:1; clicks are counted. Mutants: texts kept after the countdown, polling after close,
-// secret shown without the choice, refresh adding a row. Screenshots only when NEXUS_SHOTS is set.
+// reach 4.5:1; clicks are counted; a bot in Nexus (B1) shows the share form and 403 hides it too. Mutants: texts kept
+// after the countdown, polling after close, secret shown without the choice, refresh adding a row, 403 keeping the B1 share form. Screenshots only when NEXUS_SHOTS is set.
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
@@ -292,9 +292,24 @@ async function runErrors(browser,width,failures){
     srv.get=clone(F.get_200);await page.clock.runFor(6000);
     check(await roster.isVisible(),'roster not back after 503');
     srv.get={status:403,body:{error:'personal_owner_required'}};await page.clock.runFor(6000);
-    check(!await roster.isVisible() && !await p.locator('form').isVisible() && await statusText(page)==='Nexus neoveril prístup vlastníka.','403 did not hide the data');
+    check(!await roster.isVisible() && await p.locator('form:visible').count()===0 && await statusText(page)==='Nexus neoveril prístup vlastníka.','403 did not hide the data');
     const g=srv.gets;await page.clock.runFor(20000);check(srv.gets===g,'polling after 403');
     check(srv.posts.filter(b=>b.action==='refresh').length===1,'409 was repeated');
+  }finally{await run.ctx.close();}
+}
+// A bot in Nexus (B1, grok-nexus) adds data.b1 and the share form (fixture get_200_b1_grok_v_nexuse); 403 must hide it
+// like the other data.
+async function runShare(browser,width,failures,mutate=null){
+  const label='b1 share '+width;const check=(ok,msg)=>{if(!ok)failures.push(label+': '+msg);};
+  const run=await open(browser,width,{get:F.get_200_b1_grok_v_nexuse,mutate});const {page,srv}=run;
+  try{
+    await openPanel(run);const p=panel(page);
+    const share=p.getByRole('spinbutton',{name:'Podiel botov na predplatnom Groka (%)'});
+    await share.waitFor({timeout:5000});
+    check(await share.inputValue()==='37' && await share.isVisible(),'share form not shown with the B1 setting');
+    srv.get={status:403,body:{error:'personal_owner_required'}};await page.clock.runFor(6000);
+    check(await statusText(page)==='Nexus neoveril prístup vlastníka.','403 not announced');
+    check(await p.locator('form:visible').count()===0 && !await share.isVisible(),'403 did not hide the B1 share form');
   }finally{await run.ctx.close();}
 }
 async function runContrast(browser,mode,failures){
@@ -314,15 +329,16 @@ const mutants=[
   // Close forgets to stop the timer and the request controller; the poll no longer asks whether the panel is open.
   ['polling po zatvorení',s=>s.replace('    controller.abort();\n    clearInterval(pollTimer);\n','').replace('if (!live() || busy || reading) return;','if (denied || busy || reading) return;')],
   ['secret zobrazený bez voľby',s=>s.replace("text.secret ? '••••' : text.value","text.value")],
-  ['refresh pridá riadok',s=>s.replace('const id = data.replaces ?? data.connection_id ?? payload.connection_id;','const id = data.connection_id ?? payload.connection_id;')]
+  ['refresh pridá riadok',s=>s.replace('const id = data.replaces ?? data.connection_id ?? payload.connection_id;','const id = data.connection_id ?? payload.connection_id;')],
+  ['403 nechá formulár podielu B1',s=>s.replace('      shareForm.hidden = true;\n      hideBots();\n','      hideBots();\n'),runShare]
 ];
 async function runMutants(browser){
   let caught=0;const out=[];
   const source=String(await fs.readFile(path.join(assets,'bot-connect.js')));
-  for(const [name,edit] of mutants){
+  for(const [name,edit,scenario=runMain] of mutants){
     if(edit(source)===source){out.push(name+': mutant not applied');continue;}
     const local=[];
-    try{await runMain(browser,1440,local,edit);}catch(e){local.push('error '+String(e.message).slice(0,80));}
+    try{await scenario(browser,1440,local,edit);}catch(e){local.push('error '+String(e.message).slice(0,80));}
     if(local.length){caught++;out.push(name+': caught ('+local[0].slice(0,140)+')');}else out.push(name+': survived');
   }
   return {caught,out};
@@ -334,7 +350,7 @@ if(require.main===module)(async()=>{
   try{
     const guard=async(name,fn)=>{try{await fn();}catch(e){failures.push(name+': '+String(e.message).split(String.fromCharCode(10))[0]);}};
     for(const width of [1440,375]){
-      for(const [name,fn] of [['404',runHidden],['main',runMain],['mcp',runMcp],['gateway',runGateway],['errors',runErrors]])
+      for(const [name,fn] of [['404',runHidden],['main',runMain],['mcp',runMcp],['gateway',runGateway],['errors',runErrors],['b1 share',runShare]])
         await guard(name+' '+width,()=>fn(browser,width,failures));
     }
     for(const mode of ['dark','forced'])await guard('contrast '+mode,()=>runContrast(browser,mode,failures));
@@ -342,6 +358,6 @@ if(require.main===module)(async()=>{
     for(const line of m.out)console.log('mutant '+line);
     if(m.caught!==mutants.length)failures.push(`mutants caught ${m.caught}/${mutants.length}`);
     if(failures.length){console.error(failures.join('\n'));console.error(`FAIL ${failures.length} bot connect checks`);process.exitCode=1;}
-    else console.log(`PASS bot connect panel: 404 hides the entries; grok-bot 3 texts (text 1 hidden, exact copies, countdown, gone after it); mcp 1 text; repeated action keeps request_id (texts_already_issued); refresh replaces the row; disconnect asks twice (core pending); no public address keeps Pripojiť inactive; name_taken at the name; 409/503/403 hide the data; polling only while open; Tab inside, Escape back to the entry; AX names and states in words; dark and forced colours >= 4.5:1, targets >= 44 px; clicks grok-bot 6, mcp 4; 1440/375; mutants caught ${m.caught}/${mutants.length}`);
+    else console.log(`PASS bot connect panel: 404 hides the entries; grok-bot 3 texts (text 1 hidden, exact copies, countdown, gone after it); mcp 1 text; repeated action keeps request_id (texts_already_issued); refresh replaces the row; disconnect asks twice (core pending); no public address keeps Pripojiť inactive; name_taken at the name; 409/503/403 hide the data (403 also the B1 share form); polling only while open; Tab inside, Escape back to the entry; AX names and states in words; dark and forced colours >= 4.5:1, targets >= 44 px; clicks grok-bot 6, mcp 4; 1440/375; mutants caught ${m.caught}/${mutants.length}`);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
