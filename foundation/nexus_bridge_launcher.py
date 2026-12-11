@@ -665,6 +665,9 @@ class HolderLogin:
         # R7 F6: holder -> number of the newest state check or sign-in of its profile; an older check that ends
         # later never overwrites what a newer one recorded (one profile per holder, whatever the connection).
         self.generation = {}
+        # R7 N1: holder -> number of the newest sign-in; a sign-in that ends after a newer one began records
+        # nothing (its verdict goes to its own caller only), whatever state checks ran meanwhile.
+        self.attempt = {}
 
     def holder(self, cid):
         if self.cfg.provider != 'grok':
@@ -826,6 +829,7 @@ class HolderLogin:
             for key in [k for k in self.verified if k[0] == name]:
                 self.verified.pop(key, None)
             self.generation[name] = self.generation.get(name, 0) + 1
+            mine = self.attempt[name] = self.attempt.get(name, 0) + 1
         stop(previous)  # a new attempt first ends the previous helper, which ends its CLI and lock
         child = self.start(name, 'login', cid)
         stop(self.replace(name, child))  # a concurrent request may have started one meanwhile
@@ -851,10 +855,12 @@ class HolderLogin:
             self.release(name, child)
         with self.lock:
             self.generation[name] = self.generation.get(name, 0) + 1  # checks begun during the sign-in are older
-            self.states[(name, cid)] = (time.monotonic(), reply)
-            if reply['stav'] == 'OVERENE':
-                self.verified[(name, cid)] = time.monotonic()  # a completed sign-in is a verification
-        if reply['stav'] == 'OVERENE':
+            current = self.attempt.get(name) == mine
+            if current:
+                self.states[(name, cid)] = (time.monotonic(), reply)
+                if reply['stav'] == 'OVERENE':
+                    self.verified[(name, cid)] = time.monotonic()  # a completed sign-in is a verification
+        if current and reply['stav'] == 'OVERENE':
             self.wake[name].set()
         return reply
 
