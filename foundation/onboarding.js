@@ -490,7 +490,7 @@ function showOnboarding(parent,chat,providerKey) {
     if(name==='kimi' && !session.ready)add(controls,'p','Kimi dostane názov zariadenia, verziu operačného systému a trvalý identifikátor tejto inštalácie.');
     if(device && state!=='reconnect_required' && method.guide_sk)vendorText(controls,'p',method,'guide');
     let continueLogin;
-    if (session.ready || session.account_verified || (device && state==='pending' && !challenge && method.id!=='grok_device')) {
+    if (session.ready || session.account_verified || (method.id!=='chatgpt_device' && (device && state==='pending' && !challenge && method.id!=='grok_device'))) {
       action(actions,'Odpojiť účet',async()=>{taskView=false;await call({action:'disconnect',...selected});await refresh();});
     } else if (device && state!=='pending' && !session.holder_verified) {
       // R6a.2: a verified holder profile (OVERENE) never offers a second login.

@@ -11,8 +11,13 @@ The challenge {url, code} lives only in this process's memory, bound to the owne
 the generation and a random attempt, for at most 600 s (a shorter validity from the provider wins). Nothing of
 it is logged, stored, audited or sent anywhere except in the /provider answer of that same owner session.
 The verified state (OVERENE) is read again from the profile through the launcher after a console restart.
+
+R6a-CX: the same class serves the Codex card (chatgpt_device) with its own challenge check; one instance per
+provider, the same login socket and the same {op, connection} protocol (the launcher picks the provider by CID).
+The Grok path is unchanged.
 """
 import json
+import re
 import secrets
 import socket
 import threading
@@ -21,6 +26,11 @@ import time
 import grok_device_challenge as gdc
 from owner_setup import SetupConflict
 
+try:
+    from codex_adapter import VERIFY_URL as _CODEX_VERIFY_URL
+except (ImportError, AttributeError):  # pragma: no cover - the console always ships codex_adapter
+    _CODEX_VERIFY_URL = 'https://auth.openai.com/codex/device'
+
 LOGIN_SOCKET = '/run/redimo-nexus-grok-bridge/login.sock'
 CONNECT_SECONDS = 5
 CHALLENGE_SECONDS = 30
@@ -28,6 +38,53 @@ STATE_SECONDS = 50
 # The launcher waits for the CLI result up to the challenge validity plus 45 s; the console keeps the
 # connection open for that whole window, because closing it cancels the attempt in the launcher.
 RESULT_GRACE_SECONDS = 45
+# Quota read through the launcher (op 'kvota'). The launcher first confirms the sign-in (up to 45 s without its
+# cache), then measures (deadline 20 s); the console waits 70 s, as agreed with Rozhranie 2.
+# The wire shape is proposed and awaits confirmation by Rozhranie 2: every key is kept here, in one place.
+QUOTA_OP = 'kvota'
+QUOTA_SECONDS = 70
+QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS = 'window', 'observed_at_ms', 'end_ms'
+QUOTA_KEYS = frozenset((QUOTA_WINDOW, QUOTA_OBSERVED_MS, QUOTA_END_MS))
+# Codex answer to the same op (confirmed by Rozhranie 2, 21:07Z): {"windows": [...], "observed_at": <int s>}; every
+# element has exactly the keys of codex_adapter.read_subscription_windows(). The error answer is {"error": "<code>"}.
+CODEX_QUOTA_WINDOWS, CODEX_QUOTA_OBSERVED = 'windows', 'observed_at'
+CODEX_QUOTA_KEYS = frozenset((CODEX_QUOTA_WINDOWS, CODEX_QUOTA_OBSERVED))
+CODEX_WINDOW_KEY, CODEX_USED, CODEX_MINUTES, CODEX_RESETS = 'window_key', 'used_percent', 'window_minutes', 'resets_at'
+CODEX_WINDOW_KEYS = frozenset((CODEX_WINDOW_KEY, CODEX_USED, CODEX_MINUTES, CODEX_RESETS))
+# The Codex card's HolderLogin uses the default login socket fixed when the module is loaded (onboarding:
+# HolderLogin(provider='codex')); the Codex quota read uses the same path through this constant, read at call time.
+CODEX_LOGIN_SOCKET = LOGIN_SOCKET
+
+# Codex challenge from the launcher (R6a-CX). Predbežné, potvrdí Rozhranie 2: the exact verification link
+# (no query, no fragment), the user code pattern used by codex_selected, and the longest validity accepted.
+CODEX_VERIFY_URL = _CODEX_VERIFY_URL
+CODEX_CODE_PATTERN = r'[A-Za-z0-9-]{4,24}'
+CODEX_MAX_SECONDS = 900
+
+
+def grok_challenge(event):
+    """{url, code} of a valid Grok challenge event, else None (R6a.2 check, unchanged)."""
+    found = gdc.challenge(str(event.get('url', '')).encode('ascii', 'replace'))
+    seconds = event.get('seconds')
+    if (set(event) != {'url', 'code', 'seconds'} or found is None or found['code'] != event['code']
+            or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+        return None
+    return found
+
+
+def codex_challenge(event):
+    """{url, code} only for exactly {url: CODEX_VERIFY_URL, code, seconds 1..CODEX_MAX_SECONDS}, else None."""
+    if set(event) != {'url', 'code', 'seconds'}:
+        return None
+    url, code, seconds = event['url'], event['code'], event['seconds']
+    if (type(url) is not str or url != CODEX_VERIFY_URL or type(code) is not str
+            or not re.fullmatch(CODEX_CODE_PATTERN, code) or type(seconds) is not int
+            or not 1 <= seconds <= CODEX_MAX_SECONDS):
+        return None
+    return {'url': CODEX_VERIFY_URL, 'code': code}
+
+
+CHALLENGES = {'grok': grok_challenge, 'codex': codex_challenge}
 
 
 class Unavailable(RuntimeError):
@@ -87,8 +144,11 @@ class Attempt:
 class HolderLogin:
     """One attempt per profile; the same owner session continues it, another session gets 409."""
 
-    def __init__(self, path=LOGIN_SOCKET):
+    def __init__(self, path=LOGIN_SOCKET, provider='grok'):
         self.path = path
+        self.provider = provider
+        self.check = CHALLENGES[provider]
+        self.prefix = provider + '_'  # fixed internal codes only; nexus.py maps every Unavailable to 502
         self.lock = threading.Lock()
         self.attempt = None
         self.verified = None  # (cid, generation, attempt id) of the last OVERENE seen by this attempt
@@ -118,17 +178,44 @@ class HolderLogin:
 
     def state(self, cid):
         """grok-profil.py stav of the configured profile, through the launcher (cached there for 5 s)."""
+        holder = self.prefix + 'holder_'
         try:
             conn, event = _ask(self.path, 'stav', cid, STATE_SECONDS)
             conn.close()
+        except (FileNotFoundError, ConnectionRefusedError):
+            # R6a-CX: no launcher on the socket is "not ready" for Codex; Grok keeps its R6a.2 answer.
+            raise Unavailable(holder + ('not_ready' if self.provider != 'grok' else 'unavailable')) from None
         except (OSError, ValueError):
-            raise Unavailable('grok_holder_unavailable') from None
+            raise Unavailable(holder + 'unavailable') from None
         if set(event) == {'error'}:
-            raise Unavailable('grok_holder_' + ('not_ready' if str(event['error']).startswith('nepripravene')
-                                                else 'unavailable'))
+            raise Unavailable(holder + ('not_ready' if str(event['error']).startswith('nepripravene')
+                                        else 'unavailable'))
         if set(event) != {'stav', 'dovod'}:
-            raise Unavailable('grok_holder_unavailable')
+            raise Unavailable(holder + 'unavailable')
         return event['stav'] == 'OVERENE'
+
+    def quota(self, cid):
+        """(window, observed_at_ms, end_ms) measured by the launcher for its configured profile, else None.
+
+        Exactly the allowed keys and types are accepted: window a dict or None (grok_billing.included_window),
+        observed_at_ms an int > 0, end_ms an int or None. Never raises and logs nothing.
+        For provider 'codex' the answer is (windows, observed_at) instead, see _codex_quota.
+        """
+        try:
+            conn, event = _ask(self.path, QUOTA_OP, cid, QUOTA_SECONDS)
+            conn.close()
+        except Exception:
+            return None
+        if self.provider == 'codex':
+            return _codex_quota(event)
+        if set(event) != QUOTA_KEYS:
+            return None
+        window, ms, end_ms = event[QUOTA_WINDOW], event[QUOTA_OBSERVED_MS], event[QUOTA_END_MS]
+        if window is not None and not isinstance(window, dict):
+            return None
+        if type(ms) is not int or ms <= 0 or (end_ms is not None and type(end_ms) is not int):
+            return None
+        return window, ms, end_ms
 
     def status(self, owner, cid, generation):
         with self.lock:
@@ -165,16 +252,14 @@ class HolderLogin:
             try:
                 conn, event = _ask(self.path, 'login', cid, CHALLENGE_SECONDS)
             except (OSError, ValueError):
-                raise Unavailable('grok_device_login_failed') from None
-            found = gdc.challenge(str(event.get('url', '')).encode('ascii', 'replace'))
-            seconds = event.get('seconds')
-            if (set(event) != {'url', 'code', 'seconds'} or found is None or found['code'] != event['code']
-                    or type(seconds) is not int or not 1 <= seconds <= gdc.ATTEMPT_SECONDS):
+                raise Unavailable(self.prefix + 'device_login_failed') from None
+            found = self.check(event)
+            if found is None:
                 conn.close()
                 if set(event) == {'error'} and str(event['error']).startswith('nepripravene'):
-                    raise Unavailable('grok_holder_not_ready')
-                raise Unavailable('grok_device_login_failed')
-            attempt = Attempt(owner, cid, generation, conn, found, seconds)
+                    raise Unavailable(self.prefix + 'holder_not_ready')
+                raise Unavailable(self.prefix + 'device_login_failed')
+            attempt = Attempt(owner, cid, generation, conn, found, event['seconds'])
             self.attempt = attempt
             threading.Thread(target=self._finish, args=(attempt,), daemon=True).start()
             return self._public(attempt)
@@ -206,3 +291,43 @@ class HolderLogin:
         left = max(0, int(attempt.deadline - time.monotonic()))
         return {'ready': False, 'login_state': 'pending', 'holder_verified': False,
                 'url': attempt.challenge['url'], 'code': attempt.challenge['code'], 'expires_in': left}
+
+
+def _codex_window(item):
+    """True only for exactly {window_key: str, used_percent: int|float 0..100 (not bool),
+    window_minutes: int|None, resets_at: int|None}."""
+    if not isinstance(item, dict) or set(item) != CODEX_WINDOW_KEYS:
+        return False
+    used, minutes, reset = item[CODEX_USED], item[CODEX_MINUTES], item[CODEX_RESETS]
+    return (type(item[CODEX_WINDOW_KEY]) is str and type(used) in (int, float) and 0 <= used <= 100
+            and (minutes is None or type(minutes) is int) and (reset is None or type(reset) is int))
+
+
+def _codex_quota(event):
+    """(windows, observed_at) of a valid Codex 'kvota' answer, else None (also for {"error": ...})."""
+    try:
+        if set(event) != CODEX_QUOTA_KEYS:
+            return None
+        windows, observed = event[CODEX_QUOTA_WINDOWS], event[CODEX_QUOTA_OBSERVED]
+        if type(windows) is not list or type(observed) is not int or observed <= 0:
+            return None
+        if not all(_codex_window(item) for item in windows):
+            return None
+        return windows, observed
+    except Exception:
+        return None
+
+
+def holder_quota(provider, cid):
+    """Quota sample of the holder's profile through the bridge launcher, else None; never raises.
+
+    grok: (window, observed_at_ms, end_ms); codex: (windows, observed_at). Other providers: None.
+    """
+    try:
+        if provider == 'grok':
+            return HolderLogin(LOGIN_SOCKET).quota(cid)  # the module path, read at call time
+        if provider == 'codex':
+            return HolderLogin(CODEX_LOGIN_SOCKET, provider='codex').quota(cid)
+    except Exception:
+        return None
+    return None

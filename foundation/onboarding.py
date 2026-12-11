@@ -37,6 +37,11 @@ BRIEF = (f"Priprav {MIGRATION_SCOPE}. "
 HOLDER_NOT_READY = {'provider': 'grok', 'mode': 'subscription', 'ready': False, 'login_state': 'idle',
                     'holder_verified': False}
 GROK_DEVICE = ('grok', 'subscription', 'grok_device')
+# R6a-CX: the device routes served by the holder's persistent profile behind the bridge launcher (login.sock),
+# with the console's HolderLogin and the 5 s cache of each provider (kept apart per provider).
+HOLDER_ROUTES = {'grok': ('subscription', 'grok_device'), 'codex': ('subscription', 'chatgpt_device')}
+HOLDER_LOGINS = {'grok': 'holder_login', 'codex': 'codex_holder_login'}
+HOLDER_CACHES = {'grok': '_holder_cache', 'codex': '_codex_holder_cache'}
 # The launcher caches the profile state for 5 s too; ready() runs on every roster/refresh/dispatch check.
 HOLDER_CACHE_SECONDS = 5
 # R7 F1: the takeover logs only these fixed codes (raised by refresh, readiness and the holder's launcher) or a
@@ -45,6 +50,8 @@ LOG_CODES = frozenset({
     'agent_connection_changed', 'agent_readiness_required', 'agent_busy', 'ai_messages_disabled',
     'unsupported_mode', 'cluster_dispatch_unavailable',
     'grok_holder_unavailable', 'grok_holder_not_ready', 'grok_device_login_failed',
+    'codex_holder_unavailable', 'codex_holder_not_ready', 'codex_device_login_failed',
+    'codex_readiness_invalidation_unavailable', 'codex_readiness_identity_unverified',
 })
 UNKNOWN_LOG_CODE = 'neznamy_kod'
 
@@ -71,7 +78,10 @@ class Onboarding:
         self.activity_lock = threading.Lock()
         self.dispatch = agent_dispatch.AgentDispatch(store)
         self.holder_login = grok_holder_login.HolderLogin()
-        self._holder_cache = {}  # cid -> (monotonic, verified)
+        # R6a-CX: the Codex card signs the holder's persistent profile in through the same login socket.
+        self.codex_holder_login = grok_holder_login.HolderLogin(provider='codex')
+        self._holder_cache = {}  # Grok: cid -> (monotonic, verified)
+        self._codex_holder_cache = {}  # Codex: the same, kept apart
         Onboarding._live = self
 
     # Presence of a pending migration alone never enables a team pilot.
@@ -125,6 +135,7 @@ class Onboarding:
         if self.lock.acquire(blocking=False):
             try:
                 self._adopt_grok()
+                self._adopt_codex()
                 for provider in list(self.dispatch.sessions):
                     if provider not in self.active:
                         with self.store.provider_lock(provider,optional=True) as acquired:
@@ -360,6 +371,11 @@ class Onboarding:
             if live is not None and live._holder_ready():
                 return True
             # Fallback (installations without the bridge): the console's own Grok account below.
+        if (name, mode) == ('codex', 'subscription') and method == HOLDER_ROUTES['codex'][1]:
+            # R6a-CX: the same for Codex chatgpt_device. There is no fallback: the console's own Codex
+            # subscription login is never ready (below), so without a verified holder profile it stays False.
+            live = Onboarding._live
+            return live is not None and live._holder_ready('codex')
         _, installed, modes = application(name, method)
         if not installed or mode not in modes:
             return False
@@ -381,86 +397,104 @@ class Onboarding:
             return SUBSCRIPTION_APPS[name].ready()
         return name in API_APPS and API_APPS[name].ready()
 
-    def holder_verified(self, cid):
-        """OVERENE of the holder's profile for this CID through the launcher's login.sock 'stav', cached 5 s.
-        Any failure is False; nothing is raised."""
-        if not cid:
+    def holder_verified(self, cid, provider='grok'):
+        """OVERENE of the holder's profile for this CID through the launcher's login.sock 'stav', cached 5 s
+        per provider (grok: holder_login, codex: codex_holder_login). Any failure is False; nothing is raised."""
+        if not cid or provider not in HOLDER_ROUTES:
             return False
-        cache = getattr(self, '_holder_cache', None)
+        name = HOLDER_CACHES[provider]
+        cache = getattr(self, name, None)
         if cache is None:
-            cache = self._holder_cache = {}
+            cache = {}
+            setattr(self, name, cache)
         now = time.monotonic()
         hit = cache.get(cid)
         if hit is not None and now - hit[0] < HOLDER_CACHE_SECONDS:
             return hit[1]
+        holder = getattr(self, HOLDER_LOGINS[provider], None)
+        if holder is None:
+            return False  # no holder login for this provider in this instance: nothing asked, nothing cached
         try:
-            verified = self.holder_login.state(cid) is True
+            verified = holder.state(cid) is True
         except (grok_holder_login.Unavailable, OSError, ValueError):
             verified = False
         cache.clear()  # only the current CID matters
         cache[cid] = (now, verified)
         return verified
 
-    def _holder_ready(self):
-        session = self.dispatch.sessions.get('grok')
-        if session is None or (session.mode, session.method) != GROK_DEVICE[1:]:
+    def _holder_ready(self, provider='grok'):
+        session = self.dispatch.sessions.get(provider)
+        if session is None or (session.mode, session.method) != HOLDER_ROUTES[provider]:
             return False
-        return self.holder_verified(session.generation)
+        return self.holder_verified(session.generation, provider)
 
     def _adopt_grok(self, verified_cid=None):
-        """Take over an existing Grok device selection whose holder profile is verified (OVERENE).
+        """Take over an existing Grok device selection whose holder profile is verified (OVERENE)."""
+        self._adopt('grok', verified_cid)
+
+    def _adopt_codex(self, verified_cid=None):
+        """R6a-CX: the same for an existing Codex chatgpt_device selection."""
+        self._adopt('codex', verified_cid)
+
+    def _adopt(self, provider, verified_cid=None):
+        """Take over an existing device selection of the provider whose holder profile is verified (OVERENE).
 
         The caller holds self.lock. Same CID, no transition, no new CID, the selection does not change:
         readiness_personal_transition refuses an existing CID (new_personal_connection_required), so the
         session is created bound after a read-only check that the selection is exactly this CID, and refresh()
         then checks the manager gate, reports readiness and binds the manager thread. Never raises."""
-        if 'grok' in self.active:
+        if provider in self.active:
             return
+        route = HOLDER_ROUTES[provider]
         session = None
         try:
-            with self.store.provider_lock('grok', optional=True) as acquired:
-                if not acquired or 'grok' in self.active:
+            with self.store.provider_lock(provider, optional=True) as acquired:
+                if not acquired or provider in self.active:
                     return
-                row = self.selection('grok')
-                if not row or (row['access_mode'], row['access_method']) != GROK_DEVICE[1:]:
+                row = self.selection(provider)
+                if not row or (row['access_mode'], row['access_method']) != route:
                     return
                 cid = str(uuid.UUID(row['connection_id']))
-                current = self.dispatch.sessions.get('grok')
+                current = self.dispatch.sessions.get(provider)
                 if current is not None and current.confirmed_action and current.generation == cid:
                     return
                 if verified_cid == cid:
                     # The card's status has just read OVERENE for this CID; refresh's ready() reuses it.
-                    self._holder_cache = {cid: (time.monotonic(), True)}
-                elif not self.holder_verified(cid):
+                    setattr(self, HOLDER_CACHES[provider], {cid: (time.monotonic(), True)})
+                elif not self.holder_verified(cid, provider):
                     return
-                session = agent_dispatch.Session('subscription', 'grok_device', cid, True)
+                session = agent_dispatch.Session(route[0], route[1], cid, True)
                 session.confirmed_action = True
-                self.dispatch.sessions['grok'] = session
-                self.dispatch.refresh('grok', self.ready, required=True)
+                self.dispatch.sessions[provider] = session
+                self.dispatch.refresh(provider, self.ready, required=True)
                 if not session.checked:
                     # refresh did not accept it (no manager gate for this CID): nothing taken over.
-                    self._drop_adopted(session)
+                    self._drop_adopted(session, provider)
         except Exception as exc:
             if session is not None:
-                self._drop_adopted(session)
-            _log_code('grok_adopt', exc)
+                self._drop_adopted(session, provider)
+            _log_code(provider + '_adopt', exc)
 
     def _adopt_grok_from_card(self, cid):
+        """Best effort beside the card's status answer: without blocking, never raising into it."""
+        self._adopt_from_card('grok', cid)
+
+    def _adopt_from_card(self, provider, cid):
         """Best effort beside the card's status answer: without blocking, never raising into it."""
         try:
             if not self.lock.acquire(blocking=False):
                 return
         except Exception as exc:
-            _log_code('grok_adopt', exc)
+            _log_code(provider + '_adopt', exc)
             return
         try:
-            self._adopt_grok(verified_cid=cid)
+            self._adopt(provider, verified_cid=cid)
         finally:
             self.lock.release()
 
-    def _drop_adopted(self, session):
-        if self.dispatch.sessions.get('grok') is session:
-            self.dispatch.sessions.pop('grok', None)
+    def _drop_adopted(self, session, provider='grok'):
+        if self.dispatch.sessions.get(provider) is session:
+            self.dispatch.sessions.pop(provider, None)
 
     def selection(self, name):
         with self.store.cursor() as cur:
@@ -516,10 +550,21 @@ class Onboarding:
         """R6a.3: without any Grok selection the card creates and selects the device connection the way it did
         before R6a.2 (begin_action, one transition, one new CID), but signs nothing in: no account flow, no
         launcher, no CLI, no temporary profile. The expected-CID change makes a selection made elsewhere in
-        the meantime a conflict. None when a selection exists: the R6a.2 login then applies unchanged."""
+        the meantime a conflict. None when a selection exists: the R6a.2 login then applies unchanged.
+        R2-P132: on every login with an existing or a just created grok_device selection the selected CID is
+        bound to the bridge holder (owner_grok_bridge_bind) in its own cursor after the selection's commit,
+        still under both locks. Without a holder or thread the card stays 'not ready' and no launcher is asked."""
         with self.lock, self.store.provider_lock('grok'):
-            if self.selection('grok') is not None:
-                return None
+            row = self.selection('grok')
+            if row is not None:
+                if (row['access_mode'], row['access_method']) != ('subscription', 'grok_device'):
+                    return None  # holder_binding answers the conflict as before
+                cid = str(uuid.UUID(row['connection_id']))
+                if data.get('connection_id') not in (None, cid):
+                    return None  # likewise
+                if self.bridge_bind(cid) in (None, 'bound'):
+                    return None
+                return dict(HOLDER_NOT_READY, connection_id=cid)
             if data.get('connection_id') is not None:
                 raise SetupConflict('agent_connection_changed')
             session = self.dispatch.begin_action('grok', 'subscription', 'grok_device', 'login', expected=None)
@@ -527,12 +572,45 @@ class Onboarding:
                 # No personal Grok slot: nothing was stored, so no CID is offered to the card.
                 self.dispatch.sessions.pop('grok', None)
                 raise SetupConflict('agent_connection_changed')
+            self.bridge_bind(session.generation)
             return dict(HOLDER_NOT_READY, connection_id=session.generation)
+
+    def bridge_bind(self, cid, provider='grok'):
+        """R2-P132: owner_<provider>_bridge_bind (grok, codex) for the selected CID in a separate statement and
+        cursor. Returns 'bound', 'holder_missing' or 'thread_missing', or None on an older schema without the
+        procedure (1305). 'conflict' is 409; any other database error is the unavailable holder (502,
+        '<provider>_holder_unavailable' as in the holder login)."""
+        from maria_owner import DatabaseUnavailable
+        unavailable = provider + '_holder_unavailable'
+        try:
+            with self.store.cursor() as cur:
+                try:
+                    # Grok keeps its R2-P132 call unchanged; Codex names the provider.
+                    result = (agent_readiness.bridge_bind(cur, cid) if provider == 'grok'
+                              else agent_readiness.bridge_bind(cur, cid, provider))
+                except self.store.driver.MySQLError as err:
+                    if err.args and err.args[0] == 1305:
+                        return None
+                    # Codex: the console role has no EXECUTE on a routine its schema does not have yet, and
+                    # MariaDB checks that grant first (1370 naming exactly this routine): an older schema too.
+                    if (provider != 'grok' and len(err.args) > 1 and err.args[0] == 1370
+                            and "'nexus." + agent_readiness.BRIDGE_BIND[provider] + "'" in str(err.args[1])):
+                        return None
+                    raise grok_holder_login.Unavailable(unavailable) from None
+        except DatabaseUnavailable:
+            raise grok_holder_login.Unavailable(unavailable) from None
+        if result == 'conflict':
+            raise SetupConflict('agent_connection_changed')
+        if result not in ('bound', 'holder_missing', 'thread_missing'):
+            raise grok_holder_login.Unavailable(unavailable)
+        return result
 
     def codex_select(self):
         """R6a.3c: the Codex card creates a missing chatgpt_device selection the way holder_select does for Grok,
         and signs nothing in: no codex_adapter, no terminal, no /codex-profile enrollment. An existing
-        chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID."""
+        chatgpt_device selection stays as it is; another Codex method is a conflict. Returns the selected CID.
+        R2-P132: a just created selection is bound to the bridge holder (owner_codex_bridge_bind) in its own
+        cursor after the selection's commit, still under both locks; only 'conflict' changes the answer (409)."""
         with self.lock, self.store.provider_lock('codex'):
             row = self.selection('codex')
             if row is not None:
@@ -544,7 +622,55 @@ class Onboarding:
                 # No personal Codex slot: nothing was stored, so no CID is offered to the card.
                 self.dispatch.sessions.pop('codex', None)
                 raise SetupConflict('agent_connection_changed')
+            self.bridge_bind(session.generation, 'codex')
             return session.generation
+
+    def codex_bind(self):
+        """R2-P132: before the holder login of an existing chatgpt_device selection, bind its CID to the bridge
+        holder (owner_codex_bridge_bind) under self.lock and the Codex provider lock (both non-reentrant, taken
+        once here; codex_select is not called on this path). None: log in as before ('bound', or an older
+        schema without the procedure, or another Codex method, which codex_binding answers with 409).
+        Otherwise the card stays 'not ready' with the CID and no launcher is asked; 'conflict' is 409."""
+        with self.lock, self.store.provider_lock('codex'):
+            row = self.selection('codex')
+            if not row or (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+                return None
+            cid = str(uuid.UUID(row['connection_id']))
+            if self.bridge_bind(cid, 'codex') in (None, 'bound'):
+                return None
+            return {'provider': 'codex', 'mode': 'subscription', 'ready': False, 'login_state': 'idle',
+                    'holder_verified': False, 'connection_id': cid}
+
+    def codex_binding(self):
+        """R6a-CX: the selected Codex chatgpt_device connection and its generation, read only (no transition)."""
+        row = self.selection('codex')
+        if not row or (row['access_mode'], row['access_method']) != ('subscription', 'chatgpt_device'):
+            raise SetupConflict('agent_connection_changed')
+        cid = str(uuid.UUID(row['connection_id']))
+        current = self.dispatch.sessions.get('codex')
+        generation = (current.generation if current and (current.mode, current.method) == ('subscription', 'chatgpt_device')
+                      else cid)
+        return cid, generation
+
+    def codex_device(self, action, owner_session):
+        """R6a-CX: Codex login and state of the holder's persistent profile through the bridge launcher, the way
+        holder_device does it for Grok. A launcher not ready for Codex is 'idle' in status, not an error."""
+        if not isinstance(owner_session, str) or not owner_session:
+            raise SetupConflict('agent_connection_changed')
+        cid, generation = self.codex_binding()
+        if action == 'status':
+            try:
+                state = self.codex_holder_login.status(owner_session, cid, generation)
+            except grok_holder_login.Unavailable as problem:
+                if not str(problem).endswith('_not_ready'):
+                    raise
+                state = {'ready': False, 'login_state': 'idle', 'holder_verified': False}
+            if state.get('holder_verified') is True:
+                # R6a-CX: the card has just read OVERENE for the selected CID: take the selection over.
+                self._adopt_from_card('codex', cid)
+        else:
+            state = self.codex_holder_login.begin(owner_session, cid, generation)
+        return {'provider': 'codex', 'mode': 'subscription', **state, 'connection_id': cid}
 
     def holder_disconnect(self, data):
         """R6a.3: "Odpojiť účet" for the Grok device connection. The selection goes through the expected-CID
@@ -658,17 +784,28 @@ class Onboarding:
                 cid = data['connection_id']
                 if not isinstance(cid, str) or str(uuid.UUID(cid)) != cid:
                     raise ValueError('invalid_connection_id')
+                self.codex_holder_login.cancel(cid)  # R6a-CX: an active attempt for this CID ends first
                 removed = self.dispatch.revoke_local(name, mode, method, cid)
                 return {'provider': name, 'ready': False, 'removed': removed}
             if action in ('status', 'login', 'disconnect') and not set(data)-{'action','provider','mode','access_method'}:
                 state = {'provider': name, 'mode': mode, 'ready': False, 'native_status': 'unverified',
                          'login_state': 'personal_profile_required', 'profile_endpoint': '/codex-profile'}
+                row = self.selection('codex')
                 if action == 'login':
-                    return dict(state, connection_id=self.codex_select())
-                if action == 'status':
-                    row = self.selection('codex')
-                    if row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
-                        state['connection_id'] = str(uuid.UUID(row['connection_id']))
+                    if row is None:
+                        return dict(state, connection_id=self.codex_select())  # R6a.3c: selection only
+                    # R6a-CX: with a selection, the holder login through the launcher (another method: 409).
+                    # R2-P132: the selected CID is bound to the bridge holder first; without one, no launcher.
+                    return self.codex_bind() or self.codex_device('login', owner_session)
+                if action == 'status' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
+                    return self.codex_device('status', owner_session)
+                if action == 'disconnect' and row and (row['access_mode'], row['access_method']) == ('subscription', 'chatgpt_device'):
+                    # "Odpojiť účet" on the card names no connection: the current selection is the expected one.
+                    # owner_codex_readiness('revoke') removes only exactly this CID under owner_setup_lock.
+                    cid = str(uuid.UUID(row['connection_id']))
+                    self.codex_holder_login.cancel(cid)
+                    removed = self.dispatch.revoke_local(name, mode, method, cid)
+                    return {'provider': name, 'ready': False, 'removed': removed}
                 return state
             if action != 'assign':
                 raise ValueError('personal_profile_required')
