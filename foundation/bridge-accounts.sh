@@ -12,10 +12,13 @@ db() { /usr/bin/mariadb --no-defaults --protocol=socket -N -B "$@"; }
 case "${1:-}" in
   registrar)
     # R7 N3 (R6c, round 1): every check before the first change; unit 0064 brings the procedure and the check.
-    n=$(db -e "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'nexus'
+    # R7 N3 round 2: exactly the procedure and the function of that name in the nexus schema, by type.
+    n=$(db -e "SELECT CONCAT(COALESCE(SUM(ROUTINE_NAME = 'bridge_register_local' AND ROUTINE_TYPE = 'PROCEDURE'), 0), ',',
+                      COALESCE(SUM(ROUTINE_NAME = 'bridge_minimal_principal' AND ROUTINE_TYPE = 'FUNCTION'), 0))
+               FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'nexus'
                AND ROUTINE_NAME IN ('bridge_register_local', 'bridge_minimal_principal')") ||
       { echo "MariaDB is not reachable over its socket: start it first. Nothing changed." >&2; exit 5; }
-    [[ $n = 2 ]] || { echo "The database lacks the local bridge procedures (unit 0064). Nothing changed." >&2; exit 5; }
+    [[ $n = 1,1 ]] || { echo "The database lacks the local bridge procedures (unit 0064). Nothing changed." >&2; exit 5; }
     getent passwd nexus-bridge-registrar >/dev/null || useradd --system --no-create-home --home-dir /nonexistent \
       --shell /usr/sbin/nologin --user-group nexus-bridge-registrar
     db -e "CREATE USER IF NOT EXISTS 'nexus-bridge-registrar'@localhost IDENTIFIED VIA unix_socket;
