@@ -117,6 +117,10 @@ def launcher_process(env, work, db, log):
 
 
 def start_services(stack, env, work, db, logs):
+    # sockets left by the previous start: without this the ACL below could land on the old b1.sock before the
+    # gateway binds a new one (the product waits for a listening socket in grokbot-console-socket.py)
+    for stale in ("gw/control.sock", "gw/b1.sock"):
+        (work / stale).unlink(missing_ok=True)
     children = [stack.enter_context(k7.process(["--bridge"], "redimo-nexus-brana", env, logs / "bridge.log")),
                 stack.enter_context(k7.process(["--gateway"], "redimo-nexus-brana", env, logs / "gateway.log"))]
     for _ in range(900):

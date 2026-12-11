@@ -6,6 +6,10 @@
 #   sudo bash prevod-brany-r6a3e.sh kontrola        -> len čítanie, nič nemení (predvolené)
 #   sudo bash prevod-brany-r6a3e.sh prevod          -> prevod; pri chybe sám vykoná návrat
 #   sudo bash prevod-brany-r6a3e.sh navrat <CAS>    -> návrat behu <CAS> (z výpisu prevodu)
+# Návratové kódy: 0 PASS; 1 kontrola alebo návrat neprešli (pri kontrole sa nič nezmenilo); 2 zlé použitie;
+# 3 prevod zlyhal a automatický návrat PREŠIEL (stav VM 119 je ako pred prevodom); 4 prevod zlyhal a automatický
+# návrat ZLYHAL (zasiahnuť ručne: sudo bash prevod-brany-r6a3e.sh navrat <CAS>, potom snímka).
+# Log každého behu: /var/log/redimo-nexus-prevod-brany/<režim>-<čas>.log (root 0600), hodnoty brana.env v ňom nie sú.
 # Nič sa nemaže: ručný priečinok, ručné jednotky (*.pred-prevod-CAS), drop-in (*.vypnute-CAS), produktové jednotky
 # (*.produkt-CAS), balík /opt/nexus-grokbot/<BUNDLE>, účet nexus-grok-nexus aj stav brány ostávajú.
 # Stav brány (StateDirectory /var/lib/redimo-nexus-brana-boti, brana.sqlite) je ten istý pre obe inštalácie a nemení sa;
@@ -37,8 +41,13 @@ ex()   { systemctl show -p ExecStart --value "$1" | grep -o "path=[^ ;]*" | head
 acl()  { getfacl -p "$1" 2>/dev/null | grep -c "^user:$2:$3$"; }
 koniec() { [ "$fail" = 0 ] && { echo "VYSLEDOK PASS"; exit 0; } || { echo "VYSLEDOK FAIL"; exit 1; }; }
 cakaj_acl() { for _ in $(seq 75); do [ "$(acl $RUN/vlastnik.sock nexus-console rw-)" = 1 ] && return 0; sleep 1; done; return 1; }
-echo "Prevod brány R6a3e, režim $REZIM, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 [ "$(id -u)" = 0 ] || { echo "spusti cez sudo"; exit 2; }
+LOGDIR=/var/log/redimo-nexus-prevod-brany
+install -d -m 0700 -o root -g root $LOGDIR
+LOG=$LOGDIR/$REZIM-$(date -u +%Y%m%dT%H%M%SZ).log
+( umask 077; : > "$LOG" )
+exec > >(tee -a "$LOG") 2>&1
+echo "Prevod brány R6a3e, režim $REZIM, $(date -u +%Y-%m-%dT%H:%M:%SZ), log $LOG"
 bundle() { /usr/bin/python3 -IB -c "import sys; sys.path.insert(0,'$REL'); import install_grokbot as g; print(g.BUNDLE)" 2>/dev/null; }
 
 kontrola() {   # ručný tvar VM 119 ako východisko prevodu
@@ -81,7 +90,8 @@ navrat() {   # $1 = CAS
     [ "$(sha $SYSD/$U_MOST)" = $H_MOST ] && [ "$(sha $SYSD/$U_BRANA)" = $H_BRANA ] && ok "jednotky ručné (ec54d80f, c12c0034)" || bad "jednotky nie sú ručné"
     if [ -f "$ETC/prevod-$C.stav" ]; then
         local d0; d0=$(grep "^dropin=" "$ETC/prevod-$C.stav" | cut -d= -f2)
-        [ "$(sha $DROPIN)" = "$d0" ] && ok "drop-in K7a ako pred prevodom ($d0)" || bad "drop-in K7a iný ako pred prevodom"
+        [ "$(sha $DROPIN)" = "$d0" ] && ok "drop-in K7a ako pred prevodom (${d0:0:8})" || bad "drop-in K7a iný ako pred prevodom"
+        [ "${d0:0:8}" = 4ee3d404 ] || info "drop-in pred prevodom nebol 4ee3d404 (tvar VM 119 z 11. 12.)"
         local e0; e0=$(grep "^env=" "$ETC/prevod-$C.stav" | cut -d= -f2)
         [ "$(sha $ENVF)" = "$e0" ] && ok "brana.env ako pred prevodom" || bad "brana.env iné ako pred prevodom"
     fi
@@ -129,7 +139,12 @@ prevod)
     else
         bad "install_grokbot.py neskončil aktívnou bránou"
     fi
-    if [ "$fail" != 0 ]; then echo "PREVOD ZLYHAL, vykonávam návrat $C"; fail=0; navrat "$C"; fail=1; fi
+    if [ "$fail" != 0 ]; then
+        echo "PREVOD ZLYHAL, vykonávam automatický návrat $C"
+        fail=0; navrat "$C"
+        if [ "$fail" = 0 ]; then echo "VYSLEDOK PREVOD ZLYHAL, NAVRAT PASS (rc 3)"; exit 3; fi
+        echo "VYSLEDOK PREVOD ZLYHAL, NAVRAT FAIL (rc 4): sudo bash $0 navrat $C"; exit 4
+    fi
     koniec;;
 navrat)
     [ -n "${2:-}" ] || { echo "chýba CAS"; exit 2; }
