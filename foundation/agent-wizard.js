@@ -9,6 +9,9 @@
 // the Nexus vault through POST /api-key-account (K9); the key is never kept in the page, the draft,
 // the storage, the address or a message, and the field is emptied right after it is read.
 // No condition on the kind of account, its holder or its use for training is asked or checked here.
+// Antigravity has no method in the access catalogue: its row comes from the installer inventory and leads to the
+// personal profile of this server (POST /antigravity-profile). The one-time code from Google goes only into the
+// private terminal window, never into this page; the wizard installs nothing.
 (()=>{
 'use strict';
 const eventName='nexus-agent-wizard-open';
@@ -44,6 +47,7 @@ let s=null; // {step,provider,way,accounts,k9,pending,notice,connected}
 
 function add(parent,tag,text){const node=document.createElement(tag);if(text!=null)node.textContent=text;parent.append(node);return node;}
 function btn(parent,text,action,act){const node=add(parent,'button',text);node.type='button';if(act)node.dataset.act=act;node.addEventListener('click',action);return node;}
+function labelOf(key){return names().get(key) || ({antigravity:'Antigravity',grokbot:'GrokBot'})[key] || key;}
 function names(){const data=typeof db!=='undefined' ? db : null;return new Map((data?.l0_providers || []).map(slot=>[slot.provider_key,slot.display_name || slot.provider_key]));}
 // The installer's inventory describes local components only. Only a published account method may start a connection.
 function inventory(){
@@ -55,6 +59,8 @@ function offered(key){
   const state=inv?.[key],all=slot?.access?.methods || [];
   const needsGateway=state?.reason==='external_gateway_required';
   const installed=!needsGateway && state && ['verified','partial'].includes(state.state);
+  if(key==='antigravity' && !slot)return {login:Boolean(installed),vault:false,personal:true,why:
+    needsGateway?'Pripojenie vyžaduje pripravenú externú bránu.':'Inštalátor zatiaľ nepotvrdil pripravenosť pripojenia.'};
   const login=Boolean(installed && all.some(m=>nativeReady(m,slot)));
   const vault=Boolean(!needsGateway && s.accountsRead && all.some(m=>m.flow==='vault_worker_api'));
   return {login,vault,why:
@@ -164,7 +170,7 @@ function provider(body){
   const heading=add(body,'h3','Koho chceš pripojiť?');
   const list=names(),inv=inventory();
   if(inv)for(const key of Object.keys(inv)){
-    if(!list.has(key))list.set(key,({antigravity:'Antigravity',grokbot:'GrokBot'})[key] || key);
+    if(!list.has(key))list.set(key,labelOf(key));
   }
   const set=add(body,'fieldset');set.className='nx-wizard-providers';
   add(set,'legend','Poskytovateľ');
@@ -199,6 +205,7 @@ function status(parent,text,error){
 
 // Step 2: the existing provider panel for sign-in, or a new account with an API key in the Nexus vault.
 function account(body){
+  if(personalProvider())return personal(body);
   const label=names().get(s.provider) || s.provider;
   const heading=add(body,'h3');heading.append('Ako sa má ');add(heading,'bdi',label).dataset.userContent='';heading.append(' prihlásiť?');
   const set=add(body,'fieldset');set.className='nx-wizard-ways';
@@ -520,8 +527,126 @@ function rotateForm(line,item){
 }
 
 // Step 3: what is connected and where to go next; nothing is assigned here.
+// Step 2 for Antigravity: personal profiles of this server. Each click sends a new request_id; the server decides the
+// owner, the profile and the window. The sign-in runs in the private terminal window that the answer names.
+function personalProvider(){return s.provider==='antigravity' && !names().has('antigravity') && Boolean(inventory());}
+const agyErrors={personal_terminal_unavailable:'Osobný terminál na tomto serveri nie je pripravený. Prihlásenie sa preto nedá spustiť.',
+  terminal_service_unavailable:'Osobný terminál na tomto serveri nie je pripravený. Prihlásenie sa preto nedá spustiť.',
+  personal_runtime_unavailable:'Antigravity na tomto serveri teraz nie je dostupný.',
+  personal_enrollment_unavailable:'Osobné profily Antigravity na tomto serveri zatiaľ nie sú zapnuté.',
+  personal_owner_required:'Antigravity sa pripája len pod osobným účtom vlastníka.',
+  personal_scope_required:'Nexus tento úkon nepovolil.',personal_scope_unavailable:'Nexus tento úkon nepovolil.',
+  personal_profile_unknown:'Profil sa nenašiel. Zoznam sa načítal znova.',
+  personal_profile_not_pending:'Profil je už prihlásený alebo odhlásený. Over prihlásenie.',
+  personal_attempt_conflict:'Iný pokus o prihlásenie práve prebieha. Skús to znova.',
+  window_capacity:'Je otvorených priveľa okien terminálu. Jedno zavri a skús to znova.'};
+async function agy(data){
+  let response;
+  try{
+    response=await fetch('/antigravity-profile',{method:'POST',headers:{'X-Nexus-Key':typeof token!=='undefined' ? token : '','Content-Type':'application/json'},
+      body:JSON.stringify(data)});
+  }catch{return {error:'Nexus neodpovedal. Over stav profilu.'};}
+  if(response.status===403 && typeof ownerAccessError==='function'){
+    const body=await response.clone().json().catch(()=>null);
+    if(!body?.error)return {error:(await ownerAccessError(response)).message,status:403};
+  }
+  const body=await response.json().catch(()=>null);
+  if(response.ok && body && typeof body==='object')return {body};
+  const code=typeof body?.error==='string' ? body.error : '';
+  if(response.status===404 && !code)return {error:'Táto verzia Nexusu osobné profily Antigravity nemá.',status:404,code};
+  return {error:agyErrors[code] || 'Úkon sa nepodaril. Skús to znova.',status:response.status,code,body};
+}
+function agyState(item){
+  if(item.connected===true && item.native_status==='signed_in_profile_unverified')return item.status_label || 'Prihlásené v tomto profile, účet neoverený';
+  if(item.native_status==='signed_out')return 'Odhlásené';
+  return 'Prihlásenie zatiaľ nie je overené';
+}
+function personal(body){
+  const heading=add(body,'h3','Antigravity: osobný profil');
+  add(body,'p','Prihlásiš sa vlastným účtom Google v súkromnom okne terminálu. Kód z prihlásenia zadáš len tam, nie na túto stránku. Nexus účet Google neoveruje a nevyberá ho za teba.');
+  const host=add(body,'div');host.className='nx-wizard-way nx-wizard-personal';
+  const list=add(host,'ul');list.className='nx-wizard-accounts';list.setAttribute('aria-label','Profily Antigravity');
+  const tools=add(host,'div');tools.className='nx-wizard-actions';
+  const create=btn(tools,'Nový profil',async()=>{
+    if(create.disabled)return;
+    create.disabled=true;
+    const answer=await agy({action:'enroll',request_id:crypto.randomUUID(),confirm:true});
+    create.disabled=false;
+    if(!live(mine))return;
+    if(answer.error){status(host,answer.error,true);return;}
+    await reload('Profil je vytvorený. Prihlás sa v termináli.');
+  },'agy-enroll');
+  const row=add(body,'div');row.className='nx-wizard-actions';
+  btn(row,'Späť',()=>go(0),'back');
+  btn(row,'Pokračovať',()=>go(2),'next');
+  const mine=run;
+  async function reload(note){
+    const answer=await agy({action:'list'});
+    if(!live(mine))return;
+    if(answer.error){create.disabled=answer.status===404;status(host,answer.error,true);return;}
+    const items=(Array.isArray(answer.body.accounts) ? answer.body.accounts : [])
+      .filter(item=>item && item.enrollment==='enrolled' && typeof item.generation==='string');
+    list.replaceChildren();
+    for(const item of items)profile(item);
+    if(!items.length)add(list,'li','Zatiaľ tu nie je žiadny profil Antigravity.').className='nx-wizard-empty';
+    status(host,note || (items.length ? 'Profily: '+items.length+'.' : ''),false);
+  }
+  function profile(item){
+    const line=add(list,'li');line.dataset.generation=item.generation;
+    add(line,'strong','Profil '+item.generation.slice(-8));
+    const state=add(line,'span',agyState(item));state.className='nx-wizard-state';
+    const note=add(line,'p');note.className='nx-wizard-note';note.setAttribute('role','status');
+    const signedIn=item.connected===true;
+    const act=(label,task,name)=>{
+      const b=btn(line,label,async event=>{
+        if(b.disabled)return;
+        b.disabled=true;
+        try{await task(event,b);}finally{if(b.isConnected)b.disabled=false;}
+      },name);
+      return b;
+    };
+    if(!signedIn)act('Prihlásiť v termináli',()=>terminal('launch_login',note,line),'agy-login');
+    act('Overiť prihlásenie',async()=>{
+      const answer=await agy({action:'status',generation:item.generation});
+      if(!live(mine))return;
+      if(answer.error){note.textContent=answer.error;if(answer.code==='personal_profile_unknown')await reload();return;}
+      const fresh=answer.body;
+      if(fresh.connected!==signedIn){await reload(agyState(fresh));return;}
+      state.textContent=agyState(fresh);note.textContent='Stav je overený.';
+    },'agy-status');
+    if(signedIn)act('Odhlásiť',()=>terminal('launch_logout',note,line),'agy-logout');
+    let armed=false;
+    const remove=act('Odobrať profil',async event=>{
+      if(event.detail>1)return;
+      if(!armed){armed=true;remove.textContent='Naozaj odobrať';note.textContent='Odobratím zrušíš prístup tohto profilu a zatvoria sa jeho okná.';return;}
+      armed=false;remove.textContent='Odobrať profil';
+      const answer=await agy({action:'withdraw',generation:item.generation,confirm:true});
+      if(!live(mine))return;
+      if(answer.body?.cleanup_pending===true){
+        note.textContent='Prístup je odobratý, ale čistenie sa nedokončilo. Zvoľ Odobrať profil znova.';
+        state.textContent='Odobratý';return;
+      }
+      if(answer.error){note.textContent=answer.error;return;}
+      await reload('Profil je odobratý.');
+    },'agy-withdraw');
+  }
+  // The answer names the window the server prepared; the owner terminal shows it and the wizard gives way to it.
+  async function terminal(action,note,line){
+    const answer=await agy({action,generation:line.dataset.generation,request_id:crypto.randomUUID(),confirm:true});
+    if(!live(mine))return;
+    if(answer.error){note.textContent=answer.error;if(answer.code==='personal_profile_unknown')await reload();return;}
+    const id=answer.body.workspace_id;
+    if(typeof id!=='string' || !/^[0-9a-f]{32}$/.test(id)){note.textContent='Úkon sa nepodaril. Skús to znova.';return;}
+    const owner=typeof ownerTerminal!=='undefined' ? ownerTerminal : null;
+    const back=(action==='launch_login' ? 'Prihlásenie' : 'Odhlásenie')+' pokračuje v súkromnom okne terminálu. Potom sa vráť sem a zvoľ Overiť prihlásenie.';
+    if(!owner?.adopt?.(id,opener)){note.textContent=back.replace('v súkromnom okne terminálu','v súkromnom okne terminálu prvej konverzácie');return;}
+    opener=null;close();
+  }
+  void reload();
+  return heading;
+}
 function done(body){
-  const label=names().get(s.provider) || s.provider;
+  const label=labelOf(s.provider);
   const heading=add(body,'h3',inventory() && !s.connected ? 'Prehľad pripojenia' : 'Hotovo');
   const ready=(s.accounts || []).filter(item=>item.provider===s.provider && item.state==='ready');
   const p=add(body,'p');

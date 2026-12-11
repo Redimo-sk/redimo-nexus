@@ -882,7 +882,8 @@ function createOwnerTerminal(session){
         window.retry.hidden=false;
         return;
       }
-      if(window.purpose && !state.purposes?.includes(window.purpose)){
+      // Launcher purposes depend on the Claude launcher; a personal sign-in window exists only after the server prepared it.
+      if(window.purpose && window.purpose!=='agy_account' && !state.purposes?.includes(window.purpose)){
         status.textContent='Pripojenie zatiaľ nie je dostupné.';window.retry.hidden=false;return;
       }
       const terminal=new URL(state.origin);
@@ -1076,7 +1077,7 @@ function createOwnerTerminal(session){
     if(!snapshot || !Number.isSafeInteger(snapshot.revision) || snapshot.revision<0 ||
        typeof snapshot.visible!=='boolean' || !Array.isArray(snapshot.windows) || snapshot.windows.length>6 ||
        snapshot.windows.some(w=>!w || !/^[0-9a-f]{32}$/.test(w.id) || typeof w.title!=='string' ||
-         (w.purpose!==null && !['claude_manager','claude_subscription'].includes(w.purpose))) ||
+         (w.purpose!==null && !['claude_manager','claude_subscription','agy_account'].includes(w.purpose))) ||
        new Set(snapshot.windows.map(w=>w.id)).size!==snapshot.windows.length ||
        (snapshot.active!==null && !snapshot.windows.some(w=>w.id===snapshot.active)))throw Error('terminal workspace');
     workspace=snapshot;
@@ -1185,6 +1186,21 @@ function createOwnerTerminal(session){
     }
     showPanel(source,true);
   }
+  // A personal sign-in window (Antigravity) is created by the server with its answer; the workspace is read again
+  // and that window is shown. Without a known workspace nothing is opened and the caller says so.
+  function adopt(id,source){
+    if(typeof id!=='string' || !/^[0-9a-f]{32}$/.test(id) || !chat?.isConnected || !unlocked() || routeMissing)return false;
+    enqueue(async()=>{
+      const state=await request('/terminal/status');
+      if(!unlocked())return;
+      noteRoute(state);
+      if(!Object.hasOwn(state,'workspace'))return;
+      applyWorkspace(state.workspace);
+      const w=windows.find(w=>w.stableId===id);
+      if(w){opener=source;if(panel.hidden)showPanel(source,false);await choose(w,true);}
+    });
+    return true;
+  }
   function showPanel(source,focus){
     if(!chat?.isConnected || !unlocked() || routeMissing)return;
     if(!panel.hidden){if(focus)trigger.focus();return;}
@@ -1252,7 +1268,7 @@ function createOwnerTerminal(session){
   },events);
   const lock=new MutationObserver(()=>{sync();if(unlocked() && !initialized)initialize();});
   lock.observe(host,{attributes:true,attributeFilter:['data-risk-pending']});
-  return {matches:key=>valid() && key===session,open,openManager,openClaudeSignIn,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
+  return {matches:key=>valid() && key===session,open,adopt,openManager,openClaudeSignIn,sync,place:position,prepare:initialize,routeState:()=>routeKnown?(routeMissing?'missing':'ok'):'unknown',noteRoute,dispose(){
     hide(false);life.abort();size.disconnect();lock.disconnect();themes.disconnect();panel.remove();trigger.remove();
     for(const s of sides){s.panel.remove();s.trigger.remove();}
     for(const window of windows)if(window.id)revoke(window.id).catch(()=>{});
