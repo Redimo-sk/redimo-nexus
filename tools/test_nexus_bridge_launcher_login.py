@@ -775,6 +775,17 @@ class RevokeTest(unittest.TestCase):
         with mock.patch.object(L.reg, "grok_context", side_effect=RuntimeError("gone")):
             self.assertFalse(L.binding_alive("nobody", ctx, ()))
 
+    def test_first_refusal_retries_soon_and_repeated_refusals_back_off(self):
+        wake = threading.Event()
+        delays = []
+        with mock.patch.object(wake, "wait", side_effect=lambda d: delays.append(d) or False):
+            delay, last = L.AUTH_WAIT, "signed_out"  # carried over from the sign-in wait
+            for outcome in ("refused", "refused", "refused", "ok", "refused"):
+                delay = L.wait_cycle(outcome, L.retry_base(outcome, last, delay), wake)
+                last = outcome
+        self.assertEqual(delays, [2, 4, 8, 1, 2])
+        self.assertEqual(L.retry_base("unavailable", "signed_out", 20), 20)  # other outcomes keep their back-off
+
     def test_revoked_waits_like_no_assignment(self):
         wake = threading.Event()
         with mock.patch.object(L, "AUTH_WAIT", 0.01):

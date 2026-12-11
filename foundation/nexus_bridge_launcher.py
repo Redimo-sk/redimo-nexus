@@ -555,8 +555,8 @@ def cycle(cfg, holder):
         return 'refused'
     finally:
         with REGISTERED_LOCK:
-            if grok and REGISTERED.get(holder) == (ctx or {}).get('connection'):
-                REGISTERED.pop(holder, None)
+            if ctx is not None and REGISTERED.get(holder) == ctx.get('connection'):
+                REGISTERED.pop(holder, None)  # every registered cycle, Claude's too
         stop(worker)
         stop(provider)
 
@@ -910,6 +910,14 @@ def login_listener(handler, srv):
         threading.Thread(target=handler.serve, args=(conn,), daemon=True).start()
 
 
+def retry_base(outcome, previous, delay):
+    """R6a-CX (obmedzenie 3): the registrar may refuse a registration that coincides with a short-lived helper of
+    the same holder. The first refusal after any other outcome starts the back-off at 1 (a retry after about 2 s)
+    instead of doubling a pause carried over from the sign-in wait (20 s, so about 40 s). Repeated refusals still
+    double up to 120 s."""
+    return 1 if outcome == 'refused' and previous != 'refused' else delay
+
+
 def wait_cycle(outcome, delay, wake):
     if outcome in AUTH_BLOCKED:
         # Each holder has its own loop. Repeated wake notifications are coalesced during this pause.
@@ -967,6 +975,7 @@ def main():
             outcome = cycle(cfg, name)
             if outcome == 'no_assignment' and last != outcome:
                 log('holder_waiting', holder=name)
+            delay = retry_base(outcome, last, delay)
             last = outcome
             delay = wait_cycle(outcome, delay, wake[name])
     workers = [threading.Thread(target=loop, args=(n,), daemon=True) for n in cfg.holders if cfg.work[n]]
